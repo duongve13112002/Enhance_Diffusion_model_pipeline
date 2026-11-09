@@ -118,7 +118,6 @@ def make_request(
         max_prompt_tokens=512,
         plan_required=False,
         limits=LIMITS,
-        max_atomic_excerpt_units=4,
     )
 
 
@@ -240,7 +239,6 @@ def test_the_evidence_names_the_template_the_request_was_rendered_from(
         max_prompt_tokens=512,
         plan_required=True,
         limits=LIMITS,
-        max_atomic_excerpt_units=4,
         language_fields=language_fields,
     )
     rendered = render_merged_request(request)
@@ -1313,7 +1311,6 @@ def test_the_92_frozen_spike_cases_replay_through_both_reference_paths() -> None
             max_prompt_tokens=512,
             plan_required=False,
             limits=limits,
-            max_atomic_excerpt_units=4,
         )
         binding = ConceptBinding({item: (f"t-{item}",) for item in ids})
         targets = [f"t-{item}" for item in ids]

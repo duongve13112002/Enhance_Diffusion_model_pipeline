@@ -1,9 +1,10 @@
 """R3-MERGED-VLM M1: the wire contract of the one merged VLM step (decisions 358, 359, 406).
 
-One call, after concept retrieval, returns the edit plan, a judgement per retrieved concept and
-the rewritten editor or generation prompt. This module owns only the contract: the code-rendered
-request, the reply schema projected per request, the strict reply validator and the rule that
-combines a verdict with the frozen rule net. It makes no call and wires nothing; transport,
+One existing call reads structured intent and returns the edit plan and a candidate prompt.
+Explicit catalogue callers also receive a judgement per supplied concept; production retrieval
+runs after intent and does not acquire a judgement about unseen references. This module owns
+the code-rendered request, the reply schema projected per request, the strict reply validator
+and the rule that combines a verdict with the frozen rule net. It makes no call; transport,
 ledger building, prompt checks and escalation belong to later batches.
 
 The plan part reuses the planner payload model unchanged. Source binding, excerpt coverage and
@@ -22,7 +23,7 @@ from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final, Literal, cast, get_args
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr, ValidationError
 
 from image_correction.image_references import EnhancerImageReference
 from image_correction.language_fields import payload_has_fields
@@ -52,9 +53,12 @@ from image_correction.requirement_planner import (
     _PLANNER_COUNT_NOUN_TEXT,
     _PLANNER_FIELDS_TEXT,
     _PLANNER_RELATION_TEXT,
+    _PLANNER_SYSTEM_TEXT,
     PlannerImage,
+    _render_illustrations,
     render_requirement_planner_prompt_for_envelopes,
 )
+from image_correction.word_boundaries import quote_occurs
 
 if TYPE_CHECKING:
     from image_correction.config import MergedVlmSettings
@@ -62,14 +66,12 @@ if TYPE_CHECKING:
 # Protocol-bound wire version of request and reply.
 # T-LANG-MODEL-FIRST batch 6: v2 adds the required ``image_references`` reply field (one wire in
 # every ``language_fields`` mode).
-MERGED_VLM_CONTRACT_VERSION: Final = "merged-vlm-v2"
+MERGED_VLM_CONTRACT_VERSION: Final = "merged-vlm-v4"
 # Artifact-bound: the template id and its digest are recorded in evidence.
-MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v03"
-# T-LANG-MODEL-FIRST: the template of a profile with ``language_fields.mode: required`` (planner
-# prompt V26, wire-v12: the plan also states ``count_noun_quote`` (G2i) and the relation fields
-# of a RELATION item (G7b); ``merged_vlm_v05`` was the wire-v11 render). ``off`` renders
-# ``merged_vlm_v03`` byte for byte.
-MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v06"
+MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v09"
+# Both modes project V27 / wire-v13 model coverage, atomicity and explicit carrier edges.
+MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v10"
+MERGED_PLANNER_WIRE_REVISION: Final = "requirement-planner-wire-v13"
 
 
 def merged_template_id(language_fields: bool) -> str:
@@ -169,11 +171,29 @@ _REFERENCES_DUTY = (
     "copied character for character). Return an empty list when your prompt names no image by "
     "number. "
 )
+_INTENT_DUTY = (
+    "Read intent directly from the complete prompt. In intent state complete only when you "
+    "can account for all requested and excluded entities. In identities report each named "
+    "person/place, its kind, polarity (affirmed, negated or unknown), named status and an exact "
+    "quote from the user's original prompt. Never equate a name mention with a request to "
+    "depict it. Return one identity entry per quote; conflicting readings remain unknown. "
+    "In variants report each entity's variant choice: entity_quote is its exact "
+    "ENTITY excerpt in the plan, status is selected, unspecified or unknown, selected_tag "
+    "names the chosen reference variant or is null, and excluded_tags names excluded variants. "
+    "Never invent an opaque catalogue tag. If a preference needs a catalogue that was not "
+    "supplied, report unknown. "
+    "Use unspecified only when you read that the user has no variant preference. Preserve "
+    "numeric names, negation, relationships and mixed scripts by meaning. Never strip digits "
+    "or reinterpret their presence as a quantity. Quotes must be copied exactly, including "
+    "case, accents, delimiters and whitespace. Empty lists explicitly state that no such "
+    "identity/variant was read; do not omit a required field. "
+)
 # Artifact-bound system texts (the .md file mirrors them; a test compares the bytes).
 _SYSTEM_WITH_PLAN: Final = (
     _COMMON_HEAD
-    + "Do four jobs and answer in this order, as the fields plan, concepts, prompt and "
-    "image_references of one JSON object with contract_version 'merged-vlm-v2'. (1) plan: "
+    + "Do five jobs and answer in this order, as the fields plan, concepts, prompt and "
+    "image_references and intent of one JSON object with contract_version 'merged-vlm-v4'. "
+    "(1) plan: "
     "follow the planner rules "
     "below; they describe the plan object only, which has no contract_version or stage field "
     "and whose schema is output_schema.properties.plan. (2) concepts: "
@@ -182,45 +202,53 @@ _SYSTEM_WITH_PLAN: Final = (
     + _PROMPT_DUTY
     + "(4) image_references: "
     + _REFERENCES_DUTY
+    + "(5) intent: "
+    + _INTENT_DUTY
     + "Answer with the JSON object only."
 )
 _SYSTEM_WITHOUT_PLAN: Final = (
     _COMMON_HEAD
     + "The application already knows the requirements of the prompt, so no plan is requested. "
-    "Do three jobs and answer in this order, as the fields concepts, prompt and "
-    "image_references of one JSON object with contract_version 'merged-vlm-v2'. "
+    "Do four jobs and answer in this order, as the fields concepts, prompt and "
+    "image_references and intent of one JSON object with contract_version 'merged-vlm-v4'. "
     "(1) concepts: "
     + _CONCEPT_DUTY
     + "(2) prompt: "
     + _PROMPT_DUTY
     + "(3) image_references: "
     + _REFERENCES_DUTY
+    + "(4) intent: "
+    + _INTENT_DUTY
     + "Answer with the JSON object only."
 )
-_PLANNER_RULES_HEAD = "\n\nPlanner rules for the plan field (requirement-planner-wire-v7):\n"
+_PLANNER_RULES_HEAD = "\n\nPlanner rules for the plan field ({revision}):\n"
 
 
 def _planner_rules_head(language_fields: bool) -> str:
-    return _PLANNER_RULES_HEAD.replace(
-        "requirement-planner-wire-v7",
-        planner_wire_schema_revision(
+    return _PLANNER_RULES_HEAD.format(
+        revision=planner_wire_schema_revision(
             language_fields, count_noun=language_fields, relation=language_fields
         ),
     )
 
 
-MERGED_VLM_TEMPLATE_SHA256: Final = hashlib.sha256(
-    f"{MERGED_VLM_TEMPLATE_ID}\0{_SYSTEM_WITH_PLAN}\0{_SYSTEM_WITHOUT_PLAN}".encode()
-).hexdigest()
-# The digest of ``merged_vlm_v02``: the v01 system texts plus what makes v02 differ, the wire
-# revision of the plan schema and the language-field instruction appended to the planner rules.
-MERGED_VLM_TEMPLATE_SHA256_V2: Final = hashlib.sha256(
-    (
-        f"{MERGED_VLM_TEMPLATE_ID_V2}\0{_SYSTEM_WITH_PLAN}\0{_SYSTEM_WITHOUT_PLAN}\0"
-        f"{planner_wire_schema_revision(True, count_noun=True, relation=True)}\0"
-        f"{_PLANNER_FIELDS_TEXT}\0{_PLANNER_COUNT_NOUN_TEXT}\0{_PLANNER_RELATION_TEXT}"
-    ).encode()
-).hexdigest()
+def _template_fingerprint(template_id: str, language_fields: bool) -> str:
+    """Bind shared planner coverage/carrier guidance as well as the merged duties."""
+    parts: tuple[str, ...] = (
+        template_id,
+        _SYSTEM_WITH_PLAN,
+        _SYSTEM_WITHOUT_PLAN,
+        MERGED_PLANNER_WIRE_REVISION,
+        _PLANNER_SYSTEM_TEXT,
+        _render_illustrations(),
+    )
+    if language_fields:
+        parts += (_PLANNER_FIELDS_TEXT, _PLANNER_COUNT_NOUN_TEXT, _PLANNER_RELATION_TEXT)
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()
+
+
+MERGED_VLM_TEMPLATE_SHA256: Final = _template_fingerprint(MERGED_VLM_TEMPLATE_ID, False)
+MERGED_VLM_TEMPLATE_SHA256_V2: Final = _template_fingerprint(MERGED_VLM_TEMPLATE_ID_V2, True)
 
 
 def merged_template_sha256(language_fields: bool) -> str:
@@ -381,13 +409,11 @@ class MergedRequest:
     target_family: str
     max_prompt_tokens: int
     limits: MergedVlmLimits
-    max_atomic_excerpt_units: int
     # Empty exactly when the structured ledger is trusted and no plan is requested.
     plan_segments: tuple[PromptSegment, ...]
     plan_required: bool
     source_image: PlannerImage | None = field(default=None, repr=False)
-    # ``requirement_planner.language_fields.mode == "required"``: planner prompt V23, wire-v10 and
-    # template ``merged_vlm_v02``; the production caller passes the profile's mode explicitly.
+    # The production caller passes its configured language-field mode explicitly.
     language_fields: bool = False
 
     @property
@@ -414,6 +440,71 @@ class ConceptJudgement:
     verdict: ConceptVerdict
 
 
+class IdentityReading(BaseModel):
+    """A model's explicit person/place reading, never a name-list match."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    kind: Literal["person", "place"]
+    polarity: Literal["affirmed", "negated", "unknown"]
+    named: StrictBool
+    quote: StrictStr
+
+
+class VariantIntent(BaseModel):
+    """An entity-bound model choice; missing preference is distinct from unspecified."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    entity_quote: StrictStr
+    status: Literal["selected", "unspecified", "unknown"]
+    selected_tag: StrictStr | None
+    excluded_tags: tuple[StrictStr, ...]
+
+
+class IntentReading(BaseModel):
+    """Required structured readings made in the existing merged call."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    complete: StrictBool
+    identities: tuple[IdentityReading, ...]
+    variants: tuple[VariantIntent, ...]
+
+
+def validate_intent_reading(value: object, prompt: str) -> IntentReading:
+    """Validate structure and exact NFC evidence, never interpret a quoted word."""
+
+    try:
+        reading = IntentReading.model_validate(value)
+    except ValidationError:
+        raise MergedReplyError("reply_keys") from None
+    if not reading.complete:
+        raise MergedReplyError("reply_keys")
+    if any(item.polarity == "unknown" for item in reading.identities):
+        raise MergedReplyError("reply_keys")
+    normalized = unicodedata.normalize("NFC", prompt)
+    quotes = [item.quote for item in reading.identities]
+    quotes.extend(item.entity_quote for item in reading.variants)
+    for quote in quotes:
+        if (
+            not quote
+            or not _text_is_safe(quote, layout=_LAYOUT_NEWLINE_TAB, invisible=False)
+            or not quote_occurs(normalized, quote)
+        ):
+            raise MergedReplyError("reply_keys")
+    identity_quotes = [unicodedata.normalize("NFC", item.quote) for item in reading.identities]
+    if len(set(identity_quotes)) != len(identity_quotes):
+        # Conflicting/duplicate readings cannot acquire authority through iteration order.
+        raise MergedReplyError("reply_keys")
+    seen: set[str] = set()
+    for variant in reading.variants:
+        key = unicodedata.normalize("NFC", variant.entity_quote)
+        if key in seen or (variant.status == "selected") != (variant.selected_tag is not None):
+            raise MergedReplyError("reply_keys")
+        seen.add(key)
+        if variant.selected_tag is not None and variant.selected_tag in variant.excluded_tags:
+            raise MergedReplyError("reply_keys")
+    return reading
+
+
 @dataclass(frozen=True, slots=True)
 class MergedReply:
     """A reply that passed every check of this module, in the request's concept order."""
@@ -424,6 +515,7 @@ class MergedReply:
     # The image numbers the model says its ``prompt`` names; checked by the enhancer, never read
     # from words.
     image_references: tuple[EnhancerImageReference, ...]
+    intent: IntentReading
     sha256: str
 
 
@@ -451,7 +543,6 @@ def build_merged_request(
     max_prompt_tokens: int,
     plan_required: bool,
     limits: MergedVlmLimits,
-    max_atomic_excerpt_units: int,
     source_image: PlannerImage | None = None,
     language_fields: bool = False,
 ) -> MergedRequest:
@@ -465,8 +556,6 @@ def build_merged_request(
         raise ValueError("target_family is not a valid family identifier")
     if type(max_prompt_tokens) is not int or max_prompt_tokens < 1:
         raise ValueError("max_prompt_tokens must be a positive integer")
-    if type(max_atomic_excerpt_units) is not int or max_atomic_excerpt_units < 1:
-        raise ValueError("max_atomic_excerpt_units must be a positive integer")
     if not _encodable(original.raw_content):
         raise MergedRequestError("request_text")
     if mode == "generate" and source_image is not None:
@@ -485,9 +574,7 @@ def build_merged_request(
     )
     segments: tuple[PromptSegment, ...] = ()
     if plan_required:
-        segments = untyped_planner_segments(
-            original, max_atomic_excerpt_units=max_atomic_excerpt_units
-        )
+        segments = untyped_planner_segments(original)
         if not segments:
             raise ValueError("a plan was requested but the prompt has no untyped segment")
     return MergedRequest(
@@ -497,7 +584,6 @@ def build_merged_request(
         target_family=target_family,
         max_prompt_tokens=max_prompt_tokens,
         limits=limits,
-        max_atomic_excerpt_units=max_atomic_excerpt_units,
         plan_segments=segments,
         plan_required=plan_required,
         source_image=source_image,
@@ -532,7 +618,15 @@ def _concepts_schema(request: MergedRequest) -> dict[str, Any]:
 
 
 def _plan_schema(request: MergedRequest) -> dict[str, Any]:
-    """The planner wire-v7 schema of this request without its envelope fields."""
+    """The complete planner wire-v13 schema without its standalone envelope fields."""
+
+    revision = planner_wire_schema_revision(
+        request.language_fields,
+        count_noun=request.language_fields,
+        relation=request.language_fields,
+    )
+    if revision != MERGED_PLANNER_WIRE_REVISION:
+        raise RuntimeError("merged intent requires the planner wire-v13 contract")
 
     wire = project_requirement_planner_wire_schema(
         [item.index for item in request.plan_segments],
@@ -579,11 +673,15 @@ def project_merged_reply_schema(request: MergedRequest) -> dict[str, Any]:
     properties["concepts"] = _concepts_schema(request)
     properties["prompt"] = {"type": "string", "minLength": 1}
     properties["image_references"] = _image_references_schema()
+    intent_schema = IntentReading.model_json_schema()
+    definitions = intent_schema.pop("$defs", {})
+    properties["intent"] = intent_schema
     return {
         "type": "object",
         "additionalProperties": False,
         "required": list(properties),
         "properties": properties,
+        "$defs": definitions,
     }
 
 
@@ -647,7 +745,6 @@ def _render(request: MergedRequest) -> RenderedMergedRequest:
             source_image=request.source_image,
             attempt=PlannerAttemptKind.NORMAL,
             previous_content=None,
-            max_atomic_excerpt_units=request.max_atomic_excerpt_units,
             language_fields=request.language_fields,
             count_noun=request.language_fields,
             relation=request.language_fields,
@@ -657,6 +754,12 @@ def _render(request: MergedRequest) -> RenderedMergedRequest:
             + _planner_rules_head(request.language_fields)
             + _merged_planner_rules(planner.system_text)
         )
+        payload["original_prompt"] = request.original.raw_content
+        payload["original_prompt_format"] = request.original.declared_format.value
+        payload["original_prompt_sha256"] = request.original.sha256
+        # The shared renderer above receives no enhanced envelope on this merged call.
+        payload["enhanced_prompt_context"] = None
+        payload["enhanced_prompt_is_authoritative"] = False
         payload["segments"] = [
             {
                 "segment": item.index,
@@ -717,7 +820,7 @@ def validate_merged_payload(
 
     if not isinstance(payload, Mapping):
         raise MergedReplyError("reply_keys")
-    expected = {"contract_version", "concepts", "prompt", "image_references"}
+    expected = {"contract_version", "concepts", "prompt", "image_references", "intent"}
     if not expected <= set(payload) or set(payload) - expected - {"plan"}:
         raise MergedReplyError("reply_keys")
     if request.plan_required and "plan" not in payload:
@@ -744,6 +847,7 @@ def validate_merged_payload(
         judgements=judgements,
         prompt=prompt,
         image_references=_validate_image_references(payload["image_references"]),
+        intent=validate_intent_reading(payload["intent"], request.original.raw_content),
         sha256=reply_sha256,
     )
 
@@ -760,12 +864,12 @@ def _validate_image_references(value: object) -> tuple[EnhancerImageReference, .
 
 
 def _validate_plan(plan: object, *, language_fields: bool = False) -> RequirementPlannerPayload:
-    # The wire-v7 ``clarification`` is the one optional key (wire-v8 and later add ``language``);
-    # every other key set is refused.
+    # V13 requires the model's coverage declaration; no span/width rule supplies it.
     optional = {"clarification", "language"} if language_fields else {"clarification"}
     if not isinstance(plan, dict) or set(plan) - optional != {
         "requirements",
         "non_visual",
+        "coverage_complete",
     }:
         raise MergedReplyError("plan_invalid")
     try:
@@ -884,6 +988,8 @@ __all__ = [
     "MERGED_VLM_TEMPLATE_SHA256_V2",
     "ConceptDecision",
     "ConceptJudgement",
+    "IdentityReading",
+    "IntentReading",
     "MergedReply",
     "MergedReplyError",
     "MergedRequest",
@@ -891,6 +997,7 @@ __all__ = [
     "MergedVlmLimits",
     "RenderedMergedRequest",
     "RetrievedConcept",
+    "VariantIntent",
     "apply_merged_verdicts",
     "build_merged_request",
     "kept_concept_ids",
@@ -901,5 +1008,6 @@ __all__ = [
     "render_merged_request",
     "template_identity",
     "text_is_safe",
+    "validate_intent_reading",
     "validate_merged_payload",
 ]

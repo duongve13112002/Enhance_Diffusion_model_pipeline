@@ -13,7 +13,6 @@ import copy
 from typing import Any
 
 import pytest
-from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
@@ -21,8 +20,6 @@ from image_correction.config import GenerationPlaceIdentitySettings, RuntimeSett
 from image_correction.generation_references import GenerationReferenceRecord
 from image_correction.generation_request_images import (
     LABEL_PLACE_IDENTITY_UNVERIFIED,
-    landmark_mentioned,
-    landmark_named,
     place_label_document,
 )
 from image_correction.reference_downscale import (
@@ -49,7 +46,6 @@ def settings(**changes: Any) -> GenerationPlaceIdentitySettings:
     values: dict[str, Any] = {
         "mode": "label",
         "reference_roles": (PLACE_ROLE,),
-        "landmark_names": NAMES,
     }
     values.update(changes)
     return GenerationPlaceIdentitySettings.model_validate(values)
@@ -91,91 +87,10 @@ def record(
 # --- landmark negation (E1b item 5) --------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("prompt", "denied", "named"),
-    [
-        ("người ở Vịnh Hạ Long, không có Landmark 81", ["Landmark 81"], ()),
-        ("Landmark 81 lúc hoàng hôn, không có mưa", ["mưa"], ("Landmark 81",)),
-        ("Landmark 81 and Bitexco, no Bitexco", ["Bitexco"], ("Landmark 81",)),
-        ("LANDMARK 81 at dusk", [], ("Landmark 81",)),
-        # Word-bounded on both sides: a longer word that merely contains the name is no mention.
-        ("the landmark 811 tower", [], ()),
-        # A denied text that holds only a part of the name does not deny the name.
-        ("Landmark 81 view, not 81 floors", ["81 floors"], ("Landmark 81",)),
-    ],
-)
-def test_a_landmark_inside_a_denied_text_is_not_named(
-    prompt: str, denied: list[str], named: tuple[str, ...]
-) -> None:
-    assert landmark_named(prompt, NAMES, denied) == named
-
-
-def test_an_unproven_negative_scope_names_no_landmark() -> None:
-    assert landmark_mentioned("Landmark 81 at dusk", NAMES) == ("Landmark 81",)
-    assert landmark_named("Landmark 81 at dusk", NAMES, None) == ()
-
-
-def test_the_denied_match_is_script_aware() -> None:
-    names = ("東京タワー",)
-    assert landmark_named("東京タワーの夜景", names, ["雨"]) == names
-    assert landmark_named("東京タワーなし、夜景", names, ["東京タワー"]) == ()
-
-
 _WORDS = st.text(alphabet=st.sampled_from("abc xyz8"), min_size=1, max_size=12).map(str.strip)
 
 
-@given(
-    prompt=st.text(alphabet=st.sampled_from("abc xyz8"), max_size=40),
-    names=st.lists(_WORDS.filter(bool), max_size=3, unique=True),
-    denied=st.lists(st.text(alphabet=st.sampled_from("abc xyz8"), max_size=20), max_size=3),
-)
-def test_property_denial_only_ever_removes_a_name(
-    prompt: str, names: list[str], denied: list[str]
-) -> None:
-    mentioned = landmark_mentioned(prompt, names)
-    named = landmark_named(prompt, names, denied)
-    assert set(named) <= set(mentioned)
-    assert landmark_named(prompt, names, ()) == mentioned
-    assert landmark_named(prompt, names, None) == ()
-    # A longer denied list never names more.
-    assert set(landmark_named(prompt, names, [*denied, prompt])) <= set(named)
-
-
-def test_the_place_record_counts_a_denied_landmark_and_keeps_the_label() -> None:
-    document = place_label_document(
-        "ở Hạ Long, không có Landmark 81", [record()], settings(), ["Landmark 81"]
-    )
-    assert document is not None
-    assert document["label"] == LABEL_PLACE_IDENTITY_UNVERIFIED
-    assert (document["landmarks_named"], document["landmarks_denied"]) == (0, 1)
-    assert document["named_by"] is None
-
-
-def test_a_named_landmark_outside_the_negative_text_removes_the_label() -> None:
-    document = place_label_document(
-        "Landmark 81 lúc hoàng hôn, không có mưa", [record()], settings(), ["mưa"]
-    )
-    assert document is not None
-    assert document["label"] is None and document["named_by"] == "prompt"
-    assert (document["landmarks_named"], document["landmarks_denied"]) == (1, 0)
-
-
-def test_an_unproven_negative_scope_keeps_the_label() -> None:
-    document = place_label_document("Landmark 81 at dusk", [record()], settings(), None)
-    assert document is not None and document["label"] == LABEL_PLACE_IDENTITY_UNVERIFIED
-
-
 # --- the concept-kind signal (E1b item 4) ---------------------------------------------------------
-
-
-def test_a_landmark_kind_reference_names_the_place_itself() -> None:
-    config = settings(landmark_kinds=(ConceptKind.LANDMARK,), place_kinds=(ConceptKind.PLACE,))
-    landmark = place_label_document("a tower", [record(kind="landmark")], config)
-    assert landmark is not None
-    assert landmark["label"] is None and landmark["named_by"] == "reference_kind"
-    place = place_label_document("a street", [record(kind="place")], config)
-    assert place is not None
-    assert place["label"] == LABEL_PLACE_IDENTITY_UNVERIFIED and place["named_by"] is None
 
 
 def test_a_kind_alone_makes_a_place_reference_and_a_role_still_does() -> None:

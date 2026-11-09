@@ -54,14 +54,32 @@ from tests.unit.test_generation_retrieval import (
 
 State = GenerationJobState
 PHO = "Một bát phở bò nóng có hành lá, thịt tái và chanh, đặt trên bàn gỗ ở quán vỉa hè."
-SCRIPTS = ("latin", "thai")
+# Labelled model quotations for these fixed test requests; no prose parser is used.
+SCRIPTED_QUOTES = {
+    PHO: (
+        "Một bát phở bò nóng có hành lá",
+        "thịt tái và chanh",
+        "đặt trên bàn gỗ",
+        "ở quán vỉa hè",
+    ),
+    "a red cat, a blue hat": ("a red cat", "a blue hat"),
+    "a red cat, a blue hat, a green bag": ("a red cat", "a blue hat", "a green bag"),
+    "Một bát phở bò, không có hành": ("Một bát phở bò", "không có hành"),
+    "Serve pho with scallions on the side. Actually, do not include scallions.": (
+        "Serve pho with scallions on the side",
+        "Actually, do not include scallions",
+    ),
+    "pho with no scallions, onions, or lime": ("pho with no scallions", "onions", "or lime"),
+    "Một bát phở không hành, tiêu, ớt và chanh": ("Một bát phở không hành", "tiêu", "ớt và chanh"),
+    "Vẽ phở. Đừng có hành. Một con mèo": ("Vẽ phở", "Đừng có hành", "Một con mèo"),
+}
 
 
 def settings_with(**block: Any) -> Any:
     """Retrieval settings whose ``untrusted_ledger`` block carries ``block`` overrides."""
 
     merged = {**UNTRUSTED_LEDGER, **block}
-    return retrieval_settings(max_keywords=4, keyword_scripts=SCRIPTS, untrusted_ledger=merged)
+    return retrieval_settings(max_keywords=4, untrusted_ledger=merged)
 
 
 def windows(**updates: Any) -> dict[str, Any]:
@@ -94,6 +112,7 @@ def plan_of(
         ledger or ledger_for(prompt),
         original=original_prompt_envelope("job-1", prompt),
         settings=chosen,
+        model_quotes=SCRIPTED_QUOTES.get(prompt, (prompt,)),
     )
 
 
@@ -204,7 +223,7 @@ def test_a_negated_scope_is_requested_only_when_the_judge_affirms_it(
     plan = plan_of(prompt)
     assert plan.keyword_set.excluded == () and plan.exposed
     assert plan.exposed == {item.keyword_id for item in plan.keyword_set.keywords}
-    judge = judge_replying(lambda text: "negated" if denied in text else "affirmed")
+    judge = judge_replying(lambda text: {"một bát phở bò": "affirmed"}.get(text, "negated"))
     for policy in ("exclude", "retrieve_unverified"):
         final = settle(plan, run_judge(plan, prompt, judge), policy)
         assert all(denied not in item.query for item in final.requested), policy
@@ -224,9 +243,9 @@ def test_a_negation_in_a_later_sentence_is_left_to_the_judge() -> None:
     assert final.requested == ()
 
 
-def test_numbers_and_digits_never_reach_the_roster_subject() -> None:
+def test_numeric_text_is_preserved_and_the_model_decides_its_meaning() -> None:
     keyword = plan_of("2 bowls of pho").keyword_set.keywords[0]
-    assert keyword.query == "2 bowls of pho" and keyword.subject == "bowls of pho"
+    assert keyword.query == "2 bowls of pho" and keyword.subject == "2 bowls of pho"
     # A spelled number is no word list's business any more (decisions 576, 589): the judge's
     # ``not_plain`` verdict keeps the segment out of the roster.
     spelled = "two bowls of pho"
@@ -235,17 +254,16 @@ def test_numbers_and_digits_never_reach_the_roster_subject() -> None:
     assert final.requested == () and "query_unsupported" in final.cap_reasons
 
 
-def test_a_segment_the_surface_rules_refuse_is_query_unsupported_and_capped() -> None:
-    """A mixed-script segment would make the service refuse the whole request."""
+def test_mixed_scripts_reach_the_model_without_a_shape_veto() -> None:
 
     plan = plan_of("pho 湯")
-    assert [item.status for item in plan.keyword_set.keywords] == ["query_unsupported"]
-    assert plan.keyword_set.cap_reasons == ("query_unsupported",)
+    assert [item.status for item in plan.keyword_set.keywords] == ["request"]
+    assert plan.keyword_set.keywords[0].subject == "pho 湯"
 
 
-def test_an_unadmitted_script_is_query_unsupported() -> None:
+def test_thai_reaches_the_model_without_a_language_allowlist() -> None:
     plan = plan_of("ก๋วยเตี๋ยว ไม่ใส่หัวหอม", retrieval_settings(max_keywords=4))
-    assert [item.status for item in plan.keyword_set.keywords] == ["query_unsupported"]
+    assert [item.status for item in plan.keyword_set.keywords] == ["request"]
 
 
 def test_an_unread_script_is_decided_by_the_judge_not_by_a_word_list() -> None:
@@ -277,8 +295,13 @@ def test_segments_beyond_max_keywords_are_not_requested_and_duplicates_are_dropp
         "keyword_limit_exceeded",
         "keyword_limit_exceeded",
     ]
-    once = plan_of("a red cat, a red cat").keyword_set
-    assert len(once.keywords) == 1 and once.excluded[0].reason == "duplicate_segment"
+    ambiguous = build_untrusted_plan(
+        ledger_for("a red cat, a red cat"),
+        original=original_prompt_envelope("job-1", "a red cat, a red cat"),
+        settings=settings_with(),
+        model_quotes=("a red cat",),
+    )
+    assert ambiguous.refusal == "model_quote_unbound" and not ambiguous.keyword_set.keywords
 
 
 def test_a_ledger_bound_to_another_prompt_is_refused() -> None:
@@ -290,17 +313,27 @@ def test_a_ledger_bound_to_another_prompt_is_refused() -> None:
         )
 
 
+def test_missing_model_quotes_refuse_before_any_keyword_or_judge_request() -> None:
+    plan = build_untrusted_plan(
+        ledger_for(PHO), original=original_prompt_envelope("job-1", PHO), settings=settings_with()
+    )
+    assert plan.refusal == "model_reading_missing" and not plan.keyword_set.keywords
+    calls = []
+    assert run_judge(plan, PHO, judge_replying("affirmed", calls=calls)) == JudgeOutcome({}, None)
+    assert calls == []
+
+
 def test_surface_refusal_is_the_gate_without_its_reference_rules() -> None:
-    gate = KeywordGate(max_characters=40, scripts=frozenset({"latin"}))
+    gate = KeywordGate(max_characters=40)
     assert surface_refusal("Một bát phở bò", gate) is None
     assert surface_refusal("two bowls of pho", gate) is None  # no numeral rule
     # No denial word is read (G5): the planner item and the second reader decide a denial.
     assert surface_refusal("no onions", gate) is None
     assert surface_refusal("x" * 41, gate) == "text_too_long"
-    assert surface_refusal("pho 湯", gate) is not None
+    assert surface_refusal("pho 湯", gate) is None
     assert surface_refusal("pho​", gate) == "control_character"
     assert surface_refusal("   ", gate) is not None
-    assert surface_refusal("ﬁsh", gate) == "compatibility_form"
+    assert surface_refusal("ﬁsh", gate) is None
 
 
 # --- the negation judge ------------------------------------------------------------------
@@ -314,7 +347,9 @@ def judged(prompt: str, verdicts: Callable[[str], str] | str, policy: Any = "exc
 
 def test_an_affirmed_segment_stays_requested_and_a_negated_one_leaves_without_a_cap() -> None:
     prompt = "a red cat, a blue hat"
-    _, outcome, final = judged(prompt, lambda text: "negated" if "hat" in text else "affirmed")
+    _, outcome, final = judged(
+        prompt, {"a red cat": "affirmed", "a blue hat": "negated"}.__getitem__
+    )
     assert [item.query for item in final.requested] == ["a red cat"]
     assert outcome.failure is None and outcome.calls == 1 and outcome.model == "judge-1"
     assert final.cap_reasons == () and {r.reason for r in final.excluded} == {"negated_by_judge"}
@@ -430,9 +465,9 @@ def test_the_judge_is_bound_to_the_prompt_and_nothing_is_asked_without_a_segment
     verifier = judge_replying("affirmed", calls=calls)
     assert run_judge(plan, "another prompt", verifier).failure == "judge_failed"
     # A segment the surface rules refuse is never requested, so nothing is asked.
-    empty = plan_of("pho 湯")
+    empty = plan_of("pho\x07")
     assert empty.keyword_set.requested == ()
-    assert run_judge(empty, "pho 湯", verifier) == JudgeOutcome({}, None)
+    assert run_judge(empty, "pho\x07", verifier) == JudgeOutcome({}, None)
     assert calls == []
 
 
@@ -545,18 +580,18 @@ def test_property_no_list_member_after_a_cue_is_requested_without_an_affirmed_ve
 def test_two_segments_that_fail_ingress_are_deduplicated_by_their_raw_text() -> None:
     """Gemini P3-1: a segment with no query is recorded under its raw text."""
 
-    # A private-use code point is refused by the ingress normaliser (the segment has no query).
+    # A whole model quote remains one candidate, with no code segmentation or reconstruction.
     twin = plan_of("pho . pho ")
     assert [item.status for item in twin.keyword_set.keywords] == ["query_unsupported"]
-    assert [item.reason for item in twin.keyword_set.excluded] == ["duplicate_segment"]
+    assert twin.keyword_set.excluded == ()
     apart = plan_of("pho . pho ")
-    assert [item.status for item in apart.keyword_set.keywords] == ["query_unsupported"] * 2
+    assert [item.status for item in apart.keyword_set.keywords] == ["query_unsupported"]
     assert apart.keyword_set.excluded == ()
 
 
 def test_the_record_is_payload_free_and_names_the_template() -> None:
     plan, outcome, final = judged(
-        "a red cat, a blue hat", lambda t: "negated" if "hat" in t else "affirmed"
+        "a red cat, a blue hat", {"a red cat": "affirmed", "a blue hat": "negated"}.__getitem__
     )
     record = judgement_record(plan.keyword_set, final, outcome, policy="exclude")
     assert record["ledger_mode"] == "untrusted_prompt_segments"
@@ -626,7 +661,7 @@ def test_property_only_affirmed_cue_free_segments_are_requested(
     if plan.refusal is not None:
         assert plan.keyword_set.keywords == ()
         return
-    gate = KeywordGate(max_characters=128, scripts=frozenset(SCRIPTS))
+    gate = KeywordGate(max_characters=128)
     asked = list(plan.keyword_set.requested)
     assert all(surface_refusal(item.query, gate) is None for item in asked)
     verdict_by_text = {item.query: verdicts[number % 4] for number, item in enumerate(asked)}
@@ -651,7 +686,7 @@ def test_property_a_requested_segment_passes_the_surface_rules_for_any_prompt(pr
         plan = plan_of(prompt, settings_with(max_keywords=4))
     except ValueError:
         return
-    gate = KeywordGate(max_characters=128, scripts=frozenset(SCRIPTS))
+    gate = KeywordGate(max_characters=128)
     folded = normalize_query(prompt).text.casefold()
     for item in plan.keyword_set.requested:
         assert surface_refusal(item.query, gate) is None
@@ -744,7 +779,6 @@ async def test_route_a_never_runs_for_an_untrusted_ledger(tmp_path: Path) -> Non
 
     chosen = retrieval_settings(
         max_keywords=4,
-        keyword_scripts=SCRIPTS,
         untrusted_ledger=UNTRUSTED_LEDGER,
         concept_selection=selection_settings(),
     )
@@ -767,7 +801,9 @@ async def test_a_negated_scallion_is_never_searched_or_sent(tmp_path: Path) -> N
     service, _stages, knowledge, _ = untrusted_pipeline(
         tmp_path,
         prompt,
-        judge=judge_replying(lambda text: "negated" if "hành" in text else "affirmed"),
+        judge=judge_replying(
+            {"một bát phở bò": "affirmed", "không có hành": "negated"}.__getitem__
+        ),
     )
     job = await finished(service, prompt=prompt, n=1)
     queries = [

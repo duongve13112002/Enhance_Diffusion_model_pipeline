@@ -68,6 +68,7 @@ from image_correction.generation_untrusted_keywords import (
 )
 from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.support.model_text import fixture_enhancement_lineage, verify_fixture_enhancement
+from tests.support.store_transfer import fixture_store_policy
 from tests.unit.auto_reference_doubles import NOW
 from tests.unit.generation_acceptance_doubles import (
     LISTED_GATE,
@@ -305,11 +306,10 @@ class ScriptedStages:
         variants = None
         chosen = self.settings.variant_selection
         if chosen is not None and chosen.mode == "on":
-            # Mirrors the runtime's request: the denied texts come from the original ledger
-            # (or the scripted ``denied``, ``None`` being an unproven negative scope).
+            # Labelled model fields supplied by the test; no prompt reading in this double.
             variants = VariantRequest(
                 prompt=context.submission.prompt,
-                denied=self.denied_texts(context, plan),
+                readings=getattr(self, "variant_readings", {}),
                 tie_rule=chosen.tie_rule,
             )
         outcome = retrieve_generation_references(
@@ -324,6 +324,7 @@ class ScriptedStages:
             cancelled=context.cancelled,
             picks=() if plan.concept_selection is None else plan.concept_selection.route_a_picks(),
             variants=variants,
+            transfer_reader_policy=fixture_store_policy(),
         )
         if untrusted_record is not None:
             outcome = replace(outcome, untrusted_record=untrusted_record)

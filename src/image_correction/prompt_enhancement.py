@@ -5,9 +5,9 @@ request can never change it. A rewrite is used only after a ledger check: the en
 role extracts a requirement ledger of the candidate text in the same lease (one call, no
 repair) and the candidate's structure must match the trusted ledger of the original
 prompt. Every failure falls back to the plain prompt and records the cause. The check
-compares every requirement (kind and normalized value, so objects, counts, attributes,
+compares every requirement (kind and NFC value, so objects, counts, attributes,
 identity, relations, negation and global context), binding evidence, dependency
-structure and the script set; it excludes IDs, source offsets and excerpt hashes. A
+structure; it excludes IDs, source offsets and excerpt hashes. A
 reworded or added requirement therefore falls back to the plain prompt (conservative:
 an unverifiable rewrite never passes). Verifiers always judge against the original
 prompt's ledger.
@@ -19,7 +19,7 @@ ledger check may be ``additive`` (R-187 and R-200 amended for generation only). 
 fail-closed invariant, an allowlist: a candidate is accepted only if it contains no image
 index phrase, its ledger is complete and trusted, every original COUNT and NEGATIVE
 requirement is present and no other one is added, every other original requirement and
-binding is preserved, the script set is equal, and each added requirement is of an
+binding is preserved, and each added requirement is of an
 addable kind and inside the allowed scope (it is then recorded as a non-mandatory
 detail). The scope rule: when the original has any NEGATIVE or COUNT requirement no
 ENTITY may be added, and an added ATTRIBUTE, RELATION or EVENT may bind only to entities
@@ -271,15 +271,12 @@ class EnhancementResult:
 class LedgerExtractionLimits:
     """The planner profile's own extraction limits, reused for the candidate ledger."""
 
-    max_atomic_excerpt_units: int
-    min_blocking_uncovered_run_units: int
-    max_uncovered_unit_fraction: float
     max_response_bytes: int
     # ``requirement_planner.language_fields.max_quote_characters`` in every mode: the bound of the
     # quote that backs an image number the rewrite states (``image_references``, one wire).
     image_reference_max_quote_characters: int
     # The same bound under ``required`` only, else None.
-    # When set, the candidate extraction asks for the language fields (prompt V23) and the
+    # When set, candidate extraction asks for V27's additional language fields and the
     # candidate ledger carries the same record the planner's ledger does.
     language_fields_max_quote_characters: int | None = None
 
@@ -319,17 +316,7 @@ def _provenance_record(provenance: PromptTemplateProvenance) -> dict[str, str]:
 
 
 def _value(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
-
-
-def _scripts(ledger: RequirementLedger) -> frozenset[str]:
-    names = (
-        unicodedata.name(char, "UNKNOWN SCRIPT").split(" ", 1)[0]
-        for item in ledger.requirements
-        for char in item.text
-        if char.isalpha()
-    )
-    return frozenset(names)
+    return unicodedata.normalize("NFC", text)
 
 
 def ledger_mismatch(original: RequirementLedger, candidate: RequirementLedger) -> str | None:
@@ -338,9 +325,9 @@ def ledger_mismatch(original: RequirementLedger, candidate: RequirementLedger) -
     Compared: status and verdict (both trusted and complete), the multiset of
     ``(kind, normalized value)`` over all requirements (COUNT and NEGATIVE values
     first, because they invert meaning), the multiset of ``(kind, value, binding
-    evidence, dependency targets)`` and the script set. Excluded: requirement IDs,
+    evidence, dependency targets)``. Excluded: requirement IDs,
     source locators, offsets and excerpt hashes, ledger and prompt IDs, planner attempts
-    and diagnostics. Values are NFKC-normalized, case-folded and whitespace-collapsed.
+    and diagnostics. Structured field identity uses NFC only; no script is inferred.
     """
     untrusted = _untrusted_ledger(original, candidate)
     if untrusted is not None:
@@ -352,8 +339,6 @@ def ledger_mismatch(original: RequirementLedger, candidate: RequirementLedger) -
         return "candidate_requirements_differ"
     if _bindings(original) != _bindings(candidate):
         return "candidate_binding_structure_differs"
-    if _scripts(original) != _scripts(candidate):
-        return "candidate_script_differs"
     return None
 
 
@@ -410,8 +395,8 @@ def ledger_additive_mismatch(
     missing), ``requirement_changed`` (one is missing while the same kind has a new value),
     ``identity_added`` or ``requirement_kind_not_addable`` (a new requirement of a kind
     outside the allowlist), the scope causes of ``_addition_scope_refusal``,
-    ``binding_changed`` (an original requirement lost or changed its dependency structure)
-    and ``script_changed``. Values are normalized as in ``ledger_mismatch``.
+    or ``binding_changed`` (an original requirement lost or changed its dependency
+    structure). Values use NFC as in ``ledger_mismatch``.
     """
     untrusted = _untrusted_ledger(original, candidate)
     if untrusted is not None:
@@ -445,8 +430,6 @@ def ledger_additive_mismatch(
         return scope
     if _bindings(original) - _bindings(candidate):
         return "binding_changed"
-    if _scripts(original) != _scripts(candidate):
-        return "script_changed"
     return None
 
 
@@ -605,7 +588,6 @@ def check_structured_edit_candidate(
     *,
     original: str,
     ledger: RequirementLedger,
-    max_atomic_excerpt_units: int,
     original_format: PromptFormat = PromptFormat.NATURAL_LANGUAGE,
 ) -> tuple[bool, str]:
     """The edit-side candidate check of the merged step: structured ledger equivalence only.
@@ -629,9 +611,7 @@ def check_structured_edit_candidate(
         )
     except ValueError:
         return False, "candidate_prompt_invalid"
-    structured = build_structured_requirement_ledger(
-        envelope, max_atomic_excerpt_units=max_atomic_excerpt_units
-    )
+    structured = build_structured_requirement_ledger(envelope)
     if structured.status is not LedgerStatus.COMPLETE:
         return False, "candidate_ledger_structured_incomplete"
     mismatch = ledger_mismatch(ledger, structured)
@@ -646,9 +626,6 @@ def candidate_ledger_from_reply(
     *,
     response_sha256: str,
     max_response_bytes: int,
-    max_atomic_excerpt_units: int,
-    min_blocking_uncovered_run_units: int,
-    max_uncovered_unit_fraction: float,
     provider_id: str,
     model_id: str,
     runtime_revision: str | None,
@@ -658,7 +635,7 @@ def candidate_ledger_from_reply(
     """The candidate ledger a model's planner-payload reply describes, or the closed refusal.
 
     The one reply-to-ledger path of the candidate check: the enhancer (generation) and the merged
-    edit rewrite check both call it, each with its own coverage tolerances. The returned ledger is
+    edit rewrite check both call it, carrying the model's coverage declarations. The ledger is
     not yet trusted; the caller compares it and ``ledger_mismatch`` or the edit rules refuse an
     untrusted one. ``language_fields_max_quote_characters`` is set exactly when the profile says
     ``language_fields.mode: required``: the extraction asked for the fields, a reply without them
@@ -681,11 +658,9 @@ def candidate_ledger_from_reply(
     if refuse_ignored_fields(
         payload, "required" if language_fields_max_quote_characters is not None else "off"
     ):
-        # Under ``off`` the candidate extraction asks for the v7 protocol: no field is kept.
+        # Off omits the optional language fields; v13 coverage declarations remain required.
         return None, "candidate_verification_invalid_json"
-    analysis = analyse_planner_reply(
-        envelope, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
-    )
+    analysis = analyse_planner_reply(envelope, payload)
     if analysis.outcome is PlannerAttemptOutcome.DOMAIN_FAILURE:
         # The reply's detail overran a protocol bound: it cannot be recorded, so it is refused.
         return None, "candidate_ledger_invalid"
@@ -706,9 +681,6 @@ def candidate_ledger_from_reply(
             extraction_method=method,
             provider_id=provider_id,
             attempts=(attempt,),
-            max_atomic_excerpt_units=max_atomic_excerpt_units,
-            min_blocking_uncovered_run_units=min_blocking_uncovered_run_units,
-            max_uncovered_unit_fraction=max_uncovered_unit_fraction,
             # T-LEDGER-FOLD: a prompt-enhancement candidate describes an image to generate.
             edit_instruction=False,
             order_verdicts=None,
@@ -1003,9 +975,6 @@ class PromptEnhancer:
             None
             if planner is None
             else LedgerExtractionLimits(
-                max_atomic_excerpt_units=planner.max_atomic_excerpt_units,
-                min_blocking_uncovered_run_units=planner.min_blocking_uncovered_run_units,
-                max_uncovered_unit_fraction=planner.max_uncovered_unit_fraction,
                 max_response_bytes=planner.max_response_bytes,
                 image_reference_max_quote_characters=planner.language_fields.max_quote_characters,
                 language_fields_max_quote_characters=(
@@ -2073,9 +2042,7 @@ class PromptEnhancer:
             )
         except ValueError:
             return None, "candidate_prompt_invalid"
-        structured = build_structured_requirement_ledger(
-            envelope, max_atomic_excerpt_units=limits.max_atomic_excerpt_units
-        )
+        structured = build_structured_requirement_ledger(envelope)
         if structured.status is LedgerStatus.COMPLETE:
             return structured, ""
         if structured_only:
@@ -2087,7 +2054,6 @@ class PromptEnhancer:
             source_image=None,
             attempt=PlannerAttemptKind.NORMAL,
             previous_content=None,
-            max_atomic_excerpt_units=limits.max_atomic_excerpt_units,
             language_fields=limits.language_fields_max_quote_characters is not None,
         )
         lineage["verification_calls"] = ENHANCER_LEDGER_CALLS
@@ -2126,9 +2092,6 @@ class PromptEnhancer:
             raw.content,
             response_sha256=raw.sha256,
             max_response_bytes=limits.max_response_bytes,
-            max_atomic_excerpt_units=limits.max_atomic_excerpt_units,
-            min_blocking_uncovered_run_units=limits.min_blocking_uncovered_run_units,
-            max_uncovered_unit_fraction=limits.max_uncovered_unit_fraction,
             provider_id=provider_id,
             model_id=model_id,
             runtime_revision=runtime_revision,

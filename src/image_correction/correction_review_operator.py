@@ -398,7 +398,6 @@ def _relative_count_sources(
             vlm_identity_sha256=translator,
             owner_run_id=concept_owner,
             timeout_seconds=concept_timeout,
-            copy_max_distance=sam_counter.concept_copy_max_distance,
             verbatim_languages=frozenset(sam_counter.verbatim_languages),
             allow_cloud=allow_cloud,
             original_prompt_sha256=original_prompt_sha256,

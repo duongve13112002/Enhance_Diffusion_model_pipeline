@@ -576,12 +576,129 @@ All six C56 integration nodes pass; per-node run/status is in `.tmp/c34-integrat
 - **What the next agent must do:** PM stages the three content-resolved files, merges A1, routes INT-C34-01–09 and remaining indexed failures, then verifies only affected deltas before acceptance.
 - **What must not be repeated:** no prose-keyed tables, quote defaults, compatibility arguments, gate relaxation, qualification/digest repinning, broad rerun, denied termination/cleanup retry or stale-PID kill.
 
-## Worker completion
+## Worker completion — A2 merge (historical)
 
 - [x] Changes: five HEAD conflict hunks resolved; explicit count/quote callers and pure constructor/root/keyword seams fixed across 27 Python files; no runtime/profile edit.
 - [x] Checks: failed union retained with exact counts; final deltas 192 and 12 passed; all six C56 integration nodes pass; three mutants killed; Ruff/diff/actual-marker checks pass.
 - [x] Cleanup: foreground commands exited; 15,473 scratch entries removed; small verified archive retained; 18 protected/refused/redirect cases recorded without retry or traversal.
 - [x] Remaining: A1 merge and cross-owner fixture/evidence migrations; indexed union failures and 18 cleanup cases need PM handling; Git staging/merge commit belongs to PM.
+
+## A1 merge continuation — R-261 (2026-11-09)
+
+PM waived Step 0 after A2 merge commit `36bc15bf`. Scope: resolve the five named A1 conflict files, preserve strict structured evidence/model authority and frozen pins, then produce an exact disjoint routing inventory from the prior 230 failure-location groups. No source/profile/qualification edits are planned. Configuration impact: **None for this worker delta**, because changes are test-fixture contracts and routing metadata; the incoming A1 merge changes committed profiles, so its configs-consumer selection is required. Do not rerun the old union.
+
+Research: read both conflict sides, current fixture constructors and historical identity witnesses, and completed canonical recall build/search (`628 629 630 merge strict profile digest retirement`). Git index remains PM-owned. Five files are unmerged; A1 changed 31 configuration/example paths plus `configs/README.md`. Values pinned by either parent remain evidence, not targets to regenerate.
+
+Step A1.1 — resolve conflicts using A1's current wire/authority shape and explicit structured fields/quotes; preserve both historical identity witnesses without changing their hashes.
+Step A1.1 finish — syntax/import/caller checks and the real-marker inventory must be clean; incompatible frozen identity pins must remain visible failures rather than be repinned.
+
+Step A1.2 — route each archived failure location by an explicit module-owner catalogue and give each affected test file one editing owner; record cross-owner reproduction dependencies separately.
+Step A1.2 finish — verified all 230 groups / 1,316 events assigned once, all 98 current test files AST-parsed and assigned once, and four runnable file lists pairwise disjoint; INT-C34-01–09 each has one owner.
+
+### Resolved hunks and callers
+
+| File | Hunks | Chosen contract and disposition |
+|---|---:|---|
+| `tests/unit/test_auto_reference_off_golden.py` | 10 | HEAD's nine current pins unchanged; A1 historical identity witness retained. Compose A2 archived-field restoration with `retired_a1_payload` only for historical artifact reconstruction. No retired settings re-enter runtime constructors. Frozen pin mismatches remain visible. |
+| `tests/unit/test_generation_keyword_scripts.py` | 1 | A1 model-authority fixture shape replaces the retired script-vocabulary/grammar shortcuts; only explicitly structured admission evidence remains. |
+| `tests/unit/test_knowledge_curator_review.py` | 1 | Keep HEAD's explicit ledger helper and A1's labelled transfer service; both imports have real callers. Replace obsolete invalid attempt-count 11 with -1 and add an explicit profile override accepting 11. |
+| `tests/unit/test_merged_vlm_plan_authority.py` | 1 | A1 wire/authority wins: structured tags cannot shortcut the model, missing model plans refuse, and coverage/atomic/nonvisual declarations are explicit. No compatibility arguments. |
+| `tests/unit/test_prompt_enhancement_modes.py` | 1 | A1 planner payload fixture, explicit all-entity answers by segment ID. Move the negative-comparison case out of that all-entity helper into explicit entity/negative declarations with polarity, quote and dependency ID. No vocabulary or excerpt-default quote. |
+
+Caller inventory: 12 actual direct-import test files plus the five resolved files (17 total), stored in evidence `selection.json` and `caller-references.txt`. A thirteenth textual reference in `test_qwen_prompt_preflight.py:400` is a comment, not an import. No changes to their source modules, profiles, qualification reports, stamps or hash values. Five paths remain `UU` in the Git index because staging belongs to the PM.
+
+### Research evidence — A1 continuation
+
+| Question | Primary evidence | Result |
+|---|---|---|
+| Which wire/authority shape survives? | Both index parents and current `merged_vlm_contract.py`, `requirement_ledger.py`, `prompt_enhancement.py`; conflict choices archived in `resolved-hunks.json` | A1's model-first payload shape plus explicit structured fixtures; no retired compiler authority. |
+| What makes the negative fixture valid? | `requirement_ledger.py:1232` polarity field, dependent-kind contract, and real Pydantic 2.13 validation | Wire polarity is `negative`; the negative item needs its entity participant. Explicit quote `no` is supplied by the fixture. |
+| Are pins preserved? | AST comparison of HEAD and resolved `EXPECTED_PROFILE_DIGESTS` in `final-inventory.json` | All nine values equal; actual identity failures are reported, not repinned. |
+| Why does attempt count 11 pass? | Current configured pin-attempt policy and the failing old invalid-case regression | The source ceiling was retired. Existing zero/type/path refusals stay; -1 is invalid, 11 is accepted as an explicit profile value. Final curator file: 68 passed. |
+| What is a routing owner? | Archived location paths and test module identities; explicit `owner-map.json` catalogue | No inference from exception prose. 21 location groups have cross-owner test dependencies; dependencies do not create duplicate file-edit ownership. |
+
+### Configuration audit — A1 continuation
+
+Configuration impact remains **None for this worker's runtime surface**: only five test files and this task document changed. The incoming A1 profile migration is separately owned by A1; its validity is not certified by conflict resolution.
+
+| Surface / retained literal | Classification | Config / override / refusal evidence | Disposition |
+|---|---|---|---|
+| Runtime services, provider/model routes, resource budgets, defaults and limits | No new or changed worker runtime value | No runtime/profile edit; new-key override and missing-field tests are inapplicable for this delta | No new configurable surface. Existing integration failures remain open. |
+| Structured fixture kinds, coverage fields, quote, participant IDs | `test-only` | Explicit negative comparison passes; old all-entity misuse failed before replacement. No text-keyed answers or inferred quote. | Pass. |
+| Attempt-count 11 and invalid -1 | `test-only` exercising existing validated profile configuration | Final curator regression file: 68 passed, including override above retired ceiling and invalid refusal | Pass; no source ceiling restored. |
+| Nine existing current profile pins and A1 historical artifact identities | `artifact-bound` | HEAD-to-resolved AST comparison passes; real digest assertions still fail on integrated profile bytes | Values preserved; integration evidence migration remains for PM/owner review. |
+| Routing catalogue, owner IDs and node lists | `test-only` workflow metadata | 230/230 groups, 1,316 events, 98/98 files, AST validation, disjoint file ownership | Pass under the documented routing-format assumption below. |
+
+### Checks and exact commands — A1 continuation
+
+All execution was foreground, canonical project Python, `-B`, no user site, worktree `src` on `PYTHONPATH`, absolute worktree scratch/TEMP/TMP, `ANTHROPIC_BASE_URL` unset, and at most two pytest workers. Origin was asserted before testing. No provider, network, GPU, install or Git-write command ran.
+
+Canonical command prefix: `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B D:/Project_github/Enhance_Diffusion_model_pipeline/tools/agent-workflow/test_slot.py -- D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B -I .tmp/c34-integration-a1/run_tests.py`. Executed arguments were `--label LABEL --selection .tmp/c34-integration-a1/LABEL-selected.txt --workers 2 --maxfail N`; labels/N were `conflict/0`, `mandatory/0`, `profiles/10`, `delta/0`, `delta2/0`, `delta3/0`. Every expanded pytest argv, owned controller/child PID, duration and exit code is retained in the corresponding process JSON. Working directory is this task's worktree.
+
+| Check | Actual result / scope |
+|---|---|
+| `conflict` (unit / labelled mock contracts) | 17 files: **817 passed, 133 failed** in 302.01 s. Five-file breakdown: golden 2 pass/60 fail; scripts 11 pass; curator 66 pass/1 fail; merged authority 13 pass; enhancement 38 pass/1 fail. Failures retained, not hidden. |
+| `mandatory` (unit/config/artifact) | **755 passed, 2 skipped**, 2 warnings, 194.39 s. Includes `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth` and all seven selected pin suites. Skips: POSIX mode bits and unavailable symbolic-link privilege. |
+| `profiles` (configs-consumer selection) | 384 additional disjoint files selected because incoming A1 changed profiles. Fail-fast result: **1,508 passed, 18 failed, 2 errors, 1 skipped**, 4 warnings, 260.39 s. Xdist stopped after its failure threshold; collection error appears twice in console and once in deduplicated JUnit. Remaining nodes are `not_run`, not a passing sweep. |
+| Enhancement delta | Full file first gave 38 pass/1 fail (own invalid polarity enum); corrected enum then exposed missing dependent entity (1 fail). Final explicit entity/negative payload node **1 passed**, command elapsed 6.61 s. The other 38 cases were unchanged. Both failed attempts remain archived. |
+| Curator final delta | Canonical limiter then canonical Python `-B -X faulthandler -m pytest -q -n 2 -p no:cacheprovider -o pythonpath=<worktree>/src --basetemp=<worktree>/.tmp/c34-integration-a1-final/curator-temp --tb=short --junitxml=<worktree>/.tmp/c34-integration-a1-final/curator.xml @<worktree>/.tmp/c34-integration-a1-final/selection.txt`: **68 passed** in 31.46 s. Selection is the whole curator test file. |
+| Ruff check | `python -B -m ruff check` on all five, then each changed delta: exact output `All checks passed!`. |
+| Ruff final format | `python -B -m ruff format --check` on all five: exact result line **`5 files already formatted`**, exit 0. Final invocation also emitted `warning: Failed to write cache file` with `Access is denied. (os error 5)` for `.tmp/c34-integration-a1-final/ruff-cache/0.16.7/7757405054729031424`; concurrent Ruff calls shared that cache. No retry. |
+| Diff / markers / pins | `git diff --check`: exit 0. Actual conflict marker query `^(<<<<<<<\|>>>>>>>\|=======$)` empty over requested roots. PM's broader prefix query still matches **152 historical separator lines under tasks/**; preserved reports were not rewritten to manufacture empty output. Nine HEAD pins unchanged. |
+| Mutants / broad reruns / live checks | New mutants `not_run`: this continuation changes fixture contracts, not runtime decisions. Prior three mutation results remain historical evidence and were not replayed on unchanged targets. Old 184-file union, unrestricted A1 source-import union, remaining interrupted profile nodes and live checks `not_run`: PM requested targeted deltas/no broad repeat and prohibited live/network/GPU work. |
+
+Final Ruff formatter output, verbatim:
+
+```text
+warning: Failed to write cache file `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-afix-c34/.tmp/c34-integration-a1-final/ruff-cache\0.16.7\7757405054729031424`: Access is denied. (os error 5)
+5 files already formatted
+```
+
+Red-proof list: the original merged negative comparison returned `candidate_requirements_differ` because its helper declared entity; the explicit model negative fixture now passes. The old curator invalid case accepted 11; its corrected invalid -1 case plus an explicit above-ten override now pass. Frozen golden pin failures remain unaltered evidence. No regression was suppressed or qualification artifact regenerated.
+
+### Routing and retained evidence
+
+Required output: `.tmp/c34-integration/routing.md`; machine-readable companion `routing.json`; runnable disjoint lists `A1-tests.txt`, `A2-tests.txt`, `C34-tests.txt`, `C56-tests.txt` in the same directory.
+
+| Owner | Historical groups | Events | Exclusive test files | Existing INT leads |
+|---|---:|---:|---:|---|
+| A1 | 62 | 302 | 21 | 02 |
+| A2 | 136 | 756 | 56 | 04, 05, 07 |
+| C34 | 17 | 44 | 16 | 08 |
+| C56 | 15 | 214 | 5 | 01, 03, 06, 09 |
+
+All group causes are explicitly **guesses** based on failing modules. The historical groups predate A1 and include already-fixed seams; they are not 230 proven current defects. Routing-format assumption: group ownership follows the failing module, while exclusive test-file editing follows the module tested; 21 groups therefore record cross-owner reproduction dependencies separately. The attempted asynchronous clarification was blocked by the PreToolUse exact-role allowlist, so no tool retry was made. The informational clock tool was likewise refused; neither refusal blocked the code work. PM should confirm this format when dispatching owners.
+
+New evidence archive `.tmp/c34-integration/a1-evidence.zip`: 49 verified members, 5,571,932 bytes, SHA-256 `1961de4be38cf80ebbac21b349839ec3f69becbc79fb62a6090238a507c0d560`. Includes commands, selections, full failed logs/JUnit, routing catalogue, hunk decisions and static inventory. Final curator delta is retained separately as `a1-final-curator.log` / `.xml`; neither earlier archive was overwritten.
+
+A later optional archive-log inspection using PowerShell `Add-Type` was blocked by PreToolUse: the guard could not identify what that code might write. No alternate inspection or retry followed. The earlier Python archive CRC/member/byte verification and manifest had already completed; the optional reinspection is `not_run`.
+
+Cleanup: all foreground test commands exited naturally; no termination command ran in this continuation. Main scratch removed **3,602 entries**, final delta scratch removed **7 entries**, with no link traversal. One final Ruff-cache subtree remains untouched because of its recorded write refusal; see `a1-final-cleanup.json`. Older 18 protected/refused/redirect cleanup cases were not retried or traversed.
+
+Lessons for PM: construct dependent model fixtures from the current wire schema before asserting semantic outcomes; the incorrect `negated` enum and missing participant caused two avoidable own failures. Give concurrent static tools separate cache paths or disable their caches; the shared Ruff cache caused a write warning. No source fallback or relaxed validation was used to fix either issue.
+
+## Completion report — A1 merge
+
+- **Current status:** REVIEWING — five content conflicts and two pure fixture seams resolved; routing complete; integrated branch still has real failed checks and is not accepted.
+- **What was already done:** 14 hunks resolved; strict model/structured evidence retained; nine HEAD pins unchanged; mandatory 755 pass/2 skip; final authority/script tests pass, curator 68 pass, explicit negative delta 1 pass; all 230 historical groups and 98 files routed exactly once.
+- **What the next agent must do:** PM stages/commits the five `UU` paths, confirms routing-file ownership format, then dispatches owner deltas from `routing.md` and current failed logs. Review profile/evidence identity mismatches without repinning to pass; complete interrupted affected checks after fixes. Handle retained cache and historical cleanup cases with the PM's permissions.
+- **What must not be repeated:** no old union rerun, prose-keyed table, implicit quote, compatibility constructor, source ceiling, gate relaxation, pin/stamp regeneration, refused-tool/cache retry or stale-PID termination.
+
+## Handoff — A1 merge
+
+Authoritative context is the preceding completion report and the routing artefacts. Git remains `r3-audit-int` mid-merge; the worker performed no index/staging/commit operation. No source/config/profile change was added by this continuation.
+
+- **Current status:** REVIEWING; conflict contents resolved, integration tests still failing.
+- **What was already done:** strict 14-hunk resolution, exact disjoint routing and targeted verification/evidence preservation.
+- **What the next agent must do:** PM handles Git and owner fix-round dispatch; owners reproduce only their affected deltas and dependencies.
+- **What must not be repeated:** broad replay, implicit semantics/defaults, evidence repinning or refused operations.
+
+## Worker completion
+
+- [x] Changes: five conflict files resolved; explicit negative payload and pin-attempt override regressions repaired; task and exact routing artefacts written; source/profile/pins untouched.
+- [x] Checks: 17-file baseline failures retained; mandatory 755 pass/2 skip; bounded profile result 1,508 pass/18 fail/2 error/1 skip; final curator 68 pass and negative node 1 pass; Ruff/diff and true-marker checks pass with the documented cache warning.
+- [x] Cleanup: all started test commands ended; 3,609 scratch entries removed without links; verified evidence retained; one refused cache subtree and historical cleanup cases left explicitly recorded.
+- [x] Remaining: PM staging/commit, routing-format confirmation and owner fixes for failed integration checks; interrupted profile nodes are not_run; no claim of integration acceptance.
 
 ## Agent brief footer (append verbatim to every brief; dec. 183)
 

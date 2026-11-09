@@ -7,7 +7,6 @@ import hashlib
 import json
 import math
 import os
-import re
 import stat
 import threading
 import time
@@ -73,7 +72,6 @@ IMPLEMENTED_LEXICAL_BACKEND = "sqlite_fts5"
 IMPLEMENTED_DENSE_BACKEND = "exact_cosine"
 IMPLEMENTED_FUSION_ALGORITHM = "weighted_sum_v1"
 
-_TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 _SQLITE_PROGRESS_OPCODES = 1_000
 _SNAPSHOT_VERIFY_CHUNK_BYTES = 1_048_576
 
@@ -971,24 +969,23 @@ class HybridReferenceRetriever:
 
 
 def lexical_match_expression(query_text: str, form: str) -> str | None:
-    """The FTS5 MATCH expression for a query, or ``None`` when it has no word token.
+    """Execute one model-derived query as an opaque FTS phrase, never as prose tokens.
 
-    Every token is a double-quoted string of letters and digits only (``_TOKEN``), so FTS5
-    operators such as NOT, NEAR or a column filter in the query are matched as plain words.
-    The query is NFC-normalized first; an NFD query would otherwise split at its marks.
+    Quote escaping is query-language serialization, not a linguistic decision. Candidate
+    retrieval does not attest intent or reference identity.
     """
 
     text = unicodedata.normalize("NFC", query_text)
-    tokens = tuple(dict.fromkeys(item.casefold() for item in _TOKEN.findall(text)))
-    if not tokens:
+    if not text.strip():
         return None
-    exact = " OR ".join(f'"{token}"' for token in tokens)
+    if form not in LEXICAL_FORM_COLUMNS:
+        raise ValueError("unknown lexical snapshot form")
+    exact = '"' + text.replace('"', '""') + '"'
     if form == "unicode61_v1":
         return exact
-    folded_tokens = tuple(dict.fromkeys(fold_lexical_text(token) for token in tokens))
-    folded = " OR ".join(f'"{token}"' for token in folded_tokens if token)
-    expression = f"{{searchable_text}} : ({exact})"
-    return f"{expression} OR {{searchable_folded}} : ({folded})" if folded else expression
+    # Both configured snapshot columns remain queryable, using the same intact model field.
+    # The stored shadow format is an artifact compatibility detail; the prompt is never folded.
+    return f"{{searchable_text searchable_folded}} : ({exact})"
 
 
 def _lexical_row(record: RetrievalRecord, form: str) -> tuple[str, ...]:

@@ -32,7 +32,7 @@ from tests.unit import test_knowledge_api as api_fixture
 
 KEY = "test-owned-dummy-concept-key-" + "e" * 16
 HEADERS = {"Authorization": f"Bearer {KEY}"}
-BODY = {"contract_version": "concept-retrieval-v2", "job_id": "job-1", "text": "a bowl of pho"}
+BODY = {"contract_version": "concept-retrieval-v3", "job_id": "job-1", "text": "a bowl of pho"}
 
 
 class RecordingConcepts:

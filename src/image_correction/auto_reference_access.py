@@ -45,6 +45,7 @@ from image_correction.wait_limits import bounded_wait
 
 if TYPE_CHECKING:
     from image_correction.correction_jobs import AutoReferenceLease, AutoReferenceUse
+    from image_correction.deterministic_composite import RestoreResample
     from image_correction.editor_contracts import ImageDescriptor, ImagePayload
     from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
 
@@ -68,23 +69,35 @@ class AutoReferenceBlob:
 
 @dataclass(frozen=True, slots=True)
 class ReferenceTransform:
-    algorithm: Literal["lanczos", "bicubic"]
+    algorithm: Literal["lanczos", "bicubic", "composite_source"]
     width: int
     height: int
     max_decode_pixels: int
     png_compress_level: int
     sha256: str
+    composite_source_resample: RestoreResample | None
 
     def __post_init__(self) -> None:
+        _validate_transform_filter(self.algorithm, self.composite_source_resample)
         if (
-            self.algorithm not in {"lanczos", "bicubic"}
-            or any(
+            any(
                 type(value) is not int or value <= 0
                 for value in (self.width, self.height, self.max_decode_pixels)
             )
+            or type(self.png_compress_level) is not int
             or not 0 <= self.png_compress_level <= 9
         ):
             raise ValueError("automatic reference transform provenance is invalid")
+
+
+def _validate_transform_filter(algorithm: str, resample: RestoreResample | None) -> None:
+    from image_correction.deterministic_composite import RESTORE_RESAMPLE_FILTERS
+
+    if algorithm == "composite_source":
+        if type(resample) is not str or resample not in RESTORE_RESAMPLE_FILTERS:
+            raise ValueError("composite source transform requires its configured resample filter")
+    elif algorithm not in {"lanczos", "bicubic"} or resample is not None:
+        raise ValueError("named reference transforms require a null composite source filter")
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,6 +306,7 @@ def _read(image: AutomaticReferenceImage) -> bytes:
                 height=transform.height,
                 max_decode_pixels=transform.max_decode_pixels,
                 png_compress_level=transform.png_compress_level,
+                composite_source_resample=transform.composite_source_resample,
             )
         except Exception:
             raise AutoReferenceRevokedError("automatic reference transform failed") from None
@@ -590,31 +604,39 @@ def validate_transport_release(validate_destination: Callable[[], None] | None =
 def _transform(
     data: bytes,
     *,
-    algorithm: Literal["lanczos", "bicubic"],
+    algorithm: Literal["lanczos", "bicubic", "composite_source"],
     width: int,
     height: int,
     max_decode_pixels: int,
     png_compress_level: int,
+    composite_source_resample: RestoreResample | None,
 ) -> bytes:
     from image_correction.deterministic_composite import canonical_rgba8, downscaled_png
     from image_correction.reference_downscale import downscale_reference_png
 
+    _validate_transform_filter(algorithm, composite_source_resample)
     target = (width, height)
     if algorithm == "lanczos":
         return downscale_reference_png(data, target, max_decode_pixels=max_decode_pixels)
     decoded = canonical_rgba8(data, max_image_pixels=max_decode_pixels, role="source")
-    return downscaled_png(decoded, target, png_compress_level)
+    # Bicubic is the explicitly named legacy method; composite source uses its profile filter.
+    source_resample: RestoreResample = "bicubic"
+    if algorithm == "composite_source":
+        assert composite_source_resample is not None
+        source_resample = composite_source_resample
+    return downscaled_png(decoded, target, png_compress_level, source_resample=source_resample)
 
 
 def transformed_reference(
     original: AutomaticReferenceImage,
     *,
     image_id: str,
-    algorithm: Literal["lanczos", "bicubic"],
+    algorithm: Literal["lanczos", "bicubic", "composite_source"],
     width: int,
     height: int,
     max_decode_pixels: int,
     png_compress_level: int,
+    composite_source_resample: RestoreResample | None,
 ) -> AutomaticReferenceImage:
     """Derive a downscaled PNG carrier inside the access layer; its bytes never escape.
 
@@ -638,6 +660,7 @@ def transformed_reference(
         height=height,
         max_decode_pixels=max_decode_pixels,
         png_compress_level=png_compress_level,
+        composite_source_resample=composite_source_resample,
     )
     digest = hashlib.sha256(derived).hexdigest()
     byte_count = len(derived)
@@ -651,7 +674,13 @@ def transformed_reference(
         byte_count=byte_count,
     )
     step = ReferenceTransform(
-        algorithm, width, height, max_decode_pixels, png_compress_level, digest
+        algorithm,
+        width,
+        height,
+        max_decode_pixels,
+        png_compress_level,
+        digest,
+        composite_source_resample,
     )
     result = replace(original, descriptor=descriptor, transforms=(*original.transforms, step))
     scope.registry.register_auto_reference_transform(scope.use, original, result)

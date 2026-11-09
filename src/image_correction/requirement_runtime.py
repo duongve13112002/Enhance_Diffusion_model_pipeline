@@ -52,7 +52,6 @@ from image_correction.claude_requirement_provider import (
 )
 from image_correction.claude_runtime import claude_stage_client_from_settings
 from image_correction.claude_settings import ArmLimits
-from image_correction.concept_retrieval_client import KnowledgeConceptClient
 from image_correction.config import (
     ImageReaderSettings,
     PlacementPlanningSettings,
@@ -76,11 +75,8 @@ from image_correction.gemini_flash_lite_planner import (
 )
 from image_correction.gemini_requirement_provider import GeminiLedgerPlannerProvider
 from image_correction.language_fields import verify_authority_entries
-from image_correction.merged_concept_source import KnowledgeConceptSource
-from image_correction.merged_vlm_contract import MergedVlmLimits
 from image_correction.merged_vlm_edit import MergedEditPlanner
 from image_correction.merged_vlm_service import (
-    MergedConceptSource,
     MergedEscalationRoute,
     MergedPlanningLimits,
     MergedTarget,
@@ -150,11 +146,8 @@ class RequirementAuditRuntime:
     auditor: QwenAuditService
     gemini_call_ledger: GeminiCallLedger
     claude_call_ledger: ClaudeCallLedger | None = field(repr=False, default=None)
-    # R3-MERGED-VLM (mode on): the one merged service and the concept source (the knowledge client
-    # built from ``merged_vlm.concepts``, or an injected one), shared with the generation stages
-    # so both use one planner-stage lease and one concept source.
+    # The merged intent service shares the configured planner-stage lease with generation.
     merged_service: MergedVlmService | None = field(repr=False, default=None)
-    merged_concept_source: MergedConceptSource | None = field(repr=False, default=None)
     # T-LANG-MODEL-FIRST: the operator paths' second reader (reviewed fork, relation envelope). It
     # leases the profile's configured VLM client, the same one the keyword negation judge leases;
     # None unless ``language_fields.reviewed_second_reader.mode`` is ``judge``.
@@ -258,7 +251,6 @@ def requirement_audit_runtime_from_settings(
     secret_loader: SecretLoader | None = None,
     pre_review_check: Callable[[AuditPlan, CorrectionGateInvocation], bool | str] | None = None,
     auto_reference_client_factory: Callable[[], AutoReferenceKnowledgeClient] | None = None,
-    merged_concept_source: MergedConceptSource | None = None,
     merged_target: MergedTarget | None = None,
     merged_transport: MergedVlmTransport | None = None,
     region_replan: RegionReplanHook | None = None,
@@ -271,12 +263,9 @@ def requirement_audit_runtime_from_settings(
     callers omit it: a managed profile owns an inert supervisor pool, while an
     external profile opens one configured HTTPS client per leased request.
 
-    ``merged_vlm.mode: on`` replaces the planner call by one merged call (R3-MERGED-VLM): it
-    needs the edit prompt target and a concept source, and is refused without them (no empty
-    source, no silent ``off``). Production composes the knowledge-service source from
-    ``merged_vlm.concepts`` (the key is read per retrieval, never at construction); a supplied
-    ``merged_concept_source`` is a test or embedding seam. ``merged_transport`` is a test seam;
-    production leases the planner-stage Qwen client.
+    ``merged_vlm.mode: on`` replaces the planner call by one merged intent call before reference
+    retrieval. The edit prompt target is required. ``merged_transport`` is a test seam;
+    production leases the configured planner-stage Qwen client.
     """
 
     if not isinstance(resolved, ResolvedRuntimeSettings):
@@ -290,12 +279,8 @@ def requirement_audit_runtime_from_settings(
     if not planner_settings.enabled:
         raise ValueError("requirement planning is disabled")
     merged_on = settings.merged_vlm is not None and settings.merged_vlm.mode == "on"
-    if merged_on and merged_concept_source is None:
-        merged_concept_source = merged_concept_source_from_settings(resolved)
     if merged_on:
-        require_merged_inputs(
-            planner_settings.chain_kinds, merged_concept_source, merged_target, "edit"
-        )
+        require_merged_inputs(planner_settings.chain_kinds, merged_target, "edit")
     # Decision 322: the planner fallback executes one reserved logical call, so a larger
     # configured count is refused before any effect (one-shot runs skip the correction service).
     if settings.correction is not None:
@@ -464,7 +449,7 @@ def requirement_audit_runtime_from_settings(
     merged_service: MergedVlmService | None = None
     if merged_on:
         assert settings.merged_vlm is not None
-        assert merged_concept_source is not None and merged_target is not None
+        assert merged_target is not None
         merged_service = MergedVlmService(
             transport=merged_transport
             or QwenMergedTransport(
@@ -491,7 +476,6 @@ def requirement_audit_runtime_from_settings(
         )
         merged_step = MergedEditPlanner(
             service=merged_service,
-            concepts=merged_concept_source,
             target=merged_target,
             leak_min_span_bytes=settings.merged_vlm.reference_leak_min_span_bytes,
             candidate_check=settings.merged_vlm.candidate_check,
@@ -673,7 +657,6 @@ def requirement_audit_runtime_from_settings(
         gemini_call_ledger=ledger,
         claude_call_ledger=claude_ledger,
         merged_service=merged_service,
-        merged_concept_source=merged_concept_source if merged_on else None,
         second_reader=second_reader,
         image_reader=image_reader,
         model_text_reader=model_text_reader,
@@ -976,42 +959,8 @@ def _configured_text_reader(
     )
 
 
-def merged_concept_source_from_settings(
-    resolved: ResolvedRuntimeSettings,
-) -> KnowledgeConceptSource:
-    """The product concept source of a ``merged_vlm.mode: on`` profile (inert until a retrieval).
-
-    The credential and the CA bundle are resolved inside each retrieval, so assembly reads no
-    secret; a missing or unreadable one yields no concepts for that job (``client_unavailable``).
-    """
-
-    merged = resolved.settings.merged_vlm
-    if merged is None or merged.concepts is None:
-        raise ValueError("merged_vlm.concepts is required for the knowledge concept source")
-    concepts = merged.concepts
-
-    def configured_client() -> KnowledgeConceptClient:
-        secret = project_service_secret_loader(resolved).load(concepts.api_key_file)
-        return KnowledgeConceptClient(
-            concepts,
-            authorization=knowledge_bearer_authorization(secret),
-            ca_bundle=resolve_ca_bundle(
-                resolved.project_paths,
-                concepts.tls_ca_bundle_file,
-                forbidden_secret_root=resolved.service_credential_root,
-            ),
-        )
-
-    return KnowledgeConceptSource(
-        configured_client,
-        MergedVlmLimits.from_settings(merged),
-        deadline_seconds=concepts.retrieval_seconds,
-    )
-
-
 def require_merged_inputs(
     chain: tuple[str, ...],
-    source: MergedConceptSource | None,
     target: MergedTarget | None,
     path: str,
 ) -> None:
@@ -1019,15 +968,9 @@ def require_merged_inputs(
 
     The merged call replaces the planner chain, so any other chain member would be a setting that
     is silently ignored; the cloud step is the ``merged_vlm`` escalation role, not a chain
-    member. There is no empty concept
-    source and no silent fallback to ``off``.
+    member. Reference retrieval follows the configured model's intent reading.
     """
 
-    if source is None:
-        raise ValueError(
-            f"merged_vlm.mode on needs a concept source on the {path} path "
-            "(merged_vlm.concepts); there is no empty-source fallback"
-        )
     if target is None:
         raise ValueError(
             f"merged_vlm.mode on needs the {path} prompt target (family and prompt token budget)"

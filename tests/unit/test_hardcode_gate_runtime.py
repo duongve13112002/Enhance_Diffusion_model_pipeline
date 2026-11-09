@@ -10,7 +10,6 @@ from hypothesis import strategies as st
 
 from image_correction.config import PlannerChainMember
 from image_correction.count_source import ConceptBasis
-from image_correction.sam_count_route import concept_copies_entity, fold_letters
 from image_correction.test_ui.paid_surfaces import (
     PaidSurfaceUnreadableError,
     runtime_paid_providers,
@@ -28,14 +27,6 @@ def test_missing_tags_use_the_profile_language_set_without_an_english_default() 
         ConceptBasis(None, False, frozenset())
 
 
-def test_the_configured_copy_distance_is_not_clamped_for_short_words() -> None:
-    assert concept_copies_entity("a", "b", 1)
-    assert concept_copies_entity("ab", "cd", 2)
-    assert not concept_copies_entity("ab", "cd", 1)
-    with pytest.raises(ValueError, match="non-negative"):
-        concept_copies_entity("a", "b", -1)
-
-
 @pytest.mark.parametrize("letter", ["đ", "ø", "ł", "ħ", "ƶ", "й", "ΐ"])
 def test_named_bases_come_from_the_unicode_database(letter: str) -> None:
     name, separator, _ = unicodedata.name(letter).partition(" WITH ")
@@ -45,11 +36,6 @@ def test_named_bases_come_from_the_unicode_database(letter: str) -> None:
         except KeyError:
             expected = letter
         assert base_letter(letter) == expected
-
-
-@pytest.mark.parametrize("letter", ["œ", "æ", "ð", "þ", "ŋ", "\u0131"])
-def test_unsupported_transliterations_stay_as_written(letter: str) -> None:
-    assert fold_letters(letter) == letter
 
 
 @given(st.text(max_size=60))

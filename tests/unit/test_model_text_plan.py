@@ -127,6 +127,10 @@ def test_durable_policy_must_match_the_current_profile_without_calls(change):
     block = raw["requirement_planner"]["language_fields"]
     block["mode"] = "required"
     block["model_text_reader"].update(mode="judge", require_different_model=True)
+    raw["knowledge"]["index"]["transfer_reader"] = {
+        **block["model_text_reader"],
+        "max_envelope_bytes": raw["requirement_planner"]["max_response_bytes"],
+    }
     resolved = replace(resolved, settings=RuntimeSettings.model_validate(raw))
     planner = resolved.settings.requirement_planner
     configured = reader(ScriptedReader())

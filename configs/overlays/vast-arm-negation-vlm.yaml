@@ -5,7 +5,6 @@
 # `negation-judgement`). Not a runtime profile.
 merged_vlm:
   mode: "off"
-  concepts: null
 correction:
   references:
     negation_judgement:

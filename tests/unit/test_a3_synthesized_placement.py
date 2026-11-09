@@ -146,7 +146,8 @@ async def inherited(tmp_path, project_root, monkeypatch, request):
     # Acceptance compares the recorded planner model with the configured descriptor
     # identity (6dfcecb), so the double reports that canonical identity.
     transport = ScriptedPlacement(
-        reply=fixture.proposal.evidence.reply_payload,
+        # Labelled reply for the synthesized model subject, preserved in full.
+        reply={**fixture.proposal.evidence.reply_payload, "object": "a hat"},
         model=configured_planner_identity(resolved)[1],
     )
     stage = AutoReferenceStage(

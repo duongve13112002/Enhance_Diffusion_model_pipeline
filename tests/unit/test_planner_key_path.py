@@ -190,7 +190,7 @@ def wanted(original: PromptEnvelope, ledger: RequirementLedger) -> tuple[list[st
         ledger,
         original=original,
         planner_settings=PLANNER,
-        gate=keyword_gate(retrieval_settings(keyword_scripts=("latin", "han", "cyrillic"))),
+        gate=keyword_gate(retrieval_settings()),
         max_keywords=8,
     )
     texts = {item.id: item.text for item in ledger.requirements}

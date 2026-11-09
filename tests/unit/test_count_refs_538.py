@@ -53,7 +53,6 @@ Item = tuple[str, str, str, list[int] | None]
 PLANNER = required_planner(planner_profile())
 GATE = KeywordGate(
     max_characters=128,
-    scripts=frozenset(["latin", "han", "cyrillic", "greek", "arabic", "hebrew", "devanagari"]),
 )
 PHO = "Một bát phở bò nóng có hành lá, thịt tái và chanh, đặt trên bàn gỗ ở quán vỉa hè."
 # The gen-vn-02 ledger (scout report): kind, excerpt, change_kind, depends_on (item indexes).

@@ -88,7 +88,7 @@ def sam_route(**changes: Any) -> QualifiedCountRoute:
             QualifiedKind(kind, SAM_KIND_REVISIONS[kind], 32) for kind in SAM_KIND_REVISIONS
         ),
         language_sets=ENGLISH_SIGNATURES,
-        sam=QualifiedSam(IDENTITY, TRANSLATOR, 1, frozenset({"en"})),
+        sam=QualifiedSam(IDENTITY, TRANSLATOR, frozenset({"en"})),
     )
     return replace(qualified, **changes)
 
@@ -131,7 +131,6 @@ def sam_reader(
         concept_client=client,
         timeout_seconds=30.0,
         concept_timeout_seconds=30.0,
-        copy_max_distance=copy_max_distance,
         verbatim_languages=frozenset({"en"}),
     )
     return reader, double, concepts
@@ -220,11 +219,7 @@ async def test_a_clean_sam_count_of_the_concept_attests_the_total(
         (
             "other_identity",
             {},
-            {
-                "sam": QualifiedSam(
-                    replace(IDENTITY, max_count=16), TRANSLATOR, 1, frozenset({"en"})
-                )
-            },
+            {"sam": QualifiedSam(replace(IDENTITY, max_count=16), TRANSLATOR, frozenset({"en"}))},
         ),
         ("no_sam_identity", {}, {"sam": None}),
         # The qualification measured German only; the stored reading's planner tag is English.
@@ -259,7 +254,7 @@ async def test_a_converted_concept_attests_only_under_the_qualified_translator(
         reader, _sam, concepts = sam_reader(phrase="fruit")
         languages = FRENCH["languages"]
         qualification = sam_route(
-            sam=QualifiedSam(IDENTITY, translator, 1, frozenset({"en"})),
+            sam=QualifiedSam(IDENTITY, translator, frozenset({"en"})),
             language_sets=FRENCH["language_sets"],
         )
         store, final = await run_route(
@@ -289,12 +284,12 @@ def _row(entity: str, text: str, languages: tuple[str, ...] = ("en",)) -> CountR
         ("apples", "2 apples", "en", "apples", None),
         # The planner tagged this prompt French, so the concept is converted, not copied.
         ("pommes", "2 pommes", "fr", "apples", None),
-        # A French change cannot be English: an untranslated copy is refused before SAM.
-        ("tasses", "supprime 4 tasses", "fr", "tassels", "sam_concept_untranslated"),
-        ("huevos", "añade 2 huevos más", "es", "huevos", "sam_concept_untranslated"),
+        # The model decides the conversion, regardless of spelling similarity.
+        ("tasses", "supprime 4 tasses", "fr", "tassels", None),
+        ("huevos", "añade 2 huevos más", "es", "huevos", None),
     ],
 )
-def test_the_production_reader_applies_the_copy_guard_before_sam(
+def test_the_production_reader_executes_the_bound_model_concept(
     entity: str, text: str, tag: str, phrase: str, refused: str | None
 ) -> None:
     source = image_payload("source", ImageRole.SOURCE, SOURCE_PNG)
@@ -316,7 +311,6 @@ def test_the_production_reader_applies_the_copy_guard_before_sam(
         concept_client=client,
         timeout_seconds=30.0,
         concept_timeout_seconds=30.0,
-        copy_max_distance=1,
         verbatim_languages=frozenset({"en"}),
     )
     row = _row(entity, text, (tag,))
@@ -370,7 +364,7 @@ def _french_reading(phrase: str) -> tuple[Any, SamRouteReading]:
         vlm_identity_sha256=TRANSLATOR,
         owner_run_id="run-1",
         timeout_seconds=30.0,
-        copy_max_distance=None,  # a reader that skipped the guard
+        # a reader that skipped the guard
         verbatim_languages=frozenset({"en"}),
     )
 
@@ -400,16 +394,15 @@ def _french_reading(phrase: str) -> tuple[Any, SamRouteReading]:
 
 
 @pytest.mark.parametrize(
-    ("phrase", "guard", "attests"),
+    "phrase",
     [
-        ("tasses", 1, False),  # an untranslated copy: F4 re-applies the guard
-        ("tassels", 1, False),
-        ("tasses", None, True),  # a route qualified before the guard reads it as before
-        ("cups", 1, True),
+        "tasses",
+        "tassels",
+        "cups",
     ],
 )
-def test_f4_re_applies_the_copy_guard_to_a_sam_reading(
-    phrase: str, guard: int | None, attests: bool
+def test_f4_keeps_bound_model_concepts_without_a_spelling_veto(
+    phrase: str,
 ) -> None:
     from types import SimpleNamespace
 
@@ -422,9 +415,9 @@ def test_f4_re_applies_the_copy_guard_to_a_sam_reading(
         plan,  # type: ignore[arg-type]
         "job-1",
         CountRouteReadings((reading,)),
-        sam_route(sam=QualifiedSam(IDENTITY, TRANSLATOR, guard, frozenset({"en"}))),
+        sam_route(sam=QualifiedSam(IDENTITY, TRANSLATOR, frozenset({"en"}))),
     )
-    assert (found is not None) is attests
+    assert found is not None
     if found is not None:
         assert (found["q1"].observed, found["q1"].source) == (3, 7)
 

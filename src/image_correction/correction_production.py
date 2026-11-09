@@ -760,7 +760,6 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
             concept_timeout_seconds=float(sam.concept_timeout_seconds),
             # The copy guard (decisions 333(2), 339(2)); the route identity binds the same
             # value, so a qualified report is used only with the distance it was judged at.
-            copy_max_distance=sam.concept_copy_max_distance,
             verbatim_languages=frozenset(sam.verbatim_languages),
         )
     raise ValueError(f"count counter {kind} has no production reader")

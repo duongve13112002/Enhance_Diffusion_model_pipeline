@@ -1,19 +1,9 @@
-"""Wire contract ``concept-retrieval-v2`` of the knowledge service's concept route (C2).
+"""The concept-retrieval-v3 wire contract for model-selected quotations.
 
-The route turns one original prompt into the retrieved concepts the merged VLM judges. It is
-negation-blind (decisions 576, 577): it reads no cue and states no polarity, so a negated concept
-may be retrieved; the client decides after the merged call, from the model's verdict and the
-checked ledger (``merged_concept_source``). The response models the whole evidence of each concept
-(origin, rank, reranker score, raw cosine, mention spans and the catalogue's asset ids) and the
-identity of everything that produced it (catalogue, embedder, reranker, restorer and profile
-digests), so the client can bind a record to the exact retrieval. Vectors never travel.
-
-Every model is strict and refuses unknown fields. The cross-field rules below are the invariants
-the client re-checks, so a lying or buggy peer cannot make a concept look bound:
-
-* a candidate without a source span (``whole_only``, ``restored_only``) has no mention spans, so
-  it stays unbound (decision 407 Q4);
-* a failed retrieval returns no concepts and names its closed failure code.
+Request identity includes the original prompt and explicit model_quotes. Missing readings
+produce a failed response. Candidate records carry normalized-frame spans, catalogue IDs
+and retrieval/model digests; whole/restored candidates have no original-source span and
+cannot manufacture one. Schema validity alone never attests user intent.
 """
 
 from __future__ import annotations
@@ -37,7 +27,7 @@ from image_correction.concept_pool_stack import ADDED_ORIGINS, PLAIN
 from image_correction.references import MAX_CONCEPT_DESCRIPTION_CHARACTERS
 
 # Protocol-bound wire version of request and response.
-CONCEPT_RETRIEVAL_CONTRACT_VERSION: Final = "concept-retrieval-v2"
+CONCEPT_RETRIEVAL_CONTRACT_VERSION: Final = "concept-retrieval-v3"
 # Protocol-bound: the original prompt envelope holds at most this many characters; the profile's
 # own ``max_prompt_characters`` refuses earlier.
 MAX_WIRE_TEXT_CHARACTERS: Final = 65_536
@@ -58,6 +48,8 @@ SPAN_ORIGINS: Final = frozenset({PLAIN})
 
 # Protocol-bound closed failure codes of a retrieval that produced no concepts.
 RETRIEVAL_FAILURES: Final[tuple[str, ...]] = (
+    "model_reading_missing",
+    "model_quote_unbound",
     "no_mentions",
     "window_limit_exceeded",
     "prompt_too_long",
@@ -70,6 +62,8 @@ RETRIEVAL_FAILURES: Final[tuple[str, ...]] = (
     "internal_error",
 )
 RetrievalFailure = Literal[
+    "model_reading_missing",
+    "model_quote_unbound",
     "no_mentions",
     "window_limit_exceeded",
     "prompt_too_long",
@@ -90,15 +84,17 @@ class WireModel(BaseModel):
 
 
 class ConceptRetrievalRequest(WireModel):
-    contract_version: Literal["concept-retrieval-v2"]
+    contract_version: Literal["concept-retrieval-v3"]
     job_id: Annotated[StrictStr, Field(pattern=_JOB_ID)]
     text: Annotated[StrictStr, Field(min_length=1, max_length=MAX_WIRE_TEXT_CHARACTERS)]
+    # The receiver's configured max_windows limits quote count before any retrieval work.
+    model_quotes: tuple[StrictStr, ...] | None = None
 
     def sha256(self) -> str:
-        return request_sha256(self.job_id, self.text)
+        return request_sha256(self.job_id, self.text, self.model_quotes)
 
 
-def request_sha256(job_id: str, text: str) -> str:
+def request_sha256(job_id: str, text: str, model_quotes: tuple[str, ...] | None = None) -> str:
     """The digest the response echoes, so a reply is bound to exactly this request."""
 
     body = json.dumps(
@@ -106,6 +102,7 @@ def request_sha256(job_id: str, text: str) -> str:
             "contract_version": CONCEPT_RETRIEVAL_CONTRACT_VERSION,
             "job_id": job_id,
             "text": text,
+            "model_quotes": model_quotes,
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -163,7 +160,7 @@ class ConceptRetrievalIdentity(WireModel):
 
 
 class ConceptRetrievalResponse(WireModel):
-    contract_version: Literal["concept-retrieval-v2"]
+    contract_version: Literal["concept-retrieval-v3"]
     job_id: Annotated[StrictStr, Field(pattern=_JOB_ID)]
     request_sha256: Annotated[StrictStr, Field(pattern=_SHA256)]
     status: Literal["ok", "failed"]

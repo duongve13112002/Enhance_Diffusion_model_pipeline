@@ -155,10 +155,7 @@ UNTRUSTED_LEDGER: dict[str, Any] = {
     "mode": "on",
     "max_keywords": 1,
     "windows": {
-        "max_words": 4,
-        "max_unspaced_characters": 6,
         "max_windows": 256,
-        "include_whole_prompt": False,
     },
     "negation_judge": {"timeout_seconds": 20, "unknown_policy": "exclude"},
 }
@@ -174,7 +171,6 @@ def retrieval_settings(**updates: Any) -> GenerationRetrievalSettings:
         "enhanced_keyword_budget_calls": 0,
         "pre_check": "off",
         "max_keyword_characters": 128,
-        "keyword_scripts": ("latin",),
         "knowledge": KNOWLEDGE,
         # Pre-existing retrieval tests stay unverified; R3-REF-VERIFY tests opt in.
         "reference_verification": {**REFERENCE_VERIFICATION, "mode": "off"},

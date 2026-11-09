@@ -1077,7 +1077,7 @@ def test_refusal_errors_carry_no_reference_bytes(tmp_path, forgery):
     else:
         forged = replace(
             image,
-            transforms=(access.ReferenceTransform("lanczos", 1, 1, 16, 0, "0" * 64),),
+            transforms=(access.ReferenceTransform("lanczos", 1, 1, 16, 0, "0" * 64, None),),
         )
     observed = []
 

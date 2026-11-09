@@ -53,7 +53,7 @@ from image_correction.concept_retrieval_stack import (
     StackSettings,
 )
 from image_correction.concept_window_scoring import WindowScorer
-from image_correction.concept_window_stage import WindowSettings
+from image_correction.concept_window_stage import WindowSettings, plan_windows
 from image_correction.config import KnowledgeConceptRetrievalSettings
 from image_correction.embedding_families import EmbeddingRunIdentity
 from image_correction.knowledge_contracts import KnowledgeRecord
@@ -79,12 +79,8 @@ def stack_settings(
     pool = settings.pool
     return StackSettings(
         windows=WindowSettings(
-            max_words=windows.max_words,
-            max_unspaced_characters=windows.max_unspaced_characters,
             max_windows=windows.max_windows,
-            include_whole_prompt=windows.include_whole_prompt,
         ),
-        lexical_input=channels.lexical_input,
         per_channel_limit=channels.per_channel_limit,
         rrf_k=channels.rrf_k,
         channel_weights={"dense": channels.dense_weight, "lexical": channels.lexical_weight},
@@ -282,6 +278,11 @@ class ConceptRetrievalService:
             return failed("internal_error")
         if len(request.text) > self._settings.max_prompt_characters:
             return failed("prompt_too_long")
+        plan = plan_windows(
+            request.text, self._stack_settings.windows, model_quotes=request.model_quotes
+        )
+        if plan.refusal is not None:
+            return failed(plan.refusal)
         if self._waiting >= self._settings.max_queue_requests and (
             self._running >= self._settings.max_concurrent_requests
         ):
@@ -316,7 +317,7 @@ class ConceptRetrievalService:
                 return failed("catalogue_unusable")
             identity = self._identity(active)
             try:
-                result = await active.stack.run(request.text)
+                result = await active.stack.run(request.text, model_quotes=request.model_quotes)
             except StackFailureError as error:
                 return failed(error.code, identity)
             if result.refusal is not None:

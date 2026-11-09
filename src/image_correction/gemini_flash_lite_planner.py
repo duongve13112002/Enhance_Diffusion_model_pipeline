@@ -71,27 +71,6 @@ _SCHEMA_FIELD_PATH = re.compile(
     r"kind|text|source_excerpt|source_start|source_end|source_locator|"
     r"depends_on_indices|depends_on|segment|excerpt|non_visual))*"
 )
-_UNKNOWN_FIELD_MESSAGE = re.compile(
-    r"Unknown name [\"'](?P<name>[A-Za-z_][A-Za-z0-9_]{0,63})[\"'] "
-    r"at [\"'](?P<path>[^\"']{1,192})[\"']"
-)
-_KNOWN_PROVIDER_FIELD_NAMES = frozenset(
-    {
-        "additional_properties",
-        "candidate_count",
-        "default",
-        "max_items",
-        "max_length",
-        "min_items",
-        "min_length",
-        "pattern",
-        "property_ordering",
-        "response_mime_type",
-        "response_schema",
-        "system_instruction",
-        "temperature",
-    }
-)
 
 
 class GeminiFlashLitePlannerSettings(BaseModel):
@@ -556,20 +535,13 @@ def _safe_schema_field_violation(error: object) -> str:
 
 
 def _safe_api_rejection_kind(error: object) -> str:
-    """Classify a bounded protobuf field error without exposing server text."""
+    """Use structured field violations only; never interpret provider error prose."""
 
-    message = getattr(error, "message", None)
-    if not isinstance(message, str) or len(message) > 4_096:
-        return "unavailable"
-    match = _UNKNOWN_FIELD_MESSAGE.search(message)
-    if match is None:
-        return "unavailable"
-    if _SCHEMA_FIELD_PATH.fullmatch(match.group("path")) is None:
-        return "unknown_field_untrusted_path"
-    name = match.group("name")
-    if name in _KNOWN_PROVIDER_FIELD_NAMES:
-        return f"unknown_schema_field_{name}"
-    return "unknown_schema_field_unlisted"
+    return (
+        "schema_field_violation"
+        if _safe_schema_field_violation(error) != "unavailable"
+        else "unavailable"
+    )
 
 
 def _field(value: object, name: str) -> Any:

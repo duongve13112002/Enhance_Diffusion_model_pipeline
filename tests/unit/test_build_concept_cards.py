@@ -359,7 +359,7 @@ def accept_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ConceptCard
     )
     base = [concept("a", "Phở bò"), concept("b", "Cầu Vàng"), concept("c", "Nón lá", "generic")]
     rows = [
-        card_row(settings, "a", {"vi": ["Pho bo"], "en": ["Beef pho", "Golden bridge", "Hat"]}),
+        card_row(settings, "a", {"vi": ["Pho bo"], "en": ["Beef pho", "Golden Bridge", "Hat"]}),
         card_row(settings, "b", {"vi": ["Cầu Vàng"], "en": ["Golden Bridge"]}),
         card_row(settings, "c", None),
     ]
@@ -434,7 +434,7 @@ def test_accept_applies_collision_then_self_retrieval_and_records_neighbours(
     assert a["status"] == "accepted"
     assert a["names"] == {"vi": ["Pho bo"], "en": ["Beef pho"]}
     assert a["rejections"] == [
-        {"field": "names.en", "value": "Golden bridge", "reason": REJECT_FOLDED_COLLISION},
+        {"field": "names.en", "value": "Golden Bridge", "reason": REJECT_FOLDED_COLLISION},
         {"field": "names.en", "value": "Hat", "reason": REJECT_SELF_RETRIEVAL},
     ]
     assert a["neighbours"] == ["c"] and by_id["b"]["neighbours"] == ["c"]
@@ -464,16 +464,16 @@ def test_accept_with_only_self_retrieval_skips_the_collision_rule(
     records, _ = read_bound(tmp_path / "runs/cards/set1/accepted/acc2", cards.CARDS_NAME)
     by_id = {record["concept_id"]: record for record in records}
     # Without the collision rule, b keeps "Golden Bridge" (rank 1 for b) and a loses its
-    # "Golden bridge" and "Hat" only to self-retrieval.
+    # "Golden Bridge" and "Hat" only to self-retrieval.
     assert by_id["a"]["names"]["en"] == ["Beef pho"]
-    assert [item["value"] for item in by_id["a"]["rejections"]] == ["Golden bridge", "Hat"]
+    assert [item["value"] for item in by_id["a"]["rejections"]] == ["Golden Bridge", "Hat"]
     assert {item["reason"] for item in by_id["a"]["rejections"]} == {REJECT_SELF_RETRIEVAL}
     assert by_id["b"]["status"] == "accepted"
     assert by_id["b"]["names"] == {"vi": ["Cầu Vàng"], "en": ["Golden Bridge"]}
     assert by_id["a"]["neighbours"] == []
 
 
-@pytest.mark.parametrize(("max_rank", "rejected"), [(2, ["Golden bridge", "Hat"]), (3, [])])
+@pytest.mark.parametrize(("max_rank", "rejected"), [(2, ["Golden Bridge", "Hat"]), (3, [])])
 def test_accept_applies_the_configured_self_retrieval_rank(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, max_rank: int, rejected: list[str]
 ) -> None:

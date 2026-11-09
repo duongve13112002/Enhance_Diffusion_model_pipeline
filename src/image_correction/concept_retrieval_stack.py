@@ -44,7 +44,6 @@ from image_correction.concept_pool_stack import (
 )
 from image_correction.concept_window_stage import (
     FUSED,
-    LexicalInput,
     WindowBest,
     WindowSettings,
     fused_group_top,
@@ -90,7 +89,6 @@ class StackSettings:
     """Every value comes from the knowledge profile's ``concept_retrieval`` block."""
 
     windows: WindowSettings
-    lexical_input: LexicalInput
     per_channel_limit: int
     rrf_k: int
     channel_weights: Mapping[str, float]
@@ -152,17 +150,21 @@ class ConceptRetrievalStack:
         self._embedder = embedder
         self._models = models
 
-    async def run(self, prompt: str) -> StackResult:
+    async def run(self, prompt: str, *, model_quotes: Sequence[str] | None = None) -> StackResult:
         settings = self._settings
         text = normalize_query(prompt).text
-        plan = plan_windows(text, settings.windows)
+        plan = plan_windows(text, settings.windows, model_quotes=model_quotes)
         if plan.refusal is not None:
             return StackResult((), plan.refusal)
         await self._prefetch(text)
         status, restored_text = await self._restore(text)
         restored_plan = (
-            None if restored_text is None else plan_windows(restored_text, settings.windows)
+            None
+            if restored_text is None
+            else plan_windows(restored_text, settings.windows, model_quotes=model_quotes)
         )
+        if restored_plan is not None and restored_plan.refusal is not None:
+            raise StackFailureError("model_quote_unbound")
         try:
             scored = await self._score(text, plan, restored_plan)
             return await self._select(text, plan, scored, status, restored_text)
@@ -211,7 +213,6 @@ class ConceptRetrievalStack:
     async def _score(
         self, text: str, plan: MentionPlan, restored_plan: MentionPlan | None
     ) -> _Scored:
-        settings = self._settings
         scorer = self._active.scorer
         plain = [window.text for window in plan.windows]
         restored = [] if restored_plan is None else [w.text for w in restored_plan.windows]
@@ -234,11 +235,9 @@ class ConceptRetrievalStack:
             cosines = scorer.cosines([vectors[item] for item in window_texts])
             return scorer.window_best(cosines, lexical_inputs), cosines
 
-        best, plain_cosines = best_of(plain, lexical_texts(plan, settings.lexical_input))
+        best, plain_cosines = best_of(plain, lexical_texts(plan))
         restored_best = (
-            None
-            if restored_plan is None
-            else best_of(restored, lexical_texts(restored_plan, settings.lexical_input))[0]
+            None if restored_plan is None else best_of(restored, lexical_texts(restored_plan))[0]
         )
         return _Scored(
             best=best,
@@ -346,7 +345,7 @@ class ConceptRetrievalStack:
 
         if origin == PLAIN:
             windows, cosines = plan.windows, scored.plain_cosines
-            inputs = lexical_texts(plan, self._settings.lexical_input)
+            inputs = lexical_texts(plan)
         else:
             return ()
         found: list[tuple[int, int]] = []

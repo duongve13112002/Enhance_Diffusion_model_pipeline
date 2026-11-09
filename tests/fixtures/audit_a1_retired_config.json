@@ -1,0 +1,93 @@
+{
+  "revision": "1636b5f1",
+  "field_order": {
+    "ConceptWindowSettings": [
+      "max_words",
+      "max_unspaced_characters",
+      "max_windows",
+      "include_whole_prompt"
+    ],
+    "SamCountRouteSettings": [
+      "max_count",
+      "timeout_seconds",
+      "verbatim_languages",
+      "concept_timeout_seconds",
+      "concept_copy_max_distance",
+      "concept_provider_id",
+      "concept_max_calls_per_job"
+    ],
+    "GenerationRetrievalSettings": [
+      "mode",
+      "max_keywords",
+      "per_keyword_max_references",
+      "total_reference_limit",
+      "keyword_source",
+      "enhanced_keyword_budget_calls",
+      "pre_check",
+      "max_keyword_characters",
+      "keyword_scripts",
+      "knowledge",
+      "reference_verification",
+      "untrusted_ledger",
+      "concept_selection"
+    ],
+    "GenerationLikenessSettings": [
+      "block_named_persons",
+      "named_person_names"
+    ],
+    "GenerationPlaceIdentitySettings": [
+      "mode",
+      "reference_roles",
+      "landmark_names",
+      "place_kinds",
+      "landmark_kinds"
+    ],
+    "MergedVlmSettings": [
+      "mode",
+      "local_attempts",
+      "local_timeout_seconds",
+      "escalation_timeout_seconds",
+      "max_concepts_per_call",
+      "description_max_characters",
+      "max_reason_characters",
+      "reference_leak_min_span_bytes",
+      "candidate_check",
+      "edit_check_timeout_seconds",
+      "reply_excerpt_bytes",
+      "concepts"
+    ]
+  },
+  "keyword_scripts": [
+    "latin",
+    "han",
+    "cyrillic",
+    "greek",
+    "arabic",
+    "hebrew",
+    "devanagari",
+    "bengali",
+    "tamil",
+    "thai",
+    "malayalam",
+    "telugu",
+    "gujarati",
+    "kannada",
+    "georgian",
+    "ethiopic",
+    "khmer",
+    "sinhala",
+    "lao",
+    "myanmar",
+    "armenian",
+    "gurmukhi"
+  ],
+  "merged_client": {
+    "base_url": "http://127.0.0.1:8092",
+    "allow_remote_endpoint": false,
+    "api_key_file": ".secrets/knowledge-correction.api-key",
+    "tls_ca_bundle_file": null,
+    "connect_timeout_seconds": 3.0,
+    "retrieval_seconds": 150.0,
+    "max_response_bytes": 262144
+  }
+}

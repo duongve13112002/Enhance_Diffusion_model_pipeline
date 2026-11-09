@@ -1,6 +1,15 @@
 # Configuration Specification
 
-Hardcode-gate migration: managed local editors require positive finite `worker_memory_poll_seconds` (committed value 0.2); external routes require null. SAM uses `entity_copy_v3` and requires fresh route qualification. Folded lexical indexes use `exact_folded_unicode_v2` and must be rebuilt. Unicode names/decomposition replace letter lists; undecomposed ligatures stay distinct. Evaluation profiles require `confidence_alpha` and `add_review.false_pass_target_rate`. [Details](../docs/note/R3-hardcode-gates.md).
+A1 migration (implementation in progress, R-261): intent comes from the configured VLM;
+quotes bind by exact NFC only. SAM `concept_copy_max_distance`, likeness `named_person_names`,
+retrieval `keyword_scripts`, place `landmark_names`, window `max_words`,
+`max_unspaced_characters`, `include_whole_prompt`, and channel `lexical_input` are refused.
+`merged_vlm.concepts` and its pre-intent client/budget are retired and refused as well;
+the normal reference path runs after the existing merged model call.
+Older rows mentioning these keys describe the retired behavior. `max_windows` now limits
+explicit model quotes. See [contracts, evidence and outstanding scope](../docs/note/R3-audit-a1-model-intent.md).
+
+Hardcode-gate migration: managed local editors require positive finite `worker_memory_poll_seconds` (committed value 0.2); external routes require null. A1 retires SAM `entity_copy_v3`; the V02 concept template requires fresh qualification. Stored lexical indexes use `exact_folded_unicode_v2`; their format is distinct from NFC-only prompt binding. Evaluation profiles require `confidence_alpha` and `add_review.false_pass_target_rate`. [Details](../docs/note/R3-hardcode-gates.md).
 
 Language-model-first profiles require explicit artifact, verifier and qualification budgets; see [migration and report binding](../docs/note/R3-lmf-completion-settings.md). Missing values refuse the operation that requires them.
 

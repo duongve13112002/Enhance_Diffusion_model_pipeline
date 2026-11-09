@@ -40,7 +40,6 @@ from image_correction.knowledge_curator_review import (
     pending_groups,
 )
 from image_correction.knowledge_index import RequirementApplicabilityContext
-from image_correction.knowledge_production import ConcreteKnowledgeProductionService
 from image_correction.knowledge_runtime import (
     KnowledgeRuntimeSettings,
     assemble_knowledge_runtime_settings,
@@ -63,6 +62,9 @@ from tests.knowledge_curator_support import (
 )
 from tests.support.embedding_service_profile import managed_knowledge_dev_payload
 from tests.support.model_ledger_fixtures import annotated_model_ledger
+from tests.support.store_transfer import (
+    LabelledStoreProductionService as ConcreteKnowledgeProductionService,
+)
 
 NOW = datetime(2026, 10, 11, 9, 0, tzinfo=UTC)
 CURATOR = "local-curator"
@@ -109,12 +111,11 @@ def test_identity_gate_accepts_a_listed_human_and_matches_tokens_not_substrings(
 @pytest.mark.parametrize(
     "identity", ["codex-reviewer", "Claude", "qwen3.5-curator", "curator-gpt", "Haiku_5"]
 )
-def test_identity_gate_refuses_listed_but_agent_looking_ids(
+def test_identity_gate_uses_explicit_principal_authorization_without_name_inference(
     project_root: Path, identity: str
 ) -> None:
     listed = example_profile(project_root).model_copy(update={"curator_ids": (CURATOR, identity)})
-    with pytest.raises(CuratorIdentityError):
-        check_curator_identity(identity, listed)
+    check_curator_identity(identity, listed)
 
 
 def test_identity_gate_refuses_record_authors_and_profile_patterns(project_root: Path) -> None:
@@ -683,7 +684,7 @@ def test_pin_attempt_limit_min_length_and_file_come_from_the_profile(curator_pro
     "override",
     [
         {"pin_max_attempts": 0},
-        {"pin_max_attempts": 11},
+        {"pin_max_attempts": -1},
         {"pin_max_attempts": True},
         {"pin_min_length": 5},
         {"pin_min_length": 129},
@@ -699,6 +700,13 @@ def test_invalid_pin_profile_settings_are_refused(
 ) -> None:
     profile = _profile_variant(curator_project, "bad-pin.yaml", **override)
     assert _cli(curator_project, "pending", profile_path=profile) == EXIT_REFUSED
+
+
+def test_pin_attempt_limit_is_an_explicit_profile_value_without_a_source_ceiling(
+    curator_project: Path,
+) -> None:
+    profile = _profile_variant(curator_project, "raised-attempts.yaml", pin_max_attempts=11)
+    assert _cli(curator_project, "pending", profile_path=profile) == EXIT_OK
 
 
 @pytest.mark.parametrize("length", [65, 128])

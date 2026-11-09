@@ -95,7 +95,6 @@ SAM = {"max_count": SAM_COUNT_MAX, "timeout_seconds": 300.0, "verbatim_languages
 SAM_READING = SAM | {
     "verbatim_languages": ["en"],
     "concept_timeout_seconds": 30.0,
-    "concept_copy_max_distance": 1,
     "concept_provider_id": "local",
     "concept_max_calls_per_job": None,
 }
@@ -164,8 +163,8 @@ def block(**changes: Any) -> dict[str, Any]:
         ({"sam": SAM_READING | {"concept_timeout_seconds": 0.0}}, "greater than"),
         ({"sam": SAM_READING | {"concept_timeout_seconds": float("nan")}}, "finite"),
         ({"sam": SAM_READING | {"concept_timeout_seconds": float("inf")}}, "finite"),
-        ({"sam": SAM_READING | {"concept_copy_max_distance": -1}}, "greater than or equal"),
-        ({"sam": SAM_READING | {"concept_copy_max_distance": 1.0}}, "valid integer"),
+        ({"sam": SAM_READING | {"concept_copy_max_distance": -1}}, "is retired"),
+        ({"sam": SAM_READING | {"concept_copy_max_distance": 1.0}}, "is retired"),
         ({"sam": SAM | {"concept_provider_id": "local"}}, "belong exactly"),
         ({"sam": SAM | {"concept_max_calls_per_job": None}}, "belong exactly"),
         ({"sam": SAM | {"concept_max_calls_per_job": 3}}, "belong exactly"),

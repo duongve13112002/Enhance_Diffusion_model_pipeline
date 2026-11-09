@@ -471,10 +471,8 @@ def test_a_negated_mention_is_recognised_like_any_other_in_any_language(prompt: 
 
     plan = word_windows(
         normalize_query(prompt),
-        max_words=4,
-        max_unspaced_characters=6,
         max_windows=256,
-        include_whole_prompt=True,
+        model_quotes=(prompt,),  # Labelled model-selected span, not a cue parser.
     )
     assert plan.windows
     best = (_candidate("non_la", 0.98, 0.95), _candidate("pho_bo", 0.01, 0.2))

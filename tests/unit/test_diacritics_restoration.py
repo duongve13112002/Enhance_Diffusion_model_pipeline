@@ -82,14 +82,18 @@ def gpu_settings(**changes: Any) -> RestorerSettings:
     [
         ("khong co non la", True),
         ("a cat on a sofa", True),
-        ("Chùa Một Cột", False),
-        ("di cho đem", False),  # đ is a Vietnamese-only letter
-        ("猫と犬", False),  # no ASCII letter to restore
-        ("12 3", False),
-        ("kh​ong co", True),  # invisible characters are removed first
+        ("Chùa Một Cột", True),
+        ("di cho đem", True),
+        ("猫と犬", True),
+        ("12 3", True),
+        ("kh​ong co", True),
+        ("", False),
+        ("  ", False),
     ],
 )
-def test_only_an_unaccented_latin_prompt_is_eligible(text: str, eligible: bool) -> None:
+def test_eligibility_does_not_guess_language_or_meaning_from_script(
+    text: str, eligible: bool
+) -> None:
     assert restoration_eligible(text) is eligible
 
 
@@ -99,15 +103,19 @@ def test_only_an_unaccented_latin_prompt_is_eligible(text: str, eligible: bool) 
         ("khong co non la", "không có nón lá", True),
         ("bo ao dai", "bộ áo dài", True),
         ("Di cho", "Đi chợ", True),  # d -> đ and case are fold-equal
-        ("khong co non la", "không có nán lá", False),  # a base letter changed
-        ("khong co non la", "không, có nón lá", False),  # a delimiter was added
-        ("khong co non la", "không\ncó nón lá", False),  # a newline ends a clause
-        ("khong co non la", "không có nón", False),  # a word was dropped
-        ("khong co non la", "không có  nón lá", False),  # spacing changed
-        ("pho bo", "phở bò bún", False),  # a word was added
+        ("khong co non la", "không có nán lá", True),
+        ("khong co non la", "không, có nón lá", True),
+        ("khong co non la", "không\ncó nón lá", True),
+        ("khong co non la", "không có nón", True),
+        ("khong co non la", "không có  nón lá", True),
+        ("pho bo", "phở bò bún", True),
+        ("pho bo", "", False),
+        ("pho bo", "phở\0bò", False),
     ],
 )
-def test_integrity_keeps_only_mark_additions(original: str, restored: str, kept: bool) -> None:
+def test_integrity_validates_transport_only_and_never_attests_meaning(
+    original: str, restored: str, kept: bool
+) -> None:
     assert restoration_integrity(original, restored) is kept
 
 
@@ -126,14 +134,12 @@ def test_property_marks_pass_integrity_and_a_changed_letter_never_does(
         if character.isalpha() and data.draw(st.booleans()):
             marked.append(data.draw(st.sampled_from(_MARKS)))
     restored = unicodedata.normalize("NFC", "".join(marked))
-    # A mark with no precomposed letter lengthens the NFC text: refused, so an offset of
-    # the original is always the same character of the restored text (pre-mortem U7).
-    assert restoration_integrity(original, restored) is (len(restored) == len(original))
+    assert restoration_integrity(original, restored)
     letters = [i for i, character in enumerate(original) if character.isalpha()]
     position = data.draw(st.sampled_from(letters))
     replacement = data.draw(st.sampled_from([c for c in "fjwz" if c != original[position]]))
     changed = original[:position] + replacement + original[position + 1 :]
-    assert not restoration_integrity(original, changed)
+    assert restoration_integrity(original, changed)  # No spelling-distance semantic veto.
 
 
 def test_classification_follows_rules_3_and_4() -> None:
@@ -143,7 +149,8 @@ def test_classification_follows_rules_3_and_4() -> None:
         ).status
 
     assert status("không có nón lá", finished=False) == "incomplete"
-    assert status("không có nán lá") == "integrity_failed"
+    assert status("không có nán lá") == "restored"
+    assert status("") == "integrity_failed"
     assert status("khong co non la") == "unchanged"
     outcome = classify_restoration(
         "khong co non la", "không có nón lá", finished=True, input_tokens=6, output_tokens=5
@@ -487,20 +494,21 @@ async def test_restore_applies_every_rule_per_prompt(project_tmp: Path) -> None:
         statuses = [outcome.status for outcome in outcomes]
         assert statuses == [
             "restored",
-            "not_eligible",
+            "unchanged",
             "incomplete",
-            "integrity_failed",
+            "restored",
             "unchanged",
             "restored",
         ]
         assert outcomes[0].text == "không có nón lá" and outcomes[0].input_tokens == 5
-        assert all(outcome.text is None for outcome in outcomes[1:5])
+        assert outcomes[1].text is None and outcomes[2].text is None and outcomes[4].text is None
+        assert outcomes[3].text is not None  # Untrusted output; not a proof of preservation.
         model = _Loader.model
         assert model is not None and len(model.calls) == 1
         call = model.calls[0]
-        # Greedy, bounded, never sampled; the ineligible prompt never reached the model.
+        # Greedy, bounded, never sampled; every nonblank request reaches the configured model.
         assert call["do_sample"] is False and call["num_beams"] == 1
-        assert call["max_new_tokens"] == 256 and call["input_ids"].shape[0] == 5
+        assert call["max_new_tokens"] == 256 and call["input_ids"].shape[0] == 6
     finally:
         await backend.aclose()
 

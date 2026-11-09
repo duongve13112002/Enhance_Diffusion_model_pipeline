@@ -1933,7 +1933,6 @@ generation_pipeline:
   # every prompt; true refuses a prompt that contains a listed name (at least one name needed).
   likeness:
     block_named_persons: false
-    named_person_names: []
   # R3-GEN-REF-DOWNSCALE: a reference reaches a self-hosted generator as the correction path sends
   # it (reference_downscale: Lanczos, never cropped or upscaled). max_pixels must not exceed the
   # generator listener's source_max_pixels (a test checks every committed profile).
@@ -1953,7 +1952,7 @@ generation_pipeline:
     aspect_clamp: {enabled: false, min: "1:2", max: "2:1"}
   # R3 batch E1 (decisions 346, 351, 352, 357), declared explicitly, all off (see dev.yaml).
   request_images: {edit_source_long_side: null, reference_as_canvas: "off", canvas_roles: []}
-  place_identity: {mode: "off", reference_roles: [], landmark_names: []}
+  place_identity: {mode: "off", reference_roles: []}
   variant_selection: {mode: "off", tie_rule: highest_ranked}
   # T-E2f (decisions 347, 352, 514), declared explicitly, off (see dev.yaml).
   model_memory_pass: {mode: "off", confirmers: [], min_confirmers: null, require_distinct_providers: false, max_calls_per_job: 8, stage_seconds: 180, max_image_pixels: 16777216, max_image_bytes: 16777216}
@@ -2215,10 +2214,6 @@ generation_pipeline:
     enhanced_keyword_budget_calls: 0
     pre_check: "off"
     max_keyword_characters: 128
-    keyword_scripts:
-      [latin, han, cyrillic, greek, arabic, hebrew, devanagari, bengali, tamil, thai,
-      malayalam, telugu, gujarati, kannada, georgian, ethiopic, khmer, sinhala, lao, myanmar,
-      armenian, gurmukhi]
     knowledge: null
     # R3-REF-VERIFY (R-250): the configured VLM checks each retrieved reference against the
     # original request and drops a conflicting or off-concept one (not a cap); a check that
@@ -2241,10 +2236,7 @@ generation_pipeline:
       mode: "on"  # on | off (quote both)
       max_keywords: 4  # prompt segments searched; at most retrieval.max_keywords
       windows:  # the word_windows_v1 plan of the raw prompt (limits as the knowledge concept route)
-        max_words: 4
-        max_unspaced_characters: 6
         max_windows: 256  # a prompt over it searches nothing and caps retrieval_unavailable
-        include_whole_prompt: false
       negation_judge:
         timeout_seconds: 60  # one VLM call inside deadlines.retrieval_seconds
         unknown_policy: exclude  # exclude | retrieve_unverified (unknown or failed call)
@@ -2330,7 +2322,6 @@ count_verification:
     timeout_seconds: 300.0
     verbatim_languages: [en]  # claims wholly in these tags are sent as written (SAM takes English)
     concept_timeout_seconds: 30.0  # the English-concept call: SAM takes English only (G2j)
-    concept_copy_max_distance: 1  # entity_copy_v3 edit distance
     concept_provider_id: local  # local | claude | gemini
     concept_max_calls_per_job: null  # null = unlimited (decision 457)
 correction:
@@ -2893,4 +2884,3 @@ merged_vlm:
   # Cap on the whole edit rewrite check (two VLM calls) under structured_then_vlm; unmeasured, M5 sets it.
   edit_check_timeout_seconds: 15.0
   reply_excerpt_bytes: 512  # redacted reply excerpt kept with the code of a refused equivalence reply; 0 keeps the code only
-  concepts: null

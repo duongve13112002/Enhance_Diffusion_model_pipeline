@@ -120,6 +120,7 @@ from image_correction.reviewed_authorizations import (
     runtime_config_sha256,
     runtime_settings_identity_payload,
 )
+from tests.support.audit_a1_history import retired_a1_payload
 from tests.support.qualification_migration import (
     without_fixture_plan,
     without_store_transfer_reader,
@@ -769,7 +770,7 @@ def _sha256(text: str) -> str:
 
 # T-LMF-TRANSFER-STAMP: only the required transfer_reader block moves these eight pins.
 # Each previous digest is reconstructed below; historical and gate witnesses stay checked.
-EXPECTED_PROFILE_DIGESTS = {
+_DECLARED_PRE_A1_PROFILE_DIGESTS = {
     **_PRE_TRANSFER_PROFILE_DIGESTS,
     "configs/dev.yaml": "c8f1d4ee810dd5845b283539fd02d9fcf8228d4d2d638abf907ee01888a405ae",
     "configs/linux-h200.yaml": "53490dc2b3ed079b0ec19afb1da9be465d84325ab1288d4e3ce49aa464820a13",
@@ -796,7 +797,7 @@ EXPECTED_PROFILE_DIGESTS = {
 
 # R-261 A2: retire five intent-reading settings. These are current configuration
 # identities; historical witnesses below reconstruct their original payloads only.
-_PRE_A2_PROFILE_DIGESTS = EXPECTED_PROFILE_DIGESTS
+_PRE_A2_PROFILE_DIGESTS = _DECLARED_PRE_A1_PROFILE_DIGESTS
 EXPECTED_PROFILE_DIGESTS = {
     "configs/dev.yaml": "f01aa503f5fd67df33e779288881d820fb2cb2d698220a084b58aef9fd3a1278",
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
@@ -834,7 +835,15 @@ def _historical_identity_payload(settings, profile: str) -> dict:
         if retired:
             assert not set(retired) & set(payload[section])
             payload[section].update(retired)
-    return payload
+    return retired_a1_payload(payload)
+
+
+# A1 retirement changes current configuration identity only. The declared pre-A1 table above
+# remains frozen; six of its pins already disagreed with 1636b5f1. Independent baseline-source
+# parsing proved the actual rollback identities recorded here (baseline-pins-4, task evidence).
+_A1_IDENTITIES = json.loads(
+    (ROOT / "tests/fixtures/audit_a1_profile_identity.json").read_text(encoding="utf-8")
+)["profiles"]
 
 
 @pytest.mark.parametrize("profile", sorted(EXPECTED_PROFILE_DIGESTS))
@@ -847,8 +856,12 @@ def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) 
     assert correction.references.synthesize_absent_add is False
     assert correction.references.synthesize_mismatch_edits is False
     assert runtime_config_sha256(resolved) == EXPECTED_PROFILE_DIGESTS[profile]
-    historical = _historical_identity_payload(resolved.settings, profile)
-    prior = without_store_transfer_reader(historical)
+    restored = _historical_identity_payload(resolved.settings, profile)
+    assert (
+        hashlib.sha256(_canonical_json(restored)).hexdigest() == _A1_IDENTITIES[profile]["baseline"]
+    )
+    assert _DECLARED_PRE_A1_PROFILE_DIGESTS[profile] == _A1_IDENTITIES[profile]["declared_pre_a1"]
+    prior = without_store_transfer_reader(restored)
     assert (
         hashlib.sha256(_canonical_json(prior)).hexdigest() == _PRE_TRANSFER_PROFILE_DIGESTS[profile]
     )

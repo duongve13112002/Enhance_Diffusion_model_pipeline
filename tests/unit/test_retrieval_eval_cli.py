@@ -2,7 +2,8 @@
 
 Labelled test doubles: the profile loader returns real ``HybridRetrievalSettings`` and a
 structural embedding-settings namespace; the Qwen backend factory is a scripted double
-whose vectors follow fixed substring rules; the Torch precision baseline is a recorder;
+whose vectors are explicitly labelled by complete fixture input; the Torch precision baseline
+is a recorder;
 one test moves a production score to prove the window parity check refuses it; the
 ``rerank-pool`` reranker and its factory are doubles, its sleep a recorder.
 The store, projection, snapshot, scorer, acceptance and report code are the real ones.
@@ -40,6 +41,7 @@ from scripts.retrieval_eval.store import sha256_bytes, store_root
 from scripts.retrieval_eval.vectors import (
     VectorCacheError,
     bind_identity,
+    concept_text,
     read_vector,
     score_identities,
     write_vector,
@@ -56,14 +58,46 @@ from tests.unit.test_retrieval_eval_store import (
 )
 
 INSTRUCTION = "Find the named concept"
-# Substring rules of the scripted backend, first match wins.
-RULES = (
-    ("phở bò", (1.0, 0.0, 0.0)),
-    ("phở gà", (0.8, 0.6, 0.0)),
-    ("cầu vàng", (0.0, 1.0, 0.0)),
-    ("nón lá", (0.0, 0.0, 1.0)),
-)
+# Labelled model doubles; no substring, script or language inference in this fixture.
+CONCEPT_VECTORS = {
+    "pho_bo": (1.0, 0.0, 0.0),
+    "pho_ga": (0.8, 0.6, 0.0),
+    "cau_vang": (0.0, 1.0, 0.0),
+    "non_la": (0.0, 0.0, 1.0),
+}
 OTHER = (0.5, 0.5, 0.7)
+MODEL_MENTIONS = {
+    "Một bát phở bò nóng hổi": ("phở bò",),
+    "Cầu Vàng lúc bình minh": ("Cầu Vàng",),
+    "something unusual": ("something unusual",),
+    "Nón lá trên bàn": ("Nón lá",),
+    "không có phở gà, chỉ có phở bò": ("phở gà", "phở bò"),
+    "a cat on a sofa": ("a cat", "sofa"),
+    "không đội nón lá": ("nón lá",),
+    "khong doi non la": ("non la",),
+    "a cat on a sofa, khong doi non la": ("a cat on a sofa", "non la"),
+    "pho bo nong hoi": ("pho bo",),
+    "phở bò nóng hổi": ("phở bò",),
+    "a cát on a sofa, không đội nón lá": ("a cát on a sofa", "nón lá"),
+    "a cát on a sofa": ("a cát", "sofa"),
+    "something unusual extra": ("something unusual extra",),
+    "a dog in a park": ("a dog", "park"),
+    " ".join(["phở bò"] * 40): (" ".join(["phở bò"] * 40),),
+}
+FIXTURE_VECTORS = {
+    "Một bát phở bò nóng hổi": CONCEPT_VECTORS["pho_bo"],
+    "Cầu Vàng lúc bình minh": CONCEPT_VECTORS["cau_vang"],
+    "Nón lá trên bàn": CONCEPT_VECTORS["non_la"],
+    "không có phở gà, chỉ có phở bò": CONCEPT_VECTORS["pho_bo"],
+    "không đội nón lá": CONCEPT_VECTORS["non_la"],
+    "phở bò": CONCEPT_VECTORS["pho_bo"],
+    "phở gà": CONCEPT_VECTORS["pho_ga"],
+    "Cầu Vàng": CONCEPT_VECTORS["cau_vang"],
+    "Nón lá": CONCEPT_VECTORS["non_la"],
+    "nón lá": CONCEPT_VECTORS["non_la"],
+    "phở bò nóng hổi": CONCEPT_VECTORS["pho_bo"],
+    "a cát on a sofa, không đội nón lá": CONCEPT_VECTORS["non_la"],
+}
 QUERIES = {
     "positives_real.jsonl": [
         query_row("q1", "Một bát phở bò nóng hổi", gold=("pho_bo",), slice_name="positives_real"),
@@ -89,8 +123,7 @@ QUERIES = {
 
 
 def vector_for(text: str) -> tuple[float, ...]:
-    folded = text.casefold()
-    return next((vector for needle, vector in RULES if needle in folded), OTHER)
+    return FIXTURE_VECTORS.get(text, OTHER)
 
 
 class ScriptedBackend:
@@ -207,6 +240,11 @@ def workspace(project_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, A
         == 0
     )
     base = store_root(project_tmp) / "base" / "b1"
+    concepts, _ = cli.load_base(project_tmp, base, database, **LIMITS)
+    for concept in concepts:
+        FIXTURE_VECTORS[concept_text(concept, "semantic_text_v3")] = CONCEPT_VECTORS.get(
+            concept.concept_id, OTHER
+        )
     queries_out = project_tmp / "gemini" / "queries"
     for name, rows in QUERIES.items():
         write_jsonl(queries_out / name, rows)
@@ -236,16 +274,7 @@ def workspace(project_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, A
     }
 
 
-WINDOW_ARGUMENTS = (
-    "--window-max-words",
-    "2",
-    "--window-max-unspaced-characters",
-    "3",
-    "--max-windows-per-prompt",
-    "64",
-    "--include-whole-prompt",
-    "true",
-)
+WINDOW_ARGUMENTS = ("--max-windows-per-prompt", "64")
 # Test-only: a negation typed without accents; the window route reads it like any prompt.
 UNACCENTED_NEGATION = query_row(
     "q8", "khong doi non la", forbid=("non_la",), slice_name="negatives"
@@ -256,11 +285,22 @@ MIXED_NEGATION = query_row(
 )
 # Test-only: a gold query over the 64-window limit, so its plan is refused and its pool is empty.
 EMPTY_POOL_GOLD = query_row(
-    "q10", " ".join(["phở bò"] * 40), gold=("pho_bo",), slice_name="negation"
+    "q10", " ".join(["phở bò"] * 40), gold=("pho_bo",), forbid=("pho_ga",), slice_name="negation"
 )
 
 
 def _with_restorer_profile(space: dict[str, Any], extra: Sequence[str]) -> list[str]:
+    extra = list(extra)
+    if "--max-windows-per-prompt" in extra and "--model-mentions" not in extra:
+        mentions = space["root"] / "fixture-model-mentions.jsonl"
+        write_jsonl(
+            mentions,
+            [
+                {"prompt_sha256": sha256_bytes(text.encode()), "quotes": list(quotes)}
+                for text, quotes in MODEL_MENTIONS.items()
+            ],
+        )
+        extra += ["--model-mentions", str(mentions)]
     # A restorations run is read against the consumer's restorer profile (batch 6 A fix 1, F6).
     if "--restorations" in extra and "--restorer-profile" not in extra:
         return [*extra, "--restorer-profile", _restorer_profile(space)]
@@ -445,8 +485,6 @@ def _evaluate_windows(
         "1.0",
         "--rrf-lexical-weight",
         "1.0",
-        "--lexical-input",
-        "windows",
         "--acceptance-profile",
         str(default_profile),
         # Every window text is compared with the production scorer.
@@ -464,11 +502,11 @@ def test_embed_with_window_arguments_adds_every_window_text(
     plain = json.loads(capsys.readouterr().out)["query_texts"]
     assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
     summary = json.loads(capsys.readouterr().out)
-    # "Một bát phở bò nóng hổi" alone adds 6 one-word and 5 two-word windows.
-    assert summary["query_texts"] >= plain + 11
+    assert summary["query_texts"] > plain
     assert summary["embedded"]["query"] == summary["query_texts"] - plain
-    # The window arguments go together.
-    assert _embed(workspace, *WINDOW_ARGUMENTS[:2]) == 2
+    # A reading without its resource limit is refused.
+    with pytest.raises(cli.EvaluationError, match="needs --max-windows"):
+        cli._window_settings(SimpleNamespace(model_mentions="missing", max_windows_per_prompt=None))
 
 
 def test_evaluate_windows_scores_every_clause_and_reads_no_negation(
@@ -494,10 +532,8 @@ def test_evaluate_windows_scores_every_clause_and_reads_no_negation(
         # q5 keeps both clauses; "phở bò" still ranks first.
         assert rows[("q5", stage)]["windows"] > 0
         assert rows[("q1", stage)]["accepted"] == "pho_bo"
-    # Four words: 4 + 3 windows, plus the whole prompt.
-    assert rows[("q6", "dense")]["windows"] == 8
-    # Six words: 6 + 5 windows, plus the whole prompt.
-    assert rows[("q1", "dense")]["windows"] == 12
+    assert rows[("q6", "dense")]["windows"] == 1
+    assert rows[("q1", "dense")]["windows"] == 1
     assert report["stages"]["dense"]["all"]["forbid_hit"]["count"] >= 1
     assert report["windows"]["mention_refusals"] == {}
     assert not {"excluded_spans", "flagged_unique_texts", "ambiguous_spans"} & set(
@@ -603,12 +639,15 @@ def test_evaluate_windows_arguments_are_validated(
     workspace: dict[str, Any], arguments: list[str]
 ) -> None:
     assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
-    with pytest.raises(SystemExit):
-        _evaluate_windows(workspace, "w5", *arguments)
+    if arguments[0] == "--lexical-input":
+        assert _evaluate_windows(workspace, "w5", *arguments) == 2
+    else:
+        with pytest.raises(SystemExit):
+            _evaluate_windows(workspace, "w5", *arguments)
     assert not (store_root(workspace["root"]) / "reports" / "w5").exists()
 
 
-def test_evaluate_windows_requires_the_lexical_input_and_acceptance_profile(
+def test_evaluate_windows_requires_acceptance_and_refuses_lexical_prose_controls(
     workspace: dict[str, Any],
 ) -> None:
     assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
@@ -616,17 +655,30 @@ def test_evaluate_windows_requires_the_lexical_input_and_acceptance_profile(
     stage: tuple[str, ...] = ("--per-channel-limit", "4", "--rrf-k", "60")
     stage += ("--rrf-dense-weight", "1", "--rrf-lexical-weight", "1")
     stage += ("--production-check-every", "1")
-    for given in (("--lexical-input", "windows"), ("--acceptance-profile", profile)):
-        with pytest.raises(SystemExit):
-            _evaluate(
-                workspace,
-                "m1",
-                "--no-split",
-                *WINDOW_ARGUMENTS,
-                *stage,
-                *given,
-                command="evaluate-windows",
-            )
+    with pytest.raises(SystemExit):
+        _evaluate(
+            workspace,
+            "m1",
+            "--no-split",
+            *WINDOW_ARGUMENTS,
+            *stage,
+            command="evaluate-windows",
+        )
+    assert (
+        _evaluate(
+            workspace,
+            "m1",
+            "--no-split",
+            *WINDOW_ARGUMENTS,
+            *stage,
+            "--acceptance-profile",
+            profile,
+            "--lexical-input",
+            "windows",
+            command="evaluate-windows",
+        )
+        == 2
+    )
     assert not (store_root(workspace["root"]) / "reports").exists()
 
 
@@ -656,7 +708,7 @@ def test_evaluate_windows_accepts_at_each_stage_floor_and_records_the_profile(
 ) -> None:
     assert _embed(workspace, *WINDOW_ARGUMENTS) == 0
     profile = _acceptance_profile(workspace, "floors.yaml", floors=(-1.0, 0.9, 0.9))
-    overrides = ("--acceptance-profile", str(profile), "--lexical-input", "prompt_and_segments")
+    overrides = ("--acceptance-profile", str(profile))
     assert _evaluate_windows(workspace, "f1", *overrides) == 0
     report, _ = _report(workspace, "f1")
     lines = (store_root(workspace["root"]) / "reports" / "f1" / cli.PER_QUERY_NAME).read_text(
@@ -665,7 +717,7 @@ def test_evaluate_windows_accepts_at_each_stage_floor_and_records_the_profile(
     rows = {(row["query_id"], row["stage"]): row for row in map(json.loads, lines.splitlines())}
     settings = report["settings"]
     assert settings["acceptance_floors"] == {"dense": -1.0, "lexical": 0.9, "fused": 0.9}
-    assert settings["lexical_input"] == "prompt_and_segments"
+    assert settings["mention_route"] == "model_quotes_v1"
     assert "min_dense_cosine" not in settings
     assert report["inputs"]["acceptance_profile"] == "floors.yaml"
     assert len(report["inputs"]["acceptance_profile_sha256"]) == 64
@@ -1033,7 +1085,7 @@ def test_evaluate_requires_an_explicit_split_choice(workspace: dict[str, Any]) -
 def test_leak_check_writes_matches(workspace: dict[str, Any]) -> None:
     root = workspace["root"]
     write_jsonl(root / "reference.jsonl", [{"text": "Một bát phở bò nóng hổi"}])
-    write_jsonl(root / "cards.jsonl", [{"concept_id": "pho_bo", "visual": "mot bat pho bo"}])
+    write_jsonl(root / "cards.jsonl", [{"concept_id": "pho_bo", "visual": "Một bát phở bò"}])
     assert (
         cli.main(
             [
@@ -1062,8 +1114,8 @@ def test_leak_check_writes_matches(workspace: dict[str, Any]) -> None:
         (store_root(root) / "leak-checks" / "l1" / "leak.json").read_text(encoding="utf-8")
     )
     assert payload["matches"] == [
-        {"source": "pho_bo:visual", "ngram": "bat pho bo"},
-        {"source": "pho_bo:visual", "ngram": "mot bat pho"},
+        {"source": "pho_bo:visual", "ngram": "Một bát phở"},
+        {"source": "pho_bo:visual", "ngram": "bát phở bò"},
     ]
 
 
@@ -1116,8 +1168,9 @@ def test_import_applies_the_pm_id_rules_and_records_them_in_the_manifests(
     assert json.loads((target / "queries.jsonl").read_text("utf-8"))["gold"] == ["cau_vang"]
 
 
-def test_import_base_refuses_a_collision_with_a_real_keyword(
-    workspace: dict[str, Any], project_tmp: Path
+@pytest.mark.parametrize(("keyword", "expected"), [("Phở bò", 2), ("phở bò", 0), ("PHO BO", 0)])
+def test_import_base_collisions_use_exact_nfc_keyword_identity(
+    workspace: dict[str, Any], project_tmp: Path, keyword: str, expected: int
 ) -> None:
     rows = {
         "near.jsonl": [],
@@ -1125,7 +1178,7 @@ def test_import_base_refuses_a_collision_with_a_real_keyword(
         "generic.jsonl": [
             {
                 "slug": "beef_pho",
-                "keyword": "PHO BO",
+                "keyword": keyword,
                 "description": "x",
                 "group": "generic",
                 "near_of": None,
@@ -1149,9 +1202,9 @@ def test_import_base_refuses_a_collision_with_a_real_keyword(
                 "b2",
             ]
         )
-        == 2
+        == expected
     )
-    assert not (store_root(project_tmp) / "base" / "b2").exists()
+    assert (store_root(project_tmp) / "base" / "b2").exists() == (expected == 0)
 
 
 # ``rerank-pool``: labelled reranker doubles. The scores rise with the pool position, so
@@ -1458,15 +1511,17 @@ def test_rerank_pool_counts_a_gold_query_with_an_empty_pool_as_a_miss(
     assert cli.main([*arguments, "--gemini-out", str(out), "--set-id", "s3"]) == 0
     space = {**workspace, "queries": store_root(workspace["root"]) / "queries" / "s3"}
     pool_report = _pool_run(space)
-    _rerank_profile(space, pool_report)
+    _rerank_profile(space, pool_report, pool_stage="lexical")
     backend = FakeReranker()
     _rerank(space, "r14", backend, "--side", "all")
     report, rows = _report(space, "r14")
-    fused = {q: row for (q, stage), row in _window_rows(space, "w1").items() if stage == "fused"}
-    empty = {q for q, row in fused.items() if not row["top"]}
+    selected = {
+        q: row for (q, stage), row in _window_rows(space, "w1").items() if stage == "lexical"
+    }
+    empty = {q for q, row in selected.items() if not row["top"]}
     # Every selected query stays in the report: an empty pool is a miss, never a dropped row.
-    assert set(rows) == set(fused) and any(fused[q]["gold"] for q in empty)
-    assert len(backend.calls) == report["run"]["queries_scored"] == len(fused) - len(empty)
+    assert set(rows) == set(selected) and any(selected[q]["gold"] for q in empty)
+    assert len(backend.calls) == report["run"]["queries_scored"] == len(selected) - len(empty)
     assert report["run"]["queries_with_empty_pool"] == len(empty)
     for query_id in empty:
         row = rows[query_id]
@@ -1657,18 +1712,18 @@ def test_the_committed_rerank_profile_names_the_gemma_pool_and_the_reranker() ->
 RESTORER_EXAMPLE = REPOSITORY / "configs/services/diacritics-restorer.example.yaml"
 # Test-only: an unaccented gold prompt; the restored text names "phở bò".
 UNACCENTED_GOLD = query_row("q11", "pho bo nong hoi", gold=("pho_bo",))
-# Test-only scripted restorer outputs (marks added, fold-equal unless noted).
+# Test-only complete-input restorer outputs; no semantic or spelling equivalence is inferred.
 RESTORER_SCRIPT = {
     "khong doi non la": "không đội nón lá",
     "a cat on a sofa, khong doi non la": "a cát on a sofa, không đội nón lá",
     "a cat on a sofa": "a cát on a sofa",
     "pho bo nong hoi": "phở bò nóng hổi",
-    "something unusual": "something unusual extra",  # adds a word: integrity fails
+    "something unusual": "something unusual extra",
 }
 
 
 class FakeRestorer:
-    """Labelled double: the scripted outputs through the real eligibility and rules."""
+    """Labelled complete-input outputs through the real transport validation."""
 
     def __init__(self, *, probe: Any = None, delay: float = 0.0, fail: bool = False) -> None:
         self.calls: list[list[str]] = []
@@ -1808,9 +1863,9 @@ def test_restore_prompts_restores_eligible_prompts_and_binds_every_row(
     }
     assert set(rows) == set(texts) and factory.devices == ["cpu"] and backend.closed
     statuses = {query_id: row["status"] for query_id, row in rows.items()}
-    assert statuses["q1"] == statuses["q5"] == "not_eligible"  # marked prompts
+    assert statuses["q1"] == statuses["q5"] == "unchanged"
     assert statuses["q8"] == statuses["q9"] == statuses["q11"] == statuses["q3"] == "restored"
-    assert statuses["q7"] == "integrity_failed"
+    assert statuses["q7"] == "restored"  # transport validity does not attest intent preservation
     assert rows["q11"]["restored_text"] == "phở bò nóng hổi"
     for query_id, row in rows.items():
         assert row["text_sha256"] == sha256_bytes(texts[query_id].encode("utf-8"))
@@ -1821,7 +1876,11 @@ def test_restore_prompts_restores_eligible_prompts_and_binds_every_row(
     assert all(len(call) == 1 for call in backend.calls) and len(backend.calls) == len(texts)
     assert pauses == [4.5] * ((len(texts) - 1) // 3)
     run = report["run"]
-    assert run["statuses"]["restored"] == 4 and run["model_calls"] == summary["run"]["model_calls"]
+    assert (
+        run["statuses"]["restored"] == 5
+        and run["statuses"]["unchanged"] == 5
+        and run["model_calls"] == summary["run"]["model_calls"]
+    )
     assert run["peak_vram_reserved_bytes"] == 77 and report["kind"] == "restorations"
     committed = yaml.safe_load(RESTORER_EXAMPLE.read_text("utf-8"))["diacritics_restorer"]
     assert report["inputs"]["manifest_sha256"] == committed["manifest_sha256"]
@@ -2073,8 +2132,8 @@ def test_restored_windows_and_the_whole_prompt_only_add_candidates(
         q8 = restored[("q8", stage)]
         assert q8["restoration"] == "restored"
         assert q8["restored_top"][0]["concept_id"] == "non_la"
-        assert restored[("q1", stage)]["restoration"] == "not_eligible"
-        assert restored[("q7", stage)]["restored_top"] == []  # integrity failed
+        assert restored[("q1", stage)]["restoration"] == "unchanged"
+        assert restored[("q7", stage)]["restoration"] == "restored"
         whole = restored[("q1", stage)]["whole_top"]
         cosines = [item["whole_cosine"] for item in whole]
         assert cosines == sorted(cosines, reverse=True) and whole[0]["concept_id"] == "pho_bo"
@@ -2105,6 +2164,7 @@ def test_a_restorations_run_needs_the_consumers_restorer_profile(
     base = ["embed", *space["common"], "--profile", str(space["profile"])]
     base += ["--base", str(space["base"]), "--queries", str(space["queries"])]
     base += ["--vectors-root", str(space["vectors"])]
+    base += _with_restorer_profile(space, WINDOW_ARGUMENTS)
     capsys.readouterr()
     assert cli.main([*base, *window]) == 2
     assert "--restorations needs --restorer-profile" in capsys.readouterr().err
@@ -2912,7 +2972,7 @@ def test_rerank_pool_refuses_a_backend_without_special_tokens(workspace: dict[st
 class GoldAwareReranker(FakeReranker):
     """(d) scores 0.9 for the documents of ``high`` and 0.3 for the rest (labelled)."""
 
-    def __init__(self, high: set[str]) -> None:
+    def __init__(self, high: set[tuple[str, str]]) -> None:
         super().__init__()
         self.high = high
 
@@ -2922,7 +2982,7 @@ class GoldAwareReranker(FakeReranker):
         if instruction is None:
             return await super().score(query, documents)
         count = len(documents)
-        values = tuple(0.9 if document in self.high else 0.3 for document in documents)
+        values = tuple(0.9 if (query, document) in self.high else 0.3 for document in documents)
         return RerankBackendResult(values, (1,) * count, (False,) * count)
 
 
@@ -2993,9 +3053,10 @@ def test_fit_entailment_floor_counts_accepted_non_gold_as_false_concepts(
     slots = [(row, c) for row in rows.values() for c in row["entailment_slots"]]
     positives = {c for row, c in slots if c in row["gold"]}
     negatives = {c for row, c in slots if c not in row["gold"] and c not in row["optional"]}
-    assert positives - negatives and negatives
-    # (d) says yes (0.9) only to concepts that are gold wherever they are a slot.
-    _rerank(workspace, "g1", GoldAwareReranker({document[c] for c in positives - negatives}))
+    assert positives and negatives
+    # (d) labels each complete prompt/document pair from the fixture's structured gold IDs.
+    high = {(prompts[row["query_id"]], document[c]) for row, c in slots if c in row["gold"]}
+    _rerank(workspace, "g1", GoldAwareReranker(high))
     assert cli.main(_fit_arguments(workspace, "g1", "gfit")) == 0
     report, decisions = _report(workspace, "gfit")
     measured = report["measured"]["all"]
@@ -3012,7 +3073,7 @@ def test_fit_entailment_floor_counts_accepted_non_gold_as_false_concepts(
         entailment_top_k=3,
         entailment_floor_fit={**FLOOR_FIT, "min_negative_units": 10_000},
     )
-    _rerank(workspace, "g2", GoldAwareReranker({document[c] for c in positives - negatives}))
+    _rerank(workspace, "g2", GoldAwareReranker(high))
     assert cli.main(_fit_arguments(workspace, "g2", "gfit2")) == 0
     refused, _ = _report(workspace, "gfit2")
     assert refused["fit"]["status"] == "refused" and refused["fit"]["reason"] == "too_few_units"

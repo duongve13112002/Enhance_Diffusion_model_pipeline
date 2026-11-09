@@ -38,7 +38,31 @@ CONCEPTS = (
     ("onion", "Onion", (0.0, 0.0, 1.0, 0.0)),
     ("conical", "斗笠", (0.0, 0.0, 0.0, 1.0)),
 )
-KEYWORDS = {"pho": 0, "rice": 1, "onion": 2, "斗笠": 3}
+# Complete-input fixture replies: these doubles do not classify words or scripts.
+SCRIPTED_MENTIONS = {
+    "a bowl of pho and rice": ("pho", "rice"),
+    "a bowl of pho and rice and onion": ("pho", "rice", "onion"),
+    "a bowl of pho but no onion": ("pho", "onion"),
+    "fresh onion and rice": ("onion", "rice"),
+    "chỉ phở bò không hành pho": ("pho",),
+    "給嬰兒加上斗笠": ("斗笠",),
+    "a bowl of pho": ("pho",),
+    "...": (),
+}
+SCRIPTED_EMBEDDINGS = {label: vector for _id, label, vector in CONCEPTS}
+SCRIPTED_EMBEDDINGS.update(
+    {
+        "pho": (1.0, 0.05, 0.05, 0.05),
+        "rice": (0.05, 1.0, 0.05, 0.05),
+        "onion": (0.05, 0.05, 1.0, 0.05),
+        "a bowl of pho and rice": (1.0, 1.0, 0.05, 0.05),
+        "a bowl of pho but no onion": (1.0, 0.05, 1.0, 0.05),
+        "fresh onion and rice": (0.05, 1.0, 1.0, 0.05),
+        "chỉ phở bò không hành pho": (1.0, 0.05, 0.05, 0.05),
+        "給嬰兒加上斗笠": (0.05, 0.05, 0.05, 1.0),
+        "a bowl of pho": (1.0, 0.05, 0.05, 0.05),
+    }
+)
 FOLDED = {
     "lexical_form": "exact_folded_unicode_v2",
     "lexical_column_weights": {"exact": 2.0, "folded": 1.0},
@@ -48,11 +72,8 @@ FOLDED = {
 
 
 def embed(text: str) -> tuple[float, ...]:
-    vector = [0.05, 0.05, 0.05, 0.05]
-    for word, index in KEYWORDS.items():
-        if word in text.lower():
-            vector[index] += 1.0
-    return tuple(vector)
+    # A neutral prerecorded vector for arbitrary-input structural property tests.
+    return SCRIPTED_EMBEDDINGS.get(text, (0.05, 0.05, 0.05, 0.05))
 
 
 class KeywordEmbedder:
@@ -81,13 +102,7 @@ class KeywordReranker:
         self.calls.append((query, len(documents)))
         if self.fail:
             raise RuntimeError("model down")
-        lowered = query.lower()
-        values = tuple(
-            0.9 - 0.01 * index
-            if any(line.strip().lower() in lowered for line in doc.splitlines()[:1])
-            else 0.1 - 0.001 * index
-            for index, doc in enumerate(documents)
-        )
+        values = tuple(0.9 - 0.01 * index for index, _doc in enumerate(documents))
         if self.nan:
             values = (math.nan, *values[1:])
         return RerankBackendResult(
@@ -134,12 +149,8 @@ class Lender:
 def stack_settings(**changes: Any) -> StackSettings:
     base = StackSettings(
         windows=WindowSettings(
-            max_words=4,
-            max_unspaced_characters=6,
             max_windows=256,
-            include_whole_prompt=True,
         ),
-        lexical_input="prompt_and_segments",
         per_channel_limit=50,
         rrf_k=60,
         channel_weights={"dense": 1.0, "lexical": 0.5},
@@ -176,8 +187,9 @@ class World:
             self.active, stack_settings(**changes), self.embedder, self.lender
         )
 
-    def run(self, prompt: str) -> Any:
-        return asyncio.run(self.stack.run(prompt))
+    def run(self, prompt: str, *, model_quotes: Sequence[str] | None = None) -> Any:
+        quotes = SCRIPTED_MENTIONS.get(prompt) if model_quotes is None else model_quotes
+        return asyncio.run(self.stack.run(prompt, model_quotes=quotes))
 
 
 @pytest.fixture
@@ -266,8 +278,8 @@ def test_the_restorer_runs_only_when_a_lever_reads_it_and_the_prompt_is_eligible
         built.run("a bowl of pho but no onion")
         assert built.restorer.calls == [normalize_query("a bowl of pho but no onion").text]
         built.restorer.calls.clear()
-        built.run("chỉ phở bò không hành pho")  # an accented prompt is not eligible
-        assert built.restorer.calls == []
+        built.run("chỉ phở bò không hành pho")
+        assert built.restorer.calls == ["chỉ phở bò không hành pho"]
     finally:
         built.active.close()
 
@@ -305,7 +317,7 @@ def test_a_lender_that_owns_its_loads_is_asked_for_the_members_a_prompt_will_use
         built.run("chỉ phở bò không hành pho")  # accented: reranker only
         assert lender.prefetched == [
             {"restorer": True, "reranker": True},
-            {"restorer": False, "reranker": True},
+            {"restorer": True, "reranker": True},
         ]
         assert lender.events[0] == "prefetch"  # before any model is lent
     finally:
@@ -438,31 +450,19 @@ def test_a_cjk_prompt_without_spaces_retrieves_and_spans_stay_inside_the_text(wo
         "\N{FULLWIDTH LATIN SMALL LETTER O}",
     ],
 )
-def test_a_homoglyph_spelling_never_retrieves_the_latin_concept(world: World, spoofed: str) -> None:
-    """Lookalike letters fail closed: no lexical, dense or reranker path reaches the concept."""
-
-    control = world.run("a bowl of pho")
-    assert control.candidates[0].concept_id == "pho" and control.candidates[0].probability >= 0.5
-    # The real lexical scorer finds the Latin spelling and nothing of the lookalike one.
-    assert dict(world.active.scorer.lexical("a bowl of pho")).get("pho", 0.0) > 0.0
-    assert dict(world.active.scorer.lexical(spoofed)).get("pho", 0.0) == 0.0
-    result = world.run(spoofed)
-    # No path (window, normalisation, dense, reranker) folded the lookalike into the Latin word:
-    # no candidate is recognised, and none carries a span over the spoofed word.
-    assert all(item.probability < 0.5 for item in result.candidates)
-    word = normalize_query(spoofed).text.split()[-1]
+def test_mixed_script_model_quotes_keep_their_exact_evidence(world: World, spoofed: str) -> None:
+    result = world.run(spoofed, model_quotes=(spoofed,))
+    assert result.refusal is None
     assert all(
-        word not in normalize_query(spoofed).text[start:end]
-        for item in result.candidates
-        if item.concept_id == "pho"
-        for start, end in item.spans
+        spoofed[start:end] == spoofed for item in result.candidates for start, end in item.spans
     )
 
 
 def test_overlapping_prompts_share_no_state(world: World) -> None:
     async def both() -> tuple[Any, Any]:
         return await asyncio.gather(
-            world.stack.run("a bowl of pho and rice"), world.stack.run("fresh onion and rice")
+            world.stack.run("a bowl of pho and rice", model_quotes=("pho", "rice")),
+            world.stack.run("fresh onion and rice", model_quotes=("onion", "rice")),
         )
 
     first, second = asyncio.run(both())
@@ -486,7 +486,7 @@ def test_property_every_result_obeys_the_stack_invariants(
     built = make(project_tmp, sent_concepts=cap)
     try:
         prompt = " ".join(prompt_words)
-        result = built.run(prompt)
+        result = built.run(prompt, model_quotes=(prompt,))
         normalized = normalize_query(prompt).text
         ids = [item.concept_id for item in result.candidates]
         assert len(ids) == len(set(ids)) <= cap

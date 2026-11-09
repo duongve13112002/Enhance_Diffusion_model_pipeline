@@ -73,9 +73,11 @@ from tests.unit.test_missing_object_placement import (
     add,
     approved,
     cat_ledger,
-    cat_reply,
     decide,
     verdicts,
+)
+from tests.unit.test_missing_object_placement import (
+    cat_reply as base_cat_reply,
 )
 from tests.unit.test_reviewed_ledger_simulation import _build as _reviewed_build
 from tests.unit.test_reviewed_ledger_simulation import _envelope, _settings
@@ -115,8 +117,8 @@ POLICY = CorrectionPolicy.model_validate(
 CONTEXT = AuditPlanValidationContext(original_prompt=CAT_PROMPT, policy=POLICY)
 BUNDLE = build_bundle([(BENCH_ID, "bench", [Ref("bench-1")]), (CAT_ID, "cat", [Ref("cat-1")])])
 ON_MISMATCH = SynthesisSettings("on_vlm_mismatch", True, EditOperationKind.REPLACE, False)
-REPLACE_TEXT = "Replace the bench so that it meets the requirements listed for this change."
-ADD_TEXT = "Add the cat so that it meets the requirements listed for this change."
+REPLACE_TEXT = "Replace the a bench so that it meets the requirements listed for this change."
+ADD_TEXT = "Add the a cat so that it meets the requirements listed for this change."
 
 
 def _plan(
@@ -164,6 +166,11 @@ def _keyword(
         audit_verdict=verdict,  # type: ignore[arg-type]
         consistency=consistency,  # type: ignore[arg-type]
     )
+
+
+def cat_reply(**changes: Any) -> dict[str, Any]:
+    """Labelled model reply: the complete ENTITY subject is preserved, including its article."""
+    return base_cat_reply(**{"object": "a cat", **changes})
 
 
 def _placement(
@@ -289,8 +296,8 @@ def test_a_mismatch_keyword_without_an_edit_gets_one_synthesized_replace_edit_t1
     (region,) = plan.regions
     assert (region.kind, region.sam_text, region.purpose) == (
         RegionKind.EXISTING,
-        "bench",
-        "Visible bench selected for the edit.",
+        "a bench",
+        "Visible a bench selected for the edit.",
     )
     record = result.synthesis
     assert record is not None and result.placement_replies == ()
@@ -307,7 +314,7 @@ def test_the_mismatch_operation_follows_configuration_t1() -> None:
     (edit,) = result.plan.edits
     assert edit.operation is EditOperationKind.ATTRIBUTE
     assert edit.change_instruction == (
-        "Change the bench so that it meets the requirements listed for this change."
+        "Change the a bench so that it meets the requirements listed for this change."
     )
     assert verify_auto_plan(_evidence(result), result.plan) == canonical_plan_sha256(UNCHANGED)
     with pytest.raises(ValueError, match="replace or attribute"):
@@ -577,7 +584,7 @@ def test_a_plan_that_already_places_an_object_refuses_another_162b() -> None:
 
     pairs = verdicts(SAT, SAT, MISSING, ABSENT)
     proposals = {2: add("cat")}
-    outcome = decide(LEDGER, pairs, proposals, cat_reply())
+    outcome = decide(LEDGER, pairs, proposals, base_cat_reply())
     placed = PlacementPlanData.validate_payload(
         assemble_audit_plan(ledger=LEDGER, verdicts=pairs, proposals=proposals, placements=outcome),
         context=CONTEXT,
@@ -1152,17 +1159,19 @@ def test_an_unrecorded_instruction_rewrite_is_refused_t3() -> None:
     assert verify_auto_plan(evidence, result.plan) == canonical_plan_sha256(BENCH_EDIT)
 
 
-def test_instruction_templates_name_only_the_subject_noun() -> None:
+def test_instruction_templates_preserve_the_complete_model_subject() -> None:
     for operation, verb in (
         (EditOperationKind.REPLACE, "Replace"),
         (EditOperationKind.ATTRIBUTE, "Change"),
         (EditOperationKind.ADD, "Add"),
     ):
         for subject, noun in (
-            ("a cat", "cat"),
-            ("An owl", "owl"),
-            ("the hat", "hat"),
+            ("a cat", "a cat"),
+            ("An owl", "An owl"),
+            ("the hat", "the hat"),
             ("hat", "hat"),
+            ("B52", "B52"),
+            ("東京 101", "東京 101"),
         ):
             text = instruction_for(operation, subject)
             assert text.startswith(f"{verb} the {noun} so that")

@@ -63,7 +63,12 @@ from image_correction.merged_concept_evidence import MergedConceptEvidence
 from image_correction.reference_prompt_compiler import prompt_image_indexes
 from image_correction.references import BindingDecision, StoreReaderPolicy, StoreTransferPhraseDrop
 from image_correction.route_a_evidence import RouteAConceptRow, route_a_reference_outcome
-from image_correction.variant_selection import TieRule, VariantDecision, select_variant
+from image_correction.variant_selection import (
+    TieRule,
+    VariantDecision,
+    VariantReading,
+    select_variant,
+)
 
 GENERATION_BUNDLE_VERSION: Final = "generation-reference-bundle-v1"
 GenerationKeywordSource = Literal["original", "caller_enhanced"]
@@ -925,11 +930,10 @@ class GenerationAllocation:
 
 @dataclass(frozen=True, slots=True)
 class VariantRequest:
-    """What the variant selector reads besides the bundle (decision 357): the original prompt,
-    the texts it denies (``None`` when the negative scope is unproven) and the tie rule."""
+    """Original quote frame, model readings keyed by entity ID, and allocation policy."""
 
     prompt: str
-    denied: tuple[str, ...] | None
+    readings: Mapping[str, VariantReading]
     tie_rule: TieRule
 
 
@@ -1056,8 +1060,13 @@ def allocate_generation_references(
             or binding.reference_sha256 != entry.blob.blob_id
         ):
             return "dropped_binding_conflict", (), "", ""
-        # Structural subject shape precedes receipt admission, like rights and TTL.
-        if keyword.subject is None or not generation_subject_is_safe(keyword.subject):
+        # Structural field integrity precedes receipt admission, like rights and TTL.
+        if (
+            keyword.subject is None
+            or not generation_subject_is_safe(keyword.subject)
+            # Reserve only exact compiler-emitted transport tags (decision 631).
+            or prompt_image_indexes(keyword.subject)
+        ):
             return "dropped_subject_unresolved", (), "", ""
         certified = certified_transfer_entry(
             entry, bundle.transfer_reader_policy, transfer_reader_policy
@@ -1074,8 +1083,8 @@ def allocate_generation_references(
             for text in sorted(binding.allowed_transfers - certified.binding.allowed_transfers)
         )
         binding = certified.binding
-        display = " ".join(keyword.subject.split())
-        subject = display.casefold()
+        display = unicodedata.normalize("NFC", keyword.subject)
+        subject = display
         identity = (
             binding.reference_version_id,
             binding.reference_sha256,
@@ -1129,7 +1138,7 @@ def allocate_generation_references(
             decision = select_variant(
                 [(entry.record_id, entry.variant_tag) for entry, _ in usable],
                 prompt=variants.prompt,
-                denied=variants.denied,
+                reading=variants.readings.get(keyword.ledger_requirement_id),
                 tie_rule=variants.tie_rule,
             )
             chosen_variants[keyword.keyword_id] = decision
@@ -1445,9 +1454,9 @@ def _tag(style: str, index: int) -> str:
 
 
 def _subject_noun(subject: str) -> str:
-    """Keep the model's subject verbatim apart from Unicode/whitespace normalization."""
+    """Keep the complete model subject with exact NFC normalization only."""
 
-    return " ".join(unicodedata.normalize("NFC", subject).split())
+    return unicodedata.normalize("NFC", subject)
 
 
 __all__ = [

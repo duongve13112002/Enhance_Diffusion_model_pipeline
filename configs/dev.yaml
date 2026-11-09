@@ -1902,10 +1902,7 @@ knowledge:
 # max_attempts, retry_backoff_seconds, cancel_poll_interval_seconds, blob and bundle byte
 # limits, allowed_media_types). The knowledge service needs the generation_retrieval
 # principal key above. Keywords are open-vocabulary (R3-VOCAB-WIDEN): max_keyword_characters
-# bounds the normalized keyword query (1..4096) and keyword_scripts lists the admitted letter
-# scripts from the gate's closed allowlist (all listed here; only latin and han have lexical
-# negation cue lists, han's for Han ideographs only, so kana, Hangul and the other scripts
-# rely on the planner ledger, decision 282g).
+# bounds the normalized keyword query (1..4096); the VLM supplies intent for every script.
 generation_pipeline:
   enabled: false
   host_class: local
@@ -1955,7 +1952,6 @@ generation_pipeline:
   # every prompt; true refuses a prompt that contains a listed name (at least one name needed).
   likeness:
     block_named_persons: false
-    named_person_names: []
   # R3-GEN-REF-DOWNSCALE: a reference reaches a self-hosted generator as the correction path sends
   # it (reference_downscale: Lanczos, never cropped or upscaled). max_pixels must not exceed the
   # generator listener's source_max_pixels (a test checks every committed profile).
@@ -1984,7 +1980,7 @@ generation_pipeline:
   # resize, no reference used as the canvas, no place label, no variant choice. reference_as_canvas
   # on needs canvas_roles and correction.mode after_generation; tie_rule is inert while mode is off.
   request_images: {edit_source_long_side: null, reference_as_canvas: "off", canvas_roles: []}
-  place_identity: {mode: "off", reference_roles: [], landmark_names: []}
+  place_identity: {mode: "off", reference_roles: []}
   variant_selection: {mode: "off", tie_rule: highest_ranked}
   # T-E2f (decisions 347, 352, 514), declared explicitly, off: no model-memory confirmation of a
   # no-record identity. The numbers are inert while mode is off; require_distinct_providers false.
@@ -2235,10 +2231,6 @@ generation_pipeline:
     enhanced_keyword_budget_calls: 0
     pre_check: "off"
     max_keyword_characters: 128
-    keyword_scripts:
-      [latin, han, cyrillic, greek, arabic, hebrew, devanagari, bengali, tamil, thai,
-      malayalam, telugu, gujarati, kannada, georgian, ethiopic, khmer, sinhala, lao, myanmar,
-      armenian, gurmukhi]
     knowledge: null
     # R3-REF-VERIFY (R-250): the configured VLM checks each retrieved reference against the
     # original request and drops a conflicting or off-concept one (not a cap); a check that
@@ -2261,10 +2253,7 @@ generation_pipeline:
       mode: "on"  # on | off (quote both)
       max_keywords: 4  # prompt segments searched; at most retrieval.max_keywords
       windows:  # the word_windows_v1 plan of the raw prompt (limits as the knowledge concept route)
-        max_words: 4
-        max_unspaced_characters: 6
         max_windows: 256  # a prompt over it searches nothing and caps retrieval_unavailable
-        include_whole_prompt: false
       negation_judge:
         timeout_seconds: 60  # one VLM call inside deadlines.retrieval_seconds
         unknown_policy: exclude  # exclude | retrieve_unverified (unknown or failed call)
@@ -2362,7 +2351,6 @@ count_verification:
     timeout_seconds: 300.0
     verbatim_languages: [en]  # claims wholly in these tags are sent as written (SAM takes English)
     concept_timeout_seconds: 30.0  # the English-concept call: SAM takes English only (G2j)
-    concept_copy_max_distance: 1  # entity_copy_v3 edit distance
     concept_provider_id: local  # local | claude | gemini
     concept_max_calls_per_job: null  # null = unlimited (decision 457)
 correction:
@@ -2950,4 +2938,3 @@ merged_vlm:
   # Cap on the whole edit rewrite check (two VLM calls) under structured_then_vlm; unmeasured, M5 sets it.
   edit_check_timeout_seconds: 15.0
   reply_excerpt_bytes: 512  # redacted reply excerpt kept with the code of a refused equivalence reply; 0 keeps the code only
-  concepts: null

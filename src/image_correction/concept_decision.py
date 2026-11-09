@@ -137,13 +137,13 @@ class WindowEvidence:
 
     start: int
     end: int
-    kind: Literal["words", "characters", "whole"]
+    kind: Literal["model_quote", "words", "characters", "whole"]
     candidates: tuple[ScoredCandidate, ...]
 
     def __post_init__(self) -> None:
         if not 0 <= self.start < self.end:
             raise ValueError("window span must be non-empty and non-negative")
-        if self.kind not in ("words", "characters", "whole"):
+        if self.kind not in ("words", "characters", "whole", "model_quote"):
             raise ValueError("window kind is unknown")
         ids = [candidate.concept_id for candidate in self.candidates]
         if len(set(ids)) != len(ids):

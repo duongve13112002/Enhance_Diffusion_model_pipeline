@@ -197,7 +197,6 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "call_limits.py",
     "language_tag.py",
     "licence_provenance.py",
-    "likeness_block.py",
     "method_registry.py",
     "editor_contracts.py",
     "editor_process.py",
@@ -363,7 +362,6 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "merged_vlm_service.py",
     # R3-CONCEPT-WIRING: the product concept source and the retrieval stack the gate and the
     # merged edit step import.
-    "concept_authority.py",
     "concept_catalog.py",
     "concept_model_pool.py",
     "concept_pool_binding.py",
@@ -382,7 +380,6 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "concept_window_stage.py",
     "diacritics_restoration.py",
     "diacritics_restorer_backend.py",
-    "merged_concept_source.py",
     "pool_member_resources.py",
     "qwen_reranker_artifacts.py",
     "qwen_reranker_backend.py",
@@ -520,7 +517,6 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "sqlite_driver.py",
     "knowledge_unicode.py",
     "unicode_folding.py",
-    "unicode_word_breaks.py",
     "llama_build.py",
     "managed_embeddings.py",
     "openai_embeddings.py",

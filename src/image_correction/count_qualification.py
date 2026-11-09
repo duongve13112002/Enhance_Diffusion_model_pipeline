@@ -132,7 +132,6 @@ from image_correction.requirement_ledger import LANGUAGE_TAG_PATTERN
 from image_correction.safe_artifact_io import read_at_most
 from image_correction.sam3_contracts import SamThresholds
 from image_correction.sam_count_route import (
-    CONCEPT_COPY_RULE,
     SAM_CONCEPT_REVISION,
     SAM_COUNT_RULE,
     ConceptClient,
@@ -148,7 +147,6 @@ from image_correction.sam_count_route import (
     concept_source,
     count_on_image,
     english_concept,
-    guarded_counts,
     record_sha256,
     sam_reading,
 )
@@ -1338,8 +1336,6 @@ def _sam_reading_consistent(
     if reading is None or guard is None:
         return False
     relative = trial.kind == "relative"
-    if guard.max_distance is None and reading.concept_refusal == "sam_concept_untranslated":
-        return False
     if reading.phrase is None:
         # A refused concept makes no SAM query: no counts; a failed VLM call is a failed row.
         failed = reading.concept_refusal == "sam_concept_vlm_failed"
@@ -1357,16 +1353,7 @@ def _sam_reading_consistent(
     )
     if failure is not None:
         return row.outcome == "call_failed" and row.error_code == failure
-    candidate, source = guarded_counts(
-        _clean(reading.candidate),
-        _clean(reading.source),
-        phrase=reading.phrase,
-        concept_source=reading.concept_source,
-        entity=trial.entity,
-        languages=trial.languages,
-        max_distance=guard.max_distance,
-        verbatim_languages=guard.verbatim_languages,
-    )
+    candidate, source = (_clean(reading.candidate), _clean(reading.source))
     status, count = sam_reading(
         trial.claim,
         trial.entity,
@@ -1889,10 +1876,6 @@ def sam_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
             "prompt_revision": SAM_CONCEPT_REVISION,
             "prompt_sha256": concept_prompt_sha256(),
             "translator": sam_translator_identity(settings),
-            "copy_guard": {
-                "rule": CONCEPT_COPY_RULE,
-                "max_distance": block.sam.concept_copy_max_distance,
-            },
             # The claim languages whose text is its own SAM concept (profile value).
             "verbatim_languages": sorted(block.sam.verbatim_languages),
         },
@@ -1901,10 +1884,8 @@ def sam_route_identity(settings: RuntimeSettings) -> dict[str, Any]:
 
 @dataclass(frozen=True, slots=True)
 class ConceptGuard:
-    """The concept settings a sam route identity names: the copy-guard distance (``None`` for a
-    route qualified before the guard) and the languages whose claims are their own concept."""
+    """The language policy a SAM route identity names; no spelling-based intent rule."""
 
-    max_distance: int | None
     verbatim_languages: frozenset[str]
 
 
@@ -1925,29 +1906,12 @@ def concept_verbatim_languages(sam_identity: Mapping[str, Any]) -> frozenset[str
 
 
 def concept_guard(sam_identity: Mapping[str, Any]) -> ConceptGuard:
-    """The route's copy-guard distance and verbatim languages, both read from the identity."""
-
-    return ConceptGuard(copy_guard_distance(sam_identity), concept_verbatim_languages(sam_identity))
-
-
-def copy_guard_distance(sam_identity: Mapping[str, Any]) -> int | None:
-    """The copy-guard distance a sam route identity names; ``None`` for a route qualified
-    before the guard (its readings are judged without it, and never by a guarded route)."""
+    """Read the configured language policy and refuse obsolete semantic-guard evidence."""
 
     concept = sam_identity.get("concept")
-    guard = concept.get("copy_guard") if isinstance(concept, Mapping) else None
-    if guard is None:
-        return None
-    distance = guard.get("max_distance") if isinstance(guard, Mapping) else None
-    if (
-        not isinstance(guard, Mapping)
-        or set(guard) != {"rule", "max_distance"}
-        or guard.get("rule") != CONCEPT_COPY_RULE
-        or type(distance) is not int
-        or distance < 0
-    ):
-        raise ValueError("a sam route names its concept copy guard as {rule, max_distance}")
-    return distance
+    if isinstance(concept, Mapping) and "copy_guard" in concept:
+        raise ValueError("SAM copy_guard evidence is retired and requires requalification")
+    return ConceptGuard(concept_verbatim_languages(sam_identity))
 
 
 def _member_identity(settings: RuntimeSettings, kind: str) -> dict[str, Any]:
@@ -2208,7 +2172,6 @@ class QualifiedSam:
 
     identity: SamCountIdentity
     translator_sha256: str
-    copy_max_distance: int | None
     verbatim_languages: frozenset[str]
 
 
@@ -2440,7 +2403,6 @@ def verified_route(settings: RuntimeSettings, project_paths: ProjectPaths) -> Qu
         sam = QualifiedSam(
             identity=sam_count_identity(settings),
             translator_sha256=identity_digest(deep_thaw(named["sam"]["concept"]["translator"])),
-            copy_max_distance=copy_guard_distance(named["sam"]),
             verbatim_languages=concept_verbatim_languages(named["sam"]),
         )
     return QualifiedCountRoute(
@@ -3179,7 +3141,6 @@ def run_concept_smoke(
             vlm_identity_sha256=identity_digest(route["sam"]["concept"]["translator"]),
             owner_run_id=owner_run_id,
             timeout_seconds=float(timeout),
-            copy_max_distance=copy_guard_distance(route["sam"]),
             verbatim_languages=concept_verbatim_languages(route["sam"]),
         )
         after = _booked_calls(client, job_id)
@@ -3272,7 +3233,6 @@ async def run_sam_qualification(
             vlm_identity_sha256=translator_sha256,
             owner_run_id=owner_run_id,
             timeout_seconds=float(concept_timeout),
-            copy_max_distance=guard.max_distance,
             verbatim_languages=guard.verbatim_languages,
         )
 
@@ -3391,16 +3351,7 @@ async def run_sam_qualification(
         if failure is not None:
             rows.append(_failed_row(trial, failure, latency, reading))
             continue
-        guarded_candidate, guarded_source = guarded_counts(
-            clean_count(candidate),
-            clean_count(source),
-            phrase=concept.phrase,
-            concept_source=concept.concept_source,
-            entity=trial.entity,
-            languages=trial.languages,
-            max_distance=guard.max_distance,
-            verbatim_languages=guard.verbatim_languages,
-        )
+        guarded_candidate, guarded_source = (clean_count(candidate), clean_count(source))
         status, observation = sam_reading(
             trial.claim,
             trial.entity,
@@ -3484,7 +3435,6 @@ __all__ = [
     "concept_job_sha256",
     "concept_plan",
     "concept_verbatim_languages",
-    "copy_guard_distance",
     "load_report",
     "load_set",
     "qualification_settings",

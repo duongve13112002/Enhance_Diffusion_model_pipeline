@@ -193,7 +193,10 @@ def test_the_flux_control_text_list_comes_from_the_local_tokenizer_files(
     from image_correction.flux_prompt_tokens import load_flux_prompt_token_counter
 
     counter = load_flux_prompt_token_counter(
-        real_paths, model_variant="flux2-klein-4b", tokenizer_path=FLUX_TOKENIZER
+        real_paths,
+        model_variant="flux2-klein-4b",
+        tokenizer_path=FLUX_TOKENIZER,
+        limit=flux_budget.limit,
     )
     reserved = counter.reserved_tokens()
     assert {"<|im_start|>", "<|im_end|>", "<|endoftext|>", "<think>", "</think>"} <= set(reserved)
@@ -240,6 +243,7 @@ def test_a_flux_tokenizer_without_readable_control_tokens_is_a_setup_refusal() -
         model_variant="flux2-klein-4b",
         manifest_sha256="0" * 64,
         tokenizer=_TokenizerWithoutControlList(),
+        limit=512,
     )
     with pytest.raises(PromptBudgetError) as refused:
         GeneratorTokenizerBudget(
@@ -624,7 +628,7 @@ def test_the_vllm_omni_qwen_route_cannot_be_enabled_or_given_a_budget(project_ro
         GenerationPipelineSettings.model_validate(block)
 
 
-def test_a_flux_prompt_limit_above_the_encoder_ceiling_is_refused_and_a_lower_one_accepted(
+def test_the_profile_selects_the_flux_prompt_limit_without_a_source_ceiling(
     project_root: Path,
 ) -> None:
     block = generation_block(project_root)
@@ -635,8 +639,10 @@ def test_a_flux_prompt_limit_above_the_encoder_ceiling_is_refused_and_a_lower_on
     client = entry.client if isinstance(entry, GeneratorSettings) else None
     assert client is not None and client.request.max_prompt_tokens == 256
     request["max_prompt_tokens"] = 513
-    with pytest.raises(ValueError):
-        GenerationPipelineSettings.model_validate(block)
+    parsed = GenerationPipelineSettings.model_validate(block)
+    entry = parsed.generators["flux2-klein"]
+    client = entry.client if isinstance(entry, GeneratorSettings) else None
+    assert client is not None and client.request.max_prompt_tokens == 513
 
 
 def test_every_shipped_profile_generator_carries_its_budget_or_is_a_disabled_reserved_slot(

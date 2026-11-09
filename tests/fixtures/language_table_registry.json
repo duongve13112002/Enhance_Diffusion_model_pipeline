@@ -1503,14 +1503,7 @@
    "file": "src/image_correction/concept_mentions.py",
    "name": "WindowKind",
    "class": "protocol-bound",
-   "entries": 3,
-   "reason": "wire-vocabulary"
-  },
-  {
-   "file": "src/image_correction/concept_mentions.py",
-   "name": "_RunKind",
-   "class": "protocol-bound",
-   "entries": 2,
+   "entries": 1,
    "reason": "wire-vocabulary"
   },
   {
@@ -1704,16 +1697,9 @@
   },
   {
    "file": "src/image_correction/concept_window_stage.py",
-   "name": "LexicalInput",
-   "class": "protocol-bound",
-   "entries": 1,
-   "reason": "wire-vocabulary"
-  },
-  {
-   "file": "src/image_correction/concept_window_stage.py",
    "name": "__all__",
    "class": "protocol-bound",
-   "entries": 8,
+   "entries": 7,
    "reason": "Export list or display label; no user-language matching."
   },
   {
@@ -1861,13 +1847,6 @@
    "name": "DINO_CPU_CAPABILITIES",
    "class": "protocol-bound",
    "entries": 2,
-   "reason": "wire-vocabulary"
-  },
-  {
-   "file": "src/image_correction/config.py",
-   "name": "ConceptLexicalInput",
-   "class": "protocol-bound",
-   "entries": 1,
    "reason": "wire-vocabulary"
   },
   {
@@ -2775,13 +2754,6 @@
   },
   {
    "file": "src/image_correction/gemini_flash_lite_planner.py",
-   "name": "_KNOWN_PROVIDER_FIELD_NAMES",
-   "class": "protocol-bound",
-   "entries": 3,
-   "reason": "wire-vocabulary"
-  },
-  {
-   "file": "src/image_correction/gemini_flash_lite_planner.py",
    "name": "GeminiPlannerPosition",
    "class": "protocol-bound",
    "entries": 2,
@@ -3078,7 +3050,7 @@
    "file": "src/image_correction/generation_keyword_gate.py",
    "name": "__all__",
    "class": "protocol-bound",
-   "entries": 2,
+   "entries": 1,
    "reason": "exports"
   },
   {
@@ -3957,20 +3929,6 @@
    "reason": "wire-vocabulary"
   },
   {
-   "file": "src/image_correction/knowledge_curator_review.py",
-   "name": "_AGENT_TOKENS",
-   "class": "safety-bound",
-   "entries": 22,
-   "reason": "Unicode category, script-name or credential-identity invariant, stated as categories."
-  },
-  {
-   "file": "src/image_correction/knowledge_curator_review.py",
-   "name": "_AGENT_SUBSTRINGS",
-   "class": "safety-bound",
-   "entries": 11,
-   "reason": "Unicode category, script-name or credential-identity invariant, stated as categories."
-  },
-  {
    "file": "src/image_correction/knowledge_import.py",
    "name": "_RASTER_FORMATS",
    "class": "protocol-bound",
@@ -4181,13 +4139,6 @@
    "reason": "exports"
   },
   {
-   "file": "src/image_correction/likeness_block.py",
-   "name": "_UNSPACED_NAME_PREFIXES",
-   "class": "safety-bound",
-   "entries": 9,
-   "reason": "Unicode category, script-name or credential-identity invariant, stated as categories."
-  },
-  {
    "file": "src/image_correction/linux_process_ownership.py",
    "name": "SETUP_REASONS",
    "class": "protocol-bound",
@@ -4352,7 +4303,7 @@
    "file": "src/image_correction/merged_vlm_contract.py",
    "name": "__all__",
    "class": "protocol-bound",
-   "entries": 9,
+   "entries": 12,
    "reason": "Export list or display label; no user-language matching."
   },
   {
@@ -6018,7 +5969,7 @@
    "file": "src/image_correction/variant_selection.py",
    "name": "__all__",
    "class": "protocol-bound",
-   "entries": 3,
+   "entries": 4,
    "reason": "exports"
   },
   {

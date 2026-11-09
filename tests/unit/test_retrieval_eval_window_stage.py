@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import argparse
+import hashlib
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -9,11 +12,11 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from scripts.retrieval_eval import evaluate_concept_retrieval as cli
 from scripts.retrieval_eval.window_stage import (
     DENSE,
     FUSED,
     LEXICAL,
-    LEXICAL_INPUTS,
     WindowBest,
     WindowSettings,
     accept,
@@ -25,12 +28,34 @@ from scripts.retrieval_eval.window_stage import (
 )
 
 SETTINGS = WindowSettings(
-    max_words=2,
-    max_unspaced_characters=2,
     max_windows=64,
-    include_whole_prompt=True,
 )
 WEIGHTS = {DENSE: 1.0, LEXICAL: 1.0}
+
+
+def test_recorded_quotes_bind_the_consumed_snapshot_and_never_reread_changed_bytes(project_tmp):
+    prompt = "B52 東京"
+    digest = hashlib.sha256(prompt.encode()).hexdigest()
+    path = project_tmp / "model-mentions.jsonl"
+    raw = (json.dumps({"prompt_sha256": digest, "quotes": [prompt]}) + "\n").encode()
+    path.write_bytes(raw)
+    args = argparse.Namespace(model_mentions=path)
+    assert cli._recorded_quotes(args, project_tmp, prompt) == (prompt,)
+    path.write_text("changed after consumption", encoding="utf-8")
+    assert cli._recorded_quotes(args, project_tmp, prompt) == (prompt,)
+    assert cli._recorded_mentions(args, project_tmp).sha256 == hashlib.sha256(raw).hexdigest()
+    with pytest.raises(cli.EvaluationError, match="missing"):
+        cli._recorded_quotes(args, project_tmp, "B52 東京 ")
+
+
+def test_recorded_quotes_refuse_absent_duplicate_or_unbound_input(project_tmp):
+    with pytest.raises(cli.EvaluationError, match="missing"):
+        cli._recorded_quotes(argparse.Namespace(model_mentions=None), project_tmp, "x")
+    path = project_tmp / "duplicates.jsonl"
+    row = json.dumps({"prompt_sha256": hashlib.sha256(b"x").hexdigest(), "quotes": ["x"]})
+    path.write_text(row + "\n" + row + "\n", encoding="utf-8")
+    with pytest.raises(cli.EvaluationError, match="invalid binding"):
+        cli._recorded_quotes(argparse.Namespace(model_mentions=path), project_tmp, "x")
 
 
 def scored(concept: str, cosine: float, lexical: float = 0.0) -> Any:
@@ -39,23 +64,18 @@ def scored(concept: str, cosine: float, lexical: float = 0.0) -> Any:
     )
 
 
-def test_window_texts_cover_every_clause_of_every_script() -> None:
+def test_window_texts_execute_only_explicit_model_quotes() -> None:
     thai = "ผ้าไหม"
-    texts = window_texts(["phở bò, " + thai], SETTINGS)
-    assert {"phở", "bò", "phở bò"} <= texts
-    assert any(text and set(text) <= set(thai) for text in texts)
+    prompt = "phở bò, " + thai
+    texts = window_texts([prompt], SETTINGS, model_quotes={prompt: ("phở bò", thai)})
+    assert texts == {"phở bò", thai}
 
 
-def test_a_negated_phrase_is_windowed_like_any_other_in_every_language() -> None:
-    """The plan is negation-blind (decisions 576, 577): nothing is cut for a negation."""
-
-    for prompt, expected in (
-        ("phở gà, không có phở bò", {"phở gà", "phở bò", "không có"}),
-        ("pho ga, khong co non la", {"pho ga", "non la", "khong co"}),
-        ("a cat without a hat", {"a cat", "without a", "a hat"}),
-        ("没有斗笠", {"没有", "斗笠"}),
-    ):
-        assert expected <= window_texts([prompt], SETTINGS), prompt
+def test_missing_or_unbound_model_reading_refuses_the_embedding_set() -> None:
+    with pytest.raises(ValueError, match="missing"):
+        window_texts(["a cat without a hat"], SETTINGS, model_quotes={})
+    with pytest.raises(ValueError, match="refused"):
+        window_texts(["没有斗笠"], SETTINGS, model_quotes={"没有斗笠": ("a hat",)})
 
 
 def test_window_best_keeps_the_maximum_and_only_lexical_matches() -> None:
@@ -115,22 +135,10 @@ def test_channel_weights_are_refused(weights: dict[str, Any]) -> None:
         stage_rankings(WindowBest.empty(), per_channel_limit=1, rrf_k=60, channel_weights=weights)
 
 
-def test_lexical_texts_read_windows_or_the_prompt_and_its_segments() -> None:
-    plan = plan_windows("phở gà nóng, không có phở bò", SETTINGS)
-    windows = lexical_texts(plan, "windows")
-    assert windows == list(dict.fromkeys(window.text for window in plan.windows))
-    # The whole prompt and every clause are read, whatever the clause says.
-    assert lexical_texts(plan, "prompt_and_segments") == [
-        "phở gà nóng, không có phở bò",
-        "phở gà nóng",
-        "không có phở bò",
-    ]
-    whole = plan_windows("phở gà nóng hổi", SETTINGS)
-    # The whole prompt is also the only segment; it is scored once.
-    assert lexical_texts(whole, "prompt_and_segments") == ["phở gà nóng hổi"]
-    assert LEXICAL_INPUTS == ("windows", "prompt_and_segments")
-    with pytest.raises(ValueError):
-        lexical_texts(plan, "segments")  # type: ignore[arg-type]
+def test_lexical_queries_are_the_model_quotes_without_raw_prompt_windows() -> None:
+    plan = plan_windows("phở gà nóng, không có phở bò", SETTINGS, model_quotes=("phở gà", "phở bò"))
+    assert lexical_texts(plan) == ["phở gà", "phở bò"]
+    assert plan_windows("phở gà", SETTINGS).refusal == "model_reading_missing"
 
 
 def test_the_window_stage_names_no_negation_policy() -> None:

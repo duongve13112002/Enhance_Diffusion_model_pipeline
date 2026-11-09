@@ -767,7 +767,6 @@ count_verification:
     timeout_seconds: 300.0
     verbatim_languages: [en]  # claims wholly in these tags are sent as written (SAM takes English)
     concept_timeout_seconds: 30.0  # the English-concept call: SAM takes English only (G2j)
-    concept_copy_max_distance: 1  # entity_copy_v3 edit distance
     concept_provider_id: local  # local | claude | gemini
     concept_max_calls_per_job: null  # null = unlimited (decision 457)
 correction:
@@ -1018,4 +1017,3 @@ merged_vlm:
   # Cap on the whole edit rewrite check (two VLM calls) under structured_then_vlm; unmeasured, M5 sets it.
   edit_check_timeout_seconds: 15.0
   reply_excerpt_bytes: 512  # redacted reply excerpt kept with the code of a refused equivalence reply; 0 keeps the code only
-  concepts: null

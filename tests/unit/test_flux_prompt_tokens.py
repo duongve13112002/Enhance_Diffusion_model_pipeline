@@ -30,11 +30,7 @@ from image_correction.external_openai_services import (
     ExternalServiceConfigurationError,
     openai_images_prompt_token_counter,
 )
-from image_correction.flux2_editor import (
-    FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS as LISTENER_QUALIFIED_PROMPT_CEILING_TOKENS,
-)
 from image_correction.flux_prompt_tokens import (
-    FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS,
     PROMPT_TOKENIZER_SETUP_CODE,
     FluxPromptTokenCounter,
     FluxPromptTokenizerError,
@@ -43,6 +39,8 @@ from image_correction.flux_prompt_tokens import (
 from image_correction.model_artifacts import load_artifact_manifest
 from image_correction.paths import ProjectPaths
 
+# Test-only budget of the historical 512-token fixtures.
+FIXTURE_PROMPT_LIMIT = 512
 REPOSITORY = "test-owner/test-tokenizer"
 REVISION = "a" * 40
 MANIFEST = "./configs/test-tokenizer-manifest.json"
@@ -101,6 +99,7 @@ def _approve(
 def _load(paths: ProjectPaths, loader: Any = None, **overrides: Any) -> FluxPromptTokenCounter:
     arguments: dict[str, Any] = {
         "model_variant": "flux2-klein-4b",
+        "limit": FIXTURE_PROMPT_LIMIT,
         "tokenizer_path": TOKENIZER_DIR,
         "tokenizer_loader": loader or (lambda _directory: WordTokenizer()),
     }
@@ -112,10 +111,6 @@ def _refused(paths: ProjectPaths, message: str, **overrides: Any) -> None:
     with pytest.raises(FluxPromptTokenizerError, match=message) as caught:
         _load(paths, **overrides)
     assert caught.value.code == PROMPT_TOKENIZER_SETUP_CODE
-
-
-def test_the_limit_is_the_pinned_encoder_sequence_length() -> None:
-    assert FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS == LISTENER_QUALIFIED_PROMPT_CEILING_TOKENS == 512
 
 
 def test_verified_files_load_a_counter_that_counts_the_chat_template(
@@ -131,9 +126,9 @@ def test_verified_files_load_a_counter_that_counts_the_chat_template(
     counter = _load(paths, loader)
     assert seen == [paths.root / "models" / "test-tokenizer" / "tokenizer"]
     assert counter.model_variant == "flux2-klein-4b"
-    assert counter.limit == FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS
+    assert counter.limit == FIXTURE_PROMPT_LIMIT
     assert counter.count("paint the mug blue") == 4 + WRAPPER_TOKENS
-    words = " ".join(["word"] * (FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS - WRAPPER_TOKENS))
+    words = " ".join(["word"] * (FIXTURE_PROMPT_LIMIT - WRAPPER_TOKENS))
     assert counter.fits(words)
     assert not counter.fits(words + " more")
 
@@ -254,7 +249,10 @@ class _Template:
 def test_the_counter_refuses_what_it_cannot_count() -> None:
     with pytest.raises(FluxPromptTokenizerError, match="unavailable"):
         FluxPromptTokenCounter(
-            model_variant="flux2-klein-4b", manifest_sha256="0" * 64, tokenizer=object()
+            model_variant="flux2-klein-4b",
+            manifest_sha256="0" * 64,
+            tokenizer=object(),
+            limit=FIXTURE_PROMPT_LIMIT,
         )
     for limit in (0, -1, True, 1.5):
         with pytest.raises(FluxPromptTokenizerError, match="limit is invalid"):
@@ -265,7 +263,10 @@ def test_the_counter_refuses_what_it_cannot_count() -> None:
                 limit=limit,  # type: ignore[arg-type]
             )
     counter = FluxPromptTokenCounter(
-        model_variant="flux2-klein-4b", manifest_sha256="0" * 64, tokenizer=_Template()
+        model_variant="flux2-klein-4b",
+        manifest_sha256="0" * 64,
+        tokenizer=_Template(),
+        limit=FIXTURE_PROMPT_LIMIT,
     )
     assert counter.count("a b") == 3
     with pytest.raises(FluxPromptTokenizerError, match="could not be counted"):
@@ -273,7 +274,10 @@ def test_the_counter_refuses_what_it_cannot_count() -> None:
     # A non-text template, an empty count and ``input_ids`` without a length.
     for tokenizer in (_Template(text=["not", "text"]), _Template(ids=[]), _Template(ids=5)):
         broken = FluxPromptTokenCounter(
-            model_variant="flux2-klein-4b", manifest_sha256="0" * 64, tokenizer=tokenizer
+            model_variant="flux2-klein-4b",
+            manifest_sha256="0" * 64,
+            tokenizer=tokenizer,
+            limit=FIXTURE_PROMPT_LIMIT,
         )
         with pytest.raises(FluxPromptTokenizerError, match="could not be counted"):
             broken.count("a b")
@@ -574,8 +578,8 @@ def test_the_real_approved_tokenizer_counts_a_prompt(project_root: Path) -> None
     assert counter.manifest_sha256 == FLUX2_KLEIN_COMPONENT_MANIFEST_SHA256
     short = counter.count("Paint the mug cobalt blue.")
     assert 5 < short < 64
-    long = " ".join(["cobalt"] * FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS)
-    assert counter.count(long) > FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS and not counter.fits(long)
+    long = " ".join(["cobalt"] * FIXTURE_PROMPT_LIMIT)
+    assert counter.count(long) > FIXTURE_PROMPT_LIMIT and not counter.fits(long)
 
 
 def test_the_real_tokenizer_count_matches_the_pinned_encoder_call(project_root: Path) -> None:
@@ -612,7 +616,7 @@ def test_the_real_tokenizer_count_matches_the_pinned_encoder_call(project_root: 
             text,
             padding="max_length",
             truncation=True,
-            max_length=FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS,
+            max_length=FIXTURE_PROMPT_LIMIT,
         )
         return sum(inputs["attention_mask"])
 
@@ -632,16 +636,16 @@ def test_the_real_tokenizer_count_matches_the_pinned_encoder_call(project_root: 
     while over_limit is None:
         text += alphabet[len(text) % len(alphabet)]
         count = counter.count(text)
-        if count == FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS and at_limit is None:
+        if count == FIXTURE_PROMPT_LIMIT and at_limit is None:
             at_limit = text
-        elif count > FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS:
+        elif count > FIXTURE_PROMPT_LIMIT:
             over_limit = text
     assert at_limit is not None
     prompts.extend([at_limit, over_limit])
     for prompt in prompts:
         count = counter.count(prompt)
-        assert kept_by_encoder_call(prompt) == min(count, FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS)
-        assert counter.fits(prompt) is (count <= FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS)
+        assert kept_by_encoder_call(prompt) == min(count, FIXTURE_PROMPT_LIMIT)
+        assert counter.fits(prompt) is (count <= FIXTURE_PROMPT_LIMIT)
     assert counter.fits(at_limit) and not counter.fits(over_limit)
     # R2 WP12-B2d: the torch-free counter renders the same text and encodes the same IDs
     # as the pinned Qwen2TokenizerFast, not merely the same count.

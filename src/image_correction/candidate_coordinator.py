@@ -2435,7 +2435,6 @@ class CandidateCoordinator:
         from image_correction.sam_count_route import (
             CLEAN_SAM_COUNTS,
             concept_source,
-            guarded_counts,
             sam_reading,
         )
 
@@ -2484,15 +2483,9 @@ class CandidateCoordinator:
                 return None
             # The copy guard: a concept that copies the claim's words never attests
             # absence, and never counts for a claim that cannot be English.
-            candidate, source = guarded_counts(
+            candidate, source = (
                 reading.candidate.count,
                 None if reading.source is None else reading.source.count,
-                phrase=concept.phrase,
-                concept_source=concept.concept_source,
-                entity=row.entity,
-                languages=languages,
-                max_distance=sam.copy_max_distance,
-                verbatim_languages=sam.verbatim_languages,
             )
             status, observation = sam_reading(
                 text,

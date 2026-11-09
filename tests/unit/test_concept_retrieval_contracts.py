@@ -1,4 +1,4 @@
-"""R3-CONCEPT-WIRING C2: the strict ``concept-retrieval-v2`` wire models and their invariants."""
+"""R3-CONCEPT-WIRING C2: the strict ``concept-retrieval-v3`` wire models and their invariants."""
 
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ def response(**changes: Any) -> dict[str, Any]:
 
 def request() -> ConceptRetrievalRequest:
     return ConceptRetrievalRequest(
-        contract_version="concept-retrieval-v2", job_id="job-1", text="bun bo hue"
+        contract_version="concept-retrieval-v3", job_id="job-1", text="bun bo hue"
     )
 
 
@@ -79,7 +79,7 @@ def test_a_well_formed_response_validates_and_round_trips_canonically() -> None:
 @pytest.mark.parametrize("model", [ConceptRetrievalRequest, ConceptRetrievalIdentity])
 def test_models_refuse_unknown_fields(model: Any) -> None:
     payload = (
-        {"contract_version": "concept-retrieval-v2", "job_id": "j", "text": "t"}
+        {"contract_version": "concept-retrieval-v3", "job_id": "j", "text": "t"}
         if model is ConceptRetrievalRequest
         else dict(IDENTITY)
     )
@@ -201,11 +201,11 @@ def test_property_a_span_is_valid_exactly_when_it_is_non_empty(start: int, end: 
 
 def test_the_request_refuses_an_empty_text_a_bad_job_and_an_oversized_text() -> None:
     for payload in (
-        {"contract_version": "concept-retrieval-v2", "job_id": "j", "text": ""},
-        {"contract_version": "concept-retrieval-v2", "job_id": "a b", "text": "t"},
-        {"contract_version": "concept-retrieval-v2", "job_id": "j", "text": "x" * 65_537},
+        {"contract_version": "concept-retrieval-v3", "job_id": "j", "text": ""},
+        {"contract_version": "concept-retrieval-v3", "job_id": "a b", "text": "t"},
+        {"contract_version": "concept-retrieval-v3", "job_id": "j", "text": "x" * 65_537},
         {"contract_version": "concept-retrieval-v0", "job_id": "j", "text": "t"},
-        {"contract_version": "concept-retrieval-v2", "job_id": "j", "text": 7},
+        {"contract_version": "concept-retrieval-v3", "job_id": "j", "text": 7},
     ):
         with pytest.raises(ValidationError):
             ConceptRetrievalRequest.model_validate(payload)

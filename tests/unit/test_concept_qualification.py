@@ -1114,6 +1114,7 @@ def run_args(root: Path, relative: str, *extra: str) -> list[str]:
         "--preflight-profile",
         "unused-before-the-refusal",
         "--confirm-live",
+        *(() if "--concurrency" in extra else ("--concurrency", "1")),
         *extra,
     ]
 

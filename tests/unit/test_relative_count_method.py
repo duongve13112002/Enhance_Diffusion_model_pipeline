@@ -156,7 +156,6 @@ class ConceptUse:
             vlm_identity_sha256=TRANSLATOR,
             owner_run_id="count-source-concept.test",
             timeout_seconds=30.0,
-            copy_max_distance=1,
             verbatim_languages=EN,
         )
 
@@ -1510,7 +1509,7 @@ async def test_method_b_asks_sam_in_english_whatever_the_claims_language(
         assert basis is not None
         assert concept.concept_source == "vlm_english_v1"
         assert concept.vlm_identity_sha256 == basis.translator_sha256
-        assert concept.prompt_revision == "SAM_CONCEPT_EN_V01" and concept.response_sha256
+        assert concept.prompt_revision == "SAM_CONCEPT_EN_V02" and concept.response_sha256
         assert concept.languages == tuple(sorted(set(tags)))
         assert evidence.count_languages == tags
     finally:
@@ -1522,8 +1521,7 @@ async def test_method_b_asks_sam_in_english_whatever_the_claims_language(
     ("replies", "refusal"),
     [
         ({"cups": None}, "sam_concept_unavailable"),
-        ({"cups": "Tazón de café"}, "sam_concept_phrase_refused"),
-        ({"cups": "cups"}, "sam_concept_untranslated"),
+        ({"cups": "cup\u0000"}, "sam_concept_phrase_refused"),
     ],
 )
 async def test_method_b_with_no_accepted_english_concept_goes_to_review(

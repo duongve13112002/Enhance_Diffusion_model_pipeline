@@ -19,6 +19,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from image_correction.audit_plan import RequirementKind
 from image_correction.contracts import ENHANCER_LEDGER_CALLS, ENHANCER_REWRITE_CALLS
 from image_correction.image_generation import GenerationError, normalize_generation
 from image_correction.image_generation_client import AsyncImageGenerationClient
@@ -31,9 +32,11 @@ from image_correction.prompt_enhancement import (
     ledger_mismatch,
     original_ledger_refusal,
 )
+from image_correction.prompt_segments import segment_prompt
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import QwenClientError
 from image_correction.requirement_ledger import (
+    _DEPENDENT_KINDS,
     ExtractionMethod,
     RequirementLedger,
     RequirementPlannerPayload,
@@ -42,7 +45,6 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.vlm_prompts import VlmPromptRenderer
 from image_correction.vlm_selection import PromptEnhancementSettings
-from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.support.model_text import clear_reader, fixture_reading_job
 from tests.unit.test_image_generation import client_settings, generated
 from tests.unit.test_image_generation import settings as generation_settings
@@ -61,9 +63,6 @@ GENERATOR_LIMIT = 64
 KELVIN_SIGN = chr(0x212A)
 FULLWIDTH_CAT = "".join(chr(code) for code in (0xFF43, 0xFF41, 0xFF54))
 LIMITS = LedgerExtractionLimits(
-    max_atomic_excerpt_units=8,
-    min_blocking_uncovered_run_units=1,
-    max_uncovered_unit_fraction=0.34,
     max_response_bytes=65536,
     image_reference_max_quote_characters=64,
 )
@@ -83,12 +82,27 @@ class GeneratorTokenizerDouble:
 
 
 def reply(items: tuple[tuple[str, str], ...]) -> str:
+    # Explicit labelled model answers. Participant IDs derive only from the supplied gold kinds.
+    entities = [index for index, (kind, _) in enumerate(items) if kind == "entity"]
     return json.dumps(
         {
-            "contract_version": "2",
+            "contract_version": "3",
             "stage": "requirement_planning",
+            "coverage_complete": True,
+            "non_visual": [],
             "requirements": [
-                {"segment": 0, "kind": kind, "excerpt": excerpt} for kind, excerpt in items
+                {
+                    "segment": 0,
+                    "kind": kind,
+                    "excerpt": excerpt,
+                    "atomic": True,
+                    **(
+                        {"depends_on": entities}
+                        if RequirementKind(kind) in _DEPENDENT_KINDS
+                        else {}
+                    ),
+                }
+                for kind, excerpt in items
             ],
         }
     )
@@ -114,13 +128,38 @@ def trusted_ledger(text: str, items: tuple[tuple[str, str], ...] = FOX_ITEMS) ->
 
 
 def tags_ledger(text: str) -> RequirementLedger:
+    """Labelled all-entity model answers by structural segment ID, never by tag vocabulary.
+
+    These identity/comparison fixtures supply their model declarations explicitly. Tests needing
+    particular obligation kinds use trusted_ledger with their structured gold items instead.
+    """
     envelope = build_prompt_envelope(
         prompt_id="original-prompt",
         role=PromptRole.ORIGINAL,
         raw_content=text,
         declared_format=PromptFormat.TAGS,
     )
-    return annotated_model_ledger(envelope)
+    payload = RequirementPlannerPayload.model_validate(
+        {
+            "contract_version": "3",
+            "coverage_complete": True,
+            "non_visual": [],
+            "requirements": [
+                {"segment": item.index, "kind": "entity", "excerpt": item.text, "atomic": True}
+                for item in segment_prompt(envelope)
+            ],
+        }
+    )
+    return ledger_from_planner_payload(
+        original=envelope,
+        enhanced=None,
+        payload=payload,
+        extraction_method=ExtractionMethod.LOCAL,
+        provider_id="labelled-model-double",
+        attempts=(),
+        edit_instruction=False,
+        order_verdicts=None,
+    )
 
 
 def enhancement_settings(**updates: Any) -> PromptEnhancementSettings:
@@ -584,15 +623,18 @@ def test_original_ledger_refusal_names_each_precondition() -> None:
 # The comparison itself: every requirement, binding, negation, count and script counts.
 
 
-def test_equivalent_ledgers_ignore_order_case_spacing_and_ids() -> None:
+def test_structured_ledger_identity_ignores_order_and_ids_but_uses_exact_nfc() -> None:
     original = trusted_ledger(ORIGINAL)
     shuffled = trusted_ledger(EQUIVALENT)
     assert ledger_mismatch(original, shuffled) is None
-    assert ledger_mismatch(tags_ledger("entity:Red  Cat"), tags_ledger("entity:red cat")) is None
-    # A full-width spelling shares the normalized value but not the script: unverifiable.
+    assert (
+        ledger_mismatch(tags_ledger("entity:Red  Cat"), tags_ledger("entity:red cat"))
+        == "candidate_requirements_differ"
+    )
+    # Different structured literals never become equal through compatibility folding.
     assert (
         ledger_mismatch(tags_ledger("entity:cat"), tags_ledger(f"entity:{FULLWIDTH_CAT}"))
-        == "candidate_script_differs"
+        == "candidate_requirements_differ"
     )
 
 
@@ -602,13 +644,53 @@ def test_equivalent_ledgers_ignore_order_case_spacing_and_ids() -> None:
         ("entity:cat", "entity:dog", "candidate_requirements_differ"),
         ("entity:cat", "entity:cat,entity:dog", "candidate_requirements_differ"),
         ("entity:cat,entity:dog", "entity:cat", "candidate_requirements_differ"),
-        ("negative:no logo", "entity:logo", "candidate_count_or_negation_differs"),
-        ("entity:kite", f"entity:{KELVIN_SIGN}ite", "candidate_script_differs"),
+        ("entity:kite", f"entity:{KELVIN_SIGN}ite", "candidate_requirements_differ"),
     ],
 )
 def test_ledger_mismatch_reasons_are_precise(original: str, candidate: str, reason: str) -> None:
     assert unicodedata.normalize("NFKC", KELVIN_SIGN) == "K"
     assert ledger_mismatch(tags_ledger(original), tags_ledger(candidate)) == reason
+
+
+def test_explicit_negative_model_requirement_differs_from_an_entity() -> None:
+    envelope = build_prompt_envelope(
+        prompt_id="original-prompt",
+        role=PromptRole.ORIGINAL,
+        raw_content="no logo",
+        declared_format=PromptFormat.NATURAL_LANGUAGE,
+    )
+    original = ledger_from_planner_payload(
+        original=envelope,
+        enhanced=None,
+        payload=RequirementPlannerPayload.model_validate(
+            {
+                "contract_version": "3",
+                "coverage_complete": True,
+                "non_visual": [],
+                "requirements": [
+                    {"segment": 0, "kind": "entity", "excerpt": "logo", "atomic": True},
+                    {
+                        "segment": 0,
+                        "kind": "negative",
+                        "excerpt": "no logo",
+                        "atomic": True,
+                        "polarity": "negative",
+                        "negation_quote": "no",
+                        "depends_on": [0],
+                    },
+                ],
+            }
+        ),
+        extraction_method=ExtractionMethod.LOCAL,
+        provider_id="labelled-model-double",
+        attempts=(),
+        edit_instruction=False,
+        order_verdicts=None,
+    )
+    assert (
+        ledger_mismatch(original, tags_ledger("entity:logo"))
+        == "candidate_count_or_negation_differs"
+    )
 
 
 def test_binding_structure_and_untrusted_ledgers_are_compared() -> None:

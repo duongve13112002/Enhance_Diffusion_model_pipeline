@@ -129,17 +129,16 @@ def test_a_claim_in_any_language_reaches_sam_as_its_english_concept(
     assert concept.concept_source == "vlm_english_v1"
     assert concept.languages == tuple(sorted(languages))
     assert concept.vlm_identity_sha256 == TRANSLATOR and concept.response_sha256
-    assert concept.prompt_revision == "SAM_CONCEPT_EN_V01" and concept.prompt_sha256
+    assert concept.prompt_revision == "SAM_CONCEPT_EN_V02" and concept.prompt_sha256
 
 
 @pytest.mark.parametrize(
     ("replies", "refusal"),
     [
         (None, "sam_concept_unavailable"),
-        ("Tazón de café", "sam_concept_phrase_refused"),
-        ("mèo", "sam_concept_phrase_refused"),
-        # The converted phrase copies the claim's own word (accents folded): refused.
-        ("meo", "sam_concept_untranslated"),
+        ("cups\x00", "sam_concept_phrase_refused"),
+        ("", "sam_concept_phrase_refused"),
+        ("cups\n", "sam_concept_phrase_refused"),
     ],
 )
 def test_a_converted_claim_without_an_accepted_phrase_is_never_sent(
@@ -174,26 +173,30 @@ def test_an_english_claim_asks_sam_the_phrase_of_its_concept_with_no_model_call(
     (item,) = count(sam, (("q1", "Red  Cups"),), convert=use)
     (request,) = sam.requests
     (query,) = request.queries
-    # The text SAM saw is the concept record's folded English phrase, not the claim's own spelling.
-    assert item.concept is not None and item.concept.phrase == "red cups"
-    assert query.text == item.concept.phrase != item.entity_text
+    assert item.concept is not None and item.concept.phrase == "Red  Cups"
+    assert query.text == item.concept.phrase == item.entity_text
     assert item.concept.concept_source == "verbatim_en" and item.concept.languages == ("en",)
     assert item.status == "counted" and item.count == 3
     assert use.client.calls == []
 
 
-def test_a_claim_with_a_phrase_sam_cannot_take_is_refused_with_its_refusal_kept() -> None:
+def test_a_model_stated_verbatim_phrase_is_not_vetoed_for_accents() -> None:
     sam = ScriptedSam(("detected", 3))
-    # Accented text tagged English is not an accepted concept phrase (ASCII letters only).
     (item,) = count(sam, (("q1", "tazón"),))
-    assert sam.requests == []
-    assert item.status == "concept_refused" and item.concept is not None
-    assert item.concept.phrase is None and item.concept.refusal == "sam_concept_phrase_refused"
+    assert sam.requests[0].queries[0].text == "tazón"
+    assert item.status == "counted" and item.concept is not None
+    assert item.concept.phrase == "tazón" and item.concept.refusal is None
+
+
+@pytest.mark.parametrize("phrase", ["Tazón de café", "mèo", "meo", "B52", "東京"])
+def test_a_bound_model_conversion_has_no_spelling_or_script_veto(phrase: str) -> None:
+    item = converted(frozenset({"vi"}), "con mèo", phrase)
+    assert item.concept is not None and item.concept.phrase == phrase
 
 
 def test_one_refused_target_does_not_stop_the_others() -> None:
     sam = ScriptedSam(("detected", 2))
-    first, second = count(sam, (("q1", "cups"), ("q2", "tazón")))
+    first, second = count(sam, (("q1", "cups"), ("q2", "tazón\x00")))
     (request,) = sam.requests
     assert [query.text for query in request.queries] == ["cups"]
     assert (first.status, first.count) == ("counted", 2)

@@ -635,7 +635,9 @@ def test_the_plan_refuses_another_set_unknown_oracle_entities_and_bad_nouns(
     with pytest.raises(DumpRunError, match="entity texts the set does not use"):
         build_plan(count_set, report, variants(oracle_nouns={"ghosts": "ghosts"}))
     with pytest.raises(DumpRunError, match="not an accepted phrase"):
-        build_plan(count_set, report, variants(oracle_nouns={"cups": "3 cups"}))
+        build_plan(count_set, report, variants(oracle_nouns={"cups": "cups\x00"}))
+    numeric = build_plan(count_set, report, variants(oracle_nouns={"cups": "3 cups"}))
+    assert numeric.trials[0].phrases["oracle"] == "3 cups"
     foreign = report.model_copy(update={"route": {**report.route, "kind": "vlm"}})
     with pytest.raises(DumpRunError, match="not a sam route report"):
         build_plan(count_set, foreign, variants())

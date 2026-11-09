@@ -283,7 +283,6 @@ def test_the_cloud_policy_and_images_are_required() -> None:
 
 def test_the_planner_stage_excludes_a_local_call_and_every_other_cloud_route() -> None:
     off = with_path(edit_raw(), "merged_vlm.mode", "off")
-    off["merged_vlm"]["concepts"] = None
     refused(off, "edit_planner requires merged_vlm.mode on")
     refused(
         with_path(

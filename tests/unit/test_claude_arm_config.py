@@ -46,7 +46,6 @@ from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import ROOT, DummySecretLoader, FakeClient, FakeFactory, paths
 from tests.unit.merged_vlm_service_doubles import (
     TARGET,
-    ConceptSourceDouble,
     TransportDouble,
     oracle,
 )
@@ -86,10 +85,6 @@ NULL_ARM = dict.fromkeys(
 def overlaid(name: str = "dev") -> dict[str, Any]:
     base = yaml.safe_load((ROOT / f"configs/{name}.yaml").read_text(encoding="utf-8"))
     base = merged(base, yaml.safe_load(CONCEPTS_OVERLAY.read_text(encoding="utf-8")))
-    if name == "linux-h200":
-        # The concepts overlay carries the 8 GB retrieval deadline; the H200 profile's planning
-        # deadline is tighter, so its operator applies the H200 value (as for the M4 overlay).
-        base["merged_vlm"]["concepts"]["retrieval_seconds"] = 20.0
     return merged(base, yaml.safe_load(OVERLAY.read_text(encoding="utf-8")))
 
 
@@ -635,7 +630,6 @@ def test_the_arm_needs_the_cloud_policy() -> None:
 def test_the_arm_needs_the_merged_step_on() -> None:
     raw = overlaid()
     raw["merged_vlm"]["mode"] = "off"
-    raw["merged_vlm"]["concepts"] = None
 
     with pytest.raises(ValidationError):
         RuntimeSettings.model_validate(raw)
@@ -750,7 +744,6 @@ def compose(root: Path, raw: dict[str, Any], *, manifest: bytes | None = None) -
         resolved,
         qwen_client_context=_unused_qwen_context,
         qwen_planner_client_context=_unused_async_qwen_context,
-        merged_concept_source=ConceptSourceDouble(),
         merged_target=TARGET,
         merged_transport=TransportDouble(default=oracle({})),
         claude_client_factory=factory,

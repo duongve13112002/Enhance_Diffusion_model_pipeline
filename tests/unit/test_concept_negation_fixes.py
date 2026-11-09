@@ -17,13 +17,12 @@ def test_refused_plan_never_builds_windows(monkeypatch: pytest.MonkeyPatch) -> N
     def forbidden(*args: object, **kwargs: object) -> None:
         raise AssertionError("windows were built before the limit check")
 
-    monkeypatch.setattr(mentions, "_cut", forbidden)
-    text = " ".join(f"qa{chr(97 + i % 26)}x" for i in range(300))
+    monkeypatch.setattr(mentions, "MentionWindow", forbidden)
+    quotes = tuple(f"qa{index}x" for index in range(300))
+    text = " ".join(quotes)
     plan = word_windows(
         normalize_query(text),
-        max_words=4,
-        max_unspaced_characters=4,
-        max_windows=400,
-        include_whole_prompt=True,
+        max_windows=200,
+        model_quotes=quotes,
     )
     assert plan.refusal == mentions.WINDOW_LIMIT_EXCEEDED

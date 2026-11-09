@@ -495,7 +495,6 @@ def keyword_gate(settings: GenerationRetrievalSettings) -> KeywordGate:
 
     return KeywordGate(
         max_characters=settings.max_keyword_characters,
-        scripts=frozenset(settings.keyword_scripts),
     )
 
 

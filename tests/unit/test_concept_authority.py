@@ -458,13 +458,12 @@ def requirement_named(ledger: Any, word: str) -> Any:
 
 
 def apply_step(ledger: Any, gold: dict[str, str], concepts: list[Any], route_a: Any = None) -> Any:
-    """``MergedGenerationStep.apply`` over the PAIR bundle, with the real concept source."""
+    """Labelled merged result over PAIR; legacy catalogue injection is a refusal fixture."""
 
     bundle, _, _ = retrieved()
     fast: dict[str, Any] = dict(FAST)
     step = MergedGenerationStep(
         service=service_for(TransportDouble(default=oracle({})), planning=fast_planning(), **fast),
-        concepts=edit_source(),
         candidate_check="structured_only",
         leak_min_span_bytes=24,
     )
@@ -491,26 +490,18 @@ def kept_records(applied: Any) -> list[str]:
     return [entry.record_id for entry in applied.references]
 
 
-def test_the_generation_step_drops_the_references_of_a_concept_a_negative_item_covers() -> None:
+def test_generation_refuses_a_preintent_catalogue_instead_of_using_it_as_a_rule_net() -> None:
     ledger = real_ledger(("cat", "negative"), ("hat", "affirmative"))
-    applied = apply_step(
-        ledger,
-        {"cat_c": "wanted", "hat_c": "wanted"},
-        pair_concepts(ledger, "cat", "hat"),
-    )
-    assert kept_records(applied) == ["hat-1"] and applied.cap_reasons == ()
-    outcomes = {entry.record_id: entry.outcome for entry in applied.allocations}
-    assert outcomes["cat-1"] == outcomes["cat-2"] == "dropped_concept_excluded"
+    with pytest.raises(ValueError, match="pre-intent concept retrieval is retired"):
+        apply_step(
+            ledger, {"cat_c": "wanted", "hat_c": "wanted"}, pair_concepts(ledger, "cat", "hat")
+        )
 
 
-def test_without_a_record_the_merged_call_alone_decides_a_spanned_concept() -> None:
+def test_without_a_record_or_model_catalogue_unseen_references_remain_unbound() -> None:
     ledger = real_ledger()
-    applied = apply_step(
-        ledger,
-        {"cat_c": "wanted", "hat_c": "wanted"},
-        pair_concepts(ledger, "cat", "hat"),
-    )
-    assert kept_records(applied) == ["cat-1", "hat-1", "cat-2"]
+    applied = apply_step(ledger, {}, [])
+    assert kept_records(applied) == [] and applied.cap_reasons == ("concept_unbound",)
 
 
 def route_a_pick(ledger: Any) -> RouteAPick:
@@ -519,10 +510,9 @@ def route_a_pick(ledger: Any) -> RouteAPick:
 
 def test_a_route_a_pick_is_bound_only_when_the_record_proves_its_requirement_positive() -> None:
     ledger = real_ledger(("cat", "affirmative"), ("hat", "affirmative"))
-    applied = apply_step(
-        ledger, {"hat_c": "wanted"}, pair_concepts(ledger, "hat"), (route_a_pick(ledger),)
-    )
-    assert kept_records(applied) == ["cat-1", "hat-1", "cat-2"]
+    applied = apply_step(ledger, {}, [], (route_a_pick(ledger),))
+    assert kept_records(applied) == ["cat-1", "cat-2"]
+    assert applied.cap_reasons == ("concept_unbound",)
     assert [row.bound for row in applied.route_a] == [("cat-1", "cat-2")]
 
 
@@ -541,8 +531,6 @@ def test_an_unproven_route_a_pick_is_not_bound_and_its_references_drop(
     # No model said this prompt asks for the picked concept: the pick falls to the merged rule,
     # which has no verdict for it, so its references drop (fail closed) and the job is capped.
     ledger = real_ledger(*polarities)
-    applied = apply_step(
-        ledger, {"hat_c": "wanted"}, pair_concepts(ledger, "hat"), (route_a_pick(ledger),)
-    )
-    assert applied.route_a == () and kept_records(applied) == ["hat-1"]
+    applied = apply_step(ledger, {}, [], (route_a_pick(ledger),))
+    assert applied.route_a == () and kept_records(applied) == []
     assert applied.cap_reasons == ("concept_unbound",)

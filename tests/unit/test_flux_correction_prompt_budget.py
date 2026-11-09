@@ -330,7 +330,7 @@ def test_reference_plan_uses_its_own_exact_compiler_and_budget() -> None:
     )
     # The subject is the ENTITY text q2 depends on (a legacy sentence-style fixture).
     assert (
-        "Image 2 shows the person is present. Use it for the component it shows; "
+        "Image 2 shows the A person is present. Use it for the component it shows; "
         "take only its shirt color." in prompt
     )
     routes = {

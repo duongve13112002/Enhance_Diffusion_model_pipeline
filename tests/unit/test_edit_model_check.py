@@ -72,7 +72,6 @@ from tests.unit.merged_vlm_service_doubles import (
     FAST,
     LEAK_SPAN,
     TARGET,
-    ConceptSourceDouble,
     TextCall,
     TransportDouble,
     fast_planning,
@@ -190,7 +189,6 @@ class Run:
         )
         self.step = MergedEditPlanner(
             service=service,
-            concepts=ConceptSourceDouble((CAT,)),
             target=TARGET,
             leak_min_span_bytes=LEAK_SPAN,
             candidate_check=check,  # type: ignore[arg-type]
@@ -1169,14 +1167,12 @@ def test_the_check_is_composed_only_over_a_transport_that_can_complete_text() ->
         with pytest.raises(ValueError, match=error):
             MergedEditPlanner(
                 service=service,
-                concepts=ConceptSourceDouble(()),
                 target=TARGET,
                 leak_min_span_bytes=LEAK_SPAN,
                 **kwargs,
             )
     MergedEditPlanner(
         service=service,
-        concepts=ConceptSourceDouble(()),
         target=TARGET,
         leak_min_span_bytes=LEAK_SPAN,
         candidate_check="structured_only",

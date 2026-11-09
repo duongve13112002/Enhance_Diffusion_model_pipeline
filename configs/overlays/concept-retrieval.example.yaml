@@ -22,12 +22,8 @@ knowledge:
     request_timeout_seconds: 180.0
   concept_retrieval:
     windows:
-      max_words: 4
-      max_unspaced_characters: 6
       max_windows: 256
-      include_whole_prompt: true
     channels:
-      lexical_input: prompt_and_segments
       per_channel_limit: 50
       rrf_k: 60
       dense_weight: 1.0

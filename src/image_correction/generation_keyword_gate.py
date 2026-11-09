@@ -8,12 +8,10 @@ a count or an image reference) is stated by the model and checked by structure i
 
 A keyword query, and a roster subject, must pass these fail-closed surface rules:
 
-1. No control, format, private-use, unassigned or default-ignorable character, and no
-   blank-looking symbol (they would glue or split words invisibly).
-2. The text is not empty, is stable under NFKC and is within the configured length.
-3. Its letters belong to exactly one configured family of the ``KeywordScript`` allowlist.
-4. A roster subject holds only letters, marks, spaces, hyphens and apostrophes: a digit or a
-   symbol of any script refuses (the Unicode general category decides, never a word).
+1. No non-whitespace control/format character or malformed Unicode surrogate.
+2. The text is not empty and is within the configured length.
+Digits, symbols, compatibility characters and mixed scripts do not establish intent and
+are not grounds for rejecting the model's subject.
 """
 
 from __future__ import annotations
@@ -24,37 +22,11 @@ from dataclasses import dataclass
 from typing import Final
 
 from image_correction.editor_contracts import MAX_REFERENCE_SUBJECT
-from image_correction.knowledge_auto_bundles import letter_script_families
-from image_correction.knowledge_unicode import (
-    SCRIPT_ALIASES,
-    canonical_script,
-    is_default_ignorable,
-)
-
-# Unicode aliases validate the configured script names; source selects no language family.
-KeywordScript = str
-KEYWORD_SCRIPTS: Final = frozenset(SCRIPT_ALIASES)
 
 # Protocol-bound refusal codes: each makes the keyword ``query_unsupported``.
 CONTROL_CHARACTER: Final = "control_character"
-COMPATIBILITY_FORM: Final = "compatibility_form"
 EMPTY_TEXT: Final = "empty_text"
 TEXT_TOO_LONG: Final = "text_too_long"
-SCRIPT_UNSUPPORTED: Final = "script_unsupported"
-SCRIPT_MIXED: Final = "script_mixed"
-SUBJECT_CHARACTER: Final = "subject_character"
-
-# Safety-bound: visible-looking blanks that are not whitespace (braille blank, Hangul
-# fillers); they would otherwise glue or split words invisibly.
-_BLANK_SYMBOLS: Final = frozenset(
-    "\N{BRAILLE PATTERN BLANK}"
-    "\N{HANGUL FILLER}"
-    "\N{HALFWIDTH HANGUL FILLER}"
-    "\N{HANGUL CHOSEONG FILLER}"
-    "\N{HANGUL JUNGSEONG FILLER}"
-)
-# Safety-bound: the non-letter characters a roster subject may hold.
-_SUBJECT_PUNCTUATION: Final = frozenset(" -'\N{RIGHT SINGLE QUOTATION MARK}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,23 +34,17 @@ class KeywordGate:
     """Configured limits of the gate (``generation_pipeline.retrieval``)."""
 
     max_characters: int
-    scripts: frozenset[str]
 
     def __post_init__(self) -> None:
         if type(self.max_characters) is not int or self.max_characters < 1:
             raise ValueError("max_characters must be a positive integer")
-        if not isinstance(self.scripts, frozenset) or not self.scripts:
-            raise ValueError("scripts must be a non-empty frozenset")
-        if any(
-            not isinstance(script, str) or canonical_script(script) is None
-            for script in self.scripts
-        ):
-            raise ValueError("scripts must name admitted keyword scripts only")
 
 
 def has_invisible(text: str) -> bool:
-    """Whether ``text`` holds a control, format, private-use, unassigned, default-ignorable or
-    blank-looking character (any whitespace passes)."""
+    """Whether ``text`` holds a non-whitespace control/format character or surrogate.
+
+    The compatibility API name does not authorize glyph or script classification.
+    """
 
     return _control_refusal(text)
 
@@ -86,37 +52,19 @@ def has_invisible(text: str) -> bool:
 def _control_refusal(text: str) -> bool:
     for character in text:
         category = unicodedata.category(character)
-        if category in {"Cc", "Cf", "Co", "Cs", "Cn"} and not character.isspace():
-            return True
-        if is_default_ignorable(character) or character in _BLANK_SYMBOLS:
+        if category in {"Cc", "Cf", "Cs"} and not character.isspace():
             return True
     return False
 
 
-def _script_refusal(text: str, scripts: frozenset[str]) -> str | None:
-    families = letter_script_families(text)
-    if len(families) > 1:
-        return SCRIPT_MIXED
-    if len(families) != 1:
-        return SCRIPT_UNSUPPORTED
-    script = next(iter(families))
-    if script not in {canonical_script(name) for name in scripts}:
-        return SCRIPT_UNSUPPORTED
-    return None
-
-
-def _refusal(
-    raw_texts: Sequence[str], text: str, *, max_characters: int, scripts: frozenset[str]
-) -> str | None:
+def _refusal(raw_texts: Sequence[str], text: str, *, max_characters: int) -> str | None:
     if any(_control_refusal(candidate) for candidate in (*raw_texts, text)):
         return CONTROL_CHARACTER
     if not text.strip():
         return EMPTY_TEXT
-    if unicodedata.normalize("NFKC", text) != text:
-        return COMPATIBILITY_FORM
     if len(text) > max_characters:
         return TEXT_TOO_LONG
-    return _script_refusal(text, scripts)
+    return None
 
 
 def keyword_refusal(raw_texts: Sequence[str], query: str, gate: KeywordGate) -> str | None:
@@ -131,7 +79,7 @@ def keyword_refusal(raw_texts: Sequence[str], query: str, gate: KeywordGate) -> 
         raise TypeError("query must be a string and raw_texts a sequence of strings")
     if not all(isinstance(item, str) for item in raw_texts):
         raise TypeError("raw_texts must hold strings only")
-    return _refusal(raw_texts, query, max_characters=gate.max_characters, scripts=gate.scripts)
+    return _refusal(raw_texts, query, max_characters=gate.max_characters)
 
 
 def surface_refusal(text: str, gate: KeywordGate) -> str | None:
@@ -141,31 +89,24 @@ def surface_refusal(text: str, gate: KeywordGate) -> str | None:
         raise TypeError("text must be a string")
     if not isinstance(gate, KeywordGate):
         raise TypeError("gate must be a KeywordGate")
-    return _refusal((), text, max_characters=gate.max_characters, scripts=gate.scripts)
+    return _refusal((), text, max_characters=gate.max_characters)
 
 
 def generation_subject_refusal(subject: object) -> str | None:
     """Why a roster subject (the ENTITY text the ledger bound) cannot name a reference.
 
-    The subject is letters, marks, spaces, hyphens and apostrophes within the editor subject
-    bound and passes the surface rules; the admitted scripts are all listed ones, since the
-    configured script set already bounded the keyword query that holds it. Whether it names a
-    plain thing is the model's statement (``plain_noun_phrase``), checked before it gets here.
+    The subject respects the editor's length/control bounds. Whether it names a plain
+    thing is the model's statement (``plain_noun_phrase``), checked before it gets here.
     """
 
     if not isinstance(subject, str) or not subject.strip():
         return EMPTY_TEXT
     if len(subject) > MAX_REFERENCE_SUBJECT:
         return TEXT_TOO_LONG
-    for character in subject:
-        if unicodedata.category(character)[0] in {"L", "M"} or character in _SUBJECT_PUNCTUATION:
-            continue
-        return SUBJECT_CHARACTER
     return _refusal(
         (subject,),
         unicodedata.normalize("NFC", subject),
         max_characters=MAX_REFERENCE_SUBJECT,
-        scripts=KEYWORD_SCRIPTS,
     )
 
 
@@ -174,16 +115,10 @@ def generation_subject_is_safe(subject: object) -> bool:
 
 
 __all__ = [
-    "COMPATIBILITY_FORM",
     "CONTROL_CHARACTER",
     "EMPTY_TEXT",
-    "KEYWORD_SCRIPTS",
-    "SCRIPT_MIXED",
-    "SCRIPT_UNSUPPORTED",
-    "SUBJECT_CHARACTER",
     "TEXT_TOO_LONG",
     "KeywordGate",
-    "KeywordScript",
     "generation_subject_is_safe",
     "generation_subject_refusal",
     "has_invisible",

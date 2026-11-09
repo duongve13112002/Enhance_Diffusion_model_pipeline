@@ -38,6 +38,7 @@ from tests.unit.test_concept_model_pool import FakeSharedLeases, _paths, _warm
 from tests.unit.test_concept_retrieval_stack import (
     CONCEPTS,
     FOLDED,
+    SCRIPTED_MENTIONS,
     CountedRestorer,
     KeywordReranker,
     Lender,
@@ -52,13 +53,9 @@ DIGESTS = ServiceDigests(SHA, SHA, SHA)
 def block(**changes: Any) -> dict[str, Any]:
     values: dict[str, Any] = {
         "windows": {
-            "max_words": 4,
-            "max_unspaced_characters": 6,
             "max_windows": 256,
-            "include_whole_prompt": True,
         },
         "channels": {
-            "lexical_input": "prompt_and_segments",
             "per_channel_limit": 50,
             "rrf_k": 60,
             "dense_weight": 1.0,
@@ -173,7 +170,12 @@ class Harness:
 
 
 def request(text: str = "a bowl of pho and rice", job: str = "job-1") -> ConceptRetrievalRequest:
-    return ConceptRetrievalRequest(contract_version="concept-retrieval-v2", job_id=job, text=text)
+    return ConceptRetrievalRequest(
+        contract_version="concept-retrieval-v3",
+        job_id=job,
+        text=text,
+        model_quotes=SCRIPTED_MENTIONS.get(text),
+    )
 
 
 def run_with(project_tmp: Path, body: Any, **changes: Any) -> Any:
@@ -367,7 +369,7 @@ def test_an_unmentioned_prompt_is_a_closed_no_mentions_answer(project_tmp: Path)
 
     answer = run_with(project_tmp, body)
     assert (answer.status, answer.failure) == ("failed", "no_mentions")
-    assert answer.identity is not None and answer.concepts == ()
+    assert answer.identity is None and answer.concepts == ()
 
 
 @pytest.mark.parametrize(
@@ -680,7 +682,7 @@ def test_the_build_is_bounded_by_the_profile_deadline(project_tmp: Path) -> None
 def test_the_profile_block_converts_to_the_stack_settings_field_by_field() -> None:
     changed = concept_block(
         sent_concepts=3,
-        windows={**block()["windows"], "max_words": 3, "include_whole_prompt": False},
+        windows={"max_windows": 3},
         channels={**block()["channels"], "rrf_k": 61, "dense_weight": 2.0, "lexical_weight": 0.25},
         pool={
             **block()["pool"],
@@ -691,7 +693,7 @@ def test_the_profile_block_converts_to_the_stack_settings_field_by_field() -> No
         },
     )
     built = stack_settings(changed, reranker_timeout_seconds=1.5, restorer_timeout_seconds=2.5)
-    assert (built.windows.max_words, built.windows.include_whole_prompt) == (3, False)
+    assert built.windows.max_windows == 3
     assert (built.rrf_k, dict(built.channel_weights)) == (61, {"dense": 2.0, "lexical": 0.25})
     assert built.fused_pool_size == 7
     assert dict(built.pool_sizes) == {"whole_only": 4, "restored_only": 5}

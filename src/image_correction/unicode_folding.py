@@ -1,7 +1,7 @@
-"""Spelling folds derived from the running Unicode database, without language tables.
+"""Canonical binding and Unicode primitives for OCR and legacy catalogue serialization.
 
-These are retrieval/copy views, never evidence that two phrases mean the same thing.
-An undecomposed letter without a resolvable base name stays unchanged.
+Only NFC binds model prose. OCR comparison and stored legacy index bytes are separate views;
+neither grants semantic identity or prompt authority.
 """
 
 from __future__ import annotations
@@ -29,10 +29,9 @@ def base_letter(character: str) -> str:
 
 
 def fold_spelling(text: str) -> str:
-    """Compatibility decomposition, named base letters, mark removal and casefold."""
+    """Legacy API name; preserve exact NFC until its external caller is migrated."""
 
-    decomposed = unicodedata.normalize("NFKD", "".join(base_letter(c) for c in text))
-    return "".join(c for c in decomposed if not unicodedata.combining(c)).casefold()
+    return unicodedata.normalize("NFC", text)
 
 
 def fold_composed_letters(text: str) -> str:

@@ -36,11 +36,11 @@ from image_correction.language_fields import CountReading
 from image_correction.prompts import PromptEnvelope
 from image_correction.requirement_ledger import CoverageVerdict, RequirementLedger
 from tests.support.generation_polarity import JudgeDouble
-from tests.unit.test_generation_polarity_admission import ALL_SCRIPTS, _judge, _runtime
+from tests.unit.test_generation_polarity_admission import _judge, _runtime
 from tests.unit.test_generation_retrieval import PLANNER, _tags, retrieval_settings
 from tests.unit.test_generation_retrieval_attacks import Item, _prose
 
-GATE = KeywordGate(max_characters=128, scripts=frozenset({"latin"}))
+GATE = KeywordGate(max_characters=128)
 
 
 Extracted = tuple[PromptEnvelope, RequirementLedger, KeywordExtraction, dict[str, str]]
@@ -164,7 +164,7 @@ def _entity_keyword_set(prompt: str, entity: str, other: str):
         ledger,
         original=original,
         planner_settings=PLANNER,
-        settings=retrieval_settings(keyword_scripts=ALL_SCRIPTS),
+        settings=retrieval_settings(),
     )
 
 

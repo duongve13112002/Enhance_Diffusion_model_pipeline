@@ -143,8 +143,6 @@ from .knowledge_text_projection import (
     validate_lexical_column_weights,
 )
 from .language_tag import LanguageTag
-from .likeness_block import fold_text as likeness_fold_text
-from .likeness_block import name_problem as likeness_name_problem
 from .method_registry import DenseBackend, DiagnosticProvider, FusionAlgorithm, LexicalBackend
 from .model_artifacts import APPROVED_VLM_GGUF_IDENTITIES
 from .model_memory_pass import MODEL_ID as MODEL_MEMORY_MODEL_ID
@@ -6703,27 +6701,40 @@ class KnowledgeAutoBundleSettings(FrozenConfigModel):
 # Protocol-bound vocabularies of the concept-retrieval stack (R3-CONCEPT-WIRING). Config cannot
 # import the stack modules (their imports reach this module), so a unit test compares each
 # literal with the stack's own ``get_args`` and refuses drift.
-ConceptLexicalInput = Literal["windows", "prompt_and_segments"]
 ConceptRestoredScoring = Literal["max_of_original_and_restored", "original_only"]
 
 
 class ConceptWindowSettings(FrozenConfigModel):
-    """The mention windows of one prompt (``word_windows`` limits; the route is negation-blind)."""
+    """Resource limit on explicitly model-quoted mentions, independent of words/scripts."""
 
-    max_words: StrictInt = Field(ge=1)
-    max_unspaced_characters: StrictInt = Field(ge=1)
     max_windows: StrictInt = Field(ge=1)
-    include_whole_prompt: StrictBool
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_retired_windows(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(value) & {
+            "max_words",
+            "max_unspaced_characters",
+            "include_whole_prompt",
+        }:
+            raise ValueError("keyword-window settings are retired; model quotes define mentions")
+        return value
 
 
 class ConceptChannelSettings(FrozenConfigModel):
     """The dense and lexical channels and their reciprocal-rank fusion."""
 
-    lexical_input: ConceptLexicalInput
     per_channel_limit: StrictInt = Field(ge=1)
     rrf_k: StrictInt = Field(ge=1)
     dense_weight: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
     lexical_weight: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_retired_lexical_input(cls, value: object) -> object:
+        if isinstance(value, Mapping) and "lexical_input" in value:
+            raise ValueError("lexical_input is retired; only model-quoted queries are executed")
+        return value
 
     @model_validator(mode="after")
     def validate_weights(self) -> Self:
@@ -7816,18 +7827,11 @@ class SamCountRouteSettings(FrozenConfigModel):
     # profile names the English tag. Required and never defaulted: the profile states which
     # languages SAM may read (the route identity binds it).
     verbatim_languages: tuple[LanguageTag, ...] = Field(min_length=1)
-    # The VLM English-concept call of one ENTITY text (``SAM_CONCEPT_EN_V01``). Required for
+    # The VLM English-concept call of one ENTITY text (``SAM_CONCEPT_EN_V02``). Required for
     # every SAM use (route ``sam``, an agreement member or method B's SOURCE counter, G2j): SAM
     # takes English only, so a claim not read as English is converted before it is asked.
     concept_timeout_seconds: StrictFloat | None = Field(
         default=None, gt=0.0, allow_inf_nan=False, exclude_if=lambda value: value is None
-    )
-    # The concept copy guard (rule ``entity_copy_v3``): a converted phrase within this edit
-    # distance (casefolded, accents and stroke or ligature letters folded) of a word of a claim
-    # that cannot read English is refused, and with English among the claim's languages its 0
-    # reading never attests absence. Present exactly with ``concept_timeout_seconds``.
-    concept_copy_max_distance: StrictInt | None = Field(
-        default=None, ge=0, exclude_if=lambda value: value is None
     )
     # Decision 555 (1B): the provider of the English-concept call (``local`` converts with the
     # verification VLM, ``claude`` books the arm role ``sam_concept``, ``gemini`` the stage
@@ -7838,6 +7842,13 @@ class SamCountRouteSettings(FrozenConfigModel):
         default=None, min_length=1, max_length=64, exclude_if=lambda value: value is None
     )
     concept_max_calls_per_job: CallLimit = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_retired_copy_guard(cls, value: object) -> object:
+        if isinstance(value, Mapping) and "concept_copy_max_distance" in value:
+            raise ValueError("concept_copy_max_distance is retired; the VLM reads concept identity")
+        return value
 
     @field_validator("verbatim_languages")
     @classmethod
@@ -7858,11 +7869,6 @@ class SamCountRouteSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_concept(self) -> SamCountRouteSettings:
-        if (self.concept_timeout_seconds is None) != (self.concept_copy_max_distance is None):
-            raise ValueError(
-                "count_verification.sam.concept_copy_max_distance belongs exactly with "
-                "concept_timeout_seconds (the English-concept call)"
-            )
         if (self.concept_provider_id is None) != (self.concept_timeout_seconds is None) or (
             self.concept_provider_id is None
         ) == ("concept_max_calls_per_job" in self.model_fields_set):
@@ -9046,11 +9052,9 @@ class GenerationRetrievalSettings(FrozenConfigModel):
     frozen bundle for the orchestrator, which owns the audit it selects.
 
     Keywords are open-vocabulary (R3-VOCAB-WIDEN): ``max_keyword_characters`` bounds the
-    normalized keyword query (at most the knowledge contract cap) and ``keyword_scripts``
-    names the letter-script families the surface gate admits, from its closed allowlist
-    (the families the local embedding tokenizers cover). No script has a lexical cue list:
-    polarity, image references and plain-noun status are the planner's and the judge's
-    statements (decisions 576, 577); a keyword with a numeral character is refused.
+    query length (at most the knowledge contract cap). The surface gate validates wire
+    shape only. Polarity, image references, quantities and identity are model fields;
+    numeric names, compatibility characters and mixed scripts receive no semantic veto.
     """
 
     mode: Literal["off", "auto"]
@@ -9061,12 +9065,10 @@ class GenerationRetrievalSettings(FrozenConfigModel):
     enhanced_keyword_budget_calls: StrictInt = Field(ge=0)
     pre_check: Literal["off", "reference_audit_text"]
     max_keyword_characters: StrictInt = Field(ge=1, le=KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS)
-    # Unicode Script names/aliases; the profile selects admission without a source allowlist.
-    keyword_scripts: tuple[StrictStr, ...] = Field(min_length=1)
     knowledge: GenerationRetrievalKnowledgeSettings | None
     # R3-REF-VERIFY: applies whenever retrieval runs (``mode`` auto).
     reference_verification: GenerationReferenceVerificationSettings
-    # Decisions 531, 532: retrieval from the raw prompt while the planner ledger is untrusted.
+    # An untrusted planner ledger still requires explicit model quotes before retrieval.
     untrusted_ledger: GenerationUntrustedRetrievalSettings
     # R3-ROUTE-A-W2: the experimental route-A stage (null: no stage), omitted from dumps while
     # null, so the digest of every profile that keeps it null is unchanged and a dumped profile
@@ -9082,6 +9084,8 @@ class GenerationRetrievalSettings(FrozenConfigModel):
             return value
         if set(cls.model_fields) - {"concept_selection"} - set(value):
             raise ValueError("generation retrieval must declare every setting explicitly")
+        if "keyword_scripts" in value:
+            raise ValueError("keyword_scripts is retired; the configured VLM reads intent")
         return value
 
     @model_validator(mode="after")
@@ -9094,13 +9098,6 @@ class GenerationRetrievalSettings(FrozenConfigModel):
             raise ValueError(
                 "generation untrusted_ledger max_keywords exceeds retrieval max_keywords"
             )
-        from .knowledge_unicode import canonical_script
-
-        script_families = [canonical_script(name) for name in self.keyword_scripts]
-        if any(family is None for family in script_families):
-            raise ValueError("keyword_scripts must name Unicode Script properties")
-        if len(set(script_families)) != len(script_families):
-            raise ValueError("generation retrieval keyword scripts must be unique")
         enhanced = self.keyword_source == "original_plus_caller_enhanced"
         if enhanced and self.enhanced_keyword_budget_calls < 1:
             raise ValueError("enhanced keywords need at least one planner call in the budget")
@@ -10057,46 +10054,22 @@ class GenerationRosterStyleSettings(FrozenConfigModel):
 
 
 class GenerationLikenessSettings(FrozenConfigModel):
-    """The optional named-person block (decision 342; ``likeness_block``).
+    """Optional named-person policy executed from the configured model's identity reading.
 
-    ``block_named_persons`` switches the block (committed ``false``: the pipeline serves every
-    prompt). With it on, a prompt or caller-supplied enhanced prompt that contains one of
-    ``named_person_names`` is refused at admission. Best effort by construction (a text match on
-    a deployment-owned list), not a safety control. Both fields are required; a block that is
-    on needs at least one name, so it can never silently block nothing.
+    Enabled blocks intended named-person depiction, while exclusions remain exclusions.
+    Missing model evidence is reviewable; name lists cannot replace intent reading.
     """
 
     block_named_persons: StrictBool
-    named_person_names: tuple[StrictStr, ...]
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
             raise ValueError("generation likeness must declare every field explicitly")
+        if isinstance(value, Mapping) and "named_person_names" in value:
+            raise ValueError("named_person_names is retired; the configured VLM reads identity")
         return value
-
-    @field_validator("named_person_names")
-    @classmethod
-    def names_are_usable(cls, names: tuple[str, ...]) -> tuple[str, ...]:
-        seen: set[str] = set()
-        for name in names:
-            problem = likeness_name_problem(name)
-            if problem is not None:
-                raise ValueError(f"generation likeness named_person_names entry {problem}")
-            folded = likeness_fold_text(name)
-            if folded in seen:
-                raise ValueError("generation likeness named_person_names must be distinct")
-            seen.add(folded)
-        return names
-
-    @model_validator(mode="after")
-    def block_has_names(self) -> Self:
-        if self.block_named_persons and not self.named_person_names:
-            raise ValueError(
-                "generation likeness block needs at least one named_person_names entry"
-            )
-        return self
 
 
 # Safety-bound (PM ruling): decompression-bomb limit on a reference decoded once before downscaling.
@@ -10423,19 +10396,16 @@ class GenerationPlaceIdentitySettings(FrozenConfigModel):
     """The place label of decision 351.
 
     ``label``: a sent reference whose frozen role is in ``reference_roles`` (or whose
-    knowledge concept kind is in ``place_kinds``) is a place reference; unless the original
-    prompt names one of ``landmark_names`` (a distinctive landmark, matched on NFC case-folded
-    whole words, and not inside a text the prompt denies) or the place reference's concept kind
-    is in ``landmark_kinds`` (the reference itself names a distinctive place) the place is
-    verified only as ``consistent_with`` the reference and the record carries the label
-    ``place_identity_unverified``. A label never promotes a verdict. ``off`` records nothing.
+    knowledge concept kind is in ``place_kinds`` or ``landmark_kinds``) is a place reference.
+    Only complete, entity-bound model fields affirming its named place identity remove
+    ``place_identity_unverified``. Missing readings cap the job; a reference's kind alone
+    cannot prove user intent. ``off`` records nothing.
     The block is optional (absent reads ``off``) and omitted from dumps while absent;
     ``place_kinds`` and ``landmark_kinds`` are optional and omitted while empty.
     """
 
     mode: Literal["off", "label"]
     reference_roles: tuple[ReferenceRole, ...]
-    landmark_names: tuple[Annotated[str, StringConstraints(min_length=1, max_length=256)], ...]
     place_kinds: tuple[ConceptKind, ...] = Field(default=(), exclude_if=lambda value: not value)
     landmark_kinds: tuple[ConceptKind, ...] = Field(default=(), exclude_if=lambda value: not value)
 
@@ -10446,6 +10416,8 @@ class GenerationPlaceIdentitySettings(FrozenConfigModel):
             set(cls.model_fields).difference(value) - {"place_kinds", "landmark_kinds"}
         ):
             raise ValueError("generation place_identity must declare every setting explicitly")
+        if isinstance(value, Mapping) and "landmark_names" in value:
+            raise ValueError("landmark_names is retired; the configured VLM reads place identity")
         return value
 
     @model_validator(mode="after")
@@ -10457,11 +10429,6 @@ class GenerationPlaceIdentitySettings(FrozenConfigModel):
         for kinds in (self.place_kinds, self.landmark_kinds):
             if len(set(kinds)) != len(kinds):
                 raise ValueError("generation place_identity kinds must be unique")
-        folded = [unicodedata.normalize("NFC", name).casefold() for name in self.landmark_names]
-        if len(set(folded)) != len(folded) or any(
-            unicodedata.normalize("NFC", name) != name for name in self.landmark_names
-        ):
-            raise ValueError("generation place_identity landmark_names must be unique NFC text")
         return self
 
 
@@ -10917,14 +10884,14 @@ class SignalsSettings(FrozenConfigModel):
     ready_public: StrictBool
 
 
-class MergedConceptClientSettings(FrozenConfigModel):
-    """R3-CONCEPT-WIRING: the client of the knowledge service's ``concept-retrieval-v2`` route.
+class ConceptRetrievalClientSettings(FrozenConfigModel):
+    """Explicit client settings for the model-quote concept retrieval API.
 
-    The merged VLM step reaches concept retrieval only through this versioned HTTP route,
-    authenticated by a scoped service key (a direct ``.secrets`` child). ``retrieval_seconds`` is
+    Requests carry already-read model quotes; this client never precedes merged intent reading.
+    The route uses a scoped service key (a direct ``.secrets`` child). ``retrieval_seconds`` is
     the whole deadline of one retrieval call, including the connection; a call that fails,
-    times out or returns anything the contract refuses yields no concepts, so every reference of
-    the job drops and the job is capped (never a pass, never a cloud fallback).
+    times out or returns anything the contract refuses yields no concepts. That result grants
+    no reference authority and never triggers a model or provider fallback.
     """
 
     base_url: str = Field(min_length=1, max_length=2_048)
@@ -10941,18 +10908,18 @@ class MergedConceptClientSettings(FrozenConfigModel):
         if not isinstance(value, Mapping):
             return value
         if set(cls.model_fields) - set(value):
-            raise ValueError("merged_vlm.concepts must declare every setting explicitly")
+            raise ValueError("concept retrieval client must declare every setting explicitly")
         return value
 
     @field_validator("api_key_file")
     @classmethod
     def require_secret_child(cls, value: str) -> str:
-        _require_direct_secret_child(value, "merged_vlm.concepts API key file")
+        _require_direct_secret_child(value, "concept retrieval client API key file")
         return value
 
     @model_validator(mode="after")
     def validate_client(self) -> Self:
-        label = "merged_vlm.concepts"
+        label = "concept retrieval client"
         normalized = validate_knowledge_client_url(
             self.base_url, allow_remote_endpoint=self.allow_remote_endpoint
         )
@@ -10965,10 +10932,10 @@ class MergedConceptClientSettings(FrozenConfigModel):
 
 
 class MergedVlmSettings(FrozenConfigModel):
-    """R3-MERGED-VLM (decisions 358, 359, 404, 406): the one VLM step after concept retrieval.
+    """The configured merged intent call, before reference retrieval (decisions 628-631).
 
-    One call returns the edit plan, the rewritten editor or generation prompt and a judgement
-    per retrieved concept (``merged_vlm_contract``). ``off`` keeps the separate planner,
+    One call returns intent, the edit plan, the rewritten prompt and judgements for any
+    explicitly supplied catalogue (``merged_vlm_contract``). ``off`` keeps the separate planner,
     enhancer and negation judge. ``local_attempts`` bounded local calls run first, except under
     the primary Haiku arm of decision 412 (``claude.escalation.roles.merged_vlm_primary``), which
     makes no local call: there ``local_attempts`` and ``local_timeout_seconds`` are null (set,
@@ -10981,8 +10948,8 @@ class MergedVlmSettings(FrozenConfigModel):
     the planner cleanup reserve fits in what is left of the gate's planning deadline, else the
     rewrite is withdrawn and the plan's own text stands). The stage deadline is derived
     from ``local_attempts``, ``local_timeout_seconds`` and ``escalation_timeout_seconds``
-    (:meth:`stage_seconds`); ``mode: on`` needs the ``concepts`` client block (the knowledge
-    service's concept source) and the cross-field rules of ``RuntimeSettings.validate_merged_vlm``.
+    (:meth:`stage_seconds`) and the cross-field rules of ``RuntimeSettings.validate_merged_vlm``.
+    The retired pre-intent ``concepts`` client block is refused, including an explicit null.
     """
 
     mode: Literal["off", "on"]
@@ -11008,20 +10975,17 @@ class MergedVlmSettings(FrozenConfigModel):
     # The byte cap of the redacted reply excerpt the equivalence check keeps with the closed code
     # of a refused reply (decisions 449, 452; 0: code only). Required even while the check is off.
     reply_excerpt_bytes: StrictInt = Field(ge=0)
-    # The knowledge-service concept source. Absent or null means no source: omitted from dumps
-    # while null, so the digest of every profile that keeps it null is unchanged and a dumped
-    # profile still validates. Every tracked profile declares it (test_concept_wiring_config);
-    # ``mode: on`` requires it, ``mode: off`` refuses it (it would be ignored).
-    concepts: MergedConceptClientSettings | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        if set(cls.model_fields) - {"concepts"} - set(value):
+        if "concepts" in value:
+            raise ValueError(
+                "merged_vlm.concepts is retired: model intent must precede reference retrieval"
+            )
+        if set(cls.model_fields) - set(value):
             raise ValueError("merged_vlm must declare every setting explicitly")
         if type(value["mode"]) is not str:
             raise ValueError(
@@ -11031,11 +10995,7 @@ class MergedVlmSettings(FrozenConfigModel):
         return value
 
     @model_validator(mode="after")
-    def validate_concept_source(self) -> Self:
-        if (self.mode == "on") != (self.concepts is not None):
-            raise ValueError(
-                "merged_vlm.concepts is required when mode is on and must be null when it is off"
-            )
+    def validate_local_budget(self) -> Self:
         if (self.local_attempts is None) != (self.local_timeout_seconds is None):
             raise ValueError(
                 "merged_vlm.local_attempts and local_timeout_seconds are both set or both null"
@@ -14147,24 +14107,18 @@ class RuntimeSettings(FrozenConfigModel):
                 "claude.escalation.roles.planner and prompt_enhancement must be off "
                 "(merged_vlm is the escalation role of the merged call)"
             )
-        # The concept retrieval runs before the merged call inside the same planning deadline.
-        assert merged.concepts is not None
-        stage = merged.concepts.retrieval_seconds + merged.stage_seconds(
-            planner.cleanup_timeout_seconds
-        )
+        stage = merged.stage_seconds(planner.cleanup_timeout_seconds)
         pipeline = self.generation_pipeline
         if pipeline is not None and stage > pipeline.deadlines.planning_seconds:
             raise ValueError(
-                "the merged_vlm concept retrieval and stage budget (retrieval deadline, local "
+                "the merged_vlm stage budget (local "
                 "attempts, escalation share and the planner cleanup reserve) must fit "
                 f"generation_pipeline.deadlines.planning_seconds (needs {stage:g} seconds)"
             )
-        edit_total = merged.concepts.retrieval_seconds + merged.edit_stage_seconds(
-            planner.cleanup_timeout_seconds
-        )
+        edit_total = merged.edit_stage_seconds(planner.cleanup_timeout_seconds)
         if correction is not None and edit_total > correction.service.planning_timeout_seconds:
             raise ValueError(
-                "the merged_vlm concept retrieval and stage budget (retrieval deadline, local "
+                "the merged_vlm stage budget (local "
                 "attempts, escalation share, the planner cleanup reserve and, under "
                 "structured_then_vlm, edit_check_timeout_seconds plus one more cleanup reserve) "
                 "must fit correction.service.planning_timeout_seconds "

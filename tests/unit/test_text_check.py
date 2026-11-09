@@ -699,22 +699,25 @@ def test_an_excerpt_that_is_verbatim_in_the_prompt_is_accepted_unchanged() -> No
     "pair",
     [('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’"), ("«", "»"), ("「", "」"), ("„", "“")],
 )
-def test_one_surrounding_quote_pair_is_stripped_and_recorded(pair: tuple[str, str]) -> None:
+def test_a_supplied_quote_pair_is_literal_bound_evidence(pair: tuple[str, str]) -> None:
     prompt = f"a sign that says {pair[0]}PHỞ BÒ{pair[1]} above a bowl"
     check = extract_prompt_excerpt(prompt, f"{pair[0]}PHỞ BÒ{pair[1]}")
     assert check.excerpt is not None
-    assert (check.excerpt.text, check.excerpt.quotes_stripped) == ("PHỞ BÒ", pair)
+    assert (check.excerpt.text, check.excerpt.quotes_stripped) == (
+        f"{pair[0]}PHỞ BÒ{pair[1]}",
+        None,
+    )
 
 
-def test_quotes_the_planner_added_are_stripped_and_recorded_but_inner_text_is_kept() -> None:
+def test_unbound_added_quotes_are_refused_and_bound_quotes_are_preserved() -> None:
     check = extract_prompt_excerpt("a sign that says PHỞ BÒ", '"PHỞ BÒ"')
-    assert check.excerpt is not None and check.excerpt.quotes_stripped == ('"', '"')
+    assert check.excerpt is None and check.reason_code == "text_invalid_expected"
     inner = extract_prompt_excerpt('the sign says Ph"ở B"ò', 'Ph"ở B"ò')
     assert inner.excerpt is not None and inner.excerpt.quotes_stripped is None
     assert inner.excerpt.text == 'Ph"ở B"ò'
-    # T-E2d (pre-mortem 3): an asymmetric outer quote is refused, never forwarded as sign text.
+    # Punctuation has no independent semantic authority; an exact supplied literal remains bound.
     mismatched = extract_prompt_excerpt("sign: 'PHỞ BÒ\"", "'PHỞ BÒ\"")
-    assert mismatched.excerpt is None and mismatched.reason_code == "text_invalid_expected"
+    assert mismatched.excerpt is not None and mismatched.excerpt.text == "'PHỞ BÒ\""
 
 
 def test_a_hallucinated_or_translated_excerpt_is_refused() -> None:
@@ -727,9 +730,11 @@ def test_a_hallucinated_or_translated_excerpt_is_refused() -> None:
     assert extract_prompt_excerpt("a sign says Cà Phê", "Cà Phê Mộc").excerpt is None
 
 
-def test_an_empty_excerpt_is_refused_even_inside_quotes() -> None:
-    for candidate in ("", "   ", '""', '" "'):
-        assert extract_prompt_excerpt('say ""', candidate).reason_code == "text_expected_empty"
+def test_only_the_empty_literal_is_empty_and_quote_characters_remain_text() -> None:
+    assert extract_prompt_excerpt('say ""', "").reason_code == "text_expected_empty"
+    for candidate in ("   ", '""', '" "'):
+        check = extract_prompt_excerpt(f"say {candidate}", candidate)
+        assert check.excerpt is not None and check.excerpt.text == candidate
 
 
 def test_the_excerpt_is_compared_and_kept_in_nfc() -> None:
@@ -747,10 +752,11 @@ def test_a_malformed_string_is_refused(bad: str) -> None:
     assert extract_prompt_excerpt(bad, "A").reason_code == "text_invalid_expected"
 
 
-def test_outer_whitespace_is_removed_without_being_reported_as_quotes() -> None:
+def test_outer_whitespace_must_occur_exactly_in_the_prompt() -> None:
     check = extract_prompt_excerpt("sign says PHỞ BÒ", "  PHỞ BÒ \n")
-    assert check.excerpt is not None and check.excerpt.quotes_stripped is None
-    assert check.excerpt.text == "PHỞ BÒ"
+    assert check.excerpt is None and check.reason_code == "text_invalid_expected"
+    bound = extract_prompt_excerpt("sign says   PHỞ BÒ \n", "  PHỞ BÒ \n")
+    assert bound.excerpt is not None and bound.excerpt.text == "  PHỞ BÒ \n"
 
 
 # --- T-E2d: replacement, strict multiline, bidi controls and quotes (PM pre-mortem rulings) ----
@@ -863,34 +869,34 @@ def test_other_format_characters_follow_the_existing_keys_in_each_mode() -> None
         "＂OPEN＇",
     ],
 )
-def test_an_asymmetric_or_unclosed_outer_quote_is_refused(candidate: str) -> None:
-    """Pre-mortem 3: such a quote is not stripped and never reaches an OCR reader as sign text."""
+def test_asymmetric_quotes_are_literal_when_exactly_bound(candidate: str) -> None:
+    """Quote shape never changes a literal supplied by the model/user."""
 
     check = extract_prompt_excerpt(f"the sign says {candidate}", candidate)
-    assert check.excerpt is None and check.reason_code == "text_invalid_expected"
+    assert check.excerpt is not None and check.excerpt.text == candidate
 
 
 @pytest.mark.parametrize("pair", [("＂", "＂"), ("＇", "＇")])
-def test_full_width_quote_pairs_are_stripped_and_recorded(pair: tuple[str, str]) -> None:
+def test_full_width_quote_pairs_are_preserved(pair: tuple[str, str]) -> None:
     candidate = f"{pair[0]}营业中{pair[1]}"
     check = extract_prompt_excerpt(f"招牌写着{candidate}", candidate)
     assert check.excerpt is not None
-    assert (check.excerpt.text, check.excerpt.quotes_stripped) == ("营业中", pair)
+    assert (check.excerpt.text, check.excerpt.quotes_stripped) == (candidate, None)
 
 
 def test_inner_quotes_stay_literal_and_are_recorded() -> None:
-    """Pre-mortems 3 and 4: only the outer pair goes; the inner delimiters are part of the text."""
+    """All supplied delimiters are part of the bound literal."""
 
     english = extract_prompt_excerpt(
         "a shirt that said \"DON'T 'PANIC' NOW\"", "\"DON'T 'PANIC' NOW\""
     )
     assert english.excerpt is not None
-    assert english.excerpt.text == "DON'T 'PANIC' NOW"
-    assert english.excerpt.quotes_stripped == ('"', '"')
-    assert english.excerpt.inner_quotes == ("'",)
+    assert english.excerpt.text == "\"DON'T 'PANIC' NOW\""
+    assert english.excerpt.quotes_stripped is None
+    assert english.excerpt.inner_quotes == ('"', "'")
     chinese = extract_prompt_excerpt("标语写着“争创‘一流’企业”", "“争创‘一流’企业”")
-    assert chinese.excerpt is not None and chinese.excerpt.text == "争创‘一流’企业"
-    assert chinese.excerpt.inner_quotes == ("‘", "’")
+    assert chinese.excerpt is not None and chinese.excerpt.text == "“争创‘一流’企业”"
+    assert chinese.excerpt.inner_quotes == ("‘", "’", "“", "”")
     plain = extract_prompt_excerpt("sign says OPEN", "OPEN")
     assert plain.excerpt is not None and plain.excerpt.inner_quotes == ()
 
@@ -1044,4 +1050,4 @@ def test_property_an_accepted_excerpt_is_a_substring_of_the_prompt(
     if check.excerpt is not None:
         assert check.reason_code is None
         assert check.excerpt.text in strict_key(prompt)
-        assert check.excerpt.text.strip() == check.excerpt.text and check.excerpt.text
+        assert check.excerpt.text == strict_key(excerpt) and check.excerpt.text

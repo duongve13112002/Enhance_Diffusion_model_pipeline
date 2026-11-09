@@ -1,0 +1,123 @@
+{
+ "baseline_ref": "1636b5f1",
+ "evidence": "Test-only configuration identities; baseline-pins-4 validates rollback against frozen source. No live evidence is rebound.",
+ "profiles": {
+  "configs/dev.yaml": {
+   "baseline": "f0288dbcde280703d3c7da3ad630e81b0b694cdd6d5289946f9f5a57d928b979",
+   "declared_pre_a1": "c8f1d4ee810dd5845b283539fd02d9fcf8228d4d2d638abf907ee01888a405ae",
+   "current": "68b4fdd42850b4d0971a654c1a117b69c575ddc55a1dc3257dfc9643fd8606bc"
+  },
+  "configs/linux-h200.yaml": {
+   "baseline": "2282b757b392a70051efb54407de9576e4d67f18378f6c62336fd21082e973e1",
+   "declared_pre_a1": "53490dc2b3ed079b0ec19afb1da9be465d84325ab1288d4e3ce49aa464820a13",
+   "current": "fd3746d3ec634e7348a4467fb1a169df6ccf6049192586b8f637f4cd65518a24"
+  },
+  "configs/services/correction.example.yaml": {
+   "baseline": "339d77b0cc36d8c1c6249358f4597d6edf5fe23c58a868d7dd0c87fa69b6e8ca",
+   "declared_pre_a1": "339d77b0cc36d8c1c6249358f4597d6edf5fe23c58a868d7dd0c87fa69b6e8ca",
+   "current": "91e2cfe645822f184ee49592bd38836d55a78bcefba157bfa534dedfbeedcf0f"
+  },
+  "configs/external-vllm-omni-flux2-klein-9b.example.yaml": {
+   "baseline": "3369c24074c0bcab2a9ca67360d7c07e8534a5435a76a6cfe63697273430ef73",
+   "declared_pre_a1": "3369c24074c0bcab2a9ca67360d7c07e8534a5435a76a6cfe63697273430ef73",
+   "current": "339232b2c288e3e9ea5dc8a2e8aff83a5b59af38ffcdc1b8cd14af7ab8e200a2"
+  },
+  "configs/external-vllm-omni-flux2-klein.example.yaml": {
+   "baseline": "a653cf7899ff0f93e2f2aad6888f9327a3adb6b9ba1e255312a5ed072b34b5c8",
+   "declared_pre_a1": "a653cf7899ff0f93e2f2aad6888f9327a3adb6b9ba1e255312a5ed072b34b5c8",
+   "current": "c1752be25440c085ea39e492b785124c2839aa9fa227168a53a56bfbf4d6c6ac"
+  },
+  "configs/r1-c06-three-route-evaluation.example.yaml": {
+   "baseline": "f3494f1ef779788934948ce398b9ce6fccb9db75d036218b3a13d1e2a09c813c",
+   "declared_pre_a1": "dca19c95f9cc551abed887d8df4a33739045f7c0df12c1d33d6ce1dcbb4588b1",
+   "current": "f9443c039b5a9d30a3f1864e8ce521405810466a4a073f5cc01e0e0f6d98a6b8"
+  },
+  "configs/r1-gemini-planner-e2e.example.yaml": {
+   "baseline": "c20cb983176a0d0172297d243842483ff5799c7557682641205f27192fc80f59",
+   "declared_pre_a1": "4ff372b1ecffc0a49beba6fe3001bd644c557ff2ce395ebcabc9b2b4546746e2",
+   "current": "a4a6126280dd3b8ecb2d6519d48b27812bb580402d8c594945e8e4ab9d0f7f7b"
+  },
+  "configs/r1-private-flux-evaluation.example.yaml": {
+   "baseline": "3326d1170561be9fe870aa1e2ff3f152a107379241cdb377230335e8119fef22",
+   "declared_pre_a1": "3a3f9e87d6986a59bc5709425a39709dc8721b4170a39add49b65e382eb70686",
+   "current": "a9ab888ef6feb3ab70e616d881390c7edcc96bd14dfcffebb8ed8743e7b45499"
+  },
+  "configs/r1-white-mug-e2e.example.yaml": {
+   "baseline": "dbc579ec4fa73af6752685f05833b266325941404389f3a19ec25d5876500acd",
+   "declared_pre_a1": "414db978e0330c80985ccc4cf7106453795b4084268f3c32eb5898a4ca830fe2",
+   "current": "ba33c3e2490300acece7e7ee85ca1aff1c6abf4d2efef0f293a1b6c7b08d7fe4"
+  }
+ },
+ "stacks": {
+  "412": {
+   "current": "0380aefa4effb4ce17798f9ac981c45ed131c64f78534589ea39fc0ed0718c16"
+  },
+  "429": {
+   "current": "551e88401bb00a1852585ae00c7895c260f3047cb9dc6dd17ef2baf856c75481"
+  },
+  "439": {
+   "current": "1e02d00259107fdf428bcd24a428141d340628ecf7879b6b96626e27ac19253b"
+  },
+  "451": {
+   "current": "ae59dc3e4b7bb3a3b9b324517d3ad780ebba401bc648c1312b4de2eceebcbe2e"
+  },
+  "claude-escalation": {
+   "current": "ebc2a9265cc102d0d31fe111ba3aab37bd79dea1697f4f8e66c8ae976568198d"
+  },
+  "439-attest": {
+   "current": "b6dd1a2508affc0a4d6a865c797a3200f5231ac1db212d5bcb6a17f234976b0b"
+  },
+  "451-attest": {
+   "current": "ce1cc5b2f87eaf314bac4dc2d30ef46607b567f0139f2bba18ebf16a375a0879"
+  },
+  "dev": {
+   "current": "11432e8e470b8ea3c235cc49fe57c6ac9526c82f9066196fb2052fde433b15c3"
+  },
+  "linux-h200": {
+   "current": "a5a473a0ae2bc5e65fefaec7a790dcaa1ce5c5a2c22d9b5b032d5f2b88086d59"
+  }
+ },
+ "compositions": {
+  "dev+bare": {
+   "current": "68b4fdd42850b4d0971a654c1a117b69c575ddc55a1dc3257dfc9643fd8606bc",
+   "baseline_serialization": "f0288dbcde280703d3c7da3ad630e81b0b694cdd6d5289946f9f5a57d928b979",
+   "declared_pre_a1": "c8f1d4ee810dd5845b283539fd02d9fcf8228d4d2d638abf907ee01888a405ae"
+  },
+  "dev+arm412": {
+   "current": "04bed2adc397a026fb3b6709091f0cc40b680177cccdcb75ec3f5c712bf6d497",
+   "baseline_serialization": "7736102dfa21224ff1dbbb8650045cc355eb8524c0b204d77ca17fa7ba926a32",
+   "declared_pre_a1": "2611e4ba1b26b8a97433dc797572d77b1686f0872004e3aaf1494ec392ec358e"
+  },
+  "dev+base439": {
+   "current": "fa53c4b4344286232092233c020c69e67debe7a8caf411c0ad6f904f0cf1b698",
+   "baseline_serialization": "c9b4faa624a6eaaa43f04e33165cbba9506ff35267d2f9152d167df7a1e366b2",
+   "declared_pre_a1": "d714b37573456d6b05f29849d7ee3c09d44c238fb1ec5b0d80cfe2fe1dee1df5"
+  },
+  "dev+pc_r1": {
+   "current": "c77f43c66fe9ac4a3a21de7084ea80023a90c996995bd9207d9ffe2bd5709db8",
+   "baseline_serialization": "381d66b081ad6d45d4208b04d05362e70224942cad4b281284a3e4de34479c85",
+   "declared_pre_a1": "c2e9c1374489316ce2c25992168ad7d32ecd533d1d5e0e59b1104d2aa9f344d3"
+  },
+  "dev+pc_r2": {
+   "current": "4e744e887c0ce8e4c9476d1a15d712c982cfe94ed8b6cbf5a090b7d7f15b9f02",
+   "baseline_serialization": "5041b391d1fd8336e1cfa8d2e50c9cbecb3c69b1c3bedf1af288f7503e22c3d7",
+   "declared_pre_a1": "542d94d24ce60e9e2e1342c2af2764053c229d25aca56e2284f907356f4a7620"
+  },
+  "dev+local": {
+   "current": "e7f72e892a4773f3bd56cab2bb426f1c4a303c5db8904afc216189b617ed9098",
+   "baseline_serialization": "c23220172a8e770fec6315215cbe34b30639e0c7b6623983b8d8b7824e846a1e",
+   "declared_pre_a1": "43f00e03380d1fdc8b974210e0b8627c42e2b85ca9cd8217813c6cf5578653ac"
+  },
+  "linux-h200+bare": {
+   "current": "fd3746d3ec634e7348a4467fb1a169df6ccf6049192586b8f637f4cd65518a24",
+   "baseline_serialization": "2282b757b392a70051efb54407de9576e4d67f18378f6c62336fd21082e973e1",
+   "declared_pre_a1": "53490dc2b3ed079b0ec19afb1da9be465d84325ab1288d4e3ce49aa464820a13"
+  },
+  "linux-h200+arm412": {
+   "current": "fbe9c3017675600092ee86fc0faa41f9d972f0cc37ca62489f9c37d8e6de7f6b",
+   "baseline_serialization": "c34da58facb498e84ff572f6e87a0d3f1ce6e9714ebca394e3f1fb33063ee28c",
+   "declared_pre_a1": "07c48e8510dd7f754c9df7459db8b01bca5ccb2646d95857759960130f69be27"
+  }
+ },
+ "composition_evidence": "provider-baseline3 validates seven frozen-parser compositions. The frozen parser refuses linux-h200+arm412 (needs 184 seconds); its baseline_serialization is a field-restoration witness only, not a valid baseline configuration or live evidence."
+}

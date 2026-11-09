@@ -1,28 +1,9 @@
-"""Vietnamese diacritics restoration for unaccented prompts (R3-CONCEPT-RETRIEVAL lever (c)).
+"""Configured model restoration as untrusted candidate text.
 
-A prompt written without any Latin mark cannot tell a Vietnamese negator from another
-syllable (``concept_mentions`` rule 6). The restorer, the pinned seq2seq model
-``nrl-ai/vn-diacritic-vit5-base``, writes the marks back; the restored text then only
-*adds* candidates, and never changes the plain reading of the original prompt.
-
-Fail-closed rules:
-
-1. Eligibility: only a prompt with a Latin letter and no Latin mark (no ``đ``) is restored
-   (``restoration_eligible``); every other prompt is ``not_eligible``.
-2. Over-limit input is refused (``over_limit``), never truncated: the model card says longer
-   inputs are cut at its 256-token training length.
-3. Integrity: the restored text is kept only when its trigram fold equals the original's
-   character for character (``restoration_integrity``). The model may add marks or turn
-   ``d`` into ``đ``; any other change (a letter, a space, a delimiter, a dropped or added
-   word) discards it (``integrity_failed``), because an inserted delimiter or a changed
-   word could move a negation scope.
-4. A generation that stops at its token budget without the end token is ``incomplete``.
-
-Only ``restored`` yields a restored text; ``unchanged`` means the model added nothing.
-
-The profile (block ``diacritics_restorer``) is validated here; every key is required. The
-snapshot is verified offline against the committed manifest (repository, revision,
-manifest digest, safetensors-only file set, sizes, sha256) and never downloaded at run time.
+Every nonblank prompt is eligible without a script/language guess. Output checks enforce
+transport shape and configured budgets, never spelling-based semantic preservation. Original
+quote binding and model intent checks remain required downstream; restoration never attests.
+The pinned model snapshot is verified offline and never downloaded at runtime.
 """
 
 from __future__ import annotations
@@ -45,7 +26,7 @@ from pydantic import (
     model_validator,
 )
 
-from .concept_mentions import normalize_query, trigram_fold, unaccented_prompt
+from .concept_mentions import normalize_query
 from .config import (
     GpuLeaseSettings,
     GpuSharingSettings,
@@ -142,31 +123,27 @@ class RestorerArtifactError(RuntimeError):
 
 
 def restoration_eligible(text: str) -> bool:
-    """Rule 1: the normalised prompt has an ASCII letter and no Latin mark (no ``đ``).
-
-    A script test only, with no word or language list: no language signal reaches the restorer
-    before it runs (the planner reply comes later and the pool and retrieval requests carry
-    none), so a language gate would be an ignored profile key. The gate is the profile's
-    ``restoration`` switch and the restorer's own integrity rule 3.
-    """
+    """Structural input eligibility only; the configured model decides how to read text."""
 
     normalized = normalize_query(text).text
-    return any(c.isascii() and c.isalpha() for c in normalized) and unaccented_prompt(normalized)
+    return bool(normalized.strip())
 
 
 def restoration_integrity(original: str, restored: str) -> bool:
-    """Rule 3: the restored text differs from the original only by Latin marks and ``đ``.
+    """Validate candidate text transport, without attesting preservation of meaning.
 
-    Character by character on the normalised (NFC) texts, so both have the same length and
-    an offset of one is the same character of the other: a fold that changes the length
-    ("ß"/"ss", "ﬁ"/"fi") or a letter is refused.
+    Restored text is model output, never a replacement quote from the original prompt.
+    A downstream model must read it before it can carry intent authority.
     """
 
-    before, after = normalize_query(original).text, normalize_query(restored).text
-    return len(before) == len(after) and all(
-        old == new or trigram_fold(old) == trigram_fold(new)
-        for old, new in zip(before, after, strict=True)
-    )
+    if not isinstance(original, str) or not isinstance(restored, str):
+        return False
+    try:
+        original.encode("utf-8")
+        restored.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return bool(original.strip() and restored.strip()) and "\x00" not in original + restored
 
 
 class _Model(BaseModel):

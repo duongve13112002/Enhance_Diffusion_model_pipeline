@@ -78,7 +78,6 @@ def request(
         max_prompt_tokens=512,
         plan_required=plan_required,
         limits=limits,
-        max_atomic_excerpt_units=4,
     )
 
 
@@ -113,9 +112,13 @@ def test_request_render_with_plan_adds_segments_and_the_planner_rules() -> None:
 
     assert payload["segments"] == [{"segment": 0, "text": EDIT_PROMPT}]
     assert rendered.system_text.startswith(contract._SYSTEM_WITH_PLAN)
-    assert contract._PLANNER_RULES_HEAD in rendered.system_text
-    assert "Extract every visual requirement" in rendered.system_text
-    assert payload["output_schema_revision"].endswith("requirement-planner-wire-v7")
+    assert (
+        contract._PLANNER_RULES_HEAD.format(revision=contract.MERGED_PLANNER_WIRE_REVISION)
+        in rendered.system_text
+    )
+    assert "coverage_complete" in rendered.system_text
+    assert payload["original_prompt"] == EDIT_PROMPT
+    assert payload["output_schema_revision"].endswith("requirement-planner-wire-v13")
     assert payload["output_schema"] == rendered.response_schema
 
 
@@ -128,6 +131,7 @@ def test_reply_schema_is_projected_per_request() -> None:
         "concepts",
         "prompt",
         "image_references",
+        "intent",
     ]
     assert list(with_plan["properties"]) == [
         "contract_version",
@@ -135,12 +139,17 @@ def test_reply_schema_is_projected_per_request() -> None:
         "concepts",
         "prompt",
         "image_references",
+        "intent",
     ]
     assert with_plan["required"] == list(with_plan["properties"])
     plan = with_plan["properties"]["plan"]
-    assert plan["required"] == ["requirements", "non_visual"]
-    # R-260 (wire v7): the optional clarification object is part of the plan, never required.
-    assert set(plan["properties"]) == {"requirements", "non_visual", "clarification"}
+    assert plan["required"] == ["requirements", "non_visual", "coverage_complete"]
+    assert set(plan["properties"]) == {
+        "requirements",
+        "non_visual",
+        "coverage_complete",
+        "clarification",
+    }
     item = with_plan["properties"]["concepts"]["items"]
     assert list(item["properties"]) == ["concept_id", "reason", "verdict"]
     assert item["properties"]["concept_id"]["enum"] == ["ao_ngu_than_nam", "khan_dong"]
@@ -172,7 +181,6 @@ def test_request_build_refuses_instead_of_truncating_or_guessing() -> None:
             max_prompt_tokens=512,
             plan_required=False,
             limits=LIMITS,
-            max_atomic_excerpt_units=4,
         )
     for family in ("", "Flux 2", "../x"):
         with pytest.raises(ValueError, match="family"):
@@ -184,7 +192,6 @@ def test_request_build_refuses_instead_of_truncating_or_guessing() -> None:
                 max_prompt_tokens=512,
                 plan_required=False,
                 limits=LIMITS,
-                max_atomic_excerpt_units=4,
             )
     with pytest.raises(ValueError, match="max_prompt_tokens"):
         build_merged_request(
@@ -195,7 +202,6 @@ def test_request_build_refuses_instead_of_truncating_or_guessing() -> None:
             max_prompt_tokens=0,
             plan_required=False,
             limits=LIMITS,
-            max_atomic_excerpt_units=4,
         )
 
 
@@ -224,6 +230,20 @@ def test_oracle_reply_is_accepted_with_and_without_a_plan() -> None:
         assert [(j.concept_id, j.verdict) for j in reply.judgements] == list(GOLD.items())
         assert reply.prompt == EDIT_PROMPT
         assert reply.sha256 == hashlib.sha256(content.encode()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "intent", [None, {}, {"complete": False, "identities": [], "variants": []}]
+)
+def test_missing_or_incomplete_intent_is_a_closed_reply_failure(intent: object) -> None:
+    req = request(plan_required=False)
+    payload = json.loads(MergedVlmDouble.oracle(GOLD)(render_merged_request(req)))
+    if intent is None:
+        payload.pop("intent")
+    else:
+        payload["intent"] = intent
+    with pytest.raises(MergedReplyError, match="reply_keys"):
+        parse_merged_reply(json.dumps(payload), req, max_response_bytes=MAX_BYTES)
 
 
 @pytest.mark.parametrize(
@@ -257,8 +277,8 @@ def test_wire_level_refusals() -> None:
     req = request(plan_required=False)
     good = json.dumps(reply_for(req))
     duplicate = good.replace(
-        '"contract_version": "merged-vlm-v2"',
-        '"contract_version": "merged-vlm-v2", "contract_version": "merged-vlm-v2"',
+        '"contract_version": "merged-vlm-v4"',
+        '"contract_version": "merged-vlm-v4", "contract_version": "merged-vlm-v4"',
     )
     cases = {
         "duplicate key": (duplicate, "not_json"),
@@ -356,26 +376,48 @@ def test_plan_goes_through_the_planner_payload_model() -> None:
             validate_merged_payload(payload, req, reply_sha256="0" * 64)
         return caught.value.code
 
-    entity = {"segment": 0, "excerpt": "bé", "kind": "entity"}
+    entity = {"atomic": True, "segment": 0, "excerpt": "bé", "kind": "entity"}
     assert refused(None) == "plan_invalid"
     assert refused([]) == "plan_invalid"
     assert refused({"requirements": [entity]}) == "plan_invalid"
-    assert refused({"requirements": [entity], "non_visual": [], "stage": "x"}) == "plan_invalid"
-    assert refused({"requirements": [], "non_visual": []}) == "plan_invalid"
-    assert refused({"requirements": [{**entity, "kind": "colour"}], "non_visual": []}) == (
-        "plan_invalid"
+    assert (
+        refused(
+            {"coverage_complete": True, "requirements": [entity], "non_visual": [], "stage": "x"}
+        )
+        == "plan_invalid"
     )
-    assert refused({"requirements": [{**entity, "segment": True}], "non_visual": []}) == (
-        "plan_invalid"
+    assert (
+        refused({"coverage_complete": True, "requirements": [], "non_visual": []}) == "plan_invalid"
     )
+    assert refused(
+        {
+            "coverage_complete": True,
+            "requirements": [{**entity, "kind": "colour"}],
+            "non_visual": [],
+        }
+    ) == ("plan_invalid")
+    assert refused(
+        {"coverage_complete": True, "requirements": [{**entity, "segment": True}], "non_visual": []}
+    ) == ("plan_invalid")
     # A binding the planner model refuses: an entity that depends on something.
-    assert refused({"requirements": [{**entity, "depends_on": [0]}], "non_visual": []}) == (
-        "plan_invalid"
-    )
+    assert refused(
+        {
+            "coverage_complete": True,
+            "requirements": [{**entity, "depends_on": [0]}],
+            "non_visual": [],
+        }
+    ) == ("plan_invalid")
     good = {
+        "coverage_complete": True,
         "requirements": [
             entity,
-            {"segment": 0, "excerpt": "không đội khăn đóng", "kind": "negative", "depends_on": [0]},
+            {
+                "atomic": True,
+                "segment": 0,
+                "excerpt": "không đội khăn đóng",
+                "kind": "negative",
+                "depends_on": [0],
+            },
         ],
         "non_visual": [{"segment": 0, "excerpt": "Cho"}],
     }
@@ -470,6 +512,7 @@ def test_validator_accepts_iff_the_id_set_is_exact(ids: list[str]) -> None:
         "concepts": [_entry(item) for item in ids],
         "prompt": "p",
         "image_references": [],
+        "intent": {"complete": True, "identities": [], "variants": []},
     }
     exact = sorted(ids) == sorted(IDS)
     try:
@@ -495,6 +538,7 @@ def test_final_equals_wanted_and_not_rule_excluded(
         "concepts": [_entry(item, by_id[item]) for item in order],
         "prompt": "p",
         "image_references": [],
+        "intent": {"complete": True, "identities": [], "variants": []},
     }
     reply = validate_merged_payload(payload, HYPOTHESIS_REQUEST, reply_sha256="0" * 64)
     rule_excluded = {item for item, flag in zip(IDS, rules, strict=True) if flag}
@@ -573,7 +617,6 @@ def test_the_92_frozen_spike_cases_replay_through_the_contract() -> None:
             max_prompt_tokens=512,
             plan_required=False,
             limits=limits,
-            max_atomic_excerpt_units=4,
         )
         rendered = render_merged_request(req)
         for name, double in (
@@ -602,7 +645,8 @@ def test_the_prompt_contract_mirrors_the_code_owned_template() -> None:
     assert blocks["System text without plan"] == contract._SYSTEM_WITHOUT_PLAN
     expected = hashlib.sha256(
         f"{contract.MERGED_VLM_TEMPLATE_ID}\0{contract._SYSTEM_WITH_PLAN}\0"
-        f"{contract._SYSTEM_WITHOUT_PLAN}".encode()
+        f"{contract._SYSTEM_WITHOUT_PLAN}\0{contract.MERGED_PLANNER_WIRE_REVISION}\0"
+        f"{contract._PLANNER_SYSTEM_TEXT}\0{contract._render_illustrations()}".encode()
     ).hexdigest()
     assert expected == contract.MERGED_VLM_TEMPLATE_SHA256
     assert "MERGED_VLM_V01" in (ROOT / "prompts" / "README.md").read_text(encoding="utf-8")
@@ -647,14 +691,19 @@ def test_a_lone_surrogate_in_the_reply_is_a_closed_refusal_in_every_field() -> N
 def test_a_lone_surrogate_anywhere_in_the_plan_is_refused() -> None:
     req = request(plan_required=True)
     base = reply_for(req)
-    entity = {"segment": 0, "excerpt": LONE, "kind": "entity"}
+    entity = {"atomic": True, "segment": 0, "excerpt": LONE, "kind": "entity"}
     spots = {
-        "excerpt": {"requirements": [entity], "non_visual": []},
+        "excerpt": {"coverage_complete": True, "requirements": [entity], "non_visual": []},
         "non_visual": {
+            "coverage_complete": True,
             "requirements": [{**entity, "excerpt": "bé"}],
             "non_visual": [{"segment": 0, "excerpt": LONE}],
         },
-        "key": {"requirements": [{**entity, "excerpt": "bé", LONE: 1}], "non_visual": []},
+        "key": {
+            "coverage_complete": True,
+            "requirements": [{**entity, "excerpt": "bé", LONE: 1}],
+            "non_visual": [],
+        },
     }
     for name, plan in spots.items():
 
@@ -683,7 +732,6 @@ def test_a_lone_surrogate_in_the_request_is_refused_at_build_and_at_render() -> 
                 max_prompt_tokens=512,
                 plan_required=plan_required,
                 limits=LIMITS,
-                max_atomic_excerpt_units=4,
             )
     # A hand-built request skips the build; the render keeps its own closed error.
     forged = dataclasses.replace(request(plan_required=False), original=tainted)
@@ -755,6 +803,7 @@ def test_ordinary_letters_of_any_language_pass_every_text_check() -> None:
         "concepts": [{"concept_id": "ok", "reason": "Không 不要 ñ é", "verdict": "wanted"}],
         "prompt": text,
         "image_references": [],
+        "intent": {"complete": True, "identities": [], "variants": []},
     }
     reply = validate_merged_payload(payload, req, reply_sha256="0" * 64)
     assert reply.prompt == text
@@ -786,6 +835,7 @@ def test_the_rule_net_input_must_be_a_set_of_ids() -> None:
             "concepts": [_entry("a")],
             "prompt": "p",
             "image_references": [],
+            "intent": {"complete": True, "identities": [], "variants": []},
         },
         req,
         reply_sha256="0" * 64,
@@ -799,10 +849,10 @@ def test_the_rule_net_input_must_be_a_set_of_ids() -> None:
         assert decision.keep is (not good)
 
 
-def test_the_excerpt_unit_bound_is_validated_with_and_without_a_plan() -> None:
+def test_the_retired_excerpt_unit_argument_is_refused_with_and_without_a_plan() -> None:
     for plan_required in (False, True):
         for bad in (0, -1, True, 1.5, None):
-            with pytest.raises(ValueError, match="max_atomic_excerpt_units"):
+            with pytest.raises(TypeError, match="max_atomic_excerpt_units"):
                 build_merged_request(
                     envelope(EDIT_PROMPT),
                     CONCEPTS,
@@ -811,7 +861,7 @@ def test_the_excerpt_unit_bound_is_validated_with_and_without_a_plan() -> None:
                     max_prompt_tokens=512,
                     plan_required=plan_required,
                     limits=LIMITS,
-                    max_atomic_excerpt_units=bad,  # type: ignore[arg-type]
+                    max_atomic_excerpt_units=bad,  # type: ignore[call-arg]
                 )
 
 
@@ -868,6 +918,7 @@ def test_any_text_in_a_reply_field_is_accepted_or_refused_with_a_closed_code(
         ],
         "prompt": prompt,
         "image_references": [],
+        "intent": {"complete": True, "identities": [], "variants": []},
     }
     # Both the escaped and the raw spelling of the text reach the parser.
     for ascii_only in (True, False):
@@ -919,7 +970,6 @@ def test_any_request_text_is_rendered_or_refused_with_a_closed_error(
             max_prompt_tokens=512,
             plan_required=False,
             limits=LIMITS,
-            max_atomic_excerpt_units=4,
         )
         rendered = render_merged_request(built)
     except Exception as error:
