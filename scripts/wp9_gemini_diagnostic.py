@@ -359,9 +359,7 @@ def _load_context(args: argparse.Namespace, root: Path) -> _RunContext:
             )
         )
         invocation = case_planning_invocation(case, source)
-        structured = structured_case_ledger(
-            invocation, max_atomic_excerpt_units=planner.max_atomic_excerpt_units
-        )
+        structured = structured_case_ledger(invocation)
         inputs.append(_CaseInputs(case, source, candidate, invocation, structured))
     plan = plan_diagnostic(
         cases,
@@ -414,9 +412,6 @@ def _plan_document(
             request, _ = planner_stage(
                 item.invocation,
                 include_source_image=context.planner.include_source_image,
-                max_atomic_excerpt_units=context.planner.max_atomic_excerpt_units,
-                min_blocking_uncovered_run_units=context.planner.min_blocking_uncovered_run_units,
-                max_uncovered_unit_fraction=context.planner.max_uncovered_unit_fraction,
             )
             entry["planner"] = {
                 "prompt_revision": request.prompt_revision,
@@ -814,9 +809,6 @@ def _run_case(
         request, validator_for = planner_stage(
             item.invocation,
             include_source_image=context.planner.include_source_image,
-            max_atomic_excerpt_units=context.planner.max_atomic_excerpt_units,
-            min_blocking_uncovered_run_units=context.planner.min_blocking_uncovered_run_units,
-            max_uncovered_unit_fraction=context.planner.max_uncovered_unit_fraction,
         )
         planner_results = run_arms("planner", request, validator_for)
         record["stages"]["planner"] = _summaries(root, planner_results)

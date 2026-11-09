@@ -144,7 +144,7 @@ def test_qwen_record_refuses_an_unlabelled_evaluation_path() -> None:
         diagnostics=[],
     )
     with pytest.raises(qwen_runner.RunnerError):
-        qwen_runner._record({"id": "fixture"}, ledger, (), 4, 2)
+        qwen_runner._record({"id": "fixture"}, ledger, (), 2)
 
 
 @pytest.mark.parametrize(

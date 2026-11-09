@@ -45,6 +45,7 @@ from common import (
 
 if TYPE_CHECKING:
     from image_correction.claude_settings import ClaudeLedgerSettings
+    from image_correction.requirement_ledger import RequirementLedger
 
 _MEDIA_TYPES = {
     ".png": "image/png",
@@ -84,9 +85,8 @@ def select_cases(cases: list[PromptCase], wanted: list[str] | None) -> list[Prom
     return [by_id[case_id] for case_id in wanted]
 
 
-def describe(ledger, units_limit: int) -> dict[str, object]:
+def describe(ledger: RequirementLedger) -> dict[str, object]:
     from image_correction.generation_planning import is_trusted_generation_ledger, planner_evidence
-    from image_correction.prompt_segments import excerpt_units
 
     return {
         "ledger_status": ledger.status.value,
@@ -95,9 +95,6 @@ def describe(ledger, units_limit: int) -> dict[str, object]:
         "requirement_count": len(ledger.requirements),
         "kinds": sorted({item.kind.value for item in ledger.requirements}),
         "excerpts": [item.source.excerpt for item in ledger.requirements],
-        "non_atomic_excerpts": sum(
-            excerpt_units(item.source.excerpt) > units_limit for item in ledger.requirements
-        ),
         "diagnostics": [
             {"code": item.code, "blocking": getattr(item, "blocking", None)}
             for item in ledger.diagnostics
@@ -245,7 +242,6 @@ async def run(args: argparse.Namespace) -> int:
         "allow_cloud": allow_cloud,
         "concurrency": args.concurrency,
         "include_source_image": planner_settings.include_source_image,
-        "max_atomic_excerpt_units": planner_settings.max_atomic_excerpt_units,
         "model": claude.model_id if args.route == "claude" else settings.vision.model_alias,
         "ledger_counts_before": ledger_counts(ledger_path, ledger_settings),
         "cases": [],
@@ -288,7 +284,7 @@ async def run(args: argparse.Namespace) -> int:
                     runtime, case, data_root, f"a0c-{case.case_id}-{stamp}", allow_cloud
                 )
                 row["status"] = "planned"
-                row.update(describe(ledger, planner_settings.max_atomic_excerpt_units))
+                row.update(describe(ledger))
                 row["detail_view"] = detail_view(case.text, row["evidence"])  # type: ignore[arg-type]
             except Exception as error:  # recorded per case; never retried
                 row["status"] = "error"

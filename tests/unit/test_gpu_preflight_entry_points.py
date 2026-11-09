@@ -342,7 +342,7 @@ def test_the_count_set_generator_continues_an_existing_output_only_under_resume(
     with pytest.raises(script.PlanError, match="pass --resume"):
         refuse(paths, layout, SimpleNamespace(resume=False))
     refuse(paths, layout, SimpleNamespace(resume=True))
-    required = ["--project-root", ".", "--plan", "plan.csv"]
+    required = ["--project-root", ".", "--plan", "plan.csv", "--resource-config", "resources.yaml"]
     parser = script._parser()
     assert parser.parse_args(required).resume is False
     assert parser.parse_args([*required, "--resume"]).resume is True

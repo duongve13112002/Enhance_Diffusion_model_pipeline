@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import json
-import unicodedata
 from pathlib import Path
 
 import pytest
@@ -460,19 +459,30 @@ def test_duplicate_invented_and_status_checks() -> None:
     assert not scorer.score(gold, run)["cases"][0]["effective_complete"]
 
 
-def test_atomic_units_and_unscorable_scope() -> None:
+def test_model_atomicity_and_unscorable_scope() -> None:
     gold, run = documents()
-    run["cases"][0]["max_atomic_excerpt_units"] = 1
+    run["cases"][0]["ledger_status"] = "needs_review"
+    run["cases"][0]["issue_codes"] = ["segment_not_atomic"]
     result = scorer.score(gold, run)["cases"][0]
-    assert result["invalid_excerpt_units"] and not result["effective_complete"]
+    assert not result["effective_complete"] and result["blocking_issue_codes"] == [
+        "segment_not_atomic"
+    ]
     gold["cases"][0]["gold"].append(
         item("scope", "negative", "sit", binding={"role": "scope", "targets": []})
     )
     run["cases"][0]["requirements"].append(actual(gold["cases"][0]["gold"][-1]))
-    run["cases"][0]["max_atomic_excerpt_units"] = 4
+    run["cases"][0]["ledger_status"] = "complete"
+    run["cases"][0]["issue_codes"] = []
     result = scorer.score(gold, run)["cases"][0]
     assert result["unscorable_bindings"] == ["scope"]
     assert result["effective_complete"] and not result["missing_gold"]
+
+
+def test_retired_word_unit_gate_is_refused_in_a_run_record() -> None:
+    gold, run = documents()
+    run["cases"][0]["max_atomic_excerpt_units"] = 4
+    with pytest.raises(ValueError, match="retired max_atomic_excerpt_units"):
+        scorer.score(gold, run)
 
 
 @pytest.mark.parametrize("extra", ["duplicate", "invention"])
@@ -569,16 +579,7 @@ def test_every_gold_span_and_binding_audit(case: dict) -> None:
         for choice in [entry, *entry.get("alternatives", [])]:
             excerpt, start, end = choice["excerpt"], choice["start"], choice["end"]
 
-            # A Latin word cannot accidentally select a substring of another word.
-            def latin_letter(char: str) -> bool:
-                return char.isalpha() and "LATIN" in unicodedata.name(char, "")
-
-            assert not (start and latin_letter(excerpt[0]) and latin_letter(prompt[start - 1]))
-            assert not (
-                end < len(prompt) and latin_letter(excerpt[-1]) and latin_letter(prompt[end])
-            )
-            if entry["kind"] in scorer.ATOMIC_KINDS:
-                assert scorer.excerpt_units(excerpt) <= 4
+            assert prompt[start:end] == excerpt
         if "binding" in entry:
             assert entry["id"] not in entry["binding"]["targets"]
     if case["id"] == "ja-hat-lettering":

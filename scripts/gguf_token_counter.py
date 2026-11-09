@@ -189,7 +189,6 @@ def rendered_probe(root: Path, prompt: str, *, plan: Any) -> Any:
         attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
         include_source_image=planner["include_source_image"],
-        max_atomic_excerpt_units=planner["max_atomic_excerpt_units"],
         language_fields=True,
     )
 

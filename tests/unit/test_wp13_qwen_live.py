@@ -195,7 +195,7 @@ def test_record_keeps_exact_segments_dependencies_and_one_repair() -> None:
         diagnostics=[],
         planner_attempts=[attempt("normal"), attempt("repair")],
     )
-    row = runner._record(case, ledger, segments, 4, 2)
+    row = runner._record(case, ledger, segments, 2)
     assert row["repair_used"] is True
     assert row["requirements"] == [
         {
@@ -210,10 +210,10 @@ def test_record_keeps_exact_segments_dependencies_and_one_repair() -> None:
     ]
     # F-REMOVAL: the flag is recorded only when the planner set it.
     requirement.requested_edit = True
-    assert runner._record(case, ledger, segments, 4, 2)["requirements"][0]["requested_edit"] is True
+    assert runner._record(case, ledger, segments, 2)["requirements"][0]["requested_edit"] is True
     ledger.planner_attempts.append(attempt("repair"))
     with pytest.raises(runner.RunnerError, match="configured attempt"):
-        runner._record(case, ledger, segments, 4, 2)
+        runner._record(case, ledger, segments, 2)
 
 
 def test_heldout_sha_refusal(project_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -314,7 +314,6 @@ def test_run_writes_scorer_record_and_closes_owned_runtime(
     planner = SimpleNamespace(
         gemini_fallback=SimpleNamespace(enabled=False),
         request_timeout_seconds=30,
-        max_atomic_excerpt_units=4,
     )
     settings = SimpleNamespace(
         require_vision=lambda: vision,
@@ -369,7 +368,7 @@ def test_run_writes_scorer_record_and_closes_owned_runtime(
     monkeypatch.setattr(
         runner,
         "_record",
-        lambda case, _ledger, _segments, limit, _max_attempts: {
+        lambda case, _ledger, _segments, _max_attempts: {
             "id": case["id"],
             "ledger_status": "complete",
             "issue_codes": [],

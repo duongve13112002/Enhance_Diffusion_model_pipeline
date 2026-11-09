@@ -54,25 +54,29 @@ FOX_PROMPT = "red fox, exactly two tails, no hat"
 LEDGER = ".tmp/gemini-diagnostic-call-ledger.sqlite3"
 
 
-def test_original_natural_language_prompt_requires_review_for_uncovered_connectives() -> None:
+@pytest.mark.parametrize("coverage_complete", [False, True])
+def test_natural_language_coverage_is_decided_by_explicit_model_fields(coverage_complete) -> None:
     original = build_prompt_envelope(
         prompt_id="original_prompt",
         role=PromptRole.ORIGINAL,
         raw_content=ORIGINAL_FOX_PROMPT,
         declared_format=PromptFormat.NATURAL_LANGUAGE,
     )
+    payload = json.loads(valid_payload())
+    payload["coverage_complete"] = coverage_complete
     ledger = ledger_from_planner_payload(
         edit_instruction=False,
         original=original,
         enhanced=None,
-        payload=RequirementPlannerPayload.model_validate(json.loads(valid_payload())),
+        payload=RequirementPlannerPayload.model_validate(payload),
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-test",
         attempts=(),
         order_verdicts=None,
     )
-    assert ledger.status.value == "complete"
-    assert ledger.coverage_verdict.value == "needs_review"
+    assert ledger.model_coverage_complete is coverage_complete
+    assert ledger.coverage_verdict.value == ("trusted" if coverage_complete else "needs_review")
+    assert (ledger.status.value == "complete") is coverage_complete
 
 
 def load_script() -> ModuleType:

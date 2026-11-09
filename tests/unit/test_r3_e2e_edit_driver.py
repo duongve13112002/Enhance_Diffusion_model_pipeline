@@ -217,7 +217,7 @@ class MethodEditService:
         from image_correction.language_fields import CountReading
 
         scene = self.scenes[case_id]
-        reading = CountReading("added", 2, None, "single", False)
+        reading = CountReading("added", 2, None, "single", False, "cups")
         observation = observe_count(
             ADD_MORE,
             CountBound.RELATIVE,
