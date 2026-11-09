@@ -23,6 +23,7 @@ from image_correction.correction_review_operator import (
     fork_reviewed_child,
     preview_reviewed_support,
 )
+from image_correction.requirement_planner import PlannerProviderCompletion
 from image_correction.reviewed_authorizations import (
     ReviewedExecutionRegistry,
     runtime_config_sha256,
@@ -32,6 +33,7 @@ from image_correction.support_assembly import assemble_correction_pipeline_input
 from image_correction.support_preview import FrozenSupportPreview
 from tests.support.tracked_configs import copy_tracked_tree
 from tests.unit import test_reviewed_fork as fork_helpers
+from tests.unit.test_correction_gate import UnusedQwenProvider
 from tests.unit.test_correction_jobs_api import api_limits, authorize
 from tests.unit.test_correction_review_operator import _resolved
 from tests.unit.test_correction_runtime import composed_runtime, runtime_settings
@@ -49,8 +51,35 @@ async def no_sam_child(project_tmp, project_root, monkeypatch, kind):
         owned.mkdir(parents=True, exist_ok=True)
         return original_runtime(owned, **kw)
 
-    def no_sam_settings(root):
-        resolved = original_resolved(root)
+    class GlobalPlannerDouble(UnusedQwenProvider):
+        async def complete(self, **_kwargs: object) -> PlannerProviderCompletion:
+            content = json.dumps(
+                {
+                    "contract_version": "3",
+                    "coverage_complete": True,
+                    "requirements": [
+                        {
+                            "segment": 0,
+                            "kind": "global",
+                            "excerpt": "twilight_lighting",
+                            "atomic": True,
+                        }
+                    ],
+                }
+            )
+            return PlannerProviderCompletion(
+                provider_id=self.descriptor.provider_id,
+                model_id=self.descriptor.model_id,
+                content=content,
+                sha256=hashlib.sha256(content.encode()).hexdigest(),
+            )
+
+    if kind == "global":
+        # The model double states the global obligation; prompt tags grant no authority.
+        monkeypatch.setitem(original_runtime.__globals__, "UnusedQwenProvider", GlobalPlannerDouble)
+
+    def no_sam_settings(root, *, language_fields):
+        resolved = original_resolved(root, language_fields=language_fields)
         data = resolved.settings.model_dump(mode="python")
         data["policy"].update(allow_global_edit=True, placement_approval="approved_scope")
         segmentation = data["segmentation"]

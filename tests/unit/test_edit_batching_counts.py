@@ -11,6 +11,7 @@ on the whole check against SAM's stored M, and a relative COUNT never attests (F
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
@@ -19,7 +20,7 @@ import pytest
 from count_qualification_doubles import qualified_route
 from test_automatic_mode import disposition
 from test_candidate_coordinator import composite_route, job_store, queue_candidate, settings
-from test_count_attestation import REMOVE_ONE, REMOVE_TWO, V06, payload_for, t2_evidence
+from test_count_attestation import REMOVE_ONE, REMOVE_TWO, V06, t2_evidence
 from test_edit_batching_evidence import chain
 from test_edit_batching_execution import BoxEditor, BoxVisual, batching, independent_request
 
@@ -33,13 +34,19 @@ from image_correction.candidate_coordinator import (
 from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
 from image_correction.correction_pipeline import CorrectionPipelineResult, PipelineStatus
 from image_correction.count_observation import CountBound, CountObservation
+from image_correction.count_reading_carrier import CountReadingApproval, readings_digest
+from image_correction.language_fields import CountReading
 from image_correction.verification_contracts import PreservationStatus
-from tests.support.field_readings import observe_count
+from tests.support.field_readings import change_reading, observe_count, total_reading
 from tests.unit.test_reference_pass_execution import execute
 from tests.unit.test_support_assembly import SOURCE
 
 TEXT = "2 apples"
 KEEP = "q3"
+APPLES_TOTAL = replace(total_reading(2), noun="apples")
+APPLES_ADDED = replace(change_reading(2), noun="apples")
+CUP_REMOVED = replace(change_reading(-1), noun="cups")
+CUPS_REMOVED = replace(change_reading(-2), noun="cups")
 
 
 def count_plan(*, text: str = TEXT, extra: tuple[dict[str, Any], ...] = ()) -> dict[str, Any]:
@@ -72,7 +79,7 @@ def count_plan(*, text: str = TEXT, extra: tuple[dict[str, Any], ...] = ()) -> d
 def count_reading(text: str = TEXT, observed: int = 2) -> CountObservation:
     # Bound to the plan's ENTITY text as a verifier request carrying the item's plan
     # binding is (``count_bindings``); without it the grammar leaves the reading untyped (I3).
-    return observe_count(text, CountBound.EXACT, 2, observed, ("apples",))
+    return observe_count(text, CountBound.EXACT, 2, observed, ("apples",), reading=APPLES_TOTAL)
 
 
 def counted(
@@ -143,6 +150,7 @@ async def run(
     project_tmp: Any,
     result: CorrectionPipelineResult,
     *,
+    readings: dict[str, CountReading],
     plan: dict[str, Any] | None = None,
     evidence: Any = None,
 ) -> tuple[Any, Any]:
@@ -150,11 +158,42 @@ async def run(
     selected = replace(
         composite_route(lambda _ctx: result), capability_id=result.replay_key.capability_id
     )
+    # Labelled planner answers bind requirement IDs; no prompt-text registry supplies a count.
+    approved = tuple(
+        CountReadingApproval(
+            requirement_id=identifier,
+            basis=reading.basis,
+            value=reading.value,
+            value_high=reading.value_high,
+            unit=reading.unit,
+            digit_bound=reading.digit_bound,
+            noun_quote=reading.noun,
+        )
+        for identifier, reading in readings.items()
+    )
+    explicit_evidence = {
+        **(evidence or {}),
+        "count_readings": [item.model_dump(mode="json") for item in approved],
+        "count_languages": ["en"],
+        "count_readings_sha256": readings_digest(approved, ("en",)),
+    }
+
+    def authorization(service_id: str) -> bytes:
+        return json.dumps(
+            {
+                "service": service_id,
+                "support_request": {
+                    "reviewed_plan": {"plan": count_plan() if plan is None else plan},
+                    "evidence": explicit_evidence,
+                },
+            }
+        ).encode()
+
     job = queue_candidate(
         store,
         result.job_id,
         capability_id=selected.capability_id,
-        authorization_payload=payload_for(plan or count_plan(), evidence),
+        authorization_payload=authorization,
         candidate_review_mode="automatic",
     )
     store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", SOURCE)
@@ -215,7 +254,7 @@ async def test_a_whole_verified_chain_attests_its_typed_count(
     project_tmp: Any, monkeypatch: Any, shape: str
 ) -> None:
     base = chain(monkeypatch) if shape == "plain" else re_edited_chain(monkeypatch)
-    store, final = await run(project_tmp, counted_chain(base))
+    store, final = await run(project_tmp, counted_chain(base), readings={"q1": APPLES_TOTAL})
     assert_attested(store, final)
 
 
@@ -255,7 +294,11 @@ def _pass_reports_only(result: CorrectionPipelineResult) -> CorrectionPipelineRe
 FORGERIES: dict[str, tuple[Callable[[Any], Any], dict[str, Any]]] = {
     "wrong_count": (lambda result: counted_chain(result, observed=3), {}),
     "untyped": (
-        lambda result: counted_chain(result, text="zwei Äpfel"),
+        lambda result: counted_chain(
+            result,
+            text="zwei Äpfel",
+            reading=observe_count("zwei Äpfel", CountBound.EXACT, 2, 2, ("apples",), reading=None),
+        ),
         {"text": "zwei Äpfel"},
     ),
     "keep_violated": (lambda result: counted_chain(result, keep=RequirementStatus.VIOLATED), {}),
@@ -345,7 +388,12 @@ async def test_a_chain_its_whole_check_does_not_attest_keeps_g17(
     project_tmp: Any, monkeypatch: Any, name: str
 ) -> None:
     forge, plan = FORGERIES[name]
-    store, final = await run(project_tmp, forge(chain(monkeypatch)), plan=count_plan(**plan))
+    store, final = await run(
+        project_tmp,
+        forge(chain(monkeypatch)),
+        plan=count_plan(**plan),
+        readings={"q1": APPLES_TOTAL},
+    )
     assert_g17(store, final)
 
 
@@ -373,6 +421,7 @@ def t2_plan() -> dict[str, Any]:
                 "target_entity_ids": ["e1"],
                 "selection": "count",
                 "sam_text": "cups",
+                "target_quotes": ["cups"],
                 "selection_count": 1,
             }
         ],
@@ -389,7 +438,9 @@ def t2_plan() -> dict[str, Any]:
 
 def t2_reading(source: int = 3, observed: int = 2) -> CountObservation:
     # The SOURCE count M is the whole verification's reading of the ORIGINAL image.
-    return observe_count(REMOVE_ONE, CountBound.RELATIVE, 1, observed, ("cups",), source)
+    return observe_count(
+        REMOVE_ONE, CountBound.RELATIVE, 1, observed, ("cups",), source, reading=CUP_REMOVED
+    )
 
 
 def t2_chain(result: CorrectionPipelineResult, **changes: Any) -> CorrectionPipelineResult:
@@ -405,7 +456,13 @@ async def test_a_whole_verified_chain_attests_its_t2_removal(
 ) -> None:
     # Decisions 302c and 303a: M - k on the whole check, M equal to SAM's stored M (3 cups).
     base = chain(monkeypatch) if shape == "plain" else re_edited_chain(monkeypatch)
-    store, final = await run(project_tmp, t2_chain(base), plan=t2_plan(), evidence=t2_evidence())
+    store, final = await run(
+        project_tmp,
+        t2_chain(base),
+        plan=t2_plan(),
+        evidence=t2_evidence(),
+        readings={"q1": CUP_REMOVED},
+    )
     assert_attested(store, final)
 
 
@@ -446,7 +503,9 @@ async def test_a_chain_t2_removal_short_of_the_whole_stored_m_keeps_g17(
     project_tmp: Any, monkeypatch: Any, name: str
 ) -> None:
     result = T2_CHAIN_DOUBTS[name](chain(monkeypatch))
-    store, final = await run(project_tmp, result, plan=t2_plan(), evidence=t2_evidence())
+    store, final = await run(
+        project_tmp, result, plan=t2_plan(), evidence=t2_evidence(), readings={"q1": CUP_REMOVED}
+    )
     assert_g17(store, final)
 
 
@@ -457,10 +516,14 @@ async def test_a_chain_relative_count_stays_unverifiable(
     # F-A4-1: "add two more apples" has no stored SOURCE count bound to its ids, so a whole
     # verified chain reading M = 3 and 5 in CANDIDATE still keeps G17 (method B: METRICS).
     text = "add two more apples"
-    reading = observe_count(text, CountBound.RELATIVE, 2, 5, ("apples",), 3)
+    reading = observe_count(text, CountBound.RELATIVE, 2, 5, ("apples",), 3, reading=APPLES_ADDED)
     result = t2_chain(chain(monkeypatch), reading=reading)
     store, final = await run(
-        project_tmp, result, plan=count_plan(text=text), evidence=t2_evidence(3, 2)
+        project_tmp,
+        result,
+        plan=count_plan(text=text),
+        evidence=t2_evidence(3, 2),
+        readings={"q1": APPLES_ADDED},
     )
     assert_g17(store, final)
 
@@ -477,6 +540,7 @@ def merged_plan() -> dict[str, Any]:
         "depends_on": ["q2"],
     }
     plan["regions"][0]["selection_count"] = 3
+    plan["regions"][0]["target_quotes"] = ["cups", "cups"]
     plan["edits"][0]["requirement_ids"] = ["q1", KEEP]
     return plan
 
@@ -487,10 +551,24 @@ def merged_readings(
     # Each member's reading types its own number; the candidate must show M - (1 + 2).
     return {
         "q1": observe_count(
-            REMOVE_ONE, CountBound.RELATIVE, 1, observed, ("cups",), source, merged
+            REMOVE_ONE,
+            CountBound.RELATIVE,
+            1,
+            observed,
+            ("cups",),
+            source,
+            merged,
+            reading=CUP_REMOVED,
         ),
         KEEP: observe_count(
-            REMOVE_TWO, CountBound.RELATIVE, 2, observed, ("cups",), source, merged
+            REMOVE_TWO,
+            CountBound.RELATIVE,
+            2,
+            observed,
+            ("cups",),
+            source,
+            merged,
+            reading=CUPS_REMOVED,
         ),
     }
 
@@ -516,7 +594,13 @@ async def test_a_whole_verified_chain_attests_a_merged_removal(
 ) -> None:
     # Decision 306a: both members read M = 5 (SAM's stored M) and 2 = 5 - (1 + 2) left.
     result = merged_chain(chain(monkeypatch), merged_readings())
-    store, final = await run(project_tmp, result, plan=merged_plan(), evidence=t2_evidence(5, 3))
+    store, final = await run(
+        project_tmp,
+        result,
+        plan=merged_plan(),
+        evidence=t2_evidence(5, 3),
+        readings={"q1": CUP_REMOVED, KEEP: CUPS_REMOVED},
+    )
     assert_attested(store, final)
 
 
@@ -529,7 +613,9 @@ MERGED_DOUBTS: dict[str, tuple[dict[str, CountObservation], Any]] = {
     "member_reading_unmerged": (
         {
             "q1": t2_reading(source=5, observed=4),
-            KEEP: observe_count(REMOVE_TWO, CountBound.RELATIVE, 2, 3, ("cups",), 5),
+            KEEP: observe_count(
+                REMOVE_TWO, CountBound.RELATIVE, 2, 3, ("cups",), 5, reading=CUPS_REMOVED
+            ),
         },
         t2_evidence(5, 3),
     ),
@@ -549,5 +635,11 @@ async def test_a_merged_removal_short_of_the_summed_k_keeps_g17(
 ) -> None:
     readings, evidence = MERGED_DOUBTS[name]
     result = merged_chain(chain(monkeypatch), readings)
-    store, final = await run(project_tmp, result, plan=merged_plan(), evidence=evidence)
+    store, final = await run(
+        project_tmp,
+        result,
+        plan=merged_plan(),
+        evidence=evidence,
+        readings={"q1": CUP_REMOVED, KEEP: CUPS_REMOVED},
+    )
     assert_g17(store, final)

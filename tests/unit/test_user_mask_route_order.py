@@ -75,10 +75,10 @@ async def chained_harness(
 ) -> Any:
     original = fork_module._resolved
 
-    def resolved(root: Path) -> Any:
+    def resolved(root: Path, *, language_fields: dict[str, Any] | None) -> Any:
         from image_correction.config import RuntimeSettings, resolve_runtime_settings
 
-        payload = original(root).settings.model_dump(mode="python")
+        payload = original(root, language_fields=language_fields).settings.model_dump(mode="python")
         payload["correction"]["candidate_policy"]["ordered_service_ids"] = list(CHAIN)
         return resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
 

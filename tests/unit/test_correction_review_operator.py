@@ -92,7 +92,7 @@ def test_project_tmp_scope_removes_its_directory_on_success_and_failure(tmp_path
     ):
         raise RuntimeError("test body failed")
     assert not failed.exists()
-    assert list((tmp_path / ".tmp" / "tests").iterdir()) == []
+    assert list(tmp_path.iterdir()) == []
 
 
 def _remove_test_run(run_dir: Path, expected_parent: Path) -> None:

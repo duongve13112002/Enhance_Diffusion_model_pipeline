@@ -76,6 +76,7 @@ from image_correction.requirement_runtime import RequirementAuditRuntime
 from image_correction.vlm_prompts import ImageManifestEntry
 from tests.config_factories import make_requirement_planner_service
 from tests.sqlite_support import TEST_SQLITE_POLICY
+from tests.support.store_transfer import fixture_store_policy
 
 
 def png_bytes() -> bytes:
@@ -1032,12 +1033,14 @@ def test_schema_06_binding_is_destination_specific_and_policy_is_not_defaulted()
         frozen,
         cloud_editor=False,
         evaluated_at=NOW,
+        transfer_reader_policy=fixture_store_policy(),
     )
     cloud = DurableCorrectionRuntime.bind_references(
         schema_06,
         frozen,
         cloud_editor=True,
         evaluated_at=NOW,
+        transfer_reader_policy=fixture_store_policy(),
     )
     assert len(local.editor_references) == 1
     assert cloud.editor_references == ()

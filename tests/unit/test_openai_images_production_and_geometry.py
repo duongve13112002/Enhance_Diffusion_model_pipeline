@@ -277,7 +277,7 @@ def test_live_qualified_self_hosted_route_is_production_eligible_at_every_layer(
     monkeypatch.setattr(
         production_module,
         "requirement_audit_runtime_from_settings",
-        lambda _r, **_kwargs: SimpleNamespace(),
+        lambda _r, **_kwargs: SimpleNamespace(second_reader=None),
     )
     monkeypatch.setattr(
         production_module, "correction_jobs_app_from_runtime", lambda **_k: SimpleNamespace()
