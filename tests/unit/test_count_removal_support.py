@@ -51,6 +51,7 @@ from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.editor_contracts import MaskTransport
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.language_fields import CountReading
+from image_correction.language_fields import ledger_count_readings
 from image_correction.masking import combine_masks
 from image_correction.reviewed_authorizations import (
     ReviewedAuthorizationError,
@@ -434,7 +435,14 @@ def mixed_count_request(other_mask: bytes, *, selected: tuple[str, ...] = ("cand
     preview = FrozenSupportPreview.model_validate_json(payload, strict=True)
     assert preview.response is not None
     found = {item.query_id: item.candidates for item in preview.response.results}
-    task = removal_task(plan, COUNT_REGION, found[COUNT_REGION], width=SIDE, height=SIDE)
+    task = removal_task(
+        plan,
+        COUNT_REGION,
+        found[COUNT_REGION],
+        width=SIDE,
+        height=SIDE,
+        readings=ledger_count_readings(ledger),
+    )
     binding = bind_selection(
         task,
         selected,

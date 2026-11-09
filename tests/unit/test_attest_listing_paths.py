@@ -245,12 +245,13 @@ def test_no_gate_at_all_never_passes() -> None:
 def test_an_unlisted_providers_violation_still_fails_the_candidate() -> None:
     # Only attestation is gated: a failing verdict is never turned into anything better.
     candidate = generation_candidate(0, "#112233")
-    statuses = {item.id: "no - forbidden item present" for item in LEDGER.requirements[:1]}
+    statuses = {"r0": "no - missing"}
     report = make_report(LEDGER, candidate, original_prompt=PROMPT, statuses=statuses)
     result = judge_candidate(
         job_id=JOB_ID, candidate=candidate, ledger=LEDGER, report=report, count_gate=gate()
     )
-    assert result.status is not FinalResultStatus.PASSED_AUTOMATED_CHECKS
+    assert result.status is FinalResultStatus.NOT_COMPLETED
+    assert result.violated_count == 1
 
 
 def test_a_hand_built_pass_cannot_claim_a_provider_the_profile_never_listed() -> None:

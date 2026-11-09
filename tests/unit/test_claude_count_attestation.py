@@ -24,6 +24,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
+from image_correction.language_fields import CountReading
 from count_qualification_doubles import (
     ENGLISH_SIGNATURES,
     ScriptedVerifier,
@@ -220,13 +222,16 @@ async def run_claude(
     result: CorrectionPipelineResult,
     reader: Any,
     *,
+    readings: dict[str, CountReading],
     plan: dict[str, Any] | None = None,
     support_request: dict[str, Any] | None = None,
     qualification: QualifiedCountRoute | None = None,
     method: str = "unverified",
 ) -> tuple[Any, Any]:
     request = with_english_request(
-        support_request or {"reviewed_plan": {"plan": plan or count_plan()}}
+        support_request or {"reviewed_plan": {"plan": plan or count_plan()}},
+        ("en",),
+        readings=readings,
     )
     store = job_store(project_tmp)
     job = queue_candidate(
@@ -280,8 +285,16 @@ async def test_one_labelled_reading_per_row_attests_the_total(
     project_tmp: Path, stored_source: dict[str, Any]
 ) -> None:
     double = counter()
-    result = decodable(counted_result("j"))
-    store, final = await run_claude(project_tmp, "claude-total", result, double)
+    result = decodable(
+        counted_result("j", model_reading=CountReading("total", 2, None, "single", False, "apples"))
+    )
+    store, final = await run_claude(
+        project_tmp,
+        "claude-total",
+        result,
+        double,
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
+    )
     assert_passed(store, final)
     (sent,) = double.requests
     # The qualified shape: one COUNT row, its stored text, the one bound entity, no reference.
@@ -311,7 +324,19 @@ async def test_two_count_rows_need_two_readings_in_plan_order(
     double = counter()
     plan = count_plan(extra_requirements=PEARS)
     store, final = await run_claude(
-        project_tmp, "claude-two", decodable(counted_result("j")), double, plan=plan
+        project_tmp,
+        "claude-two",
+        decodable(
+            counted_result(
+                "j", model_reading=CountReading("total", 2, None, "single", False, "apples")
+            )
+        ),
+        double,
+        plan=plan,
+        readings={
+            "q1": CountReading("total", 2, None, "single", False, "apples"),
+            "q9": CountReading("total", 2, None, "single", False, "pears"),
+        },
     )
     assert_passed(store, final)
     assert double.verifier.calls == ["2 apples", "2 pears"]
@@ -334,7 +359,13 @@ async def test_a_method_b_relative_row_reads_with_the_stored_sam_count(
     }
     double = counter(source=3, observed=5)
     store, final = await run_claude(
-        project_tmp, job_id, result, double, support_request=request, method=SAM_CROSS_CHECK
+        project_tmp,
+        job_id,
+        result,
+        double,
+        support_request=request,
+        method=SAM_CROSS_CHECK,
+        readings={"q1": CountReading("added", 2, None, "single", False, "apples")},
     )
     assert_passed(store, final)
     (sent,) = double.requests
@@ -348,9 +379,17 @@ async def test_a_method_b_relative_row_reads_with_the_stored_sam_count(
 
 @pytest.mark.asyncio
 async def test_a_false_reading_keeps_g17(project_tmp: Path, stored_source: dict[str, Any]) -> None:
-    double = counter(lies={"2 apples": 3})
+    double = counter(observed=3)
     store, final = await run_claude(
-        project_tmp, "claude-false", decodable(counted_result("j")), double
+        project_tmp,
+        "claude-false",
+        decodable(
+            counted_result(
+                "j", model_reading=CountReading("total", 2, None, "single", False, "apples")
+            )
+        ),
+        double,
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
     )
     assert_g17(store, final)
     assert FINAL_COUNT_VERIFIER_ATTESTED not in reasons(store, final)
@@ -365,7 +404,19 @@ async def test_too_few_job_calls_left_refuse_before_any_call(
     double.max_calls_per_job = 1
     plan = count_plan(extra_requirements=PEARS)
     store, final = await run_claude(
-        project_tmp, "claude-cap", decodable(counted_result("j")), double, plan=plan
+        project_tmp,
+        "claude-cap",
+        decodable(
+            counted_result(
+                "j", model_reading=CountReading("total", 2, None, "single", False, "apples")
+            )
+        ),
+        double,
+        plan=plan,
+        readings={
+            "q1": CountReading("total", 2, None, "single", False, "apples"),
+            "q9": CountReading("total", 2, None, "single", False, "pears"),
+        },
     )
     assert_g17(store, final)
     assert COUNT_ROUTE_CLAUDE_BUDGET_REFUSED in reasons(store, final)
@@ -385,9 +436,21 @@ async def test_the_job_pre_check_weighs_each_call_by_its_attempts(
     store, final = await run_claude(
         project_tmp,
         f"claude-weigh-{attempts}-{rows}",
-        decodable(counted_result("j")),
+        decodable(
+            counted_result(
+                "j", model_reading=CountReading("total", 2, None, "single", False, "apples")
+            )
+        ),
         double,
         plan=plan,
+        readings={
+            "q1": CountReading("total", 2, None, "single", False, "apples"),
+            **(
+                {"q9": CountReading("total", 2, None, "single", False, "pears")}
+                if rows == 2
+                else {}
+            ),
+        },
     )
     assert len(double.requests) == called
     if called == 0:
@@ -406,7 +469,15 @@ async def test_a_setup_refusal_mid_job_is_a_failed_call_never_a_reading(
     double.refuse_from = 0
     double.refusal = ClaudeCountSetupRefusedError
     store, final = await run_claude(
-        project_tmp, "claude-setup", decodable(counted_result("j")), double
+        project_tmp,
+        "claude-setup",
+        decodable(
+            counted_result(
+                "j", model_reading=CountReading("total", 2, None, "single", False, "apples")
+            )
+        ),
+        double,
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
     )
     assert_g17(store, final)
     assert COUNT_ROUTE_CALL_FAILED in reasons(store, final)
@@ -421,7 +492,19 @@ async def test_a_ledger_refusal_mid_job_stops_the_reading(
     double.refuse_from = 1
     plan = count_plan(extra_requirements=PEARS)
     store, final = await run_claude(
-        project_tmp, "claude-mid", decodable(counted_result("j")), double, plan=plan
+        project_tmp,
+        "claude-mid",
+        decodable(
+            counted_result(
+                "j", model_reading=CountReading("total", 2, None, "single", False, "apples")
+            )
+        ),
+        double,
+        plan=plan,
+        readings={
+            "q1": CountReading("total", 2, None, "single", False, "apples"),
+            "q9": CountReading("total", 2, None, "single", False, "pears"),
+        },
     )
     assert_g17(store, final)
     assert COUNT_ROUTE_CLAUDE_BUDGET_REFUSED in reasons(store, final)
@@ -435,7 +518,15 @@ async def test_a_job_that_forbids_the_cloud_makes_no_call(
     stored_source["allow_cloud"] = False
     double = counter()
     store, final = await run_claude(
-        project_tmp, "claude-local", decodable(counted_result("j")), double
+        project_tmp,
+        "claude-local",
+        decodable(
+            counted_result(
+                "j", model_reading=CountReading("total", 2, None, "single", False, "apples")
+            )
+        ),
+        double,
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
     )
     assert_g17(store, final)
     assert COUNT_ROUTE_CLOUD_FORBIDDEN in reasons(store, final)
@@ -446,9 +537,23 @@ async def test_a_job_that_forbids_the_cloud_makes_no_call(
 async def test_a_failed_call_keeps_g17_with_its_reason(
     project_tmp: Path, stored_source: dict[str, Any]
 ) -> None:
-    double = counter(fail={"2 apples": "visual_json_invalid"})
+    double = counter(
+        fail={
+            count_route_reading.route_request_id(
+                "claude-failed", SERVICE, CANDIDATE_SHA256, "q1"
+            ): "visual_json_invalid"
+        }
+    )
     store, final = await run_claude(
-        project_tmp, "claude-failed", decodable(counted_result("j")), double
+        project_tmp,
+        "claude-failed",
+        decodable(
+            counted_result(
+                "j", model_reading=CountReading("total", 2, None, "single", False, "apples")
+            )
+        ),
+        double,
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
     )
     assert_g17(store, final)
     assert COUNT_ROUTE_CALL_FAILED in reasons(store, final)
@@ -463,18 +568,32 @@ async def test_a_row_shape_never_measured_makes_no_call(
     # removal or a row bound to several entities is never read (nor attested) by claude.
     double = counter()
     if shape == "t2_removal":
+        scope_reading = CountReading("removed", 1, None, "single", False, "cups")
         result = decodable(removal_result())
         request = {"reviewed_plan": {"plan": t2_plan()}, "evidence": t2_evidence()}
     else:
         table = {"id": "q5", "kind": "entity", "text": "a table", "depends_on": []}
+        scope_reading = CountReading("total", 2, None, "single", False, "apples")
         # Both quotes occur in the count text, so the quote binding passes and only the row shape
         # (two bound entities) is what refuses.
         text = "2 apples on a table"
         plan = count_plan(text=text, depends_on=("q5", "q0"), extra_requirements=(table,))
-        result = decodable(counted_result("j", text=text, entities=("a table", "apples")))
+        result = decodable(
+            counted_result(
+                "j",
+                text=text,
+                entities=("a table", "apples"),
+                model_reading=CountReading("total", 2, None, "single", False, "apples"),
+            )
+        )
         request = {"reviewed_plan": {"plan": plan}}
     store, final = await run_claude(
-        project_tmp, f"claude-{shape}", result, double, support_request=request
+        project_tmp,
+        f"claude-{shape}",
+        result,
+        double,
+        support_request=request,
+        readings={"q1": scope_reading},
     )
     assert_g17(store, final)
     assert double.requests == []
@@ -490,9 +609,14 @@ async def test_another_route_kinds_qualification_makes_no_call(
     store, final = await run_claude(
         project_tmp,
         "claude-kind",
-        decodable(counted_result("j")),
+        decodable(
+            counted_result(
+                "j", model_reading=CountReading("total", 2, None, "single", False, "apples")
+            )
+        ),
         double,
         qualification=suite_route(),
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
     )
     assert_g17(store, final)
     assert double.requests == [] and stored_source["jobs"] == []
@@ -506,9 +630,14 @@ async def test_a_reading_above_the_qualified_maximum_keeps_g17(
     store, final = await run_claude(
         project_tmp,
         "claude-max",
-        decodable(counted_result("j")),
+        decodable(
+            counted_result(
+                "j", model_reading=CountReading("total", 2, None, "single", False, "apples")
+            )
+        ),
         double,
         qualification=claude_route(max_count=1),
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
     )
     assert_g17(store, final)
     assert len(double.requests) == 1
@@ -560,7 +689,19 @@ async def test_a_reading_not_bound_to_this_row_and_candidate_keeps_g17(
     reader = Tampering(ClaudeCountRouteReader(double), TAMPERED[name])  # type: ignore[arg-type]
     plan = count_plan(extra_requirements=PEARS)
     store, final = await run_claude(
-        project_tmp, f"claude-tamper-{name}", decodable(counted_result("j")), reader, plan=plan
+        project_tmp,
+        f"claude-tamper-{name}",
+        decodable(
+            counted_result(
+                "j", model_reading=CountReading("total", 2, None, "single", False, "apples")
+            )
+        ),
+        reader,
+        plan=plan,
+        readings={
+            "q1": CountReading("total", 2, None, "single", False, "apples"),
+            "q9": CountReading("total", 2, None, "single", False, "pears"),
+        },
     )
     assert_g17(store, final)
     assert FINAL_COUNT_VERIFIER_ATTESTED not in reasons(store, final)
@@ -574,7 +715,19 @@ async def test_the_untampered_double_attests(
     reader = Tampering(ClaudeCountRouteReader(counter()), lambda r: r)  # type: ignore[arg-type]
     plan = count_plan(extra_requirements=PEARS)
     store, final = await run_claude(
-        project_tmp, "claude-tamper-none", decodable(counted_result("j")), reader, plan=plan
+        project_tmp,
+        "claude-tamper-none",
+        decodable(
+            counted_result(
+                "j", model_reading=CountReading("total", 2, None, "single", False, "apples")
+            )
+        ),
+        reader,
+        plan=plan,
+        readings={
+            "q1": CountReading("total", 2, None, "single", False, "apples"),
+            "q9": CountReading("total", 2, None, "single", False, "pears"),
+        },
     )
     assert_passed(store, final)
 

@@ -74,13 +74,17 @@ def test_a_count_item_over_its_entity_requirement_builds_a_request(
     items = [("entity", entity), ("count", count)]
     if attribute not in {entity, count}:
         items.append(("attribute", attribute))
-    text, ledger = count_ledger(prompt, items)
+    text, ledger = count_ledger(prompt, items, readings=None, tags=(tag,))
     ledger = fielded(ledger, whole_count_phrase=True)
     count_requirement = next(i for i in ledger.requirements if i.kind is RequirementKind.COUNT)
-    entity_requirement = next(i for i in ledger.requirements if i.kind is RequirementKind.ENTITY)
-    # The reading binds to both by position (the premise of the crash)...
+    # Only exact source spans bind; overlap alone supplies no count authority.
     readings = ledger_count_readings(ledger)
-    assert count_requirement.id in readings and entity_requirement.id in readings
+    assert set(readings) == {
+        item.id
+        for item in ledger.requirements
+        if (item.source.start, item.source.end)
+        == (count_requirement.source.start, count_requirement.source.end)
+    }
     # ... and the request still builds: only the COUNT row carries it.
     request = request_of(text, ledger)
     rows = {row.requirement_id: row for row in request.requirements}
@@ -91,11 +95,9 @@ def test_a_count_item_over_its_entity_requirement_builds_a_request(
             assert row.count_reading is None, tag
 
 
-def test_a_numeral_only_span_still_reads_for_the_count_row() -> None:
-    text, ledger = count_ledger()
+def test_a_partial_span_cannot_supply_a_count_reading() -> None:
+    text, ledger = count_ledger(readings=None, tags=("en",))
     ledger = fielded(ledger, whole_count_phrase=False)
     request = request_of(text, ledger)
     readings = [row for row in request.requirements if row.count_reading is not None]
-    assert [row.requirement_id for row in readings] == [
-        next(i.id for i in ledger.requirements if i.kind is RequirementKind.COUNT)
-    ]
+    assert readings == []

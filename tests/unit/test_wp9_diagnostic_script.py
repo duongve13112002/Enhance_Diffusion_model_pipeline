@@ -425,6 +425,10 @@ def answer_for(schema: dict[str, Any]) -> str:
         change_kinds = {"entity": "object_add", "count": "count"}
         for item in reply["requirements"]:
             item["change_kind"] = change_kinds.get(item["kind"], "attribute")
+        # Explicit target IDs of this authored fox fixture, not inferred from its prose.
+        reply["requirements"][2]["depends_on"] = [0]
+        reply["requirements"][3]["depends_on"] = [0]
+        reply["non_visual"] = []  # The abbreviated diagnostic fixture has no separate glue spans.
         return json.dumps(reply)
     reply: dict[str, Any] = {}
     for key, item in properties.items():

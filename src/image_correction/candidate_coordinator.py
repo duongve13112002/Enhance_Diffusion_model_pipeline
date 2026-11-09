@@ -1868,7 +1868,7 @@ class CandidateCoordinator:
 
         from image_correction.audit_plan import RequirementKind
         from image_correction.automatic_review import AUTOMATIC_REVIEWER_ID
-        from image_correction.count_observation import attested_total, counted_quotes
+        from image_correction.count_observation import attested_total, count_participant_scope
         from image_correction.count_reading_carrier import stored_carrier
         from image_correction.count_removal import stored_count_bindings
         from image_correction.count_source import CROSS_CHECK_COUNTERS, stored_count_source
@@ -1980,7 +1980,7 @@ class CandidateCoordinator:
                         return None
                     if not all(isinstance(t, str) and t in entity_texts for t in targets):
                         return None
-                    bound[item["id"]] = counted_quotes(
+                    bound[item["id"]] = count_participant_scope(
                         None if readings is None else readings.get(item["id"]),
                         tuple(entity_texts[t] for t in targets),
                     )

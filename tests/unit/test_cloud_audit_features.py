@@ -439,7 +439,7 @@ def test_auto_reference_placement_is_one_counted_provider_call_with_a_v2_receipt
     from image_correction.auto_reference_stage import _cloud_placement_receipt
 
     invoked = cat_invocation(tmp_path, reviewed(max_extra_vlm_calls=0))
-    audit = build(provider, tmp_path, invoked, [json.dumps(cat_reply())])
+    audit = build(provider, tmp_path, invoked, [json.dumps(cat_reply(object="a cat"))])
 
     result = _auto_reference_placement(audit, invoked, provider)
 

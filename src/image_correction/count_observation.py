@@ -303,6 +303,14 @@ def counted_quotes(reading: FieldCountReading | None, entities: tuple[str, ...])
     return () if reading is None or reading.noun is None else (reading.noun,)
 
 
+def count_participant_scope(
+    reading: FieldCountReading | None, participants: tuple[str, ...]
+) -> tuple[str, ...]:
+    """Keep multiple participant IDs; otherwise carry the explicit model noun."""
+
+    return participants if len(participants) > 1 else counted_quotes(reading, participants)
+
+
 def _counted_bound(text: str, quotes: tuple[str, ...], reading: FieldCountReading | None) -> bool:
     # Callers bind target IDs structurally. Their execution labels need not spell the
     # source noun (for example an English SAM label for a French quoted noun).

@@ -238,13 +238,16 @@ def test_the_committed_capped_routes_state_a_long_side(profile: str, value: int)
     assert binding is not None and binding.reference_long_side == value
 
 
-def test_a_route_without_the_key_keeps_its_dump_and_a_value_moves_it() -> None:
+def test_a_route_requires_the_key_and_preserves_an_explicit_value() -> None:
     payload = _raw(VLLM_OMNI)
     del payload["editor"]["openai_images"]["reference_long_side"]
+    with pytest.raises(ValidationError, match="reference_long_side"):
+        _validate(payload)
+    payload["editor"]["openai_images"]["reference_long_side"] = None
     without = _validate(payload)
     binding = without.editor.openai_images
     assert binding is not None and binding.reference_long_side is None
-    assert "reference_long_side" not in binding.model_dump(mode="json")
+    assert binding.model_dump(mode="json")["reference_long_side"] is None
     payload["editor"]["openai_images"]["reference_long_side"] = 1024
     with_value = _validate(payload)
     assert with_value.editor.openai_images is not None

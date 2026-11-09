@@ -146,6 +146,8 @@ async def run_route(
     support_request: dict[str, Any] | None = None,
     method: str = "unverified",
     languages: tuple[str, ...] = ("en",),
+    *,
+    readings: dict[str, CountReading],
 ) -> tuple[Any, Any]:
     """One automatic job with ``reader`` as the configured count route's reader.
 
@@ -161,13 +163,17 @@ async def run_route(
             {
                 "service": service,
                 "support_request": with_english_request(
-                    support_request or {"reviewed_plan": {"plan": count_plan()}}, languages
+                    support_request or {"reviewed_plan": {"plan": count_plan()}},
+                    languages,
+                    readings=readings,
                 ),
             }
         ).encode(),
         candidate_review_mode="automatic",
     )
-    chosen = result or decodable(counted_result("j"))
+    chosen = result or decodable(
+        counted_result("j", model_reading=CountReading("total", 2, None, "single", False, "apples"))
+    )
 
     def execute(ctx: CandidateExecutionContext) -> CorrectionPipelineResult:
         return _with_job(chosen, ctx.job_id)
@@ -200,7 +206,13 @@ async def test_a_clean_sam_count_of_the_concept_attests_the_total(
 ) -> None:
     # The plan is tagged English, so the concept is the entity text itself: no translator call.
     reader, sam, concepts = sam_reader()
-    store, final = await run_route(project_tmp, "sam-total", reader, sam_route())
+    store, final = await run_route(
+        project_tmp,
+        "sam-total",
+        reader,
+        sam_route(),
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
+    )
     assert_passed(store, final)
     assert len(concepts.calls) == 0 and len(sam.requests) == 1
     (request,) = sam.requests
@@ -235,7 +247,13 @@ async def test_every_unclean_or_unbound_sam_reading_keeps_g17(
     qualified: dict[str, Any],
 ) -> None:
     reader, _sam, _concepts = sam_reader(**changes)
-    store, final = await run_route(project_tmp, f"sam-{name}", reader, sam_route(**qualified))
+    store, final = await run_route(
+        project_tmp,
+        f"sam-{name}",
+        reader,
+        sam_route(**qualified),
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
+    )
     assert_g17(store, final)
     if name == "sam_failed":
         assert COUNT_ROUTE_CALL_FAILED in reasons(store, final)
@@ -258,7 +276,12 @@ async def test_a_converted_concept_attests_only_under_the_qualified_translator(
             language_sets=FRENCH["language_sets"],
         )
         store, final = await run_route(
-            project_tmp, f"sam-conv-{attests}", reader, qualification, languages=languages
+            project_tmp,
+            f"sam-conv-{attests}",
+            reader,
+            qualification,
+            languages=languages,
+            readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
         )
         if attests:
             assert_passed(store, final)
@@ -346,7 +369,7 @@ def _french_reading(phrase: str) -> tuple[Any, SamRouteReading]:
 
     text = "supprime 4 tasses"
     # Test-only: the planner's checked reading of the French claim (remove four).
-    planner_reading = CountReading("removed", 4, None, "single", True)
+    planner_reading = CountReading("removed", 4, None, "single", True, "tasses")
     row = CountRouteRow(
         requirement_id="q1",
         kind="relative",
@@ -432,13 +455,25 @@ async def test_sam_and_claude_agreeing_attest_and_a_disagreement_keeps_g17(
     sam_agrees, _sam, _concepts = sam_reader(2)
     claude = counter(observed=2)
     reader = AgreementCountRouteReader((ClaudeCountRouteReader(claude), sam_agrees))
-    store, final = await run_route(project_tmp, "agree", reader, agreement_route())
+    store, final = await run_route(
+        project_tmp,
+        "agree",
+        reader,
+        agreement_route(),
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
+    )
     assert_passed(store, final)
     assert len(claude.requests) == 1
     # Both counters read the same wrong total: no attestation (the claim needs 2).
     sam_wrong, _, _ = sam_reader(3)
     reader = AgreementCountRouteReader((ClaudeCountRouteReader(counter(observed=3)), sam_wrong))
-    store, final = await run_route(project_tmp, "agree-wrong", reader, agreement_route())
+    store, final = await run_route(
+        project_tmp,
+        "agree-wrong",
+        reader,
+        agreement_route(),
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
+    )
     assert_g17(store, final)
 
 
@@ -464,7 +499,13 @@ async def test_an_agreement_needs_both_qualified_members_to_read_the_total(
     reader = AgreementCountRouteReader(
         (ClaudeCountRouteReader(counter(observed=claude_count)), sam_member)
     )
-    store, final = await run_route(project_tmp, "agree-case", reader, agreement_route(**qualified))
+    store, final = await run_route(
+        project_tmp,
+        "agree-case",
+        reader,
+        agreement_route(**qualified),
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
+    )
     assert_g17(store, final)
 
 
@@ -497,6 +538,7 @@ class ForgingAgreement:
                     self.observed,
                     (item.row.entity,),
                     self.source,
+                    reading=item.row.reading,
                 )
                 check = item.report.payload.checks[0].model_copy(update={"count": count})
                 payload = item.report.payload.model_copy(update={"checks": (check,)})
@@ -526,6 +568,7 @@ async def test_an_agreement_needs_equal_observed_counts_of_two_satisfied_members
         f"agree-equal-{'-'.join(members)}-{claude_count}",
         reader,
         agreement_route(agreement_members=members),
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
     )
     if attests:
         assert_passed(store, final)
@@ -567,6 +610,7 @@ async def test_an_agreement_on_a_relative_row_needs_equal_source_counts(
         result,
         support_request=request,
         method=SAM_CROSS_CHECK,
+        readings={"q1": CountReading("added", 2, None, "single", False, "apples")},
     )
     if claude_source == 3:
         assert_passed(store, final)
@@ -581,7 +625,13 @@ async def test_a_member_refusal_stops_the_agreement(
     stored_source["allow_cloud"] = False
     sam_member, sam, _concepts = sam_reader(2)
     reader = AgreementCountRouteReader((ClaudeCountRouteReader(counter()), sam_member))
-    store, final = await run_route(project_tmp, "agree-no-cloud", reader, agreement_route())
+    store, final = await run_route(
+        project_tmp,
+        "agree-no-cloud",
+        reader,
+        agreement_route(),
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
+    )
     assert_g17(store, final)
     # The Claude member refused first: SAM is never asked.
     assert sam.requests == []
@@ -599,7 +649,12 @@ async def test_a_report_of_another_route_kind_never_attests(
     reader, sam, _concepts = sam_reader()
     composed = reader if route_name == "sam" else AgreementCountRouteReader((reader,))
     store, final = await run_route(
-        project_tmp, f"kind-{route_name}", composed, suite_route(), count_route=route_name
+        project_tmp,
+        f"kind-{route_name}",
+        composed,
+        suite_route(),
+        count_route=route_name,
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
     )
     assert_g17(store, final)
     assert sam.requests == []

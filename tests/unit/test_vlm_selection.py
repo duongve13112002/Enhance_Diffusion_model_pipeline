@@ -226,9 +226,6 @@ def test_atk12_13_identity_mismatch_and_tampered_record_refused() -> None:
 
 GENERATOR_LIMIT = 64
 LIMITS = LedgerExtractionLimits(
-    max_atomic_excerpt_units=64,
-    min_blocking_uncovered_run_units=1,
-    max_uncovered_unit_fraction=0.34,
     max_response_bytes=65536,
     image_reference_max_quote_characters=64,
 )

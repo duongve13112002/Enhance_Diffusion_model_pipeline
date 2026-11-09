@@ -181,8 +181,11 @@ def test_the_claude_edit_attest_overlay_changes_only_the_list_and_makes_the_appr
     overlay = yaml.safe_load(
         (ROOT / "configs/overlays/claude-edit-attest.example.yaml").read_text(encoding="utf-8")
     )
-    assert overlay == {"verification": {"attesting_providers": ["local", "claude"]}}
     raw = edit_window_raw(attesting=["local"])
+    assert overlay == {
+        "verification": {"attesting_providers": ["local", "claude"]},
+        "qualification": raw["qualification"],
+    }
     before = load(raw)
     raw["verification"].update(overlay["verification"])
     after = load(raw)

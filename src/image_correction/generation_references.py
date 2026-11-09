@@ -51,10 +51,12 @@ from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.generation_keyword_gate import generation_subject_is_safe
 from image_correction.knowledge_auto_bundles import (
     GENERATION_PRINCIPAL_ID,
+    AutoBundleError,
     AutoBundleEntry,
     AutoProjectionEntry,
     AutoReferenceBundle,
     blob_ids_of,
+    normalize_ingress_text,
     bundle_lapse,
     certified_transfer_entry,
 )
@@ -845,7 +847,14 @@ class GenerationBundleMaterial:
             raise GenerationReferenceError("bundle keywords differ from the requested keywords")
         for item in bundle.keywords:
             keyword = next(k for k in self.keywords if k.requirement_id == item.requirement_id)
-            if item.query_text != keyword.query:
+            # Compare the service's wire identity while retaining the verbatim model keyword.
+            try:
+                wire_query = normalize_ingress_text(keyword.query, field="keyword")
+            except AutoBundleError as error:
+                raise GenerationReferenceError(
+                    "requested keyword is invalid on the knowledge wire"
+                ) from error
+            if item.query_text != wire_query:
                 raise GenerationReferenceError("bundle keyword text differs from the request")
         members = blob_ids_of(bundle)
         if set(self.blobs) != members:

@@ -875,6 +875,80 @@ Cleanup: the earlier candidate mutation tree removed 2,015 entries; final owned-
 - [x] Cleanup: all started commands exited; 14,688 total current-round scratch entries removed without following links; verified 142-member evidence archive and small cited reports retained; no new cleanup refusal or running process.
 - [x] Remaining: cross-owner structured fixture/policy/constructor repairs, PM pin/qualification decisions and their targeted rechecks; broader profile union/live/CI are not_run with reasons above; PM owns Git delivery and integration acceptance.
 
+## Integrated round 2 — R-261, single writer (2026-11-09)
+
+Additional source seam, researched before editing: `GenerationBundleMaterial.__post_init__`
+compares a canonical knowledge-wire query against the verbatim model keyword. The client already
+binds the request digest through `normalize_auto_bundle_request` / `auto_bundle_request_sha256`
+(`auto_reference_client.py:181`; `knowledge_auto_bundles.py:569,690`). Uppercase model quotations
+therefore pass the client and are then falsely refused by `generation_references.py:848`.
+Configuration impact: use the existing wire codec for this identity comparison, retain the original
+keyword/subject unchanged, and refuse any other canonical query. No model, route, limits, policies
+or profiles change; the codec is protocol-bound, not an intent interpreter or quote-evidence reader.
+Regression: canonical wire query with an uppercase model keyword must pass; another query must fail.
+
+PM waived Step 0 and lifted former owner boundaries for this round. Starting branch/head: `r3-audit-int` / `ace313ff67362744e399e0ef5e82caf0c982b03d`; scoped source/tests/scripts/configs/tools/task status is clean. PM-owned management files, X01 qualification gold-derived readings, frozen LMF gold, digest pins and qualification/reader stamps remain excluded. No Git writes, installs, provider/network/model/GPU work or credential reads.
+
+### Configuration impact — round 2, before runtime edits
+
+Planned seams carry already-required structured evidence through existing contracts: VerificationCountReading.noun_quote (including explicit unknown None); named candidate-review domain refusal mapping; planner coverage_complete in Gemini's wire projection; declared count participant cardinality in the coordinator; proof-field tamper inventory; and labelled generation-test model declarations. No operational setting, configured model/provider/route, device/dtype/budget/threshold, worker/batch/geometry/seed, retry/deadline, cache/temp/output path or lifecycle choice is proposed. Existing validated profiles remain authoritative and missing fields still refuse. If any additional runtime fix changes a choice, add its schema/profile/override/refusal audit before editing it. Do not change profiles to match tests.
+
+Step R2-1 — run the exact 98-file union from four read-only routing lists once, fourteen disjoint seven-file batches, canonical limiter and two workers; freeze 2,097 source/test/script/config/prompt file hashes during baseline.
+Step R2-1 finish — `.tmp/c34-integration/round2-index.md` records current failure classes/counts with exact nodes and frozen provenance; every result is baseline evidence, not a finding inferred from a historic group.
+
+Step R2-2 — research each current seam, all callers/providers and old assertions; fix source transport/contract losses and explicit fixtures by class while retaining refusal gates and protected evidence.
+Step R2-2 finish — focused red/green regressions and three-to-five scratch-only mutants; exact caller/provider sibling disposition for X02/X04/X05/X06/X07 and generation-double migration.
+
+Step R2-3 — run changed-module importers and mandatory/config/hash/depth/report-only pin suites in targeted batches; map every protected pin/stamp/frozen-label failure to its moved bytes/keys, commit and decision explanation.
+Step R2-3 finish — final before/after index, `.tmp/c34-integration/pins-and-labels.md`, configuration audit, Ruff and one final mypy over source modules changed by all owners, cleanup and truthful four-label handoff. No full suite.
+
+Recall: canonical build indexed 251 records, 6,360 chunks; query `coverage_complete participant store_transfer_proof` returned no hits. Read/Grep/rg tools remain unavailable, so bounded reads and scoped Git grep are used. The canonical limiter's `--help` prints its documented `test_slot.py -- <command> [args...]` usage and exits 1; no test command was started by that help call.
+
+### Research evidence — round 2, before edits
+
+| Seam | Primary source / current evidence | Decision and sibling scope |
+|---|---|---|
+| X02 noun transport | `visual_composition._count_fields:900-931`; VerificationCountReading.noun_quote is required nullable (`visual_verifier.py:184`). Other constructors at generation_acceptance:880 and count_qualification:1657 explicitly forward reading.noun. | Add the missing explicit field, including unknown None. Provider-specific transports share the validated request; no noun inferred from an entity label. |
+| X04 relation review translation | Current API :1614 already catches `(CandidateCoordinatorError, ValueError)` from the prior C34 integration fix. | Verify its real relation-attestation test in baseline; do not rewrite an already-fixed path or catch arbitrary RuntimeError. |
+| X05 coverage projection | `_provider_response_json_schema` at gemini_flash_lite_planner:372 replaces required keys and omits coverage_complete; planner_wire_schema:263 requires it for Qwen. | Require the same v3 declaration in Gemini; preserve false/unknown as model refusal evidence, not a source default of true. |
+| X06 participant preservation | count_removal:411-416 preserves two participant labels; coordinator:1983 and generation_acceptance:343,862 call count_observation.counted_quotes, which ignores its entities argument (:300-303). | Shared count_participant_scope preserves multiple declared participants; zero/one participant carries the explicit model noun. The existing A2 zero-participant test exposed an overbroad initial projection; its original assertion stays intact. Keep counted_quotes unchanged for exact model-noun validation. Qualification policy remains configured, X01 untouched, noun=None grants no authority. |
+| X07 proof inventory/binding | `_REFERENCE_FIELDS` omits store_transfer_proof; `_validate_destination_references` at reviewed_authorizations:2861-2868 compares metadata but not the proof. | Add an explicit inventory entry plus a direct destination-binding tamper regression/property on an opaque synthetic proof. Test this narrow identity check without modifying any existing reader stamp or passing through its blocked policy fixture; any proven missing comparison must fail closed. |
+| Generation fixture semantics | generation_acceptance_doubles:98-134 parses digits/English number words; :342 falls back from wire key to prose label; :265 calls strict fielded_ledger without tags/readings/quote budget. AST inventory found 47 direct helper importers, with 18 count_ledger call sites in ten files. | Retire the parser and boolean fielding shortcut. Explicit model readings/positions/language tags and independently supplied wire-key count replies replace them. Custom/fault fixtures must declare unknowns; no prose inference or compatibility fallback. |
+| Protected evidence | AuditPlan source is unchanged from pre-audit 1636b5f1; schema pin originated at e1e86e3ca, later pre-audit LMF schema edits include d33a7c19/8302df56. Registry fixtures still omit resolved settings; configured store policy comes from profile language_fields.model_text_reader, which dev explicitly sets off. | Schema/reader refusals are not assumed to be fully explained by decisions 628-636. Preserve pins/stamps; trace exact nodes and relevant commits in the separate PM ledger. |
+
+Fail-closed invariant: no missing model coverage/noun/count response grants authority; no participant ID disappears during a scalar noun projection; no changed store proof is interchangeable with the frozen destination proof; typed refusals alone map to client errors, while unexpected errors remain internal. Synthetic tests may supply explicit structured model outputs, never derive them from prompt words or old gold labels.
+
+### Round 2 root causes implemented
+
+| Cause | Stale fixture or defect | Files / sibling disposition | Evidence |
+|---|---|---|---|
+| X02 nullable noun lost at DTO construction | Source defect | visual_composition explicitly forwards reading.noun; generation_acceptance/count_qualification already forward it; shared DTO serves all providers | Exact noun and unknown None controls; seams_red then seams_green |
+| X04 relation attestation mapped to 500 | Already fixed on HEAD | correction_jobs_api typed CandidateCoordinatorError catch, prior C34 10d23847; no broad catch added | Existing real relation API test passes in baseline |
+| X05 Gemini discarded coverage_complete | Source defect | Gemini required-key list matches Qwen; Claude shares strict v3 payload validation | Two-provider required-field regression; false/unknown remains refusal |
+| X06 multiple IDs collapsed to one noun | Source defect | Shared count_observation projection used by coordinator, count_removal, both generation_acceptance paths | Two-participant property; unchanged zero-ID noun regression. Initial zero-ID regression corrected, not asserted away |
+| X07 store proof outside destination binding | Source defect | reviewed_authorizations compares full proof; inventory adds explicit tamper | Different-payload property, missing proof refusal, unchanged control; identity binding only, no reader stamp minted |
+| Raw query compared with normalized knowledge wire query | Source defect | generation_references reuses actual client ingress codec | wire_red 1 failed/1 passed; normalized-query control and foreign-query refusal. No quote/intent normalization added |
+| Numeral parser, prose answer map, hidden count replies | Stale infrastructure violating contract | generation_acceptance_doubles removes all three; callers supply item-position readings/tags and independent rN numeric replies | AST caller inventory; missing count reply and prose-key refusal regressions |
+| Scripted stage dropped model field/attempt record | Stale fixture | generation_pipeline_doubles reuses existing labelled _tags ledger; retrieval double echoes actual normalized request/receipt; runtime fixtures explicitly match producer/attempt identity | queued_control generation batch/runtime success assertions pass unchanged |
+| Required constructors/retired arguments | Stale fixtures | Explicit ledger timeout, technical profile fields, verifier budgets; remove retired extraction kwargs; omission tests become refusal plus explicit None/value tests | Targeted importer deltas; no compatibility argument/source default |
+| Async fixture construction during module import | Stale fixture | test_language_fields_runtime uses joined one-worker ThreadPoolExecutor, existing bounded-fixture pattern | Async coordinator importer; no detached process/thread |
+
+### Configuration audit — round 2
+
+No operational value or profile changes this round. Every changed runtime behavior is audited below; model evidence is a required structured field, not a profile choice. Existing required profiles/validation remain authoritative.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Count noun transport | Existing CountReading / VerificationCountReading | Explicit nullable noun carried; absent field refused; None grants no authority | Profiles unchanged | Exact noun versus None controls; existing missing-field DTO tests | protocol-bound |
+| Coverage declaration | Existing planner payload v3 | Provider schemas require model coverage_complete | Profiles unchanged | Qwen/Gemini required-key regression; missing/false coverage refusals | protocol-bound |
+| Participant scope | Existing checked noun and declared IDs | Multiple IDs preserved; zero/one carries only explicit noun | Profiles unchanged | Two-ID property, unchanged zero-ID control, missing-noun refusal | protocol-bound; 1 distinguishes single/multiple cardinality, not an operational ceiling |
+| Store proof identity | Existing frozen store_transfer_proof | Changed or absent destination proof refuses | Stamps/profiles unchanged | Different-payload property, missing proof refusal, unchanged control | safety-bound: immutable authorization evidence cannot be substituted |
+| Knowledge wire identity | Existing ingress codec and retrieval limits | Reuse client codec; refuse foreign/invalid query | Profiles unchanged | Normalized-query control and wrong-query refusal; existing configured client bound tests | protocol-bound |
+| Model/provider/route/device/dtype/memory/concurrency/inference | Existing RuntimeSettings | No selection/default/limit/cap changed | All profiles unchanged this round | Existing configuration-key/hash/depth gates included in completed importer run; frozen pins report-only | configurable, unchanged |
+| Retry/deadline/storage/lifecycle | Existing required settings | No runtime fallback; fixture loop joined, fixture budgets explicit | Profiles unchanged | Existing override/refusal suites retained; callers pass required values | configurable, unchanged; synthetic timeout/hash/image values are test-only |
+
+Lesson for PM: participant-ID cardinality and explicit noun evidence are independent. Keep the zero-ID noun regression while adding multi-participant properties. Migrate fixture readings, nouns, answer wire IDs, producer identity and independent numeric observations together. The copied-tree pin probe initially refused an unset fixture root; its corrected diagnostic declares fixture_root_scope and records the setup refusal rather than claiming that first invocation succeeded.
+
 ## Agent brief footer (append verbatim to every brief; dec. 183)
 
 A broken rule fails the handoff.

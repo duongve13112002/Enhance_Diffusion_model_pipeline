@@ -65,7 +65,7 @@ from image_correction.count_observation import (
     attested_change,
     attested_total,
     change_of,
-    counted_quotes,
+    count_participant_scope,
     observe_count,
     same_quote,
 )
@@ -317,7 +317,7 @@ def _requested_k(
         ):
             raise CountRemovalError("count_removal_count_untyped")
         reading = None if readings is None else readings.get(requirement.id)
-        bound = counted_quotes(
+        bound = count_participant_scope(
             reading, tuple(entity_texts[item] for item in requirement.depends_on)
         )
         fields = readings is not None
@@ -411,9 +411,7 @@ def _bindings(
             participants = tuple(entity_texts[target] for target in depends_on)
             # A translated noun may label one participant. It cannot erase additional
             # declared participants and widen a route qualified for single-entity rows.
-            entities = (
-                counted_quotes(reading, participants) if len(participants) == 1 else participants
-            )
+            entities = count_participant_scope(reading, participants)
             bindings[item_id] = CountBinding(
                 entities,
                 change(item_id, text, entities) is not None,

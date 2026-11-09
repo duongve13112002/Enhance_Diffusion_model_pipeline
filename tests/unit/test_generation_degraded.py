@@ -654,7 +654,7 @@ async def test_e4_a_count_reseed_job_over_a_real_spent_budget_makes_no_cloud_cal
     profile = reseed_settings({"max_rounds": 2, "deadline_share": 1.0}, deadlines=RESEED_SHORT)
     scripted = ScriptedStages(profile, transport=count_miss_or_doubt())
     scripted.escalation_factory = lambda: escalation
-    prompt, ledger = count_ledger()
+    prompt, ledger = count_ledger(readings=None, tags=("en",))
     count = next(item for item in ledger.requirements if item.kind.value == "count")
     ledger = fielded_ledger(
         ledger,

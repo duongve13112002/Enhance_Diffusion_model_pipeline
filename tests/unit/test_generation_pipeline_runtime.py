@@ -203,7 +203,11 @@ def ledger_with_planner() -> Any:
         outcome=PlannerAttemptOutcome.SUCCEEDED,
         **parsed_evidence(PlannerAttemptOutcome.SUCCEEDED),
     )
-    return ledger.model_copy(update={"planner_attempts": (attempt,)})
+    requirements = tuple(
+        item.model_copy(update={"source": item.source.model_copy(update={"provider_id": "qwen"})})
+        for item in ledger.requirements
+    )
+    return ledger.model_copy(update={"requirements": requirements, "planner_attempts": (attempt,)})
 
 
 # --- facts -------------------------------------------------------------------------------
@@ -296,7 +300,7 @@ async def test_es01_every_planner_call_carries_the_job_id_as_the_escalation_id(
 async def test_a_tag_style_prompt_is_planned_by_the_model_and_names_its_planner() -> None:
     """Decision 247 (R-244): the planner-less shortcut would leave no identity and fail the job."""
 
-    provider = EchoProvider()
+    provider = EchoProvider(((0, PROMPT_TAGS),))
     built, _, _ = stages(planner=planner_service(provider))
     outcome = await built.plan(context(PROMPT_TAGS))
     assert provider.calls and provider.original_texts[0] == PROMPT_TAGS
@@ -349,7 +353,10 @@ def produced_ledger(
     """
 
     _, base = tags_ledger()
-    requirements = base.requirements
+    requirements = tuple(
+        item.model_copy(update={"source": item.source.model_copy(update={"provider_id": None})})
+        for item in base.requirements
+    )
     if producers:
         requirements = tuple(
             item.model_copy(

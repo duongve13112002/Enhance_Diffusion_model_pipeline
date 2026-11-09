@@ -432,6 +432,7 @@ _REFERENCE_FIELDS = {
     "allowed_transfers": frozenset({"background"}),
     "prohibited_transfers": frozenset(),
     "retrieval_scores": {"score": 0.5},
+    "store_transfer_proof": None,
 }
 
 

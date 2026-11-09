@@ -100,7 +100,7 @@ def real_ledger_for(prompt: str, excerpt: str) -> Any:
     """A ledger that survives a JSON round trip (the resume path re-validates it): the real
     planner-ledger code over ``excerpt``, left at ``needs_review`` like an incomplete reply."""
 
-    _, ledger = count_ledger(prompt, (("entity", excerpt),))
+    _, ledger = count_ledger(prompt, (("entity", excerpt),), readings={}, tags=("en",))
     return ledger.model_copy(update={"coverage_verdict": CoverageVerdict.NEEDS_REVIEW})
 
 

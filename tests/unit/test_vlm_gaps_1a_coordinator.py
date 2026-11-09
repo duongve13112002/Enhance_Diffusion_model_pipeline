@@ -51,6 +51,7 @@ from image_correction.count_route_reading import (
     GeminiCountRouteReader,
 )
 from image_correction.gemini_count_route import GeminiCountBudgetRefusedError
+from image_correction.language_fields import CountReading
 from image_correction.visual_verifier import VisualVerificationRequest
 
 # Imported pytest fixtures, named here so the import is used.
@@ -119,7 +120,9 @@ def manifest_reader(
 
 
 async def run_gemini(project_tmp: Path, job_id: str, reader: ManifestReader) -> tuple[Any, Any]:
-    result = decodable(counted_result("j"))
+    result = decodable(
+        counted_result("j", model_reading=CountReading("total", 2, None, "single", False, "apples"))
+    )
     store = job_store(project_tmp)
     # A newly authored model declaration, keyed by requirement ID; never read from plan text.
     approval = CountReadingApproval(
@@ -182,7 +185,9 @@ async def test_a_registered_gemini_read_is_handed_the_jobs_original_prompt_diges
 
     # The digest is the stored original prompt's, never the verifier's call-text hash.
     assert reader.digests == [JOB_DIGEST]
-    visual = decodable(counted_result("j")).visual_report
+    visual = decodable(
+        counted_result("j", model_reading=CountReading("total", 2, None, "single", False, "apples"))
+    ).visual_report
     assert visual is not None and visual.provenance.prompt_sha256 != JOB_DIGEST
     assert_passed(store, final)
 
@@ -194,7 +199,9 @@ async def test_the_verifier_call_text_hash_is_a_foreign_digest_and_is_refused_be
 ) -> None:
     # The attempt-1 defect: the coordinator handed over ``visual.provenance.prompt_sha256``. A
     # manifest that holds only that hash (or any digest but the job's) must not admit the read.
-    visual = decodable(counted_result("j")).visual_report
+    visual = decodable(
+        counted_result("j", model_reading=CountReading("total", 2, None, "single", False, "apples"))
+    ).visual_report
     assert visual is not None
     foreign = frozenset({visual.provenance.prompt_sha256, "0" * 64})
     reader = manifest_reader(foreign)

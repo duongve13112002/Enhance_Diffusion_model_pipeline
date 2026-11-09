@@ -115,6 +115,7 @@ def result_for(led: Any, **provenance: Any) -> Any:
         entities=("lamps",),
         provenance=provenance or None,
         extra_checks=((entity, None),),
+        model_reading=CountReading("total", 2, None, "single", False, "lamps"),
     )
     registries = result.frozen_registries
     frozen = registries.model_copy(
@@ -205,7 +206,9 @@ def payload_for(plan: dict[str, Any]):
         request = {
             "reviewed_plan": {"plan": plan},
             "evidence": fixture_carrier_fields(
-                plan, extra={"2 lamps": ("total", 2, "single", True)}
+                plan,
+                ("en",),
+                readings={"q1": CountReading("total", 2, None, "single", False, "lamps")},
             ),
         }
         return json.dumps({"service": service_id, "support_request": request}).encode()

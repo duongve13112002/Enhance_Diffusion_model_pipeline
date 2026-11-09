@@ -163,7 +163,9 @@ def _qwen_auditor(root: Path, invocation: Any, calls: list[str]) -> QwenAuditSer
     def client_context() -> QwenClient:
         return QwenClient(
             project_root=root,
-            config=qwen_client_config_from_settings(_resolved(root), stage="audit"),
+            config=qwen_client_config_from_settings(
+                _resolved(root, language_fields=None), stage="audit"
+            ),
             transport=CountingTransport(),
         )
 

@@ -562,7 +562,9 @@ def test_a_failed_call_is_a_recorded_row_that_fails_the_run(project_tmp: Path) -
 
 def test_an_unverifiable_reading_never_attests_and_is_counted(project_tmp: Path) -> None:
     count_set, truth = registered(project_tmp, [cups_case(0)])
-    verifier = ScriptedVerifier(truth, status=lambda _claim: RequirementStatus.UNVERIFIABLE)
+    verifier = ScriptedVerifier(
+        truth, status={f"case-000.{index}": RequirementStatus.UNVERIFIABLE for index in range(5)}
+    )
     report = qualify(project_tmp, pinned(count_set), count_set, verifier)
     assert not any(row.attested for row in report.rows)
     assert all(row.unverifiable for row in report.rows)
@@ -1591,7 +1593,9 @@ def test_a_changed_prompt_rendering_refuses_the_report(
 def test_a_failed_report_bound_by_its_digest_is_refused(project_tmp: Path) -> None:
     count_set, truth = registered(project_tmp, [cups_case(0)])
     settings = pinned(count_set)
-    report = qualify(project_tmp, settings, count_set, ScriptedVerifier(truth, lies={"2 cups": 2}))
+    report = qualify(
+        project_tmp, settings, count_set, ScriptedVerifier(truth, lies={"case-000.0": 2})
+    )
     assert not report.passed
     with pytest.raises(ConfigurationError, match="verdict is failed"):
         resolve_runtime_settings(bind(settings, project_tmp, report), project_tmp)
@@ -1692,9 +1696,17 @@ def test_the_coordinator_settings_hold_a_qualification_exactly_for_count_verifie
 async def test_an_attested_total_must_lie_inside_the_qualification_at_use(
     project_tmp: Path, qualification: Any, attests: bool
 ) -> None:
+    from image_correction.language_fields import CountReading as FieldCountReading
+
     # The suite's typed match "2 apples" read at V04 (decision 295 F4) with each qualification.
     store, final = await attestation_run(
-        project_tmp, "qual-use", counted_result("j"), qualification=qualification()
+        project_tmp,
+        "qual-use",
+        counted_result(
+            "j", model_reading=FieldCountReading("total", 2, None, "single", False, "apples")
+        ),
+        qualification=qualification(),
+        readings={"q1": FieldCountReading("total", 2, None, "single", False, "apples")},
     )
     if attests:
         assert final.state is CorrectionJobState.COMPLETED
@@ -1810,7 +1822,7 @@ class Transport:
 
 
 @pytest.mark.parametrize(
-    ("lies", "code", "status"), [({}, 0, "passed"), ({"2 cups": 2}, 1, "failed")]
+    ("lies", "code", "status"), [({}, 0, "passed"), ({"case-000.0": 2}, 1, "failed")]
 )
 def test_the_script_runs_the_registered_set_and_prints_the_bound_digest(
     project_tmp: Path,

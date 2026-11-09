@@ -175,7 +175,9 @@ def test_verifier_budgets_have_no_profile_or_live_model_default(key: str) -> Non
         VerificationSettings.model_validate({**complete, key: 0})
 
 
-@pytest.mark.parametrize("key", list(QualificationCriteria.model_fields))
+@pytest.mark.parametrize(
+    "key", [name for name in QualificationCriteria.model_fields if name != "fixture_plan"]
+)
 def test_qualification_criteria_are_required_without_a_source_ceiling(key: str) -> None:
     values = TEST_QUALIFICATION.model_dump()
     del values[key]

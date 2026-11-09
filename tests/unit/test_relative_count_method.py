@@ -1037,7 +1037,9 @@ def relative_result(*, source: int = 3, observed: int = 5, provenance: Any = Non
         source,
         reading=CountReading("added", 2, None, "single", False, "apples"),
     )
-    return counted_result("j", count=reading, provenance=V06 if provenance is None else provenance)
+    return counted_result(
+        "j", count=reading, provenance=V06 if provenance is None else provenance, model_reading=None
+    )
 
 
 def visual_source(result: Any) -> str:
@@ -1062,7 +1064,12 @@ async def run_b(
             "plan": chosen_plan,
             "provenance": {"source_sha256": plan_source or visual_source(result)},
         },
-        "evidence": with_english_carrier(evidence, chosen_plan),
+        "evidence": with_english_carrier(
+            evidence,
+            chosen_plan,
+            ("en",),
+            readings={"q1": CountReading("added", 2, None, "single", False, "apples")},
+        ),
     }
     store = job_store(project_tmp)
     job = queue_candidate(
@@ -1189,6 +1196,7 @@ def _doubt(name: str, job_id: str) -> tuple[Any, Any, dict[str, Any]]:
                     "add a few more apples", CountBound.RELATIVE, 2, 5, ("apples",), 3
                 ),
                 provenance=V06,
+                model_reading=None,
             ),
             stored_evidence(good),
             {"plan": count_plan(text="add a few more apples")},

@@ -80,7 +80,11 @@ from image_correction.generation_retrieval import (
     plan_caller_enhanced_keywords,
     retrieve_generation_references,
 )
-from image_correction.knowledge_auto_bundles import AutoBundleRequest
+from image_correction.knowledge_auto_bundles import (
+    AutoBundleRequest,
+    auto_bundle_request_sha256,
+    normalize_auto_bundle_request,
+)
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
     CoverageVerdict,
@@ -796,9 +800,14 @@ class Service:
             return httpx.Response(self.status, json={"error": {"code": "x", "message": "x"}})
         if request.method == "POST" and request.url.path == PREFIX:
             parsed = AutoBundleRequest.model_validate(json.loads(request.content))
+            normalized = normalize_auto_bundle_request(
+                parsed,
+                max_keywords=len(parsed.keywords),
+                max_query_characters=retrieval_settings().max_keyword_characters,
+            )
             specs = [
-                (item.requirement_id, item.query, self.refs.get(item.requirement_id, []))
-                for item in parsed.keywords
+                (item.requirement_id, item.query_text, self.refs.get(item.requirement_id, []))
+                for item in normalized
             ]
             self.built = build_bundle(
                 specs,
@@ -807,6 +816,9 @@ class Service:
                 principal_id=self.signer,
                 min_cosine=self.min_cosine,
                 per_keyword=3,
+                facets={item.requirement_id: item.facets for item in normalized},
+                destination=parsed.destination,
+                request_digest=auto_bundle_request_sha256(self.signer, parsed, normalized),
             )
             return httpx.Response(
                 200,

@@ -669,10 +669,10 @@ def _fielded(ledger: Any) -> Any:
             value=2,
             unit="single",
             digit_bound=False,
-            # The item spans the numeral only: a wider span would also overlap the ENTITY
-            # requirement inside it, and ``ledger_count_readings`` binds by overlap alone.
+            noun_quote="horses",
+            # Exact source-span binding supplies this COUNT only, even when it overlaps an ENTITY.
             start=counted.source.start,
-            end=counted.source.start + 3,
+            end=counted.source.end,
         ),
     )
     record = LanguageFieldsRecord(
@@ -687,11 +687,17 @@ def _verdict(
     *,
     fielded: bool = True,
 ) -> Any:
-    prompt, ledger = count_ledger()
+    prompt, ledger = count_ledger(readings=None, tags=("en",))
     if fielded:
         ledger = _fielded(ledger)
     candidate = generation_candidate()
-    report = make_report(ledger, candidate, original_prompt=prompt, statuses=statuses)
+    report = make_report(
+        ledger,
+        candidate,
+        original_prompt=prompt,
+        statuses=statuses,
+        counts={"r0": {"requested_form": "exactly", "requested_number": 2, "counted": 2}},
+    )
     return judge_candidate(
         job_id=JOB_ID, candidate=candidate, ledger=ledger, report=report, count_gate=gate
     ), report
@@ -772,7 +778,7 @@ def test_an_unattested_generation_count_is_unverifiable_never_satisfied(
 
 
 def _count_key() -> str:
-    _, ledger = count_ledger()
+    _, ledger = count_ledger(readings=None, tags=("en",))
     (key,) = (
         f"r{index}"
         for index, item in enumerate(ledger.requirements)

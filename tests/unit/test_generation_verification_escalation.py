@@ -103,7 +103,6 @@ from tests.unit.generation_acceptance_doubles import (
     UNCLEAR,
     ScriptedJudge,
     ScriptedTransport,
-    count_reading,
     generation_candidate,
     image_payload,
     real_verifier,
@@ -165,10 +164,17 @@ def claude_reply(
     request: GenerationVerificationRequest,
     answers: Mapping[str, str] | None = None,
     *,
+    counts: Mapping[str, Mapping[str, Any]] | None = None,
     damage: str = "no other damage",
 ) -> Any:
     """The Claude Messages reply of an honest verifier for exactly ``request``."""
 
+    keys = {f"r{index}" for index in range(len(request.requirements))}
+    count_keys = {
+        f"r{index}" for index, item in enumerate(request.requirements) if item.kind.value == "count"
+    }
+    if set(answers or {}) - keys or set(counts or {}) - count_keys:
+        raise ValueError("scripted reply keys must name declared wire requirements")
     reply: dict[str, Any] = {}
     for index, item in enumerate(request.requirements):
         key = f"r{index}"
@@ -179,7 +185,9 @@ def claude_reply(
             "answer": (answers or {}).get(key, default),
         }
         if item.kind.value == "count":
-            reply[key].update(count_reading(item.count_text or item.text, reply[key]["answer"]))
+            if counts is None or key not in counts:
+                raise ValueError("COUNT reply requires an explicit model count response")
+            reply[key].update(counts[key])
     reply["other"] = {"evidence": "Nothing else is visibly wrong.", "answer": damage}
     return message(json.dumps(reply, ensure_ascii=False))
 

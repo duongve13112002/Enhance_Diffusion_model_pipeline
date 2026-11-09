@@ -202,7 +202,6 @@ def merged(**kwargs: Any) -> Any:
         max_prompt_tokens=512,
         plan_required=True,
         limits=LIMITS,
-        max_atomic_excerpt_units=4,
         **kwargs,
     )
 
@@ -229,7 +228,6 @@ def test_a_merged_request_without_a_plan_ignores_the_fields_flag() -> None:
         max_prompt_tokens=512,
         plan_required=False,
         limits=LIMITS,
-        max_atomic_excerpt_units=4,
         language_fields=True,
     )
     assert render_merged_request(request).prompt_revision == MERGED_VLM_TEMPLATE_ID

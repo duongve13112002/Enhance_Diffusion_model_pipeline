@@ -2866,6 +2866,7 @@ def _validate_destination_references(
             or actual.conflicting_facts != full.conflicting_facts
             or actual.unknown_facts != full.unknown_facts
             or dict(actual.retrieval_scores) != dict(full.retrieval_scores)
+            or actual.store_transfer_proof != full.store_transfer_proof
         ):
             raise ReviewedAuthorizationError(
                 "authorization reference binding changed destination rights"

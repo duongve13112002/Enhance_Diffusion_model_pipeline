@@ -226,11 +226,11 @@ class ScriptedStages:
         await self._behave(self.on_plan, context)
         if self.plan_override is not None:
             return self.plan_override
-        text, ledger = tags_ledger(self.plan_text)
+        envelope, ledger = _tags(self.plan_text)
+        text = envelope.raw_content
         assert text == context.submission.prompt
         keyword_set = None
         if self.settings.retrieval.mode == "auto":
-            envelope, _ = _tags(text)
             enhanced = None
             if self.enhanced_tags is not None:
                 caller, caller_ledger = _tags(self.enhanced_tags, "caller-enhanced")

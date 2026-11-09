@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import hashlib
+import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -264,9 +265,21 @@ class _SlowRepairEscalation(ClaudePlannerEscalation):
             "planner_segment_not_atomic",
             "model",
         ),
-        # This legacy reply omits model atomicity and coverage declarations. Their explicit
-        # refusal remains the cause even if the following repair reaches its deadline.
-        (MISSING_COUNT, "incomplete_coverage", "planner_segment_not_atomic", "model"),
+        # An explicit model refusal of atomicity stays the cause through the repair deadline.
+        (
+            json.dumps(
+                {
+                    **json.loads(MISSING_COUNT),
+                    "requirements": [
+                        {**item, "atomic": False}
+                        for item in json.loads(MISSING_COUNT)["requirements"]
+                    ],
+                }
+            ),
+            "incomplete_coverage",
+            "planner_segment_not_atomic",
+            "model",
+        ),
     ],
 )
 async def test_a_deadline_after_an_escalation_attempt_keeps_that_attempts_cause(

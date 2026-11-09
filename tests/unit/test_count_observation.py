@@ -698,7 +698,12 @@ async def test_a_live_generation_surplus_is_recorded_and_never_passes(bound: boo
     # A ledger without planner fields carries no checked reading, so the surplus is recorded but
     # untyped, whether the count is bound to its entity or not.
     source = (
-        count_ledger("Five horses.", (("entity", "horses"), ("count", "Five horses")))
+        count_ledger(
+            "Five horses.",
+            (("entity", "horses"), ("count", "Five horses")),
+            readings=None,
+            tags=("en",),
+        )
         if bound
         else tags_ledger("entity:horse, count:5 horses")
     )
@@ -708,8 +713,15 @@ async def test_a_live_generation_surplus_is_recorded_and_never_passes(bound: boo
     )
 
     def per_call(call: Any) -> str:
-        reply = json.loads(observation_reply(call, None))
-        reply[f"r{index}"].update(requested_number=5, counted=7, answer=YES)
+        reply = json.loads(
+            observation_reply(
+                call,
+                counts={
+                    f"r{index}": {"requested_form": "exactly", "requested_number": 5, "counted": 7}
+                },
+            )
+        )
+        reply[f"r{index}"]["answer"] = YES
         return json.dumps(reply)
 
     transport = ScriptedTransport(per_call=per_call)

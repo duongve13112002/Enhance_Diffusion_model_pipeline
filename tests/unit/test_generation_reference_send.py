@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from image_correction.language_fields import CountReading
 import yaml
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -638,7 +639,9 @@ async def test_a_text_only_call_records_that_no_reference_was_transmitted(tmp_pa
 
 @pytest.mark.asyncio
 async def test_a_count_reseed_round_sends_the_recorded_downscaled_bytes(tmp_path: Path) -> None:
-    prompt, ledger = count_ledger()
+    prompt, ledger = count_ledger(
+        readings={1: CountReading("total", 2, None, "single", False, "horses")}, tags=("en",)
+    )
     envelope = build_prompt_envelope(
         prompt_id="original-prompt",
         role=PromptRole.ORIGINAL,

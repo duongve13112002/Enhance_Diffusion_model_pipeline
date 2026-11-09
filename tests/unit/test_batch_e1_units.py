@@ -148,12 +148,14 @@ def test_the_profile_long_side_accepts_another_value() -> None:
     assert other.reference_long_side == 640
 
 
-def test_an_omitted_long_side_means_none_and_leaves_the_dump_key_out() -> None:
+def test_an_omitted_long_side_is_refused_and_explicit_none_is_preserved() -> None:
     values = pipeline_settings().reference_send.model_dump()
     values.pop("reference_long_side")
-    parsed = GenerationReferenceSendSettings.model_validate(values)
+    with pytest.raises(ValidationError, match="reference_long_side"):
+        GenerationReferenceSendSettings.model_validate(values)
+    parsed = GenerationReferenceSendSettings.model_validate({**values, "reference_long_side": None})
     assert parsed.reference_long_side is None
-    assert "reference_long_side" not in parsed.model_dump()
+    assert parsed.model_dump()["reference_long_side"] is None
 
 
 @pytest.mark.parametrize("bad", [0, -4, True, 1.5, "1536", 8])

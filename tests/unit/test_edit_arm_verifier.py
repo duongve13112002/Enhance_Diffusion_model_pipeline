@@ -522,7 +522,17 @@ def test_the_composition_has_no_evaluation_fallback_for_a_window_that_does_not_g
     )
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
-            claude=configured, verification=SimpleNamespace(provider_id="claude")
+            claude=configured,
+            verification=SimpleNamespace(
+                provider_id="claude",
+                independence_scope="model",
+                model_id=configured.model_id,
+                protocol="observation_first_v1",
+                timeout_seconds=30.0,
+                max_response_bytes=1_048_576,
+                max_prompt_bytes=1_048_576,
+                max_images=8,
+            ),
         ),
         project_paths=SimpleNamespace(root=project_tmp),
     )
@@ -728,6 +738,9 @@ def _claude_runtime(*, role_enabled: bool) -> Any:
             model_id="claude-haiku-5-5",
             protocol="observation_first_v1",
             timeout_seconds=120.0,
+            max_response_bytes=2_000_000,
+            max_prompt_bytes=300_000,
+            max_images=7,
         ),
         claude=SimpleNamespace(
             enabled=True,

@@ -217,7 +217,11 @@ def test_mixed_unverifiable_and_violated_is_not_completed() -> None:
 def test_neg02_count_requirement_is_judged_with_its_count_text() -> None:
     # NEG-02: "Two horses" is its own count requirement (bound to "horses"), so a wrong number
     # violates it and the shown number passes.
-    prompt, ledger = count_ledger(fielded=True)
+    from image_correction.language_fields import CountReading
+
+    prompt, ledger = count_ledger(
+        readings={1: CountReading("total", 2, None, "single", False, "horses")}, tags=("en",)
+    )
     (key,) = (
         f"r{index}"
         for index, item in enumerate(ledger.requirements)
@@ -229,8 +233,14 @@ def test_neg02_count_requirement_is_judged_with_its_count_text() -> None:
     gate = GenerationCountGate(
         enforcement="verifier_status", route="vlm", attesting_providers=("local",)
     )
-    for statuses, passed in (({key: DIFFERENT}, False), ({}, True)):
-        report = make_report(ledger, candidate, original_prompt=prompt, statuses=statuses)
+    for statuses, shown, passed in (({key: DIFFERENT}, 3, False), ({}, 2, True)):
+        report = make_report(
+            ledger,
+            candidate,
+            original_prompt=prompt,
+            statuses=statuses,
+            counts={key: {"requested_form": "exactly", "requested_number": 2, "counted": shown}},
+        )
         verdict = judge_candidate(
             job_id=JOB_ID, candidate=candidate, ledger=ledger, report=report, count_gate=gate
         )

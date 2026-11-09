@@ -45,6 +45,7 @@ def _result() -> Any:
 
     return counted_result(
         "j",
+        model_reading=None,
         text=WIDGETS,
         entities=("widgets",),
         count=observe_count(
@@ -113,10 +114,11 @@ async def test_a_reading_in_the_carrier_attests_and_the_same_plan_without_one_ne
         _result(),
         plan=plan,
         evidence=registered,
+        readings={},
     )
     assert_passed(store, final)
     # No reading for the requirement (the planner read none): nothing is read from its words.
-    store, final = await run(project_tmp, "g2d-none", _result(), plan=plan)
+    store, final = await run(project_tmp, "g2d-none", _result(), plan=plan, readings={})
     assert_g17(store, final)
 
 
@@ -129,7 +131,7 @@ async def test_reading_fields_inside_the_plan_have_no_authority(project_tmp: Pat
             {"count_reading": dict(reading), "count_basis": "total", "count_value": 2}
         )
     plan["count_readings"] = {"q1": dict(reading)}
-    store, final = await run(project_tmp, "g2d-forged", _result(), plan=plan)
+    store, final = await run(project_tmp, "g2d-forged", _result(), plan=plan, readings={})
     assert_g17(store, final)
 
 
@@ -146,6 +148,7 @@ async def test_a_stored_reading_that_differs_from_the_checked_count_keeps_g17(
         _result(),
         plan=plan,
         evidence=other,
+        readings={},
     )
     assert_g17(store, final)
 
@@ -164,6 +167,7 @@ async def test_a_carrier_with_a_wrong_digest_or_a_foreign_id_keeps_g17(project_t
             _result(),
             plan=plan,
             evidence=evidence,
+            readings={},
         )
         assert_g17(store, final)
 

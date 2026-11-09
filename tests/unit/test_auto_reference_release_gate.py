@@ -543,6 +543,7 @@ def test_gemini_retry_passes_the_gate_again_or_is_refused(tmp_path, expire):
         ledger=Ledger(
             tmp_path,
             tmp_path / ".tmp/retry-ledger.sqlite3",
+            busy_timeout_ms=5000,
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,

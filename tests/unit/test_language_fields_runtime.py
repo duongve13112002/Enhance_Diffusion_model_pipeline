@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import copy
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from collections.abc import Mapping
@@ -113,7 +114,9 @@ def plan(
     return result.ledger, provider
 
 
-BASE_LEDGER: RequirementLedger = plan(reply())[0]
+# Imports may occur inside an async test; the joined worker owns its event loop.
+with ThreadPoolExecutor(max_workers=1) as _fixture_executor:
+    BASE_LEDGER: RequirementLedger = _fixture_executor.submit(plan, reply()).result()[0]
 BARE_LEDGER: RequirementLedger = BASE_LEDGER.model_copy(update={"language_fields": None})
 
 

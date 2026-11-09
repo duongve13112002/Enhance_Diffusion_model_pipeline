@@ -49,7 +49,11 @@ from image_correction.auto_reference_audit import (
     run_identity_judgement,
 )
 from image_correction.config import GenerationAcceptanceSettings
-from image_correction.count_observation import CountDirection, CountObservation, counted_quotes
+from image_correction.count_observation import (
+    CountDirection,
+    CountObservation,
+    count_participant_scope,
+)
 from image_correction.dino_identity_client import (
     DinoIdentityClient,
     DinoIdentityClientError,
@@ -340,7 +344,7 @@ def _count_row_attested(
     # T-LANG-MODEL-FIRST G2: a ledger that carries the checked fields attests only the total its
     # position-bound reading states; a ledger without them keeps the grammar until the cutover.
     reading = ledger_count_readings(ledger).get(requirement_id)
-    bound = counted_quotes(
+    bound = count_participant_scope(
         reading, tuple(entity_texts[target] for target in requirement.depends_on)
     )
     if observation is None or not attested_match(
@@ -859,7 +863,7 @@ def build_generation_verification_request(
     from_fields = ledger.language_fields is not None
     readings = ledger_count_readings(ledger)
     bound_entities = {
-        item.id: counted_quotes(
+        item.id: count_participant_scope(
             readings.get(item.id),
             tuple(entity_texts[target] for target in item.depends_on if target in entity_texts),
         )

@@ -508,6 +508,7 @@ def test_gemini_sdk_body_debug_refuses_automatic_references(tmp_path, monkeypatc
         ledger=Ledger(
             tmp_path,
             tmp_path / ".tmp/debug-ledger.sqlite3",
+            busy_timeout_ms=5000,
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
