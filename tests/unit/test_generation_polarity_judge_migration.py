@@ -53,14 +53,11 @@ def test_a_denial_inside_a_typed_entity_text_reaches_the_judge_and_a_negated_ver
 ) -> None:
     prompt, keyword_set = _original_set(tags)
     queries = [item.query for item in keyword_set.requested]
-    # No cue table refuses the text at extraction; a numeral (``zero dogs``) is a structural
-    # refusal and never reaches the judge, which is also a refusal of the keyword.
-    judged = [query for query in queries if denial.lower() in query.lower()]
-    double = JudgeDouble(lambda text: "negated" if denial.lower() in text else "affirmed")
+    assert len(queries) == 2, language
+    double = JudgeDouble({"N1": "affirmed", "N2": "negated"})
     after, _ = _judge(_runtime(double), prompt, keyword_set)
-    assert all(denial.lower() not in item.query.lower() for item in after.requested), language
-    if judged:
-        assert {item.reason for item in after.excluded} >= {"negated_by_judge"}, language
+    assert [item.query for item in after.requested] == queries[:1], language
+    assert {item.reason for item in after.excluded} == {"negated_by_judge"}, language
     unknown, _ = _judge(_runtime(JudgeDouble({})), prompt, keyword_set)
     assert unknown.requested == (), language
 
@@ -78,7 +75,7 @@ def test_a_caller_keyword_is_judged_with_the_original_request_beside_it(
         settings=retrieval_settings(**ENHANCED_OPTION),
         enhanced=EnhancedKeywordPlan("caller_enhanced", 1, enhanced_ledger, envelope),
     )
-    double = JudgeDouble(lambda text: "affirmed")
+    double = JudgeDouble({"N1": "affirmed", "N2": "affirmed", "N3": "affirmed", "N4": "affirmed"})
     _judge(_runtime(double), original.raw_content, keyword_set, enhanced=envelope.raw_content)
     assert double.calls == 1, language
     seen = double.payloads[0]

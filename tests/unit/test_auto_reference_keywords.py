@@ -30,7 +30,9 @@ from tests.unit.test_reviewed_ledger_simulation import _build, _envelope, _setti
 SETTINGS = required_planner(_settings())
 
 
-def _tags(text: str, denied: Collection[str] = ()) -> tuple[PromptEnvelope, RequirementLedger]:
+def _tags(
+    text: str, negative_indices: Collection[int] = ()
+) -> tuple[PromptEnvelope, RequirementLedger]:
     original = build_prompt_envelope(
         prompt_id="original-prompt",
         role=PromptRole.ORIGINAL,
@@ -38,19 +40,23 @@ def _tags(text: str, denied: Collection[str] = ()) -> tuple[PromptEnvelope, Requ
         declared_format=PromptFormat.TAGS,
     )
     # Labelled double: a caller-typed tags ledger earns no reference keyword (decisions 576, 589),
-    # so it carries the checked item record a served planner would state. ``denied`` lists the
-    # entity texts the served planner would state NEGATIVE (a denial typed as an ENTITY): no code
-    # reads those words, the double's statement is the only polarity.
+    # so the fixture declares negative items by structural position, independently of prose.
     ledger = annotated_model_ledger(original)
-    return original, stated_ledger(ledger, negative_texts=denied)
+    return original, stated_ledger(
+        ledger, negative_ids=tuple(ledger.requirements[index].id for index in negative_indices)
+    )
 
 
 def _stated_build(
-    original: PromptEnvelope, items: list[dict[str, object]], *, denied=()
+    original: PromptEnvelope, items: list[dict[str, object]], *, negative_indices=()
 ) -> RequirementLedger:
     """A reviewed-style ledger carrying the checked item record a served planner would state."""
 
-    return stated_ledger(_build(original, items), negative_texts=denied)
+    ledger = _build(original, items)
+    entities = tuple(entry for entry in ledger.requirements if entry.kind is RequirementKind.ENTITY)
+    return stated_ledger(
+        ledger, negative_ids=tuple(entities[index].id for index in negative_indices)
+    )
 
 
 def _extract(
@@ -128,7 +134,7 @@ def test_a_denied_entity_without_a_typed_negative_never_yields_a_keyword_neg_01(
     # words deny the thing is excluded only because the checked planner item states it negative
     # (the double below). Not "negated" (no NEGATIVE requirement), so it is unproven, never a
     # keyword, and the job is capped; the other keyword is kept.
-    original, ledger = _tags(f"entity:cat, {tag}", denied=(tag.removeprefix("entity:"),))
+    original, ledger = _tags(f"entity:cat, {tag}", negative_indices=(1,))
     result = _extract(original, ledger)
     assert result.failure is None
     assert [item.query for item in result.candidates] == ["cat"]
@@ -145,7 +151,7 @@ def test_a_denied_entity_without_a_typed_negative_never_yields_a_keyword_neg_01(
 def test_a_denial_form_without_a_typed_negative_excludes_only_its_keyword_neg_06(
     tag: str,
 ) -> None:
-    original, ledger = _tags(f"entity:cat, {tag}", denied=(tag.removeprefix("entity:"),))
+    original, ledger = _tags(f"entity:cat, {tag}", negative_indices=(1,))
     result = _extract(original, ledger)
     assert [item.query for item in result.candidates] == ["cat"]
     assert [item.reason for item in result.excluded] == ["negated"]
@@ -170,7 +176,7 @@ def test_declared_negative_entity_is_excluded_in_any_language(prompt, first, nou
             {"segment": 1, "kind": "negative", "excerpt": denial, "depends_on": [2]},
             {"segment": 1, "kind": "entity", "excerpt": noun},
         ],
-        denied=(noun,),
+        negative_indices=(1,),
     )
     result = _extract(original, ledger)
     assert [item.query for item in result.candidates] == [first]
@@ -340,7 +346,7 @@ def test_an_unproven_clause_excludes_only_its_keyword_and_caps_t4(tag: str) -> N
         cap_reasons_for,
     )
 
-    original, ledger = _tags(f"entity:cat, {tag}", denied=(tag.removeprefix("entity:"),))
+    original, ledger = _tags(f"entity:cat, {tag}", negative_indices=(1,))
     result = _extract(original, ledger)
     assert result.failure is None
     assert [item.query for item in result.candidates] == ["cat"]
@@ -359,8 +365,7 @@ def test_a_french_denial_form_is_excluded_as_unproven_and_caps_the_job_t4() -> N
         cap_reasons_for,
     )
 
-    denied = ("chapeau sans plumes",)
-    original, ledger = _tags("entity:cat, entity:chapeau sans plumes", denied=denied)
+    original, ledger = _tags("entity:cat, entity:chapeau sans plumes", negative_indices=(1,))
     result = _extract(original, ledger)
     assert [item.query for item in result.candidates] == ["cat"]
     assert [item.reason for item in result.excluded] == ["negated"]
@@ -385,7 +390,7 @@ def test_keyword_scope_follows_model_boolean_independently_of_unicode_spelling(t
     ledger = _stated_build(
         original,
         [{"segment": 0, "kind": "entity", "excerpt": text}],
-        denied=(text,) if denied else (),
+        negative_indices=(0,) if denied else (),
     )
     result = _extract(original, ledger)
     assert result.failure is None

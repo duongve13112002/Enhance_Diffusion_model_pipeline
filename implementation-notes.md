@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## A1 model intent migration (2026-11-09; pending integration)
+
+R-261, decisions 628–631: reuse the configured merged VLM call, bind quotes by exact NFC, execute model fields and review missing evidence. Retire prose/spelling/shape/name gates and the pre-intent client. Round 3 migrates merged v4/templates v09-v10 to A2 V27/wire-v13, removes measurement plumbing, binds configured composite filters and retires the source-pinned FLUX token ceiling. The narrow rule repair was dropped because Unicode properties cannot establish intent. Source-contract/CPU evidence, per-key audit, required cross-branch integration and unchanged historical pins are in the [task](tasks/R3_AUDIT_FIX_A1_TASK.md) and [research note](docs/note/R3-audit-a1-model-intent.md). No live quality or acceptance claim.
+
 ## Hardcode gates (2026-11-08)
 
 R-261/R-255, S27: inventory single letters, small sets, numeric clamps and scripts; replace linguistic tables with Unicode properties and require operational choices explicitly. New copy-rule/index identities prevent old evidence from attesting the changed algorithm. Unsupported forms refuse conservatively; no dictionary/config-table replacement. [Compatibility](docs/note/R3-hardcode-gates.md); [audit and checks](tasks/R3_LMF_HARDCODE_GATES_TASK.md).

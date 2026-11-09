@@ -13,6 +13,7 @@ tokenizer are labelled doubles.
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
@@ -186,7 +187,11 @@ def test_a_natural_language_rewrite_cannot_be_covered_by_the_structured_ledger()
 def test_the_vlm_check_may_use_one_planner_call_on_the_enhancer_lease() -> None:
     candidate = "a red fox, twilight, a silver collar"
     items = (*NATURAL_ITEMS, ("entity", "collar"), ("attribute", "a silver collar"))
-    harness = GenHarness({LEDGER_STAGE: [reply(items)]})
+    payload = json.loads(reply(items))
+    # Explicit gold participants: the retained attribute still binds fox; the addition binds collar.
+    payload["requirements"][1]["depends_on"] = [0]
+    payload["requirements"][4]["depends_on"] = [3]
+    harness = GenHarness({LEDGER_STAGE: [json.dumps(payload)]})
 
     result, harness = merged(
         NATURAL,

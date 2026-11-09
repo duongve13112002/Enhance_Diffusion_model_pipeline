@@ -1394,6 +1394,7 @@ def routes(store: ClaudeCallLedger) -> list[tuple[str, ...]]:
 
 def dropped_negation_payload() -> str:
     payload = json.loads(valid_payload())
+    payload["coverage_complete"] = False
     payload["requirements"] = [
         item for item in payload["requirements"] if item["kind"] != "negative"
     ]
@@ -1464,13 +1465,14 @@ async def test_schema_valid_claude_plan_that_drops_a_negation_stays_untrusted(
     controller, store, _ = controller_for(tmp_path, message(dropped_negation_payload()))
     qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
     result = await planner_service(controller, qwen).plan(plain())
-    # The same coverage analysis as for a local plan: schema validity is not trust.
+    # The model explicitly declares incomplete coverage; schema validity grants no trust.
     assert not is_trusted_generation_ledger(result.ledger)
     assert result.ledger.coverage_verdict is not CoverageVerdict.TRUSTED
     assert "no hat" not in {item.source.excerpt for item in result.ledger.requirements}
     claude = result.ledger.planner_attempts[-1]
     assert claude.escalation_trigger == "per_request" and claude.provider_id == "claude"
-    assert claude.uncovered_word_segment_count == 1
+    assert claude.uncovered_word_segment_count == 0
+    assert claude.outcome is PlannerAttemptOutcome.INCOMPLETE_COVERAGE
     assert store.escalation_counts()["successful_24h"] == 1  # Spent, but never trusted.
 
 
@@ -1678,7 +1680,7 @@ async def test_enhancer_escalation_runs_the_same_checks_and_labels_lineage(
         (  # Hallucinated identity (attack 7.3).
             "Iron Man as a red fox, no hat, twilight",
             (*FOX_ITEMS, ("identity", "Iron Man")),
-            "candidate_ledger_untrusted",
+            "candidate_requirements_differ",
         ),
         (  # Added entity, fully covered: the equivalence check itself refuses it.
             "a red fox, no hat, twilight, snowing",

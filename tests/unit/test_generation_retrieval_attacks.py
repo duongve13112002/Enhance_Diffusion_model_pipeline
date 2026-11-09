@@ -1,11 +1,8 @@
 """R3-VOCAB-WIDEN attack table, negative-scope properties and N1 over-block regressions.
 
-Invariant under test (``generation_keywords`` with ``generation_keyword_gate``): a
-generation keyword is requested only when the ledger is COMPLETE and TRUSTED, the
-requirement is an ENTITY outside the reviewed negative scope and every dependency path
-from a NEGATIVE requirement, every segment holding its spans carries no denial cue, and
-its query passes the surface gate. Anything else is excluded or unsupported with its
-reason and the existing cap semantics; nothing falls back to admitting more.
+Invariant under test: a complete trusted ledger's model declarations determine each
+entity's polarity and image binding. Prose, numerals, dependencies and overlapping
+quotes never supply a missing declaration. Missing authority ends in review.
 
 Natural-language ledgers come from a labelled planner double: ``_prose`` hands an
 explicit planner payload (kinds, verbatim excerpts, dependencies) to the real
@@ -29,7 +26,6 @@ from hypothesis import strategies as st
 
 import tests.unit.test_generation_references as references_tests
 import tests.unit.test_generation_retrieval as retrieval_tests
-from image_correction.audit_plan import RequirementKind
 from image_correction.auto_reference_keywords import extract_reference_keywords
 from image_correction.auto_reference_safety import subject_is_safe
 from image_correction.generation_keyword_gate import (
@@ -87,6 +83,7 @@ def _prose(
     *,
     prompt_id: str = "original-prompt",
     negation_quotes: dict[int, str] | None = None,
+    negative_items: dict[int, str] | None = None,
 ) -> tuple[PromptEnvelope, RequirementLedger]:
     """Labelled planner double: an explicit v3 payload bound by the real ledger code.
 
@@ -101,11 +98,15 @@ def _prose(
     )
     segments = planner_segments(envelope)
     requirements: list[dict[str, Any]] = []
-    for kind, excerpt, depends_on in items:
+    for index, (kind, excerpt, depends_on) in enumerate(items):
         segment = next(item.index for item in segments if excerpt in item.text)
         entry: dict[str, Any] = {"segment": segment, "kind": kind, "excerpt": excerpt}
-        if depends_on is not None:
+        if kind in {"entity", "global"}:
+            assert not depends_on, "a fixture root item cannot declare participants"
+        elif depends_on is not None:
             entry["depends_on"] = list(depends_on)
+        if negative_items is not None and index in negative_items:
+            entry.update(polarity="negative", negation_quote=negative_items[index])
         requirements.append(entry)
     payload = RequirementPlannerPayload.model_validate(
         {
@@ -122,8 +123,7 @@ def _prose(
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="planner-double",
         attempts=(),
-        # Test-only: these fixtures bind whole-sentence event excerpts to exercise index and
-        # number heads on a trusted ledger; the atomic coverage rule is tested elsewhere.
+        # Test-only: the model explicitly declares atomicity and coverage for these excerpts.
         order_verdicts=None,
     )
     assert ledger.status is LedgerStatus.COMPLETE
@@ -164,13 +164,13 @@ def _reasons(keyword_set: GenerationKeywordSet) -> list[tuple[str, str]]:
     ("tags", "queries"),
     [
         ("entity:cat, entity:hat", ["cat", "hat"]),
-        ("entity:golden retriever, scene:park", ["golden retriever"]),
+        ("entity:golden retriever, global:park", ["golden retriever"]),
         ("entity:red sports car", ["red sports car"]),
-        ("entity:Hoan Kiem Lake", ["hoan kiem lake"]),
+        ("entity:Hoan Kiem Lake", ["Hoan Kiem Lake"]),
         ("entity:astronaut, entity:horse", ["astronaut", "horse"]),
         ("entity:woman, entity:umbrella", ["woman", "umbrella"]),
         ("entity:police officer, entity:motorbike", ["police officer", "motorbike"]),
-        ("entity:Hồ Hoàn Kiếm", ["hồ hoàn kiếm"]),
+        ("entity:Hồ Hoàn Kiếm", ["Hồ Hoàn Kiếm"]),
     ],
 )
 def test_the_review_examples_now_request_every_keyword_uncapped(
@@ -187,7 +187,7 @@ def test_a_prose_prompt_keeps_its_entities() -> None:
         [("entity", "A golden retriever", []), ("relation", "in a sunny park", [])],
     )
     keyword_set = _set(original, ledger)
-    assert [item.query for item in keyword_set.requested] == ["a golden retriever"]
+    assert [item.query for item in keyword_set.requested] == ["A golden retriever"]
     assert keyword_set.requested[0].subject == "A golden retriever"
     assert keyword_set.cap_reasons == ()
 
@@ -224,11 +224,12 @@ def test_attack_uni_03_vietnamese_nfd_normalized_and_negation_enforced() -> None
             ("entity", _nfd("người lái"), []),
         ],
         negation_quotes={1: _nfd("không người lái")},
+        negative_items={2: _nfd("người lái")},
     )
     keyword_set = _set(original, ledger)
     # One clause (G5e, per planner item): the motorbike the removal does not cover stays
     # requested and the denied driver never is.
-    assert _queries(keyword_set) == [unicodedata.normalize("NFC", "xe máy")]
+    assert _queries(keyword_set) == [unicodedata.normalize("NFC", "Xe máy")]
     assert _reasons(keyword_set) == [("original", "negated")]
     denied = original_denied_texts(ledger, original=original, planner_settings=PLANNER)
     assert denied is not None and any(_nfd("lái") in text for text in denied)
@@ -288,7 +289,7 @@ def test_attack_neg_01_double_negation_fails_closed() -> None:
     # G5e: polarity is read per planner item. The model typed the double negation as its own
     # NEGATIVE item, which is never a keyword; the office it does not cover stays requested and the
     # second reader (judge migration file) decides, with no word read here.
-    assert _queries(keyword_set) == ["an office"] and keyword_set.cap_reasons == ()
+    assert _queries(keyword_set) == ["An office"] and keyword_set.cap_reasons == ()
 
 
 def test_attack_neg_02_prepositional_exclusion_except_bananas_excluded() -> None:
@@ -304,7 +305,7 @@ def test_attack_neg_02_prepositional_exclusion_except_bananas_excluded() -> None
         negation_quotes={2: "except bananas"},
     )
     keyword_set = _set(original, ledger)
-    assert _queries(keyword_set) == ["a fruit basket", "with all fruits"]
+    assert _queries(keyword_set) == ["A fruit basket", "with all fruits"]
     assert keyword_set.cap_reasons == ()
 
 
@@ -317,6 +318,7 @@ def test_attack_neg_03_temporal_negation_no_longer_excluded() -> None:
             ("entity", "headlights", []),
         ],
         negation_quotes={1: "that no longer has"},
+        negative_items={2: "headlights"},
     )
     keyword_set = _set(original, ledger, caller=_tags("entity:headlights, entity:road", "c"))
     assert "headlights" not in _queries(keyword_set)
@@ -346,7 +348,7 @@ def test_attack_neg_05_vietnamese_exclusion_tru_excludes_reference() -> None:
         negation_quotes={1: "trừ rượu"},
     )
     keyword_set = _set(original, ledger)
-    assert _queries(keyword_set) == ["bữa tiệc thịnh soạn"]
+    assert _queries(keyword_set) == ["Bữa tiệc thịnh soạn"]
     denied = original_denied_texts(ledger, original=original, planner_settings=PLANNER)
     assert denied is not None and "trừ rượu" in denied and "Bữa tiệc thịnh soạn" not in denied
 
@@ -360,7 +362,7 @@ def test_attack_neg_06_a_privative_suffix_is_no_cue_the_ledger_decides() -> None
     )
     caller = _tags("entity:sleeves, entity:shirt, entity:hat", "c")
     keyword_set = _set(original, ledger, caller=caller)
-    assert _queries(keyword_set, source="original") == ["a man", "in a sleeveless shirt"]
+    assert _queries(keyword_set, source="original") == ["A man", "in a sleeveless shirt"]
     assert original_denied_texts(ledger, original=original, planner_settings=PLANNER) == ()
 
 
@@ -382,11 +384,18 @@ def test_attack_qty_01_zero_cardinal_excludes_entity() -> None:
 
 def test_attack_qty_02_numeric_zero_excludes_entity() -> None:
     original, ledger = _prose(
-        "A highway with 0 cars.", [("entity", "A highway", []), ("entity", "with 0 cars", [])]
+        "A highway with 0 cars.",
+        [("entity", "A highway", []), ("entity", "with 0 cars", [])],
+        negative_items={1: "with 0 cars"},
     )
     keyword_set = _set(original, ledger)
-    # A digit zero is a numeral (structure): the entity that holds it is never requested.
-    assert all("0 cars" not in item.query for item in keyword_set.requested)
+    assert _queries(keyword_set) == ["A highway"]
+    assert _reasons(keyword_set) == [("original", "negated")]
+    # The same numeral is admitted when the model explicitly states affirmative polarity.
+    original, affirmative = _prose(
+        "A highway with 0 cars.", [("entity", "A highway", []), ("entity", "with 0 cars", [])]
+    )
+    assert _queries(_set(original, affirmative)) == ["A highway", "with 0 cars"]
 
 
 def test_attack_qty_03_pronoun_none_excludes_entity() -> None:
@@ -398,6 +407,7 @@ def test_attack_qty_03_pronoun_none_excludes_entity() -> None:
             ("entity", "glasses", []),
         ],
         negation_quotes={1: "None of the glasses"},
+        negative_items={2: "glasses"},
     )
     keyword_set = _set(original, ledger, caller=_tags("entity:glasses, entity:plates", "c"))
     assert "glasses" not in _queries(keyword_set)
@@ -412,10 +422,11 @@ def test_attack_qty_04_vietnamese_khong_co_excludes_cloud() -> None:
         "Bầu trời. Không có mây.",
         [("entity", "Bầu trời", []), ("negative", "Không có mây", [2]), ("entity", "mây", [])],
         negation_quotes={1: "Không có mây"},
+        negative_items={2: "mây"},
     )
     keyword_set = _set(original, ledger, caller=_tags("entity:mây, entity:bầu trời", "c"))
     assert "mây" not in _queries(keyword_set)
-    assert _queries(keyword_set, source="original") == ["bầu trời"]
+    assert _queries(keyword_set, source="original") == ["Bầu trời"]
     assert ("caller_enhanced", NEGATED_IN_ORIGINAL) in _reasons(keyword_set)
     assert _queries(keyword_set, source="caller_enhanced") == []
 
@@ -425,7 +436,7 @@ def test_attack_qty_05_vietnamese_indefinite_vs_zero_count() -> None:
         "Một con mèo trên ghế.",
         [("entity", "Một con mèo", []), ("relation", "trên ghế", [])],
     )
-    assert [item.query for item in _set(original, ledger).requested] == ["một con mèo"]
+    assert [item.query for item in _set(original, ledger).requested] == ["Một con mèo"]
     original, ledger = _prose(
         "Không một bóng người.",
         [("negative", "Không một bóng người", [])],
@@ -455,8 +466,8 @@ def _statuses(prompt: str, entities: Sequence[str], **updates: Any) -> list[str]
 
 # Class 4 moved to the model (decisions 576, 577, 589): no image noun, deixis, pronoun, ordinal
 # or relative-word list decides whether a text points at an image. The planner states it as
-# ``plain_noun_phrase: false`` or an ``image_index``; a numeral character of any script refuses
-# whatever the planner said. The model-field refusals themselves are in ``test_polarity_authority``.
+# ``plain_noun_phrase: false`` or an ``image_index``. Numeric names have no shape veto.
+# The model-field refusals themselves are in ``test_polarity_authority``.
 
 POINTERS = (
     "reference image",
@@ -504,10 +515,11 @@ def test_attack_idn_03_the_same_text_stated_plain_is_requested_no_list_reads_it(
     assert _statuses(text, [text], plain_noun_phrase=True) == ["request"]
 
 
-def test_attack_idn_03b_a_numeral_character_refuses_whatever_the_model_says() -> None:
-    texts = ("reference image 1", "image ٣", "photo २", "fig Ⅷ")
+def test_attack_idn_03b_numeric_names_follow_the_explicit_model_field() -> None:
+    texts = ("reference image 1", "image ٣", "photo २", "fig Ⅷ", "B52", "第3研究室")
     for text in texts:
-        assert _statuses(text, [text], plain_noun_phrase=True) == ["query_unsupported"], text
+        assert _statuses(text, [text], plain_noun_phrase=True) == ["request"], text
+        assert _statuses(text, [text], plain_noun_phrase=False) == ["query_unsupported"], text
 
 
 def test_v2_a_pointer_among_plain_entities_is_the_only_one_refused() -> None:
@@ -558,6 +570,7 @@ def test_attack_clr_01_caller_enhanced_negated_in_original_excluded() -> None:
             ("entity", "dog", []),
         ],
         negation_quotes={1: "Without a dog"},
+        negative_items={2: "dog"},
     )
     caller = _prose(
         "A sunny living room, golden table, small brown dog.",
@@ -573,7 +586,7 @@ def test_attack_clr_01_caller_enhanced_negated_in_original_excluded() -> None:
     # dog, so no extra of the caller's prompt is admitted at all.
     assert _queries(keyword_set, source="caller_enhanced") == []
     assert ("caller_enhanced", NEGATED_IN_ORIGINAL) in _reasons(keyword_set)
-    assert _queries(keyword_set, source="original") == ["a living room"]
+    assert _queries(keyword_set, source="original") == ["A living room"]
 
 
 def test_attack_clr_02_enhanced_requirement_id_collision_prevented() -> None:
@@ -690,8 +703,8 @@ def test_the_attack_table_has_31_rows_and_every_row_names_a_test() -> None:
     assert all(callable(globals().get(name)) for name in ATTACK_TABLE.values())
 
 
-# N1 (GEN-RETRIEVAL a2 re-review): the ledger's negative scope and dependency paths, not
-# shared segments, decide what a caller keyword may not name.
+# N1: explicit per-item model polarity determines negative scope independently of shared
+# segments, quote overlap and participant paths.
 
 
 def test_n1_a_bystander_in_a_negated_sentence_is_not_denied_to_the_caller() -> None:
@@ -703,6 +716,7 @@ def test_n1_a_bystander_in_a_negated_sentence_is_not_denied_to_the_caller() -> N
             ("entity", "microwave", []),
         ],
         negation_quotes={1: "with no microwave"},
+        negative_items={2: "microwave"},
     )
     denied = original_denied_texts(ledger, original=original, planner_settings=PLANNER)
     # G5e: polarity is read per planner item, so the kitchen of the same clause is a bystander
@@ -713,7 +727,7 @@ def test_n1_a_bystander_in_a_negated_sentence_is_not_denied_to_the_caller() -> N
     # The original denies the microwave, so no extra of the caller's prompt is admitted; the
     # kitchen the removal does not cover stays requested from the original.
     assert _queries(keyword_set, source="caller_enhanced") == []
-    assert _queries(keyword_set, source="original") == ["a kitchen"]
+    assert _queries(keyword_set, source="original") == ["A kitchen"]
 
 
 def test_n1_a_function_word_never_makes_texts_overlap() -> None:
@@ -737,7 +751,7 @@ def test_n1_a_denial_the_planner_mislabelled_as_an_entity_is_left_to_the_second_
     )
     assert original_denied_texts(ledger, original=original, planner_settings=PLANNER) == ()
     keyword_set = _set(original, ledger)
-    assert _queries(keyword_set, source="original") == ["a room", "with no dog"]
+    assert _queries(keyword_set, source="original") == ["A room", "with no dog"]
 
 
 @pytest.mark.parametrize(
@@ -782,14 +796,14 @@ def test_n1_the_a2_f1_forms_stay_blocked(original_tags: str) -> None:
     assert _queries(keyword_set) == ["table"]
 
 
-# Hypothesis property: no entity in the negative scope (or on a dependency path from a
-# NEGATIVE requirement) is ever admitted. The oracle recomputes the paths independently.
+# Hypothesis property: model-stated negative entities are excluded independently of
+# dependency structure. The oracle is authored model fields, never prose or reachability.
 
 _WORDS = ("Cat", "Dog", "Hat", "Lake", "Kettle", "Rocket", "Lamp", "Bench")
 
 
 @st.composite
-def _graphs(draw: st.DrawFn) -> tuple[list[str], list[Item], dict[int, str]]:
+def _graphs(draw: st.DrawFn) -> tuple[list[str], list[Item], dict[int, str], dict[int, str]]:
     # One sentence (one segment), one word per requirement; dependent kinds bind entities
     # of the same segment, as the v3 planner contract requires.
     size = draw(st.integers(min_value=2, max_value=6))
@@ -817,29 +831,19 @@ def _graphs(draw: st.DrawFn) -> tuple[list[str], list[Item], dict[int, str]]:
         items.append((kind, words[index], depends))
         if kind == "negative":
             quotes[index] = quote_values[index]
-    return words, items, quotes
-
-
-def _reachable(ledger: RequirementLedger) -> set[str]:
-    by_id = {item.id: item for item in ledger.requirements}
-    seen: set[str] = set()
-    stack = [item.id for item in ledger.requirements if item.kind is RequirementKind.NEGATIVE]
-    while stack:
-        current = stack.pop()
-        if current not in seen:
-            seen.add(current)
-            stack.extend(by_id[current].depends_on)
-    return seen
+    negative_entities = {index: words[index] for index in entities if draw(st.booleans())}
+    return words, items, quotes, negative_entities
 
 
 @given(_graphs())
 def test_no_entity_in_the_negative_scope_is_ever_admitted_property(
-    graph: tuple[list[str], list[Item], dict[int, str]],
+    graph: tuple[list[str], list[Item], dict[int, str], dict[int, str]],
 ) -> None:
-    words, items, quotes = graph
-    original, ledger = _prose(" ".join(words) + ".", items, negation_quotes=quotes)
+    words, items, quotes, negative_entities = graph
+    original, ledger = _prose(
+        " ".join(words) + ".", items, negation_quotes=quotes, negative_items=negative_entities
+    )
     scope = generation_negative_scope(ledger, original=original, planner_settings=PLANNER)
-    paths = _reachable(ledger)
     extraction = extract_generation_keywords(
         ledger,
         original=original,
@@ -849,12 +853,9 @@ def test_no_entity_in_the_negative_scope_is_ever_admitted_property(
     )
     admitted = {item.requirement_id for item in extraction.candidates}
     assert not admitted & scope
-    assert not admitted & paths
-    # Everything reachable from a NEGATIVE is denied to a caller keyword too.
     denied = original_denied_texts(ledger, original=original, planner_settings=PLANNER)
     assert denied is not None
-    by_id = {item.id: item.text for item in ledger.requirements}
-    assert {by_id[item] for item in paths} <= set(denied)
+    assert set(denied) == set(quotes.values()) | set(negative_entities.values())
 
 
 def _plain(text: str) -> str:
@@ -961,10 +962,7 @@ def test_v1_a_prose_denial_blocks_the_unaccented_caller_spelling() -> None:
 # F5 (a1 review): the NEGATIVE-span overlap denial and the joined-query denial reason.
 
 
-def test_a_requirement_overlapping_a_negative_span_is_denied_to_the_caller() -> None:
-    # "A room with" overlaps the NEGATIVE "with no dog" without being on its path, and
-    # the cue is accounted for (so the sentence is not denied wholesale): only the
-    # overlap rule denies it.
+def test_overlapping_quotes_do_not_override_an_affirmative_model_field() -> None:
     original, ledger = _prose(
         "A room with no dog.",
         [
@@ -973,10 +971,12 @@ def test_a_requirement_overlapping_a_negative_span_is_denied_to_the_caller() -> 
             ("entity", "dog", []),
         ],
         negation_quotes={1: "with no dog"},
+        negative_items={2: "dog"},
     )
     denied = original_denied_texts(ledger, original=original, planner_settings=PLANNER)
-    assert denied is not None and "A room with" in denied
+    assert denied is not None and set(denied) == {"with no dog", "dog"}
     keyword_set = _set(original, ledger, caller=_tags("entity:room, entity:bird", "c"))
+    assert _queries(keyword_set, source="original") == ["A room with"]
     assert _queries(keyword_set, source="caller_enhanced") == []
 
 
@@ -1000,7 +1000,7 @@ def test_the_correction_path_needs_a_checked_planner_item() -> None:
     # No word table is read (decisions 576, 577): a caller-typed tag earns no reference
     # authority without a second reader, so neither keyword is requested on this path.
     assert [item.query for item in correction.requested] == []
-    assert [item.reason for item in correction.excluded] == ["negation_scope_unproven"] * 2
+    assert correction.failure == "negation_scope_unproven" and correction.excluded == ()
     assert subject_is_safe("golden retriever") and subject_is_safe("cat")
     generation = extract_generation_keywords(
         ledger,
@@ -1009,7 +1009,7 @@ def test_the_correction_path_needs_a_checked_planner_item() -> None:
         gate=GATE,
         max_keywords=4,
     )
-    assert [item.query for item in generation.requested] == ["golden retriever", "cat"]
+    assert generation.failure == "ledger_untrusted" and generation.requested == ()
 
 
 # Configuration: the configured gate limits reach the extraction.

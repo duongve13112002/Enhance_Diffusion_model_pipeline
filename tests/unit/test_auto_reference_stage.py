@@ -36,6 +36,7 @@ from image_correction.correction_gate import (
     PreEditorOutcome,
     PreEditorStatus,
     RequirementAuditCoordinator,
+    _validate_auto_reference_binding,
 )
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.observation_audit import EditProposal, ObservationVerdict, assemble_audit_plan
@@ -123,6 +124,22 @@ def _request(**updates: Any) -> CorrectionRequest:
     return CorrectionRequest(**values)
 
 
+def _served_ledger(original, enhanced=None):
+    """A complete model reply from explicit fixture annotations and a named producer."""
+    ledger = annotated_model_ledger(original, enhanced)
+    ledger = ledger.model_copy(
+        update={
+            "requirements": tuple(
+                item.model_copy(
+                    update={"source": item.source.model_copy(update={"provider_id": "local"})}
+                )
+                for item in ledger.requirements
+            )
+        }
+    )
+    return stated_ledger(ledger)
+
+
 def _ledger(
     text: str = "entity:hat, entity:cat", *, stated: bool = True
 ) -> tuple[Any, RequirementLedger]:
@@ -132,8 +149,7 @@ def _ledger(
         raw_content=text,
         declared_format=PromptFormat.TAGS,
     )
-    ledger = annotated_model_ledger(original)
-    return original, stated_ledger(ledger) if stated else ledger
+    return original, _served_ledger(original) if stated else annotated_model_ledger(original)
 
 
 def _source(root: Path, *, under_runs: bool = True) -> LocalImageAttachment:
@@ -247,6 +263,7 @@ def test_mismatch_trigger_audits_matched_keywords_and_records_the_bundle(tmp_pat
     harness = Harness(tmp_path, ledger)
     result = _run(harness, ledger, original, _source(tmp_path))
     evidence = result.evidence
+    assert [item.detail for item in evidence.keywords] == [None, None]
     assert [(item.keyword_id, item.query, item.resolution) for item in evidence.keywords] == [
         ("K1", "hat", "matched"),
         ("K2", "cat", "no_match_above_threshold"),
@@ -306,7 +323,7 @@ def test_unproven_negation_scope_retrieves_nothing(tmp_path: Path) -> None:
     evidence = _run(harness, ledger, original, _source(tmp_path)).evidence
     # Every keyword is excluded one by one (no whole-prompt cue scan any more): the job is capped
     # and no client is built, so nothing is retrieved.
-    assert evidence.retrieval_failure is None
+    assert evidence.retrieval_failure == "negation_scope_unproven"
     assert evidence.cap_reasons == ("auto_reference_negation_scope_unproven",)
     assert harness.factory_calls == 0
 
@@ -390,7 +407,7 @@ def test_stage_requires_auto_mode_and_a_positive_source_bound(tmp_path: Path) ->
 
 def _gate_stage(tmp_path: Path, *, trigger: str = "on_vlm_mismatch", raw: float = 0.9) -> Harness:
     invocation = _gate_invocation(tmp_path)
-    ledger = stated_ledger(annotated_model_ledger(invocation.planning.original_prompt))
+    ledger = _served_ledger(invocation.planning.original_prompt)
     harness = Harness.__new__(Harness)
     requirement = ledger.requirements[0].id
     harness.built = build_bundle(
@@ -415,21 +432,31 @@ def _gate_stage(tmp_path: Path, *, trigger: str = "on_vlm_mismatch", raw: float 
 
 
 class _ServedPlanner(RequirementPlannerService):
-    """Labelled double of what the served planner returns for a natural-language prompt: the
-    ledger carries a checked planner item per requirement (``stated_ledger``). The structured
-    tag ledger of the real service is caller-typed and earns no automatic reference authority."""
+    """A labelled model reply, bound from explicit annotations by the real planner binder."""
 
     def __init__(self, inner: RequirementPlannerService) -> None:
         self._inner = inner
 
     async def plan(self, invocation: RequirementPlanningInvocation) -> RequirementPlanningResult:
         result = await self._inner.plan(invocation)
-        return result.model_copy(update={"ledger": stated_ledger(result.ledger)})
+        ledger = _served_ledger(invocation.original_prompt, invocation.enhanced_prompt)
+        assert ledger.status.value == "complete"
+        return result.model_copy(
+            update={"ledger": ledger, "decision": type(result.decision).COMPLETE}
+        )
 
 
 def _gated(auditor: ScriptedAuditor, stage: AutoReferenceStage) -> RequirementAuditCoordinator:
+    class BoundCoordinator(RequirementAuditCoordinator):
+        async def run(self, invocation, **kwargs):
+            with reading_job(
+                invocation.request.original_prompt,
+                allow_cloud=invocation.request.policy.allow_cloud is True,
+            ):
+                return await super().run(invocation, **kwargs)
+
     base = _coordinator(auditor)
-    return RequirementAuditCoordinator(
+    return BoundCoordinator(
         planner=_ServedPlanner(base._planner), auditor=auditor, auto_references=stage
     )
 
@@ -569,7 +596,8 @@ async def test_forged_automatic_evidence_cannot_reach_the_composer(tmp_path: Pat
     assert bundle is not None and bundle.auto_references is not None
     evidence = bundle.auto_references
     keyword = evidence.keywords[0]
-    gate = GatedReviewedCorrectionComposer(RecordingComposer())
+    composer = RecordingComposer()
+    gate = GatedReviewedCorrectionComposer(composer)
     forged = (
         (evidence.model_copy(update={"ledger_sha256": "f" * 64}), "another ledger"),
         (
@@ -587,11 +615,14 @@ async def test_forged_automatic_evidence_cannot_reach_the_composer(tmp_path: Pat
     )
     for item, message in forged:
         with pytest.raises(ValueError, match=message):
+            _validate_auto_reference_binding(item, bundle.ledger, bundle.audit_plan)
+        with pytest.raises(ValueError, match=message):
             gate.compose(
                 "execution-1",
                 bundle=bundle.model_copy(update={"auto_references": item}),
                 request=replace(_reviewed_request(bundle), source_bytes=SOURCE_PNG),
             )
+    assert composer.calls == 0
 
 
 @pytest.mark.asyncio
@@ -678,7 +709,7 @@ async def test_runtime_persists_the_exact_bundle_and_blobs_before_the_evidence(
             invocation.audit, source_image=replace(invocation.audit.source_image, path=source_path)
         ),
     )
-    ledger = stated_ledger(annotated_model_ledger(invocation.planning.original_prompt))
+    ledger = _served_ledger(invocation.planning.original_prompt)
     built = build_bundle(
         [(ledger.requirements[0].id, "cat", [Ref("cat-1"), Ref("cat-2", raw=0.8)])],
         job_id="runtime-job",
@@ -693,6 +724,7 @@ async def test_runtime_persists_the_exact_bundle_and_blobs_before_the_evidence(
         project_root=project_tmp,
         max_source_bytes=1_000_000,
         clock=lambda: NOW,
+        model_text_reader=clear_reader(),
     )
     # Test-only wiring: the composed runtime's coordinator gains the stage.
     runtime._requirements.coordinator._auto_references = stage

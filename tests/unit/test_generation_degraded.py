@@ -49,6 +49,7 @@ from image_correction.generation_pipeline import (
 )
 from image_correction.generation_planning import is_trusted_generation_ledger, planner_evidence
 from image_correction.image_generation import GenerationError
+from image_correction.language_fields import CountReading
 from image_correction.prompt_enhancement import (
     _LOCAL_MODEL_FAILURE_REASONS,
     ENHANCEMENT_OVERRUN_REASONS,
@@ -60,12 +61,14 @@ from image_correction.qwen_client import QwenClientError
 from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
 from image_correction.requirement_planner import PlannerProviderError
 from image_correction.visual_verifier import VisualVerifierError
+from tests.support.field_readings import fielded_ledger
 from tests.unit.auto_reference_doubles import NOW
 from tests.unit.claude_fixtures import message
 from tests.unit.generation_acceptance_doubles import (
     PROMPT_TAGS,
     UNCLEAR,
     ScriptedTransport,
+    count_ledger,
     png_bytes,
 )
 from tests.unit.generation_pipeline_doubles import ScriptedStages, build_store, make_service
@@ -651,10 +654,26 @@ async def test_e4_a_count_reseed_job_over_a_real_spent_budget_makes_no_cloud_cal
     profile = reseed_settings({"max_rounds": 2, "deadline_share": 1.0}, deadlines=RESEED_SHORT)
     scripted = ScriptedStages(profile, transport=count_miss_or_doubt())
     scripted.escalation_factory = lambda: escalation
-    job, scripted = await reseed_run(
-        tmp_path / "jobs", profile, scripted.transport, stages=scripted, allow_cloud=True
+    prompt, ledger = count_ledger()
+    count = next(item for item in ledger.requirements if item.kind.value == "count")
+    ledger = fielded_ledger(
+        ledger,
+        ("en",),
+        readings={count.id: CountReading("total", 2, None, "single", False, "horses")},
+        max_quote_characters=64,
     )
-    assert len(reseed_accepted(scripted)) == 3  # the first check and both reseed rounds ran
+    job, scripted = await reseed_run(
+        tmp_path / "jobs",
+        profile,
+        scripted.transport,
+        stages=scripted,
+        allow_cloud=True,
+        source=(prompt, ledger),
+    )
+    assert len(reseed_accepted(scripted)) == 3, (
+        job.record.get("count_reseed"),
+        job.record.get("ranking"),
+    )  # the first check and both reseed rounds ran
     contexts = scripted.calls["accept"]
     assert [item.may_escalate for item in contexts] == [True, False, False]
     assert claude.calls == []

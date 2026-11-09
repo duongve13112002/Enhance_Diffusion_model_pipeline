@@ -87,8 +87,7 @@ def test_an_affirmative_segment_of_a_listed_identity_may_earn_a_keyword(
     assert decisions and all(polarity_ok(decision) for decision in decisions.values()), language
     keyword_set = _keyword_set(prompt, entity, other)
     assert keyword_set.excluded == (), language
-    # A mixed-script query stays unsupported by the surface gate (structure, not polarity).
-    assert len(keyword_set.requested) == (0 if language == "mixed" else 1), language
+    assert len(keyword_set.requested) == 1, language
 
 
 # (language, prompt, entity excerpt, negation excerpt): the model states the removal on a second
@@ -150,7 +149,8 @@ def test_no_record_means_no_decision_and_every_entity_is_excluded_unproven() -> 
         max_keywords=4,
     )
     assert extraction.candidates == ()
-    assert {item.reason for item in extraction.excluded} == {"negation_scope_unproven"}
+    assert extraction.failure == "negation_scope_unproven"
+    assert extraction.excluded == ()
 
 
 def test_mode_off_or_an_unlisted_identity_grants_nothing() -> None:
@@ -277,10 +277,10 @@ def _judge(
 
 def test_the_judge_keeps_what_it_affirms_and_excludes_what_it_negates_in_one_call() -> None:
     prompt, keyword_set = _two_keywords()
-    double = JudgeDouble(lambda text: "negated" if "lamp" in text else "affirmed")
+    double = JudgeDouble({"N1": "affirmed", "N2": "negated"})
     after, record = _judge(_runtime(double), prompt, keyword_set)
     assert double.calls == 1
-    assert [item.query for item in after.requested] == ["a cat"]
+    assert [item.query for item in after.requested] == ["A cat"]
     assert {item.reason for item in after.excluded} == {"negated_by_judge"}
     assert record["ledger_mode"] == TRUSTED_JUDGE_MODE and record["judge"]["calls"] == 1
     assert record["judge"]["unknown_policy"] == "exclude"
@@ -300,7 +300,7 @@ def test_without_a_reader_nothing_is_asked_and_every_keyword_is_excluded_and_rep
     mode: str, reader: str
 ) -> None:
     prompt, keyword_set = _two_keywords()
-    double = JudgeDouble({"a cat": "affirmed"})
+    double = JudgeDouble({"N1": "affirmed"})
     after, record = _judge(_runtime(double, mode=mode, reader=reader), prompt, keyword_set)
     assert double.calls == 0 and after.requested == ()
     assert {item.reason for item in after.excluded} == {"negation_scope_unproven"}
@@ -331,7 +331,7 @@ def test_a_caller_enhanced_keyword_is_read_in_the_same_single_call_with_its_prom
     )
     sources = [item.source for item in keyword_set.requested]
     assert sources == ["original", "caller_enhanced"]
-    double = JudgeDouble(lambda text: "affirmed")
+    double = JudgeDouble({"N1": "affirmed", "N2": "affirmed"})
     after, _ = _judge(_runtime(double), prompt, keyword_set, enhanced=enhanced_text)
     assert double.calls == 1
     seen = double.payloads[0]
@@ -355,7 +355,7 @@ def test_a_caller_enhanced_keyword_without_its_prompt_is_a_failed_call_not_an_ad
         settings=retrieval_settings(**ENHANCED_OPTION),
         enhanced=EnhancedKeywordPlan("caller_enhanced", 1, caller_ledger, caller_envelope),
     )
-    double = JudgeDouble(lambda text: "affirmed")
+    double = JudgeDouble({"N1": "affirmed", "N2": "affirmed"})
     outcome = judge_segments(
         keyword_set,
         prompt=prompt,
@@ -374,7 +374,7 @@ def test_a_caller_enhanced_keyword_without_its_prompt_is_a_failed_call_not_an_ad
 
 def test_the_judge_payload_of_a_request_without_a_caller_prompt_carries_none() -> None:
     prompt, keyword_set = _two_keywords()
-    double = JudgeDouble(lambda text: "affirmed")
+    double = JudgeDouble({"N1": "affirmed", "N2": "affirmed"})
     _judge(_runtime(double), prompt, keyword_set, enhanced="ignored: no keyword reads it")
     assert "caller_prompt_text" not in double.payloads[0]
     digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
@@ -384,6 +384,6 @@ def test_the_judge_payload_of_a_request_without_a_caller_prompt_carries_none() -
 def test_a_keyword_set_without_a_requested_keyword_asks_nothing() -> None:
     prompt, keyword_set = _two_keywords()
     empty = replace(keyword_set, keywords=())
-    double = JudgeDouble(lambda text: "affirmed")
+    double = JudgeDouble({"N1": "affirmed", "N2": "affirmed"})
     after, record = _judge(_runtime(double), prompt, empty)
     assert double.calls == 0 and after.requested == () and record["asked"] == 0

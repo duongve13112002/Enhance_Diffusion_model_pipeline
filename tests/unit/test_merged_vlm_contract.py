@@ -646,7 +646,8 @@ def test_the_prompt_contract_mirrors_the_code_owned_template() -> None:
     expected = hashlib.sha256(
         f"{contract.MERGED_VLM_TEMPLATE_ID}\0{contract._SYSTEM_WITH_PLAN}\0"
         f"{contract._SYSTEM_WITHOUT_PLAN}\0{contract.MERGED_PLANNER_WIRE_REVISION}\0"
-        f"{contract._PLANNER_SYSTEM_TEXT}\0{contract._render_illustrations()}".encode()
+        f"{contract._PLANNER_SYSTEM_TEXT}\0{contract._render_illustrations()}\0"
+        f"{contract._PLANNER_SCHEMA_TOKEN}\0{contract._MERGED_PLAN_SCHEMA_PATH}".encode()
     ).hexdigest()
     assert expected == contract.MERGED_VLM_TEMPLATE_SHA256
     assert "MERGED_VLM_V01" in (ROOT / "prompts" / "README.md").read_text(encoding="utf-8")
@@ -894,6 +895,20 @@ def test_the_merged_planner_rules_do_not_contradict_the_merged_contract() -> Non
     # A change of the shared planner text is noticed, never silently skipped.
     with pytest.raises(RuntimeError, match="planner system text changed"):
         contract._merged_planner_rules(planner.system_text.replace("contract_version 3", "x"))
+
+
+@pytest.mark.parametrize("language_fields", [False, True])
+def test_every_shipped_schema_reference_is_projected_without_rewriting_user_text(
+    language_fields: bool,
+) -> None:
+    text = "OUTPUT_SCHEMA 第3研究室 cafe\u0301 B52"
+    req = dataclasses.replace(request(text=text), language_fields=language_fields)
+    rendered = render_merged_request(req)
+    payload = json.loads(rendered.user_text)
+    assert payload["prompt"] == text and payload["original_prompt"] == text
+    assert payload["prompt_sha256"] == hashlib.sha256(text.encode()).hexdigest()
+    assert "OUTPUT_SCHEMA" not in rendered.system_text
+    assert "output_schema.properties.plan" in rendered.system_text
 
 
 TEXT_ALPHABET = st.sampled_from(

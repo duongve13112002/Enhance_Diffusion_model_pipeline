@@ -44,6 +44,7 @@ from tests.unit.test_generation_retrieval import (
     PLANNER,
     Service,
     _client,
+    _tags,
     retrieval_settings,
 )
 from tests.unit.test_generation_retrieval_attacks import _prose
@@ -125,6 +126,32 @@ async def test_the_generation_flow_still_judges_only_the_sent_references(tmp_pat
 # --- items 4 and 5: the place label under negation and concept kinds -----------------------------
 
 
+class PlaceStages(ScriptedStages):
+    """Expose a fixture setup failure before testing the place annotation."""
+
+    def retrieve(self, *args, **kwargs):
+        try:
+            outcome = super().retrieve(*args, **kwargs)
+            context, plan = args
+            assert (
+                outcome.bundle.job_id,
+                outcome.bundle.original_prompt_sha256,
+                outcome.bundle.ledger_sha256,
+            ) == (
+                context.job_id,
+                plan.ledger.original_prompt_sha256,
+                plan.keyword_set.ledger_sha256,
+            )
+            assert outcome.bundle.retrieval_failure is None, (
+                outcome.bundle.retrieval_failure,
+                outcome.bundle.cap_reasons,
+            )
+            return outcome
+        except Exception as error:
+            self.fixture_retrieval_errors.append((type(error).__name__, str(error)))
+            raise
+
+
 def place_job(
     text: str,
     items: Any,
@@ -152,7 +179,8 @@ def place_job(
     )
     entity = keyword_set.keywords[0].requirement_id
     knowledge = Service({entity: [Ref("place-1", raw=0.9, concept_kind=kind, **GUIDE)]})
-    stages = ScriptedStages(settings, retrieval_client_factory=lambda: _client(knowledge))
+    stages = PlaceStages(settings, retrieval_client_factory=lambda: _client(knowledge))
+    stages.fixture_retrieval_errors = []
     stages.reference_family = "qwen_image"
     stages.plan_text = text
     stages.denied = denied
@@ -165,6 +193,11 @@ async def run_place(tmp_path: Path, text: str, items: Any, **fields: Any) -> Any
     service, _, _ = dated(tmp_path, settings, stages, corrector=StubCorrector())
     job = await finish(service, GenerationSubmission(text, n=1))
     await service.aclose()
+    assert stages.fixture_retrieval_errors == []
+    assert job.record.get("retrieval", {}).get("status") != "unavailable", (
+        job.record.get("retrieval"),
+        stages.calls,
+    )
     return job
 
 
@@ -183,6 +216,10 @@ async def test_a_landmark_in_a_negative_requirement_is_not_named(tmp_path: Path)
 @pytest.mark.asyncio
 async def test_a_raw_landmark_name_cannot_replace_a_missing_model_field(tmp_path: Path) -> None:
     job = await run_place(tmp_path, NAMED, NAMED_ITEMS)
+    assert job.record.get("retrieval", {}).get("status") != "unavailable", job.record.get(
+        "retrieval"
+    )
+    assert "place_identity" in job.record, job.record
     document = job.record["place_identity"]
     assert document["label"] == "place_identity_unverified" and document["named_by"] is None
     assert "place_identity_unverified" in job.record["caps"]
@@ -262,6 +299,12 @@ async def test_a_kind_alone_makes_a_place_reference_without_a_configured_role(
 
 async def crashed_with_user_reference(tmp_path: Path) -> tuple[Any, Any, ScriptedStages]:
     settings, stages, _sizes = _resume_setup("qwen_image")
+    original, ledger = _tags(stages.plan_text)
+    keywords = build_generation_keyword_set(
+        ledger, original=original, planner_settings=PLANNER, settings=settings.retrieval
+    )
+    assert keywords.requested and keywords.failure is None
+    stages.plan_override = PlanOutcome(ledger, keywords, "qwen", "qwen-planner")
     submission = GenerationSubmission(
         stages.plan_text, n=4, seed=7, user_references=(image(USER, "mine"),)
     )

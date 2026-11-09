@@ -52,8 +52,11 @@ def _extract(
     gate: KeywordGate = GATE,
     *,
     negation_quotes: dict[int, str] | None = None,
+    negative_items: dict[int, str] | None = None,
 ) -> Extracted:
-    original, ledger = _prose(text, items, negation_quotes=negation_quotes)
+    original, ledger = _prose(
+        text, items, negation_quotes=negation_quotes, negative_items=negative_items
+    )
     extraction = extract_generation_keywords(
         ledger,
         original=original,
@@ -95,6 +98,7 @@ def test_a_bystander_beside_a_bound_negative_is_requested() -> None:
         "A dog. No hat.",
         [("entity", "A dog", []), ("negative", "No hat", [2]), ("entity", "hat", [])],
         negation_quotes={1: "No hat"},
+        negative_items={2: "hat"},
     )
     assert _requested(extraction, by_id) == ["A dog"]
     assert _excluded(extraction, by_id) == [("hat", "negated")]
@@ -111,6 +115,7 @@ def test_an_entity_beside_a_bound_negative_in_the_same_clause_is_requested() -> 
             ("entity", "a clasp", []),
         ],
         negation_quotes={1: "without a clasp"},
+        negative_items={2: "a clasp"},
     )
     assert _requested(extraction, by_id) == ["Drop earrings"]
     assert ("a clasp", "negated") in _excluded(extraction, by_id)
@@ -122,6 +127,7 @@ def test_a_typed_negative_wins_over_an_entity_on_the_same_words() -> None:
         "Drop the earrings.",
         [("negative", "Drop", [1]), ("entity", "Drop the earrings", [])],
         negation_quotes={0: "Drop"},
+        negative_items={1: "Drop the earrings"},
     )
     assert _requested(extraction, by_id) == []
     scope = generation_negative_scope(ledger, original=original, planner_settings=PLANNER)
@@ -138,6 +144,7 @@ def test_a_negative_short_of_its_segment_end_denies_only_the_item_it_covers() ->
             ("entity", "or scarf", []),
         ],
         negation_quotes={1: "no hat"},
+        negative_items={2: "hat"},
     )
     # Per planner item (G5e): the removal covers "no hat" only. The dog and the scarf it does not
     # cover stay requested, and the second reader is the one that can still deny "or scarf" (the
@@ -174,9 +181,9 @@ def test_an_entity_holding_a_former_cue_word_is_judged_never_matched(
 ) -> None:
     keyword_set = _entity_keyword_set(prompt, entity, other)
     assert len(keyword_set.requested) == 1 and keyword_set.excluded == ()
-    kept, _ = _judge(_runtime(JudgeDouble(lambda text: "affirmed")), prompt, keyword_set)
+    kept, _ = _judge(_runtime(JudgeDouble({"N1": "affirmed"})), prompt, keyword_set)
     assert len(kept.requested) == 1
-    gone, _ = _judge(_runtime(JudgeDouble(lambda text: "negated")), prompt, keyword_set)
+    gone, _ = _judge(_runtime(JudgeDouble({"N1": "negated"})), prompt, keyword_set)
     assert gone.requested == ()
     assert {item.reason for item in gone.excluded} == {"negated_by_judge"}
 
@@ -231,7 +238,7 @@ def test_a_cat_without_a_hat_mistyped_as_one_entity_reaches_the_judge_which_excl
         planner_settings=PLANNER,
         settings=retrieval_settings(),
     )
-    gone, _ = _judge(_runtime(JudgeDouble(lambda text: "negated")), prompt, keyword_set)
+    gone, _ = _judge(_runtime(JudgeDouble({"N1": "negated"})), prompt, keyword_set)
     assert gone.requested == ()
     untrusted = ledger.model_copy(update={"coverage_verdict": CoverageVerdict.NEEDS_REVIEW})
     refused = extract_generation_keywords(
