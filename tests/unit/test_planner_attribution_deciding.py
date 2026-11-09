@@ -40,12 +40,10 @@ from image_correction.requirement_planner import PlannerProviderKind, merged_rev
 from tests.unit.claude_fixtures import message
 from tests.unit.test_claude_escalation import (
     PLAN_JOB,
-    dropped_negation_payload,
     plain,
     planner_service,
 )
 from tests.unit.test_haiku_escalation import (
-    MISSING_COUNT,
     RETYPED_NEGATIVE,
     plan,
     repair_controller,
@@ -54,9 +52,22 @@ from tests.unit.test_haiku_escalation import (
 from tests.unit.test_planner_attribution_precedence import _short_service, _SlowRepairEscalation
 from tests.unit.test_requirement_planner import ScriptedProvider, valid_payload
 
-CATCH_ALL = valid_payload(complete=False)
-# An excerpt the prompt does not contain: the segment is left uncovered (a different blocking code).
-UNCOVERED = valid_payload(bad_source=True)
+# Explicit synthetic model declarations isolate two different refusal causes.
+_non_atomic = json.loads(valid_payload(complete=False))
+_non_atomic["coverage_complete"] = True
+_non_atomic["non_visual"] = [{"segment": 0, "excerpt": "A"}]
+CATCH_ALL = json.dumps(_non_atomic)
+_uncovered = json.loads(valid_payload())
+_uncovered["coverage_complete"] = False
+UNCOVERED = json.dumps(_uncovered)
+_retyped = json.loads(RETYPED_NEGATIVE)
+_retyped["contract_version"] = "3"
+_retyped["coverage_complete"] = True
+_retyped["requirements"][0]["atomic"] = True
+_retyped["requirements"][1].update(atomic=True, depends_on=[0])
+_retyped["requirements"][2].update(atomic=True, depends_on=[])
+_retyped["requirements"][3].update(atomic=True, depends_on=[])
+REPAIRED_RETYPE = json.dumps(_retyped)
 
 RECORD_KEYS = {
     "planner_provider",
@@ -136,16 +147,20 @@ async def test_the_escalation_repair_replaces_the_fallback_reason(tmp_path: Path
 async def test_an_escalation_with_untrusted_coverage_is_attributed_to_claude(
     tmp_path: Path,
 ) -> None:
-    controller, _, _ = repair_controller(tmp_path, message(MISSING_COUNT), repair_attempts=0)
+    controller, _, _ = repair_controller(tmp_path, message(UNCOVERED), repair_attempts=0)
     result, _ = await plan(controller, [CATCH_ALL, CATCH_ALL])
     record = record_of(result)
-    assert record["planner_provider"] == "claude_haiku"
+    assert record["planner_provider"] == "local"
     assert (record["untrusted_reason"], record["untrusted_cause"]) == (
-        "coverage_not_trusted",
+        "planner_segment_uncovered",
         "model",
     )
     assert (record["deciding_attempt"], record["deciding_scope"]) == (2, "escalation")
-    assert record["standing_ledger"] is None
+    assert record["standing_ledger"] == {
+        "provider": "local",
+        "reason": "planner_segment_not_atomic",
+        "cause": "model",
+    }
 
 
 @pytest.mark.asyncio
@@ -153,13 +168,13 @@ async def test_a_budget_refusal_keeps_the_standing_local_reason(tmp_path: Path) 
     controller, store, _ = repair_controller(tmp_path, message(valid_payload()))
     for index in range(3):
         reserve(store, f"spent-{index}", job=PLAN_JOB)
-    result, _ = await plan(controller, [dropped_negation_payload(), dropped_negation_payload()])
+    result, _ = await plan(controller, [UNCOVERED, UNCOVERED])
     record = record_of(result)
     assert record["untrusted_reason"] == "escalation_budget_exhausted"
     assert record["untrusted_cause"] == "prompt_or_system"
     assert record["standing_ledger"] == {
         "provider": "local",
-        "reason": "coverage_not_trusted",
+        "reason": "planner_segment_uncovered",
         "cause": "model",
     }
     last = planner_evidence(result.ledger)["attempts"][-1]
@@ -169,9 +184,7 @@ async def test_a_budget_refusal_keeps_the_standing_local_reason(tmp_path: Path) 
 
 @pytest.mark.asyncio
 async def test_a_repair_that_drops_a_requirement_decides_with_its_own_code(tmp_path: Path) -> None:
-    controller, _, _ = repair_controller(
-        tmp_path, message(MISSING_COUNT), message(RETYPED_NEGATIVE)
-    )
+    controller, _, _ = repair_controller(tmp_path, message(UNCOVERED), message(REPAIRED_RETYPE))
     result, _ = await plan(controller)
     record = record_of(result)
     assert record["untrusted_reason"] == "planner_repair_dropped_requirement"

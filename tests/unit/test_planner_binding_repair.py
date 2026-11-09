@@ -127,11 +127,6 @@ def test_the_binding_labels_are_repairable_except_the_version_gate() -> None:
             "binding_target_kind",
             "requirements[2]: depends_on lists an item that is not an entity (position 1)",
         ),
-        (
-            [_item("entity", "fox"), _item("count", "two", segment=1, depends_on=[0])],
-            "binding_segment",
-            "requirements[1]: depends_on lists an item of another segment (position 0)",
-        ),
     ],
 )
 def test_a_binding_refusal_is_repairable_and_names_the_item_by_position(
@@ -147,6 +142,19 @@ def test_a_binding_refusal_is_repairable_and_names_the_item_by_position(
     # target-kind rule, and the repair is told every rule the reply breaks.
     problems = planner_field_problems_of_text(json.dumps(reply), 1_000_000)
     assert problems and problems[0] == problem
+
+
+def test_an_explicit_cross_segment_participant_is_valid_without_a_repair():
+    payload = RequirementPlannerPayload.model_validate(
+        _reply(
+            [
+                _item("entity", "fox", atomic=True),
+                _item("count", "two", segment=1, depends_on=[0], atomic=True),
+            ]
+        )
+    )
+    assert payload.requirements[1].depends_on == (0,)
+    assert planner_binding_failures(payload.requirements) == ()
 
 
 def test_the_problem_text_never_carries_a_value_of_the_reply() -> None:
@@ -242,17 +250,20 @@ def _plan(*, depends: int, flag: bool) -> str:
     """The default fixture plan (it covers ``PROMPT``) with the count bound to item ``depends``."""
 
     items = [
-        _item("entity", "fox"),
-        _item("attribute", "red fox"),
-        _item("count", "exactly two tails", depends_on=[depends]),
+        _item("entity", "fox", atomic=True),
+        _item("attribute", "red fox", atomic=True, depends_on=[0]),
+        _item("count", "exactly two tails", atomic=True, depends_on=[depends]),
         # A flagged negative keeps its flag on the ledger only with a removal-type change kind.
         _item(
             "negative",
             "no hat",
+            atomic=True,
+            depends_on=[],
             **({"requested_edit": True, "change_kind": "object_remove"} if flag else {}),
         ),
     ]
     payload = _reply(items)
+    payload["coverage_complete"] = True
     payload["non_visual"] = [{"segment": 0, "excerpt": "A"}, {"segment": 0, "excerpt": "with"}]
     return json.dumps(payload)
 

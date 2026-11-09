@@ -574,3 +574,248 @@ Subsequent Git reads are scoped to explicit allowed source/tests/task paths.
 Current Ruff evidence (before the late planner/fixture delta): exact format output
 `30 files already formatted`; check output `All checks passed!`. Final delta formatting follows.
 The role allowlist denied clock__curr_time; it was not retried or replaced with another clock tool.
+
+- Integration Step 8 (PM resume after rc -9): the PM committed the tracked WIP; scoped
+  source/tests/task diff is empty. Existing reports are intact, including final-fixture-delta
+  (70 passed), explicit-relative-delta (258 passed / 17 failed) and generation-planner-fields-delta
+  (46 passed / 4 failed). No process remains, per PM; no interrupted test is reported green.
+- Result: legacy qualification total/relative regressions passed in explicit-relative-delta;
+  SAM also refuses their missing model noun. Trial.reading still derives numbers from registered
+  truth. The requested bound model noun has no supplier in the /3 claim schema; filling it from
+  case.entity would manufacture intent evidence. An explicit intent-evidence contract decision
+  remains pending. request_user_input_async was denied by the exact role allowlist; no retry.
+  C56's revised count_qualification_doubles on r3-int-c56 is not in this checkout and is not redone.
+
+### Resume Configuration impact
+
+No new operational/profile values. Continue explicit evidence/caller migration inside the existing
+model/provider/resource/lifecycle configuration. Do not promote gold quantities or entity labels
+to a model reading, restore removed APIs, regenerate pins/stamps, or add quote defaults. The
+qualification intent-evidence contract is unresolved; independent fixtures can be repaired.
+
+- Integration Step 9: completed the owner-list static caller sweep (caller-sweep.json): no direct
+  SupportAssemblyRequest without sam_max_candidates, fielded_ledger without tags, or
+  VerificationCountReading without noun_quote remains in the 56 assigned test files. Imported
+  C56/A1 helpers are tracked separately and are not edited here. INT-C34-07's three named shared
+  assembly constructors are migrated; partial settings in the owned multipass wrapper explicitly
+  declare requirement_planner=None (disabled), not a runtime fallback.
+- Result: planner-carriers-delta 59 passed; planner-attribution-delta initially 109 passed / 3
+  stale fixtures failed, then planner-protocol-delta 159 passed / 3 different schema consumers
+  failed, with the attribution cases green. schema-clarification-delta then passed all 78 tests.
+  planner-detail-delta 41 passed / 1 obsolete duplicate-conflict fixture failed; its exact delta
+  passed. Generation identity/evidence delta passed 3 tests. These are CPU unit/mock-contract
+  results, never live model evidence; no pins or stamps were rewritten.
+
+- Integration Step 10: replaced lexical reader callbacks with explicit N1/N2 verdicts, supplied
+  model participant IDs for the repeated-cat fixture, and removed the retired synonym-veto test
+  assertion. Ordinal wire tests now provide explicit integers above the protocol bound instead
+  of expecting code to parse prompt digits. Added numeric-name/mixed-script ordinal regressions.
+- Result: placement-caller-delta 145 passed / 6 failed; placement-evidence-delta 153 passed / 4
+  failed, including the unchanged schema pin. The final placement-wire-delta passed all 7 selected
+  cases, including two model-integer refusals, two prose-digit non-veto cases, the reader case,
+  and both legacy-ledger refusal paths. The v1 fixture strips v3 fields before testing the v1
+  refusal, and verifies its intended upgrade path before registry admission.
+
+Resume lesson: two patch drafts included an empty Update hunk and were refused as malformed
+input. Both were corrected before execution. Compose patches only from real edits; inspect
+external function signatures and fixture shape before building a multi-file patch.
+
+- Integration Step 11: importer reproduction confirms a real count-scope defect, not a stale
+  assertion: test_claude_count_attestation::test_a_row_shape_never_measured_makes_no_call[two_entities]
+  completes instead of staying unverified. count_removal._bindings replaces two model-declared
+  ENTITY participants with the single noun quote, bypassing downstream one-entity qualification.
+- Planned fix: preserve participant cardinality/labels for multi-participant bindings; a single
+  participant may carry the checked model noun for translation. This reads IDs/structured fields,
+  not prose. No operational/config/contract key changes. Add a direct regression and replay the
+  existing false-pass test; the previous property expectation that accepted narrowing is corrected.
+
+- Integration Step 12: implemented the participant-cardinality fix in count_removal._bindings.
+  Single-participant bindings may use the checked translated noun; multiple declared IDs retain
+  their complete labels/cardinality. The direct regression failed before and passed after.
+- Result: the existing Claude test now stays COMPLETED_UNVERIFIED and makes no counter call;
+  its remaining diagnostic mismatch is INT-A2-X06 below. Replayed all 14 count_removal importers
+  in two seven-file batches: 290 passed / 5 failed, then 387 passed / 26 failed. Subsequent DTO,
+  edit-path and mint fixture deltas remove their stale failures; unrelated failures stay indexed.
+
+- Integration Step 13: migrated the mint double to the actual annotated_model_ledger hook,
+  explicit v3 atomic/coverage/participant/count declarations, and unique exact count/noun quotes.
+  Readings persist through the ledger carrier; repeated "two" was correctly refused until the
+  fixture supplied its full, unique "two cups" / "two plates" spans. No quote default was added.
+- Result: final handoff-seams-delta passed all 18 tests (12 seams, 3 context, 3 mint). A final
+  two-case delta also passed the previously stale negative-scope/coordinator records; the
+  negative-scope runtime needs no additional change. The remaining-node index excludes them.
+
+### Integration findings (resume delta)
+
+- INT-A2-X06 (reproduced): count_removal.py:411 previously collapsed two declared participants
+  to one noun. Input: the existing Claude `two_entities` row plus the direct structured-ID
+  regression in test_a2_integration_seams. Observed before: automatic completion; expected:
+  no single-entity qualification. Owned fix now preserves cardinality. Outside sibling:
+  candidate_coordinator.py:1983 still calls counted_quotes on both IDs, then :1988 returns None
+  because that narrowed tuple differs from the preserved binding. Current result is safely
+  unverified but reports placement_final_count_required rather than count_route_row_unmeasured.
+  Its owner must preserve the same structured scope; the exact reason-code assertion is retained.
+- INT-A2-X07 (stale inventory; runtime defect not proven): the support inventory omitted
+  sam_max_candidates, now explicitly listed as a caller budget. The same strict test next fails
+  at test_reviewed_authorization_bindings.py:857 because _REFERENCE_FIELDS does not classify
+  ReferenceBinding.store_transfer_proof. Existing destination-tamper cases cannot run past the
+  stale reader-policy stamp (X03). Do not exempt this field or add an untested proof mutation;
+  its owner must provide the proof-bearing fixture and classify/test its authorization binding.
+
+### Completion report — integration checkpoint
+
+**Current status:** BLOCKED; the integrated pipeline is not accepted. All 56 assigned files have
+recorded whole-file coverage, followed by targeted repairs. The final index retains 210 last
+recorded failing nodes across 23 owner files; this is not a fresh frozen-head run or a sum of all
+importer failures. Pending C56 integration, qualification provenance, outside seams and immutable
+pins/stamps prevent a green claim. See ../.tmp/int-a2/final-remaining.json and final-remaining.md.
+
+| Root cause | Classification | Files / fix or disposition | Tests after |
+|---|---|---|---|
+| Empty legacy dependencies minted dependent-only binding evidence | Source defect, fixed | requirement_ledger.py; independent ENTITY/GLOBAL stay independent | Two red proofs; final seams green |
+| Cross-segment command declarations rejected despite checked receipt | Source defect, fixed | requirement_ledger.py, fold_order_types.py; execute explicit IDs across segments | Red proof; final seams green |
+| Required noun lost through count DTOs | Source defect, fixed in owned callers | visual_verifier.py, generation_acceptance.py, count_qualification.py trial_request transport | Four roundtrips and missing-field refusal green; visual_composition remains X02 |
+| Missing noun/prose folding bought count or preservation authority | Source defect, fixed | count_removal.py; require model noun, exclude preservation only by declared IDs | Missing-noun/unbound-CUPS red proofs; focused count suites green |
+| Multiple participants collapsed to one noun | Source defect, owned part fixed | count_removal.py; preserve multi-ID scope | Direct red proof green; existing Claude test unverified, remaining X06 diagnostic |
+| Disabled model fields sent to an inapplicable schema classifier | Source defect, fixed | requirement_planner.py; record existing payload_validation refusal directly | Red proof; final-contract delta and runtime refusal green |
+| Constructors, removed APIs and old planner fixtures | Stale fixtures, migrated where owned | Explicit caps, tags, readings, participant IDs, v13/V27 coverage/atomic declarations; authored model excerpts replace prose splitting | Planner carriers 59 passed; schema/clarification 78 passed; placement wire 7 passed; final seams 18 passed |
+| Mint double patched a retired hook / omitted count quote | Stale fixture, fixed | test_mint_two_route.py current hook, explicit declarations and unique spans | All three mint cases green in final seams |
+| /3 Trial.reading derives quantities from gold with noun=None | Contract/source seam, unresolved X01 | Genuine model intent evidence has no supplier in current claim schema; never insert case.entity as fabricated evidence | Two total/relative legacy-gold refusal regressions green, including SAM refusal |
+| Shared C56 helper absent on this branch | Pending integration | count_qualification_doubles.py not redone, per PM; 104 indexed failures terminate there, further count consumers depend on the same seam | Existing failing evidence retained; post-integration replay not_run |
+| Source callers outside ownership | Defects/seams X02/X04/X05/X06 | visual_composition noun transport; API typed-domain-error translation; Gemini coverage_complete; coordinator participant scope | Reproduced inputs and unchanged assertions retained |
+| Reader evidence and immutable bytes | Stale stamps / unresolved pins | X03; see pin inventory below | Refusals retained; no evidence rewritten |
+| Support/reference inventory | Stale inventory, partially migrated X07 | sam_max_candidates explicit; store_transfer_proof still requires classification/tamper fixture | 1 passed / 1 failed in inventory-caller-delta |
+
+**Research evidence:** installed/project source, not network or live-model evidence. The earlier
+integration research table remains applicable. This delta traced count_removal._bindings through
+candidate_coordinator._count_binding and qualified readers, inspected the exact required DTO in
+visual_composition.py:925, and inspected reviewed_ledger.model_negative_scope before clearing its
+old failing record. Runtime semantics use structured declarations/IDs only; diagnostic scripts
+parse pytest metadata, not user intent. No new library, provider, model or service was introduced.
+
+### Final integration Configuration audit (delta)
+
+The row-by-row Integration Configuration audit above remains the inventory for the seven changed
+source modules. No committed profile or config.py changed in this integration continuation.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Count participant cardinality | Existing model depends_on IDs; no operational key | A noun cannot narrow multiple participants into a single qualified row | No profile key | Direct multi-entity regression red then green; singleton translation and missing reading tested in importer delta | protocol-bound: cardinality 1 denotes one declared entity, not a deployment limit |
+| Bound noun and legacy gold labels | Existing required nullable noun_quote field | Missing/null remains unverified; Trial gold cannot attest | No new profile key | Total/relative legacy-gold refusal tests; noun DTO roundtrips; missing-field refusal | protocol-bound; unresolved provenance supplier is defect X01 |
+| Model/provider/endpoint/device/dtype/resources/lifecycle | Existing RuntimeSettings, unchanged | Existing validation unchanged; no service added | Profiles unchanged | test_config_key_effect and the mandatory hash/depth suites: 270 passed | configurable, unchanged |
+| Worker/batch/geometry/inference/retry/deadline/storage choices | Existing settings, unchanged | No runtime default/cap/fallback introduced | Profiles unchanged | Mandatory suites above; original override/refusal tests retained | configurable, unchanged |
+| SAM fixture budget / planner mode / authored count values | Test-only explicit inputs; canonical SAM cap 32 | Callers supply fields; strict inventories still reject unknown fields | Labelled CPU doubles only | Mint/caller deltas and unknown-inventory refusal; proof inventory remains X07 | test-only |
+
+### Final checks and red-proof evidence
+
+All pytest/mutants/probes used the canonical absolute test_slot.py limiter, foreground, no more
+than two workers. No full suite or broad union was run. Complete argv/counts are retained in each
+named .tmp/int-a2/*.json report and the runner scripts; original large raw logs are losslessly
+archived in raw-reports.zip (SHA-256 inventory: cleanup.json).
+
+Command convention: P = D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe;
+L = D:/Project_github/Enhance_Diffusion_model_pipeline/tools/agent-workflow/test_slot.py;
+W = this worktree. Each named check used `P -B L -- P -B W/.tmp/int-a2/run_checks.py <name>
+<recorded args>`; the runner asserts import origin, sets PYTHONNOUSERSITE/PYTHONDONTWRITEBYTECODE,
+absolute worktree PYTHONPATH/pytest pythonpath, TEMP/TMP/basetemp and Hypothesis storage, and
+unsets ANTHROPIC_BASE_URL. Evidence classes: unit/mock_contract; no live inference or quality claim.
+
+- Mandatory suites: 270 passed, 1 warning (mandatory.json). Final source-dependent importer
+  batches: scope-importers-0 290 passed / 5 failed; scope-importers-1 387 passed / 26 failed.
+  Later exact deltas clear the DTO/edit-path/mint fixture failures without rerunning unrelated cases.
+- Final command selection: handoff-seams-delta runs test_a2_integration_seams.py,
+  test_count_model_context.py and test_mint_two_route.py with -n 2: 18 passed.
+  final-stale-roots-delta runs the exact relation negative-scope and automatic-coordinator nodes:
+  2 passed. inventory-caller-delta selects exact_inventory or cross_artifact_inventory: 1 passed /
+  1 failed, X07. No assertion was weakened and no new skip/xfail was introduced.
+- Red proofs retained: seams-red (7 failures); crosssegment-red (1); count-authority-red (2);
+  field-refusal-red (1); multi-scope-red (1); the ten INT-C34-05 explicit-negation cases failed
+  before fixture migration and then passed. Final corresponding source regressions are green.
+  Sol exact-input and NFC property evidence from the initial approved fix remains earlier here.
+- Mutants: initial five (nondependent binding, segment veto, lost noun, preservation erasure,
+  missing-noun pass) all killed; after the new count-scope source delta, three additional mutants
+  (scope_erased, scope_tail_only, scope_labels_aliased) all killed. Each used a scratch tree and
+  focused tests via the limiter; no old mutant replay. Evidence: mutants.json, scope-mutants.json.
+- Ruff on the 56 changed Python files: check output exactly `All checks passed!`; format --check
+  output exactly `56 files already formatted`. A subsequent test-only inventory delta passed
+  separately: `All checks passed!` and exact format output `1 file already formatted`.
+- Mypy ran once per changed source set: six original modules, then requirement_planner, then
+  count_removal after its new scope fix. All passed; exact outputs in mypy.txt, mypy-planner.txt,
+  mypy-scope.txt. The final count delta reports `Success: no issues found in 1 source file` plus
+  the existing unused surya.* section note. Scoped git diff --check passed before report append.
+
+### Pins and outside consumers for PM
+
+- No digest pin, qualification stamp or historical evidence was regenerated. The three additional
+  digest/golden batches ran: import-pins-00 620 passed / 60 failed / 2 existing skips;
+  import-pins-01 312 passed / 57 failed; import-pins-02 154 passed. The last batch includes
+  test_requirement_pins and test_runtime_pins. Exact node IDs/arguments remain in their JSON.
+- The 60 failures in test_auto_reference_off_golden.py compare profile fingerprints from the
+  integrated audit migrations. PM must review the final profile bytes and expected pins together.
+- Immutable mismatches retained: test_editor_placed_plan.py:401 schema hash;
+  test_relation_envelope.py:1620 legacy authorization hash; test_reviewed_authorizations.py:234
+  legacy bytes. These need investigation/explicit PM disposition, not blind re-pinning.
+  Store-reader policy stale refusals remain at model_text_contract.py:383 and
+  reviewed_authorizations.py:2346; only explicit approved requalification can replace evidence.
+- The merged batch's 57 failures are not all pins: 50 come from outside edit_model_check_support.py:90
+  passing deleted max_atomic_excerpt_units; the remainder include cap/enhancer/reference seams
+  and a merged-vlm-v3/v4 mismatch. Detailed roots: import-pins-01-groups.json.
+- Other importer roots remain in importer-roots.json (including vlm_diagnostic.py:1578's 52
+  deleted-argument failures and scripts/r3_a0/fold_risks_live.py:706's old measurement settings).
+  Never restore the removed APIs/keys to accommodate these callers.
+
+### For A1 — integration additions (original v13/V27 request remains above)
+
+1. gemini_flash_lite_planner.py:372: require coverage_complete in the manually projected schema;
+   Qwen refuses a missing declaration while Gemini currently accepts it (provider-coverage).
+2. vlm_diagnostic.py:1578/1921 and planner_stage's signature: remove the three retired measurement
+   arguments/settings, retaining explicit model atomicity/coverage. Outside test helper
+   edit_model_check_support.py:90 has the same deleted-API shape.
+3. Route to the appropriate owner: visual_composition.py:925 must forward noun_quote=reading.noun;
+   candidate_coordinator.py:1983 must preserve multi-ID participant cardinality (X06);
+   correction_jobs_api.py:1611 must translate the specific CandidateCoordinatorError (X04).
+   No merged call, template/version/digest or other outside source was edited by A2.
+
+### not_run and cleanup
+
+- Earlier interrupted broad run: not_run to completion, stopped at turn limit; never reported green.
+- Post-C56 integration, post-owner source fixes, approved qualification redesign and stamp/pin
+  requalification: not_run, changes/authorization are not present in this checkout.
+- Config-profile sweep for this integration delta: not_run, no committed config/profile changed;
+  initial migration's per-key audit and its prior configuration evidence remain above.
+- Full suite, paid/network/GPU/live model calls: not_run, prohibited. Repeated broad baseline,
+  unchanged-byte checks/mutants and OS-wide process inspection: not_run, redundant or denied.
+- Every started foreground test/static/mutation command has returned; no server or detached child
+  was started. No Git writes. PM's WIP commit preceded this continuation; new edits remain local.
+- Cleanup verified: 82 safe owned directories removed (about 481 MB); 9 large raw reports archived
+  with hashes verified. Four junction-bearing test trees retained wholesale without following
+  their links: pytest-baseline, pytest-final-contract-delta, pytest-final-fixture-delta and
+  pytest-import-requirement_ledger-11. Exact containment/link evidence: cleanup.json. Earlier
+  .tmp/a2 evidence and other owners' scratch were not touched. The closing cleanup delta removed
+  the final small test directory; cumulative cleanup.json and hash verification confirm this.
+
+### Handoff
+
+**Current status:** BLOCKED on the named integration dependencies; owned source fixes and explicit
+fixture migrations are reviewable, with failing evidence preserved.
+**What was already done:** fixed source classes and caller shapes above; 56-file owner run-first
+coverage, bounded importer/digest batches, mandatory 270 tests, final 18-test seam batch, three new
+scope mutants killed, final Ruff/mypy evidence, and row-by-row configuration audit are recorded.
+**What the next agent must do:** integrate C56's existing helper; decide the genuine model intent
+contract for qualification; route X02/X04/X05/X06 and X07; investigate/approve stamps/pins; replay
+only affected deltas, then perform PM acceptance. No current integrated-green claim is available.
+**What must not be repeated:** gold-to-model evidence fabrication, prose/numeral/script fallback,
+quote defaults, restored APIs, assertion weakening, pin regeneration, broad union/full-suite runs,
+or retries of denied tools. request_user_input_async was rejected by the exact role allowlist;
+the qualification question was not delivered or answered. No permission is implied by elapsed time.
+
+## Worker completion
+
+- [x] **Changes:** owned source/cardinality and fixture migrations are complete for the independent
+  work described above; outside seams, qualification provenance and inventory proof remain explicit.
+- [x] **Checks:** passing and failing counts, exact Ruff output, mypy, red proofs, mutants and
+  not_run reasons are recorded; no acceptance or live-model claim.
+- [x] **Cleanup:** safe owned caches/test trees removed, raw evidence hash-verified, linked trees
+  retained; no started foreground command remains and no service was launched.
+- [x] **Remaining:** PM/owners must resolve X01–X07 as listed, integrate existing C56 work and
+  adjudicate immutable evidence before the pipeline can be accepted.

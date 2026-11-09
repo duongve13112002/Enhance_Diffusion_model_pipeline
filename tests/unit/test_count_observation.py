@@ -192,15 +192,36 @@ def test_the_reading_states_the_claim_and_the_change() -> None:
     [
         ("5 apples", "apples", CountBound.EXACT, 5, replace(total_reading(5), noun="apples"), True),
         # A number written as a word types through the reading and the reply's agreement.
-        ("five apples", "apples", CountBound.EXACT, 5, replace(total_reading(5, digit_bound=False), noun="apples"), True),
+        (
+            "five apples",
+            "apples",
+            CountBound.EXACT,
+            5,
+            replace(total_reading(5, digit_bound=False), noun="apples"),
+            True,
+        ),
         ("5 apples", "apples", CountBound.EXACT, 4, total_reading(5), False),
         ("5 apples", "apples", CountBound.UNQUANTIFIED, None, total_reading(5), False),
         ("5 apples", "apples", CountBound.AT_MOST, 5, total_reading(5), False),
         ("at least 5 apples", "apples", CountBound.AT_LEAST, 5, _at_least(5), True),
         # Code executes the model fields; prose numerals never veto their reading.
         ("5 apples", "apples", CountBound.EXACT, 6, replace(total_reading(6), noun="apples"), True),
-        ("1000 apples", "apples", CountBound.EXACT, 999, replace(total_reading(999), noun="apples"), True),
-        ("3-4 apples", "apples", CountBound.EXACT, 3, replace(total_reading(3), noun="apples"), True),
+        (
+            "1000 apples",
+            "apples",
+            CountBound.EXACT,
+            999,
+            replace(total_reading(999), noun="apples"),
+            True,
+        ),
+        (
+            "3-4 apples",
+            "apples",
+            CountBound.EXACT,
+            3,
+            replace(total_reading(3), noun="apples"),
+            True,
+        ),
         # A range is never typed; a dozen or a change is no total; no reading is no typing.
         (
             "3-4 apples",
@@ -240,7 +261,12 @@ def test_typing_needs_the_reading_and_the_replys_agreement(
     assert record.typed is typed
     # No noun evidence means no count authority, even if an execution label is present.
     assert not observe_count(
-        text, bound, requested, observed, (entity,), fields=True,
+        text,
+        bound,
+        requested,
+        observed,
+        (entity,),
+        fields=True,
         reading=None if reading is None else replace(reading, noun=None),
     ).typed
     # Without planner fields nothing is read from the words (the grammar is gone).
@@ -378,7 +404,12 @@ def test_a_forged_or_malformed_observation_is_refused(update: dict[str, Any]) ->
 
 def test_the_observation_round_trips_through_json() -> None:
     observation = observe_count(
-        "5 foxes", CountBound.EXACT, 5, 7, ("foxes",), fields=True,
+        "5 foxes",
+        CountBound.EXACT,
+        5,
+        7,
+        ("foxes",),
+        fields=True,
         reading=replace(total_reading(5), noun="foxes"),
     )
     dumped = observation.model_dump(mode="json")

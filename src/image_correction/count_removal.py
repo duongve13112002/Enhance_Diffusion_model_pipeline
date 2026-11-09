@@ -408,8 +408,12 @@ def _bindings(
             and all(target in entity_texts for target in depends_on)
         ):
             reading = None if readings is None else readings.get(item_id)
-            # What every counter reads: the reading's noun quote, never an ENTITY of another noun.
-            entities = counted_quotes(reading, tuple(entity_texts[target] for target in depends_on))
+            participants = tuple(entity_texts[target] for target in depends_on)
+            # A translated noun may label one participant. It cannot erase additional
+            # declared participants and widen a route qualified for single-entity rows.
+            entities = (
+                counted_quotes(reading, participants) if len(participants) == 1 else participants
+            )
             bindings[item_id] = CountBinding(
                 entities,
                 change(item_id, text, entities) is not None,

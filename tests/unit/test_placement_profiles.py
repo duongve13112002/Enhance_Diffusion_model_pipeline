@@ -480,9 +480,9 @@ def test_runtime_passes_the_configured_limits_to_the_auditor(project_tmp: Path) 
         assert placed.ordinal_requests is True
         assert placed.automatic is True
         assert placed.max_occlusion_fraction == 0.05
-        # R3: the configured veto table reaches the auditor, not the empty default.
+        # Automatic/ordinal configuration reaches the auditor; lexical veto tables are retired.
         assert placed != placement_limits_from_settings(changed)
-        assert "animal" in placed.semantic_vetoes.related_terms("dog")
+        assert not hasattr(placed, "semantic_vetoes")
     finally:
         runtime.close()
 

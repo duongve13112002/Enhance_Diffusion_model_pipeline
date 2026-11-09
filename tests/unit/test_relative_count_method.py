@@ -366,8 +366,9 @@ def test_property_method_a_never_passes_and_b_needs_the_sam_m(
     merged: int | None,
 ) -> None:
     # Pre-mortem 2.5: method A never passes, whatever the reading and the reference.
-    observation = observe_count(text, CountBound.RELATIVE, requested, observed, CUPS, source,
-                                reading=ADDED_TWO)
+    observation = observe_count(
+        text, CountBound.RELATIVE, requested, observed, CUPS, source, reading=ADDED_TWO
+    )
     binding = CountBinding(CUPS, True, merged_change=merged, fields=True, reading=ADDED_TWO)
     assert relative_attested(UNVERIFIED, text, observation, binding, reference) is False
     passed = relative_attested(SAM_CROSS_CHECK, text, observation, binding, reference)
@@ -401,18 +402,31 @@ def test_property_method_a_never_passes_and_b_needs_the_sam_m(
     ],
 )
 def test_a_relative_reading_attests_only_the_typed_cross_checked_target(
-    case: str, text: str, source: int, observed: int, reference: int | None, passes: bool,
+    case: str,
+    text: str,
+    source: int,
+    observed: int,
+    reference: int | None,
+    passes: bool,
     reading: CountReading | None,
 ) -> None:
-    observation = observe_count(text, CountBound.RELATIVE, 2, observed, CUPS, source, reading=reading)
+    observation = observe_count(
+        text, CountBound.RELATIVE, 2, observed, CUPS, source, reading=reading
+    )
     binding = CountBinding(CUPS, True, fields=True, reading=reading)
     assert relative_attested(SAM_CROSS_CHECK, text, observation, binding, reference) is passes, case
     assert relative_attested(UNVERIFIED, text, observation, binding, reference) is False
 
 
 def test_a_total_or_missing_reading_never_attests_a_relative_count() -> None:
-    total = observe_count("5 cups", CountBound.EXACT, 5, 5, CUPS,
-                          reading=CountReading("total", 5, None, "single", False, "cups"))
+    total = observe_count(
+        "5 cups",
+        CountBound.EXACT,
+        5,
+        5,
+        CUPS,
+        reading=CountReading("total", 5, None, "single", False, "cups"),
+    )
     assert total.typed
     binding = CountBinding(CUPS, True, fields=True, reading=ADDED_TWO)
     assert relative_attested(SAM_CROSS_CHECK, ADD_MORE, total, binding, 3) is False
@@ -925,7 +939,11 @@ def relative_input(**changes: Any) -> VerificationRequirementInput:
         "text": ADD_MORE,
         "mandatory": True,
         **_count_fields(
-            {"q1": fielded_binding(CountBinding(CUPS, True, fields=True, reading=ADDED_TWO), ADD_MORE)},
+            {
+                "q1": fielded_binding(
+                    CountBinding(CUPS, True, fields=True, reading=ADDED_TWO), ADD_MORE
+                )
+            },
             {"q1": ADD_MORE},
             "q1",
             ADD_MORE,
@@ -1010,8 +1028,15 @@ def stored_evidence(*records: CountSourceRecord, **changes: Any) -> dict[str, An
 
 
 def relative_result(*, source: int = 3, observed: int = 5, provenance: Any = None) -> Any:
-    reading = observe_count(APPLES, CountBound.RELATIVE, 2, observed, ("apples",), source,
-                            reading=CountReading("added", 2, None, "single", False, "apples"))
+    reading = observe_count(
+        APPLES,
+        CountBound.RELATIVE,
+        2,
+        observed,
+        ("apples",),
+        source,
+        reading=CountReading("added", 2, None, "single", False, "apples"),
+    )
     return counted_result("j", count=reading, provenance=V06 if provenance is None else provenance)
 
 
@@ -1257,8 +1282,9 @@ REAL_PROMPT = "add two more cups, the red cup on the table"
 
 def real_plan() -> Any:
     ledger = t1_ledger(REAL_PROMPT, "add two more cups")
-    ledger = fielded_ledger(ledger, ("en",),
-                           readings={ledger.requirements[0].id: ADDED_TWO}, max_quote_characters=64)
+    ledger = fielded_ledger(
+        ledger, ("en",), readings={ledger.requirements[0].id: ADDED_TWO}, max_quote_characters=64
+    )
     return audit_count_plan(ledger, REAL_PROMPT)
 
 

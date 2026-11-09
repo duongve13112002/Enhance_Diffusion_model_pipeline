@@ -161,8 +161,9 @@ def entity_reply(excerpts: tuple[tuple[int, str], ...], corrupt: Any = None) -> 
     ]
     if corrupt is not None:
         requirements = corrupt(requirements)
-    return json.dumps({"contract_version": "3", "coverage_complete": True,
-                       "requirements": requirements})
+    return json.dumps(
+        {"contract_version": "3", "coverage_complete": True, "requirements": requirements}
+    )
 
 
 class EchoProvider:
@@ -454,16 +455,17 @@ def test_planner_evidence_records_outcomes_and_codes_but_no_text() -> None:
         )
     )
     digest = "a" * 64
-    # One excerpt the prompt does not contain plus a catch-all: blocking, one unmatched excerpt.
+    # One unbound excerpt plus model-declared complete/atomic coverage: one binding refusal.
     analysis = analyse_planner_reply(
         envelope(PROSE),
         RequirementPlannerPayload.model_validate(
             {
-                "contract_version": "2",
+                "contract_version": "3",
+                "coverage_complete": True,
                 "stage": "requirement_planning",
                 "requirements": [
-                    {"segment": 0, "kind": "entity", "excerpt": "blue collar"},
-                    {"segment": 0, "kind": "global", "excerpt": PROSE},
+                    {"segment": 0, "kind": "entity", "excerpt": "blue collar", "atomic": True},
+                    {"segment": 0, "kind": "global", "excerpt": PROSE, "atomic": True},
                 ],
             }
         ),

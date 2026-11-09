@@ -35,6 +35,7 @@ from image_correction.requirement_planner import (
 )
 from tests.config_factories import make_requirement_planner_service
 from tests.sqlite_support import TEST_SQLITE_POLICY
+from tests.unit.test_generation_planner_identity import incomplete_model_payload
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -141,7 +142,7 @@ async def test_the_local_member_behind_gemini_honours_its_attempts() -> None:
 
 @pytest.mark.asyncio
 async def test_a_gemini_repair_is_a_distinct_attempt_under_the_cap() -> None:
-    incomplete = valid_payload(complete=False)
+    incomplete = incomplete_model_payload()
     gemini = ScriptedProvider(GEMINI, [incomplete, valid_payload()])
     result = await service(gemini, repair=1).plan(invocation(allow_cloud=True))
     assert gemini.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
@@ -168,7 +169,7 @@ async def test_a_local_primary_with_one_attempt_makes_no_retry() -> None:
 
 def test_the_service_refuses_an_unsupported_chain_shape() -> None:
     local = ScriptedProvider(QWEN, [])
-    with pytest.raises(ValueError, match="repair attempts apply only"):
+    with pytest.raises(ValueError, match="structured_repair capability"):
         service(local, repair=1)
     with pytest.raises(ValueError, match="local attempts"):
         service(local, local_attempts=3)

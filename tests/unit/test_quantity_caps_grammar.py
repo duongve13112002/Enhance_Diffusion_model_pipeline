@@ -331,11 +331,23 @@ def test_the_largest_ordinal_a_reply_can_carry_is_planned() -> None:
     assert len(decision.new_boxes) == 1
 
 
-@pytest.mark.parametrize("span", ["a 1000th hat", "a 99999th hat"])
-def test_an_ordinal_above_the_parser_bound_names_the_bound(span: str) -> None:
-    outcome = ordinal_outcome(span, COUNT_VALUE_MAX, 0)
-    assert outcome.review_reason_codes() == (PlacementCode.REPLY_BOUNDS.value,)
-    assert outcome.detail_for(0) == "the cited count is above the parser bound 999"
+@pytest.mark.parametrize(
+    ("span", "model_value"), [("a 1000th hat", 1000), ("a 99999th hat", 99999)]
+)
+def test_a_model_ordinal_above_the_parser_bound_is_refused_at_the_wire(
+    span: str, model_value: int
+) -> None:
+    with pytest.raises(ValidationError) as caught:
+        ordinal_outcome(span, model_value, 0)
+    error = caught.value.errors(include_input=False)[0]
+    assert error["loc"] == ("count_value",) and error["type"] == "less_than_equal"
+    assert error["ctx"]["le"] == COUNT_VALUE_MAX
+
+
+@pytest.mark.parametrize("span", ["a 1000th hat", "東京15 hat"])
+def test_prompt_digits_cannot_override_a_bound_model_ordinal(span: str) -> None:
+    (decision,) = ordinal_outcome(span, 1, 0).accepted()
+    assert len(decision.new_boxes) == 1
 
 
 def test_the_protocol_bounds_are_named_constants_not_configuration() -> None:

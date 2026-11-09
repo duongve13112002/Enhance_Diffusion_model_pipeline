@@ -159,7 +159,10 @@ def test_a_typed_relative_reading_shows_source_minus_k() -> None:
         ("candidate is not M - k", {"observed": 3}),
         ("candidate count unknown", {"observed": None}),
         ("missing model reading", {"reading": None}),
-        ("unbound model noun", {"reading": CountReading("removed", 1, None, "single", False, "mugs")}),
+        (
+            "unbound model noun",
+            {"reading": CountReading("removed", 1, None, "single", False, "mugs")},
+        ),
     ],
 )
 def test_a_relative_reading_short_of_the_typed_target_is_unverifiable(
@@ -233,7 +236,9 @@ def test_a_satisfied_check_needs_a_typed_relative_match() -> None:
     assert untyped.direction is CountDirection.UNKNOWN
     with pytest.raises(ValidationError, match="count"):
         RequirementCheck(requirement_id="q1", status=SAT, evidence="Two cups.", count=untyped)
-    RequirementCheck(requirement_id="q1", status=SAT, evidence="Two cups.", count=relative(reading=REMOVED_ONE))
+    RequirementCheck(
+        requirement_id="q1", status=SAT, evidence="Two cups.", count=relative(reading=REMOVED_ONE)
+    )
 
 
 TEXTS = (
@@ -285,9 +290,10 @@ def test_property_a_relative_pass_shows_typed_source_plus_the_read_change(
         change=change,
     )
     # The model declaration is independent of the generated prose and forged record.
-    passed = form is CountBound.RELATIVE and count_check_status(
-        SAT, text, record, entities, reading=REMOVED_ONE
-    ) is SAT
+    passed = (
+        form is CountBound.RELATIVE
+        and count_check_status(SAT, text, record, entities, reading=REMOVED_ONE) is SAT
+    )
     if passed or attested_change(text, record, entities, reading=REMOVED_ONE) is not None:
         read = application_change(text, entities, reading=REMOVED_ONE)
         assert read is not None and record.typed
@@ -306,7 +312,12 @@ def test_property_no_count_is_typed_without_a_model_noun(
     text: str, form: CountBound, requested: Any, observed: Any, source: Any
 ) -> None:
     record = observe_count(
-        text, form, requested, observed, (), source if form is CountBound.RELATIVE else None,
+        text,
+        form,
+        requested,
+        observed,
+        (),
+        source if form is CountBound.RELATIVE else None,
         reading=CountReading("total", 2, None, "single", False, None),
     )
     assert not record.typed
@@ -350,8 +361,15 @@ PLANS = st.fixed_dictionaries(
 
 T2_STORED: dict[str, Any] = {
     "requirements": [{"id": "q1", "kind": "attribute", "text": REMOVE, "depends_on": []}],
-    "regions": [{"id": "r1", "selection": "count", "sam_text": "cups", "selection_count": 1,
-                 "target_quotes": ["cups"]}],
+    "regions": [
+        {
+            "id": "r1",
+            "selection": "count",
+            "sam_text": "cups",
+            "selection_count": 1,
+            "target_quotes": ["cups"],
+        }
+    ],
     "edits": [{"operation": "remove", "region_ids": ["r1"], "requirement_ids": ["q1"]}],
 }
 ADD_STORED: dict[str, Any] = {
@@ -370,8 +388,12 @@ TWO_REGIONS: dict[str, Any] = {
 
 
 def test_the_stored_plan_binds_t2_and_a_relative_count_but_not_two_regions() -> None:
-    assert bare(stored_count_bindings(T2_STORED, {"q1": REMOVED_ONE})) == {"q1": CountBinding(CUPS, True, 1, "r1")}
-    assert bare(stored_count_bindings(ADD_STORED, {"q1": ADDED_TWO})) == {"q1": CountBinding(CUPS, True)}
+    assert bare(stored_count_bindings(T2_STORED, {"q1": REMOVED_ONE})) == {
+        "q1": CountBinding(CUPS, True, 1, "r1")
+    }
+    assert bare(stored_count_bindings(ADD_STORED, {"q1": ADDED_TWO})) == {
+        "q1": CountBinding(CUPS, True)
+    }
     assert stored_count_bindings(TWO_REGIONS, {"q1": REMOVED_ONE}) == {}
     shared = {**T2_STORED, "edits": [{**T2_STORED["edits"][0], "requirement_ids": ["q1", "q2"]}]}
     assert stored_count_bindings(shared, {"q1": REMOVED_ONE}) == {}
@@ -385,17 +407,21 @@ def test_property_every_binding_comes_from_plan_ids(plan: dict[str, Any]) -> Non
     requirements = {item["id"]: item for item in plan["requirements"]}
     entities = {key: item["text"] for key, item in requirements.items() if item["kind"] == "entity"}
     # ID-keyed synthetic declarations, independent of prose. Unknown/mismatched nouns refuse.
-    readings = {key: REMOVED_ONE for key in requirements}
+    readings = dict.fromkeys(requirements, REMOVED_ONE)
     for key, binding in stored_count_bindings(plan, readings).items():
         item = requirements[key]
         if item["kind"] == "count":
             # A COUNT is bound to the ENTITY items it depends on, never to free text.
             assert item["depends_on"]
             assert all(target in entities for target in item["depends_on"])
-            assert binding.entities == (readings[key].noun,)
+            participants = tuple(entities[target] for target in item["depends_on"])
+            assert binding.entities == (
+                (readings[key].noun,) if len(participants) == 1 else participants
+            )
             assert binding.removed is None
             assert binding.source is (
-                application_change(item["text"], binding.entities, reading=readings[key]) is not None
+                application_change(item["text"], binding.entities, reading=readings[key])
+                is not None
             )
             continue
         # A T2 item is bound by exactly one count region whose one REMOVE edit names it alone.
@@ -508,7 +534,9 @@ def test_property_a_t2_pass_shows_the_stored_m_minus_k(
     binding = CountBinding(CUPS, True, k, "r1", fields=True, reading=model_reading)
     evidence = stored_selection(candidates, stored_k, requirement_id, region_id)
     stored = stored_removal_source(evidence, "q1", binding)
-    reading = observe_count(text, CountBound.RELATIVE, text_k, observed, CUPS, source, reading=model_reading)
+    reading = observe_count(
+        text, CountBound.RELATIVE, text_k, observed, CUPS, source, reading=model_reading
+    )
     passed = removal_attested(text, reading, binding, stored)
     if passed:
         assert source == stored == candidates

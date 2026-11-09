@@ -465,8 +465,14 @@ def _bad_plan_double() -> MergedVlmDouble:
     plan = {
         "coverage_complete": True,
         "requirements": [
-            {"segment": 0, "kind": "entity", "excerpt": "red cat", "atomic": True,
-             "change_kind": "object_add", "requested_edit": True}
+            {
+                "segment": 0,
+                "kind": "entity",
+                "excerpt": "red cat",
+                "atomic": True,
+                "change_kind": "object_add",
+                "requested_edit": True,
+            }
         ],
         "non_visual": [],
     }

@@ -657,10 +657,22 @@ async def test_real_sdk_sends_audited_json_schema_before_transport(
         "$ref": "#/$defs/PlannerRequirementItem"
     }
     assert _schema_wire_field_names(schema) <= _JSON_SCHEMA_FIELDS
-    assert schema["required"] == ["contract_version", "stage", "requirements", "non_visual"]
-    assert all(
-        branch["required"] == ["segment", "excerpt", "kind", "change_kind"] for branch in branches
-    )
+    assert set(schema["required"]) == {
+        "contract_version",
+        "stage",
+        "requirements",
+        "non_visual",
+        "coverage_complete",
+    }
+    assert set(branches[0]["required"]) == {"segment", "excerpt", "kind", "change_kind", "atomic"}
+    assert set(branches[1]["required"]) == {
+        "segment",
+        "excerpt",
+        "kind",
+        "change_kind",
+        "atomic",
+        "depends_on",
+    }
     assert branches[0]["properties"]["kind"]["enum"] == ["entity", "global"]
     assert "depends_on" not in branches[0]["properties"]
     assert "depends_on" in branches[1]["properties"]

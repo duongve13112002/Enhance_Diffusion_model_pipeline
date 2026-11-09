@@ -22,9 +22,8 @@ from image_correction.language_fields import (
 )
 from image_correction.observation_audit import PlacementRelation
 from image_correction.planner_wire_schema import (
-    PLANNER_WIRE_SCHEMA_REVISION_V10,
-    PLANNER_WIRE_SCHEMA_REVISION_V11,
-    PLANNER_WIRE_SCHEMA_REVISION_V12,
+    EXCERPT_CHARACTER_PATTERN,
+    PLANNER_WIRE_SCHEMA_REVISION_V13,
     planner_wire_schema_revision,
     project_requirement_planner_wire_schema,
 )
@@ -35,8 +34,7 @@ from image_correction.requirement_ledger import (
     RequirementPlannerPayload,
 )
 from image_correction.requirement_planner import (
-    PLANNER_PROMPT_REVISION_V25,
-    PLANNER_PROMPT_REVISION_V26,
+    PLANNER_PROMPT_REVISION,
     PlannerAttemptKind,
     planner_prompt_revision,
     render_requirement_planner_prompt_for_envelopes,
@@ -88,22 +86,22 @@ def test_the_enum_is_the_geometry_vocabulary_plus_other_in_every_copy() -> None:
 
 
 def test_the_wire_revisions_and_the_fields_on_the_dependent_branch_only() -> None:
-    assert planner_wire_schema_revision(True) == PLANNER_WIRE_SCHEMA_REVISION_V10
-    assert planner_wire_schema_revision(True, count_noun=True) == PLANNER_WIRE_SCHEMA_REVISION_V11
+    assert planner_wire_schema_revision(True) == PLANNER_WIRE_SCHEMA_REVISION_V13
+    assert planner_wire_schema_revision(True, count_noun=True) == PLANNER_WIRE_SCHEMA_REVISION_V13
     assert (
         planner_wire_schema_revision(True, count_noun=True, relation=True)
-        == PLANNER_WIRE_SCHEMA_REVISION_V12
+        == PLANNER_WIRE_SCHEMA_REVISION_V13
     )
-    assert planner_wire_schema_revision(False, count_noun=True, relation=True) != (
-        PLANNER_WIRE_SCHEMA_REVISION_V12
+    assert planner_wire_schema_revision(False, count_noun=True, relation=True) == (
+        PLANNER_WIRE_SCHEMA_REVISION_V13
     )
-    assert planner_prompt_revision(True, count_noun=True) == PLANNER_PROMPT_REVISION_V25
+    assert planner_prompt_revision(True, count_noun=True) == PLANNER_PROMPT_REVISION
     assert planner_prompt_revision(True, count_noun=True, relation=True) == (
-        PLANNER_PROMPT_REVISION_V26
+        PLANNER_PROMPT_REVISION
     )
 
     def branches(**options: bool) -> list[dict[str, Any]]:
-        schema = project_requirement_planner_wire_schema([0], "^.+$", **options)
+        schema = project_requirement_planner_wire_schema([0], EXCERPT_CHARACTER_PATTERN, **options)
         return schema["properties"]["requirements"]["items"]["anyOf"]
 
     independent, dependent = branches(language_fields=True, count_noun=True, relation=True)
@@ -122,7 +120,7 @@ def test_the_wire_count_is_pinned_at_the_providers_limit() -> None:
     counts = []
     for options in ({}, {"count_noun": True}, {"count_noun": True, "relation": True}):
         raw = project_requirement_planner_wire_schema(
-            [0, 1], "^[ a-z]+$", language_fields=True, **options
+            [0, 1], EXCERPT_CHARACTER_PATTERN, language_fields=True, **options
         )
         counts.append(measure(project_claude_response_schema(raw)).optional_per_occurrence)
     assert counts == [20, 22, DOCUMENTED_OPTIONAL_LIMIT]
@@ -154,8 +152,8 @@ def test_the_planner_and_merged_prompts_ask_for_the_fields_only_when_required() 
     # G5k: the planner payload sends ``field_path`` of a structured prompt; V26 says what it is.
     assert "field_path" in on.system_text
     assert "field_path" not in off.system_text and "field_path" not in v25.system_text
-    assert on.prompt_revision == PLANNER_PROMPT_REVISION_V26
-    assert v25.prompt_revision == PLANNER_PROMPT_REVISION_V25
+    assert on.prompt_revision == PLANNER_PROMPT_REVISION
+    assert v25.prompt_revision == PLANNER_PROMPT_REVISION
     assert on.sha256 != v25.sha256
 
 

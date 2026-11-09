@@ -8,6 +8,7 @@ Each case plans, then asks the runtime which attempt names the planner, and comp
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,13 @@ from tests.unit.test_claude_escalation import (
 from tests.unit.test_requirement_planner import ScriptedProvider, valid_payload
 
 CLAUDE = ("claude", "claude-haiku-5-5")
+
+
+def incomplete_model_payload() -> str:
+    """An explicit incomplete model declaration, without a prose omission detector."""
+    payload = json.loads(dropped_negation_payload())
+    payload["coverage_complete"] = False
+    return json.dumps(payload)
 
 
 def producers_of(ledger: Any) -> set[str]:
@@ -62,12 +70,12 @@ async def test_per_request_claude_incomplete_keeps_the_local_incomplete_ledger_a
 
 
 @pytest.mark.asyncio
-async def test_per_request_claude_incomplete_after_an_untrusted_complete_local_plan(
+async def test_per_request_claude_incomplete_after_model_declares_local_coverage_incomplete(
     tmp_path: Path,
 ) -> None:
     controller, _store, _ = controller_for(tmp_path, message(valid_payload(complete=False)))
     qwen = ScriptedProvider(
-        PlannerProviderKind.LOCAL, [dropped_negation_payload(), dropped_negation_payload()]
+        PlannerProviderKind.LOCAL, [incomplete_model_payload(), incomplete_model_payload()]
     )
     result = await planner_service(controller, qwen).plan(plain())
     assert result.ledger.planner_attempts[-1].provider_id == CLAUDE[0]
@@ -89,12 +97,15 @@ async def test_per_request_claude_incomplete_after_local_schema_failures_names_c
 async def test_a_window_routed_claude_attempt_that_is_untrusted_does_not_name_the_local_plan(
     tmp_path: Path,
 ) -> None:
-    controller, store, _ = controller_for(tmp_path, message(dropped_negation_payload()))
+    controller, store, _ = controller_for(tmp_path, message(incomplete_model_payload()))
     record_window(store, failed=5)
     qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [valid_payload(complete=False)] * 2)
     result = await planner_service(controller, qwen).plan(plain())
     claude, *local = result.ledger.planner_attempts
-    assert (claude.provider_id, claude.outcome) == (CLAUDE[0], PlannerAttemptOutcome.SUCCEEDED)
+    assert (claude.provider_id, claude.outcome) == (
+        CLAUDE[0],
+        PlannerAttemptOutcome.INCOMPLETE_COVERAGE,
+    )
     assert all(item.provider_id != CLAUDE[0] for item in local)
     assert not is_trusted_generation_ledger(result.ledger)
     assert_names_the_producer(result.ledger, local_identity(qwen))
