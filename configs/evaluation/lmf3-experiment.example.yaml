@@ -17,9 +17,11 @@ overlays:
 runtime_profile_path: configs/evaluation/zz-lmf3-runtime.local.yaml
 output_directory: runs/lmf3
 manifest_path: tests/fixtures/lmf1/manifest.json
-manifest_sha256: 2a31f21d3e255dd75b4e784af3b6623b5abf408ce675c81be5475eda520de565
+# Decision 637: explicit nouns and four widened excerpts; values/verdicts unchanged.
+manifest_sha256: f010ee988bfd9bbd59b7b25381ad598f51694fd89fb22d8c3821f2ec74d5d7d6
 baseline_path: tests/fixtures/lmf1/baseline_c0a6e701.json
-baseline_sha256: 9b230fe165a16a7f75d8a2ff65ec735da9fe1f4761a631c78f30a941e99fe3d4
+# Regenerated historical baseline: four widened excerpts; stale duplicate construction results removed.
+baseline_sha256: 5ec1c364d9bd017a639634433f46975a750324181e2456f56580d6f525c5c035
 enhancer_path: tests/fixtures/lmf1/enhancer_arm.jsonl
 enhancer_sha256: 1fbb89d71e6327367565e7273512f201c377ee317e5372c3a99f2b38fdc2184e
 merged_path: tests/fixtures/lmf1/merged_arm.jsonl

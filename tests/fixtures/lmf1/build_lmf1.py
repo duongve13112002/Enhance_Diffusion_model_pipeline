@@ -18,19 +18,22 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from compare_labels import OUTPUT_FILE, SECOND_FILE, compare  # noqa: E402
+from compare_labels import OUTPUT_FILE, SECOND_FILE, compare, noun_quote  # noqa: E402
 from hand_rows import DEV, HELDOUT  # noqa: E402
 from kits import KITS, MIXED_PAIRS, TRAPS  # noqa: E402
 
-# Provenance of the second label set (decision 578). The received file ended with CRLF; the tracked
-# copy ends with LF and is otherwise byte-identical.
+# Original second-label receipt (decision 578). The tracked copy keeps its BOM and LF endings;
+# the independently reviewed decision-637 noun amendment is recorded separately in the manifest.
 SECOND_LABELS_PROVENANCE = {
     "labeller": "Gemini via agy",
     "model": "gemini-3.8-flash-high",
     "job": "lmf1-label-2",
     "saw": "id, langs, prompt and LABELLING_GUIDE.md only",
     "received_sha256": "43c2697d487b8ef10f32d72839f107b05cd046c5b01cd52e5a83998fcfe82137",
-    "received_note": "UTF-8 with byte-order mark; last line ended CRLF, the tracked copy ends LF",
+    "received_note": (
+        "Original receipt: UTF-8 with byte-order mark, last line CRLF; tracked copy uses LF. "
+        "Decision-637 noun annotations are recorded separately in the manifest."
+    ),
 }
 
 # Languages the lexicons at c0a6e701 name for negation (the list-covered set, S-LANG-AUDIT A1/A3).
@@ -73,7 +76,7 @@ def _span(prompt: str, text: str, where: str) -> tuple[int, int]:
     return start, start + len(text)
 
 
-def _item(prompt: str, raw: tuple, where: str) -> dict:
+def _item(prompt: str, raw: tuple, where: str, *, noun_required: bool) -> dict:
     role = raw[0]
     start, end = _span(prompt, raw[1], where)
     item: dict = {
@@ -98,6 +101,8 @@ def _item(prompt: str, raw: tuple, where: str) -> dict:
         cue_start = _unique(prompt, cue, f"{where} cue", start, end)
         item.update(polarity="negative", cue=cue, cue_start=cue_start, cue_end=cue_start + len(cue))
     elif role == "C":
+        if noun_required and len(raw) != 9:
+            raise LabelError(f"{where}: primary count requires an explicit noun_quote")
         value, unit, quote, _numeral = raw[2], raw[3], raw[4], raw[5]
         basis = raw[6] if len(raw) > 6 else "total"
         high = raw[7] if len(raw) > 7 else None
@@ -113,6 +118,13 @@ def _item(prompt: str, raw: tuple, where: str) -> dict:
         }
         if high is not None:
             count["value_high"] = high
+        if noun_required:
+            try:
+                noun_quote(prompt, raw[8])
+                noun_quote(item["text"], raw[8])
+            except ValueError as exc:
+                raise LabelError(f"{where}: {exc}") from exc
+            count["noun_quote"] = raw[8]
         if _numeral != count["numeral"] and not (_numeral == "word" and count["numeral"] == "word"):
             raise LabelError(f"{where}: numeral kind {_numeral} disagrees with {quote!r}")
         item.update(polarity="affirmative", plain_noun_phrase=True, count=count)
@@ -140,7 +152,11 @@ def _row(
     prompt: str,
     raw_items: tuple[tuple, ...],
 ) -> dict:
-    items = [_item(prompt, raw, f"{row_id}[{n}]") for n, raw in enumerate(raw_items)]
+    # Construction is the separately frozen legacy artifact deferred by decision 637.
+    items = [
+        _item(prompt, raw, f"{row_id}[{n}]", noun_required=split != "construction")
+        for n, raw in enumerate(raw_items)
+    ]
     spans = sorted((it["start"], it["end"]) for it in items)
     return {
         "id": row_id,

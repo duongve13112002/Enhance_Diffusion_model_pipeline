@@ -34,8 +34,23 @@ The two label sets are matched per row on item `role`, `text` and `polarity`/`cu
 
 ## Not in scope
 
-`construction.jsonl` is machine-built from slot kits (`kits.py`); its labels follow from the slot and are used only by deterministic tests. Do not label it.
+`construction.jsonl` is machine-built from slot kits (`kits.py`); its labels follow from the slot. Deterministic fixture tests and the historical offline baseline utility consume it. Do not label it in the independent-reader task.
 
 ## Freeze
 
 The freeze is a separate step by the PM: after the second labelling the manifest gets `status: frozen`, the sha256 of each file is recorded in the planner profile overlay, and `tests/unit/test_lmf1_set.py` pins them. Nothing in `heldout.jsonl` may change after V23 is written.
+
+Decision 637 explicitly amends that freeze: dev and heldout count labels gain `count.noun_quote`,
+independently agreed by Gemini. The quote identifies what is counted and must occur exactly once
+in the shared prompt after Unicode NFC normalization. Both readers must supply matching quotes;
+the comparator never derives one. Primary count excerpts must contain the quote; the second
+reader retains its original segmentation. Four primary excerpts widen, while count values,
+ranges, units, numeral quotes and verdict labels remain unchanged. The manifest records the
+amendment and previous freeze; lmf1/lmf2/lmf3 profile pins bind the revised bytes. Existing live
+qualification stamps remain historical evidence and are not re-stamped by this amendment.
+
+Construction remains byte-identical and has no noun-field migration in this task (PM decision
+pending user review). The regenerated historical baseline reflects the four widened excerpts
+and removes four duplicate construction results in its previous artifact; all480 unique
+construction results remain identical. Its output and profile pin therefore change, although
+the construction input does not. See [application report](../../../tasks/R3_LABELS_637_TASK.md).

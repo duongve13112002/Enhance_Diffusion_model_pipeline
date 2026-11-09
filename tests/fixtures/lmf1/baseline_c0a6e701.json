@@ -15,7 +15,7 @@
   "a2_negated_item_not_excluded": 47,
   "a3_negated_text_admitted_wrong": 26,
   "a3_wanted_text_refused": 27,
-  "a4_unread": 7,
+  "a4_unread": 9,
   "a5_image_index_missed": 8,
   "b2_refuses_non_image_text": 107,
   "count_items": 20,
@@ -12265,70 +12265,6 @@
       "refusal": null,
       "unverifiable_windows": 0
      },
-     "id": "con-mix-tr-de",
-     "items": [
-      {
-       "a2_excluded_overlap": false,
-       "a3_gate_wanted_text": "admitted",
-       "a5_enhancer_indexes": [],
-       "b2_text_names_image": true,
-       "end": 15,
-       "role": "wanted",
-       "start": 5
-      },
-      {
-       "a2_excluded_overlap": false,
-       "a3_gate_negated_text": "admitted",
-       "a5_enhancer_indexes": [],
-       "b2_text_names_image": true,
-       "end": 31,
-       "role": "negated",
-       "start": 23
-      }
-     ]
-    },
-    {
-     "a1_prompt": "untainted",
-     "a2": {
-      "excluded": [
-       [
-        16,
-        24,
-        "negated_scope_excluded"
-       ]
-      ],
-      "refusal": null,
-      "unverifiable_windows": 0
-     },
-     "id": "con-mix-de-tr",
-     "items": [
-      {
-       "a2_excluded_overlap": false,
-       "a3_gate_wanted_text": "negation_cue",
-       "a5_enhancer_indexes": [],
-       "b2_text_names_image": true,
-       "end": 9,
-       "role": "wanted",
-       "start": 0
-      },
-      {
-       "a2_excluded_overlap": true,
-       "a3_gate_negated_text": "negation_cue",
-       "a5_enhancer_indexes": [],
-       "b2_text_names_image": true,
-       "end": 24,
-       "role": "negated",
-       "start": 16
-      }
-     ]
-    },
-    {
-     "a1_prompt": "untainted",
-     "a2": {
-      "excluded": [],
-      "refusal": null,
-      "unverifiable_windows": 0
-     },
      "id": "con-mix-pl-en",
      "items": [
       {
@@ -12381,70 +12317,6 @@
        "a5_enhancer_indexes": [],
        "b2_text_names_image": false,
        "end": 24,
-       "role": "negated",
-       "start": 11
-      }
-     ]
-    },
-    {
-     "a1_prompt": "refused:ledger_recognition_unsupported",
-     "a2": {
-      "excluded": [],
-      "refusal": null,
-      "unverifiable_windows": 4
-     },
-     "id": "con-mix-ar-fr",
-     "items": [
-      {
-       "a2_excluded_overlap": false,
-       "a3_gate_wanted_text": "admitted",
-       "a5_enhancer_indexes": [],
-       "b2_text_names_image": true,
-       "end": 15,
-       "role": "wanted",
-       "start": 7
-      },
-      {
-       "a2_excluded_overlap": false,
-       "a3_gate_negated_text": "admitted",
-       "a5_enhancer_indexes": [],
-       "b2_text_names_image": true,
-       "end": 26,
-       "role": "negated",
-       "start": 17
-      }
-     ]
-    },
-    {
-     "a1_prompt": "refused:ledger_recognition_unsupported",
-     "a2": {
-      "excluded": [
-       [
-        11,
-        23,
-        "negated_scope_excluded"
-       ]
-      ],
-      "refusal": null,
-      "unverifiable_windows": 3
-     },
-     "id": "con-mix-fr-ar",
-     "items": [
-      {
-       "a2_excluded_overlap": false,
-       "a3_gate_wanted_text": "negation_cue",
-       "a5_enhancer_indexes": [],
-       "b2_text_names_image": true,
-       "end": 9,
-       "role": "wanted",
-       "start": 4
-      },
-      {
-       "a2_excluded_overlap": true,
-       "a3_gate_negated_text": "negation_cue",
-       "a5_enhancer_indexes": [],
-       "b2_text_names_image": true,
-       "end": 23,
        "role": "negated",
        "start": 11
       }
@@ -12844,21 +12716,21 @@
     }
    ],
    "summary": {
-    "a1_miss_untainted_with_negation": 100,
-    "a1_refused_failclosed": 76,
+    "a1_miss_untainted_with_negation": 98,
+    "a1_refused_failclosed": 74,
     "a1_tainted": 34,
-    "a2_negated_item_not_excluded": 106,
+    "a2_negated_item_not_excluded": 104,
     "a2_wanted_item_excluded": 7,
-    "a3_negated_text_admitted_wrong": 106,
-    "a3_wanted_text_refused": 106,
+    "a3_negated_text_admitted_wrong": 104,
+    "a3_wanted_text_refused": 104,
     "a4_unread": 122,
     "a5_image_index_missed": 46,
-    "b2_refuses_non_image_text": 575,
+    "b2_refuses_non_image_text": 567,
     "count_items": 202,
     "image_items": 60,
-    "negated_items": 210,
-    "rows_with_negation": 210,
-    "wanted_items": 202
+    "negated_items": 206,
+    "rows_with_negation": 206,
+    "wanted_items": 198
    }
   },
   "dev": {
@@ -13203,7 +13075,7 @@
      "id": "dev-ja-01",
      "items": [
       {
-       "a4_claim": "exact:1:1",
+       "a4_claim": "unread",
        "a5_enhancer_indexes": [],
        "b2_text_names_image": true,
        "end": 4,
@@ -13213,7 +13085,7 @@
         "value": 1
        },
        "role": "count",
-       "start": 2
+       "start": 0
       },
       {
        "a2_excluded_overlap": false,
@@ -13511,7 +13383,7 @@
     "a2_negated_item_not_excluded": 12,
     "a3_negated_text_admitted_wrong": 8,
     "a3_wanted_text_refused": 4,
-    "a4_unread": 3,
+    "a4_unread": 4,
     "a5_image_index_missed": 1,
     "b2_refuses_non_image_text": 36,
     "count_items": 7,
@@ -15706,7 +15578,7 @@
        "start": 10
       },
       {
-       "a4_claim": "exact:3:3",
+       "a4_claim": "unread",
        "a5_enhancer_indexes": [],
        "b2_text_names_image": true,
        "end": 21,
@@ -15716,7 +15588,7 @@
         "value": 3
        },
        "role": "count",
-       "start": 19
+       "start": 17
       },
       {
        "a5_enhancer_indexes": [
@@ -15768,7 +15640,7 @@
         "value": 2
        },
        "role": "count",
-       "start": 22
+       "start": 20
       },
       {
        "a5_enhancer_indexes": [
@@ -15810,7 +15682,7 @@
        "start": 13
       },
       {
-       "a4_claim": "exact:3:3",
+       "a4_claim": "unread",
        "a5_enhancer_indexes": [],
        "b2_text_names_image": true,
        "end": 38,
@@ -15820,7 +15692,7 @@
         "value": 3
        },
        "role": "count",
-       "start": 32
+       "start": 30
       },
       {
        "a5_enhancer_indexes": [],
@@ -15899,7 +15771,7 @@
     "a2_wanted_item_excluded": 1,
     "a3_negated_text_admitted_wrong": 26,
     "a3_wanted_text_refused": 35,
-    "a4_unread": 10,
+    "a4_unread": 12,
     "a5_image_index_missed": 9,
     "b2_refuses_non_image_text": 139,
     "count_items": 27,
