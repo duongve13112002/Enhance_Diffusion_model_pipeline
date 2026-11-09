@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import socket
 from concurrent.futures import ThreadPoolExecutor
@@ -16,7 +15,7 @@ from test_r3_e2e_collector import ReplayClient, commons, config, openverse, prom
 
 from scripts.r3_e2e import collect_references as c
 from scripts.r3_e2e.tool_config import CollectorConfig, EvaluationConfig
-from tests.support.reference_model import LICENSES, licence_session, model_config, model_session
+from tests.support.reference_model import model_config, model_session
 
 
 @pytest.fixture(autouse=True)
@@ -55,75 +54,6 @@ def rights_page(code: str) -> dict[str, Any]:
     }.items():
         ext[key] = {"value": value, "source": "synthetic-api"}
     return page
-
-
-@pytest.mark.parametrize("code", sorted(LICENSES))
-def test_all_single_rights_identities(code):
-    cfg = config().collector.model_copy(update={"accepted_licenses": sorted(LICENSES)})
-    page = rights_page(code)
-    candidate = c.commons_candidate(page, cfg, rights_model=licence_session(code))
-    assert candidate.license == code
-    assert candidate.license_evidence == page
-
-
-def test_raw_rights_and_attribution_persist_verbatim(tmp_path):
-    page = commons()
-    ext = page["imageinfo"][0]["extmetadata"]
-    ext["Attribution"] = {"value": "<b>Custom author</b>", "source": "commons-desc-page"}
-    ext["NonFree"] = {"value": "false", "hidden": ""}
-    ext["Categories"] = {"value": "Basenji dogs|CC-BY-4.0"}
-    original = copy.deepcopy(ext)
-    report = c.collect(
-        tmp_path,
-        config().collector,
-        prompts(),
-        ReplayClient(records=[page]),
-        rights_model=model_session(),
-    )
-    assert report["total_images"] == 1
-    asset = next(
-        iter(
-            c.cached_assets(
-                tmp_path,
-                tmp_path / config().collector.output_directory,
-                config().collector,
-                rights_model=model_session(),
-            ).values()
-        )
-    )
-    assert asset.license_evidence == page
-    assert asset.license_evidence["imageinfo"][0]["extmetadata"] == original
-    asset.rights_assessment.bind(page)
-    assert asset.author_or_attribution == "Custom author"
-    assert asset.status == "quarantined"
-
-
-@pytest.mark.parametrize("code,version", [("cc0", "1.0"), ("by", "4.0"), ("by-sa", "4.0")])
-@pytest.mark.parametrize("url", ["missing", "canonical", "deed.en", "nested"])
-def test_openverse_optional_deed_raw_evidence(code, version, url):
-    record = openverse()
-    record.update(license=code, license_version=version)
-    deed = (
-        "https://creativecommons.org/publicdomain/zero/1.0/"
-        if code == "cc0"
-        else f"https://creativecommons.org/licenses/{code}/{version}/"
-    )
-    if url in {"missing", "nested"}:
-        del record["license_url"]
-        if url == "nested":
-            record["meta_data"] = {"license_url": deed + "deed.en"}
-    else:
-        record["license_url"] = deed + ("deed.en" if url == "deed.en" else "")
-    candidate = c.openverse_candidate(
-        record,
-        config().collector,
-        rights_model=model_session(
-            license_id="CC0-1.0" if code == "cc0" else f"CC-{code.upper()}-{version}",
-            license_url=deed,
-        ),
-    )
-    assert candidate.license_url == deed and candidate.license_evidence == record
-    assert ("license_url" in candidate.license_evidence) == (url not in {"missing", "nested"})
 
 
 class ClockDouble:

@@ -309,6 +309,7 @@ def test_configured_sixty_prompt_label_join(tmp_path):
             "needs_reference": n % 3 == 0,
             "reference_queries": ["synthetic query"] if n % 3 == 0 else [],
             "checkable_requirements": [f"requirement {n}.1", f"requirement {n}.2"],
+            "classes": [],
             "preferred_edit_scope": "global" if n % 4 == 0 else "local",
         }
         for n in range(60)

@@ -955,20 +955,22 @@ def rejected_page(**fields: str) -> dict[str, Any]:
 
 
 def test_a_refusal_without_a_site_has_none(tmp_path: Path) -> None:
-    # a3: the not-listed refusal names its allowlist site, the field and the licence.
-    cfg = config(accepted_licenses=["CC0-1.0"]).collector
+    cfg = config().collector
     report = c.collect(
-        tmp_path, cfg, prompts(), ReplayClient(records=[commons()]), rights_model=model_session()
+        tmp_path,
+        cfg,
+        prompts(),
+        ReplayClient(records=[commons()]),
+        rights_model=model_session(policy_allowed=False),
     )
     (entry,) = report["rejections"]
     assert (entry["reason"], entry["site"], entry["excerpt"]) == (
-        "license_not_configured",
-        "license_allowlist",
-        "CC-BY-4.0",
+        "rights_model_review_required",
+        None,
+        None,
     )
-    assert entry["field"] == "model.license_id"
-    assert entry["context"] == "CC-BY-4.0 is not in collector.accepted_licenses"
-    assert entry["rights"]["License"] == "cc-by-4.0"
+    assert entry["field"] is None and entry["context"] is None
+    assert "rights" not in entry
 
 
 def test_evidence_is_bounded(tmp_path: Path) -> None:
@@ -980,8 +982,7 @@ def test_evidence_is_bounded(tmp_path: Path) -> None:
     )
     (entry,) = report["rejections"]
     limits = session.config
-    assert len(entry["rights"]["Permission"]) == limits.permission_evidence_characters
-    assert len(entry["rights"]["UsageTerms"]) == limits.evidence_text_characters
+    assert "rights" not in entry
     assert len(entry["categories"]) == limits.evidence_category_limit
     assert all(len(value) <= limits.evidence_text_characters for value in entry["categories"])
     assert report["total_images"] == 0 and report["human_review"] == [entry]
@@ -1015,7 +1016,7 @@ def test_download_time_rejections_carry_the_same_evidence(tmp_path: Path) -> Non
         rights_model=model_session(),
     )
     (entry,) = report["rejections"]
-    assert entry["reason"] == "remote_hash_mismatch" and entry["rights"]["License"] == "cc-by-4.0"
+    assert entry["reason"] == "remote_hash_mismatch" and "rights" not in entry
 
 
 # ---------------------------------------------------------------------------------------------

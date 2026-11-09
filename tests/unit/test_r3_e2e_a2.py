@@ -20,7 +20,7 @@ from test_r3_e2e_collector import (
 
 from scripts.r3_e2e import collect_references as c
 from scripts.r3_e2e import review_references as r
-from tests.support.reference_model import licence_session, model_config, model_session
+from tests.support.reference_model import model_config, model_session
 
 
 def test_total_stored_cap_before_write(tmp_path: Path) -> None:
@@ -126,8 +126,8 @@ async def test_approved_asset_new_concept_no_redownload(tmp_path: Path) -> None:
     assert len(assets) == report["total_images"] == 1
 
 
-def test_committed_licenses_exclude_pdm() -> None:
-    assert "PDM-1.0" not in config().collector.accepted_licenses
+def test_committed_collector_has_no_licence_allowlist() -> None:
+    assert "accepted_licenses" not in config().collector.model_dump()
 
 
 @pytest.mark.parametrize(
@@ -216,7 +216,7 @@ def test_openverse_client_side_source_filter_and_unverified_query(monkeypatch):
     raw = openverse()
     raw["source"] = "flickr"
     with pytest.raises(ValueError, match="source"):
-        c.openverse_candidate(raw, config().collector, rights_model=licence_session("PDM-1.0"))
+        c.openverse_candidate(raw, config().collector, rights_model=model_session())
     seen = []
     client = c.OfficialClient(
         config().collector, transfer_chunk_bytes=model_config().asset_chunk_bytes
@@ -282,25 +282,24 @@ async def test_approved_pixel_alias_not_stored_twice(tmp_path):
     assert report["concepts"][0]["approved_cache_matches"][0]["requires_concept_review"] is True
 
 
-def test_pdm_rejected_in_schema_and_both_sources():
+def test_obsolete_allowlist_refuses_but_source_legal_metadata_is_not_a_gate():
     from test_r3_e2e_collector import openverse
 
     from scripts.r3_e2e.tool_config import EvaluationConfig
 
     raw = config().model_dump()
-    raw["collector"]["accepted_licenses"].append("PDM-1.0")
+    raw["collector"]["accepted_licenses"] = ["PDM-1.0"]
     with pytest.raises(ValueError):
         EvaluationConfig.model_validate(raw)
-    with pytest.raises(ValueError):
-        c.license_identity("PDM-1.0", "https://creativecommons.org/publicdomain/mark/1.0/")
     raw = openverse()
     raw.update(
         license="pdm",
         license_version="1.0",
         license_url="https://creativecommons.org/publicdomain/mark/1.0/",
     )
-    with pytest.raises(ValueError):
-        c.openverse_candidate(raw, config().collector, rights_model=licence_session("PDM-1.0"))
+    assert c.openverse_candidate(
+        raw, config().collector, rights_model=model_session()
+    ).policy_assessment.output.policy_allowed
 
 
 def test_stratified_sample_full_pool_deterministic(tmp_path):

@@ -81,6 +81,7 @@ def _env(mini: Path, **extra: str) -> dict[str, str]:
     env["PATH"] = str(mini / "shim") + os.pathsep + env.get("PATH", "")
     env["PYTHONNOUSERSITE"] = "1"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["HOST_PROFILE"] = "configs/vast/l40s-host.json"
     for name in ("PYTHONPATH", "VAST_PROFILE_OUT", "DEADLINE_MINUTES", "DRY_RUN"):
         env.pop(name, None)
     env.update(extra)
@@ -102,7 +103,25 @@ def _bash(mini: Path, *args: str, **extra: str) -> subprocess.CompletedProcess[s
 
 
 def _script(mini: Path, name: str, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
-    return _bash(mini, str(mini / "scripts/vast" / name), *args, **extra)
+    fixture_inputs = ["--fetch-jobs", "0"] if name == "bootstrap.sh" else []
+    return _bash(mini, str(mini / "scripts/vast" / name), *fixture_inputs, *args, **extra)
+
+
+def test_explicit_fetch_cap_overrides_the_labelled_fixture_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = []
+
+    def double_bash(mini: Path, *argv: str, **extra: str) -> subprocess.CompletedProcess[str]:
+        calls.append(argv)
+        return subprocess.CompletedProcess(list(argv), 0, "", "")
+
+    monkeypatch.setattr(sys.modules[__name__], "_bash", double_bash)
+    _script(tmp_path, "bootstrap.sh", "--fetch-jobs", "3")
+    values = [
+        calls[0][index + 1] for index, value in enumerate(calls[0]) if value == "--fetch-jobs"
+    ]
+    assert values[-1] == "3"
 
 
 def _snippet(mini: Path, body: str, **extra: str) -> subprocess.CompletedProcess[str]:

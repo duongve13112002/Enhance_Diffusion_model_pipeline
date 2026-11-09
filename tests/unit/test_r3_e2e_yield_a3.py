@@ -7,13 +7,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from hypothesis import given
 from hypothesis import strategies as st
-from pydantic import ValidationError
 from test_r3_e2e_a4 import all_licences, documented_page
-from test_r3_e2e_a5 import openverse_record
-from test_r3_e2e_collector import EXAMPLE, ReplayClient, commons, config, png, prompts
+from test_r3_e2e_collector import ReplayClient, commons, config, png, prompts
 from test_r3_e2e_yield import (
     ORIGINAL,
     REPORT,
@@ -24,85 +21,10 @@ from test_r3_e2e_yield import (
 from test_r3_e2e_yield_licences import set_fields
 
 from scripts.r3_e2e import collect_references as c
-from scripts.r3_e2e.tool_config import EvaluationConfig, ToolError
-from tests.support.reference_model import LICENSES, licence_session, model_config, model_session
+from scripts.r3_e2e.tool_config import ToolError
+from tests.support.reference_model import model_config, model_session
 
 CFG = all_licences()
-DECISION_226 = list(config().collector.accepted_licenses)
-
-
-def test_the_example_profile_lists_exactly_decision_226() -> None:
-    raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
-    listed = raw["collector"]["accepted_licenses"]
-    assert listed and set(listed) <= set(LICENSES)
-    assert EvaluationConfig.model_validate(raw).collector.accepted_licenses == listed
-
-
-@pytest.mark.parametrize("code", DECISION_226)
-def test_every_decision_226_licence_is_admitted_by_the_example_profile(code: str) -> None:
-    only = config().collector
-    assert code in only.accepted_licenses
-    assert (
-        c.commons_candidate(documented_page(code), only, rights_model=licence_session(code)).license
-        == code
-    )
-
-
-@pytest.mark.parametrize("code", DECISION_226)
-def test_an_unlisted_licence_is_refused_with_field_and_context(code: str) -> None:
-    others = [item for item in DECISION_226 if item != code]
-    cfg = CFG.model_copy(update={"accepted_licenses": others})
-    with pytest.raises(c.RefusalError) as caught:
-        c.commons_candidate(documented_page(code), cfg, rights_model=licence_session(code))
-    error = caught.value
-    assert str(error) == "license_not_configured" and error.site == "license_allowlist"
-    assert (error.excerpt, error.field) == (code, "model.license_id")
-    assert error.context == f"{code} is not in collector.accepted_licenses"
-    with pytest.raises(c.RefusalError) as caught_ov:
-        c.openverse_candidate(openverse_record(code), cfg, rights_model=licence_session(code))
-    assert str(caught_ov.value) == "license_not_configured"
-    assert (caught_ov.value.field, caught_ov.value.excerpt) == ("model.license_id", code)
-
-
-@pytest.mark.parametrize("code", DECISION_226)
-def test_a_profile_listing_only_one_licence_admits_only_that_one(code: str) -> None:
-    cfg = CFG.model_copy(update={"accepted_licenses": [code]})
-    for other in DECISION_226:
-        page = documented_page(other)
-        if other == code:
-            assert (
-                c.commons_candidate(page, cfg, rights_model=licence_session(code)).license == code
-            )
-        else:
-            with pytest.raises(ToolError, match="license_not_configured"):
-                c.commons_candidate(page, cfg, rights_model=licence_session(other))
-
-
-@pytest.mark.parametrize(
-    "value",
-    ["PDM-1.0", "pd", "GFDL-1.2", " CC-BY-4.0", "CC-BY-four", "CC-BY-4.0/extra"],
-)
-def test_malformed_or_unsupported_identifier_syntax_cannot_be_configured(value: str) -> None:
-    raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
-    raw["collector"]["accepted_licenses"] = [*DECISION_226, value]
-    with pytest.raises(ValidationError):
-        EvaluationConfig.model_validate(raw)
-
-
-def test_the_rejection_report_names_the_unlisted_licence(tmp_path: Path) -> None:
-    cfg = config(accepted_licenses=["CC0-1.0"]).collector
-    page = documented_page("CC-BY-SA-2.5")
-    report = c.collect(
-        tmp_path,
-        cfg,
-        prompts(),
-        ReplayClient(records=[page]),
-        rights_model=licence_session("CC-BY-SA-2.5"),
-    )
-    (entry,) = report["rejections"]
-    assert entry["reason"] == "license_not_configured" and entry["site"] == "license_allowlist"
-    assert (entry["excerpt"], entry["field"]) == ("CC-BY-SA-2.5", "model.license_id")
-    assert entry["context"] == "CC-BY-SA-2.5 is not in collector.accepted_licenses"
 
 
 def test_metadata_only_counts_a_repeated_record_once(tmp_path: Path) -> None:

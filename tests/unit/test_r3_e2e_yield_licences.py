@@ -1,4 +1,4 @@
-"""Jurisdiction and selected licence come from bound model fields, never licence prose."""
+"""Decision635: upstream legal metadata never decides content-policy admission."""
 
 from typing import Any
 
@@ -6,8 +6,7 @@ import pytest
 from test_r3_e2e_collector import commons, config
 
 from scripts.r3_e2e import collect_references as c
-from scripts.r3_e2e.licence_model import AssessmentError
-from tests.support.reference_model import licence_session, model_config
+from tests.support.reference_model import model_config, model_session
 
 
 def set_fields(page: dict[str, Any], **fields: str) -> dict[str, Any]:
@@ -16,26 +15,20 @@ def set_fields(page: dict[str, Any], **fields: str) -> dict[str, Any]:
     return page
 
 
-def test_nondefault_jurisdiction_is_admitted_only_when_configured():
-    session = licence_session("CC-BY-3.0", jurisdiction="xy")
-    session.config = model_config(jurisdiction_codes=("xy",))
-    candidate = c.commons_candidate(commons(), config().collector, rights_model=session)
-    assert candidate.license_port == "xy"
-    session.config = model_config(jurisdiction_codes=("zz",))
-    with pytest.raises(AssessmentError):
-        c.commons_candidate(commons(), config().collector, rights_model=session)
+@pytest.mark.parametrize("value", ["unknown", "", "CC-BY-NC-4.0", "all rights reserved"])
+def test_legal_metadata_does_not_override_content_model(value):
+    page = set_fields(commons(), License=value, Attribution=value)
+    accepted = c.commons_candidate(page, config().collector, rights_model=model_session())
+    assert accepted.policy_assessment.output.policy_allowed
+    with pytest.raises(c.AssessmentError):
+        c.commons_candidate(
+            page, config().collector, rights_model=model_session(policy_allowed=False)
+        )
 
 
-@pytest.mark.parametrize("code", ["CC0-1.0", "CC-BY-SA-2.5"])
-def test_model_identity_must_be_in_the_configured_licence_choices(code):
-    cfg = config(accepted_licenses=["CC-BY-4.0"]).collector
-    with pytest.raises(c.RefusalError, match="license_not_configured"):
-        c.commons_candidate(commons(), cfg, rights_model=licence_session(code))
-
-
-def test_model_cannot_bind_one_identity_to_another_deed():
-    from tests.support.reference_model import model_session
-
-    session = model_session(license_url="https://creativecommons.org/licenses/by/3.0/")
-    with pytest.raises(ValueError):
-        c.commons_candidate(commons(), config().collector, rights_model=session)
+@pytest.mark.parametrize(
+    "key", ["jurisdiction_codes", "allow_attribution_duty", "allow_share_alike"]
+)
+def test_obsolete_model_legal_settings_refuse(key):
+    with pytest.raises(ValueError, match=key):
+        model_config(**{key: []})

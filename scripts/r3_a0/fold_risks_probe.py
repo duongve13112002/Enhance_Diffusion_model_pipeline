@@ -19,7 +19,7 @@ the full prompt text and raw replies of our own fixtures (git-ignored ``runs/``,
 ``--route local`` (T-FOLD-ADOPT, decision 570) asks the profile's local primary planner instead
 (the L40S Qwen3.8-27B): the profile's primary planner must be local, every request carries
 ``allow_cloud`` false, no ledger is read, no cloud call is possible and ``--max-calls`` caps the
-checker calls made. The default route is ``claude``.
+checker calls made. ``--route`` selects the route explicitly.
 """
 
 from __future__ import annotations
@@ -254,7 +254,9 @@ async def run(args: argparse.Namespace) -> int:
 
     runtime = requirement_audit_runtime_from_settings(resolved)
     shared = Recorder(
-        runtime.planner._primary, max_response_bytes=planner_settings.max_response_bytes
+        runtime.planner._primary,
+        max_response_bytes=planner_settings.max_response_bytes,
+        max_calls=args.max_calls,
     )
     stamp = out.name
 
@@ -392,7 +394,7 @@ def main(argv: list[str] | None = None) -> int:
         "--route",
         choices=("claude", "local"),
         required=True,
-        help="claude (default, as before): the Claude primary planner profile; local: the "
+        help="claude: the Claude primary planner profile; local: the "
         "rental's local planner as checker, no cloud call (decision 570 L40S pre-step)",
     )
     parser.add_argument("--out", type=Path, required=True)

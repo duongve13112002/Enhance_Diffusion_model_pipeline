@@ -50,7 +50,10 @@ def test_the_haiku_profile_of_a_window_carries_its_own_ledger_and_ceiling() -> N
     ledger = second["claude"]["ledger"]
     assert ledger["path"].endswith("call-ledger-fold-risks-probe-2.sqlite3")
     assert ledger["max_successful_calls"] == 60
-    assert set(ledger["role_limits"].values()) == {60}
+    assert ledger["role_limits"] == {
+        role: 0 if limit == 0 else 60
+        for role, limit in first["claude"]["ledger"]["role_limits"].items()
+    }
     assert second["claude"]["evidence_directory"].endswith("evidence-fold-risks-probe-2")
     assert second["requirement_planner"]["edit_fold_check"]["mode"] == "cross_check"
 

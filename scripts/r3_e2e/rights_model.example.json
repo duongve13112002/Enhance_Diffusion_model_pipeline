@@ -22,12 +22,7 @@
   "asset_chunk_bytes": 65536,
   "evidence_text_characters": 300,
   "evidence_category_limit": 40,
-  "permission_evidence_characters": 8000,
-  "jurisdiction_codes": ["ar", "au", "at", "be", "bg", "br", "ca", "ch", "cl", "cn", "co", "cr", "cz", "de", "dk", "ec", "ee", "eg", "es", "fi", "fr", "gr", "gt", "hk", "hr", "hu", "il", "in", "it", "jp", "kr", "lu", "mk", "mt", "mx", "my", "nl", "no", "nz", "pe", "ph", "pl", "pt", "pr", "ro", "rs", "scotland", "se", "sg", "si", "th", "tw", "uk", "us", "vn", "za"],
-  "policy_instructions": "Require clear permission for the intended commercial and derivative use. Check every metadata field for conflicting rights, additional restrictions and policy uncertainty. References showing identifiable people, protected brands/logos, copyrighted contemporary art, watermarks or stock-photo restrictions require human review. A licence alone does not establish pixel safety. Do not accept missing, uncertain or conflicting evidence.",
-  "require_commercial_use": true,
-  "require_derivative_use": true,
-  "allow_attribution_duty": true,
-  "allow_share_alike": true,
+  "evidence_context_characters": 8000,
+  "policy_instructions": "Assess content only. Identifiable people, protected brands/logos and visible watermarks require human review. Source licensing, copyright status, permission terms, authorship and credit obligations are outside this assessment and are the administrator's responsibility. Missing or conflicting content evidence remains unverified.",
   "require_explicit_non_mature": true
 }

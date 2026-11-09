@@ -65,8 +65,7 @@ Example row (repeat for all registered prompts):
 }
 ```
 
-Reference cases require nonempty `reference_images`: objects with `path`, `license`
-(`CC0 1.0` / `CC0-1.0`, `CC-BY-4.0` or `CC-BY-SA-4.0`) and nonblank `attribution`. Both `needs_reference: true`
+Reference cases require nonempty `reference_images`: objects with a local image `path`. Both `needs_reference: true`
 and the configured registry's `needs_reference` flag enforce this.
 Hidden identity is optional metadata and never decides no-op status or enters HTML. The VLM
 arm of a case (decision 412) is never written by hand: `hidden_arm_identity.run_directory`
@@ -88,7 +87,7 @@ file encodings and manifest hash spellings cannot establish no-op status.
 ## Rating page and exports
 
 Open `index.html` offline. Both candidates have requirement, artefact and usability
-ratings. References show their license/attribution. Global preservation is locked to
+ratings. References show their local images without source-credit metadata. Global preservation is locked to
 `not_applicable`; local scope disallows that option. Text is rendered literally.
 Selections persist in localStorage when available, with an in-memory fallback.
 
@@ -146,14 +145,14 @@ Using the canonical interpreter/environment above, first inspect both plans:
 Authorized collection uses the local config and omits `--dry-run`. Only the configured
 official APIs are queried, exhausting each concept's Commons queries before Openverse. Openverse is anonymous and only Wikimedia-origin uploads
 are fetched. Downloads refuse redirects, proxies and private DNS; all binary hosts
-are restricted to `upload.wikimedia.org`. Unknown/mixed licences, NC/ND, generic PD,
-PD-old and PD-US-expired are refused. Canonical CC0/BY/BY-SA identifiers must agree
-with their HTTPS Creative Commons deed. Attribution is mandatory. Incomplete
-categories or unrecognised usage terms refuse. Insufficient results remain a shortfall.
+are restricted to `upload.wikimedia.org` and approved thumbnail hosts. Source licensing
+and attribution belong to administrators (decision635), with no licence admission gate.
+Content policy comes only from the explicitly configured model, with exact NFC evidence
+quotes. Incomplete categories still refuse. Insufficient results remain a shortfall.
 
 Quarantine contains `<stored-sha256>/image.png` and `manifest.json`. Images are verified,
 orientation-normalized and saved as fresh RGB PNG without embedded metadata. Manifests
-bind source URL/API, licence/deed, author/credit, title, retrieval time, raw/stored hashes,
+bind API, original/download identity, title, retrieval time, raw/stored hashes,
 size/dimensions and requested prompt IDs, including deduplicated origins. A remote SHA1
 is checked when provided. Raw originals are not retained. Metadata policy flags are
 refused before download; absence of flags never proves pixel safety. Quarantined assets
@@ -167,15 +166,14 @@ Yield features (R-203, R-204, R-207, R-208, R-209; [task](../../tasks/R3_COLLECT
   source API thumbnail, bound by URL width, derived height and the
   `rendition_max_long_side` ceiling; the manifest keeps the original's API SHA1 and size.
   Openverse images are stored only when the original already fits.
-- Licences are allowlist rules: spelling variants of one licence, jurisdiction ports of an
-  allowlisted base licence (`PORTS` in `collect_references.py`, recorded in the manifest),
-  a GFDL offer beside the file's own CC licence, and a Permission licence-section pointer or
-  VRT sentence. Everything else still refuses.
+- No licence, author, credit, jurisdiction or usage-permission fields are required or emitted.
+  Obsolete profile keys are refused rather than silently ignored. The model receives the
+  source's non-legal content evidence; its structured policy verdict remains mandatory.
 - `--metadata-only --report-file <path>` runs the same search and admission without any
   download or quarantine write. The path must be a new file inside
   `collector.report_directory`; an existing file is never overwritten. Each rejection lists
   the decision site, matched text, the field it came from and a bounded text window
-  (`field`, `context`), plus the raw rights fields and categories. The report has no
+  (`field`, `context`), plus bounded categories, without raw legal/credit fields. The report has no
   hard-case selection.
 - `--purge-quarantine` (dry run) and `--purge-quarantine --confirm-purge` remove only the
   collector's own quarantine entries before a re-collection; anything unexpected refuses
@@ -291,13 +289,11 @@ and does not import, index or serve anything: the store import is a separate ste
   labels only; the verdict, batch and overlay file hashes are in `export-report.json`
   (`provenance`) and in `review-records.json`. The source title is a short description from the
   concept label and the approved query.
-- Rights grant exactly `index_text` and `use_as_editor_input`; the licence id, creator, licence
-  URL and source URL come from the collector manifest. A CC BY-SA licence adds a ShareAlike entry
-  to `attribution_duties` (the contract has no ShareAlike field); no grant is added. A licence
-  outside `accepted_licenses`, a source host outside `publisher_hosts` (the publisher follows the
-  real source host, not the discovery API), or a missing or markup creator, licence URL or source
-  URL refuses the export.
-- Fails closed on any approved/ versus review-record binding, hash, licence or concept mismatch.
+- Structured permissions remain exactly `index_text` and `use_as_editor_input`. Legal identity,
+  holder and duty fields are absent from exported JSONL; source licensing is the admin's
+  responsibility. `publisher_hosts` binds the technical original-download host to the graph's
+  publisher identity; it does not establish a licence or require source-page credits.
+- Fails closed on any approved/ versus review-record binding, hash or concept mismatch.
   Each file is staged, validated, then replaced atomically; the pair is not one transaction, and a
   mixed pair (new JSONL, old ZIP) is refused by the validator. The same input gives the same bytes.
 
