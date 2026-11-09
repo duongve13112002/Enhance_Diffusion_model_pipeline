@@ -108,6 +108,7 @@ tasks/R3_KB_IMPORT_TASK.md).
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -750,10 +751,16 @@ def _drop_image_channel(payload: dict) -> None:  # type: ignore[type-arg]
 # Base bytes of the existing gate fixtures (no automatic reference stage composed).
 # R3-FIX-282-A: only policy_sha256 changes: CorrectionPolicy max_edit_rounds and
 # max_reference_images default to None (deployment maximum, route capability; 282c, D7).
-# The no-op outcome carries no policy digest and keeps its original pin.
-BASE_EDIT_BUNDLE = "b2397d5e9f051158178010ca1b3ceecd01dc047322792d66bb0d9b2f6d91c594"
-BASE_EDIT_OUTCOME = "60c2f47c38092e342b82d980ae0724e8715b36e41c1f550f0f93f3f1648e0dbd"
-BASE_NO_OP_OUTCOME = "c620daec0630132d445257fec824bd2001ac559d68182a9488ce11c1b17f5fe0"
+# Historical reference-off fingerprints predate model coverage/atomic declarations.
+HISTORICAL_GATE_DIGESTS = (
+    "b2397d5e9f051158178010ca1b3ceecd01dc047322792d66bb0d9b2f6d91c594",
+    "60c2f47c38092e342b82d980ae0724e8715b36e41c1f550f0f93f3f1648e0dbd",
+    "c620daec0630132d445257fec824bd2001ac559d68182a9488ce11c1b17f5fe0",
+)
+# Current ledgers carry model coverage/atomic declarations and the new reply digest.
+BASE_EDIT_BUNDLE = "49c757a3159881ba0db67e50d4c37d58d1a48d79fb653425a0ab19653a221224"
+BASE_EDIT_OUTCOME = "a7dfa1b0f9a1fe9e1f795026b9e36714e6eb83b8e338b0dc2d8de62da4083bc5"
+BASE_NO_OP_OUTCOME = "5f174b48a7b94456738ebcc42268fa9d0fdc69a68f8268d0f47d86019ee121f0"
 
 
 def _sha256(text: str) -> str:
@@ -787,6 +794,49 @@ EXPECTED_PROFILE_DIGESTS = {
 }
 
 
+# R-261 A2: retire five intent-reading settings. These are current configuration
+# identities; historical witnesses below reconstruct their original payloads only.
+_PRE_A2_PROFILE_DIGESTS = EXPECTED_PROFILE_DIGESTS
+EXPECTED_PROFILE_DIGESTS = {
+    "configs/dev.yaml": "f01aa503f5fd67df33e779288881d820fb2cb2d698220a084b58aef9fd3a1278",
+    "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
+        "a160d2361a211fc02231e9816fcf27f8eed26961ecba400784d9d03156d574c6"
+    ),
+    "configs/external-vllm-omni-flux2-klein.example.yaml": (
+        "854023548966936ceae7b9f88fa00d68b4dfa4eeba603fb755f9a61de7ee9975"
+    ),
+    "configs/linux-h200.yaml": "339154ec907960e05a31bd368dacd0fde3fb384890fed281efd24e113c47c8da",
+    "configs/r1-c06-three-route-evaluation.example.yaml": (
+        "909a020420680ddc5d6e8e3f4e88f507ee6d3b0f0cccc3923dab49bbb7862a16"
+    ),
+    "configs/r1-gemini-planner-e2e.example.yaml": (
+        "9fa55469555b44c41d69752aeae38968c9643e47fd12499ff84c6f0d8a3c6469"
+    ),
+    "configs/r1-private-flux-evaluation.example.yaml": (
+        "a8ae1b11e17f8e602ba03cac15e818b699fcc74b83bb574d4d3ea6fdf36a7e8e"
+    ),
+    "configs/r1-white-mug-e2e.example.yaml": (
+        "f93b83219f2a6d03097461a8917a33c7d6b189ddefb880df3a35d42d4a49b8ed"
+    ),
+    "configs/services/correction.example.yaml": (
+        "45717cfc4a128a6e1e67a5ce196b994a71340fe90fea3065fd6063c1a23cff37"
+    ),
+}
+
+
+def _historical_identity_payload(settings, profile: str) -> dict:
+    """Restore frozen baseline keys for hash comparisons, never for runtime loading."""
+
+    historical = json.loads((ROOT / "tests/fixtures/a2_profile_history.json").read_text("utf-8"))
+    assert historical["source_commit"] == "1636b5f1"
+    payload = runtime_settings_identity_payload(settings)
+    for section, retired in historical["retired_keys"][profile].items():
+        if retired:
+            assert not set(retired) & set(payload[section])
+            payload[section].update(retired)
+    return payload
+
+
 @pytest.mark.parametrize("profile", sorted(EXPECTED_PROFILE_DIGESTS))
 def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) -> None:
     resolved = load_runtime_settings(profile, ROOT)
@@ -797,7 +847,8 @@ def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) 
     assert correction.references.synthesize_absent_add is False
     assert correction.references.synthesize_mismatch_edits is False
     assert runtime_config_sha256(resolved) == EXPECTED_PROFILE_DIGESTS[profile]
-    prior = without_store_transfer_reader(runtime_settings_identity_payload(resolved.settings))
+    historical = _historical_identity_payload(resolved.settings, profile)
+    prior = without_store_transfer_reader(historical)
     assert (
         hashlib.sha256(_canonical_json(prior)).hexdigest() == _PRE_TRANSFER_PROFILE_DIGESTS[profile]
     )
@@ -816,7 +867,7 @@ UNTRUSTED_BLOCK_PREVIOUS = {
 @pytest.mark.parametrize("profile", sorted(UNTRUSTED_BLOCK_PREVIOUS))
 def test_the_untrusted_ledger_block_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
+    payload = without_fixture_plan(_historical_identity_payload(settings, profile))
     assert payload["generation_pipeline"]["retrieval"]["untrusted_ledger"]["mode"] == "on"
     del payload["generation_pipeline"]["retrieval"]["untrusted_ledger"]
     # T-SCHEMA-DIAG (decision 551) and T-AUDIT-NEUTRAL (decision 555): these pins predate the
@@ -865,7 +916,7 @@ CAPTURE_LEAF_PREVIOUS = {
 @pytest.mark.parametrize("profile", sorted(CAPTURE_LEAF_PREVIOUS))
 def test_the_schema_failure_capture_leaf_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
+    payload = without_fixture_plan(_historical_identity_payload(settings, profile))
     assert payload["requirement_planner"]["schema_failure_capture"] == {
         "enabled": False,
         "directory": "./runs/planner-schema-failures",
@@ -883,7 +934,7 @@ def test_the_schema_failure_capture_leaf_alone_moved_the_pinned_digest(profile: 
 @pytest.mark.parametrize("profile", sorted(AUDIT_LEAVES_PREVIOUS))
 def test_the_audit_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
+    payload = without_fixture_plan(_historical_identity_payload(settings, profile))
     planner = payload["requirement_planner"]
     assert planner["audit_provider_id"] == "local"
     assert planner["audit_failure_capture"] == {
@@ -903,7 +954,7 @@ def test_the_audit_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
 @pytest.mark.parametrize("profile", sorted(ENHANCEMENT_PROVIDER_PREVIOUS))
 def test_the_enhancement_provider_leaf_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
+    payload = without_fixture_plan(_historical_identity_payload(settings, profile))
     assert payload["vlm"]["enhancement"]["provider_id"] == "local"
     del payload["vlm"]["enhancement"]["provider_id"]
     _drop_limit_leaves(payload)
@@ -915,7 +966,7 @@ def test_the_enhancement_provider_leaf_alone_moved_the_pinned_digest(profile: st
 @pytest.mark.parametrize("profile", sorted(LIMIT_LEAVES_PREVIOUS))
 def test_the_limit_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
+    payload = without_fixture_plan(_historical_identity_payload(settings, profile))
     assert payload["vlm"]["enhancement"]["gemini_max_calls_per_job"] is None
     references = payload["correction"].get("references")
     assert references is None or references["judge_max_calls_per_job"] is None
@@ -928,7 +979,7 @@ def test_the_limit_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
 @pytest.mark.parametrize("profile", sorted(GAPS_1B_PREVIOUS))
 def test_the_gaps_1b_leaves_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
+    payload = without_fixture_plan(_historical_identity_payload(settings, profile))
     verification = payload["generation_pipeline"]["retrieval"]["reference_verification"]
     assert verification["provider_id"] == "local"
     assert verification["max_calls_per_job"] is None
@@ -955,7 +1006,7 @@ PROMPT_TEXT_HOLD_PREVIOUS = {
 @pytest.mark.parametrize("profile", sorted(PROMPT_TEXT_HOLD_PREVIOUS))
 def test_the_prompt_text_hold_keys_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
+    payload = without_fixture_plan(_historical_identity_payload(settings, profile))
     _drop_prompt_text_hold(payload)
     del payload["requirement_planner"]["edit_fold_check"]
     before = hashlib.sha256(_canonical_json(payload)).hexdigest()
@@ -996,7 +1047,7 @@ FOLD_CHECK_PREVIOUS = {
 @pytest.mark.parametrize("profile", sorted(FOLD_CHECK_PREVIOUS))
 def test_the_fold_check_leaf_alone_moved_the_pinned_digest(profile: str) -> None:
     settings = load_runtime_settings(profile, ROOT).settings
-    payload = without_fixture_plan(runtime_settings_identity_payload(settings))
+    payload = without_fixture_plan(_historical_identity_payload(settings, profile))
     assert payload["requirement_planner"]["edit_fold_check"] == {
         "mode": "off",
         "timeout_seconds": 60.0,

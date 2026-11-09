@@ -132,6 +132,7 @@ def place_job(
     kind: str | None = None,
     place: dict[str, Any] | None = None,
     denied: Any = "ledger",
+    negation_quotes: dict[int, str] | None = None,
 ):
     base = edit_settings()
     configured = {
@@ -146,7 +147,7 @@ def place_job(
             "place_identity": GenerationPlaceIdentitySettings.model_validate(configured),
         }
     )
-    original, ledger = _prose(text, items)
+    original, ledger = _prose(text, items, negation_quotes=negation_quotes)
     keyword_set = build_generation_keyword_set(
         ledger, original=original, planner_settings=PLANNER, settings=settings.retrieval
     )
@@ -170,7 +171,9 @@ async def run_place(tmp_path: Path, text: str, items: Any, **fields: Any) -> Any
 
 @pytest.mark.asyncio
 async def test_a_landmark_in_a_negative_requirement_is_not_named(tmp_path: Path) -> None:
-    job = await run_place(tmp_path, STREET, STREET_ITEMS)
+    job = await run_place(
+        tmp_path, STREET, STREET_ITEMS, negation_quotes={1: "without Landmark 81"}
+    )
     document = job.record["place_identity"]
     assert document["label"] == "place_identity_unverified", job.record
     assert (document["landmarks_named"], document["landmarks_denied"]) == (0, 1)
@@ -307,17 +310,17 @@ async def test_a_resume_with_the_same_user_reference_plan_sends_the_same_bytes(
 # --- the production stage answers with what the ORIGINAL prompt denies ---------------------------
 
 
-def runtime_plan(text: str, items: Any) -> Any:
+def runtime_plan(text: str, items: Any, *, negation_quotes: dict[int, str] | None = None) -> Any:
     from image_correction.generation_retrieval import original_prompt_envelope
 
     prompt_id = original_prompt_envelope(JOB, text).prompt_id
-    _original, ledger = _prose(text, items, prompt_id=prompt_id)
+    _original, ledger = _prose(text, items, prompt_id=prompt_id, negation_quotes=negation_quotes)
     return PlanOutcome(ledger, None, "qwen", "qwen-planner")
 
 
 def test_the_production_stage_returns_the_denied_texts_of_the_original_prompt() -> None:
     built, _text, _reference = runtime_stages()
-    plan = runtime_plan(STREET, STREET_ITEMS)
+    plan = runtime_plan(STREET, STREET_ITEMS, negation_quotes={1: "without Landmark 81"})
     denied = built.denied_texts(runtime_context(STREET), plan)
     assert denied is not None and any("Landmark 81" in item for item in denied)
     assert not any(item == "A street at the harbor" for item in denied)
@@ -325,6 +328,6 @@ def test_the_production_stage_returns_the_denied_texts_of_the_original_prompt() 
 
 def test_the_production_stage_returns_none_when_the_negative_scope_is_unproven() -> None:
     built, _text, _reference = runtime_stages()
-    plan = runtime_plan(STREET, STREET_ITEMS)
+    plan = runtime_plan(STREET, STREET_ITEMS, negation_quotes={1: "without Landmark 81"})
     # The ledger is bound to another prompt than the one asked about: nothing is proven.
     assert built.denied_texts(runtime_context("A different prompt entirely"), plan) is None

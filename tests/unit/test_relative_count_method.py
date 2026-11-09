@@ -64,6 +64,7 @@ from image_correction.count_source import (
     stored_records,
 )
 from image_correction.count_source_counter import source_concept_basis
+from image_correction.language_fields import CountReading
 from image_correction.masking import encode_binary_mask, validate_mask_png
 from image_correction.observation_verify import ObservationVerifyError
 from image_correction.reviewed_authorizations import (
@@ -839,7 +840,11 @@ def relative_reply(**fields: Any) -> dict[str, Any]:
 
 def lifted(reply: dict[str, Any], references: Any, **changes: Any) -> str:
     (check,) = assemble_source(
-        reply, requirements=RELATIVE_ROW, count_source_references=references, **changes
+        reply,
+        requirements=RELATIVE_ROW,
+        count_source_references=references,
+        count_readings={"q1": CountReading("added", 2, None, "single", False, "cups")},
+        **changes,
     )["checks"]
     return str(check["status"])
 
@@ -867,22 +872,43 @@ def test_a_lift_never_turns_a_refusal_into_a_pass(answer: str, status: str) -> N
 
 
 @pytest.mark.parametrize(
-    ("rows", "references", "changes"),
+    ("rows", "references", "changes", "reading"),
     [
-        (RELATIVE_ROW, {"q9": 3}, {}),
+        (RELATIVE_ROW, {"q9": 3}, {}, CountReading("added", 2, None, "single", False, "cups")),
         # A T2 removal row keeps its own stored-selection check.
-        ((("q1", REMOVE, True, True, RequirementKind.ATTRIBUTE),), {"q1": 3}, {}),
+        (
+            (("q1", REMOVE, True, True, RequirementKind.ATTRIBUTE),),
+            {"q1": 3},
+            {},
+            CountReading("removed", 1, None, "single", False, "cups"),
+        ),
         # A merged removal member reads the plan's summed change, never a SAM M.
-        (RELATIVE_ROW, {"q1": 3}, {"count_merged_changes": {"q1": -3}}),
-        (RELATIVE_ROW, {"q1": 3}, {"count_sources": frozenset()}),
+        (
+            RELATIVE_ROW,
+            {"q1": 3},
+            {"count_merged_changes": {"q1": -3}},
+            CountReading("added", 2, None, "single", False, "cups"),
+        ),
+        (
+            RELATIVE_ROW,
+            {"q1": 3},
+            {"count_sources": frozenset()},
+            CountReading("added", 2, None, "single", False, "cups"),
+        ),
     ],
 )
 def test_a_reference_for_anything_but_a_relative_count_row_is_refused(
-    rows: Any, references: dict[str, int], changes: dict[str, Any]
+    rows: Any, references: dict[str, int], changes: dict[str, Any], reading: CountReading
 ) -> None:
     reply = relative_reply() if rows is RELATIVE_ROW else source_reply()
     with pytest.raises(ObservationVerifyError):
-        assemble_source(reply, requirements=rows, count_source_references=references, **changes)
+        assemble_source(
+            reply,
+            requirements=rows,
+            count_source_references=references,
+            count_readings={"q1": reading},
+            **changes,
+        )
 
 
 def relative_input(**changes: Any) -> VerificationRequirementInput:

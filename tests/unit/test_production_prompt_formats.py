@@ -47,7 +47,7 @@ def test_legacy_natural_language_enters_planner_not_opaque_review() -> None:
         raw_content=raw,
         evidence=None,
     )
-    ledger = build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4)
+    ledger = build_structured_requirement_ledger(envelope)
     assert envelope.raw_content == raw
     assert envelope.parse_status is ParseStatus.PARSED
     assert {item.code for item in ledger.diagnostics} == {"unstructured_prompt_requires_planner"}
@@ -63,10 +63,7 @@ def test_malformed_structured_syntax_stays_reviewable(raw: str) -> None:
     )
     assert envelope.parse_status is ParseStatus.NEEDS_REVIEW
     assert "source_not_losslessly_parsed" in {
-        item.code
-        for item in build_structured_requirement_ledger(
-            envelope, max_atomic_excerpt_units=4
-        ).diagnostics
+        item.code for item in build_structured_requirement_ledger(envelope).diagnostics
     }
 
 
@@ -88,7 +85,7 @@ def test_duplicate_json_keys_cannot_drop_original_obligations(raw: str) -> None:
     assert envelope.declared_format is PromptFormat.JSON
     assert envelope.parse_status is ParseStatus.NEEDS_REVIEW
     assert {item.code for item in envelope.diagnostics} == {"json_malformed"}
-    ledger = build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4)
+    ledger = build_structured_requirement_ledger(envelope)
     assert not ledger.requirements
     assert "source_not_losslessly_parsed" in {item.code for item in ledger.diagnostics}
 

@@ -7,7 +7,7 @@ R3 (user decision 148, N056): a ``placement-proposal-v3`` can be accepted only w
 complete human attestation of every prompt clause and every SOURCE instance, stored as
 an immutable artifact that the decision identity binds. A placement child's candidate
 can be accepted only with a separate human count of the displayed final image. The count
-comes from the reply's reading (``PLACEMENT_REFINE_V09``), so a frozen earlier version no
+comes from the reply's reading (``PLACEMENT_REFINE_V10``), so a frozen earlier version no
 longer decodes.
 """
 
@@ -18,7 +18,6 @@ import functools
 import hashlib
 import html
 import json
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -54,7 +53,6 @@ from image_correction.immutables import deep_thaw
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
 from image_correction.language_tag import LanguageTag
 from image_correction.observation_audit import (
-    EMPTY_SEMANTIC_VETOES,
     MAX_ADDED_INSTANCES,
     MAX_EXISTING_INSTANCES,
     MAX_PLACEMENT_CALLS,
@@ -65,7 +63,6 @@ from image_correction.observation_audit import (
     ObservationVerdict,
     PlacementLimits,
     PlacementProposalEvidence,
-    SemanticVetoTable,
     assemble_audit_plan,
     finalize_placements,
     parse_placement_reply,
@@ -329,22 +326,9 @@ def data_plan_sha256(payload: object) -> str:
     return hashlib.sha256(canonical_data(payload)).hexdigest()
 
 
-def proposal_semantic_vetoes(proposal: PlacementProposal) -> SemanticVetoTable:
-    """The frozen veto table of a proposal; the empty table when no guard was in force."""
-
-    guard = proposal.semantic_guard
-    if guard is None:
-        return EMPTY_SEMANTIC_VETOES
-    return SemanticVetoTable(
-        hypernyms=tuple((item.term, item.covers) for item in guard.veto_hypernyms),
-        synonyms=guard.veto_synonyms,
-    )
-
-
 def proposal_limits(proposal: PlacementProposal) -> PlacementLimits:
     return PlacementLimits(
         **proposal.placement_settings.model_dump(exclude={"enabled"}),
-        semantic_vetoes=proposal_semantic_vetoes(proposal),
     )
 
 
@@ -1250,331 +1234,36 @@ class PlacementClause:
     requirement_ids: tuple[str, ...]
     supported_script: bool
     # Review-only context: the structural kind the prompt declares for this clause (a
-    # JSON ``kind`` member, an XML ``kind`` attribute or a declared key) and the fully
-    # decoded recognition view of ``text``. Neither grants anything.
+    # JSON ``kind`` member, an XML ``kind`` attribute or a declared key) and its exact
+    # source view. Neither grants anything.
     declared_kind: str | None = None
     recognition_text: str = ""
 
 
-def _readable_text(text: str) -> bool:
-    """Accept Unicode text without unreadable control, format or unassigned characters."""
+def recognition_views(text: str) -> tuple[str, ...]:
+    """The exact source view; prose escape sequences have no parser authority."""
 
-    return all(
-        character != _REPLACEMENT and _view_character_allowed(character) for character in text
-    )
-
-
-# Protocol-bound decoders of the recognition view (R3 S2, invariant I2). A consumer of
-# the prompt may read numeric character references (with or without the closing
-# semicolon), HTML named references (including the legacy names HTML accepts without a
-# semicolon), JSON or Python escapes and percent-encoding, so the recognition view is
-# their bounded fixed point and the Unicode readability check applies to every view.
-# Numeric references decode strictly to their exact code point before the HTML decoder
-# runs, so a C0 or C1 control stays visible instead of HTML's windows-1252 remapping
-# or silent drop; an invalid code point or a surrogate decodes to U+FFFD. Any
-# ``&name`` or ``&#`` form left in the settled view is a reference no supported
-# decoder certifies, so it refuses. Nothing is normalized into a safe form.
-_NUMERIC_REFERENCE = re.compile(r"&#(?:([0-9]+)|[xX]([0-9a-fA-F]+));?")
-_UNCERTIFIED_REFERENCE = re.compile(r"&[0-9A-Za-z#]")
-_ESCAPE_SEQUENCE = re.compile(
-    r"\\u([dD][89aAbB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})"
-    r"|\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2})|([0-7]{1,3})|([abfnrtv])"
-    r"|N\{[^}]*\})"
-)
-# JSON and C short escapes; each decodes to a control character or allowed whitespace.
-_SHORT_ESCAPES: Mapping[str, str] = {
-    "a": "\a",
-    "b": "\b",
-    "f": "\f",
-    "n": "\n",
-    "r": "\r",
-    "t": "\t",
-    "v": "\v",
-}
-# Protocol-bound decoding ceiling: a view that still changes after this many rounds of
-# every decoder is nested encoding the review cannot certify, so it refuses.
-_MAX_DECODE_ROUNDS = 4
-_REPLACEMENT = "\ufffd"
-
-
-def _code_point(digits: str, base: int) -> str:
-    if len(digits) > 8:
-        return _REPLACEMENT
-    value = int(digits, base)
-    if value == 0 or value > 0x10FFFF or 0xD800 <= value <= 0xDFFF:
-        return _REPLACEMENT
-    return chr(value)
-
-
-def _decode_numeric_reference(match: re.Match[str]) -> str:
-    decimal, hexadecimal = match.groups()
-    if decimal is not None:
-        return _code_point(decimal, 10)
-    return _code_point(hexadecimal, 16)
-
-
-def _decode_escape(match: re.Match[str]) -> str:
-    high, low, short_u, long_u, byte, octal, short = match.groups()
-    if high is not None:
-        # JSON encodes supplementary Unicode scalars as one UTF-16 surrogate pair.
-        assert low is not None
-        return chr(0x10000 + ((int(high, 16) - 0xD800) << 10) + (int(low, 16) - 0xDC00))
-    hexadecimal = short_u or long_u or byte
-    if hexadecimal is not None:
-        return _code_point(hexadecimal, 16)
-    if octal is not None:
-        return _code_point(octal, 8)
-    if short is not None:
-        return _SHORT_ESCAPES[short]
-    # A named escape (\N{...}) names a character the review cannot see.
-    return _REPLACEMENT
-
-
-def recognition_views(text: str) -> tuple[str, ...] | None:
-    """Every decoded view of ``text``, or ``None`` when decoding does not settle.
-
-    The last view is the fixed point of every supported decoder (I2). Each round applies
-    every decoder, so mixed or layered encodings (``&#92;u732b``, ``%26eacute``,
-    ``&amp;nbsp``) are reached. Decoders only replace ASCII escape sequences, so a
-    unreadable character, once produced, stays in every later view.
-    """
-
-    from urllib.parse import unquote
-
-    views = [text]
-    current = text
-    for _ in range(_MAX_DECODE_ROUNDS):
-        decoded = _NUMERIC_REFERENCE.sub(_decode_numeric_reference, current)
-        decoded = html.unescape(decoded)
-        decoded = _ESCAPE_SEQUENCE.sub(_decode_escape, decoded)
-        decoded = unquote(decoded, errors="replace")
-        if decoded == current:
-            return tuple(views)
-        views.append(decoded)
-        current = decoded
-    return None
-
-
-def _recognition_problem(text: str) -> str | None:
-    """Why ``text`` cannot be certified (I2), or ``None`` when every view passes."""
-
-    views = recognition_views(text)
-    if views is None or not all(_readable_text(view) for view in views):
-        return "prompt_script_unsupported"
-    if _UNCERTIFIED_REFERENCE.search(views[-1]) is not None:
-        return "prompt_reference_uncertified"
-    return None
+    return (text,)
 
 
 def recognition_supported(text: str) -> bool:
-    """Unicode readability check over the raw text and every decoded view (decision 148)."""
+    """Validate source encoding and control characters, never spelling or script."""
 
-    return _recognition_problem(text) is None
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return all(_view_character_allowed(character) for character in text)
 
 
 def _recognition_text(text: str) -> str:
-    views = recognition_views(text)
-    return _REPLACEMENT if views is None else views[-1]
+    return text
 
 
 def prompt_recognition_problems(envelope: Any) -> tuple[str, ...]:
-    """Reasons why a prompt's review context cannot be certified complete (R3 S2).
+    """Source transport problems only; the checked model declares semantic coverage."""
 
-    Fail-closed invariant: every meaningful part of the prompt is either a reviewed
-    clause or structure that the checklist renders beside one (a JSON key or XML element
-    or attribute name in the clause locator, or a declared kind). The whole raw prompt
-    and every decoded view must pass the Unicode readability check, and the settled view
-    may hold no reference that no supported decoder certifies. XML comments,
-    processing instructions other than a leading XML declaration and document type
-    declarations are never rendered, so they refuse; so does an XML ``kind`` attribute
-    that declares no known kind, a JSON null or empty container, and any non-whitespace
-    text the segmenter drops.
-    """
-
-    from image_correction.prompt_segments import segment_prompt
-    from image_correction.prompts import ParseStatus, PromptFormat
-
-    raw = envelope.raw_content
-    problems: list[str] = []
-    recognition = _recognition_problem(raw)
-    if recognition is not None:
-        problems.append(recognition)
-    segments = segment_prompt(envelope)
-    covered = bytearray(len(raw))
-    for segment in segments:
-        covered[segment.start : segment.end] = b"\x01" * (segment.end - segment.start)
-    locators = {segment.locator for segment in segments}
-    parsed = envelope.parse_status is ParseStatus.PARSED
-    structural = bytearray(len(raw))
-    if parsed and envelope.declared_format is PromptFormat.JSON:
-        problems.extend(_json_structure_problems(raw, locators, structural))
-    elif (
-        parsed
-        and envelope.declared_format is PromptFormat.XML
-        and not all(locator.startswith("sentence[") for locator in locators)
-    ):
-        problems.extend(_xml_structure_problems(raw, locators, structural))
-    elif parsed and envelope.declared_format is PromptFormat.TAGS:
-        _tag_structure(envelope, segments, structural)
-    if any(
-        not covered[index] and not structural[index] and not character.isspace()
-        for index, character in enumerate(raw)
-    ):
-        problems.append("prompt_text_dropped")
-    return tuple(dict.fromkeys(problems))
-
-
-class _JsonMembers(tuple[tuple[str, Any], ...]):
-    """Ordered JSON object members, duplicates kept, distinct from a JSON array."""
-
-    __slots__ = ()
-
-
-def _mark(structural: bytearray, start: int, end: int) -> None:
-    structural[start:end] = b"\x01" * (end - start)
-
-
-def _json_structure_problems(raw: str, locators: set[str], structural: bytearray) -> list[str]:
-    """Every terminal JSON node must be a clause, except a declared ``kind`` member.
-
-    Keys reach the reviewer through the clause locators, so a key survives review only
-    when a terminal node below it is a clause. Syntax and keys are structural; the
-    terminal check below decides whether anything they carry was dropped.
-    """
-
-    from image_correction.audit_plan import RequirementKind
-
-    def child(pointer: str, token: str) -> str:
-        escaped = token.replace("~", "~0").replace("/", "~1")
-        return f"/{escaped}" if pointer == "/" else f"{pointer}/{escaped}"
-
-    def declared_kind_member(members: _JsonMembers) -> bool:
-        # Mirrors the segmenter: ``{"kind": <known kind>, "text": <scalar>}`` folds the
-        # kind into the text clause, where the checklist renders it.
-        declared = dict(members)
-        kind, text = declared.get("kind"), declared.get("text")
-        if len(declared) != len(members) or not isinstance(kind, str):
-            return False
-        if text is None or not isinstance(text, (str, int, float)):
-            return False
-        try:
-            RequirementKind(kind)
-        except ValueError:
-            return False
-        return True
-
-    problems: list[str] = []
-    try:
-        from image_correction.prompt_segments import MAX_SEGMENT_JSON_DEPTH
-
-        value = loads_bounded(raw, object_pairs_hook=_JsonMembers, max_depth=MAX_SEGMENT_JSON_DEPTH)
-    except (ValueError, RecursionError):
-        return ["json_structure_uncertified"]
-    pending: list[tuple[str, Any]] = [("/", value)]
-    while pending:
-        pointer, node = pending.pop()
-        if node is None:
-            problems.append("json_null")
-        elif isinstance(node, (_JsonMembers, list)) and not node:
-            problems.append("json_empty_container")
-        elif isinstance(node, _JsonMembers):
-            exempt = declared_kind_member(node)
-            pending.extend(
-                (child(pointer, name), item)
-                for name, item in node
-                if not (exempt and name == "kind")
-            )
-        elif isinstance(node, list):
-            pending.extend((child(pointer, str(index)), item) for index, item in enumerate(node))
-        elif pointer not in locators:
-            problems.append("json_value_dropped")
-    # JSON syntax, keys and the declared kind members are structure; the terminal check
-    # above already refused any value that is not a reviewed clause.
-    _mark(structural, 0, len(raw))
-    return problems
-
-
-def _xml_structure_problems(raw: str, locators: set[str], structural: bytearray) -> list[str]:
-    from image_correction.audit_plan import RequirementKind
-    from image_correction.prompt_segments import _XML_ATTRIBUTE, _XML_TOKEN
-
-    problems: list[str] = []
-    stack: list[tuple[str, dict[str, int]]] = []
-    for token in _XML_TOKEN.finditer(raw):
-        text = token.group(0)
-        _mark(structural, token.start(), token.end())
-        if text.startswith("<!--"):
-            problems.append("xml_comment")
-        elif text.startswith("<?"):
-            if token.start() != 0 or _XML_DECLARATION.fullmatch(text) is None:
-                problems.append("xml_processing_instruction")
-        elif text.startswith("<!DOCTYPE"):
-            problems.append("xml_doctype")
-        elif token.group("cdata") is not None:
-            # CDATA content is text that the segmenter reviews; only its markers are
-            # structural.
-            structural[token.start("cdata") : token.end("cdata")] = bytes(
-                token.end("cdata") - token.start("cdata")
-            )
-        elif token.group("close") is not None:
-            if stack:
-                stack.pop()
-        elif token.group("open") is not None:
-            tag = token.group("open")
-            if stack:
-                siblings = stack[-1][1]
-                siblings[tag] = siblings.get(tag, 0) + 1
-                xpath = f"{stack[-1][0]}/{tag}[{siblings[tag]}]"
-            else:
-                xpath = f"/{tag}[1]"
-            for attribute in _XML_ATTRIBUTE.finditer(token.group("attrs")):
-                name = attribute.group(1)
-                value = attribute.group(2) if attribute.group(2) is not None else attribute.group(3)
-                if name == "kind":
-                    try:
-                        RequirementKind(value)
-                    except ValueError:
-                        problems.append("xml_kind_invalid")
-                    # The segmenter applies a kind only to the element's own text, so a
-                    # kind on an element without a text clause would never be rendered.
-                    if not any(locator.startswith(xpath + "/text()") for locator in locators):
-                        problems.append("xml_kind_unbound")
-                elif f"{xpath}/@{name}" not in locators:
-                    problems.append("xml_attribute_dropped")
-            if not any(locator == xpath or locator.startswith(xpath + "/") for locator in locators):
-                problems.append("xml_element_dropped")
-            if not token.group("selfclose"):
-                stack.append((xpath, {}))
-    return problems
-
-
-# Protocol-bound: the only processing instruction a certified XML prompt may carry.
-_XML_DECLARATION = re.compile(
-    r"<\?xml(?:\s+(?:version|encoding|standalone)\s*=\s*(?:\"[^\"]*\"|'[^']*'))*\s*\?>"
-)
-
-
-def _tag_structure(envelope: Any, segments: Any, structural: bytearray) -> None:
-    """Tag delimiters and a declared ``key:`` prefix before a clause are structure."""
-
-    from image_correction.prompts import TAG_DELIMITER_PATTERN, TagToken
-
-    raw = envelope.raw_content
-    for delimiter in TAG_DELIMITER_PATTERN.finditer(raw):
-        _mark(structural, delimiter.start(), delimiter.end())
-    tokens = envelope.parsed_content
-    if not isinstance(tokens, (tuple, list)):
-        return
-    for token in tokens:
-        if not isinstance(token, TagToken):
-            continue
-        for segment in segments:
-            if (
-                segment.declared_kind is not None
-                and token.start <= segment.start
-                and segment.end <= token.end
-            ):
-                _mark(structural, token.start, segment.start)
+    return () if recognition_supported(envelope.raw_content) else ("prompt_script_unsupported",)
 
 
 def placement_clause_checklist(proposal: PlacementProposal) -> tuple[PlacementClause, ...]:
@@ -2131,14 +1820,12 @@ def _attestation_review_html(
         + escaped(", ".join(problems))
         + "). Reject it or plan again.</p>"
     )
-    related = sorted(proposal_semantic_vetoes(proposal).related_terms(str(reply["object"])))
     return (
         "<h2>Attestation checklist</h2>"
         + problem_html
         + _COUNT_SCOPE_HTML
         + f"<p>Supported languages: {escaped(', '.join(guard.supported_languages))}. "
-        f"Veto table: {len(guard.veto_synonyms)} synonym groups, "
-        f"{len(guard.veto_hypernyms)} hypernym relations. Counting "
+        "Counting "
         f"policy {COUNT_POLICY_ID}: count only real, physically present, distinct "
         "instances; depictions, reflections and toys are excluded unless the prompt names "
         "them; an occluded instance counts only if it is distinct, otherwise mark it "
@@ -2149,8 +1836,6 @@ def _attestation_review_html(
         "<table><tr><th>Clause</th><th>Location</th><th>Declared kind</th><th>Text</th>"
         "<th>Decoded text</th><th>Requirements</th>"
         f"<th>Supported script</th></tr>{rows}</table>"
-        f"<p>Configured veto terms related to the target: "
-        f"{escaped(', '.join(related) or 'none')}</p>"
         f"<p>Confirm the required total ({total}), that each numbered "
         "green instance is a real instance, and that no real instance is unlisted. "
         f"Proposal SHA-256 to bind: {identity}</p>"

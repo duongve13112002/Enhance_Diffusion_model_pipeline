@@ -78,7 +78,6 @@ def documents() -> tuple[dict, dict]:
                     "qwen_call_count": 1,
                     "issue_codes": [],
                     "repair_used": False,
-                    "max_atomic_excerpt_units": 4,
                     "requirements": run,
                 }
             ],
@@ -356,7 +355,6 @@ def relation_documents(
         "qwen_call_count": 1,
         "issue_codes": [],
         "repair_used": False,
-        "max_atomic_excerpt_units": 4,
         "requirements": [*(entity | {"depends_on": []} for entity in entities), reply],
     }
     if version is not None:
@@ -559,7 +557,6 @@ def oracle(case: dict) -> dict:
         "ledger_status": "complete",
         "issue_codes": [],
         "repair_used": False,
-        "max_atomic_excerpt_units": 4,
         "qwen_call_count": 0 if case.get("evaluation_path") == "deterministic_path" else 1,
     }
 

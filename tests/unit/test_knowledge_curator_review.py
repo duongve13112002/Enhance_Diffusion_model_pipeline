@@ -50,7 +50,6 @@ from image_correction.openai_embeddings import EmbeddingBatchResult
 from image_correction.paths import ProjectPaths
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.references import AssertionStatus, BindingDecision, RightsAction
-from image_correction.requirement_ledger import build_structured_requirement_ledger
 from tests.knowledge_curator_support import (
     CHEAP_PIN_COST,
     EXAMPLE_PROFILE,
@@ -63,6 +62,7 @@ from tests.knowledge_curator_support import (
     write_folder,
 )
 from tests.support.embedding_service_profile import managed_knowledge_dev_payload
+from tests.support.model_ledger_fixtures import annotated_model_ledger
 
 NOW = datetime(2026, 10, 11, 9, 0, tzinfo=UTC)
 CURATOR = "local-curator"
@@ -921,7 +921,7 @@ async def test_import_approve_build_activate_retrieves_only_the_approved_asset(
             raw_content="identity:Corgi dog",
             declared_format=PromptFormat.TAGS,
         )
-        ledger = build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4)
+        ledger = annotated_model_ledger(envelope)
         requirement = ledger.requirements[0]
         request = RetrievalRequest(
             requirementId=requirement.id,
@@ -1005,7 +1005,7 @@ async def _freeze_hau_dong(root: Path, asset_id: str) -> Any:
             raw_content="identity:Hầu đồng",
             declared_format=PromptFormat.TAGS,
         )
-        ledger = build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4)
+        ledger = annotated_model_ledger(envelope)
         request = RetrievalRequest(
             requirementId=ledger.requirements[0].id,
             query="Hầu đồng",

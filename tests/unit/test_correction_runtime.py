@@ -165,7 +165,7 @@ def gate_invocation(project_tmp: Path, correction_request: CorrectionRequest, so
 
 def durable_store(project_tmp: Path) -> CorrectionJobStore:
     return CorrectionJobStore(
-        project_tmp.parents[2],
+        Path(__file__).resolve().parents[2],
         project_tmp / "runtime.sqlite3",
         project_tmp / "runtime-artifacts",
         CorrectionStoreLimits(
@@ -258,10 +258,7 @@ def composed_runtime(
 ) -> DurableCorrectionRuntime:
     store = durable_store(project_tmp)
     planner = make_requirement_planner_service(
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
         qwen=UnusedQwenProvider(),
         primary_repair_attempts=0,
         max_attempts=4,
@@ -272,7 +269,7 @@ def composed_runtime(
         planner=planner,
         auditor=active_auditor,  # type: ignore[arg-type]
         gemini_call_ledger=GeminiCallLedger(
-            project_tmp.parents[2],
+            Path(__file__).resolve().parents[2],
             project_tmp / "gemini.sqlite3",
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,

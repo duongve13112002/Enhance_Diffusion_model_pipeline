@@ -374,7 +374,6 @@ def test_run_writes_scorer_record_and_closes_owned_runtime(
             "ledger_status": "complete",
             "issue_codes": [],
             "repair_used": False,
-            "max_atomic_excerpt_units": limit,
             "requirements": [],
             "evaluation_path": "qwen_path",
             "path_check": "unexpected_no_qwen"

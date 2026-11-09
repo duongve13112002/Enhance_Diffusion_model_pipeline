@@ -102,9 +102,6 @@ def fast_planning(**updates: Any) -> MergedPlanningLimits:
         "max_queue_depth": PLANNING.max_queue_depth,
         "cleanup_timeout_seconds": 0.05,
         "max_response_bytes": PLANNING.max_response_bytes,
-        "max_atomic_excerpt_units": PLANNING.max_atomic_excerpt_units,
-        "min_blocking_uncovered_run_units": PLANNING.min_blocking_uncovered_run_units,
-        "max_uncovered_unit_fraction": PLANNING.max_uncovered_unit_fraction,
     }
     values.update(updates)
     return MergedPlanningLimits(**values)

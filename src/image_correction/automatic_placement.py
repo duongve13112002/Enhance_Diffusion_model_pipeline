@@ -50,7 +50,6 @@ from image_correction.correction_jobs import (
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.language_fields import ledger_count_readings
 from image_correction.observation_audit import (
-    EMPTY_SEMANTIC_VETOES,
     MAX_PLAN_KINDS,
     PLACEMENT_COORDINATE_SCALE,
     EditProposal,
@@ -59,7 +58,6 @@ from image_correction.observation_audit import (
     PlacementDecision,
     PlacementLimits,
     PlacementSession,
-    SemanticVetoTable,
     assemble_audit_plan,
     placement_proposal_groups,
 )
@@ -296,15 +294,6 @@ def proposal_id_for(job_id: str, record_digest: str) -> str:
     )
 
 
-def _vetoes(guard: PlacementSemanticGuardSettings | None) -> SemanticVetoTable:
-    if guard is None:
-        return EMPTY_SEMANTIC_VETOES
-    return SemanticVetoTable(
-        hypernyms=tuple((item.term, item.covers) for item in guard.veto_hypernyms),
-        synonyms=guard.veto_synonyms,
-    )
-
-
 def placement_limits(
     settings: PlacementPlanningSettings,
     guard: PlacementSemanticGuardSettings | None,
@@ -314,7 +303,6 @@ def placement_limits(
 ) -> PlacementLimits:
     return PlacementLimits(
         **settings.model_dump(exclude={"enabled"}),
-        semantic_vetoes=_vetoes(guard),
         ordinal_requests=ordinal_requests,
         automatic=automatic,
     )
@@ -474,6 +462,19 @@ def derive_selection(
     missing, extra or unparsable reply is invalid.
     """
 
+    # Bind the model reading to its complete source before using any declared field.
+    # A changed prompt needs a new reading, regardless of its spelling or meaning.
+    enhanced_sha256 = (
+        None
+        if request.enhanced_prompt is None
+        else hashlib.sha256(request.enhanced_prompt.encode("utf-8")).hexdigest()
+    )
+    if (
+        hashlib.sha256(request.original_prompt.encode("utf-8")).hexdigest()
+        != ledger.original_prompt_sha256
+        or enhanced_sha256 != ledger.enhanced_prompt_sha256
+    ):
+        raise AutomaticPlacementError(REASON_PROPOSAL_INVALID)
     verdicts, edits = planning_readings(ledger, evidence)
     placement_limit = placement_limits(
         planning, guard, ordinal_requests=limits.ordinal_requests, automatic=True

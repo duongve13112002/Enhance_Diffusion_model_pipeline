@@ -838,7 +838,6 @@ def test_the_merged_planner_rules_do_not_contradict_the_merged_contract() -> Non
         source_image=None,
         attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
-        max_atomic_excerpt_units=4,
     )
     assert contract._PLANNER_VERSION_SENTENCE in planner.system_text
     assert contract._PLANNER_REPLY_SENTENCE in planner.system_text

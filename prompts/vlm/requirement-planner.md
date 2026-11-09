@@ -1,4 +1,28 @@
-# REQUIREMENT_LEDGER_V22
+# REQUIREMENT_LEDGER_V27
+
+The runtime source is `_PLANNER_SYSTEM_TEXT` in
+`src/image_correction/requirement_planner.py`, projected with wire v13 in every
+language-field mode. The model declares `coverage_complete` and each item's
+`atomic` boolean from meaning. Missing/false declarations produce review, with no
+width or character-count substitute. Dependent items explicitly list participant
+entity indexes in `depends_on` or `[]`; containment never supplies a participant.
+Each command event declares `covered_by`, indexes of retained visual requirements
+that cover its intent. Missing, empty, invalid or unbound coverage goes to review.
+No carrier is inferred from words, proximity, containment or operation tags.
+The request carries the entire original prompt, including structure, comments and
+symbols. A repair retains exact obligation spans/kinds/change tags; containment or
+overlap cannot certify a semantic split.
+All quotes bind by exact NFC text only, preserving case, spacing and compatibility
+characters. The model extends ambiguous quotes. Quantities, nouns, negation,
+relations and image references come from structured readings, including numeric
+names and mixed scripts; code never parses their prose. No extra model call is added.
+
+The paragraphs below are historical prompt/research descriptions. Their width,
+word-edge, digit-agreement, inference and V22/V24 fit statements do not describe or
+prove the current V27 contract. Current prompt/schema digests are tested from the
+rendered bytes; historical tokenizer measurements must not be reused for V27.
+
+## Historical REQUIREMENT_LEDGER_V22
 
 The runtime source of truth is `_PLANNER_SYSTEM_TEXT` in `src/image_correction/requirement_planner.py`, rendered with wire v7. This document explains that prompt; it is not a separately loaded template.
 

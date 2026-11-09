@@ -56,9 +56,6 @@ def service(
         fallback=fallback,
         fallback_enabled=fallback is not None,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=repair,
         local_attempts=local_attempts,
         max_attempts=max_attempts,
@@ -198,7 +195,6 @@ def prompt_for(work: Any, attempt: PlannerAttemptKind) -> Any:
         attempt=attempt,
         previous_content=None if attempt is not PlannerAttemptKind.REPAIR else "{}",
         include_source_image=True,
-        max_atomic_excerpt_units=4,
     )
 
 

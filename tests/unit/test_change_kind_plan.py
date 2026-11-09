@@ -86,8 +86,6 @@ def ledger(
 
     result = ledger_from_planner_payload(
         edit_instruction=False,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.5,
         original=envelope(),
         enhanced=None,
         payload=payload(
@@ -102,7 +100,6 @@ def ledger(
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
-        max_atomic_excerpt_units=4,
         order_verdicts=None,
     )
     assert result.status is LedgerStatus.COMPLETE
@@ -160,7 +157,7 @@ def test_two_different_tags_for_one_excerpt_block_the_ledger() -> None:
             {"segment": 0, "kind": "entity", "excerpt": "fox", "change_kind": "age_or_gender"},
         ]
     )
-    bound, issues = resolve_planner_payload(envelope(), reply, max_atomic_excerpt_units=4)
+    bound, issues = resolve_planner_payload(envelope(), reply)
     assert any(issue.code == "change_kind_conflict" and issue.blocking for issue in issues)
     start = PROMPT.index("fox")
     assert [item.change_kind for item in bound if item.start == start] == [ChangeKind.OBJECT_ADD]
@@ -173,7 +170,7 @@ def test_an_identical_duplicate_is_merged_with_its_tag() -> None:
             {"segment": 0, "kind": "entity", "excerpt": "fox", "change_kind": "object_add"},
         ]
     )
-    _, issues = resolve_planner_payload(envelope(), reply, max_atomic_excerpt_units=4)
+    _, issues = resolve_planner_payload(envelope(), reply)
     assert not any(issue.code == "change_kind_conflict" for issue in issues)
 
 
@@ -191,7 +188,7 @@ def test_an_excerpt_in_another_unicode_form_binds_no_tag() -> None:
             }
         ]
     )
-    bound, issues = resolve_planner_payload(envelope(raw), reply, max_atomic_excerpt_units=4)
+    bound, issues = resolve_planner_payload(envelope(raw), reply)
     assert not [item for item in bound if item.provider_authored]
     assert any(issue.code == "excerpt_not_found" for issue in issues)
 

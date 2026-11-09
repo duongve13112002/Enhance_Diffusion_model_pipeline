@@ -86,7 +86,7 @@ def analysed(
     *,
     trigger: str | None = None,
 ) -> PlannerAttemptEvidence:
-    analysis = analyse_planner_reply(original, reply, max_atomic_excerpt_units=UNITS)
+    analysis = analyse_planner_reply(original, reply)
     return PlannerAttemptEvidence(
         provider_id=provider,
         model_id="m",
@@ -105,7 +105,6 @@ def merged_ledger(original: PromptEnvelope, *attempts: PlannerAttemptEvidence) -
         None,
         attempts=attempts,
         code="merged_vlm_unavailable",
-        max_atomic_excerpt_units=UNITS,
     )
 
 
@@ -249,7 +248,6 @@ def test_merged_route_local_failure_reads_like_the_standalone_route(
         None,
         attempts=(failed,),
         code="trusted_ledger_incomplete",
-        max_atomic_excerpt_units=UNITS,
     )
     standalone = attribute_ledger(standalone_ledger, trusted=False).as_record()
     assert standalone["untrusted_reason"] == expected

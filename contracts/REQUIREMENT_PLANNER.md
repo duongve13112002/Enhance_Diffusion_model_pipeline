@@ -1,4 +1,67 @@
-# Requirement planner payload v3 and wire v7
+# Requirement planner payload v3, wire v13 (R-261)
+
+Current requests use `requirement-planner-wire-v13` and `REQUIREMENT_LEDGER_V27` in
+both language-field modes. The configured model reads the prompt; application code
+does not infer meaning from words, numerals, scripts, quote length or containment.
+
+The request includes the complete `original_prompt` verbatim alongside structural
+segments and its source hash. Keys, comments, symbols and formatting remain visible
+to the model; code never substitutes character coverage for semantic completeness.
+
+Repairs retain every bound obligation's exact source span, kind and any
+declared change tag. Tagged entities likewise retain their exact declaration.
+No contained fragment or overlapping item proves that a split preserved meaning;
+without an explicit model mapping the changed declaration goes to review.
+
+The reply must declare root `coverage_complete: true` and `atomic: true` on every
+requirement before it can produce a trusted ledger. These are semantic declarations
+by the model, not measurements. Every supplied segment must have bound requirement
+or non-visual evidence. Missing, false, ambiguous or unbound declarations end in
+review. Legacy payloads still decode, but missing declarations do not earn trust.
+Durable ledgers carry `model_coverage_complete` and per-item `model_atomic`; missing
+evidence downgrades historical trusted status rather than rewriting stored evidence.
+
+Each dependent requirement explicitly supplies `depends_on`, including `[]` when
+there is no participant. Entity/global items omit it. Indexes resolve to unique
+entity items in the same reply, across source segments; schema, ranges, kinds and cycles are
+validated. Text containment, overlap and identity spelling do not add or remove
+participants. Current replies never infer omitted dependencies.
+The order checker receives the complete source and all declared entity candidates;
+its legacy `segment` context field does not impose a participant proximity limit.
+
+A flagged command event supplies `covered_by`: reply-local indexes of retained
+visual requirements that the model declares to carry its intent. They must be
+distinct, bound, atomic and cannot point to the command itself or another command.
+Missing, empty or unbound declarations review. Code never reconstructs this edge
+from negatives, operation tags, adjacency or containment. A fold records durable
+`model_carriers` IDs; missing historical carrier evidence cannot earn current trust.
+Configured order-check failures, missing reply hashes or non-order verdicts keep the
+command. These model declarations are not proof of semantic accuracy or live quality.
+
+All source evidence binds by exact text after Unicode NFC only, with raw offsets
+preserved. Case, whitespace, accents and compatibility characters remain distinct.
+A repeated quote must be extended by the model until it identifies one occurrence.
+Count/image/negation field quotes bind against the complete prompt, without a
+neighbour-segment radius; segmentation cannot overrule the model's declared scope.
+There are no word-edge, script, numeral-value or alphabet gates. Integers, polarity,
+count basis/unit/noun, relations, anchors and image indexes come from structured
+model fields; absent necessary fields remain unverified. Numeric proper names are
+valid nouns. A model source noun may differ from an execution label in another
+language; code binds the noun quote to source rather than equating their spellings.
+
+The three planner measurement settings `max_atomic_excerpt_units`,
+`min_blocking_uncovered_run_units`, and `max_uncovered_unit_fraction` are removed.
+Profiles containing any of them are refused with an obsolete-setting error. The
+placement guard likewise refuses `veto_synonyms` and `veto_hypernyms`; model
+`forbidden_conflict` and anchor IDs supply semantics.
+Provider, attestation, call-budget and language-field authority policy remain
+explicit configuration. This migration adds no model call.
+
+The following sections describe **historical revisions**, not current admission
+rules or evidence for V27. Old wire identifiers, measurements and run evidence are
+retained as history; they cannot attest a current request.
+
+## Historical wire v7 and earlier behavior
 
 New requests advertise `contract_version: "3"` and `requirement-planner-wire-v7` (prompt `REQUIREMENT_LEDGER_V22`). Wire v7 is the one revision that carries both changes first drafted in parallel as "v6": the R-260/R-070 root `clarification` and the F-REMOVAL `requested_edit` flag. The local validator still accepts v2, including omitted version, with historical inference. V2 refuses any `depends_on` field and any `change_kind` field. Wire v5 (R-259) adds `change_kind` to every item: a required member of the closed enum `attribute | object_add | object_remove | object_replace | count | identity | age_or_gender | expression | pose | viewpoint | background | lighting_or_time | style | text | layout`, chosen by the model from the item's own excerpt (no application keyword table, any language). The ledger keeps it as the optional `change_kind` of a non-negative requirement and omits the key when absent, so every stored ledger digest is unchanged. A negative item's tag is dropped unless the item is flagged (below); two items with the same span and kind but different tags or flags are the blocking issue `change_kind_conflict`. Wire v7 (F-REMOVAL part, PM ruling pending user review) adds the optional strict boolean `requested_edit`, offered only on the dependent branch that admits `negative` and never required: the planner sets it on a negative item that orders an existing thing removed, erased or replaced, as opposed to a plain "no X" (decision 514, never flagged). Omitted means false and the ledger omits the key while false, so stored digests are unchanged. The ledger keeps the flag together with its tag only for `object_remove`, `object_replace` and `text`; a flagged item of any other kind loses both at binding, and a flag on any item but a negative or an event is a validation error (on an event it is the edit command, see "The command event" below). A repair reply may keep a flag the first reply set on the same span but never turn one on (`planner_repair_dropped_requirement`, review), including after an unreadable first reply. The merged-VLM Claude escalation applies the same hold to its strict repair (`repair_raised_edit_flag`); the flagged span of a repair must lie inside one the first reply flagged. The edit gate ([AUDIT_PLAN](AUDIT_PLAN.md)) authorises an edit bound to negative requirements only if every bound negative is flagged and the edit's operation is `remove` or `replace`. Application wire 0.5/0.6 is unchanged; the ledger contract is 3 (see below).
 

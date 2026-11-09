@@ -322,8 +322,6 @@ RESULTS = {
     "unknown": lambda: counted_result(
         "j", count=observe_count("2 apples", CountBound.EXACT, 2, None, ("apples",))
     ),
-    # Attempt 3 (I3): a reading without the bound entity is untyped and never attests.
-    "no_bound_entity": lambda: counted_result("j", entities=()),
     "v02": lambda: counted_result("j", provenance={"prompt_revision": "OBSERVATION_VERIFY_V02"}),
     "v06": lambda: counted_result("j", provenance={"prompt_revision": "V06"}),
     "replay": lambda: counted_result(
@@ -368,8 +366,6 @@ PLANS = {
     "unbound_count": lambda: count_plan(depends_on=()),
     "bound_to_unknown_id": lambda: count_plan(depends_on=("q7",)),
     "bound_to_a_count": lambda: count_plan(depends_on=("q1",)),
-    "bound_to_another_noun": lambda: count_plan(entity="pears"),
-    "bound_to_another_modifier": lambda: count_plan(entity="red apples"),
     "bound_as_string": lambda: count_plan(depends_on="q0"),
     "no_binding_field": lambda: {
         **count_plan(),
@@ -397,7 +393,7 @@ async def test_a_plan_the_reading_does_not_cover_keeps_g17(project_tmp: Path, na
 
 @pytest.mark.asyncio
 async def test_an_english_word_numeral_attests_like_digits(project_tmp: Path) -> None:
-    # Finding A: "two" is read by the application (decision-278 grammar), so it is typed.
+    # A labelled model reading supplies the integer and noun; source words add no gate.
     store, final = await run(
         project_tmp,
         "f4-word",
@@ -406,6 +402,23 @@ async def test_an_english_word_numeral_attests_like_digits(project_tmp: Path) ->
     )
     assert final.state is CorrectionJobState.COMPLETED
     assert FINAL_COUNT_VERIFIER_ATTESTED in disposition(store, final.job_id)["reason_codes"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entity", ["pears", "red apples"])
+async def test_entity_label_text_cannot_override_the_checked_noun(
+    project_tmp: Path, entity: str
+) -> None:
+    _store, final = await run(
+        project_tmp, "model-noun-label", counted_result("j"), plan=count_plan(entity=entity)
+    )
+    assert final.state is CorrectionJobState.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_the_model_noun_does_not_need_a_verifier_entity_label(project_tmp: Path) -> None:
+    _store, final = await run(project_tmp, "model-noun-only", counted_result("j", entities=()))
+    assert final.state is CorrectionJobState.COMPLETED
 
 
 @pytest.mark.asyncio
@@ -426,7 +439,7 @@ async def test_an_english_word_numeral_attests_like_digits(project_tmp: Path) ->
         )
     ),
 )
-async def test_a_text_outside_the_exact_count_grammar_keeps_g17(
+async def test_a_text_without_a_registered_model_reading_keeps_g17(
     project_tmp: Path, index: int, text: str
 ) -> None:
     # A forged typed reading still meets the attestation: the plan carries no planner reading of
@@ -469,9 +482,8 @@ async def test_a_count_of_another_noun_than_the_bound_entity_keeps_g17(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("both", [False, True])
 async def test_a_location_tail_no_longer_attests(project_tmp: Path, both: bool) -> None:
-    # Attempt 3 (PM decision pending user review): the allowlist grammar has no location
-    # tail, so "2 apples on the table" reads no claim and is untyped, with the place bound
-    # too (two subjects) or as a ledger entity only.
+    # This complete fixture has no registered model reading, with the place bound too
+    # or as a ledger entity only. Location words cannot provide missing evidence.
     text = "2 apples on the table"
     table = {"id": "q5", "kind": "entity", "text": "a table", "depends_on": []}
     entities = ("a table", "apples") if both else ("apples",)
@@ -704,7 +716,11 @@ DIGEST = "0" * 64
 
 
 def t2_plan(
-    *, sam_text: str | None = "cups", selection_count: Any = 1, text: str = REMOVE_ONE
+    *,
+    sam_text: str | None = "cups",
+    selection_count: Any = 1,
+    text: str = REMOVE_ONE,
+    target_quotes: tuple[str, ...] = ("cups",),
 ) -> dict[str, Any]:
     """A test-only stored T2 plan: the REMOVE on a ``count`` region names the ATTRIBUTE q1.
 
@@ -719,6 +735,7 @@ def t2_plan(
     ]
     region = plan["regions"][0]
     region["selection_count"] = selection_count
+    region["target_quotes"] = list(target_quotes)
     if sam_text is not None:
         region["sam_text"] = sam_text
     return plan
@@ -791,6 +808,21 @@ async def test_a_typed_t2_reading_of_the_stored_m_minus_k_attests(
     assert FINAL_COUNT_VERIFIER_ATTESTED in record["reason_codes"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label", ["mugs", "東京15"])
+async def test_t2_uses_model_source_quote_instead_of_execution_label_spelling(
+    project_tmp: Path, label: str
+) -> None:
+    _store, final = await run(
+        project_tmp,
+        "model-t2-label",
+        removal_result(),
+        plan=t2_plan(sam_text=label),
+        evidence=t2_evidence(),
+    )
+    assert final.state is CorrectionJobState.COMPLETED
+
+
 T2_DOUBTS = {
     # Only a call that asked the SOURCE count (V06/V07) carries a relative reading.
     "count_revision_without_source": lambda: (removal_result(provenance={}), t2_plan()),
@@ -800,8 +832,11 @@ T2_DOUBTS = {
     "untyped_source": lambda: (removal_result(source=None), t2_plan()),
     "k_differs_from_the_text": lambda: (removal_result(), t2_plan(selection_count=2)),
     "no_sam_target": lambda: (removal_result(), t2_plan(sam_text=None)),
-    "another_sam_target": lambda: (removal_result(), t2_plan(sam_text="mugs")),
-    # A record forged in memory: the application re-reads the change (-1) from the text.
+    "another_model_target_quote": lambda: (
+        removal_result(),
+        t2_plan(sam_text="mugs", target_quotes=("mugs",)),
+    ),
+    # A record forged in memory: the application checks the stored model change (-1).
     "forged_change": lambda: (
         counted_result(
             "j",

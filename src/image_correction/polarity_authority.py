@@ -4,8 +4,7 @@ One structural reading shared by the generation keywords and the correction refe
 the unit is the requirement, the carrier is the checked ``language_fields`` record of the
 ledger, and no word is read. A ledger without the record (mode ``off``, a reply without fields)
 earns nothing, so a caller that needs polarity names the closed reason
-``negation_scope_unproven``; a caller-typed tag, key, JSON or XML ledger earns the caller's own
-typing as the first reading.
+``negation_scope_unproven``. Caller-typed tags, keys, JSON and XML grant no model authority.
 """
 
 from __future__ import annotations
@@ -31,15 +30,11 @@ from image_correction.requirement_ledger import (
 )
 
 # Protocol-bound refusal codes of the model-field checks (a keyword is ``query_unsupported``).
-NUMERAL_CHARACTER: Final = "numeral_character"
 IMAGE_REFERENCE: Final = "image_reference"
 NOT_PLAIN_NOUN_PHRASE: Final = "not_plain_noun_phrase"
 NO_PLANNER_ITEM: Final = "no_planner_item"
 # Protocol-bound reason of a decision that rests on the caller's own tags, keys or JSON alone.
 TYPED_BY_STRUCTURE: Final = "typed_by_structure"
-# Safety-bound: the Unicode general categories of a numeric character (decimal digit, letter
-# number, other number): a digit of any script refuses whatever the planner said.
-_NUMERIC_CATEGORIES: Final = frozenset({"Nd", "Nl", "No"})
 
 
 def typed_by_structure(ledger: RequirementLedger, original: PromptEnvelope) -> bool:
@@ -73,8 +68,8 @@ def polarity_decisions(
 
     The unit is the requirement (``language_fields.ledger_requirement_decisions``), not its
     segment: the profile's mode is ``required``, the ledger carries the checked record, at least
-    one fully checked affirmative item overlaps the requirement's source span, no denied item
-    overlaps it and one listed planner identity produced the reply. No word is read, so a
+    one fully checked affirmative item has exactly the requirement's source span, no denied
+    item has that span and one listed planner identity produced the reply. No word is read, so a
     segment that mixes a wanted and a denied entity keeps the wanted one. The reader is assumed
     to affirm here; a caller that needs the second reader applies its verdict itself. A ledger
     without the record (``off``), or a prompt that does not segment, yields no decision, so
@@ -82,14 +77,6 @@ def polarity_decisions(
     """
 
     fields = planner_settings.language_fields
-    if ledger.language_fields is None and typed_by_structure(ledger, original):
-        # A caller-typed tag/key/JSON ledger: the caller's typing is the first reading (the same
-        # carrier as a person's reviewed ledger); the text inside a typed value still needs the
-        # second reader, so this alone admits nothing in generation.
-        return {
-            item.id: AuthorityDecision(AuthorityScope.NON_REMOVAL, TYPED_BY_STRUCTURE)
-            for item in ledger.requirements
-        }
     try:
         spans = [(item.index, item.start, item.end) for item in segment_prompt(original)]
     except PromptSegmentationError:
@@ -110,6 +97,42 @@ def polarity_ok(decision: AuthorityDecision | None) -> bool:
     return decision is not None and decision.scope is AuthorityScope.NON_REMOVAL
 
 
+def model_negative_scope(
+    ledger: RequirementLedger, original: PromptEnvelope
+) -> frozenset[str] | None:
+    """Bind each model polarity to that requirement's exact source evidence.
+
+    An overlapping exclusion or a dependency never changes another item's polarity.
+    Absence, disagreement or an unbound model declaration leaves scope unverified.
+    """
+
+    if ledger.original_prompt_sha256 != original.sha256 or ledger.language_fields is None:
+        return None
+    negative: set[str] = set()
+    raw = original.raw_content
+    for requirement in ledger.requirements:
+        source = requirement.source
+        start, end = source.start, source.end
+        if (
+            source.prompt_sha256 != original.sha256
+            or start is None
+            or end is None
+            or not 0 <= start < end <= len(raw)
+            or unicodedata.normalize("NFC", raw[start:end])
+            != unicodedata.normalize("NFC", source.excerpt)
+        ):
+            return None
+        hits = overlapping_items(ledger, requirement)
+        if not hits or any(item.status != "ok" for item in hits):
+            return None
+        polarities = {item.polarity for item in hits}
+        if polarities == {"negative"}:
+            negative.add(requirement.id)
+        elif polarities != {"affirmative"}:
+            return None
+    return frozenset(negative)
+
+
 def checked_item_ok(decision: AuthorityDecision | None) -> bool:
     """The requirement earned affirmative authority from a checked planner item itself.
 
@@ -120,16 +143,10 @@ def checked_item_ok(decision: AuthorityDecision | None) -> bool:
     return polarity_ok(decision) and decision is not None and decision.reason != TYPED_BY_STRUCTURE
 
 
-def has_numeric_character(text: str) -> bool:
-    """Whether ``text`` holds a character of a Unicode numeric category, in any script."""
-
-    return any(unicodedata.category(character) in _NUMERIC_CATEGORIES for character in text)
-
-
 def overlapping_items(
     ledger: RequirementLedger, entity: LedgerRequirement
 ) -> list[LanguageItemRecord]:
-    """The located planner items whose span overlaps the ENTITY's source span."""
+    """The located planner items with the ENTITY's exact source span."""
 
     record = ledger.language_fields
     start, end = entity.source.start, entity.source.end
@@ -138,12 +155,15 @@ def overlapping_items(
     return [
         item
         for item in record.items
-        if item.start is not None and item.end is not None and item.start < end and start < item.end
+        if item.start is not None
+        and item.end is not None
+        and item.start == start
+        and item.end == end
     ]
 
 
 def planner_item_refusal(ledger: RequirementLedger, entity: LedgerRequirement) -> str | None:
-    """Why a planner item overlapping ``entity`` denies it a plain thing name, or ``None``.
+    """Why an exact-bound planner item denies ``entity`` a plain thing name, or ``None``.
 
     An item that states an ``image_index`` (the text points at an input image) or says its noun
     phrase is not a plain thing name refuses. A ledger without the record, or without an
@@ -182,10 +202,9 @@ __all__ = [
     "IMAGE_REFERENCE",
     "NOT_PLAIN_NOUN_PHRASE",
     "NO_PLANNER_ITEM",
-    "NUMERAL_CHARACTER",
     "TYPED_BY_STRUCTURE",
     "checked_item_ok",
-    "has_numeric_character",
+    "model_negative_scope",
     "overlapping_items",
     "planner_item_refusal",
     "polarity_decisions",

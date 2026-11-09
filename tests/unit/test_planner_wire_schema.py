@@ -33,8 +33,14 @@ def _schema(indices: list[int] | None = None, texts: list[str] | None = None) ->
 def test_schema_admits_only_listed_segments_kinds_and_required_fields() -> None:
     schema = _schema()
     independent, item = schema["properties"]["requirements"]["items"]["anyOf"]
-    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v7"
-    assert schema["required"] == ["contract_version", "stage", "requirements", "non_visual"]
+    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v13"
+    assert schema["required"] == [
+        "contract_version",
+        "stage",
+        "requirements",
+        "non_visual",
+        "coverage_complete",
+    ]
     assert schema["additionalProperties"] is False
     assert item["properties"]["segment"]["enum"] == [0, 2]
     assert independent["properties"]["kind"]["enum"] == ["entity", "global"]
@@ -49,18 +55,26 @@ def test_schema_admits_only_listed_segments_kinds_and_required_fields() -> None:
         "event",
         "negative",
     ]
-    assert item["required"] == ["segment", "excerpt", "kind", "change_kind"]
-    assert independent["required"] == ["segment", "excerpt", "kind", "change_kind"]
+    assert item["required"] == ["segment", "excerpt", "kind", "change_kind", "atomic", "depends_on"]
+    assert independent["required"] == ["segment", "excerpt", "kind", "change_kind", "atomic"]
     # wire-v7: the optional requested_edit boolean is on the dependent branch only, not required.
     assert list(item["properties"]) == [
         "segment",
+        "atomic",
         "excerpt",
         "kind",
         "change_kind",
         "requested_edit",
         "depends_on",
+        "covered_by",
     ]
-    assert list(independent["properties"]) == ["segment", "excerpt", "kind", "change_kind"]
+    assert list(independent["properties"]) == [
+        "segment",
+        "atomic",
+        "excerpt",
+        "kind",
+        "change_kind",
+    ]
     # R-259: a closed enum on both branches, the 15 kinds of the requirement, nothing else.
     for branch in (independent, item):
         assert branch["properties"]["change_kind"] == {
@@ -131,17 +145,17 @@ def test_schema_rejects_invalid_segment_indices_or_pattern(
         (['say "hi"'], 'say "hi', False),
     ],
 )
-def test_excerpt_pattern_admits_only_segment_characters(
+def test_excerpt_pattern_admits_any_nonempty_unicode_quote(
     texts: list[str], value: str, accepted: bool
 ) -> None:
-    assert bool(re.fullmatch(excerpt_character_pattern(texts), value)) is accepted
+    # The wire accepts nonempty text; exact source occurrence is checked locally.
+    assert re.fullmatch(excerpt_character_pattern(texts), value)
 
 
 def test_excerpt_pattern_ignores_control_whitespace_and_requires_text() -> None:
     pattern = excerpt_character_pattern(["red\ncar\t"])
     assert "\n" not in pattern and "\t" not in pattern
-    with pytest.raises(ValueError):
-        excerpt_character_pattern(["\n\t"])
+    assert re.fullmatch(excerpt_character_pattern(["\n\t"]), "任意 text")
 
 
 def test_legacy_reply_remains_accepted_by_the_local_model() -> None:

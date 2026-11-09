@@ -1,4 +1,3 @@
-# ruff: noqa: RUF001 (digits of other scripts are the fixtures under test)
 """The structural polarity reading shared by generation and correction (decisions 576, 577, 589).
 
 Invariants under test (``polarity_authority``): no word of any language is read. What a
@@ -16,8 +15,6 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from hypothesis import given
-from hypothesis import strategies as st
 
 from image_correction.language_fields import AuthorityDecision, AuthorityScope
 from image_correction.polarity_authority import (
@@ -26,7 +23,6 @@ from image_correction.polarity_authority import (
     NOT_PLAIN_NOUN_PHRASE,
     TYPED_BY_STRUCTURE,
     checked_item_ok,
-    has_numeric_character,
     overlapping_items,
     planner_item_refusal,
     polarity_decisions,
@@ -53,20 +49,12 @@ def _entity(ledger: RequirementLedger) -> Any:
     return next(item for item in ledger.requirements if item.kind.value == "entity")
 
 
-@pytest.mark.parametrize("text", ["2", "٣", "२", "Ⅷ", "²", "½", "２", "hat 3", "a๓"])
-def test_a_numeric_character_of_any_script_is_found(text: str) -> None:
-    assert has_numeric_character(text)
+@pytest.mark.parametrize("text", ["iPhone 15", "F-16", "東京tower", "٣", "Ⅷ"])
+def test_model_plain_identity_ignores_numeric_and_script_shape(text: str) -> None:
+    from image_correction.count_observation import noun_without_numeral
 
-
-@pytest.mark.parametrize("text", ["", "red hat", "mũ đỏ", "红色帽子", "шляпа", "قبعة", "a-b c"])
-def test_text_without_a_numeric_character_has_none(text: str) -> None:
-    assert not has_numeric_character(text)
-
-
-@given(st.text(alphabet=st.characters(categories=("Nd", "Nl", "No")), min_size=1, max_size=8))
-def test_any_numeric_category_character_is_found_whatever_its_script(text: str) -> None:
-    assert has_numeric_character(text)
-    assert has_numeric_character("hat " + text)
+    assert noun_without_numeral(text, plain_noun_phrase=True)
+    assert not noun_without_numeral(text, plain_noun_phrase=None)
 
 
 def test_polarity_ok_needs_the_non_removal_scope() -> None:
@@ -92,6 +80,7 @@ def test_each_requirement_earns_its_own_item_in_every_language(
     envelope, ledger = _ledger(
         clause,
         [("entity", wanted, None), ("entity", denied, "negative"), ("entity", bystander, None)],
+        negation_quotes={1: denied},
     )
     decided = _decided(envelope, ledger)
     assert decided[wanted][0] and decided[bystander][0], language

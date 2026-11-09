@@ -43,7 +43,7 @@ from image_correction.planner_schema_diagnostics import (
     planner_refusal_repairable,
 )
 from image_correction.planner_wire_schema import (
-    PLANNER_WIRE_SCHEMA_REVISION_V10,
+    PLANNER_WIRE_SCHEMA_REVISION_V13,
     excerpt_character_pattern,
     planner_wire_schema_revision,
     project_requirement_planner_wire_schema,
@@ -156,7 +156,7 @@ def envelope() -> Any:
 
 
 def segments() -> Any:
-    return untyped_planner_segments(envelope(), max_atomic_excerpt_units=UNITS)
+    return untyped_planner_segments(envelope())
 
 
 def segment_texts() -> dict[int, str]:
@@ -189,12 +189,14 @@ def base_reply() -> dict[str, Any]:
     return {
         "contract_version": "3",
         "stage": "requirement_planning",
+        "coverage_complete": True,
         "requirements": [
             {
                 "segment": 0,
                 "excerpt": "red cats",
                 "kind": "entity",
                 "change_kind": "object_add",
+                "atomic": True,
                 "polarity": "affirmative",
             },
             {
@@ -202,6 +204,7 @@ def base_reply() -> dict[str, Any]:
                 "excerpt": "green hat",
                 "kind": "entity",
                 "change_kind": "object_add",
+                "atomic": True,
                 "polarity": "affirmative",
             },
             {
@@ -209,6 +212,7 @@ def base_reply() -> dict[str, Any]:
                 "excerpt": "green",
                 "kind": "attribute",
                 "change_kind": "attribute",
+                "atomic": True,
                 "polarity": "affirmative",
                 "requested_edit": False,
                 "depends_on": [1],
@@ -275,23 +279,32 @@ def test_the_item_has_the_two_v7_branches_and_the_flat_language_properties() -> 
 
 def test_the_required_and_optional_split_of_the_flat_item() -> None:
     independent, dependent = item_branches(raw_schema())
-    assert independent["required"] == ["segment", "excerpt", "kind", "change_kind", "polarity"]
+    assert independent["required"] == [
+        "segment",
+        "excerpt",
+        "kind",
+        "change_kind",
+        "atomic",
+        "polarity",
+    ]
     assert dependent["required"] == [
         "segment",
         "excerpt",
         "kind",
         "change_kind",
+        "atomic",
+        "depends_on",
         "requested_edit",
         "polarity",
     ]
     # ``plain_noun_phrase`` is asked on an entity, so only the independent branch carries it.
     assert "plain_noun_phrase" in independent["properties"]
     assert "plain_noun_phrase" not in dependent["properties"]
-    # Only the optional properties the provider counts: depends_on stays optional (absent = infer).
+    # Model participant declarations are required, including an explicit empty list.
     for branch in (independent, dependent):
         optional = set(branch["properties"]) - set(branch["required"])
         assert "requested_edit" not in optional and "polarity" not in optional
-    assert set(dependent["properties"]) - set(dependent["required"]) >= {"depends_on"}
+    assert "depends_on" not in set(dependent["properties"]) - set(dependent["required"])
 
 
 def test_the_image_index_is_an_enum_that_survives_the_projection() -> None:
@@ -331,19 +344,26 @@ def test_the_projected_wire_stays_within_the_providers_optional_parameter_limit(
     assert complexity.any_of_branches == 2
 
 
-def test_mode_off_is_the_v7_schema_byte_for_byte() -> None:
-    # Digests computed from the parent revision (ca236d31) before the language generator existed.
-    golden = {
+def test_current_v13_schema_has_explicit_declarations_in_both_modes() -> None:
+    # Preserve historical v7 identities; v13 intentionally changes this wire contract.
+    historical_v7 = {
         (0,): "0d036ae3a7a41e20f2aee81b1af81aa30ca18cdc66375eb121f1ded3ec462d67",
         (0, 2, 5): "1d940617a1b6017caf2bbfa94414d459704c4b798f80d932cc6d734546989235",
     }
+    golden = {
+        (0,): "59669a58d9248332d31e1a5ddd66687519b107e9dcdf636345aa2f22a16683ae",
+        (0, 2, 5): "55e77b5976c4337a95334f4d83fa19cc02569b8ec99464310c8f132ac211e91c",
+    }
     for indices, digest in golden.items():
-        schema = project_requirement_planner_wire_schema(list(indices), "^[ a-z]+$")
+        schema = project_requirement_planner_wire_schema(
+            list(indices), excerpt_character_pattern([PROMPT])
+        )
         assert requirement_planner_wire_schema_sha256(schema) == digest
+        assert digest != historical_v7[indices]
         assert len(item_branches(schema)) == 2
         assert "language" not in schema["properties"]
-    assert planner_wire_schema_revision(True) == PLANNER_WIRE_SCHEMA_REVISION_V10
-    assert planner_wire_schema_revision(False) != PLANNER_WIRE_SCHEMA_REVISION_V10
+    assert planner_wire_schema_revision(True) == PLANNER_WIRE_SCHEMA_REVISION_V13
+    assert planner_wire_schema_revision(False) == PLANNER_WIRE_SCHEMA_REVISION_V13
 
 
 def test_the_merged_plan_carries_the_same_items() -> None:
@@ -525,6 +545,9 @@ def wire_items(draw: st.DrawFn) -> dict[str, Any]:
     item: dict[str, Any] = {}
     for name, schema in branch["properties"].items():
         if name == "depends_on":
+            item[name] = []
+            continue
+        if name == "covered_by":
             continue
         if name == "requested_edit":
             # Required on every dependent branch; false is what an omitted flag meant.
@@ -540,6 +563,7 @@ def wire_replies(draw: st.DrawFn) -> dict[str, Any]:
     reply: dict[str, Any] = {
         "contract_version": "3",
         "stage": "requirement_planning",
+        "coverage_complete": True,
         "requirements": draw(st.lists(wire_items(), min_size=1, max_size=4)),
         "non_visual": [],
     }
@@ -549,7 +573,7 @@ def wire_replies(draw: st.DrawFn) -> dict[str, Any]:
 
 
 _DEPENDENT_KIND_VALUES = frozenset(_RAW_BRANCHES[1]["properties"]["kind"]["enum"])
-_ITEM_REQUIRED = frozenset({"segment", "excerpt", "kind", "change_kind", "polarity"})
+_ITEM_REQUIRED = frozenset({"segment", "excerpt", "kind", "change_kind", "atomic", "polarity"})
 
 
 @settings(max_examples=150, deadline=None)
@@ -580,7 +604,7 @@ def test_dropping_a_required_field_leaves_the_wire_and_dropping_an_optional_one_
     mutated = copy.deepcopy(reply)
     del mutated["requirements"][index][name]
     required = _ITEM_REQUIRED | (
-        {"requested_edit"} if item["kind"] in _DEPENDENT_KIND_VALUES else set()
+        {"requested_edit", "depends_on"} if item["kind"] in _DEPENDENT_KIND_VALUES else set()
     )
     assert wire_valid(mutated, schema) is (name not in required), name
 
@@ -803,9 +827,6 @@ def service(
         timeout_seconds=180.0,
         cleanup_timeout_seconds=25.0,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=2,
-        max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=repairs,
         max_attempts=max_attempts,
         language_fields_mode="required",
@@ -922,7 +943,6 @@ def test_problems_are_only_valid_on_a_repair_and_the_default_changes_nothing() -
             source_image=None,
             attempt=attempt,
             previous_content="{}" if attempt is PlannerAttemptKind.REPAIR else None,
-            max_atomic_excerpt_units=UNITS,
             language_fields=True,
             **kwargs,
         )

@@ -1,47 +1,25 @@
-"""Structural check of the wire-v8 language fields and the two-reader authority rule.
+"""Validate model-declared language fields and the configured reader authority.
 
-T-LANG-MODEL-FIRST (decisions 576, 577). The planner reply may carry, per item, the model's
-reading of the item (``polarity``, ``negation_quote``, count fields, ``image_index``,
-``plain_noun_phrase``) and, per payload, ``language``. This module holds NO word list and no
-per-language rule: the meaning comes from the model, and the code checks only structure, in the
-pattern of ``add_counts`` ("parses no language"):
-
-* a quote is verbatim text of the item's segment and occurs there exactly once (NFKC and case
-  folded, with an exact map back to raw offsets);
-* a negative quote touches the NEGATIVE item (or its bound entity) it claims to belong to;
-* ``affirmative`` is refused beside an overlapping NEGATIVE item; two items on one span must agree;
-* digits in a count or image quote equal the stated number (any decimal script, Han numerals);
-* character classes (controls, format, private use, unassigned, surrogates, mixed-script words).
-
-Authority (``segment_authority``) needs ALL of: mode ``required``; one producing identity, listed
-in the profile with a passing report; a segment whose every item is checked ``affirmative``; and a
-DIFFERENT reader that affirms the segment. One reader, no reader, a disagreement, ``unknown`` or an
-absent field gives removal-only scope or no authority, never non-removal authority. Same-reply
-fields are correlated with the model's own NEGATIVE typing, so the second reader is not optional.
-
-Nothing here reads configuration or a clock; the caller passes the mode, the listed identities and
-the reader's verdict. ``ledger_record`` is the ledger's copy of an evaluation; the consumers'
-cutover (deleting the word lists) is a later step.
+Quotes bind by exact NFC occurrence and raw offsets. Schema, IDs, controls and wire limits
+are deterministic; quantity, polarity, noun identity, relation and image index come from the
+model. A missing reading grants no authority. A legacy digit-proof flag never attests alone.
 """
 
 from __future__ import annotations
 
 import hashlib
-import re
 import unicodedata
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final, Literal
 
-from image_correction.add_counts import CountUnreadableError, numeral_values
 from image_correction.audit_plan import RequirementKind
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
-from image_correction.knowledge_unicode import letter_script_family
 from image_correction.paths import ProjectPaths
 from image_correction.prompt_segments import (
     PromptSegment,
-    occurs_as_whole_words,
+    nfc_occurrences,
     segment_prompt,
 )
 from image_correction.prompts import PromptEnvelope
@@ -60,12 +38,8 @@ from image_correction.requirement_ledger import (
 LanguageFieldsMode = Literal["off", "required"]
 LANGUAGE_FIELDS_MODES: Final[tuple[str, ...]] = ("off", "required")
 
-# Safety-bound: categories no quote or segment view may contain (controls other than a space,
-# format and bidi characters, private use, unassigned, surrogates). Same class as the reviewed
-# ledger's view allowlist, stated as categories, not scripts, so every script passes.
-_REFUSED_CATEGORIES: Final = frozenset({"Cc", "Cf", "Co", "Cn", "Cs"})
-# Protocol-bound: the Unicode numeric categories (a digit of any script).
-NUMERIC_CATEGORIES: Final = frozenset({"Nd", "Nl", "No"})
+# Protocol-bound: refuse controls, format controls and surrogates in transported evidence.
+_REFUSED_CATEGORIES: Final = frozenset({"Cc", "Cf", "Cs"})
 
 
 class FieldStatus(StrEnum):
@@ -80,9 +54,9 @@ class FieldStatus(StrEnum):
 
 class SegmentShape(StrEnum):
     AFFIRMATIVE = "affirmative"  # every item checked and affirmative
-    REMOVAL_ONLY = "removal_only"  # one negation group, every item checked
+    REMOVAL_ONLY = "removal_only"  # contains model-declared exclusions, every item checked
     UNPROVEN = "unproven"  # an item has no (or an unknown) polarity
-    REFUSED = "refused"  # mixed, contradictory, two negation groups or a failed check
+    REFUSED = "refused"  # mixed, contradictory or a failed structural check
 
 
 class ReaderVerdict(StrEnum):
@@ -105,7 +79,7 @@ class CountReading:
     value: int
     value_high: int | None
     unit: str
-    # The quote's digits (any decimal script, Han numerals) equal the stated value.
+    # Historical diagnostic only; current code never derives a value from quote digits.
     digit_bound: bool
     # The item's verbatim quote of the thing counted (wire-v11); ``None`` on an older reply.
     noun: str | None = None
@@ -152,20 +126,6 @@ class AuthorityDecision:
 
 
 # ---------------------------------------------------------------------------------------------
-# Folded view of a segment with an exact map back to raw offsets.
-# ---------------------------------------------------------------------------------------------
-
-
-@dataclass(frozen=True, slots=True)
-class _View:
-    text: str
-    ranges: tuple[tuple[int, int], ...]
-
-
-def _fold(text: str) -> str:
-    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
-
-
 def _clean(text: str) -> bool:
     """No character of a refused category (a plain space and the layout whitespace pass)."""
 
@@ -175,136 +135,40 @@ def _clean(text: str) -> bool:
     )
 
 
-def _view(raw: str) -> _View | None:
-    """The folded text of ``raw`` with a per-character raw span, or ``None`` when not exact."""
-
-    if not _clean(raw):
-        return None
-    chunks: list[tuple[str, int, int]] = []
-    for index, character in enumerate(raw):
-        if chunks and unicodedata.combining(character):
-            base, start, _ = chunks[-1]
-            chunks[-1] = (base + character, start, index + 1)
-        else:
-            chunks.append((character, index, index + 1))
-    pieces: list[str] = []
-    ranges: list[tuple[int, int]] = []
-    for chunk, start, end in chunks:
-        piece = _fold(chunk)
-        pieces.append(piece)
-        ranges.extend([(start, end)] * len(piece))
-    text = "".join(pieces)
-    # A chunking that does not reproduce whole-text folding is not an exact map.
-    if text != _fold(raw):
-        return None
-    return _View(text, tuple(ranges))
-
-
-def _occurrences(view: _View, needle: str) -> list[tuple[int, int]]:
-    """Raw spans of every (overlapping) occurrence of the folded ``needle`` in ``view``."""
-
-    found: list[tuple[int, int]] = []
-    start = view.text.find(needle)
-    while needle and start != -1:
-        found.append((view.ranges[start][0], view.ranges[start + len(needle) - 1][1]))
-        start = view.text.find(needle, start + 1)
-    return found
-
-
 def _unique_span(raw: str, needle: str) -> tuple[int, int] | Literal["ambiguous"] | None:
-    """The raw span of the one occurrence of ``needle`` in ``raw`` (folded), else why not."""
+    """The raw span of the one exact NFC occurrence, or its binding failure."""
 
-    view = _view(raw)
-    folded = _fold(needle)
-    if view is None or not folded.strip():
-        return None
-    hits = _occurrences(view, folded)
+    hits = nfc_occurrences(raw, needle) if _clean(raw) else ()
     if not hits:
         return None
-    if len(set(hits)) != 1:
-        return "ambiguous"
-    return hits[0]
+    return hits[0] if len(hits) == 1 else "ambiguous"
 
 
-# (text of a segment with its neighbours, start and end of the segment inside that text)
+# (complete source text, start and end of the item's segment in that text)
 QuoteWindow = tuple[str, int, int]
 
 
 def _quote_problem(
     raw: str, quote: str, span: tuple[int, int] | None, window: QuoteWindow | None
 ) -> Literal["not_in_segment", "ambiguous", "off_item"] | None:
-    """Why a count or image quote is not one occurrence beside its item, else ``None``.
+    """Require one exact NFC quote in the supplied source window, without proximity rules."""
 
-    The prompt splitter is surface punctuation, so it may cut between a number and the words it
-    belongs to ("2." | "resimdeki gibi"). Given a ``window`` (the item's segment with its neighbours
-    and the segment's bounds inside that text) the quote may lie across that cut: it must occur
-    exactly once among the places that touch the item (nothing readable between), the ones inside
-    the item's own segment first. Without a window the quote must lie inside the segment, as before.
-    """
-
-    if window is None:
-        located = _unique_span(raw, quote)
-        if located is None:
-            return "not_in_segment"
-        if located == "ambiguous":
-            return "ambiguous"
-        return "off_item" if span is not None and not _touching(raw, located, span) else None
-    text, low, high = window
-    view = _view(text)
-    folded = _fold(quote)
-    if view is None or not folded.strip():
+    text = raw if window is None else window[0]
+    located = _unique_span(text, quote)
+    if located is None:
         return "not_in_segment"
-    hits = sorted(set(_occurrences(view, folded)))
-    if not hits:
-        return "not_in_segment"
-    if span is None:
-        return "ambiguous" if len(hits) > 1 else None
-    item = (span[0] + low, span[1] + low)
-    near = [hit for hit in hits if _touching(text, hit, item)]
-    if not near:
-        return "off_item"
-    # A place inside the item's own segment wins, so a repeated number in the next sentence
-    # ("Buy 2. Do not buy 2.") never makes a clean in-segment quote ambiguous.
-    inside = [hit for hit in near if low <= hit[0] and hit[1] <= high]
-    candidates = inside or near
-    return "ambiguous" if len(candidates) > 1 else None
+    return "ambiguous" if located == "ambiguous" else None
 
 
 def _quote_shape_problem(quote: str, max_characters: int) -> str | None:
-    if not quote.strip() or quote != quote.strip():
+    if not quote.strip():
         return "quote_blank_or_padded"
     if len(quote) > max_characters:
         return "quote_too_long"
     if not _clean(quote):
         return "quote_forbidden_character"
-    for token in quote.split():
-        scripts = set()
-        for character in token:
-            if unicodedata.category(character).startswith("L"):
-                family = letter_script_family(character)
-                if family is not None:
-                    scripts.add(family)
-        if len(scripts) > 1:
-            return "quote_mixed_script_word"
     return None
 
-
-def _overlap(first: tuple[int, int], second: tuple[int, int]) -> bool:
-    return first[0] < second[1] and second[0] < first[1]
-
-
-def _touching(raw: str, first: tuple[int, int], second: tuple[int, int]) -> bool:
-    """Overlapping, or separated only by whitespace, punctuation and symbols (no word between)."""
-
-    if _overlap(first, second):
-        return True
-    low, high = (first, second) if first[1] <= second[0] else (second, first)
-    return not any(character.isalnum() for character in raw[low[1] : high[0]])
-
-
-# ---------------------------------------------------------------------------------------------
-# Field evaluation.
-# ---------------------------------------------------------------------------------------------
 
 _FIELD_NAMES: Final = (
     "polarity",
@@ -348,43 +212,32 @@ def refuse_ignored_fields(payload: RequirementPlannerPayload, mode: str) -> bool
 
 
 def _digits_problem(quote: str, expected: Sequence[int]) -> tuple[str | None, bool]:
-    """(problem, digit_bound): digits in ``quote`` must read as exactly ``expected`` values."""
+    """Legacy image-reader API: validate model integer types, never read quote numerals.
 
-    try:
-        values = numeral_values(quote)
-    except CountUnreadableError:
-        return "digits_unreadable", False
-    if not values:
-        return None, False  # a word numeral or a unit word: stated by the model, not bound
-    if tuple(values) != tuple(expected):
-        return "digits_mismatch", False
-    return None, True
+    The second result is the retired digit-attestation flag and cannot grant authority.
+    Quote occurrence and image-index range remain checked by the calling contract.
+    """
+
+    if not quote.strip() or not _clean(quote):
+        return "quote_invalid", False
+    if not expected or any(type(value) is not int or value < 0 for value in expected):
+        return "model_value_invalid", False
+    return None, False
 
 
 def _noun_problem(item: PlannerRequirementItem, max_quote: int) -> str | None:
-    """Why the count's noun quote is not whole words of the item's excerpt beside its number.
-
-    Whole words by the shared edge rule (never a word table), one place only, and clear of the
-    number's own quote, so a spelled number cannot pose as the thing counted.
-    """
+    """Validate the model's noun quote without deriving quantity or identity from spelling."""
 
     noun = item.count_noun_quote
     if noun is None:
-        return None
+        return "count_noun_missing"
     problem = _quote_shape_problem(noun, max_quote)
     if problem is not None:
         return problem
     located = _unique_span(item.excerpt, noun)
-    if located is None or not occurs_as_whole_words(_fold(item.excerpt), _fold(noun)):
+    if located is None:
         return "count_noun_not_in_item"
-    if located == "ambiguous":
-        return "count_noun_ambiguous"
-    if any(unicodedata.category(character) in NUMERIC_CATEGORIES for character in noun):
-        return "count_noun_holds_numeral"
-    number = None if item.count_quote is None else _unique_span(item.excerpt, item.count_quote)
-    if isinstance(number, tuple) and _overlap(number, located):
-        return "count_noun_overlaps_number"
-    return None
+    return "count_noun_ambiguous" if located == "ambiguous" else None
 
 
 def _count_problem(
@@ -417,24 +270,8 @@ def _count_problem(
     if noun_problem is not None:
         return noun_problem, None
     noun = item.count_noun_quote
-    expected = [item.count_value] + ([item.count_value_high] if item.count_value_high else [])
-    if item.count_basis == "range" and item.count_value_high is not None:
-        # One bound may be a word ("two or 3"): digits present must be a sub-sequence of the range.
-        try:
-            values = numeral_values(item.count_quote)
-        except CountUnreadableError:
-            return "digits_unreadable", None
-        bound = bool(values) and set(values) <= set(expected)
-        if values and not bound:
-            return "digits_mismatch", None
-        return None, CountReading(
-            item.count_basis, item.count_value, item.count_value_high, item.count_unit, bound, noun
-        )
-    problem, bound = _digits_problem(item.count_quote, [item.count_value])
-    if problem is not None:
-        return problem, None
     return None, CountReading(
-        item.count_basis, item.count_value, item.count_value_high, item.count_unit, bound, noun
+        item.count_basis, item.count_value, item.count_value_high, item.count_unit, False, noun
     )
 
 
@@ -457,8 +294,7 @@ def _image_problem(
     where = _quote_problem(raw, item.image_index_quote, span, window)
     if where is not None:
         return f"image_quote_{where}"
-    digits_problem, _ = _digits_problem(item.image_index_quote, [item.image_index])
-    return digits_problem
+    return None
 
 
 def _relation_problem(
@@ -488,35 +324,10 @@ def _relation_problem(
     return None, RelationReading(item.relation_type, anchor)
 
 
-def _missing_index_problem(
-    item: PlannerRequirementItem, index_heads: Collection[str]
-) -> str | None:
-    """A digit next to a known index head in the excerpt while ``image_index`` is absent.
-
-    ``index_heads`` are folded surface forms from the multilingual data table (B8), supplied by the
-    caller; an empty collection makes the check inert. It can only ADD a refusal.
-    """
-
-    if item.image_index is not None or not index_heads:
-        return None
-    heads = "|".join(re.escape(_fold(head)) for head in sorted(index_heads, key=len, reverse=True))
-    pattern = rf"(?<![^\W\d_])(?:{heads})\W{{0,2}}\d|\d\W{{0,2}}(?:{heads})(?![^\W\d_])"
-    return "image_index_missing" if re.search(pattern, _fold(item.excerpt)) else None
-
-
 def segment_windows(prompt: str, segments: Sequence[PromptSegment]) -> Mapping[int, QuoteWindow]:
-    """Each segment's text widened by its two neighbours, for a quote that crosses a split."""
+    """Bind field quotes against the complete source, without an adjacency policy."""
 
-    windows: dict[int, QuoteWindow] = {}
-    for position, segment in enumerate(segments):
-        first = segments[max(position - 1, 0)].start
-        last = segments[min(position + 1, len(segments) - 1)].end
-        windows[segment.index] = (
-            prompt[first:last],
-            segment.start - first,
-            segment.end - first,
-        )
-    return windows
+    return {segment.index: (prompt, segment.start, segment.end) for segment in segments}
 
 
 def evaluate_fields(
@@ -524,15 +335,14 @@ def evaluate_fields(
     segment_texts: Mapping[int, str],
     *,
     max_quote_characters: int,
-    index_heads: Collection[str] = (),
     windows: Mapping[int, QuoteWindow] | None = None,
 ) -> FieldsEvaluation:
     """Check every item's fields against the segment texts; the result is data, never a raise.
 
     Segment texts are the planner segments the reply was projected over. An item whose segment is
     unknown, or whose excerpt cannot be located exactly once, is ``REFUSED`` (it has no span, so it
-    can prove nothing). The check can only withhold authority. ``windows`` maps a segment to its
-    text with its neighbours (``_quote_problem``), so a count or image quote may cross a split.
+    can prove nothing). ``windows`` supplies the complete prompt for field-quote binding;
+    source segmentation never limits the distance between a model item and its evidence.
     """
 
     if type(max_quote_characters) is not int or max_quote_characters < 1:
@@ -543,17 +353,10 @@ def evaluate_fields(
         raw = segment_texts.get(item.segment)
         located = None if raw is None else _unique_span(raw, item.excerpt)
         spans.append(located if isinstance(located, tuple) else None)
-    negative_spans: dict[int, list[tuple[int, int]]] = {}
-    for index, item in enumerate(items):
-        if item.kind is RequirementKind.NEGATIVE:
-            # Only the negative item's own excerpt anchors a negation: the entities it depends on
-            # (the vase in "no water inside the vase") stay affirmative.
-            own = spans[index]
-            if own is not None:
-                negative_spans.setdefault(item.segment, []).append(own)
     verdicts: list[ItemVerdict] = []
     for index, item in enumerate(items):
         raw = segment_texts.get(item.segment)
+        window = None if windows is None else windows.get(item.segment)
         span = spans[index]
         reasons: list[str] = []
         quote_span: tuple[int, int] | None = None
@@ -572,7 +375,6 @@ def evaluate_fields(
             reasons.append("item_not_located")
         if raw is not None and status in {FieldStatus.OK, FieldStatus.MIXED} and item.polarity:
             negative = item.polarity in {"negative", "mixed"}
-            edit_command = item.kind is RequirementKind.EVENT and item.requested_edit
             if item.requested_edit and item.polarity == "affirmative":
                 reasons.append("requested_edit_beside_affirmative")
             if item.kind is RequirementKind.NEGATIVE and item.polarity == "affirmative":
@@ -583,7 +385,8 @@ def evaluate_fields(
                 reasons.append("quote_beside_affirmative")
             if item.negation_quote is not None:
                 problem = _quote_shape_problem(item.negation_quote, max_quote_characters)
-                located = None if problem else _unique_span(raw, item.negation_quote)
+                source = raw if window is None else window[0]
+                located = None if problem else _unique_span(source, item.negation_quote)
                 if problem:
                     reasons.append(problem)
                 elif located is None:
@@ -591,24 +394,9 @@ def evaluate_fields(
                 elif located == "ambiguous":
                     reasons.append("quote_ambiguous")
                 else:
-                    quote_span = located
-                    anchors = negative_spans.get(item.segment, [])
-                    if edit_command:
-                        if span is not None and not _touching(raw, located, span):
-                            reasons.append("quote_off_edit_command")
-                    elif negative and not any(
-                        _touching(raw, located, anchor) for anchor in anchors
-                    ):
-                        reasons.append("negative_without_negative_item")
-            if (
-                item.polarity == "affirmative"
-                and span is not None
-                and not reasons
-                and any(_overlap(span, anchor) for anchor in negative_spans.get(item.segment, []))
-            ):
-                reasons.append("affirmative_overlaps_negative_item")
+                    base = 0 if window is None else window[1]
+                    quote_span = (located[0] - base, located[1] - base)
         if raw is not None:
-            window = None if windows is None else windows.get(item.segment)
             problem, count = _count_problem(item, raw, span, max_quote_characters, window)
             if problem:
                 reasons.append(problem)
@@ -618,9 +406,6 @@ def evaluate_fields(
         problem, relation = _relation_problem(item, items, spans, span)
         if problem:
             reasons.append(problem)
-        missing = _missing_index_problem(item, index_heads)
-        if missing:
-            reasons.append(missing)
         if reasons and status is not FieldStatus.ABSENT:
             status = FieldStatus.REFUSED
         elif reasons:
@@ -700,13 +485,10 @@ def _segment_shapes(
             shapes[segment] = SegmentShape.UNPROVEN
         else:
             negatives = [v for v in members if v.polarity == "negative"]
-            quotes = {v.quote_span for v in negatives}
             if not negatives:
                 shapes[segment] = SegmentShape.AFFIRMATIVE
-            elif len(quotes) == 1 and None not in quotes:
-                shapes[segment] = SegmentShape.REMOVAL_ONLY
             else:
-                shapes[segment] = SegmentShape.REFUSED
+                shapes[segment] = SegmentShape.REMOVAL_ONLY
     return shapes
 
 
@@ -755,20 +537,12 @@ CountStatus = Literal["attests", "unquantified", "never"]
 
 
 def count_status(reading: CountReading | None, *, reader_agrees: bool) -> CountStatus:
-    """Whether a checked count can attest an equality with an observed count.
-
-    Only ``total`` with ``single`` unit attests: alone when digits bind the value, with a second
-    reader's agreement when the numeral is a word. Anything else (pair, dozen, range, at-most,
-    added, removed, ordinal, zero) never attests equality; the word-numeral case without a reader
-    is the existing ``unquantified`` status, not a new one.
-    """
+    """Equality needs a total of single things and agreement from the model reader."""
 
     if reading is None or reading.basis != "total" or reading.unit != "single":
         return "never"
     if reading.value is None or reading.value < 1:
         return "never"
-    if reading.digit_bound:
-        return "attests"
     return "attests" if reader_agrees else "unquantified"
 
 
@@ -896,7 +670,7 @@ def _item_record(
     verdict: ItemVerdict, segment_starts: Mapping[int, int], verdicts: Sequence[ItemVerdict]
 ) -> LanguageItemRecord:
     """One item's stored verdict. The span is kept for every located item (whatever its status),
-    so a refused or negative item can still deny the keyword it covers."""
+    so each item's own checked polarity remains available to its consumer."""
 
     base = segment_starts.get(verdict.segment)
     span = verdict.span
@@ -954,9 +728,8 @@ def attach_language_record(
 
     The one path of every ledger that comes from a ``required`` reply (the planner, the merged
     plan, the enhancer and merged-edit candidate checks). The check runs on the reply's own
-    segments of ``original``, so a quote is judged against the text the model read, after any fold
-    has already narrowed the ledger. The evaluation is structure only: no word list, no language
-    rule.
+    segments of ``original``, so evidence binds to the text the model read by exact NFC.
+    The evaluation validates structure without reading prose intent.
     """
 
     parts = segment_prompt(original)
@@ -979,7 +752,7 @@ def ledger_count_readings(ledger: RequirementLedger) -> Mapping[str, CountReadin
     """The model's checked count of every requirement it can be bound to, by requirement id.
 
     A reading binds to a requirement only through position: exactly one counted planner item whose
-    span overlaps the requirement's own source span. The kind is not consulted: a counted removal
+    span equals the requirement's own source span. The kind is not consulted: a counted removal
     ("remove two of the cups") is not a COUNT requirement but reads its change the same way, and a
     consumer reads a reading only where it already holds a count binding. No record (``off`` mode,
     a legacy ledger), an unplaced requirement, no item or more than one item all give no reading:
@@ -996,7 +769,7 @@ def ledger_count_readings(ledger: RequirementLedger) -> Mapping[str, CountReadin
         start, end = requirement.source.start, requirement.source.end
         if start is None or end is None:
             continue
-        hits = [item for item in counted if item.start < end and start < item.end]
+        hits = [item for item in counted if item.start == start and item.end == end]
         if len(hits) == 1:
             hit = hits[0]
             found[requirement.id] = CountReading(
@@ -1017,8 +790,8 @@ def ledger_relation_readings(ledger: RequirementLedger) -> Mapping[str, LedgerRe
     """The model's checked relation of every RELATION requirement it can be bound to, by id.
 
     Binding is by position, as for ``ledger_count_readings``: exactly one item with a checked
-    relation whose span overlaps the requirement's source span, and exactly one ENTITY requirement
-    whose source span overlaps the item's anchor span. No record, an unplaced requirement, no or
+    relation whose span equals the requirement's source span, and exactly one ENTITY requirement
+    whose source span equals the item's anchor span. No record, an unplaced requirement, no or
     several items, or no or several anchor entities give no reading: the relation is then
     unestablished and is never read from words.
     """
@@ -1037,8 +810,8 @@ def ledger_relation_readings(ledger: RequirementLedger) -> Mapping[str, LedgerRe
             if item.relation is not None
             and item.start is not None
             and item.end is not None
-            and item.start < end
-            and start < item.end
+            and item.start == start
+            and item.end == end
         ]
         if len(hits) != 1:
             continue
@@ -1049,8 +822,8 @@ def ledger_relation_readings(ledger: RequirementLedger) -> Mapping[str, LedgerRe
             if entity.kind is RequirementKind.ENTITY
             and entity.source.start is not None
             and entity.source.end is not None
-            and entity.source.start < relation.anchor_end
-            and relation.anchor_start < entity.source.end
+            and entity.source.start == relation.anchor_start
+            and entity.source.end == relation.anchor_end
         ]
         if len(anchors) == 1:
             found[requirement.id] = LedgerRelation(relation.relation, anchors[0].id)
@@ -1061,7 +834,7 @@ def ledger_image_indexes(ledger: RequirementLedger) -> Mapping[str, int]:
     """The model's checked image number of every requirement it can be bound to, by requirement id.
 
     Binding is by position, as for ``ledger_count_readings``: exactly one item with a checked image
-    number whose span overlaps the requirement's own source span. No record, an unplaced
+    number whose span equals the requirement's own source span. No record, an unplaced
     requirement, no item or several items give no reading: the number is then unread and is never
     taken from words. A reading is the model's claim; it grants nothing without a second reader.
     """
@@ -1075,7 +848,7 @@ def ledger_image_indexes(ledger: RequirementLedger) -> Mapping[str, int]:
         start, end = requirement.source.start, requirement.source.end
         if start is None or end is None:
             continue
-        hits = [item for item in stated if item.start < end and start < item.end]
+        hits = [item for item in stated if item.start == start and item.end == end]
         if len(hits) == 1:
             found[requirement.id] = hits[0].index
     return found
@@ -1176,10 +949,9 @@ def ledger_requirement_decisions(
 
     Unlike ``ledger_segment_decisions`` the unit is the requirement, so a segment that mixes a
     wanted and a denied entity ("a girl in ao dai, no hat") keeps the wanted one. A requirement is
-    affirmative only when at least one stored item overlaps its source span, every overlapping
-    item is a fully checked affirmative one (a negative, mixed, unknown or refused item that
-    overlaps denies it) and no item of its segment is unlocated (an item without a span could
-    deny anything in its segment). The mode, the listed identity and the second reader apply as in
+    affirmative only when at least one stored item has its exact source span and every such
+    item is a fully checked affirmative one. Missing locations remain unproven; polarity
+    never propagates through overlap or dependencies. The mode, listed identity and reader follow
     ``segment_authority``. A requirement without exact offsets or a single segment, a ledger
     without the record, or an item record without spans (minted before the carrier) earns nothing.
     """
@@ -1206,8 +978,8 @@ def ledger_requirement_decisions(
                 for item in located
                 if item.start is not None
                 and item.end is not None
-                and item.start < end
-                and start < item.end
+                and item.start == start
+                and item.end == end
             ]
         )
         if segment is None or not hits or segment in unlocated:

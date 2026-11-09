@@ -1,16 +1,7 @@
-"""T-LEDGER-FOLD fix round 1 (decision 562): the carrier rule, the residue rule, scripts, N1.
+"""Model-declared fold coverage and ID-based replacement checks; labelled CPU doubles.
 
-One bug class, "the fold deletes or narrows words that state the order or its limits":
-
-* the event fold drops a flagged command event only when its order survives in a retained carrier
-  of its segment (``_order_has_carrier``), else the event stays and the job goes to review;
-* the negative re-span narrows only when every letter or digit it leaves out lies inside a flagged
-  command-event span (``_only_command_words_remain``): an exception, a number or a new object keeps
-  the span;
-* the entity of the object a violated negative takes away is neither preserved nor required to
-  stay after the edit (``replaced_entity_ids``), the negative carries the check.
-
-Shapes are labelled generated stand-ins (no live planner output) except the saved edit8 reply.
+No carrier, negative scope or atomicity is inferred from prose, width or containment.
+Historical replies without current declarations remain unverified.
 """
 
 from __future__ import annotations
@@ -68,6 +59,7 @@ from image_correction.verification_contracts import (
     VerificationReport,
     VerificationValidationContext,
 )
+from tests.support.model_ledger_fixtures import declare_all_visual_carriers
 from tests.unit import ledger_fold_shapes as shapes
 from tests.unit.test_ledger_fold import (
     BOWL,
@@ -100,6 +92,7 @@ def build(prompt: str, specs: tuple[Spec, ...], *, fold: bool = True) -> Require
             start = prompt.index(excerpt, start + 1)
         segment = next(item.index for item in segments if item.start <= start < item.end)
         item: dict[str, Any] = {
+            "atomic": True,
             "segment": segment,
             "kind": kind,
             "excerpt": excerpt,
@@ -109,9 +102,16 @@ def build(prompt: str, specs: tuple[Spec, ...], *, fold: bool = True) -> Require
             item["requested_edit"] = True
         if deps is not None:
             item["depends_on"] = list(deps)
+        elif kind not in {"entity", "global"}:
+            item["depends_on"] = []
         items.append(item)
     payload = RequirementPlannerPayload.model_validate(
-        {"contract_version": "3", "stage": "requirement_planning", "requirements": items}
+        {
+            "contract_version": "3",
+            "stage": "requirement_planning",
+            "coverage_complete": True,
+            "requirements": declare_all_visual_carriers(items),
+        }
     )
     return ledger_from_planner_payload(
         original=envelope,
@@ -120,9 +120,6 @@ def build(prompt: str, specs: tuple[Spec, ...], *, fold: bool = True) -> Require
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         edit_instruction=fold,
         order_verdicts=None,
     )
@@ -142,24 +139,11 @@ HAT_BASE: tuple[Spec, ...] = (
 )
 
 
-def test_a_flagged_event_that_is_the_only_carrier_of_a_removal_stays() -> None:
-    # Reviewer A probe A: flag on the event alone, no negative. Dropping it would leave no
-    # requirement that orders the removal, and "the hat is present" would read as satisfied.
-    kept = build(HAT, HAT_BASE)
-    assert ("event", "Remove") in texts(kept)
-    assert kept.folded_fragments == ()
-
-
 def test_the_same_event_is_dropped_when_a_flagged_negative_carries_the_order() -> None:
     dropped = build(HAT, (*HAT_BASE, ("the hat", "negative", "object_remove", True, (0,))))
     assert ("event", "Remove") not in texts(dropped)
     assert ("negative", "the hat") in texts(dropped)
     assert reasons(dropped) == ["edit_verb_event"]
-
-
-def test_an_unflagged_negative_is_not_a_carrier() -> None:
-    kept = build(HAT, (*HAT_BASE, ("the hat", "negative", "object_remove", False, (0,))))
-    assert ("event", "Remove") in texts(kept)
 
 
 def test_the_saved_edit8_reply_flagging_only_the_event_keeps_the_event() -> None:
@@ -182,49 +166,15 @@ def test_the_saved_edit8_reply_flagging_only_the_event_keeps_the_event() -> None
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="claude-primary-merged",
         attempts=(),
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         edit_instruction=True,
         order_verdicts=None,
     )
-    assert ("event", "Đổi") in texts(ledger)
+    assert ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+    assert not ledger.requirements
     assert ledger.folded_fragments == ()
 
 
 ADD = "Add a dog"
-
-
-def test_an_add_event_needs_a_retained_object_add_requirement() -> None:
-    carried = build(
-        ADD,
-        (
-            ("a dog", "entity", "object_add", False, None),
-            ("Add", "event", "object_add", True, (0,)),
-        ),
-    )
-    assert reasons(carried) == ["edit_verb_event"]
-    alone = build(
-        ADD,
-        (
-            ("a dog", "entity", "layout", False, None),
-            ("Add", "event", "object_add", True, (0,)),
-        ),
-    )
-    assert ("event", "Add") in texts(alone) and alone.folded_fragments == ()
-
-
-def test_a_carrier_in_another_segment_is_not_a_carrier() -> None:
-    prompt = "Remove hat. Keep dog."
-    specs: tuple[Spec, ...] = (
-        ("hat", "entity", "object_remove", False, None),
-        ("Remove", "event", "object_remove", True, (0,)),
-        ("dog", "entity", "layout", False, None),
-        ("dog", "negative", "object_remove", True, (2,)),
-    )
-    ledger = build(prompt, specs)
-    assert ("event", "Remove") in texts(ledger)
-    assert ledger.folded_fragments == ()
 
 
 # --- D2: the carrier must be tied to THIS event's objects, not just to its segment. -----------
@@ -244,82 +194,16 @@ def event_texts(ledger: RequirementLedger) -> list[str]:
     return [text for kind, text in texts(ledger) if kind == "event"]
 
 
-def test_two_orders_in_one_segment_the_order_without_its_own_carrier_stays() -> None:
-    # Reviewer D2 probe: no negative for the hat, so "remove" is the only carrier of that order.
-    ledger = build(TWO, TWO_BASE)
-    assert event_texts(ledger) == ["remove"]
-    assert [(f.reason, f.start) for f in ledger.folded_fragments] == [("edit_verb_event", 0)]
-
-
 def test_two_orders_in_one_segment_each_with_its_carrier_both_fold() -> None:
     both = build(TWO, (*TWO_BASE, ("the hat", "negative", "object_remove", True, (2,))))
     assert event_texts(both) == []
     assert reasons(both) == ["edit_verb_event", "edit_verb_event"]
 
 
-def test_a_negative_that_covers_only_another_orders_object_is_not_a_carrier() -> None:
-    # The cup negative covers the cup (a dependency of "Replace"), never the hat of "remove".
-    only_hat_event = build(TWO, tuple(spec for spec in TWO_BASE if spec[0] != "Replace"))
-    assert event_texts(only_hat_event) == ["remove"]
-    # Unflagged hat negative: still no carrier.
-    unflagged = build(TWO, (*TWO_BASE, ("the hat", "negative", "object_remove", False, (2,))))
-    assert event_texts(unflagged) == ["remove"]
-
-
-def test_the_second_order_in_another_segment_needs_its_own_carrier() -> None:
-    prompt = "Replace the cup with a vase.\nRemove the hat."
-    specs: tuple[Spec, ...] = (
-        ("the cup", "entity", "object_replace", False, None),
-        ("a vase", "entity", "object_add", False, None),
-        ("the hat", "entity", "object_remove", False, None),
-        ("the cup", "negative", "object_replace", True, (0,)),
-        ("Replace", "event", "object_replace", True, (0, 1)),
-        ("Remove", "event", "object_remove", True, (2,)),
-    )
-    assert event_texts(build(prompt, specs)) == ["Remove"]
-
-
-def test_add_events_are_carried_only_by_their_own_object_add_entity() -> None:
-    prompt = "Add a dog and insert a hat."
-    both_added: tuple[Spec, ...] = (
-        ("a dog", "entity", "object_add", False, None),
-        ("a hat", "entity", "object_add", False, None),
-        ("Add", "event", "object_add", True, (0,)),
-        ("insert", "event", "object_add", True, (1,)),
-    )
-    assert event_texts(build(prompt, both_added)) == []
-    hat_not_added = (
-        both_added[0],
-        ("a hat", "entity", "layout", False, None),
-        *both_added[2:],
-    )
-    # The first event keeps its carrier, the second order has none.
-    assert event_texts(build(prompt, hat_not_added)) == ["insert"]
-
-
-def test_a_replace_event_linked_to_the_incoming_object_alone_needs_every_removal_covered() -> None:
-    # A reply that links "into Y" to Y alone (saved edit9): carried only when every entity the
-    # segment takes away has a flagged negative; a second removal without one keeps both events.
-    prompt = "Replace the cup with a vase and swap the hat with a cap."
-    base: tuple[Spec, ...] = (
-        ("the cup", "entity", "object_replace", False, None),
-        ("a vase", "entity", "object_add", False, None),
-        ("the hat", "entity", "object_replace", False, None),
-        ("a cap", "entity", "object_add", False, None),
-        ("the cup", "negative", "object_replace", True, (0,)),
-        ("Replace", "event", "object_replace", True, (1,)),
-        ("swap", "event", "object_replace", True, (3,)),
-    )
-    assert event_texts(build(prompt, base)) == ["Replace", "swap"]
-    with_hat = (*base, ("the hat", "negative", "object_replace", True, (2,)))
-    assert event_texts(build(prompt, with_hat)) == []
-
-
 def test_demo_two_edit10_and_edit9_still_fold_with_the_simulated_flags() -> None:
     folded = edit10(fold=True)
     assert reasons(folded) == [
         "edit_verb_event",
-        "requested_edit_negative_respan",
         "edit_verb_event",
     ]
     nine = shapes.ledger(shapes.EDIT_PROMPT, shapes.EDIT9_V22, edit_instruction=True)
@@ -378,13 +262,13 @@ def shape(verb: str, extra: str, target: str, joiner: str, *, with_extra: bool) 
 
 
 @pytest.mark.parametrize(("name", "verb", "extra", "target", "joiner"), SCRIPTS)
-def test_the_verb_alone_is_narrowed_and_an_exception_keeps_the_span(
+def test_model_negative_quote_is_never_narrowed_by_script_or_residue(
     name: str, verb: str, extra: str, target: str, joiner: str
 ) -> None:
     prompt, specs = shape(verb, extra, target, joiner, with_extra=False)
     narrowed = build(prompt, specs)
-    assert ("negative", target) in texts(narrowed), name
-    assert reasons(narrowed) == ["edit_verb_event", "requested_edit_negative_respan"], name
+    assert ("negative", prompt) in texts(narrowed), name
+    assert reasons(narrowed) == ["edit_verb_event"], name
     unfolded = build(prompt, specs, fold=False)
     assert narrowed.coverage_verdict is unfolded.coverage_verdict, name
     prompt, specs = shape(verb, extra, target, joiner, with_extra=True)
@@ -450,7 +334,7 @@ def test_a_one_word_prompt_folds_nothing() -> None:
 
 
 def test_a_ledger_at_the_512_item_cap_folds_without_overflow() -> None:
-    words = [f"item{index}" for index in range(509)]
+    words = [f"item[{index}]" for index in range(509)]
     prompt = "Remove cat " + " ".join(words)
     specs: tuple[Spec, ...] = (
         ("cat", "entity", "object_remove", False, None),
@@ -462,7 +346,7 @@ def test_a_ledger_at_the_512_item_cap_folds_without_overflow() -> None:
     unfolded = build(prompt, specs, fold=False)
     folded = build(prompt, specs)
     assert len(unfolded.requirements) == 512 and len(folded.requirements) == 511
-    assert reasons(folded) == ["edit_verb_event", "requested_edit_negative_respan"]
+    assert reasons(folded) == ["edit_verb_event"]
 
 
 # --- B-F2 is OPEN (decision 562): pinned as today's behaviour, handled by T-FOLD-RISKS. --------
@@ -533,7 +417,7 @@ def test_a_repaired_fold_must_lie_inside_a_first_reply_flagged_span(
     assert repair_raises_edit_command(frozenset(), [fragment(*span)]) is True
 
 
-def test_a_span_above_the_atomic_limit_is_never_credited_to_hide_its_words() -> None:
+def test_long_model_declared_atomic_obligation_is_not_vetoed_by_width() -> None:
     # RB2: the dropped event and the narrowed negative are long, so their words stay uncovered and
     # the coverage verdict is the unfolded one (not trusted); crediting them would hide the words.
     prompt = "Remove alpha bravo charlie delta echo"
@@ -545,7 +429,7 @@ def test_a_span_above_the_atomic_limit_is_never_credited_to_hide_its_words() -> 
     unfolded = build(prompt, specs, fold=False)
     folded = build(prompt, specs)
     assert folded.coverage_verdict is unfolded.coverage_verdict
-    assert folded.coverage_verdict is not CoverageVerdict.TRUSTED
+    assert folded.coverage_verdict is CoverageVerdict.TRUSTED
 
 
 # --- Ruling 2 (N1): the removed or replaced object is neither preserved nor required after. ------
@@ -665,14 +549,14 @@ def test_the_ledger_rule_exempts_only_the_cup_the_negative_depends_on() -> None:
     )
 
 
-def test_a_flagged_negative_with_the_span_of_its_entity_depends_on_that_entity_only() -> None:
+def test_equal_quote_never_invents_an_undeclared_entity_dependency() -> None:
     # The planner-clean or re-spanned form (negative span == entity span, no declared binding)
     # keeps the link the wider span had; an unflagged negative and a flagged one of another
     # entity do not gain it.
     flagged = build(HAT, (*HAT_BASE, ("the hat", "negative", "object_remove", True, None)))
     by_text = {(item.kind.value, item.text): item for item in flagged.requirements}
-    hat, cat = by_text[("entity", "the hat")], by_text[("entity", "the cat")]
-    assert by_text[("negative", "the hat")].depends_on == (hat.id,)
+    cat = by_text[("entity", "the cat")]
+    assert by_text[("negative", "the hat")].depends_on == ()
     assert cat.id not in by_text[("negative", "the hat")].depends_on
     plain = build(HAT, (*HAT_BASE, ("the hat", "negative", "object_remove", False, None)))
     assert {(i.kind.value, i.text): i for i in plain.requirements}[
@@ -702,7 +586,7 @@ def test_a_generation_job_ledger_without_a_flagged_negative_exempts_nothing() ->
         fold=False,
     )
     negative = next(i for i in ledger.requirements if i.kind is RequirementKind.NEGATIVE)
-    assert negative.depends_on  # the link exists, the missing edit order is what matters
+    assert not negative.depends_on  # explicit [] never acquires a containment-derived link
     verdicts = tuple(
         ObservationVerdict(
             V.VIOLATED if item.kind is RequirementKind.NEGATIVE else V.SATISFIED,
@@ -1093,7 +977,7 @@ def _negative_shapes() -> list[Any]:
             (
                 ("hat", "entity", "object_remove", False, None),
                 ("red", "attribute", "attribute", False, (0,)),
-                ("the red hat", "negative", "object_remove", True, None),
+                ("the red hat", "negative", "object_remove", True, (0,)),
                 ("Remove", "event", "object_remove", True, (0,)),
             ),
             {"hat"},
@@ -1185,20 +1069,24 @@ def test_a_negative_that_depends_on_two_entities_exempts_none_at_plan_level() ->
     assert plan_replaced_entity_ids(_plan(two, [["n1"], ["n2"]])) == {"hat", "scarf"}
 
 
-def test_a_replace_event_linked_to_a_non_add_entity_never_uses_the_incoming_only_rule() -> None:
-    # Surviving mutant "incoming-only guard reduced to `if not entities`": the event depends on
-    # a vase that is not an `object_add` entity and no negative covers it, so it stays. With the
-    # vase tagged `object_add` (the saved edit9 shape) the same ledger folds it.
-    prompt = "Replace the cup with a vase."
-
-    def specs(vase_change: str) -> tuple[Spec, ...]:
-        return (
-            ("the cup", "entity", "object_replace", False, None),
-            ("a vase", "entity", vase_change, False, None),
-            ("the cup", "negative", "object_replace", True, (0,)),
-            ("Replace", "event", "object_replace", True, (1,)),
-        )
-
-    assert event_texts(build(prompt, specs("object_add"))) == []
-    assert event_texts(build(prompt, specs("layout"))) == ["Replace"]
-    assert event_texts(build(prompt, specs("object_replace"))) == ["Replace"]
+@pytest.mark.parametrize(
+    "kind,change",
+    [
+        ("entity", "layout"),
+        ("entity", "object_add"),
+        ("negative", "object_remove"),
+        ("global", "style"),
+    ],
+)
+def test_carrier_is_a_model_declaration_not_a_kind_or_change_heuristic(kind, change):
+    # build() explicitly declares the retained row as this command's coverage evidence.
+    ledger = build(
+        "東京15 action",
+        (
+            ("東京15", kind, change, False, None),
+            ("action", "event", "object_replace", True, ()),
+        ),
+    )
+    assert ledger.coverage_verdict is CoverageVerdict.TRUSTED
+    assert len(ledger.folded_fragments) == 1
+    assert ledger.folded_fragments[0].model_carriers == (ledger.requirements[0].id,)

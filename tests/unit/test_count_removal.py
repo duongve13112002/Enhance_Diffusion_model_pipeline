@@ -564,6 +564,7 @@ def test_remove_count_is_offered_only_for_a_readable_non_negative_number() -> No
         make_ledger(
             "two cups, no spoons, some plates",
             [("count", "two cups"), ("negative", "no spoons"), ("count", "some plates")],
+            negation_quotes={1: "no spoons"},
         )
     )
     assert remove_count_offered(ledger, 0, count_removal=True)

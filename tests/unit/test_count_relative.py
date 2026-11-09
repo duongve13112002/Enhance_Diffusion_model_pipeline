@@ -28,6 +28,7 @@ from image_correction.count_removal import (
     CountBinding,
     stored_removal_source,
 )
+from image_correction.language_fields import CountReading
 from image_correction.observation_verify import (
     COUNT_REVISIONS,
     OTHER_KEY,
@@ -54,7 +55,6 @@ from tests.support.field_readings import (
     count_check_status,
     fielded_binding,
     observe_count,
-    reading_for,
     removal_attested,
     stored_count_bindings,
 )
@@ -603,7 +603,9 @@ def source_reply(**fields: Any) -> dict[str, Any]:
     }
 
 
-def assemble_source(reply: dict[str, Any], **changes: Any) -> dict[str, Any]:
+def assemble_source(
+    reply: dict[str, Any], *, count_readings: dict[str, CountReading], **changes: Any
+) -> dict[str, Any]:
     values: dict[str, Any] = {
         "requirements": ROW,
         "preservation_goals": (),
@@ -611,9 +613,7 @@ def assemble_source(reply: dict[str, Any], **changes: Any) -> dict[str, Any]:
         "count_sources": frozenset({"q1"}),
     }
     values |= changes
-    # Test-only: the planner's checked reading of each readable row text (see field_readings).
-    readings = {row[0]: reading_for(row[1]) for row in values["requirements"]}
-    values.setdefault("count_readings", {k: v for k, v in readings.items() if v is not None})
+    values["count_readings"] = count_readings
     return assemble_verification_payload(reply, **values)
 
 
@@ -658,7 +658,10 @@ def test_a_source_count_belongs_to_a_known_non_negative_edit_row(
 
 
 def test_the_assembly_records_the_source_and_the_read_change() -> None:
-    (check,) = assemble_source(source_reply())["checks"]
+    (check,) = assemble_source(
+        source_reply(),
+        count_readings={"q1": CountReading("removed", 1, None, "single", False, "cups")},
+    )["checks"]
     assert check["status"] == "satisfied"
     assert (check["count"]["source"], check["count"]["change"]) == (3, -1)
 
@@ -674,7 +677,10 @@ def test_the_assembly_records_the_source_and_the_read_change() -> None:
     ],
 )
 def test_the_assembly_demotes_a_reading_off_the_typed_target(fields: dict[str, Any]) -> None:
-    (check,) = assemble_source(source_reply(**fields))["checks"]
+    (check,) = assemble_source(
+        source_reply(**fields),
+        count_readings={"q1": CountReading("removed", 1, None, "single", False, "cups")},
+    )["checks"]
     assert check["status"] == "unverifiable"
 
 
@@ -682,9 +688,15 @@ def test_the_assembly_refuses_a_missing_source_or_an_unknown_id() -> None:
     reply = source_reply()
     del reply["r0"]["source_counted"]
     with pytest.raises(ObservationVerifyError, match="malformed"):
-        assemble_source(reply)
+        assemble_source(
+            reply, count_readings={"q1": CountReading("removed", 1, None, "single", False, "cups")}
+        )
     with pytest.raises(ObservationVerifyError, match="unknown requirement"):
-        assemble_source(source_reply(), count_sources=frozenset({"q9"}))
+        assemble_source(
+            source_reply(),
+            count_sources=frozenset({"q9"}),
+            count_readings={"q1": CountReading("removed", 1, None, "single", False, "cups")},
+        )
 
 
 ADD_MORE = "add two more cups"
@@ -696,10 +708,20 @@ def test_the_assembly_keeps_a_relative_count_row_unverifiable(counted: int) -> N
     # unverifiable; the record keeps the reading for review. A T2 row keeps its status.
     reply = source_reply(requirement=ADD_MORE, requested_number=2, counted=counted)
     rows = (("q1", ADD_MORE, True, True, RequirementKind.COUNT),)
-    (check,) = assemble_source(reply, requirements=rows)["checks"]
+    (check,) = assemble_source(
+        reply,
+        requirements=rows,
+        count_readings={"q1": CountReading("added", 2, None, "single", False, "cups")},
+    )["checks"]
     assert check["status"] == "unverifiable"
     assert (check["count"]["source"], check["count"]["change"]) == (3, 2)
-    assert assemble_source(source_reply())["checks"][0]["status"] == "satisfied"
+    assert (
+        assemble_source(
+            source_reply(),
+            count_readings={"q1": CountReading("removed", 1, None, "single", False, "cups")},
+        )["checks"][0]["status"]
+        == "satisfied"
+    )
 
 
 def edit_request(*rows: VerificationRequirementInput) -> VisualVerificationRequest:

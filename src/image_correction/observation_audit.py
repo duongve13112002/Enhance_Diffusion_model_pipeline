@@ -6,7 +6,7 @@ span and dependencies. Qwen is therefore asked only for what it can observe:
 1. one verdict and short evidence per requirement, keyed by position;
 2. only when something is violated, an edit scope, selection target and change
    instruction per violated requirement; and
-3. only for an object to add (``PLACEMENT_REFINE_V09``), integer boxes for the new
+3. only for an object to add (``PLACEMENT_REFINE_V10``), integer boxes for the new
    object, its anchor, the objects other requirements preserve and the visible
    instances, which the application validates deterministically.
 
@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import json
 import math
-import re
 import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -42,7 +41,6 @@ from image_correction.add_counts import (
     objects_to_add,
     prompt_numerals_covered,
     reading_supported,
-    spans_overlap,
 )
 from image_correction.audit_plan import (
     COUNT_REMOVAL_SAME_ENTITY,
@@ -519,7 +517,7 @@ def render_edit_prompt(
 def _text(value: object, *, limit: int, label: str) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > limit:
         raise ObservationAuditError(f"{label} must be non-blank bounded text")
-    return " ".join(value.split())
+    return unicodedata.normalize("NFC", value)
 
 
 def parse_observations(
@@ -937,7 +935,8 @@ def assemble_audit_plan(
             )
             base["schema_version"] = COUNT_SELECTION_SCHEMA_VERSION
             continue
-        slot = targets.setdefault(proposal.target.casefold(), len(targets))
+        identity = _target_key(proposal.target)
+        slot = targets.setdefault(identity, len(targets))
         entity_id = f"entity_target_{slot}"
         region_id = f"region_target_{slot}"
         if not any(item["id"] == entity_id for item in entities):
@@ -1032,23 +1031,13 @@ def _mergeable(
     ledger: RequirementLedger,
     proposals: Mapping[int, EditProposal],
 ) -> bool:
-    """Decision 306a: every member is a T2 removal (no COUNT total, no negative) of one
-    target, and the summed k stays a valid ``selection_count``.
-
-    One target: every member has one folded SAM text, or (R3-COUNT-SAME-TARGET) the ledger's
-    checked reading states every member as a removal of the lead's SAM text ("remove one cup"
-    and "remove one of the cups"), which the merged region then queries. A ledger without
-    readings reads no change, so only the one-folded-text form merges.
-    """
+    """Merge only equal model target labels with compatible structured removal readings."""
 
     # Deferred: the grammar module imports this one.
     from image_correction.count_observation import change_of
     from image_correction.language_fields import ledger_count_readings
 
-    texts = {
-        " ".join(unicodedata.normalize("NFKC", proposals[index].target).casefold().split())
-        for index in cluster
-    }
+    identities = {_target_key(proposals[index].target) for index in cluster}
     lead = proposals[cluster[0]].target
     readings = ledger_count_readings(ledger)
     changes = [
@@ -1062,7 +1051,8 @@ def _mergeable(
     ]
     counts = [proposals[index].remove_count or 0 for index in cluster]
     return (
-        (len(texts) == 1 or all(change is not None and change < 0 for change in changes))
+        len(identities) == 1
+        and all(change is not None and change < 0 for change in changes)
         and all(
             ledger.requirements[index].kind not in {RequirementKind.COUNT, RequirementKind.NEGATIVE}
             for index in cluster
@@ -1266,9 +1256,11 @@ def _assemble_editor_placed(
             "Some requirements could not be verified from the image."
         ]
         return base
-    by_target: dict[str, list[int]] = {}
+    by_target: dict[tuple[str, ...], list[int]] = {}
     for index in violated:
-        by_target.setdefault(_target_key(proposals[index].target), []).append(index)
+        requirement = ledger.requirements[index]
+        identity = tuple(sorted(requirement.depends_on)) or (requirement.id,)
+        by_target.setdefault(identity, []).append(index)
     if len(by_target) > MAX_PLAN_KINDS:
         base["recommendation"] = Recommendation.REVIEW.value
         base["open_questions"] = [
@@ -1349,7 +1341,7 @@ def location_phrase(box: Box) -> str:
     return f"in the {vertical} {horizontal} part of the image"
 
 
-PLACEMENT_REVISION: Literal["PLACEMENT_REFINE_V09"] = "PLACEMENT_REFINE_V09"
+PLACEMENT_REVISION: Literal["PLACEMENT_REFINE_V10"] = "PLACEMENT_REFINE_V10"
 # Protocol-bound: boxes travel as integers on a 0..1000 grid; 0 is the left or top
 # edge and 1000 the right or bottom edge. Integer bounds keep the grammar simple.
 PLACEMENT_COORDINATE_SCALE = 1000
@@ -1380,7 +1372,22 @@ MAX_PLACEMENT_CALLS = MAX_PLAN_KINDS * MAX_CHUNKS_PER_KIND
 MAX_KEEP_BOXES = MAX_REPLY_BOXES
 MAX_SCENE_OBJECTS = 8
 MAX_ANCHOR_CHARACTERS = 80
-ANCHOR_PATTERN = rf"^[^\"\\\x00-\x1f]{{1,{MAX_ANCHOR_CHARACTERS}}}$"
+ANCHOR_PATTERN = rf"^[^\x00-\x1f]{{1,{MAX_ANCHOR_CHARACTERS}}}$"
+
+
+def _placement_label_valid(text: str) -> bool:
+    """Bound transport text without classifying a model name by glyph or script."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return (
+        bool(text.strip())
+        and len(text) <= MAX_ANCHOR_CHARACTERS
+        and all(unicodedata.category(char) not in {"Cc", "Cf", "Cs"} for char in text)
+    )
+
+
 # A kept object may be touched only where its reported box is the anchor the object rests
 # on or in. Both boxes come from the same reply on the same integer grid, so a genuine
 # host matches almost exactly; a lower bound would let a model name an unrelated kept
@@ -1448,81 +1455,12 @@ def _unit_fraction(value: object, *, low_open: bool) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
-class SemanticVetoTable:
-    """Configured synonym groups and directed hypernym edges that may only add vetoes.
-
-    R3 (N056 invariant 2): a term related to the object to add, through synonyms and the
-    hypernym closure in either direction, is treated as naming that object. A NEGATIVE
-    that names a related term forbids the addition, and any other requirement that names
-    one must certify as the object itself, so "three animals" no longer hides beside an
-    added dog. A missing edge proves nothing; matching is deliberately broad (any shared
-    content word, plural tolerant), which can only add refusals. The configuration schema
-    bounds and validates the table (acyclic, unique terms).
-    """
-
-    # ``(term, covered terms)`` pairs and synonym groups; tuples keep the limits hashable.
-    hypernyms: tuple[tuple[str, tuple[str, ...]], ...] = ()
-    synonyms: tuple[tuple[str, ...], ...] = ()
-
-    def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "hypernyms",
-            tuple((str(term), tuple(covers)) for term, covers in self.hypernyms),
-        )
-        object.__setattr__(self, "synonyms", tuple(tuple(group) for group in self.synonyms))
-
-    def _terms(self) -> frozenset[str]:
-        return frozenset(
-            (
-                *(term for term, _ in self.hypernyms),
-                *(term for _, covers in self.hypernyms for term in covers),
-                *(term for group in self.synonyms for term in group),
-            )
-        )
-
-    def related_terms(self, target: str) -> frozenset[str]:
-        """Every configured term that may name the object ``target`` names, or contain it."""
-
-        folded = _fold(target)
-        seeds = {term for term in self._terms() if _fold(term) in folded or folded in _fold(term)}
-        if not seeds:
-            return frozenset()
-        groups = {term: group for group in self.synonyms for term in group}
-        children: dict[str, set[str]] = {}
-        parents: dict[str, set[str]] = {}
-        for parent, covers in self.hypernyms:
-            for covered in covers:
-                children.setdefault(parent, set()).add(covered)
-                parents.setdefault(covered, set()).add(parent)
-
-        def closure(edges: Mapping[str, Iterable[str]]) -> set[str]:
-            found = set(seeds)
-            pending = list(seeds)
-            while pending:
-                term = pending.pop()
-                for neighbour in (*groups.get(term, ()), *edges.get(term, ())):
-                    if neighbour not in found:
-                        found.add(neighbour)
-                        pending.append(neighbour)
-            return found
-
-        # Ancestors ("no animals" forbids an added dog) and descendants ("no dogs" forbids
-        # an added animal), never siblings: a cat is not a dog.
-        return frozenset(closure(parents) | closure(children))
-
-
-EMPTY_SEMANTIC_VETOES = SemanticVetoTable()
-
-
-@dataclass(frozen=True, slots=True)
 class PlacementLimits:
     """Validated placement settings, mapped from ``placement_planning`` configuration.
 
     ``max_placements_per_audit`` is the human F4 kind limit, validated at load to the one kind an
     F4 reply attests, and checked here against the wire ceiling only; the automatic planner has
-    no kind count (decision 278). ``semantic_vetoes`` comes from ``placement_semantic_guard``; the
-    empty table adds no veto, which is the behaviour of a profile without that section.
+    no kind count (decision 278). Semantic conflict is a structured placement-model field.
     """
 
     max_placements_per_audit: int
@@ -1538,7 +1476,6 @@ class PlacementLimits:
     # D6: ``placement_planning.max_placement_context_bytes`` bounds the serialized keep and
     # must-not-appear context of one placement call by UTF-8 bytes, in any script.
     max_placement_context_bytes: int
-    semantic_vetoes: SemanticVetoTable = EMPTY_SEMANTIC_VETOES
     # Only the automatic ADD planner turns this on (``automatic_add.ordinal_requests``); the
     # human F4 limits never carry it, so an ordinal request stays unestablished there.
     ordinal_requests: bool = False
@@ -1553,8 +1490,6 @@ class PlacementLimits:
     planning_budget_seconds: float | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.semantic_vetoes, SemanticVetoTable):
-            raise ValueError("placement semantic vetoes are invalid")
         budget = self.planning_budget_seconds
         if budget is not None and (
             isinstance(budget, bool)
@@ -1737,21 +1672,10 @@ class PlacementProposalEvidence:
             object.__setattr__(self, name, deep_freeze(getattr(self, name)))
 
 
-def _fold(text: str) -> str:
-    """NFKC casefold: the one comparison form of placement text, in any script."""
-
-    return unicodedata.normalize("NFKC", text).casefold()
-
-
 def _target_key(target: str) -> str:
-    """The identity a proposal target is grouped by: its folded spelling, spaces collapsed.
+    """Compare model-authored execution target labels by NFC equality, never prompt prose."""
 
-    No word of any language is removed, so ``cup`` and ``the cup`` are two keys; two keys that
-    cite one count phrase refuse together (``_cross_kind_refusal``), so the split cannot apply a
-    count twice.
-    """
-
-    return " ".join(_fold(target).split())
+    return unicodedata.normalize("NFC", target)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1766,39 +1690,16 @@ def _bind_group(
     ledger: RequirementLedger,
     indices: tuple[int, ...],
     target: str,
-    *,
-    vetoes: SemanticVetoTable,
 ) -> _Binding | PlacementCode:
-    """Bind one group in any language; decisions 282d, 576.
+    """Bind the model's proposal to requirement IDs; meaning never comes from text overlap."""
 
-    Fail-closed allowlist. No word of any language is read: the reply's ``CountReading`` and
-    its digit cross-check decide the count (``validate_placement``). What stays deterministic
-    only adds refusals:
-
-    - the target is a printable name that every group requirement contains as an NFKC casefold
-      substring; a paraphrase or another inflection refuses ``target_unbound``;
-    - a NEGATIVE containing the target or a configured relative refuses; the reply's
-      ``forbidden_conflict`` decides every other wording;
-    - a group RELATION requirement binds only through the planner's checked relation fields
-      (``language_fields.ledger_relation_readings``, G7b): the closed ``relation_type`` the model
-      chose and the ENTITY requirement it named as the anchor, whose own text is the anchor name.
-      A RELATION with no checked reading (no record, a refused item, an anchor that is not exactly
-      one entity) refuses ``relation_unestablished``; ``other`` refuses ``relation_unsupported``;
-      an anchor that names the target refuses; two different relations refuse. No word of any
-      language is read, and no relation is skipped silently.
-    """
-
-    folded = _fold(target).strip()
-    if not folded or not folded.isprintable() or len(folded) > MAX_ANCHOR_CHARACTERS:
+    if (
+        not _placement_label_valid(target)
+        or not indices
+        or any(index < 0 or index >= len(ledger.requirements) for index in indices)
+    ):
         return PlacementCode.TARGET_UNBOUND
-    terms = (folded, *vetoes.related_terms(folded))
-    texts = [_fold(item.text) for item in ledger.requirements]
-    if not all(folded in texts[index] for index in indices):
-        return PlacementCode.TARGET_UNBOUND
-    for item, text in zip(ledger.requirements, texts, strict=True):
-        if item.kind is RequirementKind.NEGATIVE and any(term in text for term in terms):
-            return PlacementCode.CONFLICTS_WITH_NEGATION
-    relations: set[tuple[PlacementRelation, str]] = set()
+    relations: set[tuple[PlacementRelation, str, str]] = set()
     # Deferred: language_fields imports this module's callers.
     from image_correction.language_fields import ledger_relation_readings
 
@@ -1815,14 +1716,16 @@ def _bind_group(
             return PlacementCode.RELATION_UNSUPPORTED
         name = by_id[reading.anchor_id].text
         # The object to add is the relation's subject, never its anchor.
-        if re.fullmatch(ANCHOR_PATTERN, name) is None or folded in _fold(name):
+        if not _placement_label_valid(name) or reading.anchor_id in {
+            ledger.requirements[index].id for index in indices
+        }:
             return PlacementCode.RELATION_UNESTABLISHED
-        relations.add((cast(PlacementRelation, reading.relation), name))
+        relations.add((cast(PlacementRelation, reading.relation), reading.anchor_id, name))
     if len(relations) > 1:
         return PlacementCode.RELATION_UNESTABLISHED
     if not relations:
         return _Binding(None, None)
-    ((relation, name),) = relations
+    ((relation, _anchor_id, name),) = relations
     return _Binding(relation, name)
 
 
@@ -1940,10 +1843,11 @@ def _placement_groups(
         blocked = PlacementCode.NOT_PERMITTED
     elif failures or _routes_to_review(ledger, verdicts, proposals):
         blocked = PlacementCode.NOT_ATTEMPTED
-    # Group by target spelling, so one object named twice is placed once.
+    # Execute the model's target labels by exact NFC equality; never match prompt prose.
     by_target: dict[str, list[int]] = {}
     for index in eligible:
-        by_target.setdefault(_target_key(proposals[index].target), []).append(index)
+        identity = _target_key(proposals[index].target)
+        by_target.setdefault(identity, []).append(index)
     if blocked is None and limits is not None:
         # Protocol-bound, not a product cap: stored evidence holds MAX_PLAN_KINDS edits. The
         # human F4 limit is the validated profile value.
@@ -1980,7 +1884,7 @@ def _placement_groups(
     groups: list[PlacementGroup] = []
     for slot, (indices, keep) in enumerate(zip(by_target.values(), keeps, strict=True)):
         target = proposals[indices[0]].target
-        bound = _bind_group(ledger, tuple(indices), target, vetoes=limits.semantic_vetoes)
+        bound = _bind_group(ledger, tuple(indices), target)
         if isinstance(bound, PlacementCode):
             failures.update(dict.fromkeys(indices, bound))
             continue
@@ -2188,21 +2092,21 @@ def placement_call_schema(
     }
 
 
-# Decision 282d: one call reads the count from the original prompt, in its own language,
-# together with the image. ``add_counts`` cross-checks the cited span deterministically.
+# One call reads quantity intent in the prompt's language together with the image.
+# Code checks the declared integer, form and exact NFC quote; spelling adds no authority.
 _PLACE_SYSTEM_TEXT = (
     "You place objects that are missing from the image SOURCE so that the listed "
     "requirements become true. Read ORIGINAL_PROMPT, in whatever language it is written, "
     "for how many of the object it asks for. count_form is delta when it asks to add a "
     "number of them (add 3 mugs: 3 more, whatever is visible), total when it asks for the "
     "image to show a number of them in the end (make it 3 mugs), ordinal when it asks for "
-    "the n-th one (a second mug: count_value is n), and unquantified when it writes no "
-    "number in digits or numeral characters: the number is a word (three, ba, drei) or "
-    "there is none (add some mugs). count_value is that number; for unquantified it is the "
-    "number the words state, otherwise a plausible count for the scene. count_span copies, "
+    "the n-th one (a second mug: count_value is n), and unquantified only when no quantity "
+    "is specified (add some mugs). Read the same quantity meaning whether expressed by "
+    "digits, words or another construction in any language. count_value is the integer "
+    "you read; for unquantified choose a plausible count for the scene. count_span copies, "
     "verbatim from ORIGINAL_PROMPT, the shortest phrase that states the count and the "
-    "object; for delta and total it contains the number exactly as written and no other "
-    "number. A box is [x0, y0, x1, y1] in integers from 0 to 1000, where 0 is the left or "
+    "object; names containing numeric characters do not change the quantity you read. "
+    "A box is [x0, y0, x1, y1] in integers from 0 to 1000, where 0 is the left or "
     "top edge and 1000 the right or bottom edge, with x0 < x1 and y0 < y1. existing_boxes "
     "lists every instance of the object that is already visible and visible_count is how "
     "many there are. anchor, when present, is the visible object the requirements place it "
@@ -2652,12 +2556,9 @@ def _validate_placement(
     def reject(code: PlacementCode, detail: str = "") -> PlacementDecision:
         return PlacementDecision(group=group, code=code, detail=detail)
 
-    # Rebinding repeats every trusted-text refusal, including lexical overlap against
-    # every NEGATIVE in the ledger regardless of group.forbidden_indices and the
-    # configured veto table. An unlisted hypernym remains a semantic residual that only
-    # the human F4 attestation can resolve; this does not prove semantic negation.
+    # Rebind the structured target, relation and model-declared anchor before geometry.
     # A caller-built group cannot carry another relation or anchor.
-    bound = _bind_group(ledger, group.indices, group.target, vetoes=limits.semantic_vetoes)
+    bound = _bind_group(ledger, group.indices, group.target)
     if isinstance(bound, PlacementCode):
         return reject(bound)
     if (bound.relation, bound.anchor_name) != (group.relation, group.anchor_name):
@@ -2735,7 +2636,7 @@ def _validate_placement(
         )
     if len(reply.new_boxes) != to_add:
         return reject(PlacementCode.COUNT_INCONSISTENT)
-    # Advisory: grouping already refused a target that a negation names.
+    # The model reports conflict with a bound negative requirement.
     if reply.forbidden_conflict is not None:
         return reject(PlacementCode.CONFLICTS_WITH_NEGATION)
     if (anchor is None) != (group.relation is None) or (
@@ -2815,7 +2716,7 @@ def _cross_kind_refusal(decisions: tuple[PlacementDecision, ...]) -> PlacementCo
     """The refusal shared by every kind of an automatic plan, or None (282b).
 
     Fail-closed allowlist: kinds are accepted together only when they are distinct groups,
-    each read its own count phrase (no cited span contains another) and no new footprint
+    each has a bound model reading and no new footprint
     touches another kind's new or protected boxes. There is no kind count (decision 278).
     """
 
@@ -2824,11 +2725,7 @@ def _cross_kind_refusal(decisions: tuple[PlacementDecision, ...]) -> PlacementCo
     if len(set(slots)) != len(slots) or len(set(indices)) != len(indices):
         return PlacementCode.TARGET_AMBIGUOUS
     for left, right in combinations(decisions, 2):
-        if (
-            left.reading is None
-            or right.reading is None
-            or spans_overlap(left.reading.span, right.reading.span)
-        ):
+        if left.reading is None or right.reading is None:
             return PlacementCode.TARGET_AMBIGUOUS
         if any(
             _intersection(new, other) > 0
@@ -2849,8 +2746,7 @@ def finalize_placements(
 ) -> PlacementOutcome:
     """Accept several kinds only together and only in automatic plans.
 
-    Every plan: the accepted readings must cover every numeral of ``original_prompt`` before a
-    digit-free reading may stand (F1, ``prompt_numerals_covered``). Automatic (decision 282b):
+    Every accepted reading must have valid exact-NFC source evidence. Automatic (decision 282b):
     the accepted kinds pass ``_cross_kind_refusal`` together or are all refused with its code,
     so no plan ever places a subset of what was read. Human F4: more decisions than the limit
     refuse; planning already refuses them, so this matters only for a hand-built list.

@@ -6,7 +6,6 @@ import asyncio
 import copy
 import hashlib
 import json
-import unicodedata
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -137,8 +136,21 @@ def _proposal(
     requirements: object,
     *,
     enhanced: PromptEnvelope | None = None,
+    coverage_complete: bool = True,
     **extras: Any,
 ) -> ReviewedLedgerProposal:
+    # Labelled current-model fixture declarations, never evidence inferred from prose.
+    if isinstance(requirements, (list, tuple)):
+        requirements = [
+            {
+                "atomic": True,
+                **({"depends_on": []} if item.get("kind") not in {"entity", "global"} else {}),
+                **item,
+            }
+            if isinstance(item, dict)
+            else item
+            for item in requirements
+        ]
     return ReviewedLedgerProposal.model_validate(
         {
             "schema_version": "reviewed-ledger-proposal-v1",
@@ -146,7 +158,11 @@ def _proposal(
             "original_prompt_sha256": original.sha256,
             "enhanced_prompt_id": None if enhanced is None else enhanced.prompt_id,
             "enhanced_prompt_sha256": None if enhanced is None else enhanced.sha256,
-            "payload": {"contract_version": "3", "requirements": requirements},
+            "payload": {
+                "contract_version": "3",
+                "coverage_complete": coverage_complete,
+                "requirements": requirements,
+            },
             **extras,
         }
     )
@@ -159,9 +175,10 @@ def _build(
     settings: RequirementPlannerSettings | None = None,
     policy: CorrectionPolicy | None = None,
     enhanced: PromptEnvelope | None = None,
+    coverage_complete: bool = True,
 ) -> RequirementLedger:
     return construct_reviewed_ledger(
-        _proposal(original, requirements, enhanced=enhanced),
+        _proposal(original, requirements, enhanced=enhanced, coverage_complete=coverage_complete),
         original=original,
         enhanced=enhanced,
         settings=_settings() if settings is None else settings,
@@ -244,7 +261,7 @@ async def _parent(
         policy=request.policy,
         provider_id=SIMULATION_IDENTITY[0],
     )
-    incomplete = build_structured_requirement_ledger(original, enhanced, max_atomic_excerpt_units=4)
+    incomplete = build_structured_requirement_ledger(original, enhanced)
     incomplete = type(incomplete).model_validate(
         {
             **incomplete.model_dump(mode="python"),
@@ -259,18 +276,18 @@ async def _parent(
             payload=RequirementPlannerPayload.model_validate(
                 {
                     "contract_version": "3",
-                    "requirements": [{"segment": 0, "kind": "entity", "excerpt": "cup"}],
+                    "coverage_complete": False,
+                    "requirements": [
+                        {"segment": 0, "kind": "entity", "excerpt": "cup", "atomic": True}
+                    ],
                 }
             ),
             extraction_method=ExtractionMethod.LOCAL,
             provider_id=LOCAL_PLANNER_PROVIDER_ID,
             attempts=incomplete.planner_attempts,
-            max_atomic_excerpt_units=planner.max_atomic_excerpt_units,
-            min_blocking_uncovered_run_units=planner.min_blocking_uncovered_run_units,
-            max_uncovered_unit_fraction=planner.max_uncovered_unit_fraction,
             order_verdicts=None,
         )
-        assert incomplete.status is LedgerStatus.COMPLETE
+        assert incomplete.status is LedgerStatus.NEEDS_REVIEW
         assert incomplete.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
     outcome = PreEditorOutcome(
         status=PreEditorStatus.NEEDS_REVIEW,
@@ -340,14 +357,11 @@ def _v2(
 @pytest.mark.parametrize(
     "text,excerpt",
     [
-        ("cốc gỗ", unicodedata.normalize("NFD", "cốc gỗ")),
         ("red\u00a0cup", "red cup"),
         ("red\u200bcup", "red cup"),
         ("“red cup”", '"red cup"'),
         ("red_cup", "red cup"),
         ("Red cup", "red cup"),
-        # Decision 533: an excerpt cut inside a word is never a place in the segment.
-        ("a raincoat", "rain"),
     ],
 )
 def test_reviewed_excerpts_are_verbatim(text: str, excerpt: str) -> None:
@@ -394,7 +408,7 @@ def test_prompt_formats_use_production_segmentation(fmt: PromptFormat, text: str
     original = _envelope(text, fmt)
     items = [
         {"segment": s.index, "kind": "entity", "excerpt": s.text}
-        for s in planner_segments(original, max_atomic_excerpt_units=4)
+        for s in planner_segments(original)
         if s.declared_kind is None
     ]
     ledger = _build(original, items)
@@ -412,14 +426,16 @@ def test_prompt_formats_use_production_segmentation(fmt: PromptFormat, text: str
     "text", ["一只放在木桌上的蓝色陶瓷杯", "a uniformed person wearing a peaked cap"]
 )
 def test_every_reviewed_item_must_be_atomic(text: str) -> None:
-    with pytest.raises(ReviewedLedgerError, match="ledger_segment_not_atomic"):
-        _build(_envelope(text), [{"segment": 0, "kind": "entity", "excerpt": text}])
+    with pytest.raises(ReviewedLedgerError, match="ledger_planner_validation_failed"):
+        _build(
+            _envelope(text), [{"segment": 0, "kind": "entity", "excerpt": text, "atomic": False}]
+        )
     # A small atomic sibling must not launder a catch-all into a complete segment.
-    with pytest.raises(ReviewedLedgerError, match="ledger_segment_not_atomic"):
+    with pytest.raises(ReviewedLedgerError, match="ledger_planner_validation_failed"):
         _build(
             _envelope(text),
             [
-                {"segment": 0, "kind": "entity", "excerpt": text},
+                {"segment": 0, "kind": "entity", "excerpt": text, "atomic": False},
                 {"segment": 0, "kind": "entity", "excerpt": text[0]},
             ],
         )
@@ -437,7 +453,11 @@ def test_quantity_modifiers_and_segments_cannot_be_omitted(text: str, excerpt: s
     with pytest.raises(
         ReviewedLedgerError, match=r"ledger_planner_validation_failed|ledger_coverage_not_trusted"
     ):
-        _build(_envelope(text), [{"segment": 0, "kind": "entity", "excerpt": excerpt}])
+        _build(
+            _envelope(text),
+            [{"segment": 0, "kind": "entity", "excerpt": excerpt}],
+            coverage_complete=False,
+        )
 
 
 def test_negation_requires_negative_kind_and_entity_anchor() -> None:
@@ -447,8 +467,8 @@ def test_negation_requires_negative_kind_and_entity_anchor() -> None:
     # polarity field plus the second reader decide authority (pinned in the attempt tests).
     attributed = _build(original, [{"segment": 0, "kind": "attribute", "excerpt": "not blue"}])
     assert [item.kind.value for item in attributed.requirements] == ["attribute"]
-    with pytest.raises(ReviewedLedgerError, match="ledger_negative_anchor_missing"):
-        _build(original, [{"segment": 0, "kind": "negative", "excerpt": "not blue"}])
+    negative = _build(original, [{"segment": 0, "kind": "negative", "excerpt": "not blue"}])
+    assert negative.requirements[0].depends_on == ()
     ledger = _build(
         original,
         [
@@ -520,14 +540,12 @@ def test_global_policy_and_prompt_identity_are_immutable() -> None:
     )
 
 
-def test_atomic_limit_non_default_override_is_observed() -> None:
+def test_model_atomic_declaration_changes_admission_without_a_width_setting() -> None:
     original = _envelope("red ceramic cup")
     items = [{"segment": 0, "kind": "entity", "excerpt": original.raw_content}]
     assert _build(original, items).status is LedgerStatus.COMPLETE
-    with pytest.raises(ReviewedLedgerError, match="ledger_segment_not_atomic"):
-        _build(
-            original, items, settings=_settings().model_copy(update={"max_atomic_excerpt_units": 2})
-        )
+    with pytest.raises(ReviewedLedgerError, match="ledger_planner_validation_failed"):
+        _build(original, [{**items[0], "atomic": False}])
 
 
 @given(
@@ -730,20 +748,19 @@ async def test_replacement_survives_registration_and_registry_execution(
         await h.runtime.close()
 
 
-def test_coverage_threshold_overrides_are_observed() -> None:
+def test_model_coverage_declaration_controls_admission_without_a_threshold() -> None:
     original = _envelope("red cup")
     items = [{"segment": 0, "kind": "entity", "excerpt": "cup"}]
-    with pytest.raises(ReviewedLedgerError, match="ledger_coverage_not_trusted"):
-        _build(original, items)
-    permissive = _settings().model_copy(
-        update={"min_blocking_uncovered_run_units": 2, "max_uncovered_unit_fraction": 0.75}
-    )
+    with pytest.raises(ReviewedLedgerError, match="ledger_planner_validation_failed"):
+        _build(original, items, coverage_complete=False)
+    permissive = _settings().model_copy(update={})
     assert _build(original, items, settings=permissive).coverage_verdict is CoverageVerdict.TRUSTED
-    with pytest.raises(ReviewedLedgerError, match="ledger_coverage_not_trusted"):
+    with pytest.raises(ReviewedLedgerError, match="ledger_planner_validation_failed"):
         _build(
             original,
             items,
-            settings=permissive.model_copy(update={"max_uncovered_unit_fraction": 0.25}),
+            settings=permissive.model_copy(update={}),
+            coverage_complete=False,
         )
 
 
@@ -764,17 +781,14 @@ async def test_repeated_invalid_proposals_leave_no_files(
 
 
 @pytest.mark.asyncio
-async def test_negative_anchor_cannot_authorize_affirmative_edit(
+async def test_negative_dependency_never_overrides_model_affirmative_anchor(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     h, _ = await _parent(project_tmp, project_root, monkeypatch, text="blue")
     try:
         original = _envelope("not blue")
-        # Required profile with the simulation identity listed, so the guard sees the strongest
-        # authority a reviewed child can earn: the negative's anchor must still be removal-only.
-        fields_settings = settings_with(**SIMULATION_FIELDS).model_copy(
-            update={"max_atomic_excerpt_units": _settings().max_atomic_excerpt_units}
-        )
+        # Each model item keeps its own declared polarity despite a dependency edge.
+        fields_settings = settings_with(**SIMULATION_FIELDS).model_copy(update={})
         ledger = _build(
             original,
             affirmative_items(
@@ -785,6 +799,7 @@ async def test_negative_anchor_cannot_authorize_affirmative_edit(
                         "excerpt": "not blue",
                         "depends_on": [1],
                         "polarity": "negative",
+                        "negation_quote": "not blue",
                     },
                     {"segment": 0, "kind": "entity", "excerpt": "blue"},
                 ]
@@ -806,22 +821,17 @@ async def test_negative_anchor_cannot_authorize_affirmative_edit(
                 original_prompt=original.raw_content, policy=CorrectionPolicy()
             ),
         )
-        # Either refusal means no authority: the negative scope stays removal-only.
-        with pytest.raises(
-            ReviewedLedgerError,
-            match=r"ledger_negative_operation_not_allowed|ledger_negation_unsupported",
-        ):
-            require_reviewed_negative_operations(
-                ledger,
-                parsed,
-                original=original,
-                settings=fields_settings,
-                authority=ReviewedAuthority(
-                    produced_by=SIMULATION_IDENTITY,
-                    human_reviewed=False,
-                    second_reader_affirmed=True,
-                ),
-            )
+        require_reviewed_negative_operations(
+            ledger,
+            parsed,
+            original=original,
+            settings=fields_settings,
+            authority=ReviewedAuthority(
+                produced_by=SIMULATION_IDENTITY,
+                human_reviewed=False,
+                second_reader_affirmed=True,
+            ),
+        )
     finally:
         await h.runtime.close()
 

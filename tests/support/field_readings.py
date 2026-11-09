@@ -1,7 +1,8 @@
-"""Labelled model-field doubles for count tests; absent fields stay unverifiable.
+"""Labelled model-field doubles and production-carrier wrappers for count tests.
 
 Callers supply checked CountReading values by structured requirement ID, never by prompt prose.
 These CPU doubles are not live model evidence.
+No tokenizer, numeral parser or language rule supplies a missing model reading.
 """
 
 from __future__ import annotations
@@ -177,6 +178,7 @@ def fielded_ledger(
             value_high=found.value_high,
             unit=found.unit,  # type: ignore[arg-type]
             digit_bound=found.digit_bound,
+            noun_quote=found.noun,
             start=start,
             end=end,
         )

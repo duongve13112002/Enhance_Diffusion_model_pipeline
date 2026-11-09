@@ -481,11 +481,14 @@ def test_polarity_double_reads_segment_ids_without_prompt_meaning():
         JudgeDouble(lambda _text: "affirmed")
 
 
-def test_negative_quote_is_explicit_and_g4_binding_is_exact_nfc():
+@pytest.mark.parametrize("kind,polarity", [("negative", None), ("entity", "negative")])
+def test_negative_quote_is_explicit_and_g4_binding_is_exact_nfc(kind, polarity):
     from tests.support.g4_bar import _same
     from tests.support.generation_polarity import with_fields
 
-    entry = {"kind": "negative", "excerpt": "arbitrary source"}
+    entry = {"kind": kind, "excerpt": "arbitrary source"}
+    if polarity is not None:
+        entry["polarity"] = polarity
     with pytest.raises(ValueError, match="explicit negation quote"):
         with_fields([entry])
     assert with_fields([entry], negation_quotes={0: "source"})[0]["negation_quote"] == "source"

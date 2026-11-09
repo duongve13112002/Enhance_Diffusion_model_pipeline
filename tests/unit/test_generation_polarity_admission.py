@@ -107,7 +107,11 @@ NEGATED = [
 def test_a_removal_segment_earns_nothing_and_its_sentence_stays_separate(
     language: str, prompt: str, entity: str, negation: str
 ) -> None:
-    original, ledger = _prose(prompt, [("entity", entity, []), ("negative", negation, [])])
+    original, ledger = _prose(
+        prompt,
+        [("entity", entity, []), ("negative", negation, [])],
+        negation_quotes={1: negation},
+    )
     decisions = polarity_decisions(ledger, original, PLANNER)
     by_kind = {item.kind: decisions.get(item.id) for item in ledger.requirements}
     assert polarity_ok(by_kind[RequirementKind.ENTITY]), language
@@ -121,7 +125,9 @@ def test_a_removal_in_the_same_sentence_withholds_only_the_denied_member() -> No
     # sentence keeps its authority; only the member the removal covers is withheld. The per-language
     # matrix is in ``test_generation_polarity_per_item``.
     original, ledger = _prose(
-        "A cat, without a hat", [("entity", "A cat", []), ("negative", "without a hat", [])]
+        "A cat, without a hat",
+        [("entity", "A cat", []), ("negative", "without a hat", [])],
+        negation_quotes={1: "without a hat"},
     )
     decisions = polarity_decisions(ledger, original, PLANNER)
     by_kind = {item.kind: decisions.get(item.id) for item in ledger.requirements}

@@ -143,7 +143,6 @@ def test_the_planner_and_merged_prompts_ask_for_the_fields_only_when_required() 
             source_image=None,
             attempt=PlannerAttemptKind.NORMAL,
             previous_content=None,
-            max_atomic_excerpt_units=4,
             **options,
         )
 

@@ -52,6 +52,7 @@ from image_correction.count_qualification import (
     set_digest,
     write_report,
 )
+from image_correction.language_fields import CountReading
 from image_correction.masking import encode_binary_mask, validate_mask_png
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import QwenClientError, QwenValidatedResult
@@ -78,7 +79,6 @@ from image_correction.sam_count_route import (
     sam_reading,
 )
 from scripts import count_verifier_qualification as script
-from tests.support.field_readings import reading_for
 from tests.support.tracked_configs import copy_tracked_tree
 from tests.unit.gpu_preflight_support import DOUBLE_PROFILE, preflight_gate_passes
 
@@ -237,7 +237,7 @@ def test_contract_0_2_reports_thresholds_and_0_1_stays_byte_identical() -> None:
         image_sha256="a" * 64,
         image_width=4,
         image_height=4,
-        queries=(SamQuery(query_id="q", text="cups"),),
+        queries=(SamQuery(query_id="q", text="cups", max_candidates=1),),
         timeout_seconds=30.0,
     )
     # An old server answering a 0.2 request with a 0.1 response is refused by the client.
@@ -511,20 +511,81 @@ def test_no_executor_or_no_time_left_is_unavailable() -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "candidate", "source", "relative", "status"),
+    ("text", "candidate", "source", "relative", "reading", "status"),
     [
-        ("3 cups", 3, None, False, RequirementStatus.SATISFIED),
-        ("three cups", 3, None, False, RequirementStatus.SATISFIED),
-        ("3 cups", 4, None, False, RequirementStatus.VIOLATED),
-        ("3 cups", 0, None, False, RequirementStatus.VIOLATED),
-        ("3 cups", None, None, False, RequirementStatus.UNVERIFIABLE),
-        ("add 1 more cups", 3, 2, True, RequirementStatus.SATISFIED),
-        ("add 1 more cups", 4, 2, True, RequirementStatus.VIOLATED),
-        ("add 1 more cups", 3, None, True, RequirementStatus.UNVERIFIABLE),
+        (
+            "3 cups",
+            3,
+            None,
+            False,
+            CountReading("total", 3, None, "single", True, "cups"),
+            RequirementStatus.SATISFIED,
+        ),
+        (
+            "three cups",
+            3,
+            None,
+            False,
+            CountReading("total", 3, None, "single", False, "cups"),
+            RequirementStatus.SATISFIED,
+        ),
+        (
+            "3 cups",
+            4,
+            None,
+            False,
+            CountReading("total", 3, None, "single", True, "cups"),
+            RequirementStatus.VIOLATED,
+        ),
+        (
+            "3 cups",
+            0,
+            None,
+            False,
+            CountReading("total", 3, None, "single", True, "cups"),
+            RequirementStatus.VIOLATED,
+        ),
+        (
+            "3 cups",
+            None,
+            None,
+            False,
+            CountReading("total", 3, None, "single", True, "cups"),
+            RequirementStatus.UNVERIFIABLE,
+        ),
+        (
+            "add 1 more cups",
+            3,
+            2,
+            True,
+            CountReading("added", 1, None, "single", True, "cups"),
+            RequirementStatus.SATISFIED,
+        ),
+        (
+            "add 1 more cups",
+            4,
+            2,
+            True,
+            CountReading("added", 1, None, "single", True, "cups"),
+            RequirementStatus.VIOLATED,
+        ),
+        (
+            "add 1 more cups",
+            3,
+            None,
+            True,
+            CountReading("added", 1, None, "single", True, "cups"),
+            RequirementStatus.UNVERIFIABLE,
+        ),
     ],
 )
 def test_the_reading_is_the_applications(
-    text: str, candidate: int | None, source: int | None, relative: bool, status: Any
+    text: str,
+    candidate: int | None,
+    source: int | None,
+    relative: bool,
+    reading: CountReading,
+    status: Any,
 ) -> None:
     # The number is the planner's checked reading (a test-only oracle here), never a word of text.
     found, observation = sam_reading(
@@ -534,7 +595,7 @@ def test_the_reading_is_the_applications(
         relative=relative,
         source=source,
         fields=True,
-        reading=reading_for(text),
+        reading=reading,
     )
     assert found is status
     if status is not RequirementStatus.UNVERIFIABLE:

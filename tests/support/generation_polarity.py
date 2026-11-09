@@ -70,12 +70,25 @@ def with_fields(
     *,
     negation_quotes: Mapping[int, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Use declared polarity/kind and explicit negative evidence; never guess a prose span."""
+    """Declare atomic fixture items from structured fields, without reading prose.
+
+    Negative items require explicit quote evidence. Participant IDs are supplied explicitly;
+    an empty list states none. No excerpt becomes a default negation quotation.
+    """
 
     quotes = {} if negation_quotes is None else negation_quotes
     result: list[dict[str, Any]] = []
     for index, entry in enumerate(entries):
+        entry = {"atomic": True, **entry}
+        if entry["kind"] == RequirementKind.ENTITY.value:
+            entry = {"plain_noun_phrase": True, **entry}
+        if entry["kind"] not in {"entity", "global"}:
+            entry = {"depends_on": [], **entry}
         if "polarity" in entry:
+            if entry["polarity"] == "negative" and "negation_quote" not in entry:
+                if index not in quotes:
+                    raise ValueError("negative fixture requires an explicit negation quote")
+                entry = {**entry, "negation_quote": quotes[index]}
             result.append(entry)
         elif entry["kind"] == RequirementKind.NEGATIVE.value:
             if index not in quotes:

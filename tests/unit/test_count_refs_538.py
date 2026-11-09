@@ -9,7 +9,6 @@ screening, never by a numeral list.
 
 from __future__ import annotations
 
-import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,7 +21,6 @@ from hypothesis import strategies as st
 from image_correction.auto_reference_keywords import (
     NegationQuestion,
     _exclusion,
-    _states_zero,
     extract_reference_keywords,
 )
 from image_correction.generation_jobs import read_verified_bundle
@@ -77,18 +75,26 @@ PHO_ITEMS: list[Item] = [
 ]
 
 
-def _ledger(raw: str, items: Sequence[Item]) -> tuple[PromptEnvelope, RequirementLedger]:
+def _ledger(
+    raw: str, items: Sequence[Item], *, negative_entities: Sequence[str] = ()
+) -> tuple[PromptEnvelope, RequirementLedger]:
     envelope = generation_prompt_envelope("count-refs", PromptRole.ORIGINAL, raw)
     payload = RequirementPlannerPayload.model_validate(
         {
             "contract_version": "3",
+            "coverage_complete": True,
             "requirements": [
                 {
                     "segment": 0,
                     "kind": kind,
                     "excerpt": excerpt,
+                    "atomic": True,
                     "change_kind": change,
-                    **({"depends_on": deps} if deps is not None else {}),
+                    **(
+                        {"depends_on": [] if deps is None else deps}
+                        if kind not in {"entity", "global"}
+                        else {}
+                    ),
                 }
                 for kind, excerpt, change, deps in items
             ],
@@ -102,17 +108,16 @@ def _ledger(raw: str, items: Sequence[Item]) -> tuple[PromptEnvelope, Requiremen
         extraction_method=ExtractionMethod.CLAUDE,
         provider_id="claude",
         attempts=(),
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         order_verdicts=None,
     )
     assert is_trusted_generation_ledger(ledger)
-    return envelope, stated_ledger(ledger)
+    return envelope, stated_ledger(ledger, negative_texts=negative_entities)
 
 
-def _generation(raw: str, items: Sequence[Item], *, max_keywords: int = 8) -> Any:
-    envelope, ledger = _ledger(raw, items)
+def _generation(
+    raw: str, items: Sequence[Item], *, max_keywords: int = 8, negative_entities: Sequence[str] = ()
+) -> Any:
+    envelope, ledger = _ledger(raw, items, negative_entities=negative_entities)
     return ledger, extract_generation_keywords(
         ledger,
         original=envelope,
@@ -175,14 +180,14 @@ def test_the_profile_keyword_limit_leaves_the_rest_visible() -> None:
 def test_a_negated_entity_is_excluded_and_its_neighbour_is_not(
     raw: str, items: list[Item], gone: str, kept: str
 ) -> None:
-    _, result = _generation(raw, items)
+    _, result = _generation(raw, items, negative_entities=(gone,))
     assert _requested(result) == [kept]
     assert _reasons(result) == ["negated"]
     assert gone not in _requested(result)
 
 
 @pytest.mark.parametrize("zero", ["0", "00", chr(0xFF10), "0.0"])
-def test_a_zero_digit_count_excludes_the_entity(zero: str) -> None:
+def test_zero_prose_without_a_model_total_does_not_exclude_the_entity(zero: str) -> None:
     raw = f"A bowl of pho, {zero} cats."
     _, result = _generation(
         raw,
@@ -194,8 +199,8 @@ def test_a_zero_digit_count_excludes_the_entity(zero: str) -> None:
     )
     # The zero cue shares the segment, so the clause screen may cap the neighbour (recorded);
     # the zero entity itself is never requested and says why.
-    assert "cats" not in _requested(result)
-    assert ("count_zero" in _reasons(result)) and "count_unproven" not in _reasons(result)
+    assert "cats" in _requested(result)
+    assert "count_zero" not in _reasons(result)
 
 
 def _entity_and_count(text: str) -> tuple[LedgerRequirement, list[LedgerRequirement]]:
@@ -292,9 +297,8 @@ A_BAG_OF_SNACKS = _glyphs(0x4E00, 0x5305, 0x96F6, 0x98DF)
         _glyphs(0x660, 0x66B, 0x660),
     ],
 )
-def test_a_proven_zero_in_any_script_is_count_zero(text: str) -> None:
-    assert _states_zero(text)
-    assert _exclusion_of(text) == "count_zero"
+def test_zero_prose_without_model_evidence_excludes_nothing(text: str) -> None:
+    assert _exclusion_of(text) is None
 
 
 @pytest.mark.parametrize(
@@ -327,7 +331,7 @@ def test_a_proven_zero_in_any_script_is_count_zero(text: str) -> None:
     ],
 )
 def test_anything_that_is_not_a_zero_number_is_not_one(text: str) -> None:
-    assert not _states_zero(text)
+    assert _exclusion_of(text) is None
 
 
 @pytest.mark.parametrize(
@@ -345,23 +349,6 @@ def test_an_unreadable_count_excludes_nothing(text: str) -> None:
     assert _exclusion_of(text) is None
 
 
-@given(
-    family=st.sampled_from(sorted(DIGITS)),
-    digits=st.lists(st.integers(min_value=0, max_value=9), min_size=1, max_size=4),
-    words=st.sampled_from(["", *UNREADABLE]),
-    before=st.booleans(),
-)
-def test_property_only_a_zero_number_excludes_a_count(
-    family: str, digits: list[int], words: str, before: bool
-) -> None:
-    number = "".join(DIGITS[family][value] for value in digits)
-    text = f"{number} {words}".strip() if before else f"{words} {number}".strip()
-    expected = "count_zero" if all(value == 0 for value in digits) else None
-    result = _exclusion_of(text)
-    assert result == expected
-    assert result != "count_unproven"
-
-
 MIXED_FAMILIES = ["latin", "fullwidth", "arabic_indic", "devanagari", "thai"]
 # Test-only words that hold Han zero inside an ordinary word (part, snack) next to the others.
 ZERO_IN_WORDS = [THREE_PARTS, A_BAG_OF_SNACKS, f"{HAN_ZERO}{HAN_ZERO}"]
@@ -373,15 +360,26 @@ _number = st.builds(
 _word = st.sampled_from([*UNREADABLE, *ZERO_IN_WORDS])
 
 
-@given(numbers=st.lists(_number, min_size=1, max_size=3), words=st.lists(_word, max_size=3))
-def test_property_a_count_is_zero_only_when_every_number_is_zero(
-    numbers: list[str], words: list[str]
+@given(
+    text=st.text(),
+    value=st.integers(min_value=0, max_value=100),
+    basis=st.sampled_from(["total", "at_least", "at_most", "added"]),
+)
+def test_zero_exclusion_uses_only_model_basis_and_integer(
+    text: str, value: int, basis: str
 ) -> None:
-    # Numbers in any script, mixed with words (some holding Han zero), joined by spaces.
-    text = " ".join([*words[:1], *numbers, *words[1:]])
-    every_zero = all(unicodedata.decimal(digit) == 0 for number in numbers for digit in number)
-    assert _states_zero(text) is every_zero
-    assert _exclusion_of(text) == ("count_zero" if every_zero else None)
+    entity = SimpleNamespace(id="entity")
+    count = SimpleNamespace(
+        id="count", kind=RequirementKind.COUNT, depends_on=("entity",), text=text
+    )
+    result = _exclusion(
+        entity,
+        (count,),
+        negative=frozenset(),
+        removed=set(),
+        readings={"count": CountReading(basis, value, None, "single", False)},
+    )
+    assert result == ("count_zero" if basis == "total" and value == 0 else None)
 
 
 @given(words=st.lists(st.sampled_from(UNREADABLE), min_size=1, max_size=3))
@@ -417,7 +415,7 @@ def test_the_edit_path_without_a_judge_records_the_cap_instead_of_silence() -> N
         ledger, None, original=envelope, planner_settings=PLANNER, max_keywords=8
     )
     assert result.candidates == ()
-    assert set(_reasons(result)) == {"negation_scope_unproven"}
+    assert result.failure == "negation_scope_unproven"
 
 
 @pytest.mark.asyncio
@@ -444,6 +442,7 @@ async def test_a_job_record_names_the_negated_entity_it_did_not_request(tmp_path
     stages.plan_override = PlanOutcome(served, keywords, "local", "planner-double-model")
     service, _, store = dated(tmp_path, settings_, stages)
     job = await finished(service)
+    assert job.state.value in {"completed", "completed_unverified"}, job.reason_code
     retrieval = job.record["retrieval"]
     bundle = read_verified_bundle(store, job.job_id)
     assert retrieval["excluded"] == _not_requested_of(bundle)

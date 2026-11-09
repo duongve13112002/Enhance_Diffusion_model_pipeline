@@ -14,7 +14,6 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
-from typing import Final
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.json_depth import decode_string_token, require_json_depth
@@ -55,7 +54,6 @@ _XML_TOKEN = re.compile(
     re.DOTALL,
 )
 _XML_ATTRIBUTE = re.compile(r"([^\s=/>]+)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')")
-_ALNUM_RUN = re.compile(r"[^\W_]+", re.UNICODE)
 
 
 class PromptSegmentationError(ValueError):
@@ -111,7 +109,7 @@ def segment_prompt(envelope: PromptEnvelope) -> tuple[PromptSegment, ...]:
     segments: list[PromptSegment] = []
     for locator, start, end, kind, path in pieces:
         start, end = _trim(raw, start, end)
-        if end <= start or not any(character.isalnum() for character in raw[start:end]):
+        if end <= start or not raw[start:end].strip():
             continue
         segments.append(
             PromptSegment(
@@ -393,95 +391,77 @@ def locate_excerpt(
     *,
     prefer_exact: bool = True,
 ) -> tuple[int, int] | None:
-    """Locate a model excerpt inside one segment and return exact raw offsets.
-
-    The first eligible place of ``excerpt_occurrences``: a whole-word occurrence, spelled
-    exactly as the excerpt when one exists (``prefer_exact``), else a case-insensitive match
-    that ignores only non-alphanumeric separators (for example ``_`` versus a space). The
-    returned span always refers to the authoritative raw prompt.
-    """
+    """Locate an exact NFC model quote and return its authoritative raw offsets."""
 
     found = excerpt_occurrences(raw, segment, excerpt, prefer_exact=prefer_exact)
     return found[0] if found else None
 
 
-def _excerpt_pattern(excerpt: str) -> re.Pattern[str] | None:
-    runs = _ALNUM_RUN.findall(excerpt)
-    if not runs:
-        return None
-    return re.compile(r"[\W_]*".join(re.escape(run) for run in runs), re.IGNORECASE)
+def _nfc_raw_characters(text: str) -> list[tuple[str, int, int]]:
+    """Canonical decomposition, ordering and composition with source provenance.
+
+    Combining classes and the zero starter class implement Unicode normalization,
+    not a script/word boundary. An uncomposed mark retains its own raw span.
+    """
+
+    decomposed: list[tuple[str, int, int]] = []
+    marks: list[tuple[str, int, int]] = []
+    for index, character in enumerate(text):
+        for part in unicodedata.normalize("NFD", character):
+            entry = (part, index, index + 1)
+            if unicodedata.combining(part):
+                marks.append(entry)
+            else:
+                decomposed.extend(sorted(marks, key=lambda item: unicodedata.combining(item[0])))
+                marks.clear()
+                decomposed.append(entry)
+    decomposed.extend(sorted(marks, key=lambda item: unicodedata.combining(item[0])))
+
+    composed: list[tuple[str, int, int]] = []
+    starter: int | None = None
+    previous_class = 0
+    for character, start, end in decomposed:
+        combining_class = unicodedata.combining(character)
+        if starter is not None and (previous_class == 0 or previous_class < combining_class):
+            first, first_start, first_end = composed[starter]
+            combined = unicodedata.normalize("NFC", first + character)
+            if len(combined) == 1:
+                composed[starter] = (combined, min(first_start, start), max(first_end, end))
+                continue
+        composed.append((character, start, end))
+        if combining_class == 0:
+            starter = len(composed) - 1
+        previous_class = combining_class
+    return composed
 
 
-# Protocol-bound word-edge rule. A cut inside a word is decided only where the characters on
-# both sides belong to a script that separates its words and has case or decimal digits
-# (Unicode general categories Lu, Ll, Lt, Nd: Latin, Cyrillic, Greek, Vietnamese, digits), and
-# where a combining mark stays with its base. Every other script (Thai, Lao, Khmer, Myanmar,
-# CJK, but also spaced Arabic, Hebrew, Hindi, Korean) cannot be told apart from a neutral
-# property, so its edges are never refused: those excerpts keep the matching they had before
-# the rule. Apostrophes, hyphens, underscores and format characters are separators, as for
-# ``excerpt_units``.
-_SEPARATED_CATEGORIES: Final = frozenset({"Lu", "Ll", "Lt", "Nd"})
+def nfc_occurrences(text: str, quote: str) -> tuple[tuple[int, int], ...]:
+    """Exact NFC matches with contiguous raw slices that reproduce the quote."""
 
-
-def _is_mark(character: str) -> bool:
-    return unicodedata.category(character)[0] == "M"
-
-
-def _in_separated_word(text: str, index: int) -> bool:
-    """True when ``text[index]``, or the base it carries its marks for, is separated-script."""
-
-    while index >= 0 and _is_mark(text[index]):
-        index -= 1
-    return index >= 0 and unicodedata.category(text[index]) in _SEPARATED_CATEGORIES
-
-
-def _cuts_word(text: str, cut: int) -> bool:
-    """True when the cut before ``text[cut]`` falls inside a word of a separated script."""
-
-    if cut <= 0 or cut >= len(text) or not _in_separated_word(text, cut - 1):
-        return False
-    return _is_mark(text[cut]) or unicodedata.category(text[cut]) in _SEPARATED_CATEGORIES
-
-
-def _whole_word(text: str, start: int, end: int) -> bool:
-    return not (_cuts_word(text, start) or _cuts_word(text, end))
+    needle = unicodedata.normalize("NFC", quote)
+    if not needle:
+        return ()
+    characters = _nfc_raw_characters(text)
+    normalized = "".join(character for character, _, _ in characters)
+    # Never trust provenance from a normalization that disagrees with the library.
+    if normalized != unicodedata.normalize("NFC", text):
+        return ()
+    found: set[tuple[int, int]] = set()
+    at = normalized.find(needle)
+    while at >= 0:
+        selected = characters[at : at + len(needle)]
+        start = min(part[1] for part in selected)
+        end = max(part[2] for part in selected)
+        if unicodedata.normalize("NFC", text[start:end]) == needle:
+            found.add((start, end))
+        at = normalized.find(needle, at + 1)
+    return tuple(sorted(found))
 
 
 def occurs_as_whole_words(text: str, quote: str) -> bool:
-    """Whether ``quote`` occurs in ``text`` with neither edge cutting a word (the rule above)."""
+    """Legacy API: exact NFC occurrence only; word shape has no binding authority."""
 
-    return bool(_exact_whole_words(text, quote))
-
-
-def _exact_whole_words(text: str, excerpt: str) -> set[tuple[int, int]]:
-    found: set[tuple[int, int]] = set()
-    at = text.find(excerpt) if excerpt else -1
-    while at >= 0:
-        if _whole_word(text, at, at + len(excerpt)):
-            found.add((at, at + len(excerpt)))
-        at = text.find(excerpt, at + 1)
-    return found
-
-
-def _folded_whole_words(text: str, excerpt: str) -> set[tuple[int, int]]:
-    """Whole-word matches in any case that ignore separators between the excerpt's words."""
-
-    found: set[tuple[int, int]] = set()
-    pattern = _excerpt_pattern(excerpt)
-    if pattern is not None:
-        match = pattern.search(text)
-        while match is not None:
-            if _whole_word(text, match.start(), match.end()):
-                found.add((match.start(), match.end()))
-            match = pattern.search(text, match.start() + 1)
-    return found
-
-
-def _bounded_occurrences(text: str, excerpt: str, *, prefer_exact: bool) -> list[tuple[int, int]]:
-    exact = _exact_whole_words(text, excerpt)
-    if prefer_exact and exact:
-        return sorted(exact)
-    return sorted(exact | _folded_whole_words(text, excerpt))
+    return bool(quote) and unicodedata.normalize("NFC", quote) in unicodedata.normalize("NFC", text)
 
 
 def excerpt_is_ambiguous(
@@ -492,84 +472,20 @@ def excerpt_is_ambiguous(
     prefer_exact: bool = True,
     any_case: bool = False,
 ) -> bool:
-    """Reject multiple eligible occurrences, including normalized and overlapping ones.
+    """Whether the exact NFC quote identifies more than one raw span."""
 
-    ``any_case`` is the question a binding endpoint asks (decision 535): the excerpt is
-    ambiguous when it matches two whole words spelled exactly, or two whole words in any case
-    (``red`` is two places of ``Red car, red tree``), never because a quoted spelling and its
-    plain words are two views of one place. Exact spelling does not tell places apart.
-    """
-
-    if any_case:
-        text = raw[segment.start : segment.end]
-        return (
-            len(_exact_whole_words(text, excerpt)) > 1
-            or len(_folded_whole_words(text, excerpt)) > 1
-        )
-    return len(excerpt_occurrences(raw, segment, excerpt, prefer_exact=prefer_exact)) > 1
+    return len(excerpt_occurrences(raw, segment, excerpt)) > 1
 
 
 def excerpt_occurrences(
     raw: str, segment: PromptSegment, excerpt: str, *, prefer_exact: bool = True
 ) -> tuple[tuple[int, int], ...]:
-    """Every eligible place of an excerpt inside one segment, as sorted raw offsets.
+    """Exact NFC occurrences inside a segment, returned as authoritative raw offsets."""
 
-    A place is eligible when neither edge cuts a word of a separated script (``ở`` is no
-    occurrence inside ``phở``, ``in`` none inside ``raincoat``). Occurrences spelled exactly
-    as the excerpt win when any exists (``Một`` and ``một`` are two words) unless
-    ``prefer_exact`` is off, which a text carrier needs: its places stay every case- and
-    separator-insensitive match, overlapping ones included. A single result means the excerpt
-    is not ambiguous.
-    """
-
-    text = raw[segment.start : segment.end]
     return tuple(
         (segment.start + start, segment.start + end)
-        for start, end in _bounded_occurrences(text, excerpt, prefer_exact=prefer_exact)
+        for start, end in nfc_occurrences(raw[segment.start : segment.end], excerpt)
     )
-
-
-def excerpt_units(text: str) -> int:
-    """Count script-neutral word units in an excerpt.
-
-    Each run of letters/digits outside wide scripts counts as one unit, as a
-    space- or underscore-separated word. Scripts written without spaces (East
-    Asian wide characters) count one unit per two characters.
-    """
-
-    units = 0
-    for run in _ALNUM_RUN.findall(text):
-        wide = sum(1 for character in run if unicodedata.east_asian_width(character) in "WF")
-        units += (wide + 1) // 2 + (1 if wide < len(run) else 0)
-    return units
-
-
-def uncovered_alnum_spans(
-    raw: str,
-    segment: PromptSegment,
-    spans: Sequence[tuple[int, int]],
-) -> tuple[tuple[int, int], ...]:
-    """Return alphanumeric runs in a segment that no span fully covers, in source order."""
-
-    covered = [False] * (segment.end - segment.start)
-    for start, end in spans:
-        for position in range(max(start, segment.start), min(end, segment.end)):
-            covered[position - segment.start] = True
-    return tuple(
-        (run.start(), run.end())
-        for run in _ALNUM_RUN.finditer(raw, segment.start, segment.end)
-        if not all(covered[run.start() - segment.start : run.end() - segment.start])
-    )
-
-
-def uncovered_alnum_runs(
-    raw: str,
-    segment: PromptSegment,
-    spans: Sequence[tuple[int, int]],
-) -> tuple[str, ...]:
-    """Return the text of alphanumeric runs in a segment that no span fully covers."""
-
-    return tuple(raw[start:end] for start, end in uncovered_alnum_spans(raw, segment, spans))
 
 
 __all__ = [
@@ -578,9 +494,6 @@ __all__ = [
     "PromptSegmentationError",
     "excerpt_is_ambiguous",
     "excerpt_occurrences",
-    "excerpt_units",
     "locate_excerpt",
     "segment_prompt",
-    "uncovered_alnum_runs",
-    "uncovered_alnum_spans",
 ]

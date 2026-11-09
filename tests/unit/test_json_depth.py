@@ -199,7 +199,7 @@ def test_raw_decode_string_only_allowlist(depth: int, prefix: int) -> None:
     assert decode_string_token(json.JSONDecoder(), 'invalid "[]{}"', 8) == ("[]{}", 14)
 
 
-@pytest.mark.parametrize("family", ["prompt_segments", "reviewed_ledger"])
+@pytest.mark.parametrize("family", ["prompt_segments"])
 @settings(max_examples=12)
 @given(st.integers(257, 400), st.text(max_size=20))
 def test_custom_json_walkers_guard_before_real_token_parser(
@@ -209,14 +209,8 @@ def test_custom_json_walkers_guard_before_real_token_parser(
     raw = "[" + json.dumps('\\"[' + text) + "," + "[" * depth + "0" + "]" * depth + "]"
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(module._JSON_DECODER, "raw_decode", forbidden)
-        entry = module._json_pieces if family == "prompt_segments" else module._json_tree
-        error = (
-            module.PromptSegmentationError
-            if family == "prompt_segments"
-            else module.ReviewedLedgerError
-        )
-        with pytest.raises(error):
-            entry(raw)
+        with pytest.raises(module.PromptSegmentationError):
+            module._json_pieces(raw)
 
 
 JSON_FAMILIES = (
@@ -611,7 +605,7 @@ def test_size_and_identity_checks_precede_depth(
             JsonModel,
             max_bytes=1000,
             expected_sha256=hashlib.sha256(b"different").hexdigest(),
-            project_root=project_tmp.parents[2],
+            project_root=Path(__file__).resolve().parents[2],
         )
 
 

@@ -8,6 +8,8 @@ tests hold no word list: the languages below are fixtures of the claim, not rule
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -35,8 +37,8 @@ ROWS = [
     ("两只猫", "猫", "狗"),
     ("قطتان", "قطتان", "كلبان"),
     ("Две кошки", "кошки", "собаки"),
-    (chr(0xFF12) + " CATS", "cats", "dogs"),  # full-width digit and case: NFKC + casefold
-    ("two   red\tcats", "red cats", "cats red"),  # whitespace folds
+    (chr(0xFF12) + " CATS", "CATS", "dogs"),  # full-width digit and case: NFKC + casefold
+    ("two   red\tcats", "red\tcats", "cats red"),  # whitespace folds
 ]
 
 
@@ -48,11 +50,11 @@ def test_a_quote_in_the_text_binds_and_another_noun_does_not(
     assert not quotes_bound(text, (other,))
     # Every quote must occur, so one foreign quote among several unbinds the count.
     assert not quotes_bound(text, (quote, other))
-    assert attested_total(text, (quote,), fields=True, reading=TOTAL_TWO) == 2
+    assert attested_total(text, (quote,), fields=True, reading=replace(TOTAL_TWO, noun=quote)) == 2
     assert attested_total(text, (other,), fields=True, reading=TOTAL_TWO) is None
-    assert change_of(text, (quote,), fields=True, reading=REMOVED_ONE) == -1
+    assert change_of(text, (quote,), fields=True, reading=replace(REMOVED_ONE, noun=quote)) == -1
     assert change_of(text, (other,), fields=True, reading=REMOVED_ONE) is None
-    assert target_read(text, quote, fields=True, reading=TOTAL_TWO)
+    assert target_read(text, quote, fields=True, reading=replace(TOTAL_TWO, noun=quote))
     assert not target_read(text, other, fields=True, reading=TOTAL_TWO)
 
 
@@ -64,14 +66,19 @@ def test_no_quote_or_a_blank_quote_never_binds(quotes: tuple[str, ...]) -> None:
 
 @pytest.mark.parametrize(("text", "quote", "other"), ROWS)
 def test_an_unbound_quote_leaves_the_observation_untyped(text: str, quote: str, other: str) -> None:
-    kwargs = {"fields": True, "reading": TOTAL_TWO}
+    kwargs = {"fields": True, "reading": replace(TOTAL_TWO, noun=quote)}
     assert observe_count(text, CountBound.EXACT, 2, 2, (quote,), **kwargs).typed
-    assert not observe_count(text, CountBound.EXACT, 2, 2, (other,), **kwargs).typed
+    missing_quote = {"fields": True, "reading": replace(TOTAL_TWO, noun=other)}
+    assert not observe_count(text, CountBound.EXACT, 2, 2, (quote,), **missing_quote).typed
+    # Execution labels are model-selected; their spelling is not an identity veto.
+    assert observe_count(text, CountBound.EXACT, 2, 2, ("execution label",), **kwargs).typed
 
 
 @pytest.mark.parametrize(("text", "quote", "other"), ROWS)
 def test_a_sam_row_attests_only_for_the_quoted_entity(text: str, quote: str, other: str) -> None:
-    bound, observation = sam_reading(text, quote, 2, fields=True, reading=TOTAL_TWO)
+    bound, observation = sam_reading(
+        text, quote, 2, fields=True, reading=replace(TOTAL_TWO, noun=quote)
+    )
     assert bound is RequirementStatus.SATISFIED and observation is not None
     foreign, record = sam_reading(text, other, 2, fields=True, reading=TOTAL_TWO)
     assert foreign is RequirementStatus.UNVERIFIABLE

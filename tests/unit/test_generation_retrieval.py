@@ -11,9 +11,9 @@ creates a keyword).
 
 Pre-mortem map (``gen-w2-premortem-gemini-20261010.md``, section 1):
 
-- ATK-RET-UNI-01: test_a_mixed_script_caller_prompt_admits_no_keyword
-- ATK-RET-UNI-02: test_a_query_that_grows_past_the_bound_after_casefolding_is_unsupported
-- ATK-RET-UNI-03: test_a_caller_keyword_equal_after_normalization_is_a_duplicate
+- ATK-RET-UNI-01: test_model_declared_mixed_script_queries_are_preserved
+- ATK-RET-UNI-02: test_query_wire_length_is_checked_without_casefold_expansion
+- ATK-RET-UNI-03: test_caller_queries_preserve_case_and_spaces_and_dedupe_only_exact_nfc
 - ATK-RET-NEG-01: test_caller_keywords_never_name_an_object_the_original_negates
 - ATK-RET-NEG-02: test_zero_count_entities_yield_no_keyword_from_either_prompt
 - ATK-RET-NEG-03: tests/unit/test_generation_references.py (over-cap allocation)
@@ -87,10 +87,10 @@ from image_correction.requirement_ledger import (
     LedgerStatus,
     PlannerAttemptOutcome,
     RequirementLedger,
-    build_structured_requirement_ledger,
 )
 from image_correction.requirement_planner import PlannerBusyError, PlannerProviderError
 from tests.support.generation_polarity import required_planner, stated_ledger
+from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.unit.auto_reference_doubles import JOB_ID, NOW, Ref, build_bundle
 from tests.unit.generation_retrieval_doubles import GENERATION
 from tests.unit.test_reviewed_ledger_simulation import _settings as planner_settings
@@ -113,7 +113,7 @@ def _tags(
     )
     # Labelled double: a caller-typed tags ledger earns no keyword, so it carries the checked
     # item record a served planner would state (decisions 576, 589).
-    ledger = build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4)
+    ledger = annotated_model_ledger(envelope)
     return envelope, stated_ledger(ledger)
 
 
@@ -214,7 +214,7 @@ def _queries(keyword_set: Any, *, source: str | None = None) -> list[str]:
 
 
 def test_keywords_come_from_the_original_ledger_by_default() -> None:
-    keyword_set = _keyword_set("entity:cat, entity:police officer, scene:park")
+    keyword_set = _keyword_set("entity:cat, entity:police officer, global:park")
     assert [(item.keyword_id, item.query, item.source) for item in keyword_set.keywords] == [
         ("G1", "cat", "original"),
         ("G2", "police officer", "original"),
@@ -224,7 +224,7 @@ def test_keywords_come_from_the_original_ledger_by_default() -> None:
     assert keyword_set.enhanced_planner_calls == 0
     assert keyword_set.enhanced_prompt_sha256 is None
     assert keyword_set.failure is None and keyword_set.cap_reasons == ()
-    original, ledger = _tags("entity:cat, entity:police officer, scene:park")
+    original, ledger = _tags("entity:cat, entity:police officer, global:park")
     assert keyword_set.ledger_sha256 == ledger.sha256
     assert keyword_set.original_prompt_sha256 == original.sha256
     assert all(item.mandatory for item in keyword_set.keywords)
@@ -334,55 +334,38 @@ def test_the_keyword_limit_cuts_the_lowest_ranked_and_records_it() -> None:
     ]
 
 
-def test_a_caller_keyword_equal_after_normalization_is_a_duplicate() -> None:
-    # ATK-RET-UNI-03: the dedupe compares the normalized query, not the raw text.
+def test_caller_queries_preserve_case_and_spaces_and_dedupe_only_exact_nfc() -> None:
     keyword_set = _keyword_set("entity:Red Hat", enhanced_tags="entity:red  hat")
-    assert _queries(keyword_set) == ["red hat"]
-    assert [(item.source, item.reason) for item in keyword_set.excluded] == [
-        ("caller_enhanced", "duplicate_of_original")
-    ]
-    # A decomposed spelling of an admitted word is never a second keyword: it is either
-    # the same query or outside the supported vocabulary (fail closed).
+    assert _queries(keyword_set) == ["Red Hat", "red  hat"]
+    assert keyword_set.excluded == ()
     composed = "m" + chr(0xE8) + "o"
     decomposed = "me" + chr(0x300) + "o"
-    assert composed != decomposed
     accents = _keyword_set(f"entity:{composed}", enhanced_tags=f"entity:{decomposed}")
     assert _queries(accents) == [composed]
-    # A blank filler inside a word is outside the vocabulary: the caller prompt admits
-    # nothing and the original keyword is untouched.
-    filler = chr(0x3164)
-    padded = _keyword_set("entity:wooden chair", enhanced_tags=f"entity:wooden{filler}chair")
-    assert _queries(padded) == ["wooden chair"]
-    # The blank filler folds to a space, so it is the same query: a duplicate, not a second one.
-    assert [(item.source, item.reason) for item in padded.excluded] == [
+    assert [(item.source, item.reason) for item in accents.excluded] == [
         ("caller_enhanced", "duplicate_of_original")
     ]
+    filler = chr(0x3164)
+    padded = _keyword_set("entity:wooden chair", enhanced_tags=f"entity:wooden{filler}chair")
+    assert _queries(padded) == ["wooden chair", f"wooden{filler}chair"]
+    assert padded.excluded == ()
 
 
-def test_a_mixed_script_caller_prompt_admits_no_keyword() -> None:
-    # ATK-RET-UNI-01: a homoglyph keyword never reaches the request; the original stays.
+def test_model_declared_mixed_script_queries_are_preserved() -> None:
     medal = "m" + chr(0x435) + "d" + chr(0x430) + "l"
     keyword_set = _keyword_set(
         "entity:red dog", enhanced_tags=f"entity:red dog, entity:red {medal}"
     )
-    # G5: the homoglyph keyword is refused by the script rule (``query_unsupported``), no longer
-    # by an untrusted caller scope; it is never requested and an optional one never caps.
-    assert [item.query for item in keyword_set.requested] == ["red dog"]
-    request = build_retrieval_request(keyword_set, job_id=JOB_ID)
-    assert [item.query for item in request.keywords] == ["red dog"]
+    assert [item.query for item in keyword_set.requested] == ["red dog", f"red {medal}"]
     assert keyword_set.cap_reasons == ()
-    # In the ORIGINAL prompt the same attack is unsupported too, and that caps the job.
-    attacked = _keyword_set(f"entity:red dog, entity:red {medal}")
-    assert [item.query for item in attacked.requested] == ["red dog"]
-    assert attacked.cap_reasons == ("query_unsupported",)
+    original = _keyword_set(f"entity:red dog, entity:red {medal}")
+    assert [item.query for item in original.requested] == ["red dog", f"red {medal}"]
+    assert original.cap_reasons == ()
 
 
-def test_a_query_over_the_bound_is_unsupported_and_never_requested(
+def test_query_wire_length_is_checked_without_casefold_expansion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # ATK-RET-UNI-02: the bound is applied to the NORMALIZED query. A casefold expansion
-    # such as the capital sharp S (one character, two after folding) is measured after
-    # folding; a query longer than the (here lowered) bound is unsupported.
     monkeypatch.setattr(keywords_module, "KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS", 8)
     original = _keyword_set("entity:wooden chair")
     assert [item.status for item in original.keywords] == ["query_unsupported"]
@@ -392,16 +375,14 @@ def test_a_query_over_the_bound_is_unsupported_and_never_requested(
         ("original", "request"),
         ("caller_enhanced", "query_unsupported"),
     ]
-    # An unsupported OPTIONAL keyword never caps the job.
     assert optional.cap_reasons == ()
-    assert [item.query for item in build_retrieval_request(optional, job_id=JOB_ID).keywords] == [
-        "cat"
+    at_bound = _keyword_set("entity:" + chr(0x1E9E) * 8)
+    assert [(item.query, item.status) for item in at_bound.keywords] == [
+        (chr(0x1E9E) * 8, "request")
     ]
-    at_bound = _keyword_set("entity:" + chr(0x1E9E) * 4)
-    assert [(item.query, item.status) for item in at_bound.keywords] == [("s" * 8, "request")]
-    expanding = _keyword_set("entity:" + chr(0x1E9E) * 5)
-    assert [item.status for item in expanding.keywords] == ["query_unsupported"]
-    assert expanding.requested == () and expanding.cap_reasons == ("query_unsupported",)
+    over_bound = _keyword_set("entity:" + chr(0x1E9E) * 9)
+    assert [item.status for item in over_bound.keywords] == ["query_unsupported"]
+    assert over_bound.requested == () and over_bound.cap_reasons == ("query_unsupported",)
 
 
 @pytest.mark.parametrize("caller", ["entity:dog", "entity:dogs", "entity:red dog"])
@@ -434,7 +415,7 @@ def test_a_zero_count_the_model_states_as_a_removal_yields_no_keyword_from_eithe
         "entity:table, negative:dog",
         "negative:dog, entity:table",
         "entity:table, negative:dogs",
-        "entity:table, scene:park, negative:dog",
+        "entity:table, global:park, negative:dog",
     ],
 )
 @pytest.mark.parametrize("caller", ["entity:dog", "entity:dogs", "entity:red dog"])
@@ -539,7 +520,7 @@ def _prose_ledger(text: str, prompt_id: str = "original-prompt") -> tuple[Any, A
     from tests.unit.test_generation_retrieval_attacks import _prose
 
     return _prose(
-        text, [("entity", "A cup", []), ("relation", "on a mat", [])], prompt_id=prompt_id
+        text, [("entity", "A cup", None), ("relation", "on a mat", [])], prompt_id=prompt_id
     )
 
 
@@ -571,7 +552,7 @@ def test_an_unproven_original_scope_yields_no_keyword_and_ignores_the_caller_pro
         enhanced=EnhancedKeywordPlan("caller_enhanced", 1, enhanced_ledger, envelope),
     )
     assert keyword_set.requested == ()
-    assert {item.reason for item in keyword_set.excluded} == {"negation_scope_unproven"}
+    assert keyword_set.excluded == ()
     assert keyword_set.cap_reasons == ("negation_scope_unproven",)
 
 
@@ -608,7 +589,7 @@ _NOUNS = ("cat", "dog", "hat", "cup", "bird", "horse", "table", "chair", "coat",
     # G5: ``entity:no {n}`` is a cue word inside a typed entity; the second reader owns it
     # (``test_generation_polarity_judge_migration``). Only the structural denial is a property.
     st.sampled_from(["negative:{n}"]),
-    st.sampled_from(["", ", scene:park", ", attribute:red"]),
+    st.sampled_from(["", ", global:park", ", attribute:red"]),
     st.sampled_from(["{n}", "red {n}"]),
 )
 def test_no_requirement_kind_of_a_denial_lets_the_object_return_through_the_caller_prompt(
@@ -639,7 +620,7 @@ def test_keyword_ranking_and_budget_properties(
 ) -> None:
     keyword_set = _keyword_set(
         ", ".join(f"entity:{item}" for item in originals),
-        enhanced_tags=", ".join(f"entity:{item}" for item in enhanced) or "scene:park",
+        enhanced_tags=", ".join(f"entity:{item}" for item in enhanced) or "global:park",
         source_settings=retrieval_settings(**ENHANCED_OPTION, max_keywords=limit),
     )
     sources = [item.source for item in keyword_set.keywords]
@@ -1089,7 +1070,7 @@ def test_no_requested_keyword_is_text_only_without_a_service_call_and_not_capped
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(keywords_module, "KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS", 8)
-    keyword_set = _keyword_set("scene:park, entity:wooden chair")
+    keyword_set = _keyword_set("global:park, entity:wooden chair")
     assert keyword_set.requested == ()
     calls: list[int] = []
 
@@ -1102,7 +1083,7 @@ def test_no_requested_keyword_is_text_only_without_a_service_call_and_not_capped
     assert outcome.bundle.retrieval_failure is None
     # An unsupported ORIGINAL keyword is a verification gap and caps, but never retrieves.
     assert outcome.bundle.cap_reasons == ("query_unsupported",)
-    empty = _keyword_set("scene:park")
+    empty = _keyword_set("global:park")
     assert _retrieve(empty, factory).bundle.cap_reasons == ()
     with pytest.raises(GenerationReferenceError, match="no keyword"):
         build_retrieval_request(empty, job_id=JOB_ID)

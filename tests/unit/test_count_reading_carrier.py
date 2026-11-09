@@ -1,4 +1,5 @@
 # ruff: noqa: RUF001
+# Exact multilingual and confusable fixture text is intentional.
 """T-LANG-MODEL-FIRST G2: counts typed from the model's checked reading, not from words.
 
 The text of every case below is data in several languages; the code under test reads none of it
@@ -20,7 +21,6 @@ from image_correction.count_observation import (
     attested_match,
     attested_total,
     count_check_status,
-    digits_contradict,
     observe_count,
     reading_agrees,
     reading_change,
@@ -122,12 +122,12 @@ def test_changes_are_signed_and_only_for_single_things() -> None:
     assert reading_change(reading("added", 0)) is None
 
 
-def test_a_digit_in_the_text_that_is_not_the_claim_demotes_whatever_the_script() -> None:
-    claim = reading_claim(reading(value=3))
-    assert claim is not None
-    assert not digits_contradict("3 mèo", claim) and not digits_contradict("٣ قطط", claim)
-    assert digits_contradict("3 mèo, 4 chó", claim) and digits_contradict("٤ قطط", claim)
-    assert reading_agrees(reading(), "3 mèo, 4 chó", CountBound.EXACT, 3) is None
+def test_numeric_identity_does_not_contradict_model_count() -> None:
+    assert (
+        reading_agrees(reading(noun="iPhone 15"), "three iPhone 15", CountBound.EXACT, 3)
+        is not None
+    )
+    assert reading_agrees(None, "three iPhone 15", CountBound.EXACT, 3) is None
 
 
 def test_a_range_never_types_a_single_number() -> None:
@@ -250,17 +250,17 @@ def _counted_ledger(
     return BASE_LEDGER.model_copy(update={"requirements": requirements, "language_fields": record})
 
 
-def test_a_reading_binds_to_a_requirement_only_when_exactly_one_item_overlaps_it() -> None:
-    one = _counted_ledger([(10, 20)], [(12, 18, 3), (30, 40, 9)])
+def test_a_reading_binds_only_to_one_exact_requirement_span() -> None:
+    one = _counted_ledger([(10, 20)], [(10, 20, 3), (30, 40, 9)])
     assert ledger_count_readings(one) == {"count-0": reading(value=3)}
-    two = _counted_ledger([(10, 20)], [(12, 18, 3), (15, 25, 4)])
+    two = _counted_ledger([(10, 20)], [(10, 20, 3), (10, 20, 4)])
     assert ledger_count_readings(two) == {}
     none = _counted_ledger([(10, 20)], [(20, 25, 3), (0, 10, 4)])
     assert ledger_count_readings(none) == {}
 
 
 def test_a_reading_is_never_bound_without_a_record_or_a_placed_requirement() -> None:
-    placed = _counted_ledger([(10, 20)], [(12, 18, 3)])
+    placed = _counted_ledger([(10, 20)], [(10, 20, 3)])
     assert ledger_count_readings(placed.model_copy(update={"language_fields": None})) == {}
     unplaced = placed.model_copy(
         update={
@@ -339,26 +339,24 @@ def test_an_english_removal_target_needs_the_record_of_the_counted_quote(
     assert _bindings(_REMOVAL_REQUIREMENTS, regions, _REMOVAL_EDITS, readings) == {}
 
 
-def test_attestation_helpers_use_the_reading_with_fields() -> None:
-    total = reading(value=3)
+def test_attestation_helpers_require_model_noun_evidence() -> None:
+    total = reading(value=3, noun="anything")
     bound = ("anything",)
     assert attested_total("anything", bound, fields=True, reading=total) == 3
-    assert attested_total("anything", (), fields=True, reading=total) is None  # counts nothing
+    assert attested_total("anything", (), fields=True, reading=total) == 3
     assert attested_total("anything", bound, fields=True, reading=None) is None
-    assert attested_total("anything", bound, fields=True, reading=reading("at_least", 3)) is None
-    assert attested_total("anything", bound, fields=True, reading=reading(unit="pair")) is None
-    assert target_read("x", "x", fields=True, reading=reading("added", 1))
-    assert target_read("x", "x", fields=True, reading=total)
-    assert not target_read("x", "y", fields=True, reading=total)
-    assert not target_read("x", "x", fields=True, reading=reading("ordinal", 1))
-    assert not target_read("x", "x", fields=True, reading=None)
-    entities = ("mèo",)
+    assert attested_total("anything", bound, fields=True, reading=reading()) is None
+    x_total = reading(value=3, noun="x")
+    assert target_read("x", "translated label", fields=True, reading=x_total)
+    assert not target_read("x", "target", fields=True, reading=reading())
+    assert not target_read("x", "target", fields=True, reading=reading("ordinal", 1, noun="x"))
+    total = reading(value=3, noun="mèo")
     observation = observe_count(
-        "3 mèo", CountBound.EXACT, 3, 3, entities, fields=True, reading=total
+        "3 mèo", CountBound.EXACT, 3, 3, ("mèo",), fields=True, reading=total
     )
-    assert attested_match("3 mèo", observation, entities, fields=True, reading=total)
-    assert not attested_match("3 mèo", observation, entities, fields=True, reading=None)
-    added = reading("added", 2)
+    assert attested_match("3 mèo", observation, ("mèo",), fields=True, reading=total)
+    assert not attested_match("3 mèo", observation, ("mèo",), fields=True, reading=None)
+    added = reading("added", 2, noun="x")
     relative = observe_count(
         "x", CountBound.RELATIVE, 2, 5, ("x",), source=3, fields=True, reading=added
     )

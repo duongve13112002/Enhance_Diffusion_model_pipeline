@@ -205,6 +205,7 @@ def test_role_limits_refuse_invalid_values(project_root, project_tmp, role_keywo
             project_root,
             project_tmp / "invalid.sqlite3",
             sqlite_policy=TEST_SQLITE_POLICY,
+            busy_timeout_ms=5_000,
             **limits,
         )
 
@@ -1001,7 +1002,7 @@ async def test_schema_two_ledger_migrates_instance_without_resetting_budget(
 ) -> None:
     path = project_tmp / "gemini-schema-two.sqlite3"
     ledger = GeminiCallLedger(
-        project_tmp.parents[2],
+        Path(__file__).resolve().parents[2],
         path,
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
@@ -1017,7 +1018,7 @@ async def test_schema_two_ledger_migrates_instance_without_resetting_budget(
         )
 
     migrated = GeminiCallLedger(
-        project_tmp.parents[2],
+        Path(__file__).resolve().parents[2],
         path,
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,

@@ -262,7 +262,12 @@ def test_atk_bind_03_stale_policy_evidence_fails_qualification_for_different_pol
     )
     monkeypatch.setattr(qualification, "_run_file", lambda *_: ROOT / "runs/report.json")
     monkeypatch.setattr(
-        qualification, "_read_model", lambda *_: SimpleNamespace(condition_size_policy=None)
+        qualification,
+        "_read_model",
+        lambda *_: SimpleNamespace(
+            condition_size_policy=None,
+            qualification=qualification.qualification_from_runtime(resolved),
+        ),
     )
     with pytest.raises(
         qualification.Qwen21QualificationError, match="Qwen evidence policy mismatch"
@@ -562,8 +567,17 @@ def comparison_fixture(
         "_gpu_sample",
         lambda _: SimpleNamespace(model_dump=lambda **_: {"label": "mock_contract", "used": 0}),
     )
-    monkeypatch.setattr(module, "_await_gpu_return", lambda *_: module._gpu_sample(0))
-    monkeypatch.setattr(module, "_resources_returned", lambda *_: True)
+
+    def gpu_return(*_args: Any, qualification: Any) -> Any:
+        assert qualification is resolved.settings.qualification
+        return module._gpu_sample(0)
+
+    def resources_returned(*_args: Any, qualification: Any) -> bool:
+        assert qualification is resolved.settings.qualification
+        return True
+
+    monkeypatch.setattr(module, "_await_gpu_return", gpu_return)
+    monkeypatch.setattr(module, "_resources_returned", resources_returned)
     monkeypatch.setattr(module, "_listeners", lambda: [])
     monkeypatch.setattr(module, "_board_state", lambda _: "labelled board process double")
 
@@ -698,7 +712,9 @@ def test_atk_conc_03_comparison_script_runs_separate_subprocesses(
 ) -> None:
     module, args, children = comparison_fixture(tmp_path, monkeypatch)
     report = module.compare(args)
-    assert report["status"] == "completed" and len(children) == 2
+    assert report["status"] == "completed" and len(children) == 2, json.dumps(
+        report, sort_keys=True
+    )
     assert children[0].pid != children[1].pid and all(child.closed for child in children)
     with Image.open(tmp_path / "runs/comparison/candidate-B.png") as image:
         assert image.size == (1248, 832)

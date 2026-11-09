@@ -1,3 +1,5 @@
+# ruff: noqa: RUF001
+# Exact multilingual and confusable fixture text is intentional.
 """R-260 / R-070: the planner's clarification in the ledger, wire, merged plan and stored record.
 
 Contract, wire and refusal tests only; the gate, runtime and receipt behaviour is in
@@ -5,7 +7,6 @@ Contract, wire and refusal tests only; the gate, runtime and receipt behaviour i
 ledger status, coverage or any requirement, and every malformed form is refused whole.
 """
 # The fixtures carry verbatim multilingual text and invisible separators on purpose.
-# ruff: noqa: RUF001
 
 from __future__ import annotations
 
@@ -67,9 +68,6 @@ def ledger(body: dict[str, Any]):  # type: ignore[no-untyped-def]
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         order_verdicts=None,
     )
 

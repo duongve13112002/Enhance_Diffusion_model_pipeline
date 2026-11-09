@@ -1,7 +1,9 @@
+# ruff: noqa: RUF001
+# Exact multilingual and confusable fixture text is intentional.
 """T-LANG-MODEL-FIRST B2: the machine checks of a model-stated image number and reader 2.
 
-The texts are data in several languages; the code under test reads none of their words (digits by
-Unicode value, one-occurrence offsets). Labelled doubles: a stated number is a hand-written value
+The texts are data in several languages; code binds exact NFC quotes and validates image IDs.
+Labelled doubles: a stated number is a hand-written value
 standing for what a model said, and the judge is a scripted double; no model is called.
 """
 
@@ -35,7 +37,12 @@ from image_correction.image_references import (
 )
 from image_correction.language_fields import _digits_problem, _unique_span
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
-from image_correction.requirement_ledger import build_structured_requirement_ledger
+from image_correction.requirement_ledger import (
+    ExtractionMethod,
+    RequirementPlannerPayload,
+    ledger_from_planner_payload,
+    planner_segments,
+)
 from tests.support.model_text import labelled_image_answers
 from tests.unit.test_language_fields_image_carrier import _ledger_with
 from tests.unit.test_language_fields_runtime import invocation
@@ -67,18 +74,22 @@ def check(text: str, index: int, quote: str, *, attached: int = 3) -> str | None
 # (rewrite, index, quote): the quote is one occurrence and its digits read as the index.
 VALID = [
     ("A red cat sitting like in image 2 by a lamp", 2, "image 2"),
-    ("Kırmızı kedi 2. resimdeki gibi oturuyor", 2, "2. resimdeki"),  # noqa: RUF001
+    ("Kırmızı kedi 2. resimdeki gibi oturuyor", 2, "2. resimdeki"),
     ("Một con mèo như trong ảnh 3 bên đèn", 3, "ảnh 3"),
     ("机器人坐在图2旁边", 2, "图2"),
     ("Eine Katze wie auf Bild 1 neben einer Lampe", 1, "Bild 1"),
     # fullwidth and Arabic-Indic digits are digits by Unicode value
-    ("a cat like image ２ here", 2, "image ２"),  # noqa: RUF001
+    ("a cat like image ２ here", 2, "image ２"),
     ("قطة مثل الصورة ٣ هنا", 3, "الصورة ٣"),
-    # a word numeral has no digits to check: the model's claim, left to reader 2
+    # Word and digit spellings both remain the model's claim, checked by reader 2.
     ("a cat like the second image", 2, "the second image"),
     ("ảnh thứ hai bên đèn", 2, "ảnh thứ hai"),
     # a mixed-script sentence
     ("A cat, như trong 图 2 here", 2, "图 2"),
+    ("a cat like image 2", 3, "image 2"),
+    ("a cat like image 2", 2, " image 2"),
+    ("a cat like image 2 3", 2, "2 3"),
+    ("a cat like image 22", 2, "image 22"),
 ]
 
 
@@ -94,13 +105,9 @@ def test_a_stated_number_with_a_located_quote_passes_in_any_language(
     [
         ("a cat like image 2", 2, "image 9", 3, "image_reference_quote_not_in_text"),
         ("image 2 and image 2", 2, "image 2", 3, "image_reference_quote_ambiguous"),
-        ("a cat like image 2", 3, "image 2", 3, "image_reference_digits_mismatch"),
         ("a cat like image 4", 4, "image 4", 3, "image_reference_index_unbound"),
         ("a cat like image 2", 2, "image 2", 0, "image_reference_index_unbound"),
-        ("a cat like image 2", 2, " image 2", 3, "image_reference_quote_blank_or_padded"),
         ("a cat like image 2", 2, "", 3, "image_reference_quote_blank_or_padded"),
-        ("a cat like image 2 3", 2, "2 3", 3, "image_reference_digits_unreadable"),
-        ("a cat like image 22", 2, "image 22", 3, "image_reference_digits_mismatch"),
     ],
 )
 def test_a_failed_machine_check_gives_its_closed_reason(
@@ -154,7 +161,7 @@ def test_the_first_failing_reference_decides_and_an_empty_list_is_clean() -> Non
     head=st.sampled_from(["image", "resim", "图", "ảnh", "Bild", "изображение", ""]),
     tail=st.sampled_from(["here", "orada", "旁边", "bên đèn", ""]),
 )
-def test_property_a_passing_check_means_one_located_quote_digits_equal_and_index_attached(
+def test_property_model_index_needs_a_unique_quote_and_attached_id_without_digit_parsing(
     number: int, stated: int, attached: int, head: str, tail: str
 ) -> None:
     quote = f"{head} {number}".strip()
@@ -162,10 +169,9 @@ def test_property_a_passing_check_means_one_located_quote_digits_equal_and_index
     problem = check(text, stated, quote, attached=attached)
     if problem is None:
         assert _unique_span(text, quote) not in (None, "ambiguous")
-        assert _digits_problem(quote, [stated]) == (None, True)
+        assert _digits_problem(quote, [stated]) == (None, False)
         assert 1 <= stated <= attached
-    if stated == number and 1 <= number <= attached:
-        assert problem is None
+    assert (problem is None) is (1 <= stated <= attached)
 
 
 # ---- reader 2 ---------------------------------------------------------------------------------
@@ -206,14 +212,36 @@ def request_text() -> str:
 def ledger_for(text: str) -> Any:
     """A ledger of ``text`` with no model-stated image number (reader 1 stated nothing)."""
 
-    return build_structured_requirement_ledger(
-        build_prompt_envelope(
-            prompt_id="original-prompt",
-            role=PromptRole.ORIGINAL,
-            raw_content=text,
-            declared_format=PromptFormat.TAGS,
+    envelope = build_prompt_envelope(
+        prompt_id="original-prompt",
+        role=PromptRole.ORIGINAL,
+        raw_content=text,
+        declared_format=PromptFormat.TAGS,
+    )
+    # Explicit synthetic reader-one declarations; no classification of the text.
+    return ledger_from_planner_payload(
+        original=envelope,
+        enhanced=None,
+        payload=RequirementPlannerPayload.model_validate(
+            {
+                "contract_version": "3",
+                "coverage_complete": True,
+                "requirements": [
+                    {
+                        "segment": item.index,
+                        "kind": "entity",
+                        "excerpt": item.text,
+                        "atomic": True,
+                    }
+                    for item in planner_segments(envelope)
+                ],
+            }
         ),
-        max_atomic_excerpt_units=4,
+        extraction_method=ExtractionMethod.LOCAL,
+        provider_id="fixture_model",
+        attempts=(),
+        edit_instruction=False,
+        order_verdicts=None,
     )
 
 
@@ -271,7 +299,7 @@ def test_equal_sets_stand_and_one_call_is_made_with_the_profile_timeout() -> Non
 # code under test reads none of these words; the scripted judge stands for the model's answer.
 MISSED = [
     "Make the cat look like image 2",
-    "Kırmızı kediyi 2. resimdeki gibi yap",  # noqa: RUF001
+    "Kırmızı kediyi 2. resimdeki gibi yap",
     "Làm con mèo giống ảnh thứ hai",
     "把猫画成图2的样子",
     "Lass die Katze wie auf Bild zwei aussehen",

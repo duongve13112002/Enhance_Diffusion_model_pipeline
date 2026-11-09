@@ -43,7 +43,6 @@ from image_correction.prompts import PromptFormat, PromptRole, build_prompt_enve
 from image_correction.qwen_client import LocalImageAttachment
 from image_correction.requirement_ledger import (
     RequirementLedger,
-    build_structured_requirement_ledger,
 )
 from image_correction.requirement_planner import (
     RequirementPlannerService,
@@ -53,6 +52,7 @@ from image_correction.requirement_planner import (
 from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.vlm_prompts import ImageManifestEntry
 from tests.support.generation_polarity import required_planner, stated_ledger
+from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.support.model_text import FIXTURE_WRITER, clear_reader, reading_job
 from tests.unit.auto_reference_doubles import NOW, Ref, ScriptedJudge, build_bundle, png
 from tests.unit.test_auto_reference_client import Service
@@ -132,7 +132,7 @@ def _ledger(
         raw_content=text,
         declared_format=PromptFormat.TAGS,
     )
-    ledger = build_structured_requirement_ledger(original, max_atomic_excerpt_units=4)
+    ledger = annotated_model_ledger(original)
     return original, stated_ledger(ledger) if stated else ledger
 
 
@@ -390,11 +390,7 @@ def test_stage_requires_auto_mode_and_a_positive_source_bound(tmp_path: Path) ->
 
 def _gate_stage(tmp_path: Path, *, trigger: str = "on_vlm_mismatch", raw: float = 0.9) -> Harness:
     invocation = _gate_invocation(tmp_path)
-    ledger = stated_ledger(
-        build_structured_requirement_ledger(
-            invocation.planning.original_prompt, max_atomic_excerpt_units=4
-        )
-    )
+    ledger = stated_ledger(annotated_model_ledger(invocation.planning.original_prompt))
     harness = Harness.__new__(Harness)
     requirement = ledger.requirements[0].id
     harness.built = build_bundle(
@@ -682,11 +678,7 @@ async def test_runtime_persists_the_exact_bundle_and_blobs_before_the_evidence(
             invocation.audit, source_image=replace(invocation.audit.source_image, path=source_path)
         ),
     )
-    ledger = stated_ledger(
-        build_structured_requirement_ledger(
-            invocation.planning.original_prompt, max_atomic_excerpt_units=4
-        )
-    )
+    ledger = stated_ledger(annotated_model_ledger(invocation.planning.original_prompt))
     built = build_bundle(
         [(ledger.requirements[0].id, "cat", [Ref("cat-1"), Ref("cat-2", raw=0.8)])],
         job_id="runtime-job",

@@ -412,7 +412,7 @@ def test_reference_scope_requires_every_edit_requirement_right() -> None:
 
 def test_registry_round_trip_binds_actor_route_config_and_review(project_tmp) -> None:
     store = CorrectionJobStore(
-        project_tmp.parents[2],
+        Path(__file__).resolve().parents[2],
         project_tmp / "authorization.sqlite3",
         project_tmp / "authorization-artifacts",
         CorrectionStoreLimits(

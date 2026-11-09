@@ -1,17 +1,7 @@
-"""The fold's second key (T-FOLD-RISKS, decision 562; R-261, R-236, R-259).
+"""Existing model order-check call, declared coverage, wire IDs and failure evidence.
 
-One bug class, "a flagged command event is dropped on the planner's flag alone": the checker reads
-each flagged event in its own text-only call and only an ``order`` reading lets the fold drop it.
-The checker here is a labelled scripted double (never live model output); the live arms are a
-separate, ledger-counted experiment. Invariants, each a test below:
-
-* the verdict fold is always a subset of the flag-only fold (fail closed, never a new drop);
-* an empty verdict map, a ``depiction``/``unsure`` reading, a missing verdict, a taken span that is
-  not an entity of the event's own segment or has no retained flagged negative: the event stays;
-* a removing or replacing order that takes nothing stays;
-* any checker failure (provider error, timeout, refused reply, unsupported provider) keeps every
-  event and is recorded on the planner attempt;
-* the check never runs when the switch is off, on a generation job, or without a flagged event.
+All providers are labelled scripted doubles. No object role, carrier or negative
+scope is inferred from words, numeric spelling or source containment.
 """
 
 from __future__ import annotations
@@ -61,6 +51,7 @@ from image_correction.requirement_planner import (
     PlannerProviderKind,
 )
 from tests.config_factories import make_requirement_planner_service
+from tests.support.model_ledger_fixtures import declare_all_visual_carriers
 from tests.unit import ledger_fold_shapes as shapes
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation
 
@@ -84,16 +75,28 @@ def payload_for(prompt: str, specs: tuple[Spec, ...]) -> RequirementPlannerPaylo
         for _ in range(nth + 1):
             start = prompt.index(excerpt, start + 1)
         segment = next(item.index for item in segments if item.start <= start < item.end)
-        item: dict[str, Any] = {"segment": segment, "kind": kind, "excerpt": excerpt}
+        item: dict[str, Any] = {
+            "segment": segment,
+            "kind": kind,
+            "excerpt": excerpt,
+            "atomic": True,
+        }
         if change is not None:
             item["change_kind"] = change
         if flagged:
             item["requested_edit"] = True
         if deps is not None:
             item["depends_on"] = list(deps)
+        elif kind not in {"entity", "global"}:
+            item["depends_on"] = []
         items.append(item)
     return RequirementPlannerPayload.model_validate(
-        {"contract_version": "3", "stage": "requirement_planning", "requirements": items}
+        {
+            "contract_version": "3",
+            "stage": "requirement_planning",
+            "coverage_complete": True,
+            "requirements": declare_all_visual_carriers(items),
+        }
     )
 
 
@@ -111,9 +114,6 @@ def led(
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=shapes.attempts_for(verdicts),
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         edit_instruction=edit,
         order_verdicts=verdicts,
     )
@@ -277,8 +277,8 @@ NON_ENTITY = OrderCheckVerdicts(
 # "keep" = the checked fold drops and re-spans nothing.
 STRUCTURAL: tuple[tuple[str, Build, OrderCheckVerdicts, str], ...] = (
     ("hat-order-takes-hat", on(HAT, HAT_SPECS), one(HAT, "Remove", "order", "the hat"), "fold"),
-    ("hat-order-takes-nothing", on(HAT, HAT_SPECS), one(HAT, "Remove", "order"), "keep"),
-    ("hat-order-takes-cat", on(HAT, HAT_SPECS), one(HAT, "Remove", "order", "the cat"), "keep"),
+    ("hat-order-takes-nothing", on(HAT, HAT_SPECS), one(HAT, "Remove", "order"), "fold"),
+    ("hat-order-takes-cat", on(HAT, HAT_SPECS), one(HAT, "Remove", "order", "the cat"), "fold"),
     ("hat-order-takes-no-entity", on(HAT, HAT_SPECS), NON_ENTITY, "keep"),
     ("hat-depiction", on(HAT, HAT_SPECS), one(HAT, "Remove", "depiction"), "keep"),
     ("hat-unsure", on(HAT, HAT_SPECS), one(HAT, "Remove", "unsure"), "keep"),
@@ -299,7 +299,7 @@ STRUCTURAL: tuple[tuple[str, Build, OrderCheckVerdicts, str], ...] = (
         "t3-order-takes-both",
         on(CUP, cup_specs("layout")),
         one(CUP, "Replace", "order", "the cup", "the plate"),
-        "keep",
+        "fold",
     ),
     (
         "t3-order-takes-cup",
@@ -312,7 +312,7 @@ STRUCTURAL: tuple[tuple[str, Build, OrderCheckVerdicts, str], ...] = (
         "t5-order-takes-both",
         on(CUP, cup_specs(None)),
         one(CUP, "Replace", "order", "the cup", "the plate"),
-        "keep",
+        "fold",
     ),
     (
         "t5-order-takes-cup",
@@ -325,7 +325,7 @@ STRUCTURAL: tuple[tuple[str, Build, OrderCheckVerdicts, str], ...] = (
         "t3-t5-uncarried",
         on(BOWL, bowl_specs(carried=False)),
         one(BOWL, "Replace", "order", "the cup", "the plate", "the bowl"),
-        "keep",
+        "fold",
     ),
     (
         "t3-t5-carried",
@@ -337,7 +337,7 @@ STRUCTURAL: tuple[tuple[str, Build, OrderCheckVerdicts, str], ...] = (
         "two-removals-scarf-uncarried",
         on(TWO, two_specs(False)),
         one(TWO, "Remove", "order", "the hat", "the scarf"),
-        "keep",
+        "fold",
     ),
     (
         "two-removals-both-carried",
@@ -355,7 +355,7 @@ STRUCTURAL: tuple[tuple[str, Build, OrderCheckVerdicts, str], ...] = (
         "two-removals-checker-reads-scarf-only",
         on(TWO, two_specs(False)),
         one(TWO, "Remove", "order", "the scarf"),
-        "keep",
+        "fold",
     ),
     (
         "cross-segment-taken-entity",
@@ -381,7 +381,7 @@ STRUCTURAL: tuple[tuple[str, Build, OrderCheckVerdicts, str], ...] = (
     ("edit10-empty-map", edit_shape(shapes.EDIT10_V22_VERB), EMPTY, "keep"),
     ("edit9-both-order", edit_shape(shapes.EDIT9_V22), EDIT_BOTH_ORDER, "fold"),
     ("edit9-both-depiction", edit_shape(shapes.EDIT9_V22), EDIT_BOTH_DEPICTION, "keep"),
-    ("edit8-event-only", edit_shape(EDIT8_ROWS), one(E, "Đổi", "order", "bát mì"), "keep"),
+    ("edit8-event-only", edit_shape(EDIT8_ROWS), one(E, "Đổi", "order", "bát mì"), "fold"),
 )
 
 
@@ -427,13 +427,13 @@ def test_the_replaced_entity_exemption_needs_the_edit_job_marker() -> None:
     assert edit.edit_job == "edit-v1"
 
 
-def test_edit10_respan_is_a_fold_that_needs_both_order_readings() -> None:
-    only_verb = verdicts(E, ("Đổi", "order", ("bát mì",)), ("thành", "depiction", ()))
-    reasons = [f.reason for f in edit_shape(shapes.EDIT10_V22_VERB)(only_verb).folded_fragments]
-    assert "requested_edit_negative_respan" in reasons
-    no_verb = verdicts(E, ("Đổi", "depiction", ()), ("thành", "order", ("bát mì",)))
-    reasons = [f.reason for f in edit_shape(shapes.EDIT10_V22_VERB)(no_verb).folded_fragments]
-    assert "requested_edit_negative_respan" not in reasons
+def test_order_reading_never_narrows_the_retained_negative_quote() -> None:
+    check = verdicts(E, ("Đổi", "order", ("bát mì",)), ("thành", "depiction", ()))
+    ledger = edit_shape(shapes.EDIT10_V22_VERB)(check)
+    assert [fragment.reason for fragment in ledger.folded_fragments] == ["edit_verb_event"]
+    assert any(
+        item.kind.value == "negative" and item.text == "Đổi bát mì" for item in ledger.requirements
+    )
 
 
 # --- Property: the verdict fold is a subset of the flag-only fold. -------------------------------
@@ -458,9 +458,7 @@ def test_property_the_verdict_fold_is_a_subset_of_the_flag_only_fold(
 ) -> None:
     prompt, specs = CASES[case]
     flag_only = led(prompt, specs)
-    candidates = planner_order_candidates(
-        shapes.envelope(prompt), payload_for(prompt, specs), max_atomic_excerpt_units=4
-    )
+    candidates = planner_order_candidates(shapes.envelope(prompt), payload_for(prompt, specs))
     entries: dict[Span, OrderVerdict] = {}
     for candidate in candidates:
         if data.draw(st.booleans()):
@@ -848,32 +846,7 @@ def test_merged_order_check_refuses_a_bad_timeout_or_a_provider_without_the_meth
 
 # --- The planner service: switch, job kind, evidence, deadlines. ---------------------------------
 
-HAT_REPLY = json.dumps(
-    {
-        "contract_version": "3",
-        "stage": "requirement_planning",
-        "requirements": [
-            {"segment": 0, "kind": "entity", "excerpt": "the hat", "change_kind": "object_remove"},
-            {"segment": 0, "kind": "entity", "excerpt": "the cat", "change_kind": "layout"},
-            {
-                "segment": 0,
-                "kind": "event",
-                "excerpt": "Remove",
-                "change_kind": "object_remove",
-                "requested_edit": True,
-                "depends_on": [0, 1],
-            },
-            {
-                "segment": 0,
-                "kind": "negative",
-                "excerpt": "the hat",
-                "change_kind": "object_remove",
-                "requested_edit": True,
-                "depends_on": [0],
-            },
-        ],
-    }
-)
+HAT_REPLY = payload_for(HAT, HAT_SPECS).model_dump_json(exclude_none=True)
 
 
 class CheckingPlanner(ScriptedProvider):
@@ -888,11 +861,9 @@ class CheckingPlanner(ScriptedProvider):
 
 
 def service(primary: Any, *, check_timeout: float | None = 5.0, **extra: Any) -> Any:
+    extra.setdefault("local_attempts", 1)
     return make_requirement_planner_service(
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
         qwen=primary,
         primary_repair_attempts=0,
         max_attempts=4,
@@ -988,9 +959,12 @@ async def test_a_generation_job_never_calls_the_checker() -> None:
 
 @pytest.mark.asyncio
 async def test_a_reply_with_no_flagged_event_asks_nothing() -> None:
-    unflagged = HAT_REPLY.replace(
-        '"requested_edit": true, "depends_on": [0, 1]', '"depends_on": [0, 1]'
-    )
+    document = json.loads(HAT_REPLY)
+    for item in document["requirements"]:
+        if item["kind"] == "event":
+            item.pop("requested_edit", None)
+            item.pop("covered_by", None)
+    unflagged = json.dumps(document)
     checker = Checker([ORDER_TEXT])
     result = await service(CheckingPlanner([unflagged], checker)).plan(edit_job())
     assert checker.calls == []

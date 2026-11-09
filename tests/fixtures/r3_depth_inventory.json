@@ -2985,26 +2985,6 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
-    "file": "reviewed_ledger.py",
-    "function": "_json_tree",
-    "parser": "CUSTOM-JSON",
-    "ordinal": 1,
-    "call": "require_json_depth(raw, max_depth=_JSON_MAX_DEPTH)",
-    "bounded": true,
-    "class": "BOUNDED",
-    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
-  },
-  {
-    "file": "reviewed_ledger.py",
-    "function": "_json_tree.string",
-    "parser": "decode_string_token",
-    "ordinal": 1,
-    "call": "decode_string_token(_JSON_DECODER, raw, index)",
-    "bounded": true,
-    "class": "STRING-TOKEN",
-    "reason": "decode_string_token asserts the token begins with a quote before raw_decode; containers cannot enter."
-  },
-  {
     "file": "reviewed_placement.py",
     "function": "strict_placement_json",
     "parser": "loads_bounded",
@@ -3050,16 +3030,6 @@
     "parser": "validate_json_bounded",
     "ordinal": 1,
     "call": "validate_json_bounded(PlacementFinalCountAttestation, canonical, strict=True, max_depth=MAX_STORED_JSON_DEPTH)",
-    "bounded": true,
-    "class": "BOUNDED",
-    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
-  },
-  {
-    "file": "reviewed_placement.py",
-    "function": "_json_structure_problems",
-    "parser": "loads_bounded",
-    "ordinal": 1,
-    "call": "loads_bounded(raw, object_pairs_hook=_JsonMembers, max_depth=MAX_SEGMENT_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."

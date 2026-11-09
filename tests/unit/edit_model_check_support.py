@@ -35,7 +35,7 @@ Item = tuple[str, str] | tuple[str, str, tuple[int, ...]]
 def segment_of(text: str, excerpt: str) -> int:
     """The index of the segment of ``text`` that holds ``excerpt`` (code-owned segmentation)."""
 
-    for segment in planner_segments(natural(text), max_atomic_excerpt_units=4):
+    for segment in planner_segments(natural(text)):
         if excerpt in segment.text:
             return segment.index
     raise AssertionError(f"{excerpt!r} lies in no segment of {text!r}")

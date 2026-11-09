@@ -69,9 +69,6 @@ def test_original_natural_language_prompt_requires_review_for_uncovered_connecti
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-test",
         attempts=(),
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         order_verdicts=None,
     )
     assert ledger.status.value == "complete"

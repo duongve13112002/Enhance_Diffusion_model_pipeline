@@ -32,8 +32,8 @@ from image_correction.references import (
     RightsPolicy,
     TransferPolicy,
 )
-from image_correction.requirement_ledger import build_structured_requirement_ledger
 from tests.sqlite_support import TEST_SQLITE_POLICY
+from tests.support.model_ledger_fixtures import annotated_model_ledger
 
 SHA = "a" * 64
 
@@ -71,7 +71,7 @@ def ledger():
         raw_content="identity:blue shoulder insignia",
         declared_format=PromptFormat.TAGS,
     )
-    return build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4)
+    return annotated_model_ledger(envelope)
 
 
 def gates(*, unknown: GateName | None = None, failed: GateName | None = None):

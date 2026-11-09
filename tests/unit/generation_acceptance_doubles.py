@@ -51,7 +51,6 @@ from image_correction.requirement_ledger import (
     ExtractionMethod,
     RequirementLedger,
     RequirementPlannerPayload,
-    build_structured_requirement_ledger,
     ledger_from_planner_payload,
     planner_segments,
 )
@@ -155,8 +154,10 @@ def image_payload(
     )
 
 
-def tags_ledger(text: str = PROMPT_TAGS) -> tuple[str, RequirementLedger]:
-    """The raw original prompt and its trusted structured ledger."""
+def tags_ledger(
+    text: str = PROMPT_TAGS, *, model_items: Sequence[tuple[str, str]] | None = None
+) -> tuple[str, RequirementLedger]:
+    """Labelled planner reply; custom prompts must supply their model-declared items."""
 
     envelope = build_prompt_envelope(
         prompt_id="original-prompt",
@@ -164,7 +165,37 @@ def tags_ledger(text: str = PROMPT_TAGS) -> tuple[str, RequirementLedger]:
         raw_content=text,
         declared_format=PromptFormat.TAGS,
     )
-    return text, build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4)
+    if model_items is None:
+        from tests.support.model_ledger_fixtures import annotated_model_ledger
+
+        return text, annotated_model_ledger(envelope)
+    entries = [
+        {
+            "segment": index,
+            "kind": kind,
+            "excerpt": quote,
+            "atomic": True,
+            **({"depends_on": []} if kind not in {"entity", "global"} else {}),
+        }
+        for index, (kind, quote) in enumerate(model_items)
+    ]
+    ledger = ledger_from_planner_payload(
+        original=envelope,
+        enhanced=None,
+        payload=RequirementPlannerPayload.model_validate(
+            {
+                "contract_version": "3",
+                "coverage_complete": True,
+                "requirements": entries,
+            }
+        ),
+        extraction_method=ExtractionMethod.LOCAL,
+        provider_id="planner_double",
+        attempts=(),
+        edit_instruction=False,
+        order_verdicts=None,
+    )
+    return text, ledger
 
 
 # A natural-language count job: the COUNT span holds the ENTITY span, so the planner ledger
@@ -205,16 +236,18 @@ def count_ledger(
         raw_content=text,
         declared_format=PromptFormat.NATURAL_LANGUAGE,
     )
-    planner = _planner()
-    segments = planner_segments(envelope, max_atomic_excerpt_units=planner.max_atomic_excerpt_units)
+    segments = planner_segments(envelope)
     payload = RequirementPlannerPayload.model_validate(
         {
-            "contract_version": "2",
+            "contract_version": "3",
+            "coverage_complete": True,
             "requirements": [
                 {
                     "segment": next(item.index for item in segments if excerpt in item.text),
                     "kind": kind,
                     "excerpt": excerpt,
+                    "atomic": True,
+                    **({"depends_on": [0]} if kind not in {"entity", "global"} else {}),
                 }
                 for kind, excerpt in items
             ],
@@ -228,9 +261,6 @@ def count_ledger(
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="planner-double",
         attempts=(),
-        max_atomic_excerpt_units=planner.max_atomic_excerpt_units,
-        min_blocking_uncovered_run_units=planner.min_blocking_uncovered_run_units,
-        max_uncovered_unit_fraction=planner.max_uncovered_unit_fraction,
         order_verdicts=None,
     )
     assert is_trusted_generation_ledger(ledger)

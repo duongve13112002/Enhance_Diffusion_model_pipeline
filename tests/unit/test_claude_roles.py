@@ -37,9 +37,6 @@ def service(primary, fallback=None, *, fallback_enabled=False):
         timeout_seconds=180.0,
         cleanup_timeout_seconds=25.0,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=2,
-        max_uncovered_unit_fraction=0.1,
         primary_repair_attempts=0,
         max_attempts=4,
     )
@@ -100,7 +97,6 @@ async def test_cloud_denial_and_unknown_attempt_never_spend(tmp_path: Path) -> N
         attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
     )
     with pytest.raises(PlannerProviderError):
         await provider.complete(

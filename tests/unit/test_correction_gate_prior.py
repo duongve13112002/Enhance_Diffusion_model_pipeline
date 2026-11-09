@@ -35,6 +35,7 @@ from image_correction.requirement_planner import (
     RequirementPlanningResult,
 )
 from tests.config_factories import make_requirement_planner_service
+from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.unit.test_auto_reference_stage import (
     Harness,
     _auditable_gate_invocation,
@@ -62,17 +63,14 @@ def generation_ledger(prompt: str = PROMPT) -> RequirementLedger:
         raw_content=prompt,
         declared_format=PromptFormat.TAGS,
     )
-    return build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4)
+    return annotated_model_ledger(envelope)
 
 
 def coordinator(auditor: ScriptedAuditor, stage: Any = None) -> RequirementAuditCoordinator:
     base = _coordinator(auditor)
     planner = make_requirement_planner_service(
         FailingPlanner,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
         primary=base._planner._primary,
         primary_repair_attempts=0,
         max_attempts=4,
@@ -179,9 +177,7 @@ def frozen_for(harness: Harness) -> FrozenBundleInput:
 async def test_planner_retrieval_and_downloads_are_all_skipped_end_to_end(tmp_path: Path) -> None:
     harness = _gate_stage(tmp_path, trigger="always")
     invocation = _auditable_gate_invocation(tmp_path)
-    prompt_ledger = build_structured_requirement_ledger(
-        invocation.planning.original_prompt, max_atomic_excerpt_units=4
-    )
+    prompt_ledger = build_structured_requirement_ledger(invocation.planning.original_prompt)
     # The harness bundle is bound to this ledger digest and the request's job id.
     assert harness.built.bundle.ledger_sha256 == prompt_ledger.sha256
     invocation = replace(

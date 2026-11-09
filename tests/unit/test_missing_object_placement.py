@@ -165,6 +165,7 @@ def make_ledger(
     max_excerpt_units: int = 4,
     stated: bool = False,
     relations: dict[int, tuple[str, int]] | None = None,
+    negation_quotes: dict[int, str] | None = None,
 ) -> RequirementLedger:
     """A planner-double ledger; ``stated`` makes it a v3 reply whose checked items say each text
     is a plain noun phrase (the model's statement that earns automatic reference authority).
@@ -182,13 +183,13 @@ def make_ledger(
     entries = [
         {
             "segment": next(
-                segment.index
-                for segment in planner_segments(
-                    original, max_atomic_excerpt_units=max_excerpt_units
-                )
-                if excerpt in segment.text
+                segment.index for segment in planner_segments(original) if excerpt in segment.text
             ),
             "kind": kind,
+            "atomic": True,
+            "depends_on": []
+            if kind in {"count", "attribute", "relation", "negative", "identity", "event"}
+            else None,
             "excerpt": excerpt,
         }
         for kind, excerpt in items
@@ -201,9 +202,18 @@ def make_ledger(
                 depends_on=entities, relation_type=relation, relation_anchor=anchor
             )
     payload = RequirementPlannerPayload.model_validate(
-        {"contract_version": "3", "requirements": with_fields(entries)}
+        {
+            "contract_version": "3",
+            "coverage_complete": True,
+            "requirements": with_fields(entries, negation_quotes=negation_quotes),
+        }
         if stated
-        else {"contract_version": "2", "stage": "requirement_planning", "requirements": entries}
+        else {
+            "contract_version": "3",
+            "coverage_complete": True,
+            "stage": "requirement_planning",
+            "requirements": entries,
+        }
     )
     ledger = _ledger_of(payload, original, max_excerpt_units)
     if not stated:
@@ -222,15 +232,12 @@ def _ledger_of(
 ) -> RequirementLedger:
     return ledger_from_planner_payload(
         edit_instruction=False,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         original=original,
         enhanced=None,
         payload=payload,
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
-        max_atomic_excerpt_units=max_excerpt_units,
         order_verdicts=None,
     )
 
@@ -245,6 +252,7 @@ def cat_ledger(*, stated: bool = False) -> RequirementLedger:
             ("negative", "no dog"),
         ],
         stated=stated,
+        negation_quotes={3: "no dog"},
     )
 
 
@@ -415,7 +423,7 @@ def test_placement_without_a_named_host_becomes_a_bounded_add_edit() -> None:
     assert region.kind is RegionKind.PLACEMENT and region.parent_region_id is None
     assert region.box_xyxy_norm == (0.6, 0.55, 0.8, 0.8)
     assert "lower right" in region.purpose
-    assert PLACEMENT_REVISION == "PLACEMENT_REFINE_V09"
+    assert PLACEMENT_REVISION == "PLACEMENT_REFINE_V10"
     assert PLACEMENT_REVISION in plan.coverage_notes
     reconciliation = reconcile_audit_plan(ledger, plan)
     assert reconciliation.outcome is ReconciliationOutcome.EDIT and reconciliation.edit_authorized
@@ -1045,8 +1053,15 @@ def test_grouping_records_why_no_placement_call_is_made() -> None:
         0: PlacementCode.LIMIT_EXCEEDED,
         2: PlacementCode.LIMIT_EXCEEDED,
     }
-    # The model named an object the requirement does not: no call.
-    assert codes(proposals={2: add("dog")}) == {2: PlacementCode.TARGET_UNBOUND}
+    # A model's target label is not reinterpreted by comparing its spelling to prose.
+    model_named = placement_groups(
+        ledger=ledger,
+        verdicts=verdict_tuple,
+        proposals={2: add("dog")},
+        policy=approved(),
+        limits=LIMITS,
+    )
+    assert model_named.groups[0].target == "dog"
 
 
 def test_already_ok_for_a_violated_negation_spends_no_placement_call() -> None:
@@ -1071,10 +1086,11 @@ def test_already_ok_for_a_violated_negation_spends_no_placement_call() -> None:
     assert len(plan.groups) == 1 and not plan.failures
 
 
-def test_a_forbidden_target_is_refused_without_trusting_the_model() -> None:
+def test_model_conflict_evidence_refuses_a_target_without_a_substring_veto() -> None:
     ledger = make_ledger(
         "a bench, a cat, no lakeside cat",
         [("entity", "a bench"), ("entity", "a cat"), ("negative", "no lakeside cat")],
+        negation_quotes={2: "no lakeside cat"},
     )
     plan = placement_groups(
         ledger=ledger,
@@ -1083,8 +1099,13 @@ def test_a_forbidden_target_is_refused_without_trusting_the_model() -> None:
         policy=approved(),
         limits=LIMITS,
     )
-    assert not plan.groups
-    assert dict(plan.failures) == {1: PlacementCode.CONFLICTS_WITH_NEGATION}
+    assert len(plan.groups) == 1
+    assert codes_for(
+        ledger,
+        verdicts(SAT, MISSING, ABSENT),
+        {1: add("cat")},
+        cat_reply(forbidden_conflict="n0"),
+    ) == (PlacementCode.CONFLICTS_WITH_NEGATION.value,)
 
 
 @pytest.mark.parametrize(
@@ -1115,7 +1136,7 @@ def test_unread_relations_route_to_review_before_any_call(
     assert not plan.groups and dict(plan.failures) == {1: code}
 
 
-def test_the_object_to_add_must_be_the_subject_of_its_relation() -> None:
+def test_model_anchor_identity_is_bound_by_id_not_target_spelling() -> None:
     ledger = make_ledger(
         "a dog, the dog is left of the cat",
         [
@@ -1134,8 +1155,8 @@ def test_the_object_to_add_must_be_the_subject_of_its_relation() -> None:
         policy=approved(),
         limits=LIMITS,
     )
-    assert not plan.groups
-    assert dict(plan.failures) == {1: PlacementCode.RELATION_UNESTABLISHED}
+    assert len(plan.groups) == 1
+    assert plan.groups[0].anchor_name == "the cat"
 
 
 def test_negative_requirement_never_becomes_an_add_edit() -> None:
@@ -1300,14 +1321,14 @@ def test_service_spends_one_placement_call_with_its_own_timeout(project_tmp: Pat
     assert execution.answerers == (execution.qwen_live_receipt.model_id,)
 
 
-def test_service_spends_no_call_on_an_unbound_target(project_tmp: Path) -> None:
+def test_service_budget_refusal_does_not_read_the_model_target_label(project_tmp: Path) -> None:
     transport = ScriptedTransport(_scripted_cat_calls(target="dog"))
     execution: AuditExecution = _service(project_tmp, transport, LIMITS).audit(
         _invocation(project_tmp, approved(max_extra_vlm_calls=1))
     )
     assert len(transport.calls) == 2
     assert execution.plan.recommendation is Recommendation.REVIEW
-    assert execution.review_reason_codes == (PlacementCode.TARGET_UNBOUND.value,)
+    assert execution.review_reason_codes == (PlacementCode.NOT_PERMITTED.value,)
 
 
 def _repair_envelope(payload: dict[str, Any]) -> str:

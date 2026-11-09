@@ -177,9 +177,6 @@ def test_an_untrusted_ledger_is_never_none_and_its_text_items_are_not_read() -> 
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
     )
     result = plan_text_expectations(ledger=untrusted, prompt=prompt, **LIMITS)
     assert result.status == "planner_unavailable" and result.planner == "untrusted"
@@ -350,9 +347,6 @@ def test_a_request_text_on_an_untrusted_ledger_is_checked_and_the_planner_is_nam
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
     )
     result = plan_text_expectations(
         ledger=untrusted, prompt=prompt, request_texts=("OPEN NOW",), **LIMITS

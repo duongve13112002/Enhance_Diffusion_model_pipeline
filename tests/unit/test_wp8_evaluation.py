@@ -449,7 +449,6 @@ def plan_unit(
                 raw_content="entity:cup",
                 declared_format=PromptFormat.TAGS,
             ),
-            max_atomic_excerpt_units=4,
         )
         evidence_bytes = (
             PreEditorOutcome(
@@ -1817,7 +1816,7 @@ def test_fork_expectation_advertises_only_proven_ledger_failure(wp8_root: Path, 
         raw_content="red cup",
         declared_format=PromptFormat.NATURAL_LANGUAGE,
     )
-    ledger = build_structured_requirement_ledger(original, max_atomic_excerpt_units=4)
+    ledger = build_structured_requirement_ledger(original)
     attempts = tuple(
         PlannerAttemptEvidence(
             provider_id=LOCAL_PLANNER_PROVIDER_ID if proof != "bad_provider" else "other",
@@ -1879,9 +1878,6 @@ def test_fork_expectation_advertises_only_proven_ledger_failure(wp8_root: Path, 
             extraction_method=ExtractionMethod.LOCAL,
             provider_id=LOCAL_PLANNER_PROVIDER_ID,
             attempts=attempts,
-            max_atomic_excerpt_units=4,
-            min_blocking_uncovered_run_units=1,
-            max_uncovered_unit_fraction=0.34,
             order_verdicts=None,
         )
     ledger = type(ledger).model_validate(

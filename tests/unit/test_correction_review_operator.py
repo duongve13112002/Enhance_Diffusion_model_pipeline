@@ -49,7 +49,6 @@ from image_correction.qwen_client import (
     qwen_client_config_from_settings,
 )
 from image_correction.references import BindingDecision
-from image_correction.requirement_ledger import build_structured_requirement_ledger
 from image_correction.reviewed_authorizations import (
     ReviewedAuthorizationError,
     ReviewedExecutionRegistry,
@@ -65,6 +64,7 @@ from image_correction.support_assembly import (
 )
 from image_correction.vlm_prompts import VlmPromptRenderer
 from tests.conftest import _project_tmp_scope, _remove_project_tmp
+from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import copy_tracked_tree
 
@@ -169,9 +169,7 @@ def _test_qwen_auditor(
     invocation: CorrectionGateInvocation,
     mutate: Callable[[dict[str, Any]], None] | None = None,
 ) -> QwenAuditService:
-    ledger = build_structured_requirement_ledger(
-        invocation.planning.original_prompt, max_atomic_excerpt_units=4
-    )
+    ledger = annotated_model_ledger(invocation.planning.original_prompt)
     reviewed_fixture = ScriptedAuditor().audit(
         replace(invocation.audit, trusted_requirement_ledger=ledger)
     )

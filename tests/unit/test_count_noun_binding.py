@@ -9,6 +9,7 @@ rules of the code.
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import replace
 
 import pytest
@@ -44,19 +45,16 @@ from image_correction.count_removal import (
 from image_correction.language_fields import CountReading, evaluate_fields
 from image_correction.observation_audit import EditProposal, assemble_audit_plan
 from image_correction.planner_wire_schema import (
-    PLANNER_WIRE_SCHEMA_REVISION_V10,
-    PLANNER_WIRE_SCHEMA_REVISION_V11,
+    PLANNER_WIRE_SCHEMA_REVISION_V13,
     planner_wire_schema_revision,
     project_requirement_planner_wire_schema,
 )
-from image_correction.prompt_segments import occurs_as_whole_words
 from image_correction.requirement_ledger import (
     PlannerRequirementItem,
     RequirementPlannerPayload,
 )
 from image_correction.requirement_planner import (
-    PLANNER_PROMPT_REVISION_V24,
-    PLANNER_PROMPT_REVISION_V25,
+    PLANNER_PROMPT_REVISION,
     planner_prompt_revision,
 )
 from image_correction.sam_count_route import sam_reading
@@ -159,15 +157,15 @@ def test_inflection_across_items_does_not_unbind_the_count() -> None:
         ("3 con mèo", "mè"),
     ],
 )
-def test_a_quote_inside_a_longer_word_does_not_bind(text: str, noun: str) -> None:
-    assert not quotes_bound(text, (noun,))
-    assert attested_total(text, (noun,), fields=True, reading=reading(noun)) is None
-    assert evaluated(text, item(text, "3", noun)).reasons == ("count_noun_not_in_item",)
+def test_a_model_quote_binds_by_exact_nfc_without_word_edges(text: str, noun: str) -> None:
+    assert quotes_bound(text, (noun,))
+    assert attested_total(text, (noun,), fields=True, reading=reading(noun)) == 3
+    assert evaluated(text, item(text, "3", noun)).reasons == ()
 
 
 def test_a_script_without_word_spacing_keeps_its_edges() -> None:
     assert quotes_bound("三只猫", ("猫",))
-    assert occurs_as_whole_words("สามแมว", "แมว")
+    assert quotes_bound("สามแมว", ("แมว",))
 
 
 @pytest.mark.parametrize(
@@ -178,8 +176,8 @@ def test_another_modifier_or_noun_stays_unverifiable(text: str, quote: str) -> N
     assert attested_total(text, (), fields=True, reading=reading(quote, 2)) is None
 
 
-def test_a_reading_with_no_noun_quote_keeps_the_entity_binding() -> None:
-    assert attested_total("3 cats", ("cats",), fields=True, reading=reading(None)) == 3
+def test_a_reading_with_no_noun_quote_stays_unverified() -> None:
+    assert attested_total("3 cats", ("cats",), fields=True, reading=reading(None)) is None
     assert attested_total("3 cats", ("dogs",), fields=True, reading=reading(None)) is None
     assert attested_total("3 cats", (), fields=True, reading=reading(None)) is None
     assert attested_total("3 cats", ("cats",), fields=True, reading=None) is None
@@ -199,8 +197,6 @@ def test_the_mint_check_accepts_the_noun_quote_and_stores_it(
     [
         ("3 cats", "3", "dogs", "count_noun_not_in_item"),
         ("3 cats and 3 cats", "3 cats", "cats", "count_quote_ambiguous"),
-        ("3 cats", "3", "3 cats", "count_noun_holds_numeral"),
-        ("three cats", "three", "three cats", "count_noun_overlaps_number"),
         ("cats and cats x", "x", "cats", "count_noun_ambiguous"),
     ],
 )
@@ -221,14 +217,14 @@ def test_a_noun_quote_with_no_count_is_incomplete() -> None:
 
 def test_a_reply_without_the_field_reads_no_noun() -> None:
     verdict = evaluated("3 cats", item("3 cats", "3", None))
-    assert verdict.reasons == ()
-    assert verdict.count is not None and verdict.count.noun is None
+    assert verdict.reasons == ("count_noun_missing",)
+    assert verdict.count is None
 
 
 def test_the_concept_is_bound_by_its_record_never_by_spelling() -> None:
     readings = {"r1": reading("con mèo", 1, "removed")}
     assert concept_recorded("cat", ("con mèo",), ("r1",), readings)
-    assert concept_recorded("cat", ("CON  MÈO",), ("r1",), readings)
+    assert not concept_recorded("cat", ("CON  MÈO",), ("r1",), readings)
     # Another source quote, a contained quote and no record all refuse.
     assert not concept_recorded("dog", ("con chó",), ("r1",), readings)
     assert not concept_recorded("cat", ("mèo",), ("r1",), readings)
@@ -263,20 +259,23 @@ def test_the_carrier_binds_the_noun_quote_and_an_older_digest_keeps_its_bytes() 
         check_carrier((quoted,), ("ru",), readings_digest((plain,), ("ru",)))
 
 
-def test_the_planner_call_moves_to_v11_and_the_merged_default_stays() -> None:
-    assert planner_wire_schema_revision(True) == PLANNER_WIRE_SCHEMA_REVISION_V10
-    assert planner_wire_schema_revision(True, count_noun=True) == PLANNER_WIRE_SCHEMA_REVISION_V11
-    assert planner_prompt_revision(True) == PLANNER_PROMPT_REVISION_V24
-    assert planner_prompt_revision(True, count_noun=True) == PLANNER_PROMPT_REVISION_V25
-    assert planner_prompt_revision(False, count_noun=True) != PLANNER_PROMPT_REVISION_V25
-
-    def noun_on_every_branch(**options: bool) -> list[bool]:
-        schema = project_requirement_planner_wire_schema([0], "^.+$", **options)
-        branches = schema["properties"]["requirements"]["items"]["anyOf"]
-        return ["count_noun_quote" in branch["properties"] for branch in branches]
-
-    assert all(noun_on_every_branch(language_fields=True, count_noun=True))
-    assert not any(noun_on_every_branch(language_fields=True))
+def test_all_current_planner_modes_use_v13_v27_with_count_noun_evidence() -> None:
+    for language_fields in (False, True):
+        for count_noun in (False, True):
+            assert (
+                planner_wire_schema_revision(language_fields, count_noun=count_noun)
+                == PLANNER_WIRE_SCHEMA_REVISION_V13
+            )
+            assert (
+                planner_prompt_revision(language_fields, count_noun=count_noun)
+                == PLANNER_PROMPT_REVISION
+            )
+            schema = project_requirement_planner_wire_schema(
+                [0], "^[\\s\\S]+$", language_fields=language_fields, count_noun=count_noun
+            )
+            branches = schema["properties"]["requirements"]["items"]["anyOf"]
+            if language_fields and count_noun:
+                assert all("count_noun_quote" in branch["properties"] for branch in branches)
 
 
 def removal_plan(
@@ -287,6 +286,18 @@ def removal_plan(
     # An ENTITY excerpt sits inside the count's text; the other pieces cover the prompt.
     prompt = ", ".join(text for kind, text in pieces if kind != "entity")
     ledger = make_ledger(prompt, pieces, max_excerpt_units=8)
+    # The fixture model explicitly binds the first COUNT to the supplied entity row.
+    entities = tuple(item.id for item in ledger.requirements if item.kind is RequirementKind.ENTITY)
+    ledger = ledger.model_copy(
+        update={
+            "requirements": tuple(
+                item.model_copy(update={"depends_on": entities})
+                if item.kind is RequirementKind.COUNT
+                else item
+                for item in ledger.requirements
+            )
+        }
+    )
     proposal = EditProposal(
         "existing_object", target, EditOperationKind.REMOVE, "Remove the extra.", k, quote
     )
@@ -360,11 +371,11 @@ def test_a_stated_removal_binds_its_concept_by_the_same_record(
     assert count_bindings(removal_plan([("attribute", text)], concept, quote=None), readings) == {}
 
 
-def test_an_english_requirement_with_no_noun_quote_needs_no_record() -> None:
-    # A wire-v10 reading has no source to compare: the concept must be a quote of the requirement.
+def test_a_legacy_reading_with_no_noun_quote_cannot_authorize_removal() -> None:
     plan = removal_plan([("attribute", "remove one cup")], "cup", quote=None)
     removal_id = plan.requirements[0].id
-    assert task(plan, {removal_id: reading(None, 1, "removed")}).selection_count == 1
+    with pytest.raises(CountRemovalError):
+        task(plan, {removal_id: reading(None, 1, "removed")})
 
 
 # Letters of three separated scripts (Latin, Vietnamese, Cyrillic), written as code points.
@@ -373,16 +384,17 @@ _WORD = st.text(alphabet=_LETTERS, min_size=1, max_size=8)
 
 
 @given(_WORD, _WORD, _WORD)
-def test_property_a_noun_binds_only_as_whole_words(left: str, noun: str, right: str) -> None:
-    assert quotes_bound(f"{left} {noun} {right}", (noun,))
-    # Glued to a letter, the same letters are part of a longer word, on either side.
-    assert not quotes_bound(f"3 {left}{noun}", (noun,))
-    assert not quotes_bound(f"3 {noun}{right}", (noun,))
+def test_property_quote_binding_has_no_word_edge_inference(
+    left: str, noun: str, right: str
+) -> None:
+    for text in (f"{left} {noun} {right}", f"3 {left}{noun}", f"3 {noun}{right}"):
+        assert quotes_bound(text, (noun,))
 
 
 @given(_WORD, _WORD)
-def test_property_two_quotes_are_one_only_when_they_fold_equal(first: str, second: str) -> None:
-    assert same_quote(first, first.upper())
-    assert same_quote(first, second) == (first.casefold() == second.casefold())
+def test_property_two_quotes_agree_only_by_exact_nfc(first: str, second: str) -> None:
+    assert same_quote(first, second) == (
+        unicodedata.normalize("NFC", first) == unicodedata.normalize("NFC", second)
+    )
     assert not same_quote(first, None)
     assert not same_quote(None, None)

@@ -5363,10 +5363,6 @@ class RequirementPlannerSettings(SqliteSettings):
     max_response_bytes: StrictInt = Field(ge=1)
     # Whether requirement extraction also sends SOURCE; extraction reads the prompt only.
     include_source_image: StrictBool
-    # Longest excerpt, in script-neutral units, that counts toward segment coverage.
-    max_atomic_excerpt_units: StrictInt = Field(ge=1)
-    min_blocking_uncovered_run_units: StrictInt = Field(ge=1)
-    max_uncovered_unit_fraction: StrictFloat = Field(ge=0, lt=1)
     # Qwen audit protocol used after a complete ledger.
     audit_protocol: Literal["observation_first_v1", "full_audit_plan_v06"]
     gemini_call_ledger_path: str
@@ -5413,6 +5409,16 @@ class RequirementPlannerSettings(SqliteSettings):
             )
         if not isinstance(value, Mapping):
             return value
+        obsolete = {
+            "max_atomic_excerpt_units",
+            "min_blocking_uncovered_run_units",
+            "max_uncovered_unit_fraction",
+        }.intersection(value)
+        if obsolete:
+            raise ValueError(
+                "obsolete planner measurement settings are refused; use model "
+                "coverage_complete and atomic declarations: " + ", ".join(sorted(obsolete))
+            )
         missing = set(cls.model_fields).difference(value)
         if missing:
             raise ValueError("requirement planner profile must declare every setting explicitly")
@@ -9751,152 +9757,33 @@ class PlacementPlanningSettings(FrozenConfigModel):
         return self
 
 
-# Protocol-bound parser limits of the veto table (R3, N056): a term is one to four
-# lower-case ASCII words, and the table stays small enough to review by hand.
-SEMANTIC_TERM_PATTERN = re.compile(r"[a-z]+(?: [a-z]+){0,3}")
-SEMANTIC_TERM_MAX_CHARS = 48
-SEMANTIC_MAX_HYPERNYMS = 128
-SEMANTIC_MAX_COVERS = 32
-SEMANTIC_MAX_SYNONYM_GROUPS = 64
-SEMANTIC_MAX_SYNONYM_MEMBERS = 8
-
-
-def _semantic_term(value: object) -> str:
-    # Checked before whitespace stripping, so " dog" is refused rather than rewritten.
-    if (
-        not isinstance(value, str)
-        or len(value) > SEMANTIC_TERM_MAX_CHARS
-        or SEMANTIC_TERM_PATTERN.fullmatch(value) is None
-    ):
-        raise ValueError("a semantic veto term must be one to four lower-case ASCII words")
-    return value
-
-
-class SemanticHypernymRelation(FrozenConfigModel):
-    """One directed veto edge: ``term`` names a class that covers every ``covers`` term."""
-
-    term: str
-    covers: tuple[str, ...] = Field(min_length=1, max_length=SEMANTIC_MAX_COVERS)
-
-    @model_validator(mode="before")
-    @classmethod
-    def require_explicit_relation(cls, value: object) -> object:
-        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
-            raise ValueError("a semantic veto relation must declare term and covers")
-        return value
-
-    @field_validator("term", mode="before")
-    @classmethod
-    def validate_term(cls, value: object) -> str:
-        return _semantic_term(value)
-
-    @field_validator("covers", mode="before")
-    @classmethod
-    def validate_covers(cls, value: object) -> object:
-        if isinstance(value, (list, tuple)):
-            terms = tuple(_semantic_term(item) for item in value)
-            if len(set(terms)) != len(terms):
-                raise ValueError("a semantic veto relation repeats a covered term")
-            return terms
-        return value
-
-    @model_validator(mode="after")
-    def no_self_cover(self) -> SemanticHypernymRelation:
-        if self.term in self.covers:
-            raise ValueError("a semantic veto term cannot cover itself")
-        return self
-
-
 class PlacementSemanticGuardSettings(FrozenConfigModel):
-    """R3 (user decision 148): attested placement and the veto-only synonym table.
+    """Placement qualification language tags; semantic conflicts come from model fields."""
 
-    Absent (null) means attested placement is off: every F4 attestation is refused as
-    unsupported, so no addition executes. The table can only add vetoes; a missing edge
-    never proves that two words name unrelated objects (N056 invariant 2).
-    """
-
-    # Language tags of the attested prompts (decision 462: any RFC 5646 well-formed tag, no
-    # registry in source; committed profiles say ``[en]``). A tag is stored case-folded and must
-    # be matched by exact tag (no fallback from ``pt-br`` to ``pt``). The English script
-    # allowlist of the clause checklist is a separate safety-bound gate: a language whose text
-    # falls outside it still reviews.
     supported_languages: tuple[LanguageTag, ...] = Field(min_length=1)
-    veto_hypernyms: tuple[SemanticHypernymRelation, ...] = Field(max_length=SEMANTIC_MAX_HYPERNYMS)
-    veto_synonyms: tuple[tuple[str, ...], ...] = Field(max_length=SEMANTIC_MAX_SYNONYM_GROUPS)
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
-        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
-            raise ValueError("placement semantic guard must declare every setting explicitly")
+        if isinstance(value, Mapping):
+            if {"veto_hypernyms", "veto_synonyms"}.intersection(value):
+                raise ValueError(
+                    "placement synonym/hypernym veto settings were removed; "
+                    "use structured model conflict evidence"
+                )
+            if "supported_languages" not in value:
+                raise ValueError("placement semantic guard must declare supported_languages")
         return value
 
-    @field_validator("supported_languages", "veto_hypernyms", mode="before")
+    @field_validator("supported_languages", mode="before")
     @classmethod
     def accept_json_arrays(cls, value: object) -> object:
-        # The before-validator above makes strict JSON decoding (a frozen F4 proposal)
-        # validate Python lists; only the container type is relaxed, never the items.
         return tuple(value) if isinstance(value, list) else value
 
-    @field_validator("veto_synonyms", mode="before")
-    @classmethod
-    def validate_synonyms(cls, value: object) -> object:
-        if not isinstance(value, (list, tuple)):
-            return value
-        groups: list[tuple[str, ...]] = []
-        for group in value:
-            if not isinstance(group, (list, tuple)) or not (
-                2 <= len(group) <= SEMANTIC_MAX_SYNONYM_MEMBERS
-            ):
-                raise ValueError("a synonym group must list two to eight terms")
-            terms = tuple(_semantic_term(item) for item in group)
-            if len(set(terms)) != len(terms):
-                raise ValueError("a synonym group repeats a term")
-            groups.append(terms)
-        return tuple(groups)
-
     @model_validator(mode="after")
-    def validate_table(self) -> PlacementSemanticGuardSettings:
+    def validate_languages(self) -> PlacementSemanticGuardSettings:
         if len(set(self.supported_languages)) != len(self.supported_languages):
             raise ValueError("supported languages must be unique")
-        # No guard path reads a per-language row, so membership in ``supported_languages`` is
-        # the whole gate; the tag syntax is checked by ``LanguageTag``.
-        canonical: dict[str, str] = {}
-        for group in self.veto_synonyms:
-            for term in group:
-                if term in canonical:
-                    raise ValueError("a term belongs to at most one synonym group")
-                canonical[term] = group[0]
-        terms = [relation.term for relation in self.veto_hypernyms]
-        if len(set(terms)) != len(terms):
-            raise ValueError("a semantic veto term is declared twice")
-        edges: dict[str, set[str]] = {}
-        for relation in self.veto_hypernyms:
-            parent = canonical.get(relation.term, relation.term)
-            for covered in relation.covers:
-                child = canonical.get(covered, covered)
-                if child == parent:
-                    raise ValueError("a semantic veto edge joins synonyms")
-                edges.setdefault(parent, set()).add(child)
-        # A cycle would make "covers" symmetric and hide a modelling error.
-        state: dict[str, int] = {}
-        for start in edges:
-            if state.get(start) == 2:
-                continue
-            stack: list[tuple[str, list[str]]] = [(start, sorted(edges.get(start, ())))]
-            state[start] = 1
-            while stack:
-                node, pending = stack[-1]
-                if not pending:
-                    state[node] = 2
-                    stack.pop()
-                    continue
-                child = pending.pop()
-                if state.get(child) == 1:
-                    raise ValueError("semantic veto relations form a cycle")
-                if state.get(child) is None:
-                    state[child] = 1
-                    stack.append((child, sorted(edges.get(child, ()))))
         return self
 
 

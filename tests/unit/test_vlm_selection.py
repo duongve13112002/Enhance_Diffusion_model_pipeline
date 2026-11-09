@@ -35,7 +35,6 @@ from image_correction.prompts import PromptFormat, PromptRole, build_prompt_enve
 from image_correction.qwen_client import qwen_client_config_from_settings
 from image_correction.requirement_ledger import (
     RequirementLedger,
-    build_structured_requirement_ledger,
 )
 from image_correction.vlm_runtime import runtime_adapter
 from image_correction.vlm_selection import (
@@ -47,6 +46,7 @@ from image_correction.vlm_selection import (
     role_settings,
     validate_role_call_identity,
 )
+from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.support.model_text import FIXTURE_WRITER, clear_reader, fixture_reading_job
 from tests.unit.test_image_generation import client_settings, generated
 from tests.unit.test_image_generation import settings as generation_settings
@@ -76,7 +76,7 @@ def ledger(original: str) -> RequirementLedger:
         raw_content=original,
         declared_format=PromptFormat.TAGS,
     )
-    return build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=64)
+    return annotated_model_ledger(envelope)
 
 
 def settings(**updates: Any) -> PromptEnhancementSettings:

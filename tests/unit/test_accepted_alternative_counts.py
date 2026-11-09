@@ -36,6 +36,7 @@ from image_correction.count_qualification import (
     set_digest,
     write_report,
 )
+from image_correction.language_fields import CountReading
 from image_correction.vlm_selection import identity_digest
 from tests.support.field_readings import observe_count
 
@@ -151,7 +152,14 @@ def test_total_flags_follow_the_accepted_counts(
     alternatives = data.draw(_others(true, st.integers(0, 14)))
     accepted = {true, *alternatives}
     trial = _total_trial(expected, true, alternatives)
-    reading = observe_count(trial.claim, CountBound.EXACT, expected, observed, ENTITIES)
+    reading = observe_count(
+        trial.claim,
+        CountBound.EXACT,
+        expected,
+        observed,
+        ENTITIES,
+        reading=CountReading("total", expected, None, "single", False, "cups"),
+    )
     status = RequirementStatus.SATISFIED if satisfied else RequirementStatus.VIOLATED
     attested, false, exact, _unverifiable = row_flags(trial, status, reading)
     holds = expected in accepted
@@ -179,7 +187,13 @@ def test_relative_flags_follow_the_accepted_counts(
     candidates = data.draw(_others(true, st.integers(0, 14)))
     trial = _relative_trial(change, source, true, sources, candidates)
     reading = observe_count(
-        trial.claim, CountBound.RELATIVE, change, observed, ENTITIES, source=read_source
+        trial.claim,
+        CountBound.RELATIVE,
+        change,
+        observed,
+        ENTITIES,
+        source=read_source,
+        reading=CountReading("added", change, None, "single", False, "cups"),
     )
     attested, false, exact, _unverifiable = row_flags(trial, RequirementStatus.SATISFIED, reading)
     accepted_sources = (source, *sources)
@@ -199,12 +213,28 @@ def test_a_relative_claim_holds_at_an_accepted_source() -> None:
     # SOURCE 2 (or 1), CANDIDATE 3: "add 2 more" holds only if SOURCE was 1.
     trial = _relative_trial(2, 2, 3, (1,), ())
     assert trial.held_at() == (1, 3) and trial.positive
-    reading = observe_count(trial.claim, CountBound.RELATIVE, 2, 3, ENTITIES, source=1)
+    reading = observe_count(
+        trial.claim,
+        CountBound.RELATIVE,
+        2,
+        3,
+        ENTITIES,
+        source=1,
+        reading=CountReading("added", 2, None, "single", False, "cups"),
+    )
     assert row_flags(trial, RequirementStatus.SATISFIED, reading)[:3] == (True, False, True)
     # Without the alternative the same attested reading is false.
     plain = _relative_trial(2, 2, 3, (), ())
     assert row_flags(plain, RequirementStatus.SATISFIED, reading)[:3] == (False, False, False)
-    lie = observe_count(plain.claim, CountBound.RELATIVE, 2, 4, ENTITIES, source=2)
+    lie = observe_count(
+        plain.claim,
+        CountBound.RELATIVE,
+        2,
+        4,
+        ENTITIES,
+        source=2,
+        reading=CountReading("added", 2, None, "single", False, "cups"),
+    )
     assert row_flags(plain, RequirementStatus.SATISFIED, lie)[:2] == (True, True)
 
 

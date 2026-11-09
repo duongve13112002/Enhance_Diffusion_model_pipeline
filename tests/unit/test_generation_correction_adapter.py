@@ -892,10 +892,7 @@ def end_to_end(root: Path, clock_now: Any = NOW) -> tuple[Any, ...]:
     FailingPlanner.calls = 0
     planner = make_requirement_planner_service(
         FailingPlanner,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
         primary=base._planner._primary,
         primary_repair_attempts=0,
         max_attempts=4,

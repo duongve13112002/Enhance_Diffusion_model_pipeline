@@ -47,9 +47,6 @@ def capped_service(
         timeout_seconds=180.0,
         cleanup_timeout_seconds=25.0,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=2,
-        max_uncovered_unit_fraction=0.34,
         escalation=None if controller is None else ClaudePlannerEscalation(controller),
         primary_repair_attempts=0,
         max_attempts=max_attempts,
@@ -156,9 +153,6 @@ def fallback_service(
         timeout_seconds=180.0,
         cleanup_timeout_seconds=25.0,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=2,
-        max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=0,
         max_attempts=max_attempts,
     )
@@ -193,9 +187,6 @@ async def test_cap_gates_the_claude_primary_repair(cap: int, repairs: int) -> No
         timeout_seconds=180.0,
         cleanup_timeout_seconds=25.0,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=2,
-        max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=1,
         max_attempts=cap,
     )
@@ -221,8 +212,5 @@ def test_service_requires_the_cap_keyword() -> None:
             timeout_seconds=180.0,
             cleanup_timeout_seconds=25.0,
             include_source_image=False,
-            max_atomic_excerpt_units=4,
-            min_blocking_uncovered_run_units=2,
-            max_uncovered_unit_fraction=0.34,
             primary_repair_attempts=0,
         )

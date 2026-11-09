@@ -42,6 +42,7 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.vlm_prompts import VlmPromptRenderer
 from image_correction.vlm_selection import PromptEnhancementSettings
+from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.support.model_text import clear_reader, fixture_reading_job
 from tests.unit.test_image_generation import client_settings, generated
 from tests.unit.test_image_generation import settings as generation_settings
@@ -103,15 +104,12 @@ def trusted_ledger(text: str, items: tuple[tuple[str, str], ...] = FOX_ITEMS) ->
     return ledger_from_planner_payload(
         edit_instruction=False,
         order_verdicts=None,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         original=envelope,
         enhanced=None,
         payload=RequirementPlannerPayload.model_validate(json.loads(reply(items))),
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
-        max_atomic_excerpt_units=8,
     )
 
 
@@ -122,7 +120,7 @@ def tags_ledger(text: str) -> RequirementLedger:
         raw_content=text,
         declared_format=PromptFormat.TAGS,
     )
-    return build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=64)
+    return annotated_model_ledger(envelope)
 
 
 def enhancement_settings(**updates: Any) -> PromptEnhancementSettings:
@@ -565,7 +563,6 @@ async def test_original_ledger_preconditions_fall_back_before_any_call() -> None
             raw_content=ORIGINAL,
             declared_format=PromptFormat.NATURAL_LANGUAGE,
         ),
-        max_atomic_excerpt_units=8,
     )
     untrusted = await harness.run(ledger=needs_review)
     assert untrusted.lineage["reason"] == "original_ledger_untrusted"
@@ -633,7 +630,6 @@ def test_binding_structure_and_untrusted_ledgers_are_compared() -> None:
             raw_content=ORIGINAL,
             declared_format=PromptFormat.NATURAL_LANGUAGE,
         ),
-        max_atomic_excerpt_units=8,
     )
     assert ledger_mismatch(original, review) == "candidate_ledger_untrusted"
     assert ledger_mismatch(review, original) == "original_ledger_untrusted"

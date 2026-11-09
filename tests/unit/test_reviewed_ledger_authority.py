@@ -1,4 +1,5 @@
 # ruff: noqa: RUF001
+# Exact multilingual and confusable fixture text is intentional.
 """T-LANG-MODEL-FIRST G1: a reviewed ledger's authority comes from checked model fields.
 
 The module under test holds no word list. Every prompt below is test data in its own language
@@ -63,7 +64,7 @@ def _settings(**fields: Any) -> RequirementPlannerSettings:
         "authority": [LISTED_ROW],
         **fields,
     }
-    return settings_with(**values).model_copy(update={"max_atomic_excerpt_units": 16})
+    return settings_with(**values).model_copy(update={})
 
 
 @cache
@@ -151,7 +152,7 @@ def test_two_readers_free_the_affirmative_segment_and_keep_the_denial_removal_on
     assert scope.isdisjoint(free)
     denial = {item.id for item in ledger.requirements if item.kind is RequirementKind.NEGATIVE}
     assert denial <= scope
-    assert scope == {item.id for item in ledger.requirements} - free
+    assert scope == denial
 
 
 @pytest.mark.parametrize("case", PROMPTS)
@@ -188,7 +189,7 @@ def test_a_listed_simulation_earns_authority_like_a_human_reviewer(
 def test_mode_off_grants_nothing_even_with_a_recorded_authority() -> None:
     original, ledger, _ = _build(PROMPTS[1])
     off = settings_with(mode="off", reviewed_second_reader=NO_READER)
-    off = off.model_copy(update={"max_atomic_excerpt_units": 16})
+    off = off.model_copy(update={})
     assert (
         reviewed_segment_decisions(
             ledger, original=original, settings=off, authority=_authority(affirmed=True)

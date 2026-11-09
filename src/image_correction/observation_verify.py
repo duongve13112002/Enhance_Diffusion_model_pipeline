@@ -597,8 +597,8 @@ def assemble_verification_payload(
     ``requirements`` holds ``(requirement_id, text, mandatory, applicable, kind)`` and
     ``preservation_goals`` holds ``(preservation_id, text, mandatory)``.
     ``canonical_restatement`` (generation only) compares the restated text after NFC.
-    ``count_texts`` names, per COUNT requirement id, the text whose numerals type the
-    requested number (default: the judged text). ``count_entities`` names, per COUNT
+    ``count_texts`` names, per COUNT requirement id, the source text binding the model's
+    count reading (default: the judged text). ``count_entities`` names, per COUNT
     requirement id, the recorded texts of the ledger entities the item is bound to (I3); a
     count form is read only when its counted noun phrase is one of them. ``count_sources``
     names the requirement ids whose count item also reads the SOURCE count (decision 302c);

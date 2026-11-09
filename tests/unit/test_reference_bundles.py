@@ -34,8 +34,8 @@ from image_correction.references import (
     TransferPolicy,
     evaluate_reference_binding,
 )
-from image_correction.requirement_ledger import build_structured_requirement_ledger
 from image_correction.rights_classes import parse_rights_class_uses
+from tests.support.model_ledger_fixtures import annotated_model_ledger
 
 SHA = "b" * 64
 NOW = datetime(2026, 9, 19, 8, 0, tzinfo=UTC)
@@ -61,7 +61,7 @@ def ledger(raw_content: str = "identity:blue insignia, attribute:gold border"):
         raw_content=raw_content,
         declared_format=PromptFormat.TAGS,
     )
-    return build_structured_requirement_ledger(prompt, max_atomic_excerpt_units=4)
+    return annotated_model_ledger(prompt)
 
 
 def retrieved(

@@ -380,7 +380,67 @@ Final required-selection rerun is **not_run**: known ownership/integration failu
 | `tests/fixture_cleanup.py:184-185` (shared test owner) | Shared fixture hard-wires project `.tmp/tests` despite task TEMP/basetemp. This environment-rule deviation was discovered late; do not claim every fixture stayed in `.tmp/c34`. Owner must make fixture root configurable. No foreign/shared fixture tree was manually deleted. |
 | Remaining inventory leads | `source-inventory.json` preserves file/line leads; every still-unclassified site must be researched and closed. Existing classified sibling table above does not certify the entire owned tree. |
 
-## Worker completion
+## Implementation history and integration research
+
+### Integration conflict-resolution continuation (R-261)
+
+PM explicitly waived a new Step 0 for the current `r3-audit-int` merge. Scope: resolve five conflict hunks in the three named test files, migrate A2 callers of the strict helpers, fix proven merge seams, run the scoped importer/mandatory/integration nodes, and report cross-owner defects. Git index/merge state remains PM-owned.
+
+Configuration impact: **None for deployment settings**. This continuation changes labelled CPU test doubles and test inputs only; no runtime module, model/provider/device/resource/timeout/lifecycle choice or profile is changed. Count readings and negation quotations are explicit structured fixture inputs. Retained fixture numbers, code field names and expected failure messages are test-only/protocol identifiers, never a semantic word table.
+
+Fail-closed invariant: no prompt-text lookup can manufacture a reading; an absent reading stays absent. Negative fixture declarations require a separately supplied exact quote; the excerpt is never a quote fallback. Historical fixtures without a declared model evaluation path remain rejected before planning.
+
+Integration Step 1 — inspected both conflict sides, the shared-helper callers and the task-file integration dependencies; canonical recall build/search completed under `.tmp/c34-integration`.
+Evidence — `recall-build.log`, `recall-search.log`, `importers.txt` and `polarity-callers.txt` preserve the scoped inventory. A `GIT_*` environment assignment was denied by the worker hook and was not retried; subsequent Git commands remain read-only without that assignment.
+
+#### Integration findings
+
+- **INT-C34-01 / P2 / cross-owner, source-verified:** `tests/unit/count_qualification_doubles.py:67,94-99` contains a prose-keyed `FIXTURE_READINGS` table and text lookup in `fixture_carrier_fields`. Read-only `git diff HEAD -- tests/unit/count_qualification_doubles.py` proves the table already exists at integration HEAD; A2 adds noun columns rather than creating this merge seam. Expected: callers supply readings by stable requirement ID. This is a real 629/630 violation, not an allowed fixture-table exemption; route its producer/caller migration to A2/C56 rather than conceal it in conflict resolution.
+- **INT-C34-02 / P2 / cross-owner, source-verified:** `merged_vlm_contract.py:489` and `merged_vlm_service.py:489-491` still forward the three deleted planner measurement arguments. A2's `For A1` records the complete migration; A1 has not been merged. Do not restore retired settings or compatibility defaults.
+- **INT-C34-03 / P2 / shared fixture migration:** `tests/unit/generation_acceptance_doubles.py:267`, `test_count_entities_plumbing.py:57`, `test_cloud_audit_features.py:89`, `test_count_source_english.py:225` and the complete `.tmp/c34-integration/field-caller-sites.txt` inventory retain stale `fielded_ledger`/`plan_readings` signatures. Supply tags, quote budget and readings by stable requirement ID; the existing prose-keyed `overrides` argument must not be restored. These pre-existing HEAD migration gaps are outside the five conflict hunks; route to A2/C56 with the pending test results.
+- **INT-C34-04 / P2 / cross-owner, source-verified:** `generation_acceptance.py:880`, `visual_verifier.py:185` and `count_qualification.py:446,449` have the model-noun transport/qualification gap already recorded by A2. Never manufacture a noun or count reading from gold labels.
+- **INT-C34-05 / residual source lead:** `tests/unit/test_reviewed_ledger_attempt3.py:661,665` still assigns an excerpt as a negation quote. This is separate from `with_fields`; route its explicit-quote migration to A2. A contextual read was blocked by the command guard and was not retried, so this row is a source-search lead, not a reproduced failing test.
+- **INT-C34-06 / P2 / A1-C56 structured fixture callers, reproduced:** `test_auto_reference_synthesis.py:209` supplies removed `unsafe_texts`; `test_count_refs_538.py:114` and `test_auto_reference_keywords.py:45,53` supply removed `negative_texts`; `generation_polarity.py:170` refuses absent segment-ID verdict maps. Supply explicit field/requirement/segment IDs, never reconstruct these maps from prose. `model_ledger_fixtures.py:49` also refuses the old `scene` kind; migrate its caller's explicit model declarations rather than invent a semantic alias table.
+- **INT-C34-07 / P2 / A2 constructor/settings fixtures, reproduced:** `test_relation_envelope.py:460`, `test_editor_placed_support.py:93`, `test_missing_object_placement.py:1632` omit required `SupportAssemblyRequest.sam_max_candidates`. `requirement_runtime.py:868` receives partial doubles without `requirement_planner`. These are the previously routed A2 fixture/authorization dependencies; provide the configured values and complete validated settings, never restore defaults. The full failing-node index identifies siblings.
+- **INT-C34-08 / P2 / stale contract/evidence consumers, reproduced:** `test_relation_fields.py:91,157` and `test_clarification_contract.py:226` pin retired planner versions; `wp8_evaluation.py:1605`, `wp8_grounding.py:603` refuse stale C2 revisions; `model_text_contract.py:383` refuses stale reader policy; `reviewed_authorizations.py:2346` refuses changed stored bindings. PM/A1/A2/C56 must distinguish updated unit oracles from historical qualification/stamp evidence requiring fresh authorization. No digest, qualification report or reader stamp was repinned here.
+- **INT-C34-09 / P2 / teardown ownership, reproduced:** the two `test_sqlite_provenance_contention_leaves_loop_available[False-stdlib/False-pysqlite3]` teardowns fail at `tests/conftest.py:414` with WinError 32 on `heartbeat.sqlite3`. Investigate handle ownership before teardown; do not suppress the cleanup failure. Their two parent trees were excluded from cleanup without retry; exact paths are in `cleanup-report.json`.
+
+Integration Step 2 — resolved all five hunks using HEAD's strict contracts, retaining compatible A2 docstrings only; migrated count-reading and negation-quote callers, including generated graph fixtures with explicit quote metadata.
+Integration Step 2 result — no positional production-double `reading_for(text)` caller remains; two deliberate refusal tests retain that invalid call, while `test_text_check.reading_for(index, outcome)` is a different API. Restored quotes are explicit inputs, never an excerpt fallback. The historical WP13 fixture loop now asserts refusal before planning.
+
+Integration Step 3 — migrated all 13 `project_tmp.parents[2]` sites in nine test modules to the actual repository root, using the same resolved source-file provenance as `project_root` in `tests/conftest.py:372`; added the missing `Path` import. No fixture directory shape or root fallback was restored.
+Integration Step 3 result — the exact JSON-depth integration node first reproduced `GeminiCallLedgerError: Gemini call ledger path is outside project storage` (1 failed, 3.66 s). The current importer selection includes that node; a green result is not yet available.
+
+### Integration research and configuration audit
+
+| Question | Raw source | Finding / evidence class |
+|---|---|---|
+| Which merge contract is authoritative? | Both conflict sides; PM integration brief; `field_readings.reading_for`, `generation_polarity.with_fields` | Explicit structured values and negative quote evidence only; source-verified |
+| Where does the project root come from? | `tests/conftest.py:372`, `fixture_cleanup.fixture_root_scope`, all old-depth sites | The repository root is independent of configured basetemp depth; source-verified, causal red proof above |
+| Which tests are required? | AST imports of changed modules; A2/C34/C56 task reports; prior approved `test-selection.json` | 184 files selected, including all 10 approved mandatory/digest-pin suites and all six C56 integration nodes; source-verified |
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override/refusal evidence | Retained-literal class |
+|---|---|---|---|---|---|
+| Explicit count-reading fixture input | None: test double only | `CountReading` or explicit `None`; maps keyed by requirement ID | Explicit count fields in relative/SAM fixtures | Structured-reading/type/ID refusal tests and changed assembly/SAM cases pass in `selected`; positional-reader mutant killed | test-only |
+| Explicit negative quote | None: test double only | Missing quote refuses for typed negatives and explicit negative polarity; production retains exact NFC binding | Per-call maps, explicit property-generator metadata | Expanded two-case `test_negative_quote_is_explicit_and_g4_binding_is_exact_nfc` passes; both missing-quote mutants killed | test-only |
+| Fixture store project root | No deployment setting changed; actual source checkout, not inferred scratch depth | Existing storage containment remains enforced | Nine test modules; no profile edits | JSON-depth node fails before, passes in `selected` after | test-only |
+| Historical WP13 case admission | None: test oracle only | Unlabelled historical cases explicitly refuse | Existing historical fixtures unchanged | Strict refusal test passes in `selected` and `delta` | test-only |
+| SAM candidate count / SQLite busy timeout in fixtures | Existing runtime fields unchanged | Required constructor arguments supplied explicitly: query cap 1, busy timeout 5,000 ms | Synthetic request and invalid-role cases only | SAM version-contract node passes; all 12 invalid-role cases pass after reaching the intended validator | test-only |
+| Qualification metadata/criteria in Qwen doubles | Existing validated `qualification` settings, no new key | Explicit required keyword; double asserts object identity; synthetic report double supplies current criteria | CPU comparison fixtures only; no evidence artifact changed | All 192 Qwen/comparison/importer tests pass, including both named C56 nodes | test-only |
+
+### Integration execution record (historical progress; final result below)
+
+Environment/origin: canonical `.venv`, worktree `src`, no user-site/bytecode, absolute `.tmp/c34-integration` TEMP/TMP/basetemp, `ANTHROPIC_BASE_URL` unset. The limiter-wrapped origin assertion passed. Recall build/search (`629 630 fixture structured reading negation quote`) completed; no settled decision was re-asked. No source/profile/evidence pin changed in this continuation.
+
+The foreground command is canonical `python -B tools/agent-workflow/test_slot.py -- <canonical python> -B -X faulthandler -m pytest -q -n 2 -p no:cacheprovider -o pythonpath=<worktree>/src --basetemp=<worktree>/.tmp/c34-integration/selected-temp --tb=short --junitxml=.tmp/c34-integration/selected.xml @.tmp/c34-integration/selected.txt`. Exact files/selection are in `selection.json` and `changed-python.json`; the log is `selected.log`. This is a CPU unit/mock-contract run, never live model evidence. It stopped reporting progress at 34% for nearly four minutes, then resumed. No aggregate result is available yet.
+
+Owned limiter PID **11424**, recorded from canonical `slot-1.lock` with this worktree and start `2026-11-09T07:09:42`, exec session 50796. After approximately 15 minutes, `taskkill /PID 11424 /T /F` returned **`ERROR: Access denied`**; see `stopped-selected-processes.log`. It was not retried or replaced with another termination method. The process continued to 42%; no second pytest command was started. PM must handle termination if it does not finish naturally; do not clean the active scratch tree.
+
+Other denial: the guard blocked a compound contextual-read command because `::|` made its called code unclassifiable. That read was not retried/reworded. The earlier denied `GIT_*` environment mutation was likewise not retried. No Git index/commit/merge writes occurred.
+
+Static checks on the final 26-file Python delta passed: Ruff `All checks passed!`; exact formatter output **`26 files already formatted`**. Scoped `git diff --check -- tests tasks/R3_AUDIT_FIX_C34_TASK.md` passed. Actual markers (`<<<<<<<`, `>>>>>>>`, exact seven-equals separator) are absent across all requested roots. The brief's broader `=======` prefix pattern also matches old decorative/pytest-report separators; these historical reports were not rewritten to manufacture an empty search result. `rg` is unavailable, so scoped read-only Git searches supplied the equivalent inventories.
+
+`not_run`: new scratch mutants (active two-worker run and unresolved stop denial); broad profiles sweep (no profiles changed in this continuation); A1 post-merge checks (A1 absent); full suite, model/provider/GPU/network/CI (not authorized). Prior R2 mutants/static results remain historical, not a substitute for integration validation. A generated caller patch initially confused UTF-8 AST byte offsets with character offsets; the AST preflight caught one malformed call before pytest, and that call was corrected explicitly. PM lesson: convert AST byte columns before source slicing.
 
 **Current status (R2, supersedes earlier delivery):** owned implementation and profile migrations are prepared. The 1,061-node followup finished with 1,055 passes, four failures and two skips; both owned fixture failures were corrected and their exact two-node replay passed (5.42 s). Two C56 key-effect gate failures and the separately routed A1 interface mismatch remain. R-261 is not accepted or closed; every started foreground test command has completed.
 
@@ -480,6 +540,48 @@ Cleanup remaining, with exact observed errors:
 - `.tmp/c34/required`: containment prewalk refused a test-created link/reparse point before deleting this tree (`RuntimeError: refusing link/reparse point`, `required/popen-gw0/test_scr_scrub_refuses_a_secre0/` fixture). No target traversal, inspection or alternate recursive removal attempted. Only immediate directory metadata was used to confirm the two remaining roots.
 
 Git status: 122 tracked scoped files changed, plus untracked task handoff and `tests/unit/test_r3_audit_c34.py`; no commit/stage/reset/branch write. Git metadata also reported an unrelated deleted tracked private-directory README; it was not read, restored or adopted into this change. No server/service/model process remains from this worker; all started foreground commands completed naturally. The denied CIM query was not retried, so no claim is made about unrelated processes.
+
+## Completion report — integration continuation (authoritative)
+
+**Work completed:** all five conflict hunks keep HEAD's strict field/quote/refusal contracts; only compatible A2 docstrings were merged. Count callers changed in `test_count_relative`, `test_relative_count_method`, `test_sam_count_route`. Explicit quote callers/wrappers changed in `test_generation_{polarity_per_item,retrieval_attacks,negation_ledger,batch_e1b_pipeline,keyword_scripts,polarity_admission}`, `test_{missing_object_placement,planner_key_path,polarity_authority,count_removal}`. The expanded `test_c56_model_authority` proves both negative forms. Nine root-depth modules, the Qwen comparison doubles, SAM constructor and invalid-role fixture complete the pure merge seams. The complete 27-file list is `final-changed-python.json` in the archive. No runtime/profile bytes were edited by this continuation.
+
+**Result and evidence (overlapping CPU unit/mock-contract runs, never summed as distinct tests):**
+
+| Run | Actual result |
+|---|---|
+| Required/importer union, 184 files | 8,520 passed / 1,291 failed / 25 errors / 8 skipped, 2,902.96 s; all 10 approved mandatory/pin suites included |
+| First targeted delta, including missing A2 quote/repair/segmentation files | 46 passed / 12 Qwen failures, 13.34 s; isolated the required-keyword seam |
+| Final Qwen module plus two newly affected direct importers | **192 passed**, 33.92 s; no remaining comparison failure |
+| Invalid role-limit fixture after supplying busy timeout | **12 passed**, 0.32 s |
+| Three copied-tree mutants | **3 killed** by intended `DID NOT RAISE`: explicit negative quote, typed-negative excerpt fallback, positional prose reader |
+| Static delta | Ruff `All checks passed!`; exact format output **`27 files already formatted`**. Final one-file timeout-fixture delta: `All checks passed!`, **`1 file already formatted`** |
+
+All six C56 integration nodes pass; per-node run/status is in `.tmp/c34-integration/integration-result.json`. The final quote/refusal cases pass. The original union remains failed evidence: 26 specific old failures now have passing delta evidence, not a claimed all-green rerun. `failure-location-groups.json` indexes all 1,316 captured failing/error nodes into 230 code-location groups; these are indexing groups, not 230 independently proven defects. Remaining nodes stay open for owner triage. INT-C34-01–09 above identify concrete cross-owner blockers and one explicitly unconfirmed source lead.
+
+**Evidence package:** `.tmp/c34-integration/evidence.zip`, 64 members, 636,672 bytes, CRC verified, SHA256 `4327c897543631548a0801e54439cf4cca5dd0ab7c92f5ce4d3af3f066327559`. It contains commands/environment, exact selections, full JUnit/logs, failure indexes, sweeps, source-copy mutant runner and outputs. Small retained indexes: `integration-result.json`, `evidence-manifest.json`, `cleanup-report.json`. Skills used: `.agents/skills/config-audit/SKILL.md`, `.agents/skills/handoff-report/SKILL.md`. The row-by-row audit above covers this test-only continuation; earlier runtime audits remain historical evidence.
+
+**Cleanup and limitations:** all foreground runner/preparation/mutant commands exited. PID 11424 finished naturally at 07:58 after the denied termination attempt; there is no outstanding request to kill that stale PID. Cleanup removed **15,473** entries. It deliberately retained two prior WinError 32 trees, fifteen protected-name fixture parents and one redirect without entering/following them. No cleanup denial was retried. Previous R2 refused trees were untouched. No service/model run outside the CPU test harness and no paid/provider/GPU/external-network invocation was started. No Git writes; the three resolved-content files remain `UU` until PM stages them.
+
+`not_run`: another broad union/full suite (known owner failures; explicit targeted-only instruction), configs sweep (no profile edit in this continuation), A1 post-merge verification (A1 absent), mypy (no runtime edit), live qualification/model/provider/GPU/CI (not authorized). Historical pins/stamps were not regenerated. The broad marker-prefix query still matches old decorative log separators; the actual conflict-marker query is empty. Scoped diff checks pass. Guard refusals and the corrected UTF-8 patch-generation lesson remain recorded above.
+
+- **Current status:** REVIEWING — conflict contents and pure seams resolved; integration remains unaccepted.
+- **What was already done:** six C56 nodes, A2 quote/repair delta, three mutants and final static checks pass; complete failed-union evidence retained.
+- **What the next agent must do:** PM stages the three content-resolved files, merges A1, routes INT-C34-01–09 and remaining indexed failures, then verifies only affected deltas before acceptance.
+- **What must not be repeated:** no prose-keyed tables, quote defaults, compatibility arguments, gate relaxation, qualification/digest repinning, broad rerun, denied termination/cleanup retry or stale-PID kill.
+
+## Handoff — integration continuation
+
+- **Current status:** REVIEWING — conflict contents and pure seams resolved; integration remains unaccepted.
+- **What was already done:** six C56 nodes, A2 quote/repair delta, three mutants and final static checks pass; complete failed-union evidence retained.
+- **What the next agent must do:** PM stages the three content-resolved files, merges A1, routes INT-C34-01–09 and remaining indexed failures, then verifies only affected deltas before acceptance.
+- **What must not be repeated:** no prose-keyed tables, quote defaults, compatibility arguments, gate relaxation, qualification/digest repinning, broad rerun, denied termination/cleanup retry or stale-PID kill.
+
+## Worker completion
+
+- [x] Changes: five HEAD conflict hunks resolved; explicit count/quote callers and pure constructor/root/keyword seams fixed across 27 Python files; no runtime/profile edit.
+- [x] Checks: failed union retained with exact counts; final deltas 192 and 12 passed; all six C56 integration nodes pass; three mutants killed; Ruff/diff/actual-marker checks pass.
+- [x] Cleanup: foreground commands exited; 15,473 scratch entries removed; small verified archive retained; 18 protected/refused/redirect cases recorded without retry or traversal.
+- [x] Remaining: A1 merge and cross-owner fixture/evidence migrations; indexed union failures and 18 cleanup cases need PM handling; Git staging/merge commit belongs to PM.
 
 ## Agent brief footer (append verbatim to every brief; dec. 183)
 

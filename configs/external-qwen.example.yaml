@@ -302,9 +302,6 @@ requirement_planner:
   cleanup_timeout_seconds: 25.0
   max_response_bytes: 1048576
   include_source_image: false
-  max_atomic_excerpt_units: 4
-  min_blocking_uncovered_run_units: 1
-  max_uncovered_unit_fraction: 0.34
   audit_protocol: observation_first_v1
   gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
   gemini_ledger_busy_timeout_ms: 5000
@@ -366,35 +363,10 @@ placement_planning:
 # R3 (user decision 148): attested placement. Every placement addition needs the human
 # SOURCE-count and clause attestation of a v2 F4 decision, and a placement candidate
 # needs a human count of its displayed final image. null keeps attested acceptance off.
-# The table can only add vetoes: a NEGATIVE naming a listed relative of the target
-# refuses the addition, and a missing edge never proves that two words are unrelated.
+# Conflicts and anchor identity come from checked structured model fields.
+# Missing model evidence reviews; language tags declare qualification coverage.
 placement_semantic_guard:
   supported_languages: [en]
-  veto_hypernyms:
-    - term: animal
-      covers: [mammal, bird, fish, reptile, insect, pet]
-    - term: mammal
-      covers: [dog, cat, horse, cow, sheep, rabbit, mouse, bear]
-    - term: pet
-      covers: [dog, cat, puppy, kitten, rabbit, hamster]
-    - term: dog
-      covers: [puppy]
-    - term: cat
-      covers: [kitten]
-    - term: bird
-      covers: [parrot, duck, chicken, owl, pigeon]
-    - term: vehicle
-      covers: [car, truck, bus, bicycle, motorcycle, boat, train]
-    - term: person
-      covers: [man, woman, child, baby]
-    - term: furniture
-      covers: [chair, table, sofa, bed, desk, shelf]
-    - term: plant
-      covers: [tree, flower, bush, grass]
-  veto_synonyms:
-    - [car, automobile]
-    - [sofa, couch]
-    - [child, kid]
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null
 

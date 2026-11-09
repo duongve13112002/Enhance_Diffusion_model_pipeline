@@ -1,0 +1,422 @@
+{
+  "source_commit": "1636b5f1",
+  "retired_keys": {
+    "configs/dev.yaml": {
+      "requirement_planner": {
+        "max_atomic_excerpt_units": 4,
+        "min_blocking_uncovered_run_units": 1,
+        "max_uncovered_unit_fraction": 0.34
+      },
+      "placement_semantic_guard": {
+        "veto_synonyms": [
+          [
+            "car",
+            "automobile"
+          ],
+          [
+            "sofa",
+            "couch"
+          ],
+          [
+            "child",
+            "kid"
+          ]
+        ],
+        "veto_hypernyms": [
+          {
+            "term": "animal",
+            "covers": [
+              "mammal",
+              "bird",
+              "fish",
+              "reptile",
+              "insect",
+              "pet"
+            ]
+          },
+          {
+            "term": "mammal",
+            "covers": [
+              "dog",
+              "cat",
+              "horse",
+              "cow",
+              "sheep",
+              "rabbit",
+              "mouse",
+              "bear"
+            ]
+          },
+          {
+            "term": "pet",
+            "covers": [
+              "dog",
+              "cat",
+              "puppy",
+              "kitten",
+              "rabbit",
+              "hamster"
+            ]
+          },
+          {
+            "term": "dog",
+            "covers": [
+              "puppy"
+            ]
+          },
+          {
+            "term": "cat",
+            "covers": [
+              "kitten"
+            ]
+          },
+          {
+            "term": "bird",
+            "covers": [
+              "parrot",
+              "duck",
+              "chicken",
+              "owl",
+              "pigeon"
+            ]
+          },
+          {
+            "term": "vehicle",
+            "covers": [
+              "car",
+              "truck",
+              "bus",
+              "bicycle",
+              "motorcycle",
+              "boat",
+              "train"
+            ]
+          },
+          {
+            "term": "person",
+            "covers": [
+              "man",
+              "woman",
+              "child",
+              "baby"
+            ]
+          },
+          {
+            "term": "furniture",
+            "covers": [
+              "chair",
+              "table",
+              "sofa",
+              "bed",
+              "desk",
+              "shelf"
+            ]
+          },
+          {
+            "term": "plant",
+            "covers": [
+              "tree",
+              "flower",
+              "bush",
+              "grass"
+            ]
+          }
+        ]
+      }
+    },
+    "configs/external-vllm-omni-flux2-klein-9b.example.yaml": {
+      "requirement_planner": {
+        "max_atomic_excerpt_units": 4,
+        "min_blocking_uncovered_run_units": 1,
+        "max_uncovered_unit_fraction": 0.34
+      },
+      "placement_semantic_guard": {}
+    },
+    "configs/external-vllm-omni-flux2-klein.example.yaml": {
+      "requirement_planner": {
+        "max_atomic_excerpt_units": 4,
+        "min_blocking_uncovered_run_units": 1,
+        "max_uncovered_unit_fraction": 0.34
+      },
+      "placement_semantic_guard": {}
+    },
+    "configs/linux-h200.yaml": {
+      "requirement_planner": {
+        "max_atomic_excerpt_units": 4,
+        "min_blocking_uncovered_run_units": 1,
+        "max_uncovered_unit_fraction": 0.34
+      },
+      "placement_semantic_guard": {
+        "veto_synonyms": [
+          [
+            "car",
+            "automobile"
+          ],
+          [
+            "sofa",
+            "couch"
+          ],
+          [
+            "child",
+            "kid"
+          ]
+        ],
+        "veto_hypernyms": [
+          {
+            "term": "animal",
+            "covers": [
+              "mammal",
+              "bird",
+              "fish",
+              "reptile",
+              "insect",
+              "pet"
+            ]
+          },
+          {
+            "term": "mammal",
+            "covers": [
+              "dog",
+              "cat",
+              "horse",
+              "cow",
+              "sheep",
+              "rabbit",
+              "mouse",
+              "bear"
+            ]
+          },
+          {
+            "term": "pet",
+            "covers": [
+              "dog",
+              "cat",
+              "puppy",
+              "kitten",
+              "rabbit",
+              "hamster"
+            ]
+          },
+          {
+            "term": "dog",
+            "covers": [
+              "puppy"
+            ]
+          },
+          {
+            "term": "cat",
+            "covers": [
+              "kitten"
+            ]
+          },
+          {
+            "term": "bird",
+            "covers": [
+              "parrot",
+              "duck",
+              "chicken",
+              "owl",
+              "pigeon"
+            ]
+          },
+          {
+            "term": "vehicle",
+            "covers": [
+              "car",
+              "truck",
+              "bus",
+              "bicycle",
+              "motorcycle",
+              "boat",
+              "train"
+            ]
+          },
+          {
+            "term": "person",
+            "covers": [
+              "man",
+              "woman",
+              "child",
+              "baby"
+            ]
+          },
+          {
+            "term": "furniture",
+            "covers": [
+              "chair",
+              "table",
+              "sofa",
+              "bed",
+              "desk",
+              "shelf"
+            ]
+          },
+          {
+            "term": "plant",
+            "covers": [
+              "tree",
+              "flower",
+              "bush",
+              "grass"
+            ]
+          }
+        ]
+      }
+    },
+    "configs/r1-c06-three-route-evaluation.example.yaml": {
+      "requirement_planner": {
+        "max_atomic_excerpt_units": 4,
+        "min_blocking_uncovered_run_units": 1,
+        "max_uncovered_unit_fraction": 0.34
+      },
+      "placement_semantic_guard": {}
+    },
+    "configs/r1-gemini-planner-e2e.example.yaml": {
+      "requirement_planner": {
+        "max_atomic_excerpt_units": 4,
+        "min_blocking_uncovered_run_units": 1,
+        "max_uncovered_unit_fraction": 0.34
+      },
+      "placement_semantic_guard": {}
+    },
+    "configs/r1-private-flux-evaluation.example.yaml": {
+      "requirement_planner": {
+        "max_atomic_excerpt_units": 4,
+        "min_blocking_uncovered_run_units": 1,
+        "max_uncovered_unit_fraction": 0.34
+      },
+      "placement_semantic_guard": {}
+    },
+    "configs/r1-white-mug-e2e.example.yaml": {
+      "requirement_planner": {
+        "max_atomic_excerpt_units": 4,
+        "min_blocking_uncovered_run_units": 1,
+        "max_uncovered_unit_fraction": 0.34
+      },
+      "placement_semantic_guard": {}
+    },
+    "configs/services/correction.example.yaml": {
+      "requirement_planner": {
+        "max_atomic_excerpt_units": 4,
+        "min_blocking_uncovered_run_units": 1,
+        "max_uncovered_unit_fraction": 0.34
+      },
+      "placement_semantic_guard": {
+        "veto_synonyms": [
+          [
+            "car",
+            "automobile"
+          ],
+          [
+            "sofa",
+            "couch"
+          ],
+          [
+            "child",
+            "kid"
+          ]
+        ],
+        "veto_hypernyms": [
+          {
+            "term": "animal",
+            "covers": [
+              "mammal",
+              "bird",
+              "fish",
+              "reptile",
+              "insect",
+              "pet"
+            ]
+          },
+          {
+            "term": "mammal",
+            "covers": [
+              "dog",
+              "cat",
+              "horse",
+              "cow",
+              "sheep",
+              "rabbit",
+              "mouse",
+              "bear"
+            ]
+          },
+          {
+            "term": "pet",
+            "covers": [
+              "dog",
+              "cat",
+              "puppy",
+              "kitten",
+              "rabbit",
+              "hamster"
+            ]
+          },
+          {
+            "term": "dog",
+            "covers": [
+              "puppy"
+            ]
+          },
+          {
+            "term": "cat",
+            "covers": [
+              "kitten"
+            ]
+          },
+          {
+            "term": "bird",
+            "covers": [
+              "parrot",
+              "duck",
+              "chicken",
+              "owl",
+              "pigeon"
+            ]
+          },
+          {
+            "term": "vehicle",
+            "covers": [
+              "car",
+              "truck",
+              "bus",
+              "bicycle",
+              "motorcycle",
+              "boat",
+              "train"
+            ]
+          },
+          {
+            "term": "person",
+            "covers": [
+              "man",
+              "woman",
+              "child",
+              "baby"
+            ]
+          },
+          {
+            "term": "furniture",
+            "covers": [
+              "chair",
+              "table",
+              "sofa",
+              "bed",
+              "desk",
+              "shelf"
+            ]
+          },
+          {
+            "term": "plant",
+            "covers": [
+              "tree",
+              "flower",
+              "bush",
+              "grass"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

@@ -155,6 +155,7 @@ def test_a_cyrillic_prompt_follows_the_ledger_and_a_bound_negative_excludes() ->
     original, ledger = _prose(
         "Кошка без шляпы.",
         [("entity", "Кошка", []), ("negative", "без шляпы", [2]), ("entity", "шляпы", [])],
+        negation_quotes={1: "без шляпы"},
     )
     extraction = extract_generation_keywords(
         ledger,

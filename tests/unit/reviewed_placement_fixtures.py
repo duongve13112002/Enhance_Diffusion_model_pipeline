@@ -17,7 +17,6 @@ from image_correction.audit_service import QwenAuditExecutionReceipt
 from image_correction.config import (
     PlacementPlanningSettings,
     PlacementSemanticGuardSettings,
-    SemanticHypernymRelation,
 )
 from image_correction.contracts import CorrectionRequest, ImageSize
 from image_correction.correction_gate import PreEditorOutcome, PreEditorStatus
@@ -57,11 +56,9 @@ from tests.unit.number_forms import ordinal_words
 
 CPU_RESPONSE = b'{"label":"CPU synthetic Qwen response"}'
 CPU_RESPONSE_SHA = hashlib.sha256(CPU_RESPONSE).hexdigest()
-# Test-only guard: a small veto table that relates neither fixture target.
+# Test-only qualification tags; semantic conflict is stated by the model double.
 TEST_GUARD = PlacementSemanticGuardSettings(
     supported_languages=("en",),
-    veto_hypernyms=(SemanticHypernymRelation(term="animal", covers=("dog", "cat")),),
-    veto_synonyms=(("sofa", "couch"),),
 )
 
 
