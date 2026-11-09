@@ -264,9 +264,9 @@ class _SlowRepairEscalation(ClaudePlannerEscalation):
             "planner_segment_not_atomic",
             "model",
         ),
-        # A readable reply with untrusted coverage names no failure of its own: its diagnostics
-        # went with the timeout ledger, so the reason stays open, never the deadline wrapper.
-        (MISSING_COUNT, "succeeded", None, "unclassified"),
+        # This legacy reply omits model atomicity and coverage declarations. Their explicit
+        # refusal remains the cause even if the following repair reaches its deadline.
+        (MISSING_COUNT, "incomplete_coverage", "planner_segment_not_atomic", "model"),
     ],
 )
 async def test_a_deadline_after_an_escalation_attempt_keeps_that_attempts_cause(

@@ -87,11 +87,15 @@ from image_correction.visual_verifier import (
     VerificationRequirementInput,
     VisualVerificationRequest,
 )
+from tests.support.count_model_context import (
+    explicit_count_models,  # noqa: F401
+    model_readings,
+)
 from tests.support.field_readings import (
     application_change,
     fielded_binding,
+    fielded_ledger,
     observe_count,
-    plan_readings,
     relative_attested,
 )
 from tests.support.tracked_configs import tracked_configs
@@ -99,6 +103,7 @@ from tests.support.tracked_profiles import is_partial_overlay
 from tests.unit.test_automatic_mint import automatic_fixture, routes_of
 from tests.unit.test_count_relative import (
     ADD_MORE,
+    ADDED_TWO,
     CUPS,
     REMOVE,
     assemble_source,
@@ -361,52 +366,69 @@ def test_property_method_a_never_passes_and_b_needs_the_sam_m(
     merged: int | None,
 ) -> None:
     # Pre-mortem 2.5: method A never passes, whatever the reading and the reference.
-    observation = observe_count(text, CountBound.RELATIVE, requested, observed, CUPS, source)
-    binding = CountBinding(CUPS, True, merged_change=merged)
+    observation = observe_count(
+        text, CountBound.RELATIVE, requested, observed, CUPS, source, reading=ADDED_TWO
+    )
+    binding = CountBinding(CUPS, True, merged_change=merged, fields=True, reading=ADDED_TWO)
     assert relative_attested(UNVERIFIED, text, observation, binding, reference) is False
     passed = relative_attested(SAM_CROSS_CHECK, text, observation, binding, reference)
     if passed:
-        change = application_change(text, CUPS)
+        change = application_change(text, CUPS, reading=ADDED_TWO)
         assert merged is None and change is not None and observation.typed
         assert reference == observation.source and reference is not None and reference >= 1
         assert observation.observed == reference + change
 
 
 @pytest.mark.parametrize(
-    ("case", "text", "source", "observed", "reference", "passes"),
+    ("case", "text", "source", "observed", "reference", "passes", "reading"),
     [
-        ("agree", ADD_MORE, 3, 5, 3, True),
+        ("agree", ADD_MORE, 3, 5, 3, True, ADDED_TWO),
         # Pre-mortem 2.1: the verifier and SAM disagree on M.
-        ("sam_says_four", ADD_MORE, 3, 5, 4, False),
-        ("verifier_says_four", ADD_MORE, 4, 6, 3, False),
+        ("sam_says_four", ADD_MORE, 3, 5, 4, False, ADDED_TWO),
+        ("verifier_says_four", ADD_MORE, 4, 6, 3, False, ADDED_TWO),
         # Pre-mortem 2.6: C = M + k exactly; M - k, M + k - 1 and M + k + 1 refuse.
-        ("c_is_m_plus_k_minus_one", ADD_MORE, 3, 4, 3, False),
-        ("c_is_m_plus_k_plus_one", ADD_MORE, 3, 6, 3, False),
-        ("c_is_m_minus_k", ADD_MORE, 3, 1, 3, False),
+        ("c_is_m_plus_k_minus_one", ADD_MORE, 3, 4, 3, False, ADDED_TWO),
+        ("c_is_m_plus_k_plus_one", ADD_MORE, 3, 6, 3, False, ADDED_TWO),
+        ("c_is_m_minus_k", ADD_MORE, 3, 1, 3, False, ADDED_TWO),
         # Pre-mortem 2.3: SAM found none; M = 0 never attests "more".
-        ("sam_found_none", ADD_MORE, 0, 2, 0, False),
-        ("no_reference", ADD_MORE, 3, 5, None, False),
+        ("sam_found_none", ADD_MORE, 0, 2, 0, False, ADDED_TWO),
+        ("no_reference", ADD_MORE, 3, 5, None, False, ADDED_TWO),
         # Pre-mortem 2.2: no typed k.
-        ("a_couple", "add a couple more cups", 3, 5, 3, False),
-        ("a_few", "add a few more cups", 3, 5, 3, False),
-        ("several", "add several more cups", 3, 5, 3, False),
-        ("more", "add more cups", 3, 4, 3, False),
-        ("another_entity", "add two more mugs", 3, 5, 3, False),
+        ("a_couple", "add a couple more cups", 3, 5, 3, False, None),
+        ("a_few", "add a few more cups", 3, 5, 3, False, None),
+        ("several", "add several more cups", 3, 5, 3, False, None),
+        ("more", "add more cups", 3, 4, 3, False, None),
+        ("another_entity", "add two more mugs", 3, 5, 3, False, None),
     ],
 )
 def test_a_relative_reading_attests_only_the_typed_cross_checked_target(
-    case: str, text: str, source: int, observed: int, reference: int | None, passes: bool
+    case: str,
+    text: str,
+    source: int,
+    observed: int,
+    reference: int | None,
+    passes: bool,
+    reading: CountReading | None,
 ) -> None:
-    observation = observe_count(text, CountBound.RELATIVE, 2, observed, CUPS, source)
-    binding = CountBinding(CUPS, True)
+    observation = observe_count(
+        text, CountBound.RELATIVE, 2, observed, CUPS, source, reading=reading
+    )
+    binding = CountBinding(CUPS, True, fields=True, reading=reading)
     assert relative_attested(SAM_CROSS_CHECK, text, observation, binding, reference) is passes, case
     assert relative_attested(UNVERIFIED, text, observation, binding, reference) is False
 
 
 def test_a_total_or_missing_reading_never_attests_a_relative_count() -> None:
-    total = observe_count("5 cups", CountBound.EXACT, 5, 5, CUPS)
+    total = observe_count(
+        "5 cups",
+        CountBound.EXACT,
+        5,
+        5,
+        CUPS,
+        reading=CountReading("total", 5, None, "single", False, "cups"),
+    )
     assert total.typed
-    binding = CountBinding(CUPS, True)
+    binding = CountBinding(CUPS, True, fields=True, reading=ADDED_TWO)
     assert relative_attested(SAM_CROSS_CHECK, ADD_MORE, total, binding, 3) is False
     assert relative_attested(SAM_CROSS_CHECK, ADD_MORE, None, binding, 3) is False
 
@@ -917,7 +939,11 @@ def relative_input(**changes: Any) -> VerificationRequirementInput:
         "text": ADD_MORE,
         "mandatory": True,
         **_count_fields(
-            {"q1": fielded_binding(CountBinding(CUPS, True), ADD_MORE)},
+            {
+                "q1": fielded_binding(
+                    CountBinding(CUPS, True, fields=True, reading=ADDED_TWO), ADD_MORE
+                )
+            },
             {"q1": ADD_MORE},
             "q1",
             ADD_MORE,
@@ -1002,7 +1028,15 @@ def stored_evidence(*records: CountSourceRecord, **changes: Any) -> dict[str, An
 
 
 def relative_result(*, source: int = 3, observed: int = 5, provenance: Any = None) -> Any:
-    reading = observe_count(APPLES, CountBound.RELATIVE, 2, observed, ("apples",), source)
+    reading = observe_count(
+        APPLES,
+        CountBound.RELATIVE,
+        2,
+        observed,
+        ("apples",),
+        source,
+        reading=CountReading("added", 2, None, "single", False, "apples"),
+    )
     return counted_result("j", count=reading, provenance=V06 if provenance is None else provenance)
 
 
@@ -1247,12 +1281,16 @@ REAL_PROMPT = "add two more cups, the red cup on the table"
 
 
 def real_plan() -> Any:
-    return audit_count_plan(t1_ledger(REAL_PROMPT, "add two more cups"), REAL_PROMPT)
+    ledger = t1_ledger(REAL_PROMPT, "add two more cups")
+    ledger = fielded_ledger(
+        ledger, ("en",), readings={ledger.requirements[0].id: ADDED_TWO}, max_quote_characters=64
+    )
+    return audit_count_plan(ledger, REAL_PROMPT)
 
 
 def test_references_come_only_from_bound_counted_records_under_method_b() -> None:
     plan = real_plan()
-    readings = plan_readings(plan)
+    readings = model_readings(plan)
     ((requirement_id, entity),) = plan_relative_targets(plan, readings)
     assert entity == "cups"
     # Without the carried readings no count states a change, so nothing is a relative target.
@@ -1289,7 +1327,7 @@ def test_a_vlm_or_claude_reference_reads_only_its_own_counter_identity() -> None
     )
 
     plan = real_plan()
-    readings = plan_readings(plan)
+    readings = model_readings(plan)
     ((requirement_id, entity),) = plan_relative_targets(plan, readings)
     kwargs = {
         "job_id": "job-1",
@@ -1725,7 +1763,7 @@ def test_a_count_without_validated_settings_is_refused_before_any_call() -> None
             sam_executor=sam,
             evaluated_at=datetime.now(UTC),
             tags=("en",),
-            readings=plan_readings(real_plan()),
+            readings=model_readings(real_plan()),
         )
     assert sam.calls == 0
 
@@ -1798,3 +1836,7 @@ def test_support_evidence_keeps_count_records_owned_and_automatic() -> None:
         with pytest.raises(ValueError, match=message):
             replace(base, **values)
     assert SupportAssemblyEvidence.__dataclass_fields__["count_sources"].default == ()
+
+
+# The synthetic ledger builder registers explicit model fields by requirement ID.
+pytestmark = pytest.mark.usefixtures("explicit_count_models")

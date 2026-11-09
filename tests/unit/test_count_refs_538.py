@@ -75,7 +75,7 @@ PHO_ITEMS: list[Item] = [
 
 
 def _ledger(
-    raw: str, items: Sequence[Item], *, negative_entities: Sequence[str] = ()
+    raw: str, items: Sequence[Item], *, negative_positions: Sequence[int] = ()
 ) -> tuple[PromptEnvelope, RequirementLedger]:
     envelope = generation_prompt_envelope("count-refs", PromptRole.ORIGINAL, raw)
     payload = RequirementPlannerPayload.model_validate(
@@ -110,13 +110,26 @@ def _ledger(
         order_verdicts=None,
     )
     assert is_trusted_generation_ledger(ledger)
-    return envelope, stated_ledger(ledger, negative_texts=negative_entities)
+    negative_ids = tuple(
+        next(
+            requirement.id
+            for requirement in ledger.requirements
+            if requirement.kind.value == items[position][0]
+            and requirement.source.excerpt == items[position][1]
+        )
+        for position in negative_positions
+    )
+    return envelope, stated_ledger(ledger, negative_ids=negative_ids)
 
 
 def _generation(
-    raw: str, items: Sequence[Item], *, max_keywords: int = 8, negative_entities: Sequence[str] = ()
+    raw: str,
+    items: Sequence[Item],
+    *,
+    max_keywords: int = 8,
+    negative_positions: Sequence[int] = (),
 ) -> Any:
-    envelope, ledger = _ledger(raw, items, negative_entities=negative_entities)
+    envelope, ledger = _ledger(raw, items, negative_positions=negative_positions)
     return ledger, extract_generation_keywords(
         ledger,
         original=envelope,
@@ -138,7 +151,7 @@ def test_gen_vn_02_requests_the_entity_whose_count_is_vietnamese() -> None:
     ledger, result = _generation(PHO, PHO_ITEMS)
     assert result.failure is None
     assert _reasons(result) == []
-    assert _requested(result)[0] == "một bát phở bò nóng"
+    assert _requested(result)[0] == "Một bát phở bò nóng"
     assert _requested(result)[1:] == ["hành lá", "thịt tái", "chanh", "bàn gỗ", "quán vỉa hè"]
     count = next(item for item in ledger.requirements if item.kind is RequirementKind.COUNT)
     assert count.text == "Một bát"
@@ -146,12 +159,12 @@ def test_gen_vn_02_requests_the_entity_whose_count_is_vietnamese() -> None:
 
 def test_the_profile_keyword_limit_leaves_the_rest_visible() -> None:
     _, result = _generation(PHO, PHO_ITEMS, max_keywords=4)
-    assert _requested(result) == ["một bát phở bò nóng", "hành lá", "thịt tái", "chanh"]
+    assert _requested(result) == ["Một bát phở bò nóng", "hành lá", "thịt tái", "chanh"]
     assert [item.status for item in result.candidates][4:] == ["keyword_limit_exceeded"] * 2
 
 
 @pytest.mark.parametrize(
-    ("raw", "items", "gone", "kept"),
+    ("raw", "items", "gone", "kept", "negative_position"),
     [
         (
             "Một bát phở bò, không có bát sứ.",
@@ -162,7 +175,8 @@ def test_the_profile_keyword_limit_leaves_the_rest_visible() -> None:
                 ("negative", "không có bát sứ", "object_remove", [2]),
             ],
             "bát sứ",
-            "một bát phở bò",
+            "Một bát phở bò",
+            2,
         ),
         (
             "A bowl of pho, no cats.",
@@ -172,14 +186,15 @@ def test_the_profile_keyword_limit_leaves_the_rest_visible() -> None:
                 ("negative", "no cats", "object_remove", [1]),
             ],
             "cats",
-            "a bowl of pho",
+            "A bowl of pho",
+            1,
         ),
     ],
 )
 def test_a_negated_entity_is_excluded_and_its_neighbour_is_not(
-    raw: str, items: list[Item], gone: str, kept: str
+    raw: str, items: list[Item], gone: str, kept: str, negative_position: int
 ) -> None:
-    _, result = _generation(raw, items, negative_entities=(gone,))
+    _, result = _generation(raw, items, negative_positions=(negative_position,))
     assert _requested(result) == [kept]
     assert _reasons(result) == ["negated"]
     assert gone not in _requested(result)
@@ -433,7 +448,7 @@ async def test_a_job_record_names_the_negated_entity_it_did_not_request(tmp_path
     negative = denied.model_copy(update={"id": "negative-dogs", "kind": RequirementKind.NEGATIVE})
     served = stated_ledger(
         typed.model_copy(update={"requirements": (*typed.requirements, negative)}),
-        negative_texts={"zero dogs"},
+        negative_ids={denied.id, negative.id},
     )
     keywords = build_generation_keyword_set(
         served, original=original, planner_settings=PLANNER, settings=settings_.retrieval

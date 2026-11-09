@@ -50,7 +50,11 @@ def merged_plan(**overrides: Any) -> dict[str, Any]:
     """The planner reply of ``covered_reply()`` as the ``plan`` object of a merged reply."""
 
     body = json.loads(covered_reply(**overrides))
-    return {"requirements": body["requirements"], "non_visual": body["non_visual"]}
+    return {
+        "coverage_complete": body["coverage_complete"],
+        "requirements": body["requirements"],
+        "non_visual": body["non_visual"],
+    }
 
 
 def run_merged(plan: dict[str, Any], *, bound: int | None, required: bool = True) -> Any:
@@ -70,9 +74,6 @@ def candidate(content: str, bound: int | None) -> Any:
         content,
         response_sha256="0" * 64,
         max_response_bytes=65_536,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         provider_id="local",
         model_id="m",
         runtime_revision=None,
@@ -107,10 +108,28 @@ def test_a_merged_ledger_without_the_profile_flag_carries_no_record() -> None:
     # Plain v7 items (no field) under ``off`` bind as before and carry nothing.
     stripped = {
         "requirements": [
-            {k: v for k, v in item.items() if k in {"segment", "kind", "excerpt"}}
+            {
+                k: v
+                for k, v in item.items()
+                if k
+                not in {
+                    "polarity",
+                    "negation_quote",
+                    "count_basis",
+                    "count_value",
+                    "count_value_high",
+                    "count_unit",
+                    "count_quote",
+                    "count_noun_quote",
+                    "image_index",
+                    "image_index_quote",
+                    "plain_noun_phrase",
+                }
+            }
             for item in merged_plan()["requirements"]
         ],
         "non_visual": merged_plan()["non_visual"],
+        "coverage_complete": True,
     }
     off = run_merged(stripped, bound=None, required=False)
     assert off.ledger is not None and off.ledger.language_fields is None
@@ -195,9 +214,6 @@ def test_a_candidate_reply_without_fields_under_required_keeps_absent_items() ->
 def test_the_candidate_limits_refuse_a_bad_quote_bound(bound: Any) -> None:
     with pytest.raises(ValueError, match="positive integer"):
         LedgerExtractionLimits(
-            max_atomic_excerpt_units=4,
-            min_blocking_uncovered_run_units=1,
-            max_uncovered_unit_fraction=0.34,
             max_response_bytes=65_536,
             image_reference_max_quote_characters=64,
             language_fields_max_quote_characters=bound,
@@ -206,9 +222,6 @@ def test_the_candidate_limits_refuse_a_bad_quote_bound(bound: Any) -> None:
 
 def test_the_candidate_limits_default_to_off() -> None:
     limits = LedgerExtractionLimits(
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         max_response_bytes=65_536,
         image_reference_max_quote_characters=64,
     )

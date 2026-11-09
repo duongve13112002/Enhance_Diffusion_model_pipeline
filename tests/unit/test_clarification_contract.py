@@ -183,7 +183,8 @@ def test_the_merged_plan_accepts_a_clarification_and_refuses_a_bad_one() -> None
     def plan_with(clarification: object) -> dict[str, Any]:
         payload = json.loads(json.dumps(base))
         payload["plan"] = {
-            "requirements": [ENTITY],
+            "requirements": [{**ENTITY, "atomic": True}],
+            "coverage_complete": True,
             "non_visual": [{"segment": 0, "excerpt": "Cho"}],
             "clarification": clarification,
         }
@@ -223,9 +224,9 @@ def test_the_prompt_text_asks_for_a_question_only_when_truly_unclear() -> None:
     prompt = (Path(__file__).resolve().parents[2] / "prompts/vlm/requirement-planner.md").read_text(
         encoding="utf-8"
     )
-    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V22"
-    assert prompt.startswith("# REQUIREMENT_LEDGER_V22")
-    assert "clarification" in prompt and "requirement-planner-wire-v7" in prompt
+    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V27"
+    assert prompt.startswith("# REQUIREMENT_LEDGER_V27")
+    assert "clarification" in prompt and "wire v13" in prompt
 
 
 def seeded(project_tmp: Path, job_id: str = "clar-job"):  # type: ignore[no-untyped-def]

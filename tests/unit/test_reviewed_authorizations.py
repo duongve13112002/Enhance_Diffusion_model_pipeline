@@ -305,8 +305,25 @@ def test_stored_review_legacy_version_never_resolves(ledger_version) -> None:
     store, registry, authorization, raw = _stored_review_probe()
     if ledger_version == "v1":
         raw["ledger"]["contract_version"] = "1"
-        raw["ledger"].pop("coverage_verdict")
-        raw["ledger"].pop("upgraded_from_version")
+        for key in (
+            "coverage_verdict",
+            "model_coverage_complete",
+            "upgraded_from_version",
+            "planner_payload_version",
+            "reviewed_proposal_sha256",
+            "clarification",
+            "unbound_text_items",
+            "folded_fragments",
+            "edit_job",
+            "language_fields",
+        ):
+            raw["ledger"].pop(key, None)
+        for item in raw["ledger"]["requirements"]:
+            for key in ("binding_evidence", "change_kind", "model_atomic"):
+                item.pop(key, None)
+        from image_correction.requirement_ledger import RequirementLedger
+
+        assert RequirementLedger.model_validate(raw["ledger"]).upgraded_from_version == "1"
     else:
         raw["ledger"]["upgraded_from_version"] = "1"
         raw["ledger"]["coverage_verdict"] = "needs_review"

@@ -54,7 +54,16 @@ def _request(
     return build_generation_verification_request(
         job_id="job-plumbing",
         candidate=generation_candidate(0),
-        ledger=fielded_ledger(ledger, overrides={count: reading}),
+        ledger=fielded_ledger(
+            ledger,
+            ("en",),
+            readings={
+                item.id: reading
+                for item in ledger.requirements
+                if item.kind is RequirementKind.COUNT
+            },
+            max_quote_characters=64,
+        ),
         original_prompt=prompt,
         references=(),
         planner_provider_id="qwen",

@@ -30,6 +30,7 @@ from image_correction.correction_jobs import CorrectionJobState
 from image_correction.correction_review_operator import OperatorReviewError
 from image_correction.count_removal import CountSelectionOutcome
 from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
+from image_correction.language_fields import attach_language_record, ledger_count_readings
 from image_correction.masking import combine_masks
 from image_correction.observation_audit import assemble_audit_plan
 from image_correction.requirement_ledger import (
@@ -51,7 +52,10 @@ from image_correction.support_assembly import (
     assemble_correction_pipeline_input,
 )
 from image_correction.support_preview import FrozenSupportPreview
-from tests.support.field_readings import plan_oracle_readings  # noqa: F401  (a fixture)
+from tests.support.count_model_context import (  # noqa: F401
+    explicit_count_models,
+    remember_model_ledger,
+)
 from tests.unit.test_automatic_mint import automatic_fixture, routes_of
 from tests.unit.test_count_removal import COUNTED, PLATES, SIDE
 from tests.unit.test_count_removal_pairs import COUNT_REGION, PLATES_REGION, UniqueSam
@@ -70,35 +74,42 @@ PAIR_ITEMS = (
 )
 SINGLE_PROMPT = "two cups, cup on table"
 SINGLE_ITEMS = (("count", "two cups"), ("entity", "cups"), ("relation", "cup on table"))
-pytestmark = pytest.mark.usefixtures("plan_oracle_readings")
+pytestmark = pytest.mark.usefixtures("explicit_count_models")
 # UniqueSam reports three one-pixel instances per query; each removal keeps a different one.
 PICKS = {COUNT_REGION: "c0-0", PLATES_REGION: "c1-1"}
-# test-only: the synthetic fixture's atomic-excerpt limit (the planner double and its ledger agree).
-ATOMIC_UNITS = 4
 
 
-def planner_reply(envelope: Any, items: tuple[tuple[str, str], ...]) -> dict[str, Any]:
+def planner_reply(
+    envelope: Any, items: tuple[tuple[str, str], ...], declarations: dict[int, dict[str, Any]]
+) -> dict[str, Any]:
     segments = planner_segments(envelope)
     return {
-        "contract_version": "2",
+        "contract_version": "3",
+        "coverage_complete": True,
+        "language": ["en"],
         "stage": "requirement_planning",
         "requirements": [
             {
                 "segment": next(item.index for item in segments if excerpt in item.text),
                 "kind": kind,
                 "excerpt": excerpt,
+                "atomic": True,
+                "polarity": "affirmative",
+                **declarations[index],
             }
-            for kind, excerpt in items
+            for index, (kind, excerpt) in enumerate(items)
         ],
     }
 
 
-def scripted_planner(items: tuple[tuple[str, str], ...]) -> type:
+def scripted_planner(
+    items: tuple[tuple[str, str], ...], declarations: dict[int, dict[str, Any]]
+) -> type:
     """A labelled Qwen planner double: the typed requirements the fixture prompt reads as."""
 
     class ScriptedQwenPlanner(UnusedQwenProvider):
         async def complete(self, *, invocation: Any, **_kwargs: Any) -> PlannerProviderCompletion:
-            content = json.dumps(planner_reply(invocation.original_prompt, items))
+            content = json.dumps(planner_reply(invocation.original_prompt, items, declarations))
             return PlannerProviderCompletion(
                 provider_id=self.descriptor.provider_id,
                 model_id=self.descriptor.model_id,
@@ -150,6 +161,32 @@ async def counted_harness(
     original_request = fork_module.request
     prompt = PAIR_PROMPT if pair else SINGLE_PROMPT
     items = PAIR_ITEMS if pair else SINGLE_ITEMS
+    declarations = {
+        0: {
+            "depends_on": [1],
+            "count_basis": "total",
+            "count_value": 2,
+            "count_unit": "single",
+            "count_quote": "two cups",
+            "count_noun_quote": "cups",
+        },
+        1: {"plain_noun_phrase": True},
+    }
+    if pair:
+        declarations |= {
+            2: {
+                "depends_on": [3],
+                "count_basis": "total",
+                "count_value": 2,
+                "count_unit": "single",
+                "count_quote": "two plates",
+                "count_noun_quote": "plates",
+            },
+            3: {"plain_noun_phrase": True},
+            4: {"depends_on": [1]},
+        }
+    else:
+        declarations[2] = {"depends_on": [1]}
 
     def prompted(source: bytes) -> Any:
         return original_request(source).model_copy(update={"original_prompt": prompt})
@@ -160,23 +197,36 @@ async def counted_harness(
         else scripted_plan_auditor((WRONG, SAT, SAT), {0: COUNTED})
     )
 
-    def planner_ledger(envelope: Any, *, max_atomic_excerpt_units: int) -> Any:
-        # The fake Qwen transport replays this ledger's plan; it must be the planner's own.
-        return ledger_from_planner_payload(
-            edit_instruction=False,
+    def planner_ledger(envelope: Any, enhanced: Any = None) -> Any:
+        payload = RequirementPlannerPayload.model_validate(
+            planner_reply(envelope, items, declarations)
+        )
+        ledger = ledger_from_planner_payload(
             original=envelope,
-            enhanced=None,
-            payload=RequirementPlannerPayload.model_validate(planner_reply(envelope, items)),
+            enhanced=enhanced,
+            payload=payload,
             extraction_method=ExtractionMethod.LOCAL,
             provider_id="qwen-requirement-planner",
             attempts=(),
+            edit_instruction=False,
             order_verdicts=None,
         )
+        ledger = attach_language_record(ledger, payload, envelope, max_quote_characters=64)
+        remember_model_ledger(ledger)
+        return ledger
 
     monkeypatch.setattr(fork_module, "request", prompted)
-    monkeypatch.setattr(runtime_tests, "UnusedQwenProvider", scripted_planner(items))
-    monkeypatch.setattr(fork_module, "build_structured_requirement_ledger", planner_ledger)
+    monkeypatch.setattr(runtime_tests, "UnusedQwenProvider", scripted_planner(items, declarations))
+    monkeypatch.setattr(fork_module, "annotated_model_ledger", planner_ledger)
     monkeypatch.setattr(fork_module, "ScriptedAuditor", auditor)
+    original_planner_factory = runtime_tests.make_requirement_planner_service
+
+    def configured_planner(**kwargs: Any) -> Any:
+        return original_planner_factory(
+            language_fields_mode="required", language_fields_max_quote_characters=64, **kwargs
+        )
+
+    monkeypatch.setattr(runtime_tests, "make_requirement_planner_service", configured_planner)
     chain = (FLUX, ROUTE)
     automatic_fixture(monkeypatch, chain=chain)
     automatic_resolved = fork_module._planned_parent.__globals__["_resolved"]
@@ -186,10 +236,20 @@ async def counted_harness(
             mode="python"
         )
         payload["correction"]["review"]["automatic_count_removal"] = ON.model_dump()
+        payload["requirement_planner"]["language_fields"]["mode"] = "required"
         return resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
 
     monkeypatch.setitem(fork_module._planned_parent.__globals__, "_resolved", counted_resolved)
     h = await fork_module._planned_parent(project_tmp, project_root, monkeypatch)
+    carried = ledger_count_readings(h.ledger)
+    assert [(reading.value, reading.noun) for reading in carried.values()] == (
+        [(2, "cups"), (2, "plates")] if pair else [(2, "cups")]
+    )
+    assert [
+        region.get("target_quotes")
+        for region in h.plan_payload["regions"]
+        if region.get("selection") == "count"
+    ] == ([["cups"], ["plates"]] if pair else [["cups"]])
     capability_id = h.composition.route_capability_ids[ROUTE]
     h.composition = replace(
         h.composition,

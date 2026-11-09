@@ -1660,6 +1660,7 @@ def trial_request(
             value_high=reading.value_high,
             unit=reading.unit,  # type: ignore[arg-type]
             digit_bound=reading.digit_bound,
+            noun_quote=reading.noun,
         )
     )
     return VisualVerificationRequest(

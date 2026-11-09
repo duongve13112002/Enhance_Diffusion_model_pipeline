@@ -449,6 +449,7 @@ def test_explicit_auto_planning_exit_integrates_and_legacy_counter_refuses(
         kwargs["resolved"].settings.editor = SimpleNamespace(
             route_uses_cloud_boundary=lambda service: False
         )
+        kwargs["resolved"].settings.requirement_planner = None
         return real_run(**kwargs)
 
     monkeypatch.setattr(harness, "run_reference_passes", wrapped)

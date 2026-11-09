@@ -1677,7 +1677,9 @@ def _resolve_planner_reply(
             end,
             True,
             explicit_dependencies=explicit,
-            binding_evidence="explicit_no_inference" if explicit is not None else None,
+            binding_evidence="explicit_no_inference"
+            if explicit is not None and item.kind in _DEPENDENT_KINDS
+            else None,
             change_kind=change,
             requested_edit=requested_edit,
             edit_command=edit_command,
@@ -2203,9 +2205,7 @@ def _model_command_carried(
         if order_verdicts.response_sha256 is None or verdict is None or verdict.role != "order":
             return False
         entities = {
-            (item.start, item.end)
-            for item in requirements
-            if item.kind is RequirementKind.ENTITY and item.segment.index == command.segment.index
+            (item.start, item.end) for item in requirements if item.kind is RequirementKind.ENTITY
         }
         if not set(verdict.taken) <= entities:
             return False

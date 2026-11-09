@@ -3,7 +3,7 @@
 """T-LANG-MODEL-FIRST G2: counts typed from the model's checked reading, not from words.
 
 The text of every case below is data in several languages; the code under test reads none of it
-(only decimal and Han numerals, by Unicode numeric value). Labelled double: the reply's
+(including numerals, numeric names and mixed scripts). Labelled double: the reply's
 ``(form, number)`` stands for the verifier's independent reading of the same requirement text.
 """
 
@@ -180,7 +180,9 @@ def test_property_typed_means_the_reply_form_and_number_are_the_readings(
 
 
 def test_the_wire_requires_fields_for_a_reading_and_a_count_row() -> None:
-    wire = VerificationCountReading(basis="total", value=3, unit="single", digit_bound=True)
+    wire = VerificationCountReading(
+        basis="total", value=3, unit="single", digit_bound=True, noun_quote="cats"
+    )
     ok = VerificationRequirementInput(
         requirement_id="r1",
         kind=RequirementKind.COUNT,

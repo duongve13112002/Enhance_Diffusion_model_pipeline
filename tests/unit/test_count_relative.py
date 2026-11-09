@@ -2,7 +2,7 @@
 
 A removal or addition of the bound entity ("remove one of the cups", "add two more mugs")
 names no total, so its item also reads the SOURCE count M in the same call. The application
-reads the change from the text; a pass needs a typed SOURCE count and a candidate count
+executes the model's checked change; a pass needs a typed SOURCE count and a candidate count
 equal to M + change. CPU only: every reply here is a hand-written labelled double.
 """
 
@@ -46,12 +46,15 @@ from image_correction.visual_verifier import (
     VerificationRequirementInput,
     VisualVerificationRequest,
 )
+from tests.support.count_model_context import (
+    count_bindings,
+    explicit_count_models,  # noqa: F401
+)
 from tests.support.field_readings import (
     application_change,
     attested_change,
     attested_total,
     bare,
-    count_bindings,
     count_check_status,
     fielded_binding,
     observe_count,
@@ -67,6 +70,8 @@ SAT = RequirementStatus.SATISFIED
 UNV = RequirementStatus.UNVERIFIABLE
 CUPS = ("cups",)
 REMOVE = "Remove one of the cups"
+REMOVED_ONE = CountReading("removed", 1, None, "single", False, "cups")
+ADDED_TWO = CountReading("added", 2, None, "single", False, "cups")
 RELATIVE_FORM = "more or fewer than in SOURCE"
 
 # The per-language removal and addition grammar tables and their tests are gone with the grammar
@@ -82,7 +87,7 @@ REFUSED = [
 def test_a_text_without_one_typed_change_of_the_bound_noun_is_refused(
     attack: str, text: str, entity: str
 ) -> None:
-    assert application_change(text, (entity,)) is None, attack
+    assert application_change(text, (entity,), reading=None) is None, attack
 
 
 @pytest.mark.parametrize("text", ["remove one of the cups", "add two more cups"])
@@ -94,7 +99,7 @@ def test_a_change_text_never_reads_as_a_total(text: str) -> None:
 
 @pytest.mark.parametrize("entities", [(), ("cups", "mugs")])
 def test_a_change_needs_exactly_one_bound_subject(entities: tuple[str, ...]) -> None:
-    assert application_change(REMOVE, entities) is None
+    assert application_change(REMOVE, entities, reading=None) is None
 
 
 @pytest.mark.parametrize(
@@ -122,23 +127,26 @@ def test_the_target_is_source_plus_change_in_range(
 def relative(
     text: str = REMOVE,
     *,
+    reading: CountReading | None,
     requested: int | None = 1,
     observed: int | None = 2,
     source: int | None = 3,
     entities: tuple[str, ...] = CUPS,
 ) -> CountObservation:
-    return observe_count(text, CountBound.RELATIVE, requested, observed, entities, source)
+    return observe_count(
+        text, CountBound.RELATIVE, requested, observed, entities, source, reading=reading
+    )
 
 
 def test_a_typed_relative_reading_shows_source_minus_k() -> None:
-    record = relative()
+    record = relative(reading=REMOVED_ONE)
     assert (record.typed, record.source, record.change) == (True, 3, -1)
     assert record.direction is CountDirection.MATCH
-    assert count_check_status(SAT, REMOVE, record, CUPS) is SAT
-    assert attested_change(REMOVE, record, CUPS) == -1
-    added = relative("add two more cups", requested=2, observed=5)
+    assert count_check_status(SAT, REMOVE, record, CUPS, reading=REMOVED_ONE) is SAT
+    assert attested_change(REMOVE, record, CUPS, reading=REMOVED_ONE) == -1
+    added = relative("add two more cups", requested=2, observed=5, reading=ADDED_TWO)
     assert (added.typed, added.change) == (True, 2)
-    assert attested_change("add two more cups", added, CUPS) == 2
+    assert attested_change("add two more cups", added, CUPS, reading=ADDED_TWO) == 2
 
 
 @pytest.mark.parametrize(
@@ -150,28 +158,32 @@ def test_a_typed_relative_reading_shows_source_minus_k() -> None:
         ("reply states no k", {"requested": None}),
         ("candidate is not M - k", {"observed": 3}),
         ("candidate count unknown", {"observed": None}),
-        ("unbound entity", {"entities": ()}),
-        ("change text unread", {"entities": ("mugs",)}),
+        ("missing model reading", {"reading": None}),
+        (
+            "unbound model noun",
+            {"reading": CountReading("removed", 1, None, "single", False, "mugs")},
+        ),
     ],
 )
 def test_a_relative_reading_short_of_the_typed_target_is_unverifiable(
     case: str, changes: dict[str, Any]
 ) -> None:
     entities = changes.get("entities", CUPS)
-    record = relative(**changes)
-    assert count_check_status(SAT, REMOVE, record, entities) is UNV, case
-    assert attested_change(REMOVE, record, entities) is None, case
+    model_reading = changes.pop("reading", REMOVED_ONE)
+    record = relative(reading=model_reading, **changes)
+    assert count_check_status(SAT, REMOVE, record, entities, reading=model_reading) is UNV, case
+    assert attested_change(REMOVE, record, entities, reading=model_reading) is None, case
 
 
 def test_a_total_form_on_a_change_text_is_untyped() -> None:
     # I1: the reply cannot turn "remove one" into "exactly 2".
-    record = observe_count(REMOVE, CountBound.EXACT, 2, 2, CUPS)
+    record = observe_count(REMOVE, CountBound.EXACT, 2, 2, CUPS, reading=REMOVED_ONE)
     assert not record.typed
-    assert count_check_status(SAT, REMOVE, record, CUPS) is UNV
+    assert count_check_status(SAT, REMOVE, record, CUPS, reading=REMOVED_ONE) is UNV
 
 
 def test_a_forged_record_cannot_lift_a_relative_check() -> None:
-    record = relative()
+    record = relative(reading=REMOVED_ONE)
     for update in (
         {"change": -2},
         {"source": None},
@@ -180,14 +192,14 @@ def test_a_forged_record_cannot_lift_a_relative_check() -> None:
         {"source": None, "observed": None},
     ):
         forged = record.model_copy(update=update)
-        assert count_check_status(SAT, REMOVE, forged, CUPS) is UNV, update
-        assert attested_change(REMOVE, forged, CUPS) is None, update
+        assert count_check_status(SAT, REMOVE, forged, CUPS, reading=REMOVED_ONE) is UNV, update
+        assert attested_change(REMOVE, forged, CUPS, reading=REMOVED_ONE) is None, update
     # M = 2 minus one is 1, which a bool compares equal to; the record is attested until forged.
-    two = relative(observed=1, source=2)
-    assert attested_change(REMOVE, two, CUPS) == -1
+    two = relative(observed=1, source=2, reading=REMOVED_ONE)
+    assert attested_change(REMOVE, two, CUPS, reading=REMOVED_ONE) == -1
     forged = two.model_copy(update={"observed": True})
-    assert count_check_status(SAT, REMOVE, forged, CUPS) is UNV
-    assert attested_change(REMOVE, forged, CUPS) is None
+    assert count_check_status(SAT, REMOVE, forged, CUPS, reading=REMOVED_ONE) is UNV
+    assert attested_change(REMOVE, forged, CUPS, reading=REMOVED_ONE) is None
 
 
 @pytest.mark.parametrize(
@@ -220,11 +232,13 @@ def test_the_record_refuses_an_inconsistent_relative_reading(
 
 
 def test_a_satisfied_check_needs_a_typed_relative_match() -> None:
-    untyped = relative(source=None)
+    untyped = relative(source=None, reading=REMOVED_ONE)
     assert untyped.direction is CountDirection.UNKNOWN
     with pytest.raises(ValidationError, match="count"):
         RequirementCheck(requirement_id="q1", status=SAT, evidence="Two cups.", count=untyped)
-    RequirementCheck(requirement_id="q1", status=SAT, evidence="Two cups.", count=relative())
+    RequirementCheck(
+        requirement_id="q1", status=SAT, evidence="Two cups.", count=relative(reading=REMOVED_ONE)
+    )
 
 
 TEXTS = (
@@ -275,9 +289,13 @@ def test_property_a_relative_pass_shows_typed_source_plus_the_read_change(
         source=source,
         change=change,
     )
-    passed = form is CountBound.RELATIVE and count_check_status(SAT, text, record, entities) is SAT
-    if passed or attested_change(text, record, entities) is not None:
-        read = application_change(text, entities)
+    # The model declaration is independent of the generated prose and forged record.
+    passed = (
+        form is CountBound.RELATIVE
+        and count_check_status(SAT, text, record, entities, reading=REMOVED_ONE) is SAT
+    )
+    if passed or attested_change(text, record, entities, reading=REMOVED_ONE) is not None:
+        read = application_change(text, entities, reading=REMOVED_ONE)
         assert read is not None and record.typed
         assert type(record.source) is int and type(record.observed) is int
         assert record.source >= 0 and record.observed == record.source + read >= 0
@@ -290,14 +308,20 @@ def test_property_a_relative_pass_shows_typed_source_plus_the_read_change(
     observed=st.one_of(st.none(), st.integers(0, COUNT_VALUE_MAX)),
     source=st.one_of(st.none(), st.integers(0, COUNT_VALUE_MAX)),
 )
-def test_property_no_count_is_typed_without_a_bound_entity(
+def test_property_no_count_is_typed_without_a_model_noun(
     text: str, form: CountBound, requested: Any, observed: Any, source: Any
 ) -> None:
     record = observe_count(
-        text, form, requested, observed, (), source if form is CountBound.RELATIVE else None
+        text,
+        form,
+        requested,
+        observed,
+        (),
+        source if form is CountBound.RELATIVE else None,
+        reading=CountReading("total", 2, None, "single", False, None),
     )
     assert not record.typed
-    assert count_check_status(SAT, text, record, ()) is not SAT
+    assert count_check_status(SAT, text, record, (), reading=None) is not SAT
 
 
 IDS = ("q0", "q1", "q2")
@@ -316,6 +340,7 @@ _region = st.fixed_dictionaries(
         "selection": st.sampled_from((None, "count", "one")),
         "sam_text": st.sampled_from((None, "cups", "mugs")),
         "selection_count": st.sampled_from((None, 1, 2)),
+        "target_quotes": st.sampled_from((None, ["cups"], ["mugs"])),
     }
 )
 _edit = st.fixed_dictionaries(
@@ -336,7 +361,15 @@ PLANS = st.fixed_dictionaries(
 
 T2_STORED: dict[str, Any] = {
     "requirements": [{"id": "q1", "kind": "attribute", "text": REMOVE, "depends_on": []}],
-    "regions": [{"id": "r1", "selection": "count", "sam_text": "cups", "selection_count": 1}],
+    "regions": [
+        {
+            "id": "r1",
+            "selection": "count",
+            "sam_text": "cups",
+            "selection_count": 1,
+            "target_quotes": ["cups"],
+        }
+    ],
     "edits": [{"operation": "remove", "region_ids": ["r1"], "requirement_ids": ["q1"]}],
 }
 ADD_STORED: dict[str, Any] = {
@@ -355,11 +388,15 @@ TWO_REGIONS: dict[str, Any] = {
 
 
 def test_the_stored_plan_binds_t2_and_a_relative_count_but_not_two_regions() -> None:
-    assert bare(stored_count_bindings(T2_STORED)) == {"q1": CountBinding(CUPS, True, 1, "r1")}
-    assert bare(stored_count_bindings(ADD_STORED)) == {"q1": CountBinding(CUPS, True)}
-    assert stored_count_bindings(TWO_REGIONS) == {}
+    assert bare(stored_count_bindings(T2_STORED, {"q1": REMOVED_ONE})) == {
+        "q1": CountBinding(CUPS, True, 1, "r1")
+    }
+    assert bare(stored_count_bindings(ADD_STORED, {"q1": ADDED_TWO})) == {
+        "q1": CountBinding(CUPS, True)
+    }
+    assert stored_count_bindings(TWO_REGIONS, {"q1": REMOVED_ONE}) == {}
     shared = {**T2_STORED, "edits": [{**T2_STORED["edits"][0], "requirement_ids": ["q1", "q2"]}]}
-    assert stored_count_bindings(shared) == {}
+    assert stored_count_bindings(shared, {"q1": REMOVED_ONE}) == {}
 
 
 @given(plan=PLANS)
@@ -369,15 +406,22 @@ def test_the_stored_plan_binds_t2_and_a_relative_count_but_not_two_regions() -> 
 def test_property_every_binding_comes_from_plan_ids(plan: dict[str, Any]) -> None:
     requirements = {item["id"]: item for item in plan["requirements"]}
     entities = {key: item["text"] for key, item in requirements.items() if item["kind"] == "entity"}
-    for key, binding in stored_count_bindings(plan).items():
+    # ID-keyed synthetic declarations, independent of prose. Unknown/mismatched nouns refuse.
+    readings = dict.fromkeys(requirements, REMOVED_ONE)
+    for key, binding in stored_count_bindings(plan, readings).items():
         item = requirements[key]
         if item["kind"] == "count":
             # A COUNT is bound to the ENTITY items it depends on, never to free text.
             assert item["depends_on"]
-            assert binding.entities == tuple(entities[target] for target in item["depends_on"])
+            assert all(target in entities for target in item["depends_on"])
+            participants = tuple(entities[target] for target in item["depends_on"])
+            assert binding.entities == (
+                (readings[key].noun,) if len(participants) == 1 else participants
+            )
             assert binding.removed is None
             assert binding.source is (
-                application_change(item["text"], binding.entities) is not None
+                application_change(item["text"], binding.entities, reading=readings[key])
+                is not None
             )
             continue
         # A T2 item is bound by exactly one count region whose one REMOVE edit names it alone.
@@ -394,7 +438,7 @@ def test_property_every_binding_comes_from_plan_ids(plan: dict[str, Any]) -> Non
                 if region["id"] in edit["region_ids"]
             ]
             == [("remove", [key])]
-            and application_change(item["text"], (region["sam_text"],))
+            and application_change(item["text"], (region["sam_text"],), reading=readings[key])
             == -region["selection_count"]
         ]
         assert len(binders) == 1
@@ -486,10 +530,13 @@ def test_property_a_t2_pass_shows_the_stored_m_minus_k(
     # F-A4-1: a pass implies verifier M == stored M == candidate count + k, for the bound
     # requirement, region and k only; every such reading passes.
     text = f"remove {REMOVE_WORDS[text_k]} of the cups"
-    binding = CountBinding(CUPS, True, k, "r1")
+    model_reading = CountReading("removed", text_k, None, "single", False, "cups")
+    binding = CountBinding(CUPS, True, k, "r1", fields=True, reading=model_reading)
     evidence = stored_selection(candidates, stored_k, requirement_id, region_id)
     stored = stored_removal_source(evidence, "q1", binding)
-    reading = observe_count(text, CountBound.RELATIVE, text_k, observed, CUPS, source)
+    reading = observe_count(
+        text, CountBound.RELATIVE, text_k, observed, CUPS, source, reading=model_reading
+    )
     passed = removal_attested(text, reading, binding, stored)
     if passed:
         assert source == stored == candidates
@@ -732,7 +779,7 @@ def edit_request(*rows: VerificationRequirementInput) -> VisualVerificationReque
 
 @pytest.mark.asyncio
 async def test_a_live_edit_call_asks_the_source_count_and_records_v06() -> None:
-    binding = fielded_binding(CountBinding(CUPS, True, 1), REMOVE)
+    binding = fielded_binding(CountBinding(CUPS, True, 1, fields=True, reading=REMOVED_ONE), REMOVE)
     row = VerificationRequirementInput(
         requirement_id="q1",
         kind=RequirementKind.ATTRIBUTE,
@@ -757,3 +804,7 @@ async def test_a_live_edit_call_asks_the_source_count_and_records_v06() -> None:
     (check,) = report.payload.checks
     assert check.status is SAT
     assert check.count is not None and (check.count.source, check.count.change) == (3, -1)
+
+
+# The synthetic ledger builder registers explicit model fields by requirement ID.
+pytestmark = pytest.mark.usefixtures("explicit_count_models")

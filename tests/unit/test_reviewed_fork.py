@@ -282,7 +282,7 @@ async def _planned_parent(
         if receipt is not None:
             receipt_path = root / receipt.response_artifact_relative_path
     else:
-        assert planned.state is CorrectionJobState.NEEDS_REVIEW
+        assert planned.state is CorrectionJobState.NEEDS_REVIEW, planned.reason_code
         evidence = next(i for i in records if i.kind is CorrectionArtifactKind.PLANNING_EVIDENCE)
         assert isinstance(outcome.ledger, RequirementLedger)
         ledger = outcome.ledger

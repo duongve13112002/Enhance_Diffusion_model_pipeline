@@ -152,28 +152,27 @@ def make_service(
     )
 
 
-def word_reply(user_text: str, corrupt: Any = None) -> str:
-    """Answer with one entity per word, copied exactly from the rendered segments."""
+def entity_reply(excerpts: tuple[tuple[int, str], ...], corrupt: Any = None) -> str:
+    """Serialize explicitly authored synthetic entities; never interpret the request."""
 
-    requirements: list[dict[str, Any]] = []
-    for segment in json.loads(user_text)["segments"]:
-        for word in segment["text"].split():
-            excerpt = word.strip(".,;:!?")
-            if excerpt:
-                requirements.append(
-                    {"segment": segment["segment"], "kind": "entity", "excerpt": excerpt}
-                )
+    requirements = [
+        {"segment": segment, "kind": "entity", "excerpt": excerpt, "atomic": True}
+        for segment, excerpt in excerpts
+    ]
     if corrupt is not None:
         requirements = corrupt(requirements)
-    return json.dumps({"contract_version": "3", "requirements": requirements})
+    return json.dumps(
+        {"contract_version": "3", "coverage_complete": True, "requirements": requirements}
+    )
 
 
 class EchoProvider:
-    """Labelled double: replies from the rendered prompt and records what it was given."""
+    """Labelled wire double with caller-authored obligations; records the request."""
 
-    def __init__(self, *, corrupt: Any = None) -> None:
+    def __init__(self, excerpts: tuple[tuple[int, str], ...], *, corrupt: Any = None) -> None:
         self.descriptor = descriptor(PlannerProviderKind.LOCAL)
         self.corrupt = corrupt
+        self.excerpts = excerpts
         self.calls: list[tuple[PlannerAttemptKind, bool, bool]] = []
         self.original_texts: list[str] = []
 
@@ -184,7 +183,7 @@ class EchoProvider:
             (kwargs["attempt"], prompt.include_source_image, invocation.source_image is not None)
         )
         self.original_texts.append(invocation.original_prompt.raw_content)
-        content = word_reply(prompt.user_text, self.corrupt)
+        content = entity_reply(self.excerpts, self.corrupt)
         return PlannerProviderCompletion(
             provider_id=self.descriptor.provider_id,
             model_id=self.descriptor.model_id,
@@ -275,7 +274,7 @@ def test_text_only_render_property(raw: str) -> None:
 def test_service_refuses_include_source_image_without_image(
     include: bool, has_image: bool, raw: str
 ) -> None:
-    provider = EchoProvider()
+    provider = EchoProvider(((0, raw),))
     service = make_service(provider, include_source_image=include)
     work = text_only_invocation(raw)
     if has_image:
@@ -305,7 +304,7 @@ def test_missing_image_error_survives_copy_and_pickle() -> None:
 
 
 def test_facade_refuses_a_service_that_shows_source() -> None:
-    provider = EchoProvider()
+    provider = EchoProvider(((0, PROSE),))
     service = make_service(provider, include_source_image=True)
     with pytest.raises(PlannerSourceImageMissingError):
         run(
@@ -317,7 +316,7 @@ def test_facade_refuses_a_service_that_shows_source() -> None:
 
 
 def test_plan_generation_prompt_makes_one_service_call(monkeypatch: pytest.MonkeyPatch) -> None:
-    provider = EchoProvider()
+    provider = EchoProvider(((0, PROSE),))
     service = make_service(provider)
     real_plan = service.plan
     seen: list[RequirementPlanningInvocation] = []
@@ -351,9 +350,9 @@ TAGS = "entity:fox, attribute:red"
 @pytest.mark.parametrize("raw", [TAGS, "fox, red, snow", '{"subject": "a red fox"}'])
 def test_a_structured_style_prompt_goes_through_the_planner_for_generation(raw: str) -> None:
     """Decision 247 (R-244): no planner-less shortcut, so the ledger names a planner identity
-    and the job can pass. The same prompt takes the code-owned parser in correction."""
+    and the job can pass. Correction also requires the configured model reading."""
 
-    provider = EchoProvider()
+    provider = EchoProvider(((0, raw),))
     ledger = run(
         plan_generation_prompt(
             make_service(provider), request_id="gen-1", original_prompt=raw, allow_cloud=False
@@ -363,11 +362,9 @@ def test_a_structured_style_prompt_goes_through_the_planner_for_generation(raw: 
     assert ledger.planner_attempts, "a structured shortcut ledger records no model attempt"
     assert ledger.planner_attempts[0].provider_id == provider.descriptor.provider_id
     assert ledger.original_prompt_sha256 == hashlib.sha256(raw.encode()).hexdigest()
-    # Correction still binds typed tags without a model call (nothing changed for it).
-    shortcut = EchoProvider()
+    shortcut = EchoProvider(((0, raw),))
     result = run(make_service(shortcut).plan(text_only_invocation(raw)))
-    if raw == TAGS:
-        assert shortcut.calls == [] and result.ledger.planner_attempts == ()
+    assert shortcut.calls and result.ledger.planner_attempts
 
 
 def test_the_generation_envelope_has_the_identity_of_the_routed_one_but_no_declared_format() -> (
@@ -383,7 +380,7 @@ def test_the_generation_envelope_has_the_identity_of_the_routed_one_but_no_decla
 
 
 def test_plan_generation_prompt_argument_contracts() -> None:
-    service = make_service(EchoProvider())
+    service = make_service(EchoProvider(((0, PROSE),)))
     good: dict[str, Any] = {"request_id": "gen-1", "original_prompt": PROSE, "allow_cloud": False}
     with pytest.raises(TypeError):
         run(plan_generation_prompt(cast(Any, object()), **good))
@@ -431,7 +428,7 @@ def test_plan_generation_prompt_rejects_unbound_ledger() -> None:
     for mode in ("other_id", "other_text", "enhanced_identity"):
         service = make_requirement_planner_service(
             Substituting,
-            qwen=EchoProvider(),
+            qwen=EchoProvider(((0, PROSE),)),
             include_source_image=False,
             primary_repair_attempts=0,
             max_attempts=4,
@@ -451,23 +448,24 @@ def test_planner_evidence_records_outcomes_and_codes_but_no_text() -> None:
     secret = "private prompt words"
     ledger = run(
         plan_generation_prompt(
-            make_service(EchoProvider()),
+            make_service(EchoProvider(((0, PROSE),))),
             request_id="gen-1",
             original_prompt=PROSE,
             allow_cloud=False,
         )
     )
     digest = "a" * 64
-    # One excerpt the prompt does not contain plus a catch-all: blocking, one unmatched excerpt.
+    # One unbound excerpt plus model-declared complete/atomic coverage: one binding refusal.
     analysis = analyse_planner_reply(
         envelope(PROSE),
         RequirementPlannerPayload.model_validate(
             {
-                "contract_version": "2",
+                "contract_version": "3",
+                "coverage_complete": True,
                 "stage": "requirement_planning",
                 "requirements": [
-                    {"segment": 0, "kind": "entity", "excerpt": "blue collar"},
-                    {"segment": 0, "kind": "global", "excerpt": PROSE},
+                    {"segment": 0, "kind": "entity", "excerpt": "blue collar", "atomic": True},
+                    {"segment": 0, "kind": "global", "excerpt": PROSE, "atomic": True},
                 ],
             }
         ),
@@ -525,7 +523,7 @@ def test_planner_evidence_records_outcomes_and_codes_but_no_text() -> None:
 def test_planner_evidence_is_bounded() -> None:
     ledger = run(
         plan_generation_prompt(
-            make_service(EchoProvider()),
+            make_service(EchoProvider(((0, PROSE),))),
             request_id="gen-1",
             original_prompt=PROSE,
             allow_cloud=False,
@@ -551,7 +549,7 @@ def test_planner_evidence_is_bounded() -> None:
 
 def test_crlf_prompt_bytes_are_bound_unchanged() -> None:
     raw = "A red fox.\r\nWith two tails."
-    provider = EchoProvider()
+    provider = EchoProvider(((0, "A red fox."), (1, "With two tails.")))
     ledger = run(
         plan_generation_prompt(
             make_service(provider), request_id="gen-1", original_prompt=raw, allow_cloud=False
@@ -597,7 +595,7 @@ def test_provider_exception_releases_slot_and_queue() -> None:
                 raise RuntimeError("unexpected provider bug")
             return await super().complete(**kwargs)
 
-    service = make_service(Exploding(), max_concurrency=1, max_queue_size=0)
+    service = make_service(Exploding(((0, PROSE),)), max_concurrency=1, max_queue_size=0)
 
     async def scenario() -> None:
         with pytest.raises(RuntimeError, match="unexpected provider bug"):
@@ -619,7 +617,7 @@ def test_qwen_text_only_request_has_no_image_and_context_closes() -> None:
     class Client:
         async def request_inline_completion(self, **kwargs: Any) -> OwnedRawResponse:
             calls.append(kwargs)
-            content = word_reply(kwargs["user_text"])
+            content = entity_reply(((0, PROSE),))
             return OwnedRawResponse(
                 owner_run_id=kwargs["owner_run_id"],
                 stage=kwargs["stage"],
@@ -792,18 +790,18 @@ VIETNAMESE = "một phòng khách hiện đại với chiếc ghế gỗ sồi"
 @pytest.mark.parametrize("form", ["NFC", "NFD"])
 def test_exact_slice_replies_complete_for_nfc_and_nfd(form: str) -> None:
     raw = unicodedata.normalize(form, VIETNAMESE)
-    provider = EchoProvider()
+    provider = EchoProvider(((0, raw),))
     ledger = run(
         plan_generation_prompt(
             make_service(provider), request_id="gen-1", original_prompt=raw, allow_cloud=False
         )
     )
     assert is_trusted_generation_ledger(ledger) and len(provider.calls) == 1
-    assert {item.text for item in ledger.requirements} == set(raw.split())
+    assert [item.text for item in ledger.requirements] == [raw]
 
 
 @pytest.mark.parametrize("case", ["auto_corrected", "renormalized"])
-def test_inexact_excerpts_never_become_trusted(case: str) -> None:
+def test_excerpt_binding_allows_only_exact_nfc_equivalence(case: str) -> None:
     if case == "auto_corrected":
         raw, original, replacement = (
             "a futuristic hovvercraft over water",
@@ -812,7 +810,7 @@ def test_inexact_excerpts_never_become_trusted(case: str) -> None:
         )
     else:
         raw = unicodedata.normalize("NFD", VIETNAMESE)
-        original = raw.split()[0]
+        original = raw
         replacement = unicodedata.normalize("NFC", original)
     assert original != replacement
 
@@ -824,19 +822,20 @@ def test_inexact_excerpts_never_become_trusted(case: str) -> None:
 
     ledger = run(
         plan_generation_prompt(
-            make_service(EchoProvider(corrupt=corrupt)),
+            make_service(EchoProvider(((0, original),), corrupt=corrupt)),
             request_id="gen-1",
             original_prompt=raw,
             allow_cloud=False,
         )
     )
-    # The invented excerpt is dropped, never bound, and the ledger is not trusted.
-    assert not is_trusted_generation_ledger(ledger)
-    assert all(item.text in raw for item in ledger.requirements)
     if case == "auto_corrected":
-        # `status` alone stays complete here; only the coverage verdict carries the doubt.
-        assert ledger.status is LedgerStatus.COMPLETE
+        assert not is_trusted_generation_ledger(ledger)
+        assert ledger.status is LedgerStatus.NEEDS_REVIEW
         assert ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+        assert ledger.requirements == ()
+    else:
+        assert is_trusted_generation_ledger(ledger)
+        assert [item.text for item in ledger.requirements] == [raw]
 
 
 _LETTERS = st.sampled_from("abcdefgéèêàạảđơưốộ")
@@ -850,7 +849,7 @@ _WORDS = st.lists(
 @given(words=_WORDS)
 def test_exact_slices_always_complete_property(words: list[str]) -> None:
     raw = " ".join(words)
-    provider = EchoProvider()
+    provider = EchoProvider(tuple((0, word) for word in words))
     ledger = run(
         plan_generation_prompt(
             make_service(provider), request_id="gen-1", original_prompt=raw, allow_cloud=False
@@ -874,7 +873,7 @@ def test_inexact_excerpt_never_completes_property(words: list[str], victim: int)
 
     ledger = run(
         plan_generation_prompt(
-            make_service(EchoProvider(corrupt=corrupt)),
+            make_service(EchoProvider(tuple((0, word) for word in words), corrupt=corrupt)),
             request_id="gen-1",
             original_prompt=raw,
             allow_cloud=False,

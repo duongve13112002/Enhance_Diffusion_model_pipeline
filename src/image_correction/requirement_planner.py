@@ -1390,10 +1390,12 @@ class RequirementPlannerService:
             return outcome, None, completion.content, ()
         payload: RequirementPlannerPayload | None = None
         response_failure_code: PlannerQwenFailureCode | None = None
+        unrequested_fields = False
         try:
             raw = parse_single_json_object(completion.content, self._max_response_bytes)
             payload = RequirementPlannerPayload.model_validate(raw)
             if refuse_ignored_fields(payload, self._language_fields_mode):
+                unrequested_fields = True
                 payload = None
                 outcome = PlannerAttemptOutcome.SCHEMA_FAILURE
         except (JsonStructureError, ValidationError):
@@ -1411,8 +1413,12 @@ class RequirementPlannerService:
             codes: tuple[PlannerSchemaCode, ...] = ()
             saved: PlannerCaptureLabel | None = None
             if outcome is PlannerAttemptOutcome.SCHEMA_FAILURE and self._is_qwen_like(provider):
-                classified = classify_failed_planner_text(
-                    completion.content, self._max_response_bytes
+                # This refusal is a profile contract mismatch, although the shared
+                # payload model accepts the fields in other configured modes.
+                classified = (
+                    PlannerSchemaClassification("payload_validation", ())
+                    if unrequested_fields
+                    else classify_failed_planner_text(completion.content, self._max_response_bytes)
                 )
                 category = classified.category
                 locations = classified.locations

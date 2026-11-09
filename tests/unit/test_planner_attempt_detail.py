@@ -185,6 +185,7 @@ def test_the_item_model_has_no_text_field() -> None:
         "change_kind",
         "requested_edit",
         "depends_on",
+        "covered_by",
         "duplicate_of",
     }
     with pytest.raises(ValidationError):
@@ -198,62 +199,66 @@ def test_the_item_model_has_no_text_field() -> None:
 
 def test_issues_name_the_item_the_segment_and_the_span() -> None:
     payload = reply(
-        ("entity", "fox"),
-        ("attribute", "red fox", {"change_kind": "attribute"}),
-        ("attribute", "red fox", {"change_kind": "pose"}),
+        ("entity", "fox", {"atomic": True}),
+        ("attribute", "red fox", {"atomic": True, "depends_on": [0], "change_kind": "attribute"}),
+        ("attribute", "red fox", {"atomic": True, "depends_on": [0], "change_kind": "pose"}),
+        coverage_complete=True,
     )
     analysis = analyse(PROMPT, payload)
-    conflict = next(i for i in analysis.detail.issues if i.code == "change_kind_conflict")
+    conflict = next(i for i in analysis.detail.issues if i.code == "binding_duplicate_conflict")
     assert conflict.blocking and conflict.item == 2 and conflict.segment == 0
     assert (conflict.start, conflict.end) == (PROMPT.index("red fox"), PROMPT.index("red fox") + 7)
     assert analysis.outcome is PlannerAttemptOutcome.INCOMPLETE_COVERAGE
 
 
-def test_a_segment_level_issue_has_no_item_and_carries_the_segment_span() -> None:
-    catch_all = reply(("global", PROMPT))
+def test_incomplete_model_coverage_has_no_item_and_carries_the_segment_span() -> None:
+    catch_all = reply(("global", PROMPT, {"atomic": True}), coverage_complete=False)
     detail = analyse(PROMPT, catch_all).detail
-    issue = next(i for i in detail.issues if i.code == "segment_not_atomic")
+    issue = next(i for i in detail.issues if i.code == "segment_uncovered")
     assert issue.item is None and (issue.start, issue.end) == (0, len(PROMPT))
     assert detail.blocking_issue_count == 1
 
 
-def test_uncovered_words_are_spans_and_unit_counts_never_text() -> None:
-    payload = reply(("entity", "fox"), ("attribute", "red fox"))
+def test_missing_model_coverage_never_generates_width_based_uncovered_runs() -> None:
+    payload = reply(
+        ("entity", "fox", {"atomic": True}),
+        ("attribute", "red fox", {"atomic": True, "depends_on": [0]}),
+        coverage_complete=False,
+    )
     detail = analyse(PROMPT, payload).detail
-    assert detail.uncovered_count == len(detail.uncovered) > 0
-    for run in detail.uncovered:
-        assert run.units >= 1 and 0 <= run.start < run.end <= len(PROMPT)
-        assert PROMPT[run.start : run.end].strip()
+    assert detail.uncovered_count == 0 and detail.uncovered == ()
+    # The legacy durable record remains readable, but no width reading is generated.
     assert set(ledger_module.PlannerDetailUncovered.model_fields) == {
         "segment",
         "start",
         "end",
         "units",
     }
-    issue = next(i for i in detail.issues if i.code == "words_uncovered")
-    assert not issue.blocking and issue.item is None and issue.start is None
+    issue = next(i for i in detail.issues if i.code == "segment_uncovered")
+    assert issue.blocking and issue.item is None
+    assert (issue.start, issue.end) == (0, len(PROMPT))
 
 
-def test_the_recorded_issues_follow_the_configured_atomic_limit() -> None:
-    """Non-default override: the same catch-all is atomic at a 12-unit limit, not at 4."""
-
-    catch_all = reply(("global", PROMPT))
-    tight = analyse_planner_reply(envelope(PROMPT), catch_all)
-    loose = analyse_planner_reply(envelope(PROMPT), catch_all)
-    assert [i.code for i in tight.detail.issues] == ["segment_not_atomic"]
+def test_the_recorded_issues_follow_explicit_model_atomicity() -> None:
+    incomplete = reply(("global", PROMPT, {"atomic": False}), coverage_complete=True)
+    complete = reply(("global", PROMPT, {"atomic": True}), coverage_complete=True)
+    tight = analyse_planner_reply(envelope(PROMPT), incomplete)
+    loose = analyse_planner_reply(envelope(PROMPT), complete)
+    issue = next(i for i in tight.detail.issues if i.code == "segment_not_atomic")
+    assert issue.blocking and issue.item == 0
     assert loose.detail.issues == () and loose.detail.blocking_issue_count == 0
-    with pytest.raises(ValueError):
-        analyse_planner_reply(envelope(PROMPT), catch_all)
 
 
-def test_advisory_words_leave_the_outcome_succeeded() -> None:
-    """PM Gap 3: ``words_uncovered`` is advisory, so it never makes an attempt incomplete."""
-
-    tiles = reply(("entity", "fox"), ("attribute", "red fox"))
+def test_complete_model_coverage_leaves_the_outcome_succeeded() -> None:
+    tiles = reply(
+        ("entity", "fox", {"atomic": True}),
+        ("attribute", "red fox", {"atomic": True, "depends_on": [0]}),
+        coverage_complete=True,
+    )
     analysis = analyse(PROMPT, tiles)
     assert analysis.detail.blocking_issue_count == 0
     assert analysis.outcome is PlannerAttemptOutcome.SUCCEEDED
-    assert any(item.code == "words_uncovered" for item in analysis.detail.issues)
+    assert analysis.detail.issues == () and analysis.detail.uncovered == ()
 
 
 SECRET = "Zxqv jkwy pplm wvqz xkjq."
@@ -314,7 +319,11 @@ def test_the_same_reply_serialises_to_the_same_bytes() -> None:
 
 
 def test_the_detail_json_is_shallow() -> None:
-    payload = reply(("entity", "fox"), ("attribute", "red fox", {"depends_on": [0]}))
+    payload = reply(
+        ("entity", "fox", {"atomic": True}),
+        ("attribute", "red fox", {"depends_on": [0], "atomic": True}),
+        coverage_complete=True,
+    )
     attempt = PlannerAttemptEvidence(
         provider_id="qwen",
         model_id="planner",
@@ -495,7 +504,7 @@ def test_a_reason_stands_in_for_detail_only_where_it_fits() -> None:
 
 def test_the_outcome_and_the_counters_must_agree_with_the_detail() -> None:
     blocking = analyse(PROMPT, reply(("global", PROMPT)))
-    clean = analyse(PROMPT, reply(("entity", "fox")))
+    clean = analyse(PROMPT, reply(("entity", "fox", {"atomic": True}), coverage_complete=True))
     with pytest.raises(ValidationError):
         attempt_of(PlannerAttemptOutcome.SUCCEEDED, **blocking.evidence_fields())
     with pytest.raises(ValidationError):
@@ -516,7 +525,9 @@ def test_a_detail_with_inconsistent_counts_or_a_text_field_is_refused() -> None:
     with pytest.raises(ValidationError):
         PlannerAttemptDetail.model_validate({**good, "note": "text"})
     wrong_flag = json.loads(json.dumps(good))
-    wrong_flag["issues"][0]["blocking"] = True
+    next(issue for issue in wrong_flag["issues"] if issue["code"] == "excerpt_not_found")[
+        "blocking"
+    ] = True
     with pytest.raises(ValidationError):
         PlannerAttemptDetail.model_validate(wrong_flag)
 

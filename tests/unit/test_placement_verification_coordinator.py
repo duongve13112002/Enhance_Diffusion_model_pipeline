@@ -39,6 +39,7 @@ from image_correction.candidate_coordinator import (
 )
 from image_correction.correction_gate import PreEditorOutcome, PreEditorStatus
 from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
+from image_correction.language_fields import CountReading
 from image_correction.verification_contracts import FrozenRequirement
 from tests.support.field_readings import fielded_ledger
 
@@ -55,7 +56,14 @@ def ledger() -> Any:
         "add 2 lamps", [("entity", "lamps"), ("count", "2 lamps")], max_excerpt_units=8
     )
     # The fixture carries the served planner's checked total of two, not a word-reader result.
-    document = fielded_ledger(minted).model_dump(mode="json")
+    document = fielded_ledger(
+        minted,
+        ("en",),
+        readings={
+            minted.requirements[1].id: CountReading("total", 2, None, "single", False, "lamps")
+        },
+        max_quote_characters=64,
+    ).model_dump(mode="json")
     names = {
         item["id"]: "q0" if item["kind"] == "entity" else "q1" for item in document["requirements"]
     }

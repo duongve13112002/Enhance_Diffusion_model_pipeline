@@ -101,6 +101,7 @@ def support_request(mask: MaskTransport) -> SupportAssemblyRequest:
         expected_sam_provenance=_sam_provenance(),
         max_image_pixels=64,
         sam_timeout_seconds=120.0,
+        sam_max_candidates=32,
     )
 
 

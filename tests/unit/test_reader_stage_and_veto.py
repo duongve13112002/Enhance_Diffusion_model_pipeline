@@ -157,12 +157,12 @@ class Boom:
 
 def test_the_trusted_judge_reads_through_the_second_reader_not_the_reference_verifier() -> None:
     prompt, keyword_set = _two_keywords()
-    double = JudgeDouble(lambda text: "negated" if "lamp" in text else "affirmed")
+    double = JudgeDouble({"N1": "affirmed", "N2": "negated"})
     runtime = _runtime(double)
     runtime._reference_verifier = Boom()
     after, record = _judge(runtime, prompt, keyword_set)
     assert double.calls == 1
-    assert [item.query for item in after.requested] == ["a cat"]
+    assert [item.query for item in after.requested] == ["A cat"]
     assert record["judge"]["calls"] == 1
 
 
@@ -201,7 +201,7 @@ def trusted_with(reader: Any, *, allow_cloud: bool) -> Any:
 @pytest.mark.parametrize("allow_cloud", [True, False])
 def test_the_local_reader_needs_no_cloud_permission(allow_cloud: bool) -> None:
     prompt, keyword_set = _two_keywords()
-    double = JudgeDouble(lambda _text: "affirmed")
+    double = JudgeDouble({"N1": "affirmed", "N2": "affirmed"})
     runtime = _runtime(double)
     context = _context(prompt)
     context.submission.allow_cloud = allow_cloud

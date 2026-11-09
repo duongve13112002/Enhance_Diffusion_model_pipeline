@@ -797,6 +797,8 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         "expected_sam_provenance",
         "max_image_pixels",
         "sam_timeout_seconds",
+        # Caller-supplied SAM budget, like the timeout; never a durable approval claim.
+        "sam_max_candidates",
         "editor_seed",
         "deadline_monotonic",
         "frozen_support_preview",

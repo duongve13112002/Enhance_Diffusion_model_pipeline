@@ -378,7 +378,6 @@ def test_the_merged_plan_carries_the_same_items() -> None:
         max_prompt_tokens=512,
         plan_required=True,
         limits=limits,
-        max_atomic_excerpt_units=UNITS,
         language_fields=True,
     )
     plan = project_merged_reply_schema(request)["properties"]["plan"]

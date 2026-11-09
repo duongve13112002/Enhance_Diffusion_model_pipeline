@@ -12,14 +12,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from count_qualification_doubles import fixture_carrier_fields
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from test_claude_count_attestation import assert_passed
 from test_count_attestation import assert_g17, count_plan, counted_result, run
 from test_count_reading_carrier import _counted_ledger
 
+from image_correction.count_observation import CountBound, observe_count
 from image_correction.count_reading_carrier import (
+    CountReadingApproval,
     CountReadingCarrier,
     carrier_from_ledger,
     stored_carrier,
@@ -42,7 +43,20 @@ def _plan() -> dict[str, Any]:
 def _result() -> Any:
     """A passed result whose verifier typed an exact 2 of "widgets" (the double's own typing)."""
 
-    return counted_result("j", text=WIDGETS, entities=("widgets",))
+    return counted_result(
+        "j",
+        text=WIDGETS,
+        entities=("widgets",),
+        count=observe_count(
+            WIDGETS,
+            CountBound.EXACT,
+            2,
+            2,
+            ("widgets",),
+            fields=True,
+            reading=CountReading("total", 2, None, "single", True, "widgets"),
+        ),
+    )
 
 
 def _dump(carrier: CountReadingCarrier) -> dict[str, Any]:
@@ -51,6 +65,25 @@ def _dump(carrier: CountReadingCarrier) -> dict[str, Any]:
         "count_languages": list(carrier.languages),
         "count_readings_sha256": carrier.digest(),
     }
+
+
+def _registered_widgets(value: int) -> dict[str, Any]:
+    """ID-bound synthetic model evidence; no prose-keyed fixture registry."""
+    return _dump(
+        CountReadingCarrier(
+            (
+                CountReadingApproval(
+                    requirement_id="q1",
+                    basis="total",
+                    value=value,
+                    unit="single",
+                    digit_bound=True,
+                    noun_quote="widgets",
+                ),
+            ),
+            ("en",),
+        )
+    )
 
 
 def _ledger(values: list[int], tags: tuple[str, ...]) -> RequirementLedger:
@@ -73,7 +106,7 @@ async def test_a_reading_in_the_carrier_attests_and_the_same_plan_without_one_ne
     project_tmp: Path,
 ) -> None:
     plan = _plan()
-    registered = fixture_carrier_fields(plan, extra={WIDGETS: ("total", 2, "single", True)})
+    registered = _registered_widgets(2)
     store, final = await run(
         project_tmp,
         "g2d-control",
@@ -106,7 +139,7 @@ async def test_a_stored_reading_that_differs_from_the_checked_count_keeps_g17(
     project_tmp: Path, value: int
 ) -> None:
     plan = _plan()
-    other = fixture_carrier_fields(plan, extra={WIDGETS: ("total", value, "single", True)})
+    other = _registered_widgets(value)
     store, final = await run(
         project_tmp,
         f"g2d-other-{value}",
@@ -120,7 +153,7 @@ async def test_a_stored_reading_that_differs_from_the_checked_count_keeps_g17(
 @pytest.mark.asyncio
 async def test_a_carrier_with_a_wrong_digest_or_a_foreign_id_keeps_g17(project_tmp: Path) -> None:
     plan = _plan()
-    good = fixture_carrier_fields(plan, extra={WIDGETS: ("total", 2, "single", True)})
+    good = _registered_widgets(2)
     wrong_digest = dict(good, count_readings_sha256="0" * 64)
     foreign = copy.deepcopy(good)
     foreign["count_readings"][0]["requirement_id"] = "q99"
@@ -138,19 +171,26 @@ async def test_a_carrier_with_a_wrong_digest_or_a_foreign_id_keeps_g17(project_t
 # --- risk 4: the reading, not the words, gives a removal's k -------------------------------------
 
 
-def _removal(basis: str, value: int, requirement_id: str = "q1") -> dict[str, CountReading]:
-    return {requirement_id: CountReading(basis, value, None, "single", False)}
+def _removal(
+    basis: str, value: int, requirement_id: str = "q1", *, noun: str | None
+) -> dict[str, CountReading]:
+    return {requirement_id: CountReading(basis, value, None, "single", False, noun)}
 
 
 def test_a_removal_takes_its_k_from_the_reading_and_never_from_the_words() -> None:
     # A word grammar would read "one"; the checked reading says 2 and is the only source.
-    text, readings = "Remove one of the cups", _removal("removed", 2)
+    text, readings = "Remove one of the cups", _removal("removed", 2, noun="cups")
     assert _t2_removed(text, "cups", readings, "q1") == 2
 
 
 @pytest.mark.parametrize(
     "readings",
-    [{}, _removal("added", 1), _removal("total", 2), _removal("removed", 1, "q2")],
+    [
+        {},
+        _removal("added", 1, noun="cups"),
+        _removal("total", 2, noun="cups"),
+        _removal("removed", 1, "q2", noun="cups"),
+    ],
 )
 def test_a_removal_without_its_own_removed_reading_refuses(
     readings: dict[str, CountReading],
