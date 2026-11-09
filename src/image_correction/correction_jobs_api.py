@@ -33,6 +33,7 @@ from image_correction.automatic_review import (
 )
 from image_correction.best_effort_edit import BEST_EFFORT_QUEUED
 from image_correction.candidate_coordinator import (
+    CandidateCoordinatorError,
     CandidateReviewDecision,
     RelationCandidateAttestation,
 )
@@ -1383,6 +1384,8 @@ def create_correction_jobs_app(
     @app.post("/v1/correction/jobs/{job_id}/support-preview")
     async def preview_support(job_id: str, request: Request) -> Response:
         deadline = _request_deadline(limits)
+        from image_correction.correction_review_operator import OperatorReviewError
+
         try:
             actor_id = await operations.run(
                 run_non_abandonable_thread(_authorize, authorize_request, request),
@@ -1405,7 +1408,7 @@ def create_correction_jobs_app(
             return _error(408, "correction_request_timeout", limits)
         except SupportPreviewError as error:
             return _error(422, error.code, limits)
-        except ValueError:
+        except (OperatorReviewError, ValueError):
             return _error(422, "support_preview_refused", limits)
         except Exception as error:
             _LOGGER.error(
@@ -1608,7 +1611,7 @@ def create_correction_jobs_app(
             return _error(429, "correction_admission_full", limits)
         except (CorrectionRuntimeError, CorrectionJobConflictError):
             return _error(409, "candidate_review_conflict", limits)
-        except ValueError:
+        except (CandidateCoordinatorError, ValueError):
             return _error(422, "candidate_review_invalid", limits)
         except Exception as error:
             _LOGGER.error(

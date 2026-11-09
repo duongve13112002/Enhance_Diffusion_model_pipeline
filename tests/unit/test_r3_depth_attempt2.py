@@ -27,6 +27,7 @@ from image_correction.knowledge_production import ConcreteKnowledgeProductionSer
 from image_correction.knowledge_store import KnowledgeStore, KnowledgeStoredJsonError
 from image_correction.model_artifacts import ArtifactLockLostError, InterProcessArtifactLock
 from tests.config_factories import make_correction_api_limits, make_correction_app
+from tests.support.store_transfer import fixture_store_policy, labelled_store_reader
 
 DEEP = b"[" * 65 + b"0" + b"]" * 65
 
@@ -46,7 +47,12 @@ async def knowledge_service(
         project_tmp, runtime.database_path, runtime.blob_root, runtime.store_limits
     )
     service = ConcreteKnowledgeProductionService(
-        store=store, runtime=runtime, embeddings=_ProductionEmbedding(), now=lambda: NOW
+        store=store,
+        runtime=runtime,
+        embeddings=_ProductionEmbedding(),
+        now=lambda: NOW,
+        transfer_reader_policy=fixture_store_policy(),
+        transfer_reader_factory=labelled_store_reader,
     )
     try:
         yield service

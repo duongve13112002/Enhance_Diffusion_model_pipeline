@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import threading
 import time
+from contextvars import copy_context
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -784,7 +785,7 @@ def test_route_cancellation_drains_async_adapter_before_releasing_ownership(monk
         finally:
             finished.set()
 
-    worker = threading.Thread(target=run)
+    worker = threading.Thread(target=copy_context().run, args=(run,))
     worker.start()
     assert started.wait(timeout=1)
     executor.cancel_and_cleanup("job-1")

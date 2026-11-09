@@ -73,7 +73,11 @@ from image_correction.correction_jobs import (
 )
 from image_correction.correction_jobs_api import correction_api_limits_from_runtime
 from image_correction.evaluation_replay import canonical_plan_sha256
-from image_correction.requirement_ledger import LEDGER_CONTRACT_VERSION, RequirementLedger
+from image_correction.requirement_ledger import (
+    LEDGER_CONTRACT_VERSION,
+    ExtractionMethod,
+    RequirementLedger,
+)
 from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.requirement_runtime import placement_limits_from_settings
 from image_correction.support_assembly import policy_sha256
@@ -667,6 +671,8 @@ def c03_bundle(env: Live, *, request_id: str | None = None) -> bytes:
         {
             "contract_version": LEDGER_CONTRACT_VERSION,
             "ledger_id": "test-ledger",
+            "planner_payload_version": "3",
+            "model_coverage_complete": True,
             "original_prompt_id": "original_prompt",
             "original_prompt_sha256": prompt_sha,
             "status": "complete",
@@ -674,6 +680,7 @@ def c03_bundle(env: Live, *, request_id: str | None = None) -> bytes:
             "requirements": [
                 {
                     "id": item.id,
+                    "model_atomic": True,
                     "kind": item.kind,
                     "text": item.text,
                     "depends_on": item.depends_on,
@@ -683,7 +690,8 @@ def c03_bundle(env: Live, *, request_id: str | None = None) -> bytes:
                         "locator": "test-fixture",
                         "excerpt": item.source.span,
                         "excerpt_sha256": hashlib.sha256(item.source.span.encode()).hexdigest(),
-                        "extraction_method": "structured",
+                        "extraction_method": ExtractionMethod.LOCAL,
+                        "provider_id": "labelled-c03-planner",
                     },
                 }
                 for item in plan.requirements
@@ -2515,7 +2523,9 @@ def test_candidate_accept_runs_only_correction_serve_and_records_once(
     assert env.sim.calls == []
 
 
-@pytest.mark.parametrize("cause", ["coordinator-refusal", "stale-etag", "changed-job"])
+@pytest.mark.parametrize(
+    "cause", ["coordinator-refusal", "stale-etag", "changed-job", "unexpected"]
+)
 def test_real_candidate_review_api_distinguishes_refusal_from_conflict(
     wp8_root: Path,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -2535,6 +2545,8 @@ def test_real_candidate_review_api_distinguishes_refusal_from_conflict(
     wire: list[tuple[int, dict[str, object]]] = []
 
     def coordinator_review(job_id: str, **kwargs: Any) -> DurableCorrectionJob:
+        if cause == "unexpected":
+            raise RuntimeError("test-owned unexpected coordinator failure")
         if cause == "stale-etag":
             env.sim.jobs[job_id].version += 1
         coordinator = SimpleNamespace(
@@ -2606,9 +2618,62 @@ def test_real_candidate_review_api_distinguishes_refusal_from_conflict(
     expected = (
         (409, "candidate_review_conflict")
         if cause == "stale-etag"
+        else (500, "correction_internal_error")
+        if cause == "unexpected"
         else (422, "candidate_review_invalid")
     )
     assert wire == [(expected[0], {"error": expected[1]})]
+
+
+@pytest.mark.parametrize("cause", ["refused", "unexpected"])
+def test_preview_api_distinguishes_named_refusal_from_unexpected_error(
+    project_tmp: Path, cause: str
+) -> None:
+    """Real ASGI error mapping with labelled preview errors and no editor call."""
+    from test_correction_jobs_api import api_limits
+    from test_correction_runtime import composed_runtime
+
+    from image_correction.correction_jobs_api import create_correction_jobs_app
+    from image_correction.correction_review_operator import OperatorReviewError
+
+    runtime = composed_runtime(project_tmp)
+
+    def preview(_body: bytes, _actor: str, _job: str) -> dict[str, object]:
+        if cause == "refused":
+            raise OperatorReviewError("test-owned preview refusal")
+        raise RuntimeError("test-owned unexpected preview failure")
+
+    app = create_correction_jobs_app(
+        runtime=runtime,
+        limits=api_limits(),
+        planning_factory=lambda *_: None,
+        review_resolver=lambda *_: None,
+        review_importer=lambda *_: ("unused", False),
+        authorize_request=lambda _: "test-actor",
+        support_preview=preview,
+    )
+
+    async def post() -> None:
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                response = await client.post(
+                    "/v1/correction/jobs/test-job/support-preview", json={}
+                )
+                expected = (
+                    (422, "support_preview_refused")
+                    if cause == "refused"
+                    else (500, "correction_internal_error")
+                )
+                assert (response.status_code, response.json()) == (
+                    expected[0],
+                    {"error": expected[1]},
+                )
+        finally:
+            await runtime.close()
+
+    asyncio.run(post())
 
 
 @pytest.mark.parametrize(
