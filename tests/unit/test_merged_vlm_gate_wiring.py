@@ -563,7 +563,8 @@ def test_example_8_edit_messy_unaccented_text_is_dropped_by_the_vlm_when_the_rul
 
 def test_example_9_untrusted_local_plan_ends_planner_incomplete_in_m3a(tmp_path: Path) -> None:
     text = "Cho bé mặc áo ngũ thân nhưng không đội khăn đóng"
-    transport = TransportDouble(default=oracle({}, plan=_plan("áo ngũ thân")))
+    plan = {**_plan("áo ngũ thân"), "coverage_complete": False}
+    transport = TransportDouble(default=oracle({}, plan=plan))
     auditor = ScriptedAuditor(mode="no_op")
     gate, _step, _source = merged_gate(auditor, transport)
 

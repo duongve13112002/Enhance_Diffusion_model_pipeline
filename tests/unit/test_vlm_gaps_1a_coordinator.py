@@ -24,7 +24,6 @@ import pytest
 from count_qualification_doubles import (
     ENGLISH_SIGNATURES,
     ScriptedVerifier,
-    with_english_request,
 )
 from test_automatic_coordinator import automatic_settings
 from test_candidate_coordinator import _with_job, job_store, queue_candidate, route
@@ -46,6 +45,7 @@ from image_correction.count_qualification import (
     QualifiedCountRoute,
     QualifiedKind,
 )
+from image_correction.count_reading_carrier import CountReadingApproval, readings_digest
 from image_correction.count_route_reading import (
     COUNT_ROUTE_GEMINI_BUDGET_REFUSED,
     GeminiCountRouteReader,
@@ -121,6 +121,23 @@ def manifest_reader(
 async def run_gemini(project_tmp: Path, job_id: str, reader: ManifestReader) -> tuple[Any, Any]:
     result = decodable(counted_result("j"))
     store = job_store(project_tmp)
+    # A newly authored model declaration, keyed by requirement ID; never read from plan text.
+    approval = CountReadingApproval(
+        requirement_id="q1",
+        basis="total",
+        value=2,
+        unit="single",
+        digit_bound=False,
+        noun_quote="apples",
+    )
+    support_request = {
+        "reviewed_plan": {"plan": count_plan()},
+        "evidence": {
+            "count_readings": [approval.model_dump(mode="json")],
+            "count_languages": ["en"],
+            "count_readings_sha256": readings_digest((approval,), ("en",)),
+        },
+    }
     job = queue_candidate(
         store,
         job_id,
@@ -128,7 +145,7 @@ async def run_gemini(project_tmp: Path, job_id: str, reader: ManifestReader) -> 
         authorization_payload=lambda service: json.dumps(
             {
                 "service": service,
-                "support_request": with_english_request({"reviewed_plan": {"plan": count_plan()}}),
+                "support_request": support_request,
             }
         ).encode(),
         candidate_review_mode="automatic",

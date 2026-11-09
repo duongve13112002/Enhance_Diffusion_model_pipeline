@@ -203,11 +203,20 @@ def test_pipeline_place_annotation_executes_bound_model_fields(polarity: str) ->
 def test_pipeline_retrieval_adapter_executes_the_model_variant_api() -> None:
     import asyncio
 
+    from image_correction.generation_pipeline import PlanOutcome
+    from image_correction.generation_retrieval import build_generation_keyword_set
     from tests.unit.generation_pipeline_doubles import NOW
     from tests.unit.test_generation_pipeline_failures import PAIR, retrieval_setup
     from tests.unit.test_generation_pipeline_runtime import context
+    from tests.unit.test_generation_retrieval import PLANNER, _tags
 
     _, stages, _ = retrieval_setup()
+    original, ledger = _tags(PAIR)
+    keywords = build_generation_keyword_set(
+        ledger, original=original, planner_settings=PLANNER, settings=stages.settings.retrieval
+    )
+    assert keywords.requested and keywords.failure is None
+    stages.plan_override = PlanOutcome(ledger, keywords, "qwen", "qwen-planner")
 
     async def run() -> None:
         ctx = context(PAIR)

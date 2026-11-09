@@ -68,9 +68,9 @@ if TYPE_CHECKING:
 # every ``language_fields`` mode).
 MERGED_VLM_CONTRACT_VERSION: Final = "merged-vlm-v4"
 # Artifact-bound: the template id and its digest are recorded in evidence.
-MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v09"
+MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v11"
 # Both modes project V27 / wire-v13 model coverage, atomicity and explicit carrier edges.
-MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v10"
+MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v12"
 MERGED_PLANNER_WIRE_REVISION: Final = "requirement-planner-wire-v13"
 
 
@@ -123,6 +123,9 @@ _PLAN_WIRE_ONLY_KEYS = ("contract_version", "stage")
 # only (the planner prompt itself is not changed).
 _PLANNER_VERSION_SENTENCE: Final = "Use contract_version 3. "
 _PLANNER_REPLY_SENTENCE: Final = "Return exactly one JSON object matching OUTPUT_SCHEMA."
+# Protocol-bound names in the shipped planner instructions, never user prompt text.
+_PLANNER_SCHEMA_TOKEN: Final = "OUTPUT_SCHEMA"
+_MERGED_PLAN_SCHEMA_PATH: Final = "output_schema.properties.plan"
 _MERGED_PLAN_REPLY_SENTENCE: Final = (
     "Return the plan field as one JSON object matching output_schema.properties.plan."
 )
@@ -241,6 +244,8 @@ def _template_fingerprint(template_id: str, language_fields: bool) -> str:
         MERGED_PLANNER_WIRE_REVISION,
         _PLANNER_SYSTEM_TEXT,
         _render_illustrations(),
+        _PLANNER_SCHEMA_TOKEN,
+        _MERGED_PLAN_SCHEMA_PATH,
     )
     if language_fields:
         parts += (_PLANNER_FIELDS_TEXT, _PLANNER_COUNT_NOUN_TEXT, _PLANNER_RELATION_TEXT)
@@ -686,15 +691,17 @@ def project_merged_reply_schema(request: MergedRequest) -> dict[str, Any]:
 
 
 def _merged_planner_rules(planner_system_text: str) -> str:
-    """The shared planner text with its two standalone-reply sentences replaced (merged render)."""
+    """Project shipped standalone planner instructions onto the nested plan schema."""
 
     if (
         _PLANNER_VERSION_SENTENCE not in planner_system_text
         or _PLANNER_REPLY_SENTENCE not in planner_system_text
     ):
         raise RuntimeError("the planner system text changed; update the merged planner rules")
-    return planner_system_text.replace(_PLANNER_VERSION_SENTENCE, "").replace(
-        _PLANNER_REPLY_SENTENCE, _MERGED_PLAN_REPLY_SENTENCE
+    return (
+        planner_system_text.replace(_PLANNER_VERSION_SENTENCE, "")
+        .replace(_PLANNER_REPLY_SENTENCE, _MERGED_PLAN_REPLY_SENTENCE)
+        .replace(_PLANNER_SCHEMA_TOKEN, _MERGED_PLAN_SCHEMA_PATH)
     )
 
 

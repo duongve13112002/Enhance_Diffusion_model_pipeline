@@ -8,8 +8,10 @@ service, editor or store runs.
 
 from __future__ import annotations
 
+import json
 import string
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from typing import Any, Literal, cast
 
 import pytest
@@ -54,11 +56,11 @@ from image_correction.observation_audit import (
 from image_correction.prompts import PromptEnvelope
 from image_correction.qwen_client import OwnedRawResponse, QwenClientError
 from image_correction.requirement_ledger import (
-    LanguageFieldsRecord,
-    LanguageItemRecord,
+    LanguageCountRecord,
     RequirementKind,
     RequirementLedger,
 )
+from tests.support.generation_polarity import required_planner, stated_ledger
 from tests.support.model_text import FIXTURE_WRITER, clear_reader, reading_job
 from tests.unit.auto_reference_doubles import Ref, ScriptedPlacement, build_bundle, placement_source
 from tests.unit.test_missing_object_placement import (
@@ -90,21 +92,7 @@ def _build(original: PromptEnvelope, requirements: object) -> RequirementLedger:
     589); a ledger without the record grants none, so the fixture states it per requirement.
     """
 
-    ledger = _reviewed_build(original, requirements)
-    items = tuple(
-        LanguageItemRecord(
-            item=index,
-            segment=0,
-            status="ok",
-            polarity="negative" if entry.kind is RequirementKind.NEGATIVE else "affirmative",
-            start=entry.source.start,
-            end=entry.source.end,
-            plain_noun_phrase=True,
-        )
-        for index, entry in enumerate(ledger.requirements)
-    )
-    record = LanguageFieldsRecord(max_quote_characters=64, items=items, shapes=())
-    return ledger.model_copy(update={"language_fields": record})
+    return stated_ledger(_reviewed_build(original, requirements))
 
 
 # Automatic reference authority needs a checked planner item that states a plain noun phrase
@@ -187,6 +175,19 @@ def _placement(
     )
 
 
+def _reader_for_paths(paths: tuple[str, ...]):
+    """Declare reader verdicts by structured field paths, never by text."""
+    reader = clear_reader()
+
+    def judge(**kwargs):
+        fields = json.loads(kwargs["user_text"])["fields"]
+        by_path = {item["path"]: item["field_id"] for item in fields}
+        assert set(paths) <= by_path.keys()
+        return clear_reader(unsafe_field_ids=tuple(by_path[path] for path in paths)).judge(**kwargs)
+
+    return replace(reader, judge=judge)
+
+
 def _decide(
     keywords: Sequence[PlannedKeyword],
     *,
@@ -199,7 +200,7 @@ def _decide(
     entries: Callable[[str], bool] = lambda _requirement_id: True,
     bundle: Any = BUNDLE.bundle,
     cancelled: Callable[[], bool] = lambda: False,
-    unsafe_texts: tuple[str, ...] = (),
+    unsafe_field_paths: tuple[str, ...] = (),
 ) -> PlannedReferences:
     with reading_job(context.original_prompt):
         return plan_reference_edits(
@@ -213,7 +214,7 @@ def _decide(
             has_editor_entries=entries,
             placement=placement,
             cancelled=cancelled,
-            model_text_reader=clear_reader(unsafe_texts=unsafe_texts),
+            model_text_reader=_reader_for_paths(unsafe_field_paths),
             model_writer=FIXTURE_WRITER,
         )
 
@@ -862,7 +863,13 @@ def test_plan_text_naming_an_image_refuses_every_reference_edit_i3(
         payload["regions"][0]["purpose"] = purpose
     plan = AuditPlan.validate_payload(payload, context=CONTEXT)
     keywords = [_keyword("K1", BENCH_ID, "mismatch"), _keyword("K2", CAT_ID, "mismatch")]
-    result = _decide(keywords, plan=plan, unsafe_texts=(purpose or instruction,))
+    result = _decide(
+        keywords,
+        plan=plan,
+        unsafe_field_paths=(
+            "regions[0].purpose" if purpose is not None else "edits[0].change_instruction",
+        ),
+    )
     assert (
         _outcomes(result) == [("text_only", "prompt_names_image", "model_text_reader_unbound")] * 2
     )
@@ -901,7 +908,7 @@ def test_a_planner_text_with_any_doubt_keeps_every_reference_out_property(
     result = _decide(
         [_keyword("K1", BENCH_ID, "mismatch")],
         plan=plan,
-        unsafe_texts=(instruction,) if reader_mentions_reference else (),
+        unsafe_field_paths=("edits[0].change_instruction",) if reader_mentions_reference else (),
     )
     if not reader_mentions_reference:
         assert _outcomes(result)[0][:2] == ("reference_edit", "synthesized_edit")
@@ -918,7 +925,7 @@ def test_a_planner_text_with_any_doubt_keeps_every_reference_out_property(
 
 def _hat_dog() -> tuple[PromptEnvelope, RequirementLedger]:
     original = _envelope("Hat. No dog.")
-    return original, _build(
+    ledger = _build(
         original,
         [
             {"segment": 0, "kind": "entity", "excerpt": "Hat"},
@@ -926,17 +933,40 @@ def _hat_dog() -> tuple[PromptEnvelope, RequirementLedger]:
             {"segment": 1, "kind": "entity", "excerpt": "dog"},
         ],
     )
+    entities = tuple(item for item in ledger.requirements if item.kind is RequirementKind.ENTITY)
+    return original, stated_ledger(ledger, negative_ids=(entities[1].id,))
 
 
 def _hat_cats() -> tuple[PromptEnvelope, RequirementLedger]:
     original = _envelope("Hat. 0 cats.")
-    return original, _build(
+    ledger = _build(
         original,
         [
             {"segment": 0, "kind": "entity", "excerpt": "Hat"},
             {"segment": 1, "kind": "entity", "excerpt": "cats"},
             {"segment": 1, "kind": "count", "excerpt": "0 cats", "depends_on": [1]},
         ],
+    )
+    record = ledger.language_fields
+    assert record is not None
+    count = next(item for item in ledger.requirements if item.kind is RequirementKind.COUNT)
+    reading = LanguageCountRecord(
+        basis="total",
+        value=0,
+        unit="single",
+        digit_bound=False,
+        noun_quote="cats",
+        start=count.source.start,
+        end=count.source.end,
+    )
+    items = tuple(
+        item.model_copy(update={"count": reading})
+        if (item.start, item.end) == (count.source.start, count.source.end)
+        else item
+        for item in record.items
+    )
+    return original, ledger.model_copy(
+        update={"language_fields": record.model_copy(update={"items": items})}
     )
 
 
@@ -981,11 +1011,14 @@ def test_excluded_requirements_are_never_synthesized(
         plan = _plan(_pairs(ledger), ledger=ledger, context=context)
         excluded_id = ids["dog" if scenario == "negated" else "cats"]
     extraction = extract_reference_keywords(
-        ledger, plan, original=original, planner_settings=_settings(), max_keywords=8
+        ledger,
+        plan,
+        original=original,
+        planner_settings=required_planner(_settings()),
+        max_keywords=8,
     )
-    # Committed profiles state no planner identity, so a bystander entity may also be excluded as
-    # ``negation_scope_unproven``; the excluded requirement keeps its own reason and never
-    # becomes a candidate.
+    # The fixture declares its planner identity, per-item polarity and count reading explicitly.
+    # The excluded requirement keeps its own reason and never becomes a candidate.
     assert (excluded_id, reason) in [
         (item.requirement_id, item.reason) for item in extraction.excluded
     ]

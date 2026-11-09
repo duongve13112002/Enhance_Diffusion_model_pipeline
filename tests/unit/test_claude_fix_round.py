@@ -400,7 +400,12 @@ def test_existing_common_section_override_and_refusal(section: str) -> None:
     )
 
     if section == "paths":
-        assert PathSettings.model_validate({"temp_root": "./.tmp/x"}).temp_root == "./.tmp/x"
+        assert (
+            PathSettings.model_validate(
+                {"cache_root": "./.cache", "temp_root": "./.tmp/x", "output_root": "./runs"}
+            ).temp_root
+            == "./.tmp/x"
+        )
         with pytest.raises(ValidationError):
             PathSettings.model_validate({"project_root": "."})
     elif section == "model_setup":
@@ -409,15 +414,20 @@ def test_existing_common_section_override_and_refusal(section: str) -> None:
                 "bootstrap_stale_lock_seconds": 17.0,
                 "bootstrap_lock_timeout_seconds": 23.0,
                 "hf_token_file": None,
+                "download_missing": False,
+                "allow_network": False,
+                "bootstrap_lock_poll_seconds": 0.5,
+                "bootstrap_max_extracted_bytes": 1024,
+                "release_download_timeout_seconds": 30.0,
             }
         )
         assert (
             value.bootstrap_stale_lock_seconds == 17.0
             and value.bootstrap_lock_timeout_seconds == 23.0
         )
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="bootstrap_stale_lock_seconds"):
             ModelSetupSettings.model_validate(
-                {"bootstrap_stale_lock_seconds": 0.0, "bootstrap_lock_timeout_seconds": 23.0}
+                {**value.model_dump(), "bootstrap_stale_lock_seconds": 0.0}
             )
     else:
         value = LoopbackTestSecuritySettings.model_validate(

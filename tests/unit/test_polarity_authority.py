@@ -132,6 +132,7 @@ def test_an_item_that_says_the_noun_phrase_is_not_plain_refuses_the_entity() -> 
 
 def test_an_unstated_plain_noun_phrase_earns_no_automatic_reference_authority() -> None:
     _, ledger = _ledger("A cat", [("entity", "A cat", None)])
+    ledger = _with_items(ledger, plain_noun_phrase=None)
     assert planner_item_refusal(ledger, _entity(ledger)) is None
     assert user_span_refusal(ledger, _entity(ledger)) == NOT_PLAIN_NOUN_PHRASE
 
