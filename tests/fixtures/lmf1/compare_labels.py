@@ -11,7 +11,7 @@ the comparison is semantic, never textual:
 - polarity: a character both labellers cover must carry the same class (negated, removal or
   affirmative); every negated or removal cue of one set must be covered by the same class in the
   other;
-- counts: the multiset of ``(value, unit, value_high)``;
+- counts: the multiset of ``(value, unit, value_high)`` and its exact NFC noun bindings;
 - images: the multiset of ``index``.
 
 A row where any of these differ is dropped from scoring and listed with both readings. A different
@@ -128,6 +128,39 @@ def _counts(items: list[dict[str, Any]]) -> list[tuple[int, str, int | None]]:
     )
 
 
+def noun_quote(prompt: str, quote: object) -> str:
+    """Bind an explicit gold quote exactly once after NFC; never infer a noun."""
+    if not isinstance(quote, str) or not quote:
+        raise ValueError("count noun_quote must be a nonempty string")
+    target = unicodedata.normalize("NFC", quote)
+    text = unicodedata.normalize("NFC", prompt)
+    occurrences = 0
+    at = text.find(target)
+    while at >= 0:
+        occurrences += 1
+        at = text.find(target, at + 1)
+    if occurrences != 1:
+        raise ValueError(f"count noun_quote {quote!r} occurs {occurrences} times after NFC")
+    return target
+
+
+def _count_nouns(
+    items: list[dict[str, Any]], prompt: str, side: str, problems: list[str]
+) -> list[tuple[int, str, int | None, str]]:
+    bindings = []
+    for item in items:
+        if "count" not in item:
+            continue
+        count = item["count"]
+        try:
+            noun = noun_quote(prompt, count.get("noun_quote"))
+        except ValueError as exc:
+            problems.append(f"{side} labeller: {exc}")
+            continue
+        bindings.append((count["value"], count["unit"], count.get("value_high"), noun))
+    return sorted(bindings, key=repr)
+
+
 def _bases(items: list[dict[str, Any]]) -> list[str]:
     return sorted(item["count"]["basis"] for item in items if "count" in item)
 
@@ -177,6 +210,10 @@ def compare(directory: Path = HERE) -> bytes:
                 reasons.append("count value or unit differs")
             elif _bases(row["items"]) != _bases(other["items"]):
                 notes.append({"id": row["id"], "note": "count basis differs (soft, not dropped)"})
+            first_nouns = _count_nouns(row["items"], prompt, "first", reasons)
+            second_nouns = _count_nouns(other["items"], prompt, "second", reasons)
+            if first_nouns != second_nouns:
+                reasons.append("count noun quote differs")
             if _images(row["items"]) != _images(other["items"]):
                 reasons.append("image index differs")
         if other is not None and (

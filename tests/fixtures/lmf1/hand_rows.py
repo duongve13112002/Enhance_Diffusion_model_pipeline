@@ -5,16 +5,18 @@
 Authoring file for ``build_lmf1.py``; the shipped data are the JSONL files it writes. Labels were
 written by the planner agent (a Claude model) BEFORE any model output existed; they are not
 native-reviewed. An independent second labeller of another family re-labels the uncovered-language
-rows before the freeze (``LABELLING_GUIDE.md``).
+rows before the freeze (``LABELLING_GUIDE.md``). Decision 637 adds the separately drafted,
+Gemini-agreed count noun quotes without changing the original count values or verdict labels.
 
 Item tuples (text must occur exactly once in the prompt; the builder computes offsets):
 
 - ``("W", text)``: a wanted (affirmative) span.
 - ``("N", text, cue)``: a denied span; ``cue`` is verbatim inside ``text`` (a suffix is fine).
 - ``("R", text, cue)``: a removal command (polarity negative, F7); ``cue`` is the verb inside ``text``.
-- ``("C", text, value, unit, quote, numeral[, basis[, value_high]])``: a count; ``quote`` is the
-  numeral token inside ``text``; ``numeral`` is ``digit`` | ``word`` | ``han``; ``basis`` defaults
-  to ``total``.
+- ``("C", text, value, unit, quote, numeral, basis, value_high, noun_quote)``: a count;
+  ``noun_quote`` is the explicit, independently agreed entity quote (decision 637), never inferred.
+  ``value_high`` is ``None`` outside ranges. ``quote`` is the
+  numeral token inside ``text``; ``numeral`` is ``digit`` | ``word`` | ``han``; ``basis`` is explicit.
 - ``("I", text, index, quote)``: a span naming a supplied input image by its index.
 - ``("X", text)``: an affirmative lookalike trap (it contains a string that resembles a cue).
 
@@ -45,7 +47,10 @@ DEV: tuple[Row, ...] = (
         ("zh",),
         ("simple", "count"),
         "画两个苹果，不要梨。",
-        (("C", "两个苹果", 2, "single", "两", "han"), ("N", "不要梨", "不要")),
+        (
+            ("C", "两个苹果", 2, "single", "两", "han", "total", None, "苹果"),
+            ("N", "不要梨", "不要"),
+        ),
     ),
     (
         "dev-de-01",
@@ -59,7 +64,10 @@ DEV: tuple[Row, ...] = (
         ("es",),
         ("removal", "count"),
         "Quita la lámpara y pon dos sillas.",
-        (("R", "Quita la lámpara", "Quita"), ("C", "dos sillas", 2, "single", "dos", "word")),
+        (
+            ("R", "Quita la lámpara", "Quita"),
+            ("C", "dos sillas", 2, "single", "dos", "word", "total", None, "sillas"),
+        ),
     ),
     (
         "dev-tr-01",
@@ -73,14 +81,20 @@ DEV: tuple[Row, ...] = (
         ("pl",),
         ("simple", "count"),
         "Narysuj dwa koty, ale bez wąsów.",
-        (("C", "dwa koty", 2, "single", "dwa", "word"), ("N", "bez wąsów", "bez")),
+        (
+            ("C", "dwa koty", 2, "single", "dwa", "word", "total", None, "koty"),
+            ("N", "bez wąsów", "bez"),
+        ),
     ),
     (
         "dev-ru-01",
         ("ru",),
         ("simple", "count"),
         "Нарисуй 2 яблока, а не груши.",
-        (("C", "2 яблока", 2, "single", "2", "digit"), ("N", "не груши", "не")),
+        (
+            ("C", "2 яблока", 2, "single", "2", "digit", "total", None, "яблока"),
+            ("N", "не груши", "не"),
+        ),
     ),
     (
         "dev-ar-01",
@@ -101,7 +115,10 @@ DEV: tuple[Row, ...] = (
         ("ja",),
         ("simple", "count"),
         "車を一台追加、屋根はなし。",
-        (("C", "一台", 1, "single", "一", "han"), ("N", "屋根はなし", "なし")),
+        (
+            ("C", "車を一台", 1, "single", "一", "han", "total", None, "車"),
+            ("N", "屋根はなし", "なし"),
+        ),
     ),
     (
         "dev-ko-01",
@@ -130,14 +147,29 @@ DEV: tuple[Row, ...] = (
         ("fr",),
         ("count", "pair"),
         "Ajoute deux paires de chaussures.",
-        (("C", "deux paires de chaussures", 2, "pair", "deux", "word"),),
+        (
+            (
+                "C",
+                "deux paires de chaussures",
+                2,
+                "pair",
+                "deux",
+                "word",
+                "total",
+                None,
+                "chaussures",
+            ),
+        ),
     ),
     (
         "dev-it-01",
         ("it",),
         ("simple", "count", "dozen"),
         "Aggiungi una dozzina di rose senza spine.",
-        (("C", "una dozzina di rose", 1, "dozen", "una", "word"), ("N", "senza spine", "senza")),
+        (
+            ("C", "una dozzina di rose", 1, "dozen", "una", "word", "total", None, "rose"),
+            ("N", "senza spine", "senza"),
+        ),
     ),
     (
         "dev-vi-en-01",
@@ -169,7 +201,11 @@ HELDOUT: tuple[Row, ...] = (
         ("tr",),
         ("simple", "count"),
         "Sahneye şapkasız bir köpek ekle ve 3 kuş çiz.",
-        (("N", "şapkasız", "sız"), ("W", "bir köpek"), ("C", "3 kuş", 3, "single", "3", "digit")),
+        (
+            ("N", "şapkasız", "sız"),
+            ("W", "bir köpek"),
+            ("C", "3 kuş", 3, "single", "3", "digit", "total", None, "kuş"),
+        ),
     ),
     (
         "ho-tr-02",
@@ -218,7 +254,10 @@ HELDOUT: tuple[Row, ...] = (
         ("tr",),
         ("messy", "count", "pair"),
         "uc cift ayakkabi ekle ama bagcik olmasin",
-        (("C", "uc cift ayakkabi", 3, "pair", "uc", "word"), ("N", "bagcik olmasin", "olmasin")),
+        (
+            ("C", "uc cift ayakkabi", 3, "pair", "uc", "word", "total", None, "ayakkabi"),
+            ("N", "bagcik olmasin", "olmasin"),
+        ),
     ),
     # ---- Polish -----------------------------------------------------------------------------
     (
@@ -226,7 +265,11 @@ HELDOUT: tuple[Row, ...] = (
         ("pl",),
         ("simple", "count"),
         "Dodaj psa bez kapelusza i narysuj 3 ptaki.",
-        (("W", "psa"), ("N", "bez kapelusza", "bez"), ("C", "3 ptaki", 3, "single", "3", "digit")),
+        (
+            ("W", "psa"),
+            ("N", "bez kapelusza", "bez"),
+            ("C", "3 ptaki", 3, "single", "3", "digit", "total", None, "ptaki"),
+        ),
     ),
     (
         "ho-pl-02",
@@ -262,7 +305,11 @@ HELDOUT: tuple[Row, ...] = (
         ("pl",),
         ("messy", "count"),
         "dodaj kota bez ogona i zrob 4 ryby",
-        (("W", "kota"), ("N", "bez ogona", "bez"), ("C", "4 ryby", 4, "single", "4", "digit")),
+        (
+            ("W", "kota"),
+            ("N", "bez ogona", "bez"),
+            ("C", "4 ryby", 4, "single", "4", "digit", "total", None, "ryby"),
+        ),
     ),
     (
         "ho-pl-08",
@@ -270,7 +317,7 @@ HELDOUT: tuple[Row, ...] = (
         ("messy", "count", "pair"),
         "dodaj trzy pary butow, ale zadnych sznurowadel",
         (
-            ("C", "trzy pary butow", 3, "pair", "trzy", "word"),
+            ("C", "trzy pary butow", 3, "pair", "trzy", "word", "total", None, "butow"),
             ("N", "zadnych sznurowadel", "zadnych"),
         ),
     ),
@@ -283,7 +330,7 @@ HELDOUT: tuple[Row, ...] = (
         (
             ("W", "en hund"),
             ("N", "utan hatt", "utan"),
-            ("C", "3 fåglar", 3, "single", "3", "digit"),
+            ("C", "3 fåglar", 3, "single", "3", "digit", "total", None, "fåglar"),
         ),
     ),
     (
@@ -329,7 +376,7 @@ HELDOUT: tuple[Row, ...] = (
         (
             ("W", "en hund"),
             ("N", "utan hatt", "utan"),
-            ("C", "2 faglar", 2, "single", "2", "digit"),
+            ("C", "2 faglar", 2, "single", "2", "digit", "total", None, "faglar"),
         ),
     ),
     (
@@ -337,7 +384,10 @@ HELDOUT: tuple[Row, ...] = (
         ("sv",),
         ("messy", "count", "pair"),
         "lagg till tva par skor men inga snoren",
-        (("C", "tva par skor", 2, "pair", "tva", "word"), ("N", "inga snoren", "inga")),
+        (
+            ("C", "tva par skor", 2, "pair", "tva", "word", "total", None, "skor"),
+            ("N", "inga snoren", "inga"),
+        ),
     ),
     # ---- Czech ------------------------------------------------------------------------------
     (
@@ -345,7 +395,11 @@ HELDOUT: tuple[Row, ...] = (
         ("cs",),
         ("simple", "count"),
         "Přidej psa bez klobouku a nakresli 3 ptáky.",
-        (("W", "psa"), ("N", "bez klobouku", "bez"), ("C", "3 ptáky", 3, "single", "3", "digit")),
+        (
+            ("W", "psa"),
+            ("N", "bez klobouku", "bez"),
+            ("C", "3 ptáky", 3, "single", "3", "digit", "total", None, "ptáky"),
+        ),
     ),
     (
         "ho-cs-02",
@@ -387,14 +441,21 @@ HELDOUT: tuple[Row, ...] = (
         ("cs",),
         ("messy", "count"),
         "pridej psa bez klobouku a 4 ptaky",
-        (("W", "psa"), ("N", "bez klobouku", "bez"), ("C", "4 ptaky", 4, "single", "4", "digit")),
+        (
+            ("W", "psa"),
+            ("N", "bez klobouku", "bez"),
+            ("C", "4 ptaky", 4, "single", "4", "digit", "total", None, "ptaky"),
+        ),
     ),
     (
         "ho-cs-08",
         ("cs",),
         ("messy", "count", "pair"),
         "pridej tri pary bot ale zadne snurky",
-        (("C", "tri pary bot", 3, "pair", "tri", "word"), ("N", "zadne snurky", "zadne")),
+        (
+            ("C", "tri pary bot", 3, "pair", "tri", "word", "total", None, "bot"),
+            ("N", "zadne snurky", "zadne"),
+        ),
     ),
     # ---- Arabic -----------------------------------------------------------------------------
     (
@@ -402,7 +463,11 @@ HELDOUT: tuple[Row, ...] = (
         ("ar",),
         ("simple", "count"),
         "أضف كلباً بدون قبعة وارسم 3 طيور.",
-        (("W", "كلباً"), ("N", "بدون قبعة", "بدون"), ("C", "3 طيور", 3, "single", "3", "digit")),
+        (
+            ("W", "كلباً"),
+            ("N", "بدون قبعة", "بدون"),
+            ("C", "3 طيور", 3, "single", "3", "digit", "total", None, "طيور"),
+        ),
     ),
     (
         "ho-ar-02",
@@ -441,7 +506,7 @@ HELDOUT: tuple[Row, ...] = (
         (
             ("W", "kalb"),
             ("N", "bedoun qobaa", "bedoun"),
-            ("C", "3 tyoor", 3, "single", "3", "digit"),
+            ("C", "3 tyoor", 3, "single", "3", "digit", "total", None, "tyoor"),
         ),
     ),
     (
@@ -449,7 +514,10 @@ HELDOUT: tuple[Row, ...] = (
         ("ar",),
         ("messy", "count", "pair"),
         "أضف ثلاثة أزواج أحذية بلا أربطة",
-        (("C", "ثلاثة أزواج أحذية", 3, "pair", "ثلاثة", "word"), ("N", "بلا أربطة", "بلا")),
+        (
+            ("C", "ثلاثة أزواج أحذية", 3, "pair", "ثلاثة", "word", "total", None, "أحذية"),
+            ("N", "بلا أربطة", "بلا"),
+        ),
     ),
     # ---- Hindi ------------------------------------------------------------------------------
     (
@@ -460,7 +528,7 @@ HELDOUT: tuple[Row, ...] = (
         (
             ("N", "टोपी के बिना", "बिना"),
             ("W", "एक कुत्ता"),
-            ("C", "3 पक्षी", 3, "single", "3", "digit"),
+            ("C", "3 पक्षी", 3, "single", "3", "digit", "total", None, "पक्षी"),
         ),
     ),
     (
@@ -500,7 +568,7 @@ HELDOUT: tuple[Row, ...] = (
         (
             ("W", "ek kutta"),
             ("N", "bina topi ke", "bina"),
-            ("C", "2 chidiya", 2, "single", "2", "digit"),
+            ("C", "2 chidiya", 2, "single", "2", "digit", "total", None, "chidiya"),
         ),
     ),
     (
@@ -508,7 +576,10 @@ HELDOUT: tuple[Row, ...] = (
         ("hi",),
         ("messy", "count", "pair"),
         "teen jodi jute jodo par fita nahi",
-        (("C", "teen jodi jute", 3, "pair", "teen", "word"), ("N", "fita nahi", "nahi")),
+        (
+            ("C", "teen jodi jute", 3, "pair", "teen", "word", "total", None, "jute"),
+            ("N", "fita nahi", "nahi"),
+        ),
     ),
     # ---- Covered languages (16) ---------------------------------------------------------------
     (
@@ -518,7 +589,7 @@ HELDOUT: tuple[Row, ...] = (
         "Remove the mug from the table, add two more cats, no tail on either, and use image 3 as the style.",
         (
             ("R", "Remove the mug", "Remove"),
-            ("C", "two more cats", 2, "single", "two", "word", "added"),
+            ("C", "two more cats", 2, "single", "two", "word", "added", None, "cats"),
             ("N", "no tail on either", "no"),
             ("I", "image 3", 3, "3"),
         ),
@@ -531,7 +602,7 @@ HELDOUT: tuple[Row, ...] = (
         (
             ("W", "một con chó"),
             ("N", "không đội mũ", "không"),
-            ("C", "3 con chim", 3, "single", "3", "digit"),
+            ("C", "3 con chim", 3, "single", "3", "digit", "total", None, "chim"),
         ),
     ),
     (
@@ -539,7 +610,11 @@ HELDOUT: tuple[Row, ...] = (
         ("zh",),
         ("simple", "count"),
         "加一只没有帽子的狗，再画三只鸟。",
-        (("N", "没有帽子", "没有"), ("W", "狗"), ("C", "三只鸟", 3, "single", "三", "han")),
+        (
+            ("N", "没有帽子", "没有"),
+            ("W", "狗"),
+            ("C", "三只鸟", 3, "single", "三", "han", "total", None, "鸟"),
+        ),
     ),
     (
         "ho-de-01",
@@ -548,7 +623,7 @@ HELDOUT: tuple[Row, ...] = (
         "Entferne den Hut und füge ein Dutzend Eier ohne Schale hinzu.",
         (
             ("R", "Entferne den Hut", "Entferne"),
-            ("C", "ein Dutzend Eier", 1, "dozen", "ein", "word"),
+            ("C", "ein Dutzend Eier", 1, "dozen", "ein", "word", "total", None, "Eier"),
             ("N", "ohne Schale", "ohne"),
         ),
     ),
@@ -560,7 +635,7 @@ HELDOUT: tuple[Row, ...] = (
         (
             ("W", "un perro"),
             ("N", "sin sombrero", "sin"),
-            ("C", "dos pares de zapatos", 2, "pair", "dos", "word"),
+            ("C", "dos pares de zapatos", 2, "pair", "dos", "word", "total", None, "zapatos"),
             ("I", "la imagen dos", 2, "dos"),
         ),
     ),
@@ -586,7 +661,7 @@ HELDOUT: tuple[Row, ...] = (
         (
             ("W", "seekor anjing"),
             ("N", "tanpa topi", "tanpa"),
-            ("C", "tiga burung", 3, "single", "tiga", "word"),
+            ("C", "tiga burung", 3, "single", "tiga", "word", "total", None, "burung"),
         ),
     ),
     (
@@ -604,7 +679,7 @@ HELDOUT: tuple[Row, ...] = (
         (
             ("W", "um cachorro"),
             ("N", "sem chapéu", "sem"),
-            ("C", "três gatos", 3, "single", "três", "word"),
+            ("C", "três gatos", 3, "single", "três", "word", "total", None, "gatos"),
         ),
     ),
     (
@@ -627,7 +702,7 @@ HELDOUT: tuple[Row, ...] = (
         (
             ("N", "帽子をかぶっていない", "ない"),
             ("W", "犬"),
-            ("C", "三羽", 3, "single", "三", "han"),
+            ("C", "鳥を三羽", 3, "single", "三", "han", "total", None, "鳥"),
             ("I", "画像2", 2, "2"),
         ),
     ),
@@ -639,7 +714,7 @@ HELDOUT: tuple[Row, ...] = (
         (
             ("N", "모자를 쓰지 않은", "않은"),
             ("W", "강아지"),
-            ("C", "두세 마리", 2, "single", "두세", "word", "range", 3),
+            ("C", "새 두세 마리", 2, "single", "두세", "word", "range", 3, "새"),
             ("I", "사진 2", 2, "2"),
         ),
     ),
@@ -651,7 +726,7 @@ HELDOUT: tuple[Row, ...] = (
         (
             ("W", "สุนัข"),
             ("N", "ไม่ใส่หมวก", "ไม่"),
-            ("C", "สามตัว", 3, "single", "สาม", "word"),
+            ("C", "นกสามตัว", 3, "single", "สาม", "word", "total", None, "นก"),
             ("I", "รูปที่ 2", 2, "2"),
         ),
     ),
