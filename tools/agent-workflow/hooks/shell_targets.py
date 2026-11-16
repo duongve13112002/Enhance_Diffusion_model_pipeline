@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import glob
 import os
+import stat
 import re
 import subprocess
 import sys
@@ -1926,12 +1927,14 @@ class PathPolicy:
         if not self._is_inside(rel_parts):
             shown = Path(rel).as_posix() if rel_parts else "."
             return f"`{shown}` (in {tree}) is outside the shell-write allowlist {self.allowed_text}; use the Write or Edit tool"
-        if real.is_file():
-            try:
-                if os.stat(real).st_nlink > 1:
-                    return "the file has other hard links (it may be a tracked file's content)"
-            except OSError:
-                pass
+        try:
+            identity = os.stat(real)
+        except FileNotFoundError:
+            identity = None
+        except OSError:
+            return "cannot establish file hard-link identity; write refused"
+        if identity is not None and stat.S_ISREG(identity.st_mode) and identity.st_nlink > 1:
+            return "the file has other hard links (it may be a tracked file's content)"
         tracked = self._tracked(tree, real)
         if tracked:
             return tracked

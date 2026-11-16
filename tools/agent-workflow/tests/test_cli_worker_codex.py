@@ -71,7 +71,7 @@ class World:
         self.tmp = tmp_path
         self.root = tmp_path / "root"
         self.cwd = self.root / "wt"
-        self.home = tmp_path / "codex-home"
+        self.home = self.root / "codex-home"
         self.record = tmp_path / "record"
         self.state = self.root / ".tmp" / "pm-state"
         for checkout in (self.root, self.cwd):
@@ -153,7 +153,11 @@ class World:
                 "tested_codex_version": "0.167.0",
                 "acl": json.loads((TOOLS / "codex_profiles.json").read_text(encoding="utf-8"))[
                     "runtime"
-                ]["acl"],
+                ]["acl"] | {
+                    "git_command": "C:/Program Files/Git/cmd/git.exe",
+                    "powershell_command": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+                    "icacls_command": "C:/Windows/System32/icacls.exe",
+                },
                 "hooks": json.loads((TOOLS / "codex_profiles.json").read_text(encoding="utf-8"))[
                     "runtime"
                 ]["hooks"],
@@ -383,7 +387,7 @@ def test_start_refuses_an_effort_ultra_from_a_send_and_a_placeholder_model(world
         world.send("w1", "--effort", "ultra")
     with pytest.raises(SystemExit, match="ultra"):
         cb.validate_effort("--effort", "ultra")
-    with pytest.raises(SystemExit, match="placeholder"):
+    with pytest.raises((SystemExit, ValueError), match="placeholder|nonempty native path"):
         world.start("w2", "--model", "<codex model id>")
 
 
@@ -661,7 +665,7 @@ def test_config_overrides_are_honoured(world: World) -> None:
             windows_sandbox=None,
             permission_profile="other-profile",
             extra_deny_paths=["extra/dir"],
-            codex_home=None,
+            codex_home="alternate-home",
         )
         cfg["roles"]["codex-dev"].update(
             model="m2", effort="medium", web_search="live", timeout_minutes=5
@@ -1055,7 +1059,7 @@ def test_child_env_is_an_allowlist_and_exports_the_configured_home(world: World)
         if any(w in n.upper() for w in ("KEY", "TOKEN", "SECRET", "ANTHROPIC", "OPENAI"))
     ]
     assert env["FAKE_ALLOWED"] == "allowed-value"  # runtime.env_allow
-    assert env["CODEX_HOME"] == str(world.home)  # a home outside the project root is accepted
+    assert env["CODEX_HOME"] == str(world.home)  # explicit contained home is exported
     scratch = Path(worker_dict(world)["codex"]["scratch"])
     assert scratch.parent == world.cwd / ".tmp" / "codex-run" and scratch.name.startswith("w1-")
     assert env["TEMP"] == env["TMP"] == str(scratch / "tmp")
@@ -1063,29 +1067,19 @@ def test_child_env_is_an_allowlist_and_exports_the_configured_home(world: World)
     assert env["PYTHONPATH"] == (world.cwd / "src").as_posix()
 
 
-def test_without_a_configured_home_codex_home_is_not_exported(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_missing_home_refuses_ambient_substitution(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     world.write_config(put(RUNTIME + ["codex_home"], None))
-    fake_home = world.tmp / "user"
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
-    assert world.start() == 0
-    call = world.execs()[0]
-    assert call["env"]["CODEX_HOME"] is None
-    table = next(a for a in call["argv"] if a.startswith("permissions.project-worker.filesystem="))
-    assert cb.toml_string(str(fake_home / ".codex" / "auth.json")) in table
+    monkeypatch.setenv("CODEX_HOME", str(world.root / "ambient-home"))
+    with pytest.raises(SystemExit, match="codex_home"):
+        world.start()
+    assert not world.execs()
 
 
-def test_an_ambient_codex_home_is_kept_and_its_auth_file_is_denied(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    world.write_config(put(RUNTIME + ["codex_home"], None))
-    ambient = world.tmp / "ambient-home"
-    monkeypatch.setenv("CODEX_HOME", str(ambient))
-    assert world.start() == 0
-    call = world.execs()[0]
-    assert call["env"]["CODEX_HOME"] == str(ambient)
-    assert cb.toml_string(str(ambient / "auth.json")) in " ".join(call["argv"])
+def test_outside_home_refuses(world: World) -> None:
+    world.write_config(put(RUNTIME + ["codex_home"], str(world.tmp / "outside-home")))
+    with pytest.raises(SystemExit, match="outside"):
+        world.start()
+    assert not world.execs()
 
 
 # ---- startup check, fail closed (item 2) ----------------------------------------------------------------------

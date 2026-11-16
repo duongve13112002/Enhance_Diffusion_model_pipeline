@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import importlib.util
 import re
 import sys
 from collections.abc import Iterable, Iterator
@@ -45,7 +46,13 @@ class Message(NamedTuple):
 
 def default_transcripts_dir(root: Path) -> Path:
     """Claude Code keeps a project's sessions in `~/.claude/projects/<path with every non-alphanumeric as ->`."""
-    return Path.home() / ".claude" / "projects" / NON_ALNUM.sub("-", str(root))
+    path = Path(__file__).resolve().parent / "cli_worker.py"
+    spec = importlib.util.spec_from_file_location("audit_worker_config", path)
+    if spec is None or spec.loader is None:
+        raise ValueError("worker configuration loader unavailable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.claude_projects() / NON_ALNUM.sub("-", str(root))
 
 
 def redact(text: str) -> str:

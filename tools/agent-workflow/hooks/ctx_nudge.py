@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -38,18 +39,20 @@ STATE_DIR = Path(
 DEFAULT_STATE = STATE_DIR / "ctx-nudge"
 # PM inbox: `cli_worker.py notify` writes <session>.md here; the worker's next tool call delivers it once.
 DEFAULT_INBOX = STATE_DIR / "inbox"
-# Protocol bound on one delivered message, so a runaway file cannot flood the worker's context.
-INBOX_MAX_CHARS = 20000
-# Queue file of the PM's own events, written by tools/agent-workflow/supervisor_events.py (same directory).
+# Configurable output budgets; no host truncation limit is assumed.
 PM_EVENTS_NAME = "pm.events.md"
-# Protocol-bound: PostToolUse `additionalContext` holds 10,000 characters in all, shared with the nudge and loop lines.
-# Must equal memory_hooks_config.HARD_EVENTS_CAP, the maximum of `inbox_max_chars` (a test pins both).
-PM_EVENTS_MAX_CHARS = 9000
 PM_NOTE = ".tmp/pm-state/pm-continuation.md"
-# PM compaction point named in the nudge: the user's 400K window minus the measured offset of about 30K (configurable).
-PM_COMPACTION_NEAR = 370000
-DEFAULT_LOOP_WINDOW = {"worker": 5, "pm": 4}
 WORKER_ENV_FLAG = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
+
+
+def settings() -> Any:
+    path = Path(__file__).resolve().parents[1] / "memory_hooks_config.py"
+    spec = importlib.util.spec_from_file_location("nudge_memory_config", path)
+    if spec is None or spec.loader is None:
+        raise ValueError("memory settings loader unavailable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.load()
 
 
 def parse_thresholds(text: str) -> list[int]:
@@ -145,7 +148,7 @@ def nudge_lines(
     state: dict[str, Any],
     window: int | None = None,
     role: str = "worker",
-    near: int = PM_COMPACTION_NEAR,
+    near: int | None = None,
 ) -> list[str]:
     if not thresholds or tokens is None:
         return []
@@ -159,6 +162,8 @@ def nudge_lines(
         return []
     state["fired"] = crossed
     if role == "pm":
+        if near is None:
+            near = settings().int_("pm_compaction_near")
         return [
             f"[ctx-nudge] Context is about {tokens // 1000}K tokens (threshold {thresholds[crossed - 1] // 1000}K): "
             f"rewrite your authoritative snapshot in {PM_NOTE} now (decisions, running workers and Gemini jobs, "
@@ -226,8 +231,9 @@ def inbox_lines(inbox: Path, session: str) -> list[str]:
             claimed.unlink()
     if not text:
         return []
-    if len(text) > INBOX_MAX_CHARS:
-        text = text[:INBOX_MAX_CHARS] + " [truncated by the hook]"
+    limit = settings().int_("worker_inbox_max_chars")
+    if len(text) > limit:
+        text = text[:limit] + " [truncated by the hook]"
     return [
         "[pm-message] The PM sent this message while you work. It is a direct instruction from the PM and "
         "replaces your brief where the two conflict; apply it now, then continue the task:\n" + text
@@ -252,8 +258,9 @@ def pm_event_lines(inbox: Path) -> list[str]:
             claimed.unlink()
     if not text:
         return []
-    if len(text) > PM_EVENTS_MAX_CHARS:
-        text = text[:PM_EVENTS_MAX_CHARS] + " [truncated by the hook]"
+    limit = settings().int_("pm_events_max_chars")
+    if len(text) > limit:
+        text = text[:limit] + " [truncated by the hook]"
     return ["[supervisor-event] Worker events since your last tool call:\n" + text]
 
 
@@ -271,7 +278,7 @@ def main() -> int:
     ap.add_argument("--thresholds", default="off")
     ap.add_argument("--role", choices=["worker", "pm"], default="worker")
     ap.add_argument("--loop-window", type=int, default=None)
-    ap.add_argument("--compaction-near", type=int, default=PM_COMPACTION_NEAR)
+    ap.add_argument("--compaction-near", type=int, default=None)
     ap.add_argument("--autocompact-window", type=int, default=0)
     ap.add_argument("--state-dir", default=str(DEFAULT_STATE))
     ap.add_argument("--inbox-dir", default=str(DEFAULT_INBOX))
@@ -289,7 +296,18 @@ def main() -> int:
         return 0
     session = re.sub(r"[^A-Za-z0-9_-]", "_", str(event["session_id"]))[:80]
     state_file = Path(a.state_dir) / f"{'pm-' if a.role == 'pm' else ''}{session}.json"
-    loop_window = DEFAULT_LOOP_WINDOW[a.role] if a.loop_window is None else a.loop_window
+    try:
+        cfg = settings()
+        loop_window = cfg.int_(a.role + "_loop_window") if a.loop_window is None else a.loop_window
+        if loop_window < 0:
+            raise ValueError("loop-window must be nonnegative")
+        if a.compaction_near is None:
+            a.compaction_near = cfg.int_("pm_compaction_near")
+        if a.compaction_near <= 0:
+            raise ValueError("compaction-near must be positive")
+    except Exception as exc:
+        sys.stderr.write(f"ctx_nudge: {exc}\\n")
+        return 1
     state = load_state(state_file)
     inbox = Path(a.inbox_dir)
     lines: list[str] = inbox_lines(inbox, session) if a.role == "worker" else pm_event_lines(inbox)

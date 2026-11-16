@@ -51,10 +51,6 @@ CONFIG_MODULE = TOOLS / "memory_hooks_config.py"
 APPLIED_MODULE = TOOLS / "decisions_applied.py"
 WORKER_ENV_FLAG = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 DECISIONS_REL = "tasks/DECISIONS_INDEX.md"
-# Fail-safe of the base behaviour (safety-bound): when memory_hooks.json cannot supply the note settings, the agreements
-# still reach the session with the headings and cut that the hook had before decision 353. The problem is shown.
-FALLBACK_HEADINGS = ("## USER AGREEMENTS", "## IN-FLIGHT", "## NOW")
-FALLBACK_NOTE_CHARS = 8000
 DECISION_ROW = re.compile(r"^\|\s*(\d+)([a-z]?)\s*\|\s*(\d{4}-\d{2}-\d{2})\s*\|([^|]*)")
 # The project .venv interpreter (CLAUDE.md section 4); its path differs by OS, so it is named, not spelled.
 RECALL_COMMAND = '<.venv python> -B -I tools/agent-workflow/recall.py search "<query>"'
@@ -369,12 +365,15 @@ def main(argv: list[str] | None = None) -> int:
 
     blocks: list[tuple[str, str]] = []
     source = event.get("source", "?")
-    headings = setting("tuple_", "inject_headings") or FALLBACK_HEADINGS
-    note_chars = setting("int_", "note_inject_chars") or FALLBACK_NOTE_CHARS
+    headings = setting("tuple_", "inject_headings")
+    note_chars = setting("int_", "note_inject_chars")
     total = setting("int_", "total_inject_chars")
     if total is None:
-        # Protocol-bound ceiling (memory_hooks_config.HARD_INJECT_CAP): the harness shows nothing beyond it.
-        total = 10000
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "\\n".join(notes)}}))
+        return 0
+    if headings is None or note_chars is None:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "\\n".join(notes)}}))
+        return 0
     room = total - min(NOTICE_RESERVE, total // 4)
     if note_chars > room:
         notes.append(
@@ -436,8 +435,8 @@ def main(argv: list[str] | None = None) -> int:
         count = min(max(default_count if requested is None else requested, 0), max_count)
         try:
             newest = decision_index(index_text, count, text_chars) if count else ""
-        except Exception:
-            newest = ""
+        except Exception as exc:
+            newest = f"Decision index check failed: {type(exc).__name__}"
     try:
         budgets = over_budget(memory_dir)
     except (

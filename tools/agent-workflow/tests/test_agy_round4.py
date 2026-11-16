@@ -80,6 +80,11 @@ def config_entry(entrypoint, extras, workers):
                         path_key="TestPath", required=["TestPath"], types={"TestPath": "text"}
                     )
         principal = data["acl"]
+        principal.update(
+            git_command="C:/Program Files/Git/cmd/git.exe",
+            powershell_command="C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+            icacls_command="C:/Windows/System32/icacls.exe",
+        )  # Schema-only native fixtures, never executed.
         validate = agy.validate_runtime if entrypoint == "agy" else cb.validate_runtime
     principal.update(trusted_extra_principals=extras, worker_principals=workers)
     return validate, data, principal

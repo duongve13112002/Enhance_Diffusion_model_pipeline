@@ -26,7 +26,7 @@ from hypothesis import strategies as st
 HOOK = Path(qg.__file__).resolve()
 URL = "https://claude.ai/artifact/x"
 OPTIONS = [{"label": "A", "description": "a"}, {"label": "B", "description": "b"}]
-CHECKED = ["decision 148, decision 503 and S03"]
+CHECKED = {"decisions": ["148", "503"], "rules": ["S03"]}
 
 # The 07:59 "smoke first" re-offer of 2026-10-30: option B of the 06:49 question, asked again.
 SMOKE_OPTION = {
@@ -208,8 +208,8 @@ def test_update_that_sets_options_needs_evidence_too() -> None:
     assert run(single("update", full))[0] == 0
 
 
-def test_set_without_options_passes() -> None:
-    assert run(single("set", {"title": "free text question"}))[0] == 0
+def test_set_without_options_refuses() -> None:
+    assert run(single("set", {"title": "free text question"}))[0] == 2
 
 
 @pytest.mark.parametrize(
@@ -220,24 +220,15 @@ def test_set_without_options_passes() -> None:
         single("get", {}),
         {"tool_name": "ArtifactData", "tool_input": {"action": "list", "collection": "questions"}},
         {"tool_name": "Bash", "tool_input": {"command": "x"}},
-        {"tool_name": "ArtifactData", "tool_input": "not a dict"},
-        {"tool_name": "ArtifactData", "tool_input": {"action": "batch", "writes": "no"}},
-        {"tool_name": "ArtifactData", "tool_input": {"action": "batch", "writes": [3, None]}},
-        {
-            "tool_name": "ArtifactData",
-            "tool_input": {"action": "set", "collection": "questions", "data": "x"},
-        },
-        {"tool_name": "ArtifactData"},
-        [],
     ],
 )
 def test_other_calls_pass(event: Any) -> None:
     assert run(event) == (0, "", "")
 
 
-@pytest.mark.parametrize("raw", ["", "not json", "{", "null", "﻿{}"])
-def test_unreadable_input_passes_silently(raw: str) -> None:
-    assert run(raw) == (0, "", "")
+@pytest.mark.parametrize("raw", ["", "not json", "{", "null"])
+def test_unreadable_input_refuses(raw: str) -> None:
+    assert run(raw)[0] == 2
 
 
 def test_batch_inherits_the_top_level_collection() -> None:
@@ -266,15 +257,12 @@ def test_mode_warn_and_off(tmp_path: Path) -> None:
     assert run(single("set", question()), cfg, tmp_path / "o") == (0, "", "")
 
 
-def test_invalid_config_fails_open_with_one_line(tmp_path: Path) -> None:
+def test_invalid_config_fails_closed_with_diagnostic(tmp_path: Path) -> None:
     cfg = block_config()
     del cfg["question_guard"]["verified_field"]
     code, out, err = run(single("set", question()), cfg, tmp_path)
-    assert code == 0 and err == ""
-    assert (
-        "question_guard config invalid"
-        in json.loads(out)["hookSpecificOutput"]["additionalContext"]
-    )
+    assert code == 2 and out == ""
+    assert "validation unavailable" in err
 
 
 GUARD_FIELDS = sorted(json.loads(gc.DEFAULT_PATH.read_text(encoding="utf-8"))["question_guard"])
@@ -339,11 +327,10 @@ def test_the_committed_mode_is_print_only() -> None:
 @pytest.mark.parametrize(
     "checked",
     [
-        ["decision 148 and S03"],
-        "Decision 148, s03",  # one string, any case
-        ["decision 503", "S06 S08"],
-        ["decision 188a and S01"],  # an id with a letter, found in an archive file
-        ["decision #60 and S03"],
+        {"decisions": ["148"], "rules": ["S03"]},
+        {"decisions": ["503"], "rules": ["S06", "S08"]},
+        {"decisions": ["188a"], "rules": ["S01"]},
+        {"decisions": ["60"], "rules": ["S03"]},
     ],
 )
 def test_a_question_that_names_existing_decisions_and_rules_passes(checked: Any) -> None:
@@ -378,7 +365,7 @@ def test_a_question_without_a_valid_checked_against_line_is_blocked(checked: Any
 
 def test_unknown_ids_are_named(tmp_path: Path) -> None:
     code, _out, err = run(
-        single("set", question(verified=["x"], checked_against=["decision 9999 S77"]))
+        single("set", question(verified=["x"], checked_against={"decisions": ["9999"], "rules": ["S77"]}))
     )
     assert code == 2 and "9999" in err and "S77" in err
 
@@ -489,52 +476,7 @@ def test_the_answered_status_value_is_configuration(tmp_path: Path) -> None:
     assert run(event, cfg, tmp_path, answered=answered)[0] == 2
 
 
-def test_the_match_may_use_the_ref_of_the_answered_question(tmp_path: Path) -> None:
-    answered = {"stem-differs": ANSWERED_0649}
-    event = single("set", smoke_question(dict(SMOKE_OPTION), reopens=["q-0649"]), doc_id="q-0759")
-    # The stem and the ref both name the answered question: the ref is accepted for reopening.
-    event["tool_input"]["data"]["verified"] = ['user words: "smoke first is still wanted"']
-    assert run(event, None, tmp_path, answered=answered)[0] == 0
-
-
-def test_reopening_needs_the_listed_id_and_the_users_quoted_words() -> None:
-    reopen = {"reopens": ["q-0649"], "verified": ['user words: "làm smoke trước đi"']}
-    base = smoke_question(dict(SMOKE_OPTION))
-    assert run(single("set", {**base, **reopen}, doc_id="q-0759"))[0] == 0
-    # The id without the user's words, the words without the id, another id, a non-quote.
-    for broken in (
-        {"reopens": ["q-0649"], "verified": ["decision 148"]},
-        {"reopens": ["q-0649"], "verified": ["user words: none"]},
-        {"verified": ['user words: "làm smoke trước đi"']},
-        {"reopens": ["q-9999"], "verified": ['user words: "làm smoke trước đi"']},
-        {"reopens": "q-0649", "verified": ['user words: "x"']},
-    ):
-        code, _out, err = run(single("set", {**base, **broken}, doc_id="q-0759"))
-        assert code == 2 and "q-0649" in err, broken
-
-
-def test_reopening_one_question_does_not_cover_another(tmp_path: Path) -> None:
-    other = {
-        "title": "t",
-        "status": "answered",
-        "options": [{"label": "Option D", "description": "Open the original input first, always"}],
-    }
-    event = single(
-        "set",
-        question(
-            options=[
-                dict(SMOKE_OPTION),
-                {"label": "Option D", "description": "Open the original input first, always"},
-            ],
-            reopens=["q-0649"],
-            verified=['user words: "smoke first again"'],
-        ),
-        doc_id="q-0759",
-    )
-    code, _out, err = run(
-        event, None, tmp_path, answered={"q-0649": ANSWERED_0649, "q-other": other}
-    )
-    assert code == 2 and "q-other" in err and "q-0649" not in err
+# Structured reopening/NFC authority tests live in test_c7_contract.py.
 
 
 def test_an_unreadable_or_missing_mirror_is_a_finding_not_a_pass(tmp_path: Path) -> None:

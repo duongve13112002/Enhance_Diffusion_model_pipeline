@@ -9,10 +9,10 @@ param(
     [Parameter(Mandatory = $true)][string]$Workspace,
     [Parameter(Mandatory = $true)][string]$PromptPath,
     [Parameter(Mandatory = $true)][string]$JobId,
-    [int]$TimeoutMinutes = 20,
+    [Parameter(Mandatory = $true)][ValidateRange(1, [int]::MaxValue)][int]$TimeoutMinutes,
     [ValidatePattern('^$|^[0-9a-f-]{36}$')][string]$Conversation = '',
-    [string]$ExpectFile = 'REVIEW.md',
-    [string]$TaskName = 'AgyRunner',
+    [Parameter(Mandatory = $true)][AllowEmptyString()][string]$ExpectFile,
+    [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][string]$TaskName,
     [string]$LintWaive = ''
 )
 $ErrorActionPreference = 'Stop'

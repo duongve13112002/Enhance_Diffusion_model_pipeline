@@ -46,7 +46,10 @@ JOBS = ROOT / ".tmp" / "cli-jobs"
 INBOX = ROOT / ".tmp" / "pm-state" / "inbox"
 # Claude Code keeps each session as <projects>/<cwd-slug>/<session_id>.jsonl plus a <session_id>/ directory;
 # only `retire --purge-transcript` deletes them.
-CLAUDE_PROJECTS = Path.home() / ".claude" / "projects"
+def claude_projects() -> Path:
+    """Explicit external transcript source; never enumerate credential stores."""
+    return Path(guard_config()["worker_runtime"]["claude_projects"]).expanduser().resolve()
+
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # Registry critical sections last milliseconds: a lock file older than this belongs to a launcher that died.
 STALE_LOCK_SECONDS = 30
@@ -128,30 +131,19 @@ LEGACY_SETTINGS = {
 GIT_GUARD_MODES = ("readonly", "merge")
 HOOKS = Path(__file__).resolve().parent / "hooks"
 MCP_MODES = ("default", "minimal")
-# Advisor aliases accepted by `claude --advisor`; the CLI itself rejects a pairing the main model does not allow.
-ADVISORS = ("off", "opus", "fable", "sonnet")
 # `--mcp minimal` with --strict-mcp-config: the worker sees no MCP server (no tool schemas or server instructions).
 MINIMAL_MCP_CONFIG = json.dumps({"mcpServers": {}})
-DEFAULT_CTX_NUDGE = "170000"
-DEFAULT_LOOP_WINDOW = 5
-# Per-worker auto-compact window (user decision 2026-10-10: workers compact near 200K, a nudge at 170K asks for a
-# checkpoint first). Claude Code compacts below the configured window: with a 400K window the 13 measured
-# auto-compactions fired at 366-384K (mean 371K, offset 16-34K, mean 29K; .tmp/context-policy/data-report.md section 4).
-# ASSUMPTION until a live run confirms it: the offset is constant, so 200K + 30K = 230K compacts near 200K.
-DEFAULT_AUTOCOMPACT_WINDOW = "230000"
 # Documented range of the window (claude --help: "100k-1M tokens"; env-vars and settings docs: 100000-1000000).
 AUTOCOMPACT_MIN, AUTOCOMPACT_MAX = 100_000, 1_000_000
 AUTOCOMPACT_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
 # Per-role window, nudge and cache TTL (decision 379); `start --profile <role>` reads it, an explicit flag overrides.
 PROFILES = Path(__file__).resolve().parent / "worker_profiles.json"
-PROFILE_REQUIRED = ("autocompact_window", "ctx_nudge", "cache_ttl")
+PROFILE_REQUIRED = ("autocompact_window", "ctx_nudge", "cache_ttl", "loop_warning", "timeout_minutes", "advisor")
 PROFILE_OPTIONAL = ("model", "effort")
 CACHE_TTLS = ("5m", "1h")
 BACKENDS = ("claude", "codex", "agy")
 # One JSONL row per worker turn (usage_snapshot.append_ledger); same state directory as the registry.
 LEDGER = ROOT / ".tmp" / "pm-state" / "worker-ledger.jsonl"
-# Turn limit of a Claude worker when `--timeout-minutes` is not given (a Codex worker takes its role's value).
-DEFAULT_TIMEOUT_MINUTES = 300
 
 
 def sibling(name: str) -> Any:
@@ -309,6 +301,14 @@ def load_worker_profiles(path: Path | None = None) -> dict[str, dict[str, Any]]:
             "ctx_nudge": nudge,
             "cache_ttl": ttl,
         }
+        for key in ("loop_warning", "timeout_minutes"):
+            v = entry[key]
+            if type(v) is not int or v < (0 if key == "loop_warning" else 1):
+                raise SystemExit(f"worker profile {role!r}, field {key!r}: invalid integer")
+            resolved[key] = v
+        if not isinstance(entry["advisor"], str) or not entry["advisor"].strip():
+            raise SystemExit(f"worker profile {role!r}: advisor requires a model ID or off")
+        resolved["advisor"] = entry["advisor"]
         if "model" in entry:
             if not isinstance(entry["model"], str) or not entry["model"].strip():
                 raise SystemExit(
@@ -336,17 +336,12 @@ def apply_profile(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
     """Fill the unset start settings: explicit flag, else the --profile value, else (no profile) the legacy default."""
     # An empty --profile is an unknown role (refused), never "no profile".
     profile = resolve_profile(a.profile) if a.profile is not None else {}
-    for attr in ("model", "effort", "cache_ttl", "ctx_nudge", "autocompact_window"):
-        if getattr(a, attr) is None and attr in profile:
+    for attr in ("model", "effort", *PROFILE_REQUIRED):
+        if getattr(a, attr, None) is None and attr in profile:
             value = profile[attr]
-            setattr(a, attr, "off" if value is None else str(value))  # window None means `off`
-    if a.profile is None:
-        a.ctx_nudge = DEFAULT_CTX_NUDGE if a.ctx_nudge is None else a.ctx_nudge
-        a.autocompact_window = (
-            DEFAULT_AUTOCOMPACT_WINDOW if a.autocompact_window is None else a.autocompact_window
-        )
-    for attr in ("model", "effort", "cache_ttl"):
-        if getattr(a, attr) is None:
+            setattr(a, attr, value if attr in ("loop_warning", "timeout_minutes") else ("off" if value is None else str(value)))  # window None means `off`
+    for attr in ("model", "effort", *PROFILE_REQUIRED):
+        if getattr(a, attr, None) is None:
             ap.error(f"start needs --{attr.replace('_', '-')} (or a --profile that sets it)")
 
 
@@ -355,7 +350,7 @@ def _hook(py: str, script: str, *args: str) -> dict[str, Any]:
         "type": "command",
         "command": py,
         "args": ["-B", "-I", (HOOKS / script).as_posix(), *args],
-        "timeout": 30,
+        "timeout": guard_config()["worker_runtime"]["hook_timeout_seconds"],
     }
 
 
@@ -407,7 +402,7 @@ def hook_settings(cfg: dict[str, Any]) -> dict[str, Any]:
                     {
                         "type": "command",
                         "command": py,
-                        "timeout": 30,
+                        "timeout": guard_config()["worker_runtime"]["hook_timeout_seconds"],
                         "args": [
                             "-B",
                             "-I",
@@ -444,7 +439,7 @@ LINT_WAIVE_HELP = (
 def lint_gate(command: str, name: str, message: str, waive: str | None) -> None:
     """Refuse to launch on a brief_lint finding (T-MEM); `--lint-waive "<reason>"` logs the override instead.
 
-    A crash of the linter itself is shown loudly and logged, and does not block the PM."""
+    A crash of the linter refuses the launch; unavailable validation is never permission."""
     try:
         spec = importlib.util.spec_from_file_location(
             "brief_lint", Path(__file__).resolve().parent / "brief_lint.py"
@@ -461,13 +456,8 @@ def lint_gate(command: str, name: str, message: str, waive: str | None) -> None:
             footer = (ROOT / "tasks" / "AGENT_BRIEF_FOOTER.md").read_text(encoding="utf-8-sig")
         findings = lint.lint_message(message, full=full, footer=footer, task_file_text=task_text)
         findings = sorted([*findings, *extra], key=lambda f: (f.line, f.rule))
-    except Exception as exc:  # a broken linter must not stop the PM; the gap is visible and logged
-        print(
-            f"WARNING: brief lint crashed ({type(exc).__name__}); NOT applied to {name}",
-            file=sys.stderr,
-        )
-        log_waiver({"command": command, "worker": name, "lint_error": type(exc).__name__})
-        return
+    except Exception as exc:
+        raise SystemExit(f"brief lint validation unavailable for {name}: {type(exc).__name__}") from exc
     if not findings:
         return
     lines = [f"  {f.line}: [{f.rule}] {f.message}" for f in findings]
@@ -627,7 +617,10 @@ def windows_process_start(pid: int) -> float | None:
     kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4]
     handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
-        return None  # absent, or not ours to open (a process of this user always opens): never ours
+        # Win32 wire code: invalid PID (87) proves absence; access/query failures do not.
+        if ctypes.get_last_error() == 87:
+            return None
+        raise IdentityUnavailable("OpenProcess could not establish process identity")
     try:
         code = wintypes.DWORD()
         if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
@@ -762,6 +755,29 @@ def stop_worker(proc: subprocess.Popen[Any], created: float | None) -> None:
         )
     if not kill_tree(proc.pid, created) and proc.poll() is None:
         proc.kill()
+
+
+def require_admission(data: dict[str, Any], cap: int) -> None:
+    """Called only under RegistryLock, immediately before the shared reservation.
+
+    Unknown identity is never capacity. Live/still-reserved rows count across
+    every backend; provably dead launchers release stale reservations.
+    """
+    if type(cap) is not int or cap <= 0:
+        raise SystemExit("project_busy_cap must be a positive integer")
+    occupied = 0
+    for name, entry in data.items():
+        if not isinstance(entry, dict):
+            raise SystemExit(f"worker {name}: malformed registry identity")
+        if entry.get("status") != "retired" and entry.get("backend") not in BACKENDS:
+            raise SystemExit(f"worker {name}: backend identity unknown; admission refused")
+        states = [entry_process_state(entry, role)[1] for role in ("launcher", "worker")]
+        if UNKNOWN in states or (entry.get("status") == "busy" and all(v == NO_PID for v in states)):
+            raise SystemExit(f"worker {name}: process identity unknown; admission refused")
+        if ALIVE in states:
+            occupied += 1
+    if occupied >= cap:
+        raise SystemExit(f"project worker capacity reached ({occupied}/{cap}); admission refused")
 
 
 class RegistryLock:
@@ -1094,7 +1110,7 @@ def purge_transcript(
         canonical = ""
     if not session_id or canonical != session_id:
         raise SystemExit(f"session id {session_id!r} is not a canonical UUID; nothing deleted")
-    base = (projects if projects is not None else CLAUDE_PROJECTS).resolve()
+    base = (projects if projects is not None else claude_projects()).resolve()
     removed: list[Path] = []
     protected = protected_project_slugs()
     for folder in sorted(p for p in base.glob("*") if p.is_dir() and not is_link(p)):
@@ -1208,7 +1224,7 @@ def status_rows(include_retired: bool) -> list[dict[str, Any]]:
             sibling("agy_backend").require_worker(w)
         row: dict[str, Any] = {
             "name": name,
-            "backend": w.get("backend", "claude"),
+            "backend": w.get("backend", "unknown"),
             "model": w.get("model"),
             "effort": w.get("effort"),
             "advisor": w.get("advisor"),
@@ -1610,7 +1626,7 @@ def record_ledger(
         "time": now(),
         "task": worker.get("label") or None,
         "worker": name,
-        "backend": worker.get("backend", "claude"),
+        "backend": worker.get("backend", "unknown"),
         "model": worker.get("model"),
         "effort": worker.get("effort"),
         "turn": turn,
@@ -2108,7 +2124,7 @@ def main() -> int:
     s.add_argument(
         "--timeout-minutes",
         type=int,
-        help=f"turn limit; default {DEFAULT_TIMEOUT_MINUTES} (claude) or the codex role's timeout_minutes",
+        help="turn limit from the required role value or explicit flag",
     )
     # Required so every start is a conscious cost choice: 1h for multi-turn chains or turns
     # with long tool runs, 5m for short one-shot jobs with no follow-up.
@@ -2144,7 +2160,7 @@ def main() -> int:
         "--ctx-nudge",
         help=(
             "context-size nudge thresholds in tokens, comma separated, or 'off'; default: the --profile value, "
-            f"else {DEFAULT_CTX_NUDGE} (no profile)"
+            "otherwise the flag is required"
         ),
     )
     s.add_argument(
@@ -2152,13 +2168,13 @@ def main() -> int:
         help=(
             f"auto-compact window in tokens ({AUTOCOMPACT_MIN}-{AUTOCOMPACT_MAX}) for this worker only, or 'off' to keep "
             "Claude Code's own window; fixed for the worker's life (send never changes it); default: the --profile "
-            f"value, else {DEFAULT_AUTOCOMPACT_WINDOW} (no profile)"
+            "value, otherwise the flag is required"
         ),
     )
     s.add_argument(
         "--loop-warning",
         type=int,
-        default=DEFAULT_LOOP_WINDOW,
+        default=None,
         help="warn after N identical consecutive tool calls; 0 disables; default %(default)s",
     )
     s.add_argument(
@@ -2169,8 +2185,7 @@ def main() -> int:
     )
     s.add_argument(
         "--advisor",
-        choices=ADVISORS,
-        default="off",
+        default=None,
         help="Claude Code advisor model consulted by the worker (decision 266 pilot); default off",
     )
     m = sub.add_parser("send")
@@ -2181,7 +2196,7 @@ def main() -> int:
     m.add_argument(
         "--timeout-minutes",
         type=int,
-        help=f"turn limit; default {DEFAULT_TIMEOUT_MINUTES} (claude) or the worker's stored timeout (codex)",
+        help="turn limit from the required stored value or explicit flag",
     )
     m.add_argument("--lint-waive", help=LINT_WAIVE_HELP)
     m.add_argument(
@@ -2471,6 +2486,13 @@ def worker_command(
         usage_settings = turn_usage_settings(a, codex_start)
     with RegistryLock():
         data = load()
+        require_admission(data, guard_config()["worker_runtime"]["project_busy_cap"])
+        if a.cmd == "send":
+            selected = data.get(a.name)
+            if not isinstance(selected, dict) or selected.get("backend") not in BACKENDS:
+                raise SystemExit("stored backend identity missing or invalid; restart explicitly")
+            if type(selected.get("timeout_minutes")) is not int or selected["timeout_minutes"] <= 0:
+                raise SystemExit("stored timeout_minutes missing or invalid; restart explicitly")
         if (
             a.cmd == "send"
             and lease_binding is not None
@@ -2586,7 +2608,7 @@ def worker_command(
                     else a.effort
                 )
             ttl_minutes = 60 if w.get("cache_ttl", "1h") == "1h" else 5
-            if w.get("last_used") and w.get("backend", "claude") == "claude":
+            if w.get("last_used") and w["backend"] == "claude":
                 idle_minutes = (
                     dt.datetime.now() - dt.datetime.fromisoformat(w["last_used"])
                 ).total_seconds() / 60
@@ -2611,13 +2633,14 @@ def worker_command(
             current_log=f"{log_number:03d}.jsonl",
         )
         launcher_created = own_start(os.getpid())
-        if launcher_created is not None:
-            w["launcher_created"] = launcher_created
+        if launcher_created is None:
+            raise SystemExit("launcher process identity unknown; admission refused")
+        w["launcher_created"] = launcher_created
         save(data)
     timeout = (
         a.timeout_minutes
         if a.timeout_minutes is not None
-        else w.get("timeout_minutes", DEFAULT_TIMEOUT_MINUTES)
+        else w["timeout_minutes"]
     )
     return run_turn(
         a.name,
@@ -2631,7 +2654,15 @@ def worker_command(
 
 def claude_entry(a: argparse.Namespace, cwd: Path, task_file: str | None) -> dict[str, Any]:
     """Registry entry of a new Claude worker (validates the window and nudge, and that the hook interpreter exists)."""
+    if type(a.loop_warning) is not int or a.loop_warning < 0:
+        raise SystemExit("loop_warning must be a nonnegative integer")
+    if type(a.timeout_minutes) is not int or a.timeout_minutes <= 0:
+        raise SystemExit("timeout_minutes must be a positive integer")
+    if not isinstance(a.advisor, str) or not a.advisor.strip():
+        raise SystemExit("advisor requires a model ID or off")
     entry: dict[str, Any] = {
+        "backend": "claude",
+        "timeout_minutes": a.timeout_minutes,
         "session_id": str(uuid.uuid4()),
         "model": a.model,
         "effort": a.effort,
@@ -2645,7 +2676,7 @@ def claude_entry(a: argparse.Namespace, cwd: Path, task_file: str | None) -> dic
         "hooks": {
             "process_guard": a.process_guard == "on",
             "ctx_nudge": validate_ctx_nudge(a.ctx_nudge),
-            "loop_window": max(0, a.loop_warning),
+            "loop_window": a.loop_warning,
             "tool_guard": a.tool_guard == "on",
             "git_guard": a.git_guard,
             "task_file": task_file,
@@ -2666,7 +2697,7 @@ CLAUDE_ONLY_FLAGS = (
     ("ctx_nudge", None),
     ("autocompact_window", None),
     ("mcp", "default"),
-    ("advisor", "off"),
+    ("advisor", None),
     ("git_guard", "readonly"),
 )
 

@@ -294,9 +294,9 @@ def validate_usage(owner: str, entry: object) -> dict[str, Any]:
     }
 
 
-def validate_codex_home(owner: str, value: object) -> str | None:
-    """`null` (Codex's own home: CODEX_HOME if set, else ~/.codex) or a path anywhere (PM message 2026-11-07)."""
-    return None if value is None else _text(owner, "codex_home", value, spaces=True)
+def validate_codex_home(owner: str, value: object) -> str:
+    """An explicit contained deployment path; credential provisioning is user-owned."""
+    return _text(owner, "codex_home", value, spaces=True)
 
 
 def validate_runtime(entry: object) -> dict[str, Any]:
@@ -445,12 +445,12 @@ def load_home_setting(path: Path | None = None) -> str | None:
 
 
 def effective_home(configured: str | None, root: Path, env: Mapping[str, str]) -> Path:
-    """The Codex home: the configured value, else CODEX_HOME of the environment, else ~/.codex."""
-    text = configured or env.get("CODEX_HOME")
-    if text:
-        path = Path(os.path.expanduser(text))
-        return path if path.is_absolute() else root / path
-    return Path.home() / ".codex"
+    """Ambient home never selects authentication or storage."""
+    text = validate_codex_home("codex runtime", configured)
+    path = (root / text).resolve()
+    if not path.is_relative_to(root.resolve()):
+        refuse("codex_home resolves outside the project root")
+    return path
 
 
 def protected_roots(root: Path, cwd: Path) -> list[Path]:
@@ -1090,12 +1090,15 @@ def child_env(worker: Mapping[str, Any], base: Mapping[str, str], root: Path) ->
     env = {k: v for k, v in base.items() if k.upper() in allowed}
     env["PYTHONNOUSERSITE"] = "1"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    if cx["export_home"]:
-        env["CODEX_HOME"] = cx["home"]
+    env["CODEX_HOME"] = cx["home"]
     tmp = prepare_scratch(cx, Path(worker["cwd"])) / "tmp"
     tmp.mkdir(exist_ok=True)
     for key in ("TEMP", "TMP", "TMPDIR"):
         env[key] = str(tmp)
+    cache = tmp.parent / "cache"
+    cache.mkdir(exist_ok=True)
+    for key in ("XDG_CACHE_HOME", "HF_HOME", "TORCH_HOME", "PIP_CACHE_DIR", "UV_CACHE_DIR", "HUGGINGFACE_HUB_CACHE", "TRANSFORMERS_CACHE"):
+        env[key] = str(cache / key.lower())
     scripts, _ = venv_layout(Path(cx["venv_dir"]))
     env["PATH"] = str(scripts) + os.pathsep + env.get("PATH", "")
     env["PYTHONPATH"] = (Path(worker["cwd"]) / "src").as_posix()

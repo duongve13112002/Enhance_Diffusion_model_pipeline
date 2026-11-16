@@ -45,6 +45,8 @@ def reg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def worker(**extra: object) -> dict[str, Any]:
     return {
+        "backend": "claude",
+        "timeout_minutes": 300,
         "model": "haiku",
         "effort": "low",
         "session_id": "sid",

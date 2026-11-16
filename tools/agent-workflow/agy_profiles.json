@@ -23,9 +23,9 @@
     "acl": {
       "worktrees_dir": ".tmp/worktrees",
       "lease_dir": ".tmp/pm-state/worktree-turns",
-      "git_command": "C:/Program Files/Git/cmd/git.exe",
-      "powershell_command": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
-      "icacls_command": "C:/Windows/System32/icacls.exe",
+      "git_command": "<absolute trusted native git executable>",
+      "powershell_command": "<absolute trusted native PowerShell executable>",
+      "icacls_command": "<absolute trusted native icacls executable>",
       "timeout_seconds": 60,
       "state_dir": "tools/agent-workflow/.tmp/native-authority",
       "trusted_extra_principals": [],

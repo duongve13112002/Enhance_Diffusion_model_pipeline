@@ -14,12 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 CONFIG_PATH = Path(__file__).resolve().parent / "memory_hooks.json"
-# Protocol-bound: Claude Code caps a hook's `additionalContext` and plain stdout at 10,000 characters and does not show
-# the excess to the model (https://code.claude.com/docs/en/hooks, SessionStart section).
-HARD_INJECT_CAP = 10000
-# Protocol-bound: events share the PostToolUse `additionalContext` (10,000 characters) with the nudge and loop lines, so
-# the PM event queue may hold at most 9,000 of them. hooks/ctx_nudge.py PM_EVENTS_MAX_CHARS must equal this value.
-HARD_EVENTS_CAP = 9000
+# Output budgets are operational settings, not asserted transport limits.
 BRANCH_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 
 
@@ -78,7 +73,7 @@ SPEC: dict[str, Callable[[object], object]] = {
     "git_timeout_seconds": _int(1),
     "max_branch_lines": _int(1),
     "max_worktree_lines": _int(1),
-    "total_inject_chars": _int(1, HARD_INJECT_CAP),
+    "total_inject_chars": _int(1),
     "note_inject_chars": _int(1),
     "decisions_default": _int(0),
     "decisions_max": _int(1),
@@ -91,10 +86,18 @@ SPEC: dict[str, Callable[[object], object]] = {
     "settled_head_chars": _int(1),
     "settled_line_chars": _int(20),
     "settled_keywords_per_row": _int(1),
-    "settled_stopwords": _text_list(0),
+
     "applied_from_decision": _int(1),
     "pending_rows_max": _int(1),
-    "inbox_max_chars": _int(1, HARD_EVENTS_CAP),
+    "inbox_max_chars": _int(1),
+    "worker_inbox_max_chars": _int(1),
+    "pm_events_max_chars": _int(1),
+    "pm_compaction_near": _int(1),
+    "worker_loop_window": _int(0),
+    "pm_loop_window": _int(0),
+    "recall_chunk_chars": _int(1),
+    "recall_limit": _int(1),
+    "recall_excerpt_chars": _int(1),
 }
 
 
@@ -161,4 +164,7 @@ def load(path: Path = CONFIG_PATH) -> Settings:
         except ValueError as exc:
             problems[field] = str(exc)
     unknown = tuple(sorted(k for k in data if k not in SPEC and not k.startswith("_")))
+    if "inbox_max_chars" in values and "pm_events_max_chars" in values and values["inbox_max_chars"] > values["pm_events_max_chars"]:
+        values.pop("inbox_max_chars")
+        problems["inbox_max_chars"] = "must not exceed pm_events_max_chars"
     return Settings(values, problems, unknown, None)

@@ -10,7 +10,17 @@
 # CLI workers (tools/agent-workflow/cli_worker.py) are watched too, through `cli_worker.py status --json`, with the
 # project .venv interpreter (-Python overrides it). Events: dead_launcher (busy, launcher process gone), stalled (busy,
 # log idle for -CliStallMinutes; 0 disables), finished (was busy, now idle or error). Their registry needs no agents.json entry.
-param([int]$MaxMinutes = 45, [int]$PollSeconds = 60, [int]$StallMinutes = 30, [int]$CliStallMinutes = 60, [switch]$ExitOnEvent, [string]$Companion = $env:CODEX_COMPANION, [string]$Python = '', [string]$HeartbeatFile = 'pm-supervisor.json')
+param(
+    [Parameter(Mandatory = $true)][ValidateRange(0, [int]::MaxValue)][int]$MaxMinutes,
+    [Parameter(Mandatory = $true)][ValidateRange(1, [int]::MaxValue)][int]$PollSeconds,
+    [Parameter(Mandatory = $true)][ValidateRange(0, [int]::MaxValue)][int]$StallMinutes,
+    [Parameter(Mandatory = $true)][ValidateRange(0, [int]::MaxValue)][int]$CliStallMinutes,
+    [Parameter(Mandatory = $true)][ValidateRange(1, 2147483)][int]$StatusTimeoutSeconds,
+    [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Companion,
+    [Parameter(Mandatory = $true)][ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._-]*\.json$')][string]$HeartbeatFile,
+    [switch]$ExitOnEvent,
+    [string]$Python = ''
+)
 $script:events = 0
 $ErrorActionPreference = 'Continue'
 # Project root = two levels above this script (tools/agent-workflow/).
@@ -43,11 +53,6 @@ function Remove-Heartbeat {
     } catch {}
 }
 $companion = $Companion
-if (-not $companion) {
-    $found = Get-ChildItem -Path (Join-Path $HOME '.claude/plugins/cache/openai-codex/codex/*/scripts/codex-companion.mjs') -ErrorAction SilentlyContinue |
-        Sort-Object { [version]($_.Directory.Parent.Name -replace '[^0-9.].*$', '') } -Descending | Select-Object -First 1
-    if ($found) { $companion = $found.FullName }
-}
 $results = Join-Path $root '.tmp/agy-work/_results'
 $reported = @{}
 $end = (Get-Date).AddMinutes($MaxMinutes)
@@ -62,7 +67,7 @@ function Get-CodexStatus($job) {
     $out = Join-Path $state "status-$($job.id).out"
     $p = Start-Process -FilePath node -ArgumentList @($companion, 'status', $job.id, '--cwd', $job.cwd) `
         -RedirectStandardOutput $out -RedirectStandardError "$out.err" -NoNewWindow -PassThru
-    if (-not $p.WaitForExit(45000)) { try { $p.Kill() } catch {} ; return @{ state = 'status_timeout' } }
+    if (-not $p.WaitForExit($StatusTimeoutSeconds * 1000)) { try { $p.Kill() } catch {} ; return @{ state = 'status_timeout' } }
     $text = Get-Content $out -Raw -ErrorAction SilentlyContinue
     if ($text -match "$([regex]::Escape($job.id)) \| (\w+)") {
         $log = if ($text -match 'Log: (.+)') { $Matches[1].Trim() } else { $null }
@@ -79,7 +84,7 @@ function Get-CliRows {
     $p = Start-Process -FilePath $Python -ArgumentList @('-B', "`"$cliWorker`"", 'status', '--all', '--json') `
         -RedirectStandardOutput $out -RedirectStandardError "$out.err" -NoNewWindow -PassThru
     $null = $p.Handle  # Windows PowerShell 5.1: ExitCode reads $null for a -PassThru process unless the handle is cached
-    if (-not $p.WaitForExit(45000)) { try { $p.Kill() } catch {} ; EmitOnce 'EVENT cli_status_timeout'; return $null }
+    if (-not $p.WaitForExit($StatusTimeoutSeconds * 1000)) { try { $p.Kill() } catch {} ; EmitOnce 'EVENT cli_status_timeout'; return $null }
     if ($p.ExitCode -ne 0) { EmitOnce "EVENT cli_status_failed exit=$($p.ExitCode)"; return $null }
     try { return @(Get-Content -LiteralPath $out -Raw -Encoding UTF8 | ConvertFrom-Json | ForEach-Object { $_ }) } catch { EmitOnce "EVENT cli_status_unreadable $($_.Exception.Message)"; return $null }
 }

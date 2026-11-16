@@ -40,8 +40,6 @@ ROOT = Path(os.environ.get("AGENT_WORKFLOW_ROOT") or HERE.parents[1])
 REGISTRY = ROOT / ".tmp" / "pm-state" / "cli-workers.json"
 JOBS = ROOT / ".tmp" / "cli-jobs"
 MISS_TOKENS = 4096  # same noise floor as cache_check.py
-DEFAULT_NUDGE = "120000,150000"
-DEFAULT_LOOP_WINDOW = 5
 BLOCK_MARKER = "BLOCKED by process_guard"
 
 
@@ -82,8 +80,10 @@ def analyse_worker(
         return None
     guard, nudge = load_hook("process_guard"), load_hook("ctx_nudge")
     hooks = entry.get("hooks") or {}
-    thresholds = nudge.parse_thresholds(str(hooks.get("ctx_nudge", DEFAULT_NUDGE)))
-    window = int(hooks.get("loop_window", DEFAULT_LOOP_WINDOW))
+    if "ctx_nudge" not in hooks or type(hooks.get("loop_window")) is not int or hooks["loop_window"] < 0:
+        raise ValueError(f"worker {name}: missing or invalid stored hook settings")
+    thresholds = nudge.parse_thresholds(str(hooks["ctx_nudge"]))
+    window = int(hooks["loop_window"])
     state: dict[str, Any] = {}
     row: dict[str, Any] = {
         "worker": name,

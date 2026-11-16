@@ -356,8 +356,6 @@ SCHEMA = _section(
                 "collection": _text,
                 "verified_field": _text,
                 "checked_against_field": _text,
-                "decision_pattern": _group_regex,
-                "rule_pattern": _group_regex,
                 "decision_files": _list(_relative_dir),
                 "decision_row_pattern": _group_regex,
                 "rules_file": _relative_dir,
@@ -366,7 +364,7 @@ SCHEMA = _section(
                 "status_field": _text,
                 "answered_status": _text,
                 "reopens_field": _text,
-                "reopen_evidence_pattern": _regex,
+                "user_evidence_file": _relative_dir,
                 "min_option_chars": _positive_int,
             }
         ),
@@ -380,6 +378,10 @@ SCHEMA = _section(
                 "git_status_lines": _positive_int,
                 "transcript_tail_bytes": _positive_int,
             }
+        ),
+        "worker_runtime": _section(
+            {"project_busy_cap": _positive_int, "hook_timeout_seconds": _positive_int,
+             "claude_projects": _text}
         ),
     }
 )

@@ -74,8 +74,6 @@
     "collection": "questions",
     "verified_field": "verified",
     "checked_against_field": "checked_against",
-    "decision_pattern": "(?i)\\bdecisions?\\s+#?(\\d{1,4}[a-z]?)\\b",
-    "rule_pattern": "(?i)\\b(S\\d{2})\\b",
     "decision_files": ["tasks/DECISIONS_INDEX.md", "tasks/archive/DECISIONS_INDEX-*.md"],
     "decision_row_pattern": "(?m)^\\|\\s*(\\d{1,4}[a-z]?)\\s*\\|",
     "rules_file": "tasks/USER_STANDING_RULES.md",
@@ -84,7 +82,7 @@
     "status_field": "status",
     "answered_status": "answered",
     "reopens_field": "reopens",
-    "reopen_evidence_pattern": "(?is)^\\s*user words\\s*:\\s*[\"'“‘«].{3,}",
+    "user_evidence_file": ".tmp/pm-state/board/user-evidence.json",
     "min_option_chars": 12
   },
   "ps_error": {
@@ -94,6 +92,11 @@
   "eol": {
     "mode": "warn",
     "check_after_shell": true
+  },
+  "worker_runtime": {
+    "project_busy_cap": 5,
+    "hook_timeout_seconds": 30,
+    "claude_projects": "~/.claude/projects"
   },
   "worker_progress": {
     "heading": "## AUTO PROGRESS",

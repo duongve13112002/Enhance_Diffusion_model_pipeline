@@ -136,11 +136,10 @@ def test_validate_autocompact_window_rejects_outside_the_documented_range(text: 
         cw.validate_autocompact_window(text)
 
 
-def test_default_window_is_in_range_and_above_the_default_nudge() -> None:
-    window = cw.validate_autocompact_window(cw.DEFAULT_AUTOCOMPACT_WINDOW)
-    assert window is not None and cw.AUTOCOMPACT_MIN <= window <= cw.AUTOCOMPACT_MAX
-    assert int(cw.validate_ctx_nudge(cw.DEFAULT_CTX_NUDGE).split(",")[-1]) < window
-    assert cw.DEFAULT_CTX_NUDGE == "170000"
+def test_configured_window_is_in_range_and_above_its_nudge() -> None:
+    profile = cw.resolve_profile("helper")
+    window = profile["autocompact_window"]
+    assert window is not None and int(profile["ctx_nudge"].split(",")[-1]) < window
 
 
 def test_child_env_sets_the_window_only_for_this_process(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -195,6 +194,7 @@ def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, lis
 
 def cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, msg: Path, *args: str) -> int:
     base = ["cli_worker.py", "start", "--name", "w", "--model", "haiku", "--effort", "low"]
+    base += ["--ctx-nudge", "170000", "--autocompact-window", "230000", "--loop-warning", "5", "--timeout-minutes", "300", "--advisor", "off"]
     base += ["--cwd", str(tmp_path / "wt"), "--message-file", str(msg), "--cache-ttl", "5m"]
     monkeypatch.setattr("sys.argv", [*base, *args])
     return cw.main()
@@ -336,7 +336,7 @@ PROFILE_TABLE = {
     "scout": (150000, "120000", "5m"),
     "helper": (150000, "120000", "5m"),
 }
-GOOD = {"autocompact_window": 200000, "ctx_nudge": "150000", "cache_ttl": "1h"}
+GOOD = {"autocompact_window": 200000, "ctx_nudge": "150000", "cache_ttl": "1h", "loop_warning": 5, "timeout_minutes": 300, "advisor": "off"}
 
 
 def write_profiles(tmp_path: Path, data: object) -> Path:
@@ -366,6 +366,7 @@ def test_profile_loader_accepts_optional_model_effort_and_off(tmp_path: Path) ->
         "autocompact_window": None,
         "ctx_nudge": "150000",
         "cache_ttl": "1h",
+        "loop_warning": 5, "timeout_minutes": 300, "advisor": "off",
         "model": "sonnet",
         "effort": "high",
     }
@@ -697,7 +698,7 @@ def test_retire_purge_transcript_exits_non_zero_listing_both_kinds(
     projects = tmp_path / "projects"
     _, session_dir = make_session(projects, "D--wt-a")
     (session_dir / "locked.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(cw, "CLAUDE_PROJECTS", projects)
+    monkeypatch.setattr(cw, "claude_projects", lambda: projects)
     fail_unlink_of(monkeypatch, "locked.json")
     capsys.readouterr()
     monkeypatch.setattr(

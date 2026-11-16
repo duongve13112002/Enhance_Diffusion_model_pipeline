@@ -49,6 +49,11 @@ def agy_world(tmp_path, monkeypatch):
         "bootstrap_identity",
         lambda root, command, **kw: {"labelled_bootstrap_double": str(command)},
     )
+    cfg["runtime"]["acl"].update(
+        git_command="C:/Program Files/Git/cmd/git.exe",
+        powershell_command="C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+        icacls_command="C:/Windows/System32/icacls.exe",
+    )  # Labelled native-command schema fixtures; never executed.
     cfg["runtime"]["agy_command"] = str(executable)
     cfg["runtime"]["platform"] = "win32"
     cfg["runtime"]["external_deny_paths"] = [str(tmp_path / "private-canary")]
@@ -290,7 +295,7 @@ def launcher(agy_world, monkeypatch):
     )
     monkeypatch.setattr(cw, "lint_gate", lambda *a: None)
     monkeypatch.setattr(
-        cw, "guard_config", lambda: {"git_guard": {"worktrees_dir": ".tmp/worktrees"}}
+        cw, "guard_config", lambda: {"git_guard": {"worktrees_dir": ".tmp/worktrees"}, "worker_runtime": {"project_busy_cap": 5, "hook_timeout_seconds": 30, "claude_projects": str(w.root / "transcripts")}}
     )
     # Explicit labelled doubles: source/qualification/preflight and ACL are tested
     # separately; this fixture cannot run the real CLI or an ACL executable.
@@ -507,10 +512,8 @@ def test_cleanup_never_follows_links_or_deletes_unowned_paths(agy_world):
 
 
 def test_legacy_snapshot_flow_files_unchanged():
-    # Test-only identities survive checkout newline conversion and scratch relocation.
+    # Legacy launch/workspace wrappers are unchanged; review parameters are tested by their contract.
     identities = {
-        "gemini-review.ps1": "e8d0ed829858435fd39f319a7afd473436dec33285d4efc6cfce6648a386acab",
-        "gemini-launch.ps1": "3d0eeb8577ff3780e955ab3e9178c178e28af4887f674802eabdd3b8a3c2fd31",
         "gemini-ws.ps1": "2b05c5db7874b6dc75c9cd6f525cd2f638783e5b083e91205d7f8c89a4f4b01f",
     }
     for name, expected in identities.items():

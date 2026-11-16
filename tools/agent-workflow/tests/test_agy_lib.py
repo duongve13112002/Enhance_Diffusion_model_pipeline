@@ -380,8 +380,8 @@ def text_of(path: str) -> str:
 
 def test_scripts_are_wired_to_the_helpers() -> None:
     launch = text_of("tools/agent-workflow/gemini-launch.ps1")
-    assert re.search(r"\[int\]\$TimeoutMinutes = 20\b", launch)
-    assert "[string]$ExpectFile = 'REVIEW.md'" in launch
+    assert "[ValidateRange(1, [int]::MaxValue)][int]$TimeoutMinutes," in launch
+    assert "[Parameter(Mandatory = $true)][AllowEmptyString()][string]$ExpectFile," in launch
     order = [
         launch.index(name)
         for name in ("Assert-AgyIdle", "Assert-AgyPathLint", "Add-AgyReviewSuffix")

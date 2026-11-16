@@ -606,6 +606,9 @@ def child_env(worker: Mapping[str, Any], base: Mapping[str, str]) -> dict[str, s
     env["PATH"] = str(scripts) + os.pathsep + env.get("PATH", "")
     for key in ("TEMP", "TMP", "TMPDIR"):
         env[key] = ax["scratch"]
+    cache = Path(ax["scratch"]) / "cache"
+    for key in ("XDG_CACHE_HOME", "HF_HOME", "TORCH_HOME", "PIP_CACHE_DIR", "UV_CACHE_DIR", "HUGGINGFACE_HUB_CACHE", "TRANSFORMERS_CACHE"):
+        env[key] = str(cache / key.lower())
     return env
 
 

@@ -231,6 +231,6 @@ def test_budgets_cover_both_injected_files_and_fit_the_harness_cap() -> None:
     module = load(HOOK, "standing_rules_budget")
     config = load(TOOLS / "memory_hooks_config.py", "memory_hooks_config")
     budgets = json.loads((TOOLS / "doc_budgets.json").read_text(encoding="utf-8"))["project"]
-    assert module.HARD_INJECT_CAP == config.HARD_INJECT_CAP
+    limit = config.load().int_("total_inject_chars")
     parts = [budgets[module.RULES_REL], budgets[module.PEER_REL]]
-    assert sum(parts) < module.HARD_INJECT_CAP  # leaves room for the warning lines
+    assert sum(parts) < limit  # leaves room for the warning lines
