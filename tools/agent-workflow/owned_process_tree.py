@@ -38,6 +38,8 @@ DETACHED_PROCESS = 0x00000008
 SNAP_THREADS = 0x00000004
 THREAD_RESUME_AND_QUERY = 0x00000802
 NO_MORE_FILES = 18
+ERROR_INVALID_PARAMETER = 87  # Win32 wire code: OpenProcess on a pid that no longer exists.
+ERROR_MORE_DATA = 234  # Win32 wire code: the process-id list buffer was too small.
 WAIT_TIMEOUT = 258
 JOB_COMPLETION_INFORMATION = 7
 COMPLETION_KEY = 1  # Protocol: one private completion port, one owned job/consumer.
@@ -218,7 +220,7 @@ class WindowsJob:
         if not self.kernel.AssignProcessToJobObject(self.handle, int(process._handle)):
             raise TreeError("AssignProcessToJobObject failed; gate remains closed")
         # Ownership is already effective; retain the suspended leader before callbacks.
-        self.retain(process.pid)
+        self.retain(process.pid, leader=True)
         self.monitor = threading.Thread(
             target=self.collect, name="owned-job-witnesses", daemon=True
         )
@@ -235,12 +237,21 @@ class WindowsJob:
     def active(self) -> int:
         return int(self.accounting().ActiveProcesses)
 
-    def retain(self, pid: int) -> None:
+    def retain(self, pid: int, *, leader: bool = False) -> None:
+        """Bind an exit witness. Witnesses are identity evidence, not the exit authority.
+
+        A snapshot pid may already be gone (reaped: OpenProcess fails with
+        ERROR_INVALID_PARAMETER) or reused by a process outside the job; both are
+        documented races of sampling the active list, so a snapshot skips them and
+        kernel accounting still decides exit. The suspended leader stays strict.
+        """
         with self.condition:
             if any(identity[0] == pid for identity in self.members):
                 return  # Retained handles prevent reuse of these process identities.
             handle = self.kernel.OpenProcess(PROCESS_WITNESS_ACCESS, False, pid)
             if not handle:
+                if not leader and self.kernel.GetLastError() == ERROR_INVALID_PARAMETER:
+                    return
                 raise TreeError("cannot retain job member exit witness")
             try:
                 times = [FileTime() for _ in range(4)]
@@ -249,9 +260,12 @@ class WindowsJob:
                     self.kernel.GetProcessId(handle) != pid
                     or not self.kernel.GetProcessTimes(handle, *(ctypes.byref(t) for t in times))
                     or not self.kernel.IsProcessInJob(handle, self.handle, ctypes.byref(member))
-                    or not member.value
                 ):
                     raise TreeError("job member identity or membership could not be bound")
+                if not member.value:
+                    if leader:
+                        raise TreeError("job member identity or membership could not be bound")
+                    return  # Reused pid outside the job; `finally` closes the handle.
                 created = (times[0].high << 32) | times[0].low
                 self.members[(pid, created)] = handle
                 handle = None
@@ -271,26 +285,42 @@ class WindowsJob:
             self.condition.release()
 
     def capture(self, deadline: float | None = None) -> None:
-        """Take a complete current snapshot; lifetime accounting seals it at exit."""
+        """Take a complete current snapshot of the active list; it only adds witnesses.
+
+        Members can join between sizing and the query. Only kernel evidence that
+        more ids exist (ERROR_MORE_DATA, or more assigned than the buffer holds)
+        regrows the buffer, geometrically, so the loop is bounded by the real
+        member count and the Win32 buffer-length check; any other failure or an
+        inconsistent list stays fatal.
+        """
         with self.locked(deadline):
             capacity = max(1, self.active(), len(self.members))
-            if capacity > (0xFFFFFFFF - 2 * ctypes.sizeof(DWORD)) // ctypes.sizeof(SIZE_T):
-                raise TreeError("job member list exceeds Win32 buffer length")
+            while True:
+                if capacity > (0xFFFFFFFF - 2 * ctypes.sizeof(DWORD)) // ctypes.sizeof(SIZE_T):
+                    raise TreeError("job member list exceeds Win32 buffer length")
 
-            class ProcessList(ctypes.Structure):
-                _fields_ = [("assigned", DWORD), ("count", DWORD), ("pids", SIZE_T * capacity)]
+                class ProcessList(ctypes.Structure):
+                    _fields_ = [
+                        ("assigned", DWORD),
+                        ("count", DWORD),
+                        ("pids", SIZE_T * capacity),
+                    ]
 
-            info = ProcessList()
-            if ctypes.sizeof(info) > 0xFFFFFFFF:
-                raise TreeError("job member list exceeds Win32 buffer length")
-            if (
-                not self.kernel.QueryInformationJobObject(
+                info = ProcessList()
+                if ctypes.sizeof(info) > 0xFFFFFFFF:
+                    raise TreeError("job member list exceeds Win32 buffer length")
+                ok = self.kernel.QueryInformationJobObject(
                     self.handle, JOB_PROCESS_LIST, ctypes.byref(info), ctypes.sizeof(info), None
                 )
-                or info.count != info.assigned
-                or info.count > capacity
-            ):
-                raise TreeError("incomplete job member snapshot")
+                error = 0 if ok else self.kernel.GetLastError()
+                if ok and info.count == info.assigned and info.count <= capacity:
+                    break
+                more = (not ok and error == ERROR_MORE_DATA) or (
+                    ok and info.assigned > capacity and info.count <= capacity
+                )
+                if not more:
+                    raise TreeError("incomplete job member snapshot")
+                capacity = max(int(info.assigned), 2 * capacity)
             for pid in info.pids[: info.count]:
                 self.retain(int(pid))
 
@@ -330,14 +360,22 @@ class WindowsJob:
                 raise TreeError("job witness collector exceeded exit deadline")
 
     def wait_members(self, deadline: float) -> None:
-        """Seal lifetime membership, then await every identity-bound process signal."""
+        """Exit authority: kernel accounting of the still-held job, then every witness.
+
+        The job handle is open, unnamed and non-inheritable, the job has no
+        breakaway, so only this owner can add members; ActiveProcesses == 0 read
+        through it proves no member (child, grandchild, nested job) is alive.
+        Win32 lists only active members, so a child that starts and exits between
+        two snapshots is counted in TotalProcesses but can never be witnessed:
+        TotalProcesses may exceed the witness set, never fall below it.
+        """
         self.stop_monitor(deadline)
         with self.locked(deadline):
             info = self.accounting()
             if self.monitor_error is not None:
                 raise TreeError("job witness collection failed") from self.monitor_error
-            if info.ActiveProcesses or int(info.TotalProcesses) != len(self.members):
-                raise TreeError("complete job member identity set could not be established")
+            if info.ActiveProcesses or int(info.TotalProcesses) < len(self.members):
+                raise TreeError("job accounting cannot attest member exit")
             for (pid, created), handle in self.members.items():
                 remaining = max(0, deadline - time.monotonic())
                 result = self.kernel.WaitForSingleObject(
@@ -346,7 +384,7 @@ class WindowsJob:
                 if result != 0:
                     raise TreeError(f"job member {pid}/{created} has no signaled exit witness")
             final = self.accounting()
-            if final.ActiveProcesses or int(final.TotalProcesses) != len(self.members):
+            if final.ActiveProcesses or int(final.TotalProcesses) != int(info.TotalProcesses):
                 raise TreeError("job membership changed after exit witnesses")
 
     def resume(self, process: Any) -> None:

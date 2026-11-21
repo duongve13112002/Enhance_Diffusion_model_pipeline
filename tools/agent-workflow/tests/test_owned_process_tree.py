@@ -307,7 +307,7 @@ def test_win32_abi_layout_widths_and_typed_calls(monkeypatch):
     kernel = Kernel()
     job = tree.WindowsJob(kernel)
     monkeypatch.setattr(
-        job, "retain", lambda pid: None
+        job, "retain", lambda pid, leader=False: None
     )  # ABI-only seam; witness contracts separate.
     monkeypatch.setattr(job, "capture", lambda *args: None)
     thread = SimpleNamespace(start=lambda: None, is_alive=lambda: False)

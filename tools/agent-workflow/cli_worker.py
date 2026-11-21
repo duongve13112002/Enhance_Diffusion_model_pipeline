@@ -1244,6 +1244,78 @@ def recorded_processes(entry: dict[str, Any], state: str) -> list[str]:
     return found
 
 
+TREE_RECEIPT_SCHEMA = "agy-tree-owner/1"  # Artifact-bound: OwnedTree.record() schema.
+RECOVERABLE_RECEIPT_STATES = frozenset({"assigned", "running", "exit-unverified", "close-failed"})
+
+
+def recover_tree(name: str) -> int:
+    """Release a Claude row left `tree_unverified`, on mechanical evidence only.
+
+    The launcher created the job unnamed and non-inheritable and never duplicated
+    its handle, so when the recorded launcher identity (pid plus creation time) is
+    gone its only job handle is closed and kill-on-close ended every member. The
+    worker leader must be gone too, and the tree-owner receipt must bind this row's
+    session and processes. Any other state refuses and changes nothing. The row
+    keeps its error status: the turn was never validated, so it is retired, not
+    resumed. Native (Codex, Agy) rows also hold a worktree ACL lease and are refused.
+    """
+    with RegistryLock():
+        data = load()
+        entry = data.get(name)
+        if not isinstance(entry, dict) or entry.get("tree_unverified") is not True:
+            raise SystemExit(f"recover-tree: worker {name} has no unverified owned tree")
+        if entry.get("backend") != "claude":
+            raise SystemExit("recover-tree refused: native backend rows hold a worktree ACL lease")
+        launcher_pid, launcher = entry_process_state(entry, "launcher")
+        if as_time(entry.get("launcher_created")) is None or launcher != GONE:
+            raise SystemExit(f"recover-tree refused: launcher identity is {launcher}, not gone")
+        worker_pid, worker = entry_process_state(entry, "worker")
+        if worker not in {GONE, NO_PID}:
+            raise SystemExit(f"recover-tree refused: worker identity is {worker}")
+        raw = entry.get("tree_owner")
+        receipt = Path(raw) if isinstance(raw, str) and raw else None
+        owner_dir = (JOBS / name).resolve()
+        if (
+            receipt is None
+            or receipt.is_symlink()
+            or not receipt.is_file()
+            or receipt.resolve().parent != owner_dir
+        ):
+            raise SystemExit(
+                "recover-tree refused: tree-owner receipt missing or outside the job directory"
+            )
+        try:
+            body = json.loads(receipt.read_text(encoding="utf8"))
+        except (OSError, ValueError) as exc:
+            raise SystemExit("recover-tree refused: tree-owner receipt unreadable") from exc
+        if (
+            not isinstance(body, dict)
+            or body.get("schema") != TREE_RECEIPT_SCHEMA
+            or body.get("worker") != entry.get("session_id")
+            or body.get("host_pid") != launcher_pid
+            or body.get("pid") != worker_pid
+            or body.get("state") not in RECOVERABLE_RECEIPT_STATES
+        ):
+            raise SystemExit(
+                "recover-tree refused: receipt does not bind this row's session and processes"
+            )
+        entry["tree_recovered"] = {
+            "at": now(),
+            "launcher": [launcher_pid, entry.get("launcher_created")],
+            "worker": [worker_pid, entry.get("worker_created")],
+            "receipt": str(receipt),
+            "receipt_state": body["state"],
+        }
+        for key in (*PROCESS_KEYS, "tree_owner", "tree_unverified", "tree_stop_error"):
+            entry.pop(key, None)
+        save(data)
+    receipt.unlink()
+    print(
+        f"worker {name}: owned tree released on gone launcher and worker identities; retire it next"
+    )
+    return 0
+
+
 def unverifiable_message(name: str, found: list[str]) -> str:
     """The refusal for recorded PIDs that cannot be matched to a process (legacy entry, PID possibly reused)."""
     return (
@@ -2324,7 +2396,15 @@ def main() -> int:
         help="also delete the worker's own Claude transcript <session_id>.jsonl, its <session_id>/ directory and "
         "the emptied project folder (decision 501); turn logs stay",
     )
+    rt = sub.add_parser(
+        "recover-tree",
+        help="release a Claude row left tree_unverified, only when its recorded launcher and worker "
+        "identities are gone and its tree-owner receipt binds them; then retire it",
+    )
+    rt.add_argument("--name", required=True)
     a = ap.parse_args()
+    if a.cmd == "recover-tree":
+        return recover_tree(a.name)
     if a.cmd in ("start", "send"):
         if (ROOT / ".git").is_file():
             ap.error(
