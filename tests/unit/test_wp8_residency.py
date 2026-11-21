@@ -6,6 +6,7 @@ import ast
 import itertools
 import os
 import threading
+import time
 import tracemalloc
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -36,11 +37,13 @@ from test_wp8_live_runtime import (
     specs,
 )
 
-from image_correction import wp8_evaluation, wp8_live_runtime
+from image_correction import wp8_evaluation, wp8_live_runtime, wp8_residency
 from image_correction.config import load_runtime_settings
 from image_correction.paths import ProjectPaths
+from image_correction.reviewed_authorizations import runtime_config_sha256
 from image_correction.wp8_contracts import ServeCommand, parse_wp8_settings
 from image_correction.wp8_evaluation import WP8EvaluationError, validate_route_profile
+from image_correction.wp8_live import _support_preview_specs
 from image_correction.wp8_live_io import (
     OWNED_CLEANUP_UNVERIFIED,
     OWNED_PORT_IN_USE,
@@ -191,10 +194,19 @@ def test_registry_admits_up_to_the_cap_and_refuses_all_or_nothing() -> None:
     assert registry.reservation_count() == 2 and registry.total() == 2
 
 
-def test_concurrent_reservations_admit_exactly_the_cap() -> None:
+def test_concurrent_reservations_admit_exactly_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     registry = ResidencyRegistry()
     workers = 8
     barrier = threading.Barrier(workers)
+    real_total = wp8_residency.co_residency_total
+
+    def slow_total(*args: Any, **kwargs: Any) -> int:
+        # Widen the check-then-reserve window so a non-atomic registry admits every worker.
+        total = real_total(*args, **kwargs)
+        time.sleep(0.02)
+        return total
+
+    monkeypatch.setattr(wp8_residency, "co_residency_total", slow_total)
     admitted: list[int] = []
     refused: list[int] = []
 
@@ -609,6 +621,42 @@ def test_fixture_routes_fit_the_example_cap_in_every_phase(
         ) == service_specs(
             route.owned_services, profile_path="p", include_editor=include_editor, label="u"
         )
+    # Candidate review: the runtime specs (no editor) are the freeze list, and each has a
+    # classified freeze unit.
+    review_specs = service_specs(
+        phase_owned_services(route, "candidate-review"),
+        profile_path="p",
+        include_editor=False,
+        label="u",
+    )
+    freeze_review = tuple(
+        (item.command, item.service_id) for item in phase_owned_services(route, "candidate-review")
+    )
+    assert freeze_review == tuple((item.command, item.service_id) for item in review_specs)
+    assert review_specs and all(
+        spec_key(item.command, item.service_id) in units for item in review_specs
+    )
+    assert all(item.command is not ServeCommand.EDITOR for item in review_specs)
+    # Support preview: the runtime lists the managed SAM listener only when the plan has an
+    # existing region, so its specs are a subset of the freeze list (never an under-count).
+    profile = SimpleNamespace(
+        relative_path=ROUTE_PROFILES[route_id],
+        config_sha256=runtime_config_sha256(resolved),
+        profile_id="p",
+    )
+    run = SimpleNamespace(store=SimpleNamespace(project_root=wp8_root))
+    frozen = {
+        (item.command, item.profile_path)
+        for item in service_specs(
+            phase_owned_services(route, "support-preview"),
+            profile_path=profile.relative_path,
+            include_editor=True,
+            label="u",
+        )
+    }
+    assert _support_preview_specs(run, profile, existing=False) == ()  # type: ignore[arg-type]
+    runtime = _support_preview_specs(run, profile, existing=True)  # type: ignore[arg-type]
+    assert {(item.command, item.profile_path) for item in runtime} <= frozen
 
 
 def mutated_sdxl(root: Path, lease: str) -> Any:
