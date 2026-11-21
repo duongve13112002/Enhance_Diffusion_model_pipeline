@@ -1,7 +1,7 @@
 ---
 name: fable-advisor-high
 description: Read-only advisor for the PM, used only for a high-impact, hard-to-reverse decision or plan (architecture, security, evidence, contract break) after the PM's own analysis still leaves real doubt. One consultation per decision, for reasoning-only questions. Inactive since decision 209 (Codex ended, may return) - questions that needed code reading or web search went to Codex Astra.
-model: claude-fable-5-1
+model: claude-fable-5-2
 effort: high
 tools: Read, Grep, Glob, WebSearch, WebFetch
 skills: []

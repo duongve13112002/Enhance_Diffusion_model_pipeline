@@ -446,6 +446,19 @@ def test_root_changes_rehash_worker_copy_changes_do_not(world: World, tmp_path: 
     assert first != cb.build_command(worker, False, tmp_path / "result")
 
 
+def test_worktree_tooling_copy_is_writable_but_root_copy_stays_protected(admitted: tuple) -> None:
+    worker = admitted[0]
+    for path in ("tools/agent-workflow/hooks/codex_guard.py", "tools/agent-workflow/guard_config.json"):
+        patch = f"*** Begin Patch\n*** Add File: {path}\n+ok\n*** End Patch"
+        invoke(admitted, event(worker, args={"command": patch}))
+    root = Path(admitted[2]["root"])
+    cwd = Path(worker["cwd"])
+    with pytest.raises(ValueError, match="host hook path is protected"):
+        guard.target("tools/agent-workflow/hooks/codex_guard.py", root, root)
+    with pytest.raises(ValueError):
+        guard.target(str(root / "tools/agent-workflow/guard_config.json"), cwd, root)
+
+
 def test_stale_hash_and_missing_stored_hook_table_refuse(admitted: tuple) -> None:
     worker, _path, body = admitted
     root_path = Path(body["root"]) / "tools/agent-workflow/guard_config.json"
