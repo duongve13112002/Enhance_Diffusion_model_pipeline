@@ -104,6 +104,52 @@ def pre_638(
     return result
 
 
+def pre_638_all(
+    payload: dict[str, Any],
+    key: str,
+    base_key: str | None = None,
+    fixture: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return ``payload`` as it was before ``cd343b60`` and both audit-fix branches (decision 645).
+
+    The pin of ``test_qualification_profile_migration`` predates all three moves, so the row's
+    strip (``cd343b60``) is applied once and the A1 and A2 retired keys are both restored. The
+    A1 row of ``key`` supplies the strip and the A2-retired keys; the A2 row of ``base_key``
+    (the profile a composition is built on; default ``key``) supplies the A1-retired keys. The two
+    restore lists must be disjoint and every target absent, so nothing is restored twice.
+    """
+    document = FIXTURE if fixture is None else fixture
+    first = repin_row("a1", key, document)
+    second = repin_row("a2", key if base_key is None else base_key, document)
+    names = [*first["restore"], *second["restore"]]
+    if len(set(names)) != len(names):
+        raise ValueError(f"decision-645 restore lists overlap for {key}")
+    result = strip_638(payload, "a1", key, document)
+    section = document["composition_restore"]
+    skipped = section["no_restore"]
+    for name in names:
+        parts = name.split(".")
+        if name == skipped["path"] and key in skipped["keys"]:
+            # The old tree had no such block either: only when the whole block is absent now.
+            block = skipped["needs_absent"].split(".")
+            if block[-1] in _parent(result, block):
+                raise ValueError(f"decision-648 skipped leaf's block is present: {name}")
+            continue
+        parent = _parent(result, parts)
+        if parts[-1] in parent:
+            raise ValueError(f"decision-645 restore target is still present: {name}")
+        parent[parts[-1]] = copy.deepcopy(document["restore"][name]["value"])
+    # A composition applying the merged-concepts overlay also carried the retired concepts block
+    # (``eba0ce82``); the witness leaves are the ones the cd343b60^ tree dumped for its profile.
+    if key in section["keys"]:
+        parts = section["path"].split(".")
+        parent = _parent(result, parts)
+        if parts[-1] in parent:
+            raise ValueError(f"decision-648 restore target is still present: {section['path']}")
+        parent[parts[-1]] = copy.deepcopy(section["witness"][key.split("+")[0]])
+    return result
+
+
 def pre_638_authorization(data: bytes, fixture: dict[str, Any] | None = None) -> bytes:
     """Canonical authorization bytes without the listed ``cd343b60`` leaves (values checked)."""
     document = FIXTURE if fixture is None else fixture

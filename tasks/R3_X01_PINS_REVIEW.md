@@ -82,3 +82,42 @@ Changes (no `src/` change, no profile bytes):
 
 Checks: `test_merged_count_noun.py`, `test_count_noun_quote_637.py`, `test_count_set_generation.py`, `test_c56_operational_siblings.py` in one `-n 2` command: 267 passed. `test_count_qualification.py` not rerun (no changed source; 9 added passes in round 1). Ruff: `ruff check` "All checks passed!", `ruff format --check` "2 files already formatted".
 `not_run`: mutants (no `src/` change, so no equality/NFC-span mutant target); mypy (no `src/` change); the six named sets (test and example-data change only; Ubuntu CI is canonical). Scratch removed.
+
+## Delta re-review (Sonnet)
+
+**Step 0 (read-only, 3 lines):** (1) read `git diff ecf9738a c64a6275` (6 files, no `src/` change) and the two fix-round notes; (2) replay mutants C and D on a scratch copy, run the three named suites once, read `language_fields._noun_problem`; (3) grep the example and fixture data for noun = entity, write the table, delete scratch.
+
+### Earlier findings
+
+| Finding | Status | Evidence |
+|---|---|---|
+| P2-1 (noun refilled from entity at `trial_request` or `_row` survives) | **Fixed** | New `test_a_noun_unlike_the_entity_survives_the_request_and_row_hops` (entity `cups`, claim `3 red cups`, noun `red cups`) asserts the request's `count_reading.noun_quote` and `_row(...).noun_quote` equal `red cups`. Replayed once on a scratch copy of `count_qualification.py` (focused test, `-n 0`): mutant D (`noun_quote=entity`, :1749) FAILED `assert 'cups' == 'red cups'` (killed); mutant C (`noun_quote=trial.entity`, :2579) FAILED the same assertion at the `_row` line (killed). Reproduced. |
+| P3-1 (unused `resolved` parameter) | **Fixed** | `judge_reader_resolved_test_only()` takes no parameter and always loads `configs/dev.yaml`; both callers (`test_openai_images_correction_route.py:756`, `test_reviewed_authorization_bindings.py:427`) call it with no argument; the equality guard against `fixture_store_policy()` is unchanged. |
+| P3-2 (example data never shows noun ≠ entity) | **Fixed in one direction** | `cups-07`: entity `red cups`, noun `cups` (check 4). |
+| P3-3, P3-4 | Recorded by the PM for the 638 report | unchanged |
+
+### Coverage table (6 checks)
+
+| # | Check | Result | Evidence |
+|---|---|---|---|
+| 1 | P2-1 closed | Clean | Both mutants killed (table above). |
+| 2 | P3-1 closed | Clean | The diff of `tests/support/store_transfer.py` is the parameter and docstring removal plus the one inlined load; no behaviour change for existing callers. |
+| 3 | Round 2: 6 merged-noun nodes | Clean (one PM-open point) | `src/` is unchanged in the delta. `language_fields._noun_problem` (:228-240) refuses a missing noun, a bad shape, `count_noun_not_in_item` and `count_noun_ambiguous` through `_unique_span` (`nfc_occurrences`, exact NFC, no word edge) and never reads the entity. The old tests asserted a retired whole-word rule, so they were stale; no guard was weakened. The refusal test keeps four refusals: absent (`dogs`), case-changed (`Cats`), NFKC-only (fullwidth), ambiguous (`cats` twice). The bind-as-quoted test adds `red cats` (more specific noun), Vietnamese `con mèo đen`, `cup` in `3 cupcakes`, `3 cats`. The Hypothesis node now asserts `bound == noun` and exactly one `nfc_occurrences` hit. Suites: 253 passed (`test_count_noun_quote_637`, `test_merged_count_noun`, `test_count_set_generation`). Open point (the implementer's, not a defect): a noun containing the count number binds; refusing it would be a spelling rule (decision 576). |
+| 4 | `cups-07` edit | Clean | 5 changed lines in one case (prompt "five red cups", entity `red cups`, noun `cups`, claims `4/5/6 red cups`), in place, so the 60-image layout and 62 jobs stay. Hand-authored: the generator reads `spec.noun_quote` only; nothing derives it. No digest pin of the plan example found (repo search excluding `.tmp`, `.venv`, `.git`, `tasks`; `plan_sha256` in `configs/vast/flow-profiles.json` is `null`); `test_count_set_generation` (layout, 62 jobs, `check_claims_readable`) passes, and the new test asserts exactly one differing case, `cups` is one exact span of each claim, and `check_claims_readable` passes. Consistent with decision 644: the plan now covers the less-specific direction; the more specific one (entity `cups`, claim `3 red cups`) is covered by the 637 and hop tests. No equality rule remains. The generator renders `{noun}` from `entity`, so plan data cannot show the more specific direction (the implementer says so; correct). |
+| 5 | Flux budget failure classification | Credible (reasoned) | `test_flux_correction_prompt_budget.py` does not import `count_qualification`; `git diff 89e55435 c64a6275` shows no change to that test, `config.py`, `configs/dev.yaml` or `flux_prompt_contract.py`; the only `src/` file changed since the base is `count_qualification.py`. The failure cannot come from this change; the round-2 run under the base-commit module agrees. |
+| 6 | No regression in the changed lines | Clean | The delta is tests, one example-data case and a test-support helper. Ruff is the implementer's run (not rerun by me). The 253-test run covers the touched files. |
+
+### Class sweep: other fixtures that still assume noun = entity
+- `configs/evaluation/count-verifier-set.example.json` (4 cases, noun = entity).
+- `count-verifier-generation-plan.example.json`: 59 of 60 cases (the generator can only express a noun that is a span of the entity-based claim; a more specific noun needs a separate claim slot, not built).
+- `tests/unit/count_qualification_doubles.py` `cups_case` and most `test_count_qualification` / `test_agreement_count_route` rows (labelled doubles; the noun ≠ entity path is covered by the 637 hop test and `test_the_noun_may_differ_from_the_entity_and_reaches_the_reading`).
+- No test or source requires equality; this is data and fixture convention only (no finding).
+
+### New findings
+None (P0-P3) in the changed lines.
+
+### Disclosures
+- Read-only `git diff`/`show` only; searches excluded `.tmp/`. Scratch `.tmp/review2/` removed; no process left running; nothing opened under `.secrets/` or `.tmp/c34-round2/`.
+- Not rerun by me: ruff/mypy, the six named sets, the flux node (relied on the implementer's notes and the import/diff check above).
+
+### Verdict: **ACCEPT**

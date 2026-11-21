@@ -48,7 +48,24 @@
     "requirement_planner.max_uncovered_unit_fraction": {"value": 0.34, "commit": "cbebd5be", "reason": "A2: obsolete planner measurement key refused"},
     "requirement_planner.min_blocking_uncovered_run_units": {"value": 1, "commit": "cbebd5be", "reason": "A2: obsolete planner measurement key refused"}
   },
-  "authorization_note": "Canonical reviewed-authorization bytes (test_relation_envelope) frozen before cd343b60: deleting exactly these support_request leaves, each with its value, and re-encoding canonically reproduces the old digest.",
+  "composition_note": "Decision 648 (row 3, test_qualification_profile_migration): the pins of the 8 compositions predate cd343b60 and the A1/A2 trees. Besides the profile rows (strip once, restore both retired-key sets), the six compositions that apply the merged-concepts overlay carried the retired merged_vlm.concepts block, read from the cd343b60^ tree's own dumps of those compositions (profile values differ: retrieval_seconds 150.0 on dev, 20.0 on linux-h200). Test-only.",
+  "composition_restore": {
+    "commit": "eba0ce82",
+    "reason": "A1 (decisions 628-631): the model-read merged intent replaced the product concept client, so merged_vlm.concepts is retired and refused; the merged-concepts overlay example lost the block in the same commit",
+    "path": "merged_vlm.concepts",
+    "witness": {
+      "dev": {"base_url": "http://127.0.0.1:8092", "allow_remote_endpoint": false, "api_key_file": ".secrets/knowledge-correction.api-key", "tls_ca_bundle_file": null, "connect_timeout_seconds": 3.0, "retrieval_seconds": 150.0, "max_response_bytes": 262144},
+      "linux-h200": {"base_url": "http://127.0.0.1:8092", "allow_remote_endpoint": false, "api_key_file": ".secrets/knowledge-correction.api-key", "tls_ca_bundle_file": null, "connect_timeout_seconds": 3.0, "retrieval_seconds": 20.0, "max_response_bytes": 262144}
+    },
+    "keys": ["dev+arm412", "dev+base439", "dev+local", "dev+pc_r1", "dev+pc_r2", "linux-h200+arm412"],
+    "no_restore": {
+      "path": "count_verification.sam.concept_copy_max_distance",
+      "needs_absent": "count_verification.sam",
+      "reason": "the verifier-only source-counter compositions carry no count_verification.sam block, at cd343b60^ either (their dumps there differ from today's by 11 profile leaves and the 7 concepts leaves, not 12)",
+      "keys": ["dev+base439", "dev+pc_r1", "dev+pc_r2"]
+    }
+  },
+  "authorization_note":"Canonical reviewed-authorization bytes (test_relation_envelope) frozen before cd343b60: deleting exactly these support_request leaves, each with its value, and re-encoding canonically reproduces the old digest.",
   "authorization_strip": [
     {"path": "support_request.sam_max_candidates", "value": 32, "commit": "cd343b60", "reason": "C3/C4: the SAM candidate cap became a required profile value"},
     {"path": "support_request.capabilities.reference_manifest_required", "value": false, "commit": "cd343b60", "reason": "C3/C4: the provider-neutral reference manifest declaration became required per editor"}
