@@ -753,43 +753,64 @@ def test_role_subset_override_and_invalid_name_refusal(world: World) -> None:
         worker_dict(world)
 
 
-def test_version_nondefault_match_mismatch_failure_and_timeout(world: World) -> None:
-    world.write_config(lambda cfg: cfg["runtime"].update(tested_codex_version="0.168.1"))
+def test_version_policy_pin_match_mismatch_failure_and_timeout(world: World) -> None:
+    world.write_config(lambda cfg: cfg["runtime"].update(codex_version="0.168.1"))
     cx = worker_dict(world)["codex"]
 
     def run(argv: list, **kwargs: object) -> SimpleNamespace:
         assert argv[-1] == "--version" and kwargs["timeout"] == 20
         return SimpleNamespace(stdout="codex-cli 0.168.1\n", returncode=0)
 
-    host.check_version(cx, {}, run)
-    for output in ("codex-cli 0.167.0", "0.168.1", "codex-cli 0.168.1\nwarning"):
-        with pytest.raises(ValueError, match=r"codex_hook_probe\.py"):
-            host.check_version(
-                cx, {}, lambda *a, output=output, **kw: SimpleNamespace(stdout=output, returncode=0)
+    assert cb.identify_installed(cx, {}, world.cwd, None, run)["version"] == "0.168.1"
+    for output in ("codex-cli 0.167.0", "0.168.1", "codex-cli 0.168.1\nwarning", ""):
+        with pytest.raises(ValueError):
+            cb.identify_installed(
+                cx,
+                {},
+                world.cwd,
+                None,
+                lambda *a, output=output, **kw: SimpleNamespace(stdout=output, returncode=0),
             )
+    with pytest.raises(ValueError, match="exited with 3"):
+        cb.identify_installed(
+            cx, {}, world.cwd, None, lambda *a, **kw: SimpleNamespace(stdout="", returncode=3)
+        )
 
     def timeout(*args: object, **kwargs: object) -> None:
         raise subprocess.TimeoutExpired("codex --version", 20)
 
-    with pytest.raises(ValueError, match="host"):
-        host.check_version(cx, {}, timeout)
+    with pytest.raises(ValueError, match="failed"):
+        cb.identify_installed(cx, {}, world.cwd, None, timeout)
 
 
-def test_start_and_send_version_refused_before_registry_mutation(
+def test_installed_policy_accepts_any_well_formed_version(world: World) -> None:
+    cx = worker_dict(world)["codex"]
+    assert cx["codex_version"] == "installed"
+    found = cb.identify_installed(
+        cx,
+        {},
+        world.cwd,
+        None,
+        lambda *a, **kw: SimpleNamespace(stdout="codex-cli 9.10.11\n", returncode=0),
+    )
+    assert found["version"] == "9.10.11" and found["path"] == cx["command"][0]
+
+
+def test_start_and_send_binary_refused_before_registry_mutation(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def refuse(*args: object) -> None:
+    def refuse(*args: object, **kwargs: object) -> None:
         raise ValueError("version differs; codex_hook_probe.py")
 
-    original = host.check_version
-    monkeypatch.setattr(host, "check_version", refuse)
+    original = cb.identify_installed
+    monkeypatch.setattr(cb, "identify_installed", refuse)
     with pytest.raises(SystemExit, match="version differs"):
         world.start()
     assert not cw.REGISTRY.exists() and not world.execs()
-    monkeypatch.setattr(host, "check_version", original)
+    monkeypatch.setattr(cb, "identify_installed", original)
     assert world.start() == 0
     before = cw.REGISTRY.read_bytes()
-    monkeypatch.setattr(host, "check_version", refuse)
+    monkeypatch.setattr(cb, "identify_installed", refuse)
     with pytest.raises(SystemExit):
         world.send()
     assert before == cw.REGISTRY.read_bytes() and len(world.execs()) == 1
@@ -1056,11 +1077,44 @@ def test_context_reaches_registry_status_from_receipt(
     assert "12345" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("bad", [None, "", "<version>", "latest", "0.167", True])
-def test_tested_version_profile_refusal(world: World, bad: object) -> None:
-    world.write_config(lambda cfg: cfg["runtime"].update(tested_codex_version=bad))
+@pytest.mark.parametrize("bad", [None, "", "<version>", "latest", "0.167", "0.167.0-beta", True])
+def test_codex_version_profile_refusal(world: World, bad: object) -> None:
+    world.write_config(lambda cfg: cfg["runtime"].update(codex_version=bad))
     with pytest.raises(SystemExit):
         cb.load_codex_config(world.config)
+
+
+@pytest.mark.parametrize(
+    "key", ["codex_version", "binary_change", "hook_probe_record", "install_dirs"]
+)
+def test_binary_keys_are_required_in_the_profile(world: World, key: str) -> None:
+    world.write_config(lambda cfg: cfg["runtime"].pop(key))
+    with pytest.raises(SystemExit, match=key):
+        cb.load_codex_config(world.config)
+
+
+@pytest.mark.parametrize("bad", [None, "", "reject", "Refuse", True])
+def test_binary_change_profile_refusal(world: World, bad: object) -> None:
+    world.write_config(lambda cfg: cfg["runtime"].update(binary_change=bad))
+    with pytest.raises(SystemExit):
+        cb.load_codex_config(world.config)
+
+
+@pytest.mark.parametrize(
+    "bad", [None, "", "<file>", "probe", "../x.json", "a/b.json", "a\\b.json", "x..json", True]
+)
+def test_hook_probe_record_profile_refusal(world: World, bad: object) -> None:
+    world.write_config(lambda cfg: cfg["runtime"].update(hook_probe_record=bad))
+    with pytest.raises(SystemExit):
+        cb.load_codex_config(world.config)
+
+
+def test_hook_probe_record_name_is_an_override_inside_the_policy_dir(world: World) -> None:
+    world.write_config(lambda cfg: cfg["runtime"].update(hook_probe_record="other-probes.json"))
+    cx = worker_dict(world)["codex"]
+    assert Path(cx["probe_record"]) == (
+        world.root / cx["hooks"]["policy_dir"] / "other-probes.json"
+    )
 
 
 def test_committed_features_and_image_role_inventory() -> None:

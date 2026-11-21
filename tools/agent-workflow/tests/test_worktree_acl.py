@@ -278,10 +278,11 @@ def test_acl_executable_directory_and_deadline_overrides_reach_runner(acl_world)
 
 
 def test_codex_precheck_precedes_every_sandbox_call(tmp_path, monkeypatch):
-    from test_cli_worker_codex import World, cb, worker_dict
+    from test_cli_worker_codex import World, cb, identified_dict
 
     world = World(tmp_path, monkeypatch)
-    worker = worker_dict(world)
+    # A row as the start gate leaves it (c60d7743 gate, 4f1e4c32 identity): the startup check needs an identified one.
+    worker = identified_dict(world)
     events = []
     monkeypatch.setattr(cb, "acl_check", lambda *a: events.append("acl"))
 

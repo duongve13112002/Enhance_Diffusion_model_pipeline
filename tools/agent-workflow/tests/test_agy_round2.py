@@ -280,15 +280,17 @@ def test_mixed_unc_shell_and_candidate_paths_never_touch_filesystem(agy_world, m
 
 
 def test_codex_identity_is_required_before_version_and_turn(world, monkeypatch):
-    from test_cli_worker_codex import cb, cw, worker_dict
+    from test_cli_worker_codex import cb, cw, identified_dict
 
     w = world
-    worker = worker_dict(w)
+    worker = identified_dict(w)
     cx = worker["codex"]
     cx["executable"]["sha256"] = "0" * 64
-    with pytest.raises(ValueError):
-        cb.hook_module().check_version(
-            cx, {}, runner=lambda *a, **k: pytest.fail("stale Codex version launched")
+    # Merge 647: check_version became binary_gate -> identify_installed; the stale identity still refuses
+    # before the version runner launches anything (4f1e4c32).
+    with pytest.raises(ValueError, match="executable identity changed"):
+        cb.identify_installed(
+            cx, {}, w.cwd, None, runner=lambda *a, **k: pytest.fail("stale Codex version launched")
         )
     with pytest.raises(ValueError):
         cw.launch_turn("unit", worker, cx["command"], {}, w.tmp / "unit.log", 1)

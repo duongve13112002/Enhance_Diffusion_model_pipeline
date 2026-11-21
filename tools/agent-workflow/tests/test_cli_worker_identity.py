@@ -44,8 +44,33 @@ def reg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+@pytest.fixture(autouse=True)
+def no_binary_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Labelled seam: these tests are about process identity; the binary checks (decision 647) have their own tests."""
+    monkeypatch.setattr(cw, "claude_send_gate", lambda name, entry: None)
+    monkeypatch.setattr(cw.sibling("cli_binary"), "verify_recorded", lambda record: None)
+
+
+CLAUDE_ROW: dict[str, Any] = {
+    "cli": {
+        "command": "claude",
+        "install_dirs": [str(Path(sys.executable).parent)],
+        "version": "installed",
+        "home": "default",
+        "binary_change": "reverify",
+        "check_timeout_seconds": 30,
+    },
+    "binary": {
+        "path": str(Path(sys.executable).resolve()),
+        "version": "2.1.296",
+        "sha256": "a" * 64,
+    },
+}
+
+
 def worker(**extra: object) -> dict[str, Any]:
     return {
+        **CLAUDE_ROW,
         "backend": "claude",
         "timeout_minutes": 300,
         "model": "haiku",

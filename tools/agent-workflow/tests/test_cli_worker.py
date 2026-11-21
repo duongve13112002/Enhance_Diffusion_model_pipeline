@@ -23,7 +23,14 @@ def no_brief_lint(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cw, "lint_gate", lambda *args, **kwargs: None)
 
 
-WORKER = {"model": "haiku", "effort": "low", "session_id": "sid-1", "hooks": {}}
+EXE = str(Path("/installed/claude"))
+WORKER = {
+    "model": "haiku",
+    "effort": "low",
+    "session_id": "sid-1",
+    "hooks": {},
+    "binary": {"path": EXE, "version": "2.1.296", "sha256": "a" * 64},
+}
 
 
 def test_default_command_has_no_mcp_flags() -> None:

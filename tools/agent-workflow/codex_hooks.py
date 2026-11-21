@@ -12,7 +12,6 @@ import os
 import re
 import shlex
 import stat
-import subprocess
 import sys
 import unicodedata
 import uuid
@@ -361,34 +360,7 @@ def prepare(worker: Mapping[str, Any]) -> Path:
     return policy
 
 
-def check_version(cx: Mapping[str, Any], env: Mapping[str, str], runner: Any = None) -> None:
-    expected = cx["tested_codex_version"]
-    runner = native.controlled_run if runner is None else runner
-    help_text = "PM must pass tools/agent-workflow/codex_hook_probe.py on the host before updating tested_codex_version"
-    try:
-        if not native.valid_identity(cx.get("executable")):
-            raise ValueError("missing Codex executable identity; retire/restart")
-        native.cli_identity(
-            Path(cx["project_root"]), cx["command"][0], cx["executable"], policy=cx["acl"]
-        )
-        result = runner(
-            [*cx["command"], "--version"],
-            env=dict(env),
-            capture_output=True,
-            text=True,
-            timeout=cx["check_timeout_seconds"],
-            check=False,
-            cwd=cx["project_root"],
-        )
-        actual = result.stdout.strip()
-        if result.returncode != 0 or actual != "codex-cli " + expected:
-            raise ValueError(
-                f"expected codex-cli {expected}, got {actual!r}, rc={result.returncode}"
-            )
-    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-        raise ValueError(f"Codex version refused: {exc}; {help_text}") from exc
-
-
+# The version check lives in codex_backend.binary_gate (decision 647): native identity, owned runner, codex_version.
 def receipt_records(receipt: Path, thread: str | None) -> Iterator[dict[str, Any]]:
     """Read launch-bound receipts without performing image custody."""
     no_links(receipt)

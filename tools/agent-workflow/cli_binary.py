@@ -1,0 +1,515 @@
+"""Identity of a user-installed worker CLI (decisions 614, 647): resolve it, check it, hash it, verify it per turn.
+
+The CLI is the one the user installed: an absolute path as configured, or a bare name found on the PATH. Either way
+it must lie inside the CLI's configured `install_dirs`, be a native executable (no shim, no script), have no link or
+reparse point on any path component, and be disjoint from every path the worker can write (a worker must not be
+able to replace the program that confines it). There is no fallback to another binary. The version is recorded,
+never pinned here: a pin is a separate, explicit profile value (`version_policy`). Nothing in this module opens a
+CLI's home or credential directory, and it never starts anything but `<binary> --version` (stdin closed, bounded by
+the configured timeout, one anchored output line).
+
+It also validates `cli_runtime.json` (the `claude` and `antigravity` blocks) and reads and writes the hook-probe
+record: evidence that a (version, SHA-256) pair passed the host hook probe.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import datetime
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Any
+
+# Platform mechanics, not deployment choices (protocol-bound): shims break the `-c` quoting of the command line and
+# run a second program that this module would not have identified.
+SHIM_SUFFIXES = (".cmd", ".bat", ".ps1", ".vbs", ".sh")
+SCRIPT_MAGIC = b"#!"
+VERSION_ARGUMENT = "--version"
+VERSION_NUMBER = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+ANSI_SEQUENCE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+# `binary_change`: what a changed binary (new hash or path) means for a running worker. `refuse`: the next turn is
+# refused. `reverify`: every check above is run again on the new binary and it is recorded only if all pass.
+BINARY_CHANGE = ("refuse", "reverify")
+INSTALLED_VERSION = (
+    "installed"  # `version` value that accepts whatever is installed (identity recorded, verified)
+)
+DEFAULT_HOME = "default"  # `home` value that leaves the home to the CLI itself
+HASH_CHUNK = 1 << 20
+PROBE_SCHEMA = 1
+SHA256_TEXT = re.compile(r"[0-9a-f]{64}")
+ACCOUNT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+# cli_runtime.json: every key of a block is required (no source default); the second tuple names what the block is.
+RUNTIME_BLOCKS: dict[str, tuple[str, ...]] = {
+    "claude": (
+        "command",
+        "install_dirs",
+        "version",
+        "home",
+        "binary_change",
+        "check_timeout_seconds",
+    ),
+    "antigravity": ("command", "install_dirs", "account", "version", "home", "binary_change"),
+}
+
+
+class BinaryError(ValueError):
+    """The CLI cannot be identified or is not acceptable; the message names the reason."""
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as stream:
+            while chunk := stream.read(HASH_CHUNK):
+                digest.update(chunk)
+    except OSError as exc:
+        raise BinaryError(f"cannot hash {path}: {type(exc).__name__}") from exc
+    return digest.hexdigest()
+
+
+def _signature(path: Path) -> tuple[int, int]:
+    try:
+        info = path.stat()
+    except OSError as exc:
+        raise BinaryError(f"cannot inspect {path}: {type(exc).__name__}") from exc
+    return info.st_size, info.st_mtime_ns
+
+
+def stable_sha256(path: Path) -> tuple[str, tuple[int, int]]:
+    """(SHA-256, (size, mtime_ns)) of a file that did not change while it was read; a file being written (an update
+    in progress) is refused as unstable instead of hashed half-written."""
+    before = _signature(path)
+    digest = sha256_file(path)
+    if _signature(path) != before:
+        raise BinaryError(
+            f"{path} changed while it was hashed (an update may be running); unstable"
+        )
+    return digest, before
+
+
+def _long_form(text: str) -> str:
+    """Windows 8.3 short names expanded (`PROGRA~1`); other platforms and missing paths unchanged."""
+    windll = getattr(ctypes, "windll", None) if sys.platform == "win32" else None
+    if windll is None:
+        return text
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = windll.kernel32.GetLongPathNameW(text, buffer, len(buffer))
+    return str(buffer.value) if 0 < length < len(buffer) else text
+
+
+def canonical(path: str | os.PathLike[str]) -> Path:
+    """Links resolved, Windows short names expanded: the path every comparison is made on."""
+    return Path(_long_form(os.path.realpath(os.fspath(path))))
+
+
+def comparable(path: str | os.PathLike[str]) -> Path:
+    """`canonical`, case-folded on Windows (its file systems ignore case): the only form two paths are compared in."""
+    found = canonical(path)
+    return Path(str(found).casefold()) if sys.platform == "win32" else found
+
+
+def inside(child: str | os.PathLike[str], parent: str | os.PathLike[str]) -> bool:
+    return comparable(child).is_relative_to(comparable(parent))
+
+
+def refuse_link_components(path: Path) -> None:
+    """Every component of the path, root to leaf, by metadata only: a symlink, junction or other reparse point can be
+    retargeted between the check and the launch. A component that does not exist ends the walk (nothing is linked
+    below it)."""
+    absolute = Path(os.path.abspath(path))
+    for part in (*reversed(absolute.parents), absolute):
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise BinaryError(f"cannot inspect path metadata {part}: {type(exc).__name__}") from exc
+        if stat.S_ISLNK(info.st_mode) or (
+            getattr(info, "st_file_attributes", 0)
+            & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        ):
+            raise BinaryError(f"{part} is a link or reparse point (in the path of {path}); refused")
+
+
+def refuse_shim(path: Path) -> None:
+    """A native executable only: a script wrapper (by suffix or by `#!`) is another program."""
+    if path.suffix.lower() in SHIM_SUFFIXES:
+        raise BinaryError(
+            f"{path} is a shim, which breaks -c quoting; name the native executable by absolute path"
+        )
+    try:
+        with path.open("rb") as stream:
+            head = stream.read(len(SCRIPT_MAGIC))
+    except OSError as exc:
+        raise BinaryError(f"cannot read {path}: {type(exc).__name__}") from exc
+    if head == SCRIPT_MAGIC:
+        raise BinaryError(f"{path} is a script (#!), not a native executable; refused")
+
+
+def refuse_outside_install_dirs(path: Path, install_dirs: Sequence[str]) -> None:
+    if not install_dirs:
+        raise BinaryError("install_dirs is empty; refused")
+    if not any(inside(path, folder) for folder in install_dirs):
+        raise BinaryError(f"{path} is outside install_dirs ({', '.join(install_dirs)}); refused")
+
+
+def refuse_protected_location(path: Path, protected: Sequence[Path]) -> None:
+    """Disjointness both ways (decision 614): the worker writes its checkout, scratch and write grants, so the
+    binary and its folder must lie inside none of them, and none of them inside the binary's folder."""
+    found = comparable(path)
+    parent = found.parent
+    for area in protected:
+        other = comparable(area)
+        if found.is_relative_to(other) or other.is_relative_to(parent):
+            raise BinaryError(
+                f"{path} and {area} overlap, and the worker can write {area}; refused"
+            )
+
+
+def expand_install_dirs(values: Sequence[str]) -> list[str]:
+    """`~` expanded once, at start, so a stored row never depends on a later environment."""
+    return [str(Path(os.path.expanduser(value))) for value in values]
+
+
+def resolve_command(command: Sequence[str], search_path: str | None) -> list[str]:
+    """`command` with its first word made absolute. A path is used as given (it must be a file); a bare name is
+    looked up on `search_path` only. A miss is an error: no other binary is ever substituted."""
+    if not command or not command[0]:
+        raise BinaryError("empty command")
+    first = command[0]
+    if os.path.isabs(first) or os.sep in first or (os.altsep and os.altsep in first):
+        path = Path(first)
+        if not path.is_absolute():
+            raise BinaryError(f"{first!r}: use an absolute path or a bare executable name")
+        if not path.is_file():
+            raise BinaryError(f"executable not found: {first}")
+        resolved = str(path)
+    else:
+        found = shutil.which(first, path=search_path)
+        if found is None:
+            raise BinaryError(f"executable {first!r} not found on PATH")
+        resolved = found
+    if Path(resolved).suffix.lower() in SHIM_SUFFIXES:
+        raise BinaryError(
+            f"{resolved} is a shim, which breaks -c quoting; name the native executable by absolute path"
+        )
+    return [resolved, *command[1:]]
+
+
+def parse_version(text: str, prefix: str, suffixes: Sequence[str] = ("",)) -> str:
+    """The x.y.z of the one line `<prefix>x.y.z<suffix>` of a `--version` output (colour codes removed); a banner,
+    a second line, a warning or a prerelease is refused."""
+    lines = [line.strip() for line in ANSI_SEQUENCE.sub("", text).splitlines() if line.strip()]
+    if len(lines) != 1:
+        raise BinaryError(f"`{VERSION_ARGUMENT}` printed {len(lines)} lines; one line expected")
+    line = lines[0]
+    if line.startswith(prefix):
+        rest = line[len(prefix) :]
+        for suffix in suffixes:
+            core = rest[: len(rest) - len(suffix)] if suffix else rest
+            if rest.endswith(suffix) and VERSION_NUMBER.fullmatch(core):
+                return core
+    raise BinaryError(f"unexpected version output {line[:80]!r} (expected {prefix!r} + x.y.z)")
+
+
+def identify(
+    command: Sequence[str],
+    *,
+    protected: Sequence[Path],
+    install_dirs: Sequence[str],
+    search_path: str | None,
+    env: Mapping[str, str],
+    timeout: float,
+    version_prefix: str,
+    version_suffixes: Sequence[str] = ("",),
+    runner: Callable[..., Any] = subprocess.run,
+) -> dict[str, Any]:
+    """{command, path, version, sha256} of the CLI that would run now, after every check of the module docstring."""
+    resolved = resolve_command(command, search_path)
+    binary = Path(resolved[0])
+    refuse_outside_install_dirs(binary, install_dirs)
+    refuse_link_components(binary)
+    refuse_shim(binary)
+    refuse_protected_location(binary, protected)
+    digest, signature = stable_sha256(binary)
+    try:
+        done = runner(
+            [*resolved, VERSION_ARGUMENT],
+            env=dict(env),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise BinaryError(f"`{VERSION_ARGUMENT}` failed: {type(exc).__name__}") from exc
+    if done.returncode != 0:
+        raise BinaryError(f"`{VERSION_ARGUMENT}` exited with {done.returncode}")
+    if _signature(binary) != signature:
+        raise BinaryError(f"{binary} changed while its version was read; unstable")
+    return {
+        "command": resolved,
+        "path": resolved[0],
+        "version": parse_version(done.stdout, version_prefix, version_suffixes),
+        "sha256": digest,
+    }
+
+
+def recorded_binary_problem(record: object) -> str | None:
+    """None when `record` is a well-formed stored identity ({path, version, sha256})."""
+    if not isinstance(record, dict) or set(record) != {"path", "version", "sha256"}:
+        return "binary must be null or {path, version, sha256}"
+    path, version, digest = record["path"], record["version"], record["sha256"]
+    if not isinstance(path, str) or not path.strip() or not os.path.isabs(path):
+        return "binary.path must be an absolute path"
+    if not isinstance(version, str) or VERSION_NUMBER.fullmatch(version) is None:
+        return "binary.version must be x.y.z"
+    if not isinstance(digest, str) or SHA256_TEXT.fullmatch(digest) is None:
+        return "binary.sha256 must be 64 lowercase hex digits"
+    return None
+
+
+def same_binary(recorded: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+    return bool(recorded["sha256"] == current["sha256"] and recorded["path"] == current["path"])
+
+
+def verify_recorded(record: Mapping[str, Any]) -> None:
+    """Re-hash the recorded binary right before it is launched (the narrowest check-to-use window a launcher can
+    have without owning the file): any difference from the recorded identity is refused."""
+    digest, _ = stable_sha256(Path(record["path"]))
+    if digest != record["sha256"]:
+        raise BinaryError(
+            f"{record['path']} changed since it was identified "
+            f"({str(record['sha256'])[:12]} -> {digest[:12]}); refused"
+        )
+
+
+def home_variable() -> str:
+    """The variable Python derives the user's home from (`Path.home`)."""
+    return "USERPROFILE" if sys.platform == "win32" else "HOME"
+
+
+def refuse_home_divergence(env: Mapping[str, str], derived_from: str | os.PathLike[str]) -> None:
+    """Under a `default` home the launcher derives `~/<home dir>` from `derived_from` (its own `Path.home()`); the
+    child must see the same profile, or it would use a home the credential deny does not cover. Whether the CLI
+    itself honours that variable cannot be known without launching it (residual, see the 647 task file)."""
+    wanted = home_variable()
+    value = next((v for k, v in env.items() if k.upper() == wanted), None)
+    if not value or not value.strip():
+        raise BinaryError(
+            f"the child environment has no {wanted}; the default home cannot be bound"
+        )
+    if comparable(value) != comparable(derived_from):
+        raise BinaryError(
+            f"the child's {wanted} ({value}) differs from the profile the default home was derived from "
+            f"({derived_from}); refused"
+        )
+
+
+# ---- cli_runtime.json ----------------------------------------------------------------------------------------
+
+
+def _is_placeholder(text: str) -> bool:
+    stripped = text.strip()
+    return stripped.startswith("<") and stripped.endswith(">")
+
+
+def _plain_text(owner: str, key: str, value: object, spaces: bool = False) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise BinaryError(f"{owner}, field {key!r}: expected a non-empty string")
+    if _is_placeholder(value):
+        raise BinaryError(f"{owner}, field {key!r}: {value!r} is a placeholder; set the real value")
+    if any(ord(c) < 32 or ord(c) == 127 for c in value) or (
+        not spaces and any(c.isspace() for c in value)
+    ):
+        raise BinaryError(
+            f"{owner}, field {key!r}: control or white-space characters are not allowed"
+        )
+    return value
+
+
+def _absolute_text(text: str) -> bool:
+    """An absolute path in either spelling (a Windows profile loads on Linux CI too); `~` counts as absolute."""
+    return (
+        text.startswith("~")
+        or PureWindowsPath(text).is_absolute()
+        or PurePosixPath(text).is_absolute()
+    )
+
+
+def validate_command(owner: str, value: object) -> str:
+    """One executable (a path or a bare name) and nothing else: arguments never come from configuration."""
+    if isinstance(value, list):
+        raise BinaryError(f"{owner}, field 'command': expected one executable, not a list")
+    command = _plain_text(owner, "command", value, spaces=True)
+    if command.startswith("-"):
+        raise BinaryError(f"{owner}, field 'command': an executable cannot start with '-'")
+    if Path(command).suffix.lower() in SHIM_SUFFIXES:
+        raise BinaryError(
+            f"{owner}, field 'command': a shim is refused; name the native executable"
+        )
+    return command
+
+
+def validate_install_dirs(owner: str, value: object) -> list[str]:
+    """A non-empty list of absolute directories (`~` allowed), no `..`, no repeats: where the CLI may live."""
+    if not isinstance(value, list) or not value:
+        raise BinaryError(
+            f"{owner}, field 'install_dirs': expected a non-empty list of directories"
+        )
+    out: list[str] = []
+    for item in value:
+        text = _plain_text(owner, "install_dirs", item, spaces=True)
+        if not _absolute_text(text) or ".." in re.split(r"[\\/]", text):
+            raise BinaryError(
+                f"{owner}, field 'install_dirs': expected an absolute directory without '..': {text!r}"
+            )
+        if text in out:
+            raise BinaryError(f"{owner}, field 'install_dirs': {text!r} is listed twice")
+        out.append(text)
+    return out
+
+
+def validate_version_policy(owner: str, value: object) -> str:
+    version = _plain_text(owner, "version", value)
+    if version != INSTALLED_VERSION and VERSION_NUMBER.fullmatch(version) is None:
+        raise BinaryError(
+            f"{owner}, field 'version': \"{INSTALLED_VERSION}\" or an exact x.y.z: {value!r}"
+        )
+    return version
+
+
+def validate_binary_change(owner: str, value: object) -> str:
+    if value not in BINARY_CHANGE:
+        raise BinaryError(
+            f"{owner}, field 'binary_change': one of {', '.join(BINARY_CHANGE)}: {value!r}"
+        )
+    return str(value)
+
+
+def _positive_int(owner: str, key: str, value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise BinaryError(f"{owner}, field {key!r}: expected a positive integer")
+    return value
+
+
+def validate_block(name: str, entry: object) -> dict[str, Any]:
+    """One block of cli_runtime.json, fully validated: unknown, missing, `null` or placeholder values are refused."""
+    owner = f"cli_runtime {name}"
+    keys = RUNTIME_BLOCKS.get(name)
+    if keys is None:
+        raise BinaryError(f"cli_runtime: unknown block {name!r}")
+    if not isinstance(entry, dict):
+        raise BinaryError(f"{owner}: expected an object")
+    unknown = sorted(set(entry) - set(keys))
+    if unknown:
+        raise BinaryError(f"{owner}: unknown key(s) {', '.join(unknown)}")
+    for key in keys:
+        if key not in entry:
+            raise BinaryError(f"{owner}: missing field {key!r}")
+    out: dict[str, Any] = {
+        "command": validate_command(owner, entry["command"]),
+        "install_dirs": validate_install_dirs(owner, entry["install_dirs"]),
+        "version": validate_version_policy(owner, entry["version"]),
+        "binary_change": validate_binary_change(owner, entry["binary_change"]),
+    }
+    home = entry["home"]
+    if name == "antigravity":
+        # Antigravity runs as its own account and has no documented home override: only its own profile is possible.
+        if home != DEFAULT_HOME:
+            raise BinaryError(
+                f"{owner}, field 'home': only \"{DEFAULT_HOME}\" is supported (no documented home override)"
+            )
+        out["home"] = DEFAULT_HOME
+        account = _plain_text(owner, "account", entry["account"])
+        if ACCOUNT_NAME.fullmatch(account) is None:
+            raise BinaryError(f"{owner}, field 'account': a plain account name: {account!r}")
+        out["account"] = account
+    else:
+        out["home"] = _plain_text(owner, "home", home, spaces=True)
+        out["check_timeout_seconds"] = _positive_int(
+            owner, "check_timeout_seconds", entry["check_timeout_seconds"]
+        )
+    return out
+
+
+def load_runtime(path: Path, name: str) -> dict[str, Any]:
+    """Block `name` of the cli_runtime.json at `path`, validated; the file must hold exactly the known blocks."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError) as exc:
+        raise BinaryError(
+            f"cli runtime {path}: unreadable or not JSON: {type(exc).__name__}"
+        ) from exc
+    if not isinstance(raw, dict):
+        raise BinaryError(f"cli runtime {path}: expected an object")
+    raw.pop("_comment", None)
+    if set(raw) != set(RUNTIME_BLOCKS):
+        raise BinaryError(
+            f"cli runtime {path}: expected exactly the blocks {', '.join(RUNTIME_BLOCKS)} (found {sorted(raw)})"
+        )
+    return validate_block(name, raw[name])
+
+
+# ---- hook-probe record ---------------------------------------------------------------------------------------
+
+
+def read_probe_records(path: Path) -> list[dict[str, str]]:
+    """The records of a probe file; a missing file has none. A damaged file is an error, never an empty list."""
+    if not path.exists():
+        return []
+    try:
+        body = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError) as exc:
+        raise BinaryError(f"hook-probe record {path} is unreadable: {type(exc).__name__}") from exc
+    records = body.get("records") if isinstance(body, dict) else None
+    if (
+        not isinstance(body, dict)
+        or body.get("schema") != PROBE_SCHEMA
+        or not isinstance(records, list)
+    ):
+        raise BinaryError(f"hook-probe record {path} has an unknown shape")
+    out: list[dict[str, str]] = []
+    for item in records:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("version"), str)
+            or not isinstance(item.get("sha256"), str)
+            or not isinstance(item.get("recorded_at"), str)
+        ):
+            raise BinaryError(f"hook-probe record {path} holds a malformed entry")
+        out.append({k: item[k] for k in ("version", "sha256", "recorded_at")})
+    return out
+
+
+def probe_passed(path: Path, version: str, sha256: str) -> bool:
+    return any(r["version"] == version and r["sha256"] == sha256 for r in read_probe_records(path))
+
+
+def add_probe_record(path: Path, version: str, sha256: str) -> None:
+    """Record that (version, sha256) passed the host probe: atomic replace, one entry per pair."""
+    if VERSION_NUMBER.fullmatch(version) is None or SHA256_TEXT.fullmatch(sha256) is None:
+        raise BinaryError("refusing to record a malformed version or hash")
+    records = read_probe_records(path)
+    if not any(r["version"] == version and r["sha256"] == sha256 for r in records):
+        stamp = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        records.append({"version": version, "sha256": sha256, "recorded_at": stamp})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temp_name = tempfile.mkstemp(dir=path.parent, prefix=".probe-", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            json.dump({"schema": PROBE_SCHEMA, "records": records}, stream, indent=2)
+        os.replace(temp_name, path)
+    except BaseException:
+        Path(temp_name).unlink(missing_ok=True)
+        raise

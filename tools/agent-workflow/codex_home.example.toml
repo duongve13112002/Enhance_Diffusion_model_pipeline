@@ -11,4 +11,6 @@ sandbox = "elevated"   # "unelevated" refuses restricted read access (measured o
 [permissions.project-worker]
 extends = ":workspace"
 # An inline table: a dotted key with ":workspace_roots" fails.
-filesystem = { ":workspace_roots" = { ".secrets" = "deny" }, "<PROJECT_ROOT>\\.secrets" = "deny", "<CODEX_HOME>\\auth.json" = "deny" }
+# Decision 647: the launcher denies the WHOLE Codex home to sandboxed tools (not only auth.json), and refuses a home that
+# holds a path the worker needs. <CODEX_HOME> is `~/.codex` for `codex_home: "default"`, else the configured path.
+filesystem = { ":workspace_roots" = { ".secrets" = "deny" }, "<PROJECT_ROOT>\\.secrets" = "deny", "<CODEX_HOME>" = "deny" }

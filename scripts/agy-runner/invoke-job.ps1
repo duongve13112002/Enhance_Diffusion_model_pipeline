@@ -29,9 +29,12 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'agy-lib.ps1')
+. (Join-Path $PSScriptRoot 'agy-binary.ps1')
 Assert-AgyExpectFile -ExpectFile $ExpectFile
 # $PSScriptRoot is empty inside param defaults on Windows PowerShell 5.1, so resolve here.
 if (-not $ProjectRoot) { $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path }
+# The validated antigravity block (decision 648): a missing, unknown or placeholder field stops here, before a job exists.
+$runtime = Get-AgyRuntimeBlock -Path (Join-Path $ProjectRoot 'tools\agent-workflow\cli_runtime.json')
 $jobs = Join-Path $ProjectRoot '.tmp\agy-jobs'
 $results = Join-Path $ProjectRoot '.tmp\agy-work\_results'
 $ws = Join-Path $ProjectRoot ".tmp\agy-work\$Workspace"
@@ -39,7 +42,7 @@ if (-not (Test-Path -LiteralPath $ws -PathType Container)) { throw "Create the w
 if (Test-Path -LiteralPath (Join-Path $ws '.secrets')) { throw 'The workspace must not contain .secrets.' }
 Assert-AgyIdle -ProjectRoot $ProjectRoot -TaskName $TaskName
 
-foreach ($suffix in '.json', '.stderr.txt', '.error.txt', '.done') {
+foreach ($suffix in '.json', '.stderr.txt', '.error.txt', '.done', '.agy-version.json') {
     Remove-Item -LiteralPath (Join-Path $results "$JobId$suffix") -Force -ErrorAction SilentlyContinue
 }
 $promptName = "prompt-$JobId.md"
@@ -47,6 +50,8 @@ Copy-Item -LiteralPath $PromptPath -Destination (Join-Path $jobs $promptName) -F
 [ordered]@{
     id = $JobId; workspace = $Workspace; prompt_file = $promptName
     model = $Model; timeout = "${TimeoutMinutes}m"; conversation = $Conversation
+    agy_command = $runtime.command; agy_install_dirs = @($runtime.install_dirs)
+    agy_version = $runtime.version; agy_binary_change = $runtime.binary_change
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $jobs 'job.json') -Encoding utf8
 
 $submitted = Get-Date
@@ -60,6 +65,9 @@ $code = (Get-Content -LiteralPath $done -Raw).Trim()
 $errorFile = Join-Path $results "$JobId.error.txt"
 if (Test-Path -LiteralPath $errorFile) { throw "Job refused: $(Get-Content -LiteralPath $errorFile -Raw)" }
 $reply = Get-Content -LiteralPath (Join-Path $results "$JobId.json") -Raw | ConvertFrom-Json
+$versionFile = Join-Path $results "$JobId.agy-version.json"
+$agyBinary = $null
+if (Test-Path -LiteralPath $versionFile) { $agyBinary = Get-Content -LiteralPath $versionFile -Raw | ConvertFrom-Json }
 $stderrFile = Join-Path $results "$JobId.stderr.txt"
 $stderrText = ''
 if (Test-Path -LiteralPath $stderrFile) { $stderrText = [string](Get-Content -LiteralPath $stderrFile -Raw) }
@@ -77,5 +85,8 @@ if ($reasons.Count -gt 0) { $status = 'INCOMPLETE' }
     Conversation   = $reply.conversation_id
     DeniedActions  = ($reply.denied_actions | ConvertTo-Json -Compress)
     ResultPath     = Join-Path $results "$JobId.json"
+    AgyVersion     = $agyBinary.version
+    AgySha256      = $agyBinary.sha256
+    AgyChanged     = $agyBinary.changed
 }
 if ($reasons.Count -gt 0) { exit 2 }

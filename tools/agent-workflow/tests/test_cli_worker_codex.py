@@ -41,6 +41,8 @@ us = cw.sibling("usage_snapshot")
 REAL_VALIDATE_COMMAND = cb.validate_command
 REAL_CHECK_PREFIX = cb.check_prefix
 FAKE_PREFIX = [sys.executable, "-B", str(FAKE)]
+FAKE_VERSION = "0.167.0"  # what tests/fake_codex.py prints for `--version`
+DEFAULT_HOME = cb.DEFAULT_HOME
 
 
 def seam_validate_command(
@@ -54,6 +56,15 @@ def seam_validate_command(
 def seam_check_prefix(prefix: Any) -> None:
     if list(prefix) != FAKE_PREFIX:
         REAL_CHECK_PREFIX(prefix)
+
+
+cbin = cb.binary_module()
+REAL_LINKS = cbin.refuse_link_components
+
+
+def seam_links(path: Path) -> None:
+    if Path(path) != Path(FAKE_PREFIX[0]):
+        REAL_LINKS(path)
 
 
 THREAD_A = "11111111-1111-4111-8111-111111111111"
@@ -113,6 +124,8 @@ class World:
         self.plan_file = tmp_path / "plan.json"
         self.write_config()
         self.plan()
+        self.probe_file = self.root / ".tmp" / "pm-state" / "codex-hooks" / "probe-records.json"
+        self.probe_current()
         monkeypatch.setattr(cw, "ROOT", self.root)
         monkeypatch.setattr(cw, "REGISTRY", self.state / "cli-workers.json")
         monkeypatch.setattr(cw, "LOCK", self.state / "cli-workers.lock")
@@ -121,6 +134,9 @@ class World:
         monkeypatch.setattr(cw, "lint_gate", lambda *args, **kwargs: None)
         monkeypatch.setattr(cb, "validate_command", seam_validate_command)
         monkeypatch.setattr(cb, "check_prefix", seam_check_prefix)
+        # Labelled seam: the fake CLI runs on the interpreter of this environment, which a POSIX venv links
+        # (`bin/python` is a symlink); every other path still gets the real link check.
+        monkeypatch.setattr(cbin, "refuse_link_components", seam_links)
         # Labelled layout fixture is not a Git worktree; real ACL/Git commands forbidden.
         monkeypatch.setattr(cb, "acl_check", lambda worker: None)
         monkeypatch.setenv("FAKE_CODEX_PLAN", str(self.plan_file))
@@ -140,6 +156,7 @@ class World:
         return {
             "runtime": {
                 "codex_command": str(FAKE),
+                "install_dirs": [str(Path(FAKE_PREFIX[0]).parent)],
                 "codex_home": str(self.home),
                 "windows_sandbox": "elevated",
                 "permission_profile": "project-worker",
@@ -150,7 +167,9 @@ class World:
                 "check_timeout_seconds": 20,
                 "env_allow": ["FAKE_CODEX_PLAN", "FAKE_ALLOWED"],
                 "disabled_features": sorted(cb.hook_module().DISABLED_FEATURES),
-                "tested_codex_version": "0.167.0",
+                "codex_version": "installed",
+                "binary_change": "refuse",
+                "hook_probe_record": "probe-records.json",
                 "acl": json.loads((TOOLS / "codex_profiles.json").read_text(encoding="utf-8"))[
                     "runtime"
                 ]["acl"]
@@ -180,6 +199,11 @@ class World:
                 "command_timeout_seconds": 20,
             },
         }
+
+    def probe_current(self, version: str = FAKE_VERSION) -> None:
+        """The hook-probe record a passing host probe would have written for the fake CLI's interpreter binary."""
+        module = cb.binary_module()
+        module.add_probe_record(self.probe_file, version, module.sha256_file(Path(FAKE_PREFIX[0])))
 
     def write_config(self, mutate: Any = None) -> dict[str, Any]:
         cfg = self.config_dict()
@@ -242,6 +266,22 @@ def worker_dict(world: World, thread: str | None = THREAD_A, **codex: Any) -> di
     }  # fmt: skip
 
 
+def identified_dict(world: World, **codex: Any) -> dict[str, Any]:
+    """A row as the start gate leaves it (647 `binary_gate` + 4f1e4c32 native identity): the fake CLI's real
+    binary hash and native file identity are recorded, so `executable_identity` is checked, never skipped."""
+    worker = worker_dict(world)
+    cx = worker["codex"]
+    path = FAKE_PREFIX[0]
+    current = {"path": path, "sha256": cb.binary_module().sha256_file(Path(path))}
+    cx.update(
+        binary={"path": path, "version": FAKE_VERSION, "sha256": current["sha256"]},
+        executable=cb.native_identity(cx, current),
+        command=list(FAKE_PREFIX),
+    )
+    cx.update(codex)
+    return worker
+
+
 # ---- command line (items 1, 4, 6, 12, 13) ---------------------------------------------------------------------
 
 
@@ -276,7 +316,7 @@ def test_start_command_shape_prompt_on_stdin_and_inline_permissions(world: World
     assert cb.SERVICE_TIER_PIN in overrides and cb.FAST_MODE_PIN in overrides
     table = next(o for o in overrides if o.startswith("permissions.project-worker.filesystem="))
     assert '":workspace_roots"={".secrets"="deny"}' in table
-    for path in (world.home / "auth.json", world.root / ".secrets", world.cwd / ".secrets"):
+    for path in (world.home, world.root / ".secrets", world.cwd / ".secrets"):
         assert cb.toml_string(str(path)) + '="deny"' in table
     assert not {"-s", "--sandbox", "--last", "--add-dir"} & set(argv)
     assert call["cwd"] == str(world.cwd)
@@ -1031,12 +1071,38 @@ def test_committed_profiles_are_refused_until_the_placeholders_are_replaced(worl
 
 def test_preflight_names_missing_files(world: World) -> None:
     cx = worker_dict(world)["codex"]
+    # A fresh row: binary_gate identifies the command (a missing one: the bare-name test).
     cb.preflight(cx, world.root)
+    missing = str(world.tmp / "no-such-codex")
+    identified = {
+        **cx,
+        "command": [missing],
+        "binary": {"path": missing, "version": "0.167.0", "sha256": "a" * 64},
+        "executable": {"path": missing, "file_id": [1, 1], "size": 1, "sha256": "a" * 64},
+    }
     with pytest.raises(SystemExit, match="codex executable not found"):
-        cb.preflight({**cx, "command": [str(world.tmp / "no-such-codex")]}, world.root)
+        cb.preflight(identified, world.root)
+    with pytest.raises(cb.StaleWorkerError, match="executable is recorded without a binary"):
+        cb.preflight({**identified, "binary": None}, world.root)
     (world.venv_dir / "Scripts" / "python.exe").unlink()
     (world.venv_dir / "bin" / "python").unlink()
     with pytest.raises(cb.ReaderUnavailableError):
+        cb.preflight(cx, world.root)
+
+
+@pytest.mark.parametrize("policy,refused", [("refuse", True), ("reverify", False)])
+def test_preflight_binds_the_stored_executable_identity_only_under_refuse(
+    world: World, policy: str, refused: bool
+) -> None:
+    """A replaced executable: `refuse` stops at preflight (4f1e4c32); `reverify` (c60d7743) leaves it to
+    `binary_gate`, which takes the native identity of the new bytes before they run."""
+    cx = identified_dict(world, binary_change=policy)["codex"]
+    cx["binary"] = {**cx["binary"], "sha256": "c" * 64}  # the stored pair must still name one file
+    cx["executable"] = {**cx["executable"], "sha256": "c" * 64}
+    if refused:
+        with pytest.raises(SystemExit, match="untrusted installation: executable identity changed"):
+            cb.preflight(cx, world.root)
+    else:
         cb.preflight(cx, world.root)
 
 
@@ -1067,6 +1133,196 @@ def test_child_env_is_an_allowlist_and_exports_the_configured_home(world: World)
     assert env["TEMP"] == env["TMP"] == str(scratch / "tmp")
     assert env["PATH"].split(os.pathsep)[0] == str(cb.venv_layout(world.venv_dir)[0])
     assert env["PYTHONPATH"] == (world.cwd / "src").as_posix()
+
+
+def fake_profile(world: World, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A user profile of its own: the launcher's `Path.home()` and the child's USERPROFILE/HOME agree on it."""
+    fake_home = world.tmp / "user"
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    for name in ("USERPROFILE", "HOME"):
+        monkeypatch.setenv(name, str(fake_home))
+    return fake_home
+
+
+def test_default_home_is_codexs_own_and_codex_home_is_not_exported(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.write_config(put(RUNTIME + ["codex_home"], DEFAULT_HOME))
+    fake_home = fake_profile(world, monkeypatch)
+    assert world.start() == 0
+    call = world.execs()[0]
+    assert call["env"]["CODEX_HOME"] is None
+    table = next(a for a in call["argv"] if a.startswith("permissions.project-worker.filesystem="))
+    assert (
+        cb.toml_string(str(fake_home / ".codex")) + '="deny"' in table
+    )  # the whole home, not one file
+    assert world.entry()["codex"]["export_home"] is False
+
+
+def test_default_home_strips_an_ambient_codex_home_and_denies_the_default_auth_file(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.write_config(put(RUNTIME + ["codex_home"], DEFAULT_HOME))
+    fake_home = fake_profile(world, monkeypatch)
+    ambient = world.tmp / "ambient-home"
+    monkeypatch.setenv("CODEX_HOME", str(ambient))
+    assert world.start() == 0
+    call = world.execs()[0]
+    assert call["env"]["CODEX_HOME"] is None
+    joined = " ".join(call["argv"])
+    assert cb.toml_string(str(fake_home / ".codex")) + '="deny"' in joined
+    assert str(ambient) not in joined
+    for sandbox in world.sandboxes():
+        assert sandbox["env"]["CODEX_HOME"] is None
+
+
+def test_an_explicit_home_is_exported_even_with_an_ambient_one(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CODEX_HOME", str(world.tmp / "ambient-home"))
+    assert world.start() == 0
+    assert world.execs()[0]["env"]["CODEX_HOME"] == str(world.home)
+    assert world.entry()["codex"]["export_home"] is True
+
+
+def test_null_home_and_codex_home_in_env_allow_are_refused(world: World) -> None:
+    world.write_config(put(RUNTIME + ["codex_home"], None))
+    with pytest.raises(SystemExit, match="null is refused"):
+        cb.load_codex_config(world.config)
+    world.write_config(put(RUNTIME + ["env_allow"], ["codex_home"]))
+    with pytest.raises(SystemExit, match=r"only through runtime\.codex_home"):
+        cb.load_codex_config(world.config)
+
+
+# ---- binary identity and the hook-probe gate (decisions 614, 647) -----------------------------------------------
+
+
+def test_start_records_the_installed_binary_and_uses_its_resolved_command(world: World) -> None:
+    assert world.start() == 0
+    stored = world.entry()["codex"]
+    module = cb.binary_module()
+    assert stored["binary"] == {
+        "path": FAKE_PREFIX[0],
+        "version": FAKE_VERSION,
+        "sha256": module.sha256_file(Path(FAKE_PREFIX[0])),
+    }
+    assert stored["command"] == FAKE_PREFIX and stored["codex_version"] == "installed"
+
+
+def test_an_exact_codex_version_pin_is_an_override_that_refuses_a_different_version(
+    world: World,
+) -> None:
+    world.write_config(put(RUNTIME + ["codex_version"], FAKE_VERSION))
+    assert world.start() == 0
+    world.write_config(put(RUNTIME + ["codex_version"], "0.168.1"))
+    with pytest.raises(SystemExit, match=r"pins 0\.168\.1 but the installed codex is 0\.167\.0"):
+        world.start("w2")
+    assert "w2" not in json.loads(cw.REGISTRY.read_text(encoding="utf-8"))
+
+
+def test_a_version_without_a_probe_record_is_refused_and_a_probed_one_is_accepted(
+    world: World,
+) -> None:
+    world.probe_file.unlink()
+    with pytest.raises(
+        SystemExit, match=rf"hook_probe_required {FAKE_VERSION}.*codex_hook_probe\.py"
+    ):
+        world.start()
+    assert not cw.REGISTRY.exists() and not world.calls()
+    world.probe_current()
+    assert world.start() == 0
+
+
+def test_a_record_for_another_version_or_hash_does_not_admit_the_binary(world: World) -> None:
+    module = cb.binary_module()
+    world.probe_file.unlink()
+    world.probe_current("0.166.0")  # right hash, another version
+    with pytest.raises(SystemExit, match="hook_probe_required"):
+        world.start()
+    world.probe_file.unlink()
+    module.add_probe_record(world.probe_file, FAKE_VERSION, "b" * 64)  # right version, another hash
+    with pytest.raises(SystemExit, match="hook_probe_required"):
+        world.start()
+    assert not world.calls()
+
+
+def test_a_damaged_probe_record_refuses_instead_of_reading_as_empty(world: World) -> None:
+    world.probe_file.write_text("{not json", encoding="utf-8")
+    with pytest.raises(SystemExit, match="unreadable"):
+        world.start()
+    assert not world.calls()
+
+
+def test_send_refuses_a_binary_that_changed_since_start_under_refuse(world: World) -> None:
+    assert world.start() == 0
+    stored = json.loads(cw.REGISTRY.read_text(encoding="utf-8"))
+    # The binary on disk is no longer the recorded one; the row records binary and native executable together.
+    stored["w1"]["codex"]["binary"]["sha256"] = "c" * 64
+    stored["w1"]["codex"]["executable"]["sha256"] = "c" * 64
+    cw.REGISTRY.write_text(json.dumps(stored), encoding="utf-8")
+    before = cw.REGISTRY.read_bytes()
+    # 4f1e4c32: the recorded native identity is checked before the changed binary even runs `--version`.
+    with pytest.raises(SystemExit, match="executable identity changed; retire/requalify"):
+        world.send()
+    assert cw.REGISTRY.read_bytes() == before and len(world.execs()) == 1
+
+
+def test_send_records_a_changed_binary_under_reverify_when_it_was_probed(world: World) -> None:
+    world.write_config(put(RUNTIME + ["binary_change"], "reverify"))
+    assert world.start() == 0
+    stored = json.loads(cw.REGISTRY.read_text(encoding="utf-8"))
+    stored["w1"]["codex"]["binary"]["sha256"] = "c" * 64
+    stored["w1"]["codex"]["executable"]["sha256"] = "c" * 64
+    cw.REGISTRY.write_text(json.dumps(stored), encoding="utf-8")
+    assert world.send() == 0
+    real = cb.binary_module().sha256_file(Path(FAKE_PREFIX[0]))
+    assert world.entry()["codex"]["binary"]["sha256"] == real
+    assert world.entry()["codex"]["executable"]["sha256"] == real
+
+
+def test_a_changed_binary_under_reverify_still_needs_its_own_probe_record(world: World) -> None:
+    world.write_config(put(RUNTIME + ["binary_change"], "reverify"))
+    assert world.start() == 0
+    world.probe_file.unlink()  # the installed binary now has no probe record
+    before = cw.REGISTRY.read_bytes()
+    with pytest.raises(SystemExit, match="hook_probe_required"):
+        world.send()
+    assert cw.REGISTRY.read_bytes() == before and len(world.execs()) == 1
+
+
+def test_a_codex_inside_the_worker_checkout_is_refused(world: World) -> None:
+    inside = world.cwd / "bin"
+    inside.mkdir()
+    copy = inside / "codex.exe"
+    copy.write_bytes(b"not a real binary")  # refused by location before anything runs
+    world.write_config(put(RUNTIME + ["codex_command"], str(copy)))
+    with pytest.raises(SystemExit, match=r"outside install_dirs|overlap, and the worker can write"):
+        world.start()
+    assert not world.calls()
+
+
+def test_a_bare_name_is_resolved_on_the_path_only_and_never_falls_back(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cb, "validate_command", REAL_VALIDATE_COMMAND)
+    world.write_config(put(RUNTIME + ["codex_command"], "no-such-codex-binary"))
+    monkeypatch.setattr(cb, "check_prefix", REAL_CHECK_PREFIX)
+    with pytest.raises(SystemExit, match="not found"):
+        world.start()
+    assert not cw.REGISTRY.exists() and not world.calls()
+
+
+def test_committed_profile_pins_the_probed_codex_version_and_refuses_another(
+    world: World,
+) -> None:
+    """Decisions 647, 650: the tracked profile pins 0.171.0 (the version the host probe tests); an installed
+    0.167.0 (the fake CLI) is refused before any registry change or Codex turn."""
+    committed = json.loads((TOOLS / "codex_profiles.json").read_text(encoding="utf-8"))["runtime"]
+    assert committed["codex_version"] == "0.171.0" and committed["codex_home"] == DEFAULT_HOME
+    world.write_config(put(RUNTIME + ["codex_version"], committed["codex_version"]))
+    with pytest.raises(SystemExit, match=r"pins 0\.171\.0 but the installed codex is 0\.167\.0"):
+        world.start()
+    assert not cw.REGISTRY.exists() and not world.execs()
 
 
 def test_configured_scratch_root_binds_temp_and_cache(world: World) -> None:
@@ -1365,7 +1621,7 @@ def test_native_windows_process_checks_ignore_module_local_platform_strings(
 
 
 def test_startup_check_writes_exactly_the_reader_source_and_a_control_file(world: World) -> None:
-    worker = worker_dict(world)
+    worker = identified_dict(world)
     seen: list[tuple[str, str]] = []
 
     def runner(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -1382,7 +1638,7 @@ def test_startup_check_writes_exactly_the_reader_source_and_a_control_file(world
 
 def test_startup_check_needs_the_host_to_still_see_the_file(world: World) -> None:
     """A denial code for a file that vanished meanwhile proves nothing."""
-    worker = worker_dict(world)
+    worker = identified_dict(world)
     readme = world.root / ".secrets" / "README.md"
 
     def runner(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -1397,7 +1653,7 @@ def test_startup_check_needs_the_host_to_still_see_the_file(world: World) -> Non
 
 def test_startup_check_never_matches_message_text(world: World) -> None:
     """The verdict follows exit code and host evidence only: any wording on stderr leaves it unchanged."""
-    worker = worker_dict(world)
+    worker = identified_dict(world)
 
     def make(code: int, stderr: str) -> Any:
         def runner(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
@@ -1470,17 +1726,18 @@ def test_startup_check_refuses_without_a_tracked_readme(world: World) -> None:
 
 def test_startup_check_refuses_when_the_codex_command_cannot_start(world: World) -> None:
     world.write_config(put(RUNTIME + ["codex_command"], str(world.tmp / "missing" / "codex.exe")))
-    with pytest.raises(SystemExit, match="codex executable not found"):
+    # The merged start gate (c60d7743 binary_gate) refuses the missing executable before the sandbox check.
+    with pytest.raises(SystemExit, match="Codex binary refused: executable not found"):
         world.start()
     world.write_config()
-    worker = worker_dict(world, command=[str(world.tmp / "missing" / "codex.exe")])
+    worker = identified_dict(world, command=[str(world.tmp / "missing" / "codex.exe")])
     with pytest.raises(SystemExit, match="could not run"):
         cb.startup_check(worker, world.root, dict(os.environ))
 
 
 def test_startup_check_refuses_a_profile_that_lacks_a_deny(world: World) -> None:
     worker = worker_dict(world)
-    worker["codex"]["deny"] = [d for d in worker["codex"]["deny"] if not d.endswith("auth.json")]
+    worker["codex"]["deny"] = [d for d in worker["codex"]["deny"] if d != worker["codex"]["home"]]
     with pytest.raises(SystemExit, match="does not deny"):
         cb.startup_check(worker, world.root, dict(os.environ))
     assert world.calls() == []
@@ -1698,8 +1955,13 @@ STORED_CODEX_KEYS = (
     "role",
     "config_path",
     "command",
+    "install_dirs",
     "home",
     "export_home",
+    "codex_version",
+    "binary_change",
+    "binary",
+    "probe_record",
     "permission_profile",
     "windows_sandbox",
     "deny",

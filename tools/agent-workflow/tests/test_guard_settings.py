@@ -126,6 +126,7 @@ def test_build_command_passes_the_worker_cwd(monkeypatch: pytest.MonkeyPatch) ->
         "session_id": "s",
         "cwd": "D:/p/.tmp/worktrees/m1",
         "hooks": {"tool_guard": True, "git_guard": "merge"},
+        "binary": {"path": "claude", "version": "2.1.296", "sha256": "a" * 64},
     }
     cmd = cw.build_command(worker, "m", resume=False)
     settings = json.loads(cmd[cmd.index("--settings") + 1])

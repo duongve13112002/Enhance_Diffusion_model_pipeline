@@ -3,6 +3,7 @@ param([Parameter(Mandatory = $true)][string]$InputJson)
 # Never starts agy, reads the scheduled task or touches anything outside the paths in the input.
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\..\..\scripts\agy-runner\agy-lib.ps1')
+. (Join-Path $PSScriptRoot '..\..\..\scripts\agy-runner\agy-binary.ps1')
 $in = [IO.File]::ReadAllText($InputJson) | ConvertFrom-Json
 $result = @{ ok = $true; value = $null; error = $null }
 try {
@@ -28,6 +29,22 @@ try {
             $result.value = @(Get-AgyIncompleteReason -Reply $in.reply -StderrText $in.stderr -WorkspacePath $in.workspace -ExpectFile $in.expect -NotBefore $before)
         }
         'quota' { $result.value = Get-AgyQuotaNotice -StderrPath $in.stderr_path -Now ([datetime]::Parse($in.now)) }
+        # agy-binary.ps1 (decisions 614, 647, 648): the same refusal cases test_agy_binary_parity.py runs through Python.
+        'binary_identity' {
+            $found = Get-AgyBinaryIdentity -Command $in.command -InstallDirs @($in.install_dirs) -Protected @($in.protected) `
+                -SearchDirs @($in.search_dirs) -VersionPolicy $in.version
+            $result.value = @{ path = $found.path; version = $found.version; sha256 = $found.sha256 }
+        }
+        'binary_change' {
+            $found = [pscustomobject]@{ sha256 = $in.sha256 }
+            $field = 'local_sha256'
+            if ($in.field) { $field = $in.field }
+            $change = Test-AgyBinaryChange -Identity $found -RecordPath $in.record -Policy $in.policy -Field $field
+            $result.value = @{ changed = $change.changed; recorded = $change.recorded_sha256 }
+        }
+        'binary_same' { Assert-AgySameHash -Path $in.path -Sha256 $in.sha256; $result.value = 'same' }
+        'binary_runtime' { $result.value = Get-AgyRuntimeBlock -Path $in.path }
+        'binary_stable' { $result.value = Get-AgyStableHash -Path $in.path }
         default { throw "unknown case $($in.case)" }
     }
 } catch {

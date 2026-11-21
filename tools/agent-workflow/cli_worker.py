@@ -1048,10 +1048,137 @@ def model_usage_summary(result_event: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+CLI_RUNTIME = Path(__file__).resolve().parent / "cli_runtime.json"
+# `claude --version` prints `x.y.z (Claude Code)`; the bare number is accepted too (protocol-bound grammar).
+CLAUDE_VERSION_SUFFIXES = ("", " (Claude Code)")
+CLAUDE_ENV_HOME = "CLAUDE_CONFIG_DIR"
+
+
+def claude_runtime() -> dict[str, Any]:
+    """The validated `claude` block of cli_runtime.json with `~` expanded once (the row stores absolute paths)."""
+    module = sibling("cli_binary")
+    try:
+        cli = dict(module.load_runtime(CLI_RUNTIME, "claude"))
+    except module.BinaryError as exc:
+        raise SystemExit(f"cli_runtime.json: {exc}") from exc
+    cli["install_dirs"] = module.expand_install_dirs(cli["install_dirs"])
+    return cli
+
+
+def claude_home_path(home: str) -> Path:
+    """The Claude home as a path (never opened here): `default` is Claude's own `~/.claude`, anything else the
+    configured path (`~` expanded, relative to the project root)."""
+    if home == sibling("cli_binary").DEFAULT_HOME:
+        return Path.home() / ".claude"
+    path = Path(os.path.expanduser(home))
+    return path if path.is_absolute() else ROOT / path
+
+
+def claude_env(cli: dict[str, Any], ttl: str, autocompact_window: int | None) -> dict[str, str]:
+    """`child_env` plus the home policy: an ambient CLAUDE_CONFIG_DIR never survives; `default` binds the child to the
+    profile the launcher derived `~/.claude` from (refused when it differs), a path is exported."""
+    module = sibling("cli_binary")
+    env = child_env(ttl, autocompact_window)
+    for key in [k for k in env if k.upper() == CLAUDE_ENV_HOME]:
+        del env[key]
+    home = claude_home_path(cli["home"])
+    try:
+        module.refuse_link_components(home)
+        if cli["home"] == module.DEFAULT_HOME:
+            module.refuse_home_divergence(env, Path.home())
+    except module.BinaryError as exc:
+        raise SystemExit(f"Claude home refused: {exc}") from exc
+    if cli["home"] != module.DEFAULT_HOME:
+        env[CLAUDE_ENV_HOME] = str(home)
+    return env
+
+
+def claude_identify(
+    cli: dict[str, Any],
+    cwd: Path,
+    runner: Callable[..., Any] = subprocess.run,
+    search_path: str | None = None,
+) -> dict[str, str]:
+    """The Claude Code that would run now ({path, version, sha256}), after every binary check; a refusal exits."""
+    module = sibling("cli_binary")
+    env = claude_env(cli, "5m", None)
+    try:
+        found = module.identify(
+            [cli["command"]],
+            protected=[cwd, ROOT, ROOT / ".venv", JOBS],
+            install_dirs=cli["install_dirs"],
+            search_path=os.environ.get("PATH") if search_path is None else search_path,
+            env=env,
+            timeout=cli["check_timeout_seconds"],
+            version_prefix="",
+            version_suffixes=CLAUDE_VERSION_SUFFIXES,
+            runner=runner,
+        )
+    except module.BinaryError as exc:
+        raise SystemExit(f"Claude binary refused: {exc}") from exc
+    if cli["version"] != module.INSTALLED_VERSION and found["version"] != cli["version"]:
+        raise SystemExit(
+            f"Claude binary refused: version pins {cli['version']} but the installed claude is "
+            f'{found["version"]}; update cli_runtime.json or set "{module.INSTALLED_VERSION}"'
+        )
+    return {key: found[key] for key in ("path", "version", "sha256")}
+
+
+def stored_claude_problem(entry: object) -> str | None:
+    """Why a stored Claude row cannot run under decision 647 (None when it can); nothing is filled or rewritten."""
+    module = sibling("cli_binary")
+    if not isinstance(entry, dict):
+        return "the worker row is not an object"
+    cli, binary = entry.get("cli"), entry.get("binary")
+    if not isinstance(cli, dict) or not isinstance(binary, dict):
+        return "it was started before decision 647 and has no recorded CLI binary (`cli`, `binary`)"
+    try:
+        if set(cli) != set(module.RUNTIME_BLOCKS["claude"]):
+            return "its stored `cli` block is incomplete or has unknown keys"
+        owner = "stored cli"
+        module.validate_command(owner, cli["command"])
+        module.validate_version_policy(owner, cli["version"])
+        module.validate_binary_change(owner, cli["binary_change"])
+        module.validate_install_dirs(owner, cli["install_dirs"])
+        if not isinstance(cli["home"], str) or not cli["home"].strip():
+            return "its stored `cli.home` is empty"
+        if type(cli["check_timeout_seconds"]) is not int or cli["check_timeout_seconds"] <= 0:
+            return "its stored `cli.check_timeout_seconds` is not a positive integer"
+    except module.BinaryError as exc:
+        return f"its stored `cli` block is invalid ({exc})"
+    problem = module.recorded_binary_problem(binary)
+    return f"its stored `binary` is invalid ({problem})" if problem else None
+
+
+def claude_send_gate(name: str, entry: dict[str, Any]) -> None:
+    """Before any `send` turn of a Claude worker: the row is current, the installed binary passes every check, and a
+    changed binary (new path or hash) is refused (`refuse`) or recorded after the full re-verification (`reverify`)."""
+    problem = stored_claude_problem(entry)
+    if problem:
+        raise SystemExit(f"worker {name}: {problem}; retire and restart it")
+    module = sibling("cli_binary")
+    current = claude_identify(entry["cli"], Path(entry["cwd"]))
+    recorded = entry["binary"]
+    if module.same_binary(recorded, current):
+        return
+    if entry["cli"]["binary_change"] == "refuse":
+        raise SystemExit(
+            f"worker {name}: the claude binary changed since it started ({recorded['version']} "
+            f"{recorded['sha256'][:12]} -> {current['version']} {current['sha256'][:12]}); "
+            "retire and restart the worker (binary_change=refuse)"
+        )
+    update_entry(name, entry["session_id"], {"binary": current})
+    entry["binary"] = current
+
+
 def build_command(worker: dict[str, Any], message: str, resume: bool) -> list[str]:
-    """The `claude -p` command line of one worker turn (the message is the last argument)."""
+    """The `claude -p` command line of one worker turn (the message is the last argument). The executable is the
+    one recorded at start and verified for this turn; there is no bare name left for the OS to resolve."""
+    binary = worker.get("binary")
+    if not isinstance(binary, dict) or not isinstance(binary.get("path"), str):
+        raise SystemExit("the worker has no recorded claude binary; retire and restart it")
     cmd = [
-        "claude",
+        binary["path"],
         "-p",
         "--model",
         model_id(worker["model"], "model"),
@@ -1826,6 +1953,8 @@ def record_ledger(
                 "output_tokens",
             )
         },
+        # The executable this turn ran (decision 647): path, version and SHA-256 recorded at start or last re-verified.
+        "binary": worker.get("binary") or (worker.get("codex") or {}).get("binary"),
         "usage_basis": basis,
         "unreported_turns_included": unreported_turns,
         "result": result,
@@ -1880,6 +2009,7 @@ def run_codex_turn(
     """One Codex turn: `codex exec` / `exec resume` with the prompt on stdin, outcome from the `--json` events."""
     backend, snap = sibling("codex_backend"), sibling("usage_snapshot")
     backend.require_worker(worker)
+    backend.require_resolved(worker["codex"])
     cx = worker["codex"]
     job_dir = JOBS / name
     job_dir.mkdir(parents=True, exist_ok=True)
@@ -1899,6 +2029,12 @@ def run_codex_turn(
             name, "error refused", worker["session_id"]
         )  # the worker was marked busy: never leave it so
         raise
+    module = sibling("cli_binary")
+    try:
+        module.verify_recorded(cx["binary"])  # the last check before the launch
+    except module.BinaryError as exc:
+        mark_error(name, "error refused", worker["session_id"])
+        raise SystemExit(f"Codex binary refused at launch: {exc}") from exc
     home, stale = Path(cx["home"]), worker["_usage"]["stale_minutes"]
     session_file_limit = worker["_usage"]["session_file_limit"]
     before = snap.ledger_usage(snap.codex_snapshot(home, time.time(), stale, session_file_limit))
@@ -2165,16 +2301,27 @@ def run_turn(
     turn = worker.get("turns", 0) + 1
     log = job_dir / f"{log_number:03d}.jsonl"
     result_file = job_dir / f"{log_number:03d}.result.md"
-    cmd = build_command(worker, message, resume)
+    try:
+        problem = stored_claude_problem(worker)
+        if problem:
+            raise SystemExit(f"worker {name}: {problem}; retire and restart it")
+        cmd = build_command(worker, message, resume)
+        env = claude_env(
+            worker["cli"], worker.get("cache_ttl", "1h"), worker.get("autocompact_window")
+        )
+        # The last check before the launch: the file is still the one every earlier check identified.
+        verify = sibling("cli_binary")
+        try:
+            verify.verify_recorded(worker["binary"])
+        except verify.BinaryError as exc:
+            raise SystemExit(f"Claude binary refused at launch: {exc}") from exc
+    except SystemExit:
+        mark_error(
+            name, "error refused", worker["session_id"]
+        )  # the worker was marked busy: never leave it so
+        raise
     started = time.monotonic()
-    rc = launch_turn(
-        name,
-        worker,
-        cmd,
-        child_env(worker.get("cache_ttl", "1h"), worker.get("autocompact_window")),
-        log,
-        timeout_minutes,
-    )
+    rc = launch_turn(name, worker, cmd, env, log, timeout_minutes)
     result, context, cost = None, None, None
     model_usage: dict[str, Any] = {}
     first_read = None
@@ -2635,7 +2782,15 @@ def worker_command(
                         or "no Codex session file found"
                     )
                 else:
-                    deleted = purge_transcript(str(entry.get("session_id", "")), failed=failed)
+                    stored_home = (entry.get("cli") or {}).get("home", "default")
+                    # `default`: CLAUDE_PROJECTS (~/.claude/projects); an explicit home keeps its own projects folder.
+                    deleted = purge_transcript(
+                        str(entry.get("session_id", "")),
+                        projects=None
+                        if stored_home == sibling("cli_binary").DEFAULT_HOME
+                        else claude_home_path(stored_home) / "projects",
+                        failed=failed,
+                    )
                     print("\n".join(f"deleted {p}" for p in deleted) or "no transcript found")
             if failed:
                 print("\n".join(f"NOT removed {line}" for line in failed))
@@ -2648,6 +2803,12 @@ def worker_command(
 
     message = Path(a.message_file).read_text(encoding="utf-8-sig")
     lint_gate(a.cmd, a.name, message, a.lint_waive)
+    # A start without a Codex or agy block is a Claude start: its CLI identity gate runs before any registry change.
+    claude_start = (
+        claude_start_gate(a)
+        if a.cmd == "start" and codex_start is None and agy_start is None
+        else None
+    )
     agy_checked: str | None = None
     send_snapshot = load().get(a.name) if a.cmd == "send" else None
     if a.cmd == "send":
@@ -2777,7 +2938,8 @@ def worker_command(
                     "codex": codex_start["codex"],
                 }
             else:
-                data[a.name] = claude_entry(a, cwd, task_file)
+                assert claude_start is not None  # a start without a Codex block is a Claude start
+                data[a.name] = claude_entry(a, cwd, task_file, *claude_start)
         else:
             w = data.get(a.name)
             if not w or w["status"] == "retired":
@@ -2855,8 +3017,23 @@ def worker_command(
     )
 
 
-def claude_entry(a: argparse.Namespace, cwd: Path, task_file: str | None) -> dict[str, Any]:
-    """Registry entry of a new Claude worker (validates the window and nudge, and that the hook interpreter exists)."""
+def claude_start_gate(a: argparse.Namespace) -> tuple[dict[str, Any], dict[str, str]]:
+    """The `claude` block of cli_runtime.json and the identity of the installed Claude Code, before any registry
+    change or process; a refusal exits (run before the registry lock: the version check spawns a process)."""
+    cli = claude_runtime()
+    return cli, claude_identify(cli, Path(a.cwd).resolve())
+
+
+def claude_entry(
+    a: argparse.Namespace,
+    cwd: Path,
+    task_file: str | None,
+    cli: dict[str, Any],
+    binary: dict[str, str],
+) -> dict[str, Any]:
+    """Registry entry of a new Claude worker (validates the window and nudge, and that the hook interpreter exists).
+    `cli` and `binary` are the runtime settings and the identity the start gate recorded; every later turn is checked
+    against them."""
     if type(a.loop_warning) is not int or a.loop_warning < 0:
         raise SystemExit("loop_warning must be a nonnegative integer")
     if type(a.timeout_minutes) is not int or a.timeout_minutes <= 0:
@@ -2865,6 +3042,8 @@ def claude_entry(a: argparse.Namespace, cwd: Path, task_file: str | None) -> dic
     entry: dict[str, Any] = {
         "backend": "claude",
         "timeout_minutes": a.timeout_minutes,
+        "cli": cli,
+        "binary": binary,
         "session_id": str(uuid.uuid4()),
         "model": model_id(a.model, "model"),
         "effort": a.effort,
@@ -2952,17 +3131,20 @@ def codex_start_fields(ap: argparse.ArgumentParser, a: argparse.Namespace) -> di
     return {"codex": cx, "model": model, "effort": effort, "usage": cfg["usage"], "cwd": cwd}
 
 
-def codex_gates(worker: dict[str, Any]) -> None:
-    """Refusals before any registry change or process: files exist, the secrets deny is proven (fail closed)."""
+def codex_gates(worker: dict[str, Any], name: str | None = None) -> None:
+    """Refusals before any registry change or process: files exist, the installed codex is identified and has a
+    passing hook-probe record, the secrets deny is proven (fail closed). On `send` (`name` given) an identity the
+    row's `binary_change=reverify` policy accepted (every check passed on the new binary) is stored back before the turn."""
     backend = sibling("codex_backend")
     backend.require_worker(worker)
+    if name is not None:
+        backend.require_resolved(worker["codex"])  # a stored worker was identified at start
     backend.preflight(worker["codex"], ROOT)
     env = backend.child_env(worker, os.environ, ROOT)
-    try:
-        backend.hook_module().check_version(worker["codex"], env)
-    except ValueError as exc:
-        raise SystemExit(str(exc)) from exc
+    changed = backend.binary_gate(worker["codex"], env, Path(worker["cwd"]), os.environ.get("PATH"))
     backend.startup_check(worker, ROOT, env)
+    if changed and name is not None and "session_id" in worker:
+        update_entry(name, worker["session_id"], {"codex": worker["codex"]})
 
 
 def turn_usage_settings(
@@ -2993,8 +3175,12 @@ def turn_usage_settings(
         if a.effort:
             entry = {**entry, "effort": backend.validate_effort("--effort", a.effort)}
         backend.require_thread(entry)
-        codex_gates(entry)
+        codex_gates(entry, a.name)
         return dict(backend.load_usage_settings(Path(entry["codex"]["config_path"])))
+    if isinstance(entry, dict) and entry.get("status") != "retired":
+        claude_send_gate(
+            a.name, entry
+        )  # a Claude worker: stale rows and a changed binary are refused here
     try:
         return dict(backend.load_usage_settings(None))
     except SystemExit as exc:
