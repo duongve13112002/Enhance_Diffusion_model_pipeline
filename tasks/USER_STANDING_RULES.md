@@ -34,4 +34,3 @@ S29 | Wait for the user only on a truly important decision, else keep working | 
 S30 | Prefer the ambitious, experiment-proven option over the safest; budgets, gates, S01 unchanged | decision 567 | remembered only
 S31 | No fix loops: root cause + full audit of the bug class BEFORE any fix; one complete fix; goal = both flows complete end to end | decision 568 | `brief_lint.py` (RCA section in fix briefs)
 S32 | MANDATORY disk economy (SSD wear): read data, models, worktrees in place, never copy them; scratch copies hold only changed files, over ~1 GB state size first; no repeated rewrites/re-reads of large files; delete `.tmp` after use; few workers; report GB written | 2026-11-16 "Tui muốn nó trở thành quy tắc bắt buộc luôn nha" | footer item 17
->>>>>>> r3-batch-20261011
