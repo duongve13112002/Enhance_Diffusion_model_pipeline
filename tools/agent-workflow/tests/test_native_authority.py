@@ -8,6 +8,7 @@ import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 from hypothesis import given
@@ -304,3 +305,219 @@ def test_host_native_installation_refuses_executable_shadows(tmp_path, monkeypat
         native.resolve(root, Path(cfg[field]).name, policy=cfg)
     pinned = native.resolve(root, cfg[field], policy=cfg)
     assert pinned != tmp_path / pinned.name and pinned.is_absolute()
+
+
+# Hard-link rule: one link everywhere, except Windows OS installation files (WinSxS, Git for
+# Windows), which carry several. Fixtures use real hard links (os.link) under tmp_path and a
+# patched installation root; the security descriptors are real SDDL through descriptor_problem.
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows installation links")
+OPEN_POLICY = {"trusted_extra_principals": [], "worker_principals": []}
+TRUSTED_SDDL = "O:BAD:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;FRFX;;;BU)"
+USER_WRITABLE_SDDL = "O:BAD:PAI(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x120116;;;BU)"
+
+
+@pytest.fixture
+def windows_world(tmp_path, monkeypatch):
+    """A fake Windows root with a protected System32 and a user-writable Temp."""
+    base = tmp_path.resolve()
+    root, windows = base / "project", base / "Windows"
+    system32, temp, elsewhere = windows / "System32", windows / "Temp", base / "elsewhere"
+    for directory in (root, system32, temp, elsewhere):
+        directory.mkdir(parents=True)
+    taskkill = system32 / "taskkill.exe"
+    taskkill.write_bytes(b"owned inert fixture, never executed")
+    os.link(taskkill, system32 / "taskkill-winsxs.exe")  # the component-store link: nlink 2
+    descriptors = {str(temp): USER_WRITABLE_SDDL}
+    monkeypatch.setattr(native, "windows_roots", lambda: (windows,))
+    monkeypatch.setattr(native, "windows_host_sid", lambda: "S-1-5-21-1-2-3-1000")
+    monkeypatch.setattr(
+        native, "windows_descriptor", lambda path: descriptors.get(str(path), TRUSTED_SDDL)
+    )
+    native._pin.cache_clear()
+    yield SimpleNamespace(
+        root=root, system32=system32, temp=temp, elsewhere=elsewhere, taskkill=taskkill
+    )
+    native._pin.cache_clear()
+
+
+def resolve_fixture(world, path):
+    return native.resolve(world.root, str(path), policy=OPEN_POLICY)
+
+
+@windows_only
+@pytest.mark.parametrize("extra_links", [1, 3, 11])
+def test_installation_file_with_several_links_is_admitted(windows_world, extra_links):
+    """taskkill-shaped (2), Git cmd-shaped (2) and mingw64-shaped (4) links; no ceiling."""
+    w = windows_world
+    for index in range(extra_links - 1):
+        os.link(w.taskkill, w.system32 / f"extra-{index}.exe")
+    assert os.stat(w.taskkill).st_nlink == extra_links + 1
+    assert resolve_fixture(w, w.taskkill) == w.taskkill
+
+
+@windows_only
+def test_link_count_raised_by_an_outside_link_stays_admitted(windows_world):
+    w = windows_world
+    assert resolve_fixture(w, w.taskkill) == w.taskkill
+    for index in range(20):
+        os.link(w.taskkill, w.elsewhere / f"planted-{index}.exe")
+    assert os.stat(w.taskkill).st_nlink == 22
+    assert resolve_fixture(w, w.taskkill) == w.taskkill
+
+
+@windows_only
+def test_single_link_installation_file_is_still_admitted(windows_world):
+    single = windows_world.system32 / "icacls.exe"
+    single.write_bytes(b"owned inert fixture")
+    assert resolve_fixture(windows_world, single) == single
+
+
+@windows_only
+def test_alias_outside_the_installation_root_is_refused_while_the_original_stays_admitted(
+    windows_world,
+):
+    w = windows_world
+    alias = w.elsewhere / "alias.exe"
+    os.link(w.taskkill, alias)
+    assert os.stat(alias).st_nlink == 3
+    with pytest.raises(ValueError, match="outside project"):
+        resolve_fixture(w, alias)
+    assert resolve_fixture(w, w.taskkill) == w.taskkill
+
+
+@windows_only
+def test_alias_inside_the_project_root_is_refused(windows_world):
+    w = windows_world
+    alias = w.root / "alias.exe"
+    os.link(w.taskkill, alias)
+    with pytest.raises(ValueError, match="outside project"):
+        resolve_fixture(w, alias)
+
+
+@windows_only
+def test_alias_in_a_user_writable_directory_under_the_root_is_refused_by_the_descriptor(
+    windows_world,
+):
+    """Inside the root and multi-link, so only the real SDDL check can refuse it."""
+    w = windows_world
+    alias = w.temp / "alias.exe"
+    os.link(w.taskkill, alias)
+    with pytest.raises(ValueError, match="untrusted writer"):
+        resolve_fixture(w, alias)
+    assert resolve_fixture(w, w.taskkill) == w.taskkill
+
+
+@windows_only
+def test_multi_link_file_with_an_untrusted_writable_file_descriptor_is_refused(
+    windows_world, monkeypatch
+):
+    w = windows_world
+    monkeypatch.setattr(
+        native,
+        "windows_descriptor",
+        lambda path: USER_WRITABLE_SDDL if Path(path) == w.taskkill else TRUSTED_SDDL,
+    )
+    with pytest.raises(ValueError, match="untrusted writer"):
+        resolve_fixture(w, w.taskkill)
+
+
+@windows_only
+def test_multi_link_file_behind_a_junction_is_refused(windows_world):
+    import _winapi
+
+    w = windows_world
+    junction = w.system32.parent / "junction"
+    _winapi.CreateJunction(str(w.system32), str(junction))
+    try:
+        with pytest.raises(ValueError, match="linked/redirected"):
+            resolve_fixture(w, junction / "taskkill.exe")
+    finally:
+        os.rmdir(junction)
+
+
+@windows_only
+@pytest.mark.parametrize("name", ["wrapper.cmd", "wrapper.bat", "wrapper.ps1"])
+def test_multi_link_script_wrapper_is_refused(windows_world, name):
+    w = windows_world
+    wrapper = w.system32 / name
+    os.link(w.taskkill, wrapper)
+    with pytest.raises(ValueError, match="script/shell wrappers"):
+        resolve_fixture(w, wrapper)
+
+
+@windows_only
+def test_multi_link_identity_change_after_pinning_is_refused(windows_world):
+    w = windows_world
+    resolve_fixture(w, w.taskkill)
+    w.taskkill.write_bytes(b"different owned inert fixture, not executed")
+    with pytest.raises(ValueError, match="pinned native authority changed"):
+        resolve_fixture(w, w.taskkill)
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_multi_link_is_refused_off_windows_even_inside_a_root(tmp_path, monkeypatch, platform):
+    target = tmp_path / "tool"
+    target.write_bytes(b"inert")
+    monkeypatch.setattr(native, "windows_roots", lambda: (tmp_path,))
+    monkeypatch.setattr(native.sys, "platform", platform)
+    assert native._link_count_ok(target, 1)
+    assert not native._link_count_ok(target, 2)
+    assert not native._link_count_ok(target, 4)
+
+
+@pytest.fixture(scope="module")
+def link_files(tmp_path_factory):
+    base = tmp_path_factory.mktemp("link-rule").resolve()
+    inside, outside = base / "root", base / "other"
+    inside.mkdir()
+    outside.mkdir()
+    (inside / "tool").write_bytes(b"inert")
+    (outside / "tool").write_bytes(b"inert")
+    return inside, outside
+
+
+@given(
+    links=st.integers(min_value=-3, max_value=5000),
+    platform=st.sampled_from(["win32", "linux", "darwin"]),
+    inside=st.booleans(),
+)
+def test_property_link_count_is_admitted_only_when_one_or_a_windows_installation_file(
+    link_files, links, platform, inside
+):
+    root, other = link_files
+    with (
+        mock.patch.object(native.sys, "platform", platform),
+        mock.patch.object(native, "windows_roots", lambda: (root,)),
+    ):
+        admitted = native._link_count_ok((root if inside else other) / "tool", links)
+    assert admitted == (links == 1 or (links >= 2 and platform == "win32" and inside))
+
+
+@windows_only
+def test_link_count_helper_refuses_the_root_itself_and_a_missing_file(windows_world):
+    w = windows_world
+    root = w.system32.parent
+    assert not native._link_count_ok(root, 2)
+    assert not native._link_count_ok(root / "missing.exe", 2)
+    assert native._link_count_ok(w.taskkill, 2)
+
+
+@windows_only
+@pytest.mark.skipif(
+    os.environ.get("AGY_PM_HOST_TESTS") != "1",
+    reason="PM host only: real Windows installation hard links",
+)
+@pytest.mark.parametrize(
+    ("installation", "relative"),
+    [
+        (0, "System32/taskkill.exe"),
+        (0, "System32/WindowsPowerShell/v1.0/powershell.exe"),
+        (0, "System32/icacls.exe"),
+        (1, "Git/cmd/git.exe"),
+        (1, "Git/mingw64/bin/git.exe"),
+    ],
+)
+def test_host_installation_executables_with_several_links_resolve(installation, relative):
+    root = Path(__file__).resolve().parents[3]
+    path = native.windows_roots()[installation] / relative
+    assert native.resolve(root, str(path), policy=OPEN_POLICY) == path.resolve()

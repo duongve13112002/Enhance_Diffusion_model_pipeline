@@ -2,7 +2,9 @@
 
 Host-owned user installations outside worker write areas are admitted by writer
 allowlists and immutable identity, regardless of location. Every ancestor is
-checked read-only; no ACL is changed and no elevation is requested.
+checked read-only; no ACL is changed and no elevation is requested. For a Windows OS
+installation file the link count is not a security boundary (WinSxS and Git for Windows
+legitimately hold several); the file and ancestor descriptors are.
 """
 
 from __future__ import annotations
@@ -371,6 +373,23 @@ def identity(path: Path) -> tuple[int, int, int, int]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
+def _link_count_ok(path: Path, links: int) -> bool:
+    """One link anywhere; several only for a Windows OS installation file (WinSxS, Git).
+
+    A root test alone never admits a file: protected_installation still checks the file and
+    every ancestor descriptor and reparse point. No ceiling: an outside link may raise the count.
+    """
+    if links == 1:
+        return True
+    if links < 1 or sys.platform != "win32":
+        return False
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError:
+        return False
+    return any(resolved != root and resolved.is_relative_to(root) for root in windows_roots())
+
+
 @cache
 def _pin(root_text: str, command: str) -> tuple[Path, tuple[int, int, int, int]]:
     root, path = Path(root_text), Path(absolute(command))
@@ -379,7 +398,11 @@ def _pin(root_text: str, command: str) -> tuple[Path, tuple[int, int, int, int]]
     no_links(root)
     no_links(path)
     root, path = root.resolve(strict=True), path.resolve(strict=True)
-    if path.is_relative_to(root) or not path.is_file() or path.stat().st_nlink != 1:
+    if (
+        path.is_relative_to(root)
+        or not path.is_file()
+        or not _link_count_ok(path, path.stat().st_nlink)
+    ):
         raise ValueError("native authority must be outside project/worktree/write areas")
     return path, identity(path)
 
@@ -387,7 +410,7 @@ def _pin(root_text: str, command: str) -> tuple[Path, tuple[int, int, int, int]]
 def protected_installation(path: Path, *, policy: Any = None) -> None:
     policy = guard_paths().native_principals(policy)
     no_links(path)
-    if not path.is_file() or path.stat().st_nlink != 1:
+    if not path.is_file() or not _link_count_ok(path, path.stat().st_nlink):
         raise ValueError(f"{path}: native installation file/hard-link identity refused")
     allowed: set[str] = set()
     workers = set(policy["worker_principals"])
