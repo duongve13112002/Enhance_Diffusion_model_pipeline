@@ -315,7 +315,7 @@ Block 1 (orchestrator, carries the mode line) and Block 2 (worker agents) are th
 - **Limit (613, replaces 500.3's 8):** at most 5 running agents per project; every test still runs through `tools/agent-workflow/test_slot.py`. 5 is a ceiling, not a target.
 - **Model tiers and review routing:** `tasks/PM_POLICY.md` (Haiku easy, Sonnet medium/moderately hard, Opus hard and whenever needed (592); Fable 5.1 if and only if Opus 5.5 cannot do it (593); reviews Gemini first, Sonnet when Gemini is out; a reviewer never reviews its own work; two reviewers for high-risk work).
 - **Workers never commit;** the PM commits and merges. Flow overview for developers: [docs/agent-workflow.md](../docs/agent-workflow.md).
-- **PID identity and reboot:** a recorded worker PID counts as alive only with the same process creation time (`cli_worker.py status`; `send --pid-checked` after a manual check). After a reboot: CI visibility, supervisor, `status`/`send`, then relaunch Gemini jobs.
+- **PID identity and reboot:** a recorded worker PID counts as alive only with the same process creation time (`cli_worker.py status`; after a manual check, `retire --force`, then start again). After a reboot: CI visibility, supervisor, `status`/`send`, then relaunch Gemini jobs.
 - **Push marker:** the PM push guard blocks `git push` unless `prepush_mark.py` wrote a marker for HEAD, which only a clean `prepush_lint` run does (decision 503).
 - **Gemini workspace:** `tools/agent-workflow/gemini-ws.ps1` builds `.tmp/agy-work/<ws>` from a frozen commit; `-Sanitize` runs `agy_sanitize.py` over `notes/*.md` so the runner path lint passes.
 - **GPU peers:** other Claude sessions share this machine's GPU: check `nvidia-smi`, post a start and a free message, never kill another session's job.
