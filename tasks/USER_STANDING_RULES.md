@@ -13,7 +13,7 @@ S08 | Each GPU test: one job, STOP, PM verdict per image after opening the ORIGI
 S09 | Build every approved feature before the GPU round; requalify once | 298d "Tui nghĩ nên làm trước nha để test 1 lần luon" | remembered only
 S10 | Round: laptop gen 10 + edit 10 (list shown first); Vast ONE L40S at most 480 min, all GGUF, is the R-261 gate | decisions 504-509 | remembered only
 S11 | L40S VLM Qwen3.8-27B GGUF UD-Q2_K_XL + mmproj-F16; the 8 GB laptop's 2B is a VRAM stopgap (2B not OK = Haiku) | decisions 218, 408, 222, 236 | remembered only
-S12 | Push freely to `r3-batch-20261011`; repo public only during an Actions run; never push during a run; main after green CI, GPU round, audits; "merge" = into the batch | decisions 259, 260, 270, 277 | `push_guard`, `ci_wait_private.ps1`
+S12 | Push freely to `r3-batch-20261011`; repo public only during an Actions run; never push during a run; main per batch after its green CI, never one big round; "merge" = into the batch | decisions 259, 260, 270, 277, 652 | `push_guard`, `ci_wait_private.ps1`
 S13 | Every user decision enters DECISIONS_INDEX in the same session with an `applied:` marker | memory stay-on-flow | `decisions_applied.py check`
 S14 | Follow `.agents/ORCHESTRATION.md` (read before assigning); max 3 agents (peer split 11-21; 613: 5); workers only via `cli_worker.py` | decisions 500, 501, 613 | `cli_worker.py`
 S15 | Reuse warm agents; LARGE build = fresh worker if warm one > ~120K; retire > ~250K or area change | 2026-10-28, 10-29 (verbatim: archive) | remembered only
