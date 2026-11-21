@@ -2,6 +2,8 @@
 
 Task: [R3_TREE_FIX_TASK.md](R3_TREE_FIX_TASK.md). Fix = commit `0472dd3d` on branch `r3-tree-fix` (PM-built; installed in `r3-batch-20261011` as merge `2c62d3b7` after the Gemini review). Gemini `tree-rev-1`: ACCEPT, one P3 (receipt unlink after the locked save; PM keeps the order: unlinking first could lose the receipt while the row stays wedged). This file: fresh Sonnet 5.5 review.
 
+**v2 (2026-11-22):** commit `3cf28f73` (partial snapshot, receipt `platform` binding, unlink warning, docs; Sonnet P3 1, 2, 3, 7). Gemini `tree-rev-2` delta review: VERDICT ACCEPT, no findings; all 6 reply shapes and the 4 mutants traced (`.tmp/agy-work/tree-rca/gemini-review-v2.md`). PM host red/green: installed v1 7 of 20 Git Bash fork-burst runs TreeError, v2 0 of 20 ([task](R3_TREE_FIX_TASK.md) v2). Pending: one long live Claude worker turn without `tree_unverified`.
+
 ## Review (Sonnet)
 
 Step 0 (read-only role, 3 lines): (1) read diff `0472dd3d`, full `owned_process_tree.py`, `cli_worker.py` readers/callers, v9 tests; (2) one pass over the 8 checks; run only v9+v7 once, plus v9 against a scratch copy of the old module for red evidence; (3) findings, coverage table, verdict; remove scratch.

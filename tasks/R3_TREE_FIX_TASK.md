@@ -99,6 +99,7 @@ Job handle provably closed when the launcher is gone (from the code): `CreateJob
 - **Host experiment:** `.tmp/tree-probe/probe_snapshot.py` (Git Bash fork burst) recorded a successful list `(ok, error 0, assigned 10, count 9, capacity 51)`: a member counted but not listable although the buffer fit. v1 treated count < assigned as fatal.
 - **Fix:** `capture` accepts `ok and count <= assigned <= capacity` and retains the listed ids (exit still decided by job accounting); count > assigned stays fatal (v7 truncated test now uses assigned 1, count 2). Sonnet P3s applied: #1 `docs/note/R3-agy-parity.md` exit rule, #2 `tools/agent-workflow/README.md` names `recover-tree`, #3 receipt `platform` must equal `sys.platform` (process probes are host-local), #7 receipt unlink failure only warns (row already released). P3 #4-6, #8 kept as residuals.
 - **Tests:** v9 +3 (partial snapshot, `platform` refusal, unlink failure), v7/v9/tree/host: 163 passed; ruff, format, mypy clean. Mutants (4, all killed): break `<=` -> `==` (partial test); `<= capacity` dropped (truncated regrow test); platform check dropped (refusal `platform`); `except OSError` -> `ValueError` (unlink test).
+- **Host red/green:** `.tmp/tree-probe/probe_v2.py` (real `WindowsJob`, Git Bash 40-fork burst, assign/resume/drain), 20 runs each: installed v1 7 of 20 "job witness collection failed" from "incomplete job member snapshot"; v2 0 of 20.
 - **Live check pending:** a long Claude worker turn must end without `tree_unverified`.
 
 ### Research evidence
