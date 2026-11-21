@@ -152,54 +152,55 @@ def load_cli_worker() -> Any:
     return module
 
 
-def launcher_gone(entry: dict[str, Any]) -> bool:
-    """Whether the launcher recorded in a busy cli_worker entry is provably gone: no process with its PID, or another
-    one (a reused PID) by creation time. The identity logic is cli_worker's (`entry_process_state`), loaded from the
-    sibling file, never duplicated; if it cannot be loaded the launcher counts as not gone (the hook stays quiet)."""
+def launcher_gone(entry: dict[str, Any]) -> bool | None:
+    """True only for a proved dead launcher; None visibly preserves uncertainty."""
     try:
         module = load_cli_worker()
-        return bool(module.entry_process_state(entry, "launcher")[1] == module.GONE)
+        state = module.entry_process_state(entry, "launcher")[1]
+        if state in {module.UNKNOWN, module.NO_PID}:
+            return None
+        return bool(state == module.GONE)
     except Exception:
-        return False
+        return None
 
 
-def record_alive(find: Callable[[], list[Path]]) -> bool:
-    """Whether one of the identity records `find()` lists belongs to a process that still runs. A record has `pid` and
-    `created` (the process creation time, epoch seconds). It counts only while a process with that PID exists AND was
-    created at the recorded time (cli_worker's `process_state`): a killed process or a reused PID leaves a stale file
-    that is ignored, never deleted here. A damaged file (also one that makes the reader raise: deep nesting, a huge
-    number) counts as no record without hiding a live one beside it; a failure to load the identity code or to list
-    the records counts as no record at all."""
+def record_alive(find: Callable[[], list[Path]]) -> bool | None:
+    """Tri-state identity: uncertain records never become an absence claim."""
     try:
         module = load_cli_worker()
         paths = find()
     except Exception:
-        return False
+        return None
+    unknown = False
     for path in paths:
         try:
+            if not path.exists():
+                continue
             data = read_json(path)
             if not isinstance(data, dict):
+                unknown = True
                 continue
             pid, created = module.as_pid(data.get("pid")), module.as_time(data.get("created"))
-            if (
-                pid is not None
-                and created is not None
-                and module.process_state(pid, created) == module.ALIVE
-            ):
+            if pid is None or created is None:
+                unknown = True
+                continue
+            state = module.process_state(pid, created)
+            if state == module.ALIVE:
                 return True
+            unknown = unknown or state == module.UNKNOWN
         except Exception:
-            continue
-    return False
+            unknown = True
+    return None if unknown else False
 
 
-def ci_watch_alive(state: Path) -> bool:
+def ci_watch_alive(state: Path) -> bool | None:
     """Whether a CI watcher recorded its own identity and still runs: `ci_wait_private.ps1` writes
     `ci-watch-<run id>.json` at start and removes it at the end. A watcher the PM starts through the Claude tool has
     no marker in any command line, so the record is the signal."""
     return record_alive(lambda: sorted(state.glob(CI_WATCH_GLOB)))
 
 
-def supervisor_alive(state: Path, file_name: str) -> bool:
+def supervisor_alive(state: Path, file_name: str) -> bool | None:
     """Whether THIS project's supervisor is alive: `pm-supervisor.ps1` writes its heartbeat record (`pid`, `created`)
     to `<state>/<file_name>` at start and removes it at the end. The supervisor is started with a relative path, so
     its command line does not name the project; another project's supervisor has the same name and its own state
@@ -333,9 +334,10 @@ def busy_cli_workers(state: Path) -> list[str]:
         if not isinstance(entry, dict) or entry.get("status") != "busy":
             continue
         # A busy entry whose launcher is gone is a dead launcher (the supervisor reports it), not running work.
-        if launcher_gone(entry):
+        gone = launcher_gone(entry)
+        if gone is True:
             continue
-        out.append(str(name))
+        out.append(str(name) + (" (launcher identity unknown)" if gone is None else ""))
     return out
 
 
@@ -420,15 +422,19 @@ def check(
 
     def watcher_running() -> bool | None:
         # The watcher's own record first; the command-line marker covers a watcher that wrote none.
-        return True if ci_watch_alive(state) else running(cfg["ci_watcher_markers"])
+        known = ci_watch_alive(state)
+        if known is None:
+            lines.append("[pm-invariants] CI watcher identity unknown; inspect its record")
+            return None
+        return True if known else running(cfg["ci_watcher_markers"])
 
     def supervisor_running() -> bool | None:
         # The heartbeat first; a command line counts only when it names this project (e.g. an absolute-path start).
-        return (
-            True
-            if supervisor_alive(state, cfg["supervisor_heartbeat_file"])
-            else running(cfg["supervisor_markers"])
-        )
+        known = supervisor_alive(state, cfg["supervisor_heartbeat_file"])
+        if known is None:
+            lines.append("[pm-invariants] Supervisor identity unknown; inspect its record")
+            return None
+        return True if known else running(cfg["supervisor_markers"])
 
     work = [f"cli worker {n}" for n in busy_cli_workers(state)]
     work += [f"agy job {j}" for j in pending_agy_jobs(root, state)]

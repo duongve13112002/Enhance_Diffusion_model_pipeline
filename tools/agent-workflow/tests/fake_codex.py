@@ -125,7 +125,14 @@ def main() -> int:
         path = Path(policy[1])
         launch = json.loads(path.read_text(encoding="utf-8"))["launch_id"]
         session = args[-2] if args[:2] == ["exec", "resume"] else thread_id
-        line = {"type": "context", "session_id": session, "input_tokens": None}
+        line = {
+            "type": "context",
+            "session_id": session,
+            "thread_id": session,
+            "kind": "sampling",
+            "turn_id": "synthetic-turn",
+            "input_tokens": None,
+        }
         with (path.parent / (launch + ".jsonl")).open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(line) + "\n")
     if mode == "retry_error":

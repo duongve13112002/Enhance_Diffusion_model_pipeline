@@ -63,23 +63,24 @@ def recall() -> ModuleType:
 
 
 def settled(recall: ModuleType, text: str = ROWS, max_chars: int = 4000, line: int = 90) -> str:
-    stop = {"gate", "also"}
-    return recall.settled_text([text], max_chars, line, 3, stop)
+    output: str = recall.settled_text([text], max_chars, line, 3)
+    return output
 
 
 def row(out: str, ident: str) -> str:
     return next(line for line in out.split("\n") if f" | {ident} | " in line)
 
 
-def test_newest_first_and_replaced_rows_are_dropped(recall) -> None:
+def test_newest_first_with_historical_rows_retained(recall: ModuleType) -> None:
     out = settled(recall)
-    ids = [line.split(" | ")[1] for line in out.split("\n") if line.startswith("- ")]
-    assert ids == ["9", "8", "7", "6a", "6", "5", "4", "3", "2"]  # 1 is replaced by 3
-    assert "[replaces 1]" in row(out, "3")
+    assert ids_of(out) == ["9", "8", "7", "6a", "6", "5", "4", "3", "2", "1"]
+    assert "historical rows may be superseded" in out
 
 
-def test_partial_amendment_annotates_instead_of_dropping(recall) -> None:
-    assert "[amended in part by 4]" in row(settled(recall), "2")
+def test_partial_amendment_prose_does_not_annotate_other_rows(recall: ModuleType) -> None:
+    out = settled(recall)
+    assert "[amended in part" not in row(out, "2")
+    assert "Amends 2(1)" in row(out, "4")
 
 
 def test_non_references_and_forward_references_change_nothing(recall) -> None:
@@ -119,18 +120,17 @@ def test_a_number_after_the_verb_that_is_not_a_decision_reference_removes_nothin
         "Amends 1, 2.",
     ],
 )
-def test_a_reference_ending_the_clause_still_replaces(recall, phrase) -> None:
+def test_supersession_prose_at_clause_end_keeps_both_rows(recall: ModuleType, phrase: str) -> None:
     text = f"| 1 | 2026-01-01 | Keep the gate. | x |\n| 2 | 2026-01-02 | New gate. {phrase} | x |\n"
-    assert ids_of(settled(recall, text)) == ["2"]
+    assert ids_of(settled(recall, text)) == ["2", "1"]
 
 
-def test_the_real_row_131_form_supersedes_125(recall) -> None:
+def test_the_real_row_131_form_keeps_the_historical_row_searchable(recall: ModuleType) -> None:
     text = (
         "| 125 | 2026-01-01 | WP8 excludes the editor for that batch (superseded by 131). | x |\n"
         "| 131 | 2026-01-02 | Run the edit as a separate resumable phase (supersedes 125). | x |\n"
     )
-    assert ids_of(settled(recall, text)) == ["131"]
-    assert recall._references("x (supersedes 125).") == [(125, "", False)]
+    assert ids_of(settled(recall, text)) == ["131", "125"]
 
 
 @pytest.mark.parametrize(
@@ -146,7 +146,8 @@ def test_the_real_row_131_form_supersedes_125(recall) -> None:
     ],
 )
 def test_a_number_glued_to_a_word_or_digit_is_not_a_reference(recall, phrase) -> None:
-    assert recall._references(f"New gate, {phrase} now.") == []
+    text = f"| 1 | 2026-01-01 | Older rule. | x |\n| 2 | 2026-01-02 | New gate, {phrase} now. | x |"
+    assert ids_of(settled(recall, text)) == ["2", "1"]
 
 
 def test_a_suffixless_reference_never_touches_suffixed_rows(recall) -> None:
@@ -154,16 +155,16 @@ def test_a_suffixless_reference_never_touches_suffixed_rows(recall) -> None:
         "| 188 | 2026-01-01 | Base rule. | x |\n| 188a | 2026-01-02 | Sub rule a. | x |\n"
         "| 188b | 2026-01-03 | Sub rule b. | x |\n| 190 | 2026-01-04 | Amends 188. | x |\n"
     )
-    assert ids_of(settled(recall, text)) == ["190", "188b", "188a"]  # only 188 is replaced
+    assert ids_of(settled(recall, text)) == ["190", "188b", "188a", "188"]
     only_suffixed = text.replace("| 188 |", "| 187 |")
     assert ids_of(settled(recall, only_suffixed)) == [
         "190",
         "188b",
         "188a",
         "187",
-    ]  # "188" names no row
+    ]
     named = text + "| 191 | 2026-01-05 | Replaces 188a. | x |\n"
-    assert ids_of(settled(recall, named)) == ["191", "190", "188b"]
+    assert ids_of(settled(recall, named)) == ["191", "190", "188b", "188a", "188"]
 
 
 @given(
@@ -175,7 +176,7 @@ def test_a_number_followed_by_a_word_never_removes_that_row(n, word, verb) -> No
     recall = load(TOOLS / "recall.py", "recall_prop")
     lines = [f"| {k} | 2026-01-01 | Rule {k} text. | x |" for k in range(1, 61)]
     lines.append(f"| 61 | 2026-01-02 | This {verb} {n} {word} in the suite. | x |")
-    out = recall.settled_text(["\n".join(lines)], 100000, 90, 3, set())
+    out = recall.settled_text(["\n".join(lines)], 100000, 90, 3)
     assert f" | {n} | " in out
 
 
@@ -187,18 +188,18 @@ def test_a_number_followed_by_a_word_never_removes_that_row(n, word, verb) -> No
     verb=st.sampled_from(["replaces", "supersedes", "amends", "Replaces", "AMENDS"]),
     glued_word=st.from_regex(r"[A-Za-z0-9]{1,8}", fullmatch=True),
 )
-def test_a_reference_closed_by_any_punctuation_removes_its_row_unless_glued_to_a_word(
-    n, mark, verb, glued_word
+def test_punctuation_in_prose_cannot_remove_a_decision_row(
+    n: int, mark: str, verb: str, glued_word: str
 ) -> None:
     recall = load(TOOLS / "recall.py", "recall_prop2")
     lines = [f"| {k} | 2026-01-01 | Rule {k} text. | x |" for k in range(1, 61)]
 
     def kept(rule: str) -> bool:
         text = "\n".join([*lines, f"| 61 | 2026-01-02 | {rule} | x |"])
-        return f" | {n} | " in recall.settled_text([text], 100000, 90, 3, set())
+        return f" | {n} | " in recall.settled_text([text], 100000, 90, 3)
 
-    assert not kept(f"New rule ({verb} {n}{mark} then words)")  # punctuation closes the clause
-    assert not kept(f"New rule {verb} {n} {mark} then words")
+    assert kept(f"New rule ({verb} {n}{mark} then words)")
+    assert kept(f"New rule {verb} {n} {mark} then words")
     if mark in ".,-":
         assert kept(f"New rule {verb} {n}{mark}{glued_word} tail")  # "1.5", "1,000", "1-minute"
 
@@ -227,7 +228,7 @@ def test_size_is_bounded_and_the_cut_is_reported(recall) -> None:
 )
 def test_settled_size_bound_holds_for_any_limits(max_chars, line) -> None:
     module = load(TOOLS / "recall.py", "recall_prop")
-    out = module.settled_text([ROWS], max_chars, line, 4, set())
+    out = module.settled_text([ROWS], max_chars, line, 4)
     assert len(out) <= max_chars and out.endswith("\n")
 
 
@@ -245,7 +246,7 @@ def test_build_writes_inside_the_root_and_reads_the_archive(recall, tmp_path) ->
     root = make_root(tmp_path)
     config = write_config(tmp_path / "c.json")
     out = root / ".tmp" / "pm-state" / "settled.md"
-    assert recall.build_settled(root, out, config) == 10
+    assert recall.build_settled(root, out, config) == 11
     assert " | 0 | Archived rule zero." in out.read_text(encoding="utf-8")
     assert list(out.parent.glob("*.tmp")) == []
 
@@ -264,7 +265,7 @@ def test_build_refuses_outside_secret_and_missing_inputs(recall, tmp_path) -> No
 
 @pytest.mark.parametrize(
     "field",
-    ["settled_max_chars", "settled_line_chars", "settled_keywords_per_row", "settled_stopwords"],
+    ["settled_max_chars", "settled_line_chars", "settled_keywords_per_row"],
 )
 def test_build_refuses_a_missing_setting_by_name(recall, tmp_path, field) -> None:
     root = make_root(tmp_path)
@@ -290,7 +291,7 @@ def test_cli_build_settled_writes_the_state_file(recall, tmp_path, monkeypatch, 
         recall.main(["build", "--settled", "--db", str(root / ".tmp" / "pm-state" / "r.sqlite")])
         == 0
     )
-    assert "settled=10" in capsys.readouterr().out
+    assert "settled=11" in capsys.readouterr().out
     assert (root / ".tmp" / "pm-state" / "settled.md").is_file()
     monkeypatch.setattr(
         recall, "CONFIG", write_config(tmp_path / "d.json", remove=("settled_max_chars",))
@@ -681,10 +682,13 @@ def test_pm_role_delivers_the_events_once_and_workers_do_not_consume_them(tmp_pa
     assert run_nudge(tmp_path, "--role", "pm", *base) is None
 
 
-def test_pm_event_cap_equals_the_config_maximum_and_stays_below_the_hook_limit() -> None:
+def test_pm_event_budget_stays_within_the_hook_transport(tmp_path: Path) -> None:
     config = load(TOOLS / "memory_hooks_config.py", "memory_hooks_config_cap")
-    nudge = load(NUDGE, "ctx_nudge_cap")
-    assert nudge.PM_EVENTS_MAX_CHARS == config.HARD_EVENTS_CAP == 9000 < config.HARD_INJECT_CAP
+    path = write_config(tmp_path / "config.json", pm_events_max_chars=10000)
+    assert config.load(path).int_("pm_events_max_chars") == config.HOOK_CONTEXT_MAX_CHARS
+    path = write_config(path, pm_events_max_chars=10001)
+    with pytest.raises(config.NotConfigured, match="pm_events_max_chars"):
+        config.load(path).int_("pm_events_max_chars")
 
 
 def test_pm_events_are_truncated_at_the_inbox_limit(tmp_path) -> None:
@@ -698,3 +702,40 @@ def test_pm_events_are_truncated_at_the_inbox_limit(tmp_path) -> None:
     context = str(hook_output.get("additionalContext", "")) if out else ""
     assert context.endswith("[truncated by the hook]") and len(context) < 9200
     assert not list(inbox.iterdir())
+
+
+def test_producer_and_receiver_use_independent_configured_budgets(
+    events: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    nudge = load(NUDGE, "ctx_nudge_budget")
+    config_module = load(TOOLS / "memory_hooks_config.py", "memory_hooks_budget")
+    path = write_config(tmp_path / "config.json", inbox_max_chars=135, pm_events_max_chars=140)
+    monkeypatch.setattr(nudge, "settings", lambda: config_module.load(path))
+    env = Env(events, tmp_path, path)
+    env.registry_with(**{f"worker{i}": worker("busy") for i in range(6)})
+    assert env.poll() == 0
+    env.registry_with(**{f"worker{i}": worker("idle", 2) for i in range(6)})
+    assert env.poll() == 0
+    queued = env.inbox()
+    assert len(queued) <= 135 and "earlier event(s) dropped" in queued
+    assert "worker5" in queued
+    inbox = tmp_path / "inbox"
+    monkeypatch.delenv(nudge.WORKER_ENV_FLAG, raising=False)
+    monkeypatch.setattr(nudge, "read_event", lambda: '{"session_id":"pm"}')
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["ctx_nudge", "--role", "pm", "--state-dir", str(tmp_path), "--inbox-dir", str(inbox)],
+    )
+    assert nudge.main() == 0
+    reply = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+    assert queued.strip() in reply
+    (inbox / nudge.PM_EVENTS_NAME).write_text("x" * 150, encoding="utf-8")
+    assert nudge.main() == 0
+    reply = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+    assert "x" * 140 in reply and "x" * 141 not in reply
+    write_config(path, inbox_max_chars=141, pm_events_max_chars=140)
+    assert env.poll() == 2

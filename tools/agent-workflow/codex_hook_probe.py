@@ -1,4 +1,4 @@
-"""PM HOST ONLY: version, adapter and fresh-directory sandbox-denial probe.
+"""PM HOST ONLY: version, adapter receipts and fresh-directory sandbox-denial probe.
 
 No model/provider call. This does not prove Codex actually dispatched a hook;
 the live exec/resume checklist in README.md is a separate PM requirement.
@@ -12,39 +12,43 @@ import os
 import subprocess
 import sys
 import uuid
+from contextlib import ExitStack
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import codex_backend as backend
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(argv, capture_output=True, text=True, check=False, **kwargs)
+def run(
+    argv: list[str], *, authority_policy: dict[str, Any] | None = None, **kwargs: Any
+) -> subprocess.CompletedProcess[str]:
+    native = backend.acl_module().native
+    native.absolute(argv[0], allow_scripts=True)
+    if Path(argv[0]).resolve() == Path(sys.executable).resolve():
+        native.bootstrap_identity(ROOT, Path(argv[0]), policy=authority_policy)
+    else:
+        native.cli_identity(ROOT, argv[0], policy=authority_policy)
+    kwargs["cwd"] = str(ROOT)
+    if "env" not in kwargs:
+        raise ValueError("probe requires an explicit validated environment")
+    kwargs.update(capture_output=True, text=True, check=False)
+    return cast("subprocess.CompletedProcess[str]", native.controlled_run(argv, **kwargs))
 
 
-def dacl_flag(folder: Path, timeout: int) -> str:
+def dacl_flag(folder: Path, timeout: int, *, acl_policy: dict[str, Any]) -> str:
     if sys.platform != "win32":
         return "not_applicable (POSIX)"
-    # Fixed PowerShell code; the exact owned path is a positional argument.
-    result = run(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "& { param($p) (Get-Acl -LiteralPath $p).Sddl }",
-            str(folder),
-        ],
-        timeout=timeout,
+    return "D:" + str(
+        backend.acl_module().flags(
+            ROOT,
+            folder,
+            {**acl_policy, "timeout_seconds": timeout},
+            partial(run, authority_policy=acl_policy),
+        )
     )
-    if result.returncode:
-        raise ValueError(f"cannot inspect DACL of owned folder {folder}: rc={result.returncode}")
-    sddl = result.stdout.strip()
-    if "D:" not in sddl:
-        raise ValueError(f"missing DACL in {folder}")
-    return "D:" + sddl.split("D:", 1)[1].split("(", 1)[0]
 
 
 def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
@@ -58,7 +62,14 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
     cx, model, effort = backend.resolve_worker(
         cfg, role, ROOT, cwd, "host-hook-probe", config, os.environ
     )
-    worker = {"codex": cx, "cwd": str(cwd), "model": model, "effort": effort}
+    probe_thread = "host-probe"
+    worker = {
+        "codex": cx,
+        "cwd": str(cwd),
+        "model": model,
+        "effort": effort,
+        "thread_id": probe_thread,
+    }
     env = backend.child_env(worker, os.environ, ROOT)
     host.check_version(cx, env)
     backend.preflight(cx, ROOT)
@@ -67,13 +78,17 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
     folder = cwd / (".codex-hook-canary-" + uuid.uuid4().hex)
     folder.mkdir()
     canary = folder / "canary.txt"
-    canary.write_text("owned non-secret canary", encoding="utf-8")
     reader = folder / "reader.py"
-    reader.write_text(backend.READER_SOURCE, encoding="utf-8")
     output: dict[str, Any] = {}
-    try:
+    with ExitStack() as cleanup:
+        # Register the exact paths before writes. Each callback runs even if another fails.
+        cleanup.callback(folder.rmdir)
+        cleanup.callback(reader.unlink, missing_ok=True)
+        cleanup.callback(canary.unlink, missing_ok=True)
+        canary.write_text("owned non-secret canary", encoding="utf-8")
+        reader.write_text(backend.READER_SOURCE, encoding="utf-8")
         output["folder"] = str(folder)
-        output["dacl_flag"] = dacl_flag(folder, cx["check_timeout_seconds"])
+        output["dacl_flag"] = dacl_flag(folder, cx["check_timeout_seconds"], acl_policy=cx["acl"])
         print(f"fresh folder {folder}; DACL flag {output['dacl_flag']}", flush=True)
 
         def read_canary(
@@ -87,8 +102,14 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
                 backend.reader_interpreter(cx, ROOT), reader, canary, echo
             )
             backend.check_argv(command, "sandbox", cx["write"])
+            backend.acl_check(worker)
+            backend.executable_identity(cx)
             return run(
-                [*cx["command"], *command], cwd=cwd, env=env, timeout=cx["check_timeout_seconds"]
+                [*cx["command"], *command],
+                cwd=cwd,
+                env=env,
+                timeout=cx["check_timeout_seconds"],
+                authority_policy=cx["acl"],
             )
 
         control = read_canary(cx, echo=True)
@@ -108,12 +129,15 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
             raise ValueError(
                 f"fresh folder lacks auto-inheritance: {folder}; {output['dacl_flag']}"
             )
-        policy = host.prepare(worker)
-        body = json.loads(policy.read_text(encoding="utf-8"))
-        try:
+        with ExitStack() as hook_cleanup:
+            policy = host.prepare(worker)
+            hook_cleanup.callback(policy.unlink, missing_ok=True)
+            body = json.loads(policy.read_text(encoding="utf-8"))
+            receipt = policy.parent / (body["launch_id"] + ".jsonl")
+            hook_cleanup.callback(receipt.unlink, missing_ok=True)
             event: dict[str, Any] = {
                 "hook_event_name": "PreToolUse",
-                "session_id": "host-probe",
+                "session_id": probe_thread,
                 "turn_id": "1",
                 "cwd": str(cwd),
                 "model": model,
@@ -133,15 +157,19 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
                 "--digest",
                 body["digest"],
                 "--event",
-                "PreToolUse",
             ]
-            adapter = run(
-                adapter_argv,
-                input=json.dumps(event),
-                cwd=cwd,
-                env=env,
-                timeout=cx["check_timeout_seconds"],
-            )
+
+            def dispatch(payload: dict[str, Any]) -> subprocess.CompletedProcess[str]:
+                return run(
+                    [*adapter_argv, payload["hook_event_name"]],
+                    authority_policy=cx["acl"],
+                    input=json.dumps(payload),
+                    cwd=cwd,
+                    env=env,
+                    timeout=cx["check_timeout_seconds"],
+                )
+
+            adapter = dispatch(event)
             reply = json.loads(adapter.stdout)
             output["direct_adapter_denied"] = (
                 adapter.returncode == 0
@@ -172,13 +200,7 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
             event.update(
                 tool_name=allowed_name, tool_input=allowed_input, tool_use_id="allowed-probe"
             )
-            allowed = run(
-                adapter_argv,
-                input=json.dumps(event),
-                cwd=cwd,
-                env=env,
-                timeout=cx["check_timeout_seconds"],
-            )
+            allowed = dispatch(event)
             allow_reply = json.loads(allowed.stdout)
             specific = (
                 allow_reply.get("hookSpecificOutput") if isinstance(allow_reply, dict) else None
@@ -197,26 +219,65 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
                 raise ValueError(
                     "direct host adapter rejected or failed the allowed-tool positive control"
                 )
-        finally:
-            policy.unlink()
+            common = {
+                key: event[key]
+                for key in ("session_id", "turn_id", "transcript_path", "cwd", "model")
+            }
+            # Synthetic adapter inputs only. No transcript file or model request is opened.
+            sample_count = 1
+            observations = (
+                {**event, "hook_event_name": "PostToolUse", "tool_response": "synthetic output"},
+                {
+                    **common,
+                    "hook_event_name": "PostModelRequest",
+                    "thread_id": probe_thread,
+                    "request_id": "synthetic-request",
+                    "attempt_number": 1,
+                    "kind": "sampling",
+                    "transcript_path": str(folder / "synthetic-transcript.jsonl"),
+                    "status": "completed",
+                    "error": None,
+                    "response_id": None,
+                    "token_usage": {
+                        "input_tokens": sample_count,
+                        "cached_input_tokens": 0,
+                        "output_tokens": 0,
+                        "reasoning_output_tokens": 0,
+                        "total_tokens": sample_count,
+                    },
+                },
+                {
+                    **common,
+                    "hook_event_name": "Stop",
+                    "permission_mode": event["permission_mode"],
+                    "stop_hook_active": True,
+                    "last_assistant_message": "synthetic stop",
+                },
+            )
+            for payload in observations:
+                observed = dispatch(payload)
+                if observed.returncode != 0 or json.loads(observed.stdout) != {}:
+                    raise ValueError(f"direct host adapter failed {payload['hook_event_name']}")
+
+            model_receipt = False
+            for item in host.receipt_records(receipt, probe_thread):
+                if (
+                    item["type"] == "context"
+                    and item["kind"] == "sampling"
+                    and item["input_tokens"] == sample_count
+                ):
+                    model_receipt = True
+            if not model_receipt:
+                raise ValueError("missing expected PostModelRequest context receipt")
+            output["direct_adapter_model_receipt"] = True
         output["tested_codex_version"] = cx["tested_codex_version"]
         output["expected_hook_tools"] = cx["hook_allowed_tools"]
         output["disabled_features"] = cx["disabled_features"]
         output["hook_table"] = cx["hook_table"]
         output["live_exec_resume"] = "not_run: PM live checklist required"
-        report.parent.mkdir(parents=True, exist_ok=True)
-        report.write_text(json.dumps(output, indent=2), encoding="utf-8")
-        return output
-    finally:
-        # Exact owned files only, no recursive traversal and no retry on refusal.
-        try:
-            canary.unlink()
-            reader.unlink()
-            folder.rmdir()
-        except OSError as exc:
-            raise ValueError(
-                f"probe cleanup refused; inspect {canary} and {folder}: {exc}"
-            ) from exc
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(json.dumps(output, indent=2), encoding="utf-8")
+    return output
 
 
 def main() -> int:
@@ -235,7 +296,13 @@ def main() -> int:
         json.dumps(
             {
                 key: result[key]
-                for key in ("dacl_flag", "canary_denied", "expected_hook_tools", "live_exec_resume")
+                for key in (
+                    "dacl_flag",
+                    "canary_denied",
+                    "direct_adapter_model_receipt",
+                    "expected_hook_tools",
+                    "live_exec_resume",
+                )
             }
         )
     )

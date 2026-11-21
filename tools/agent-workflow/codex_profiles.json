@@ -1,8 +1,8 @@
 {
-  "_comment": "Codex worker settings (decision 596), validated by codex_backend.load_codex_config; README.md 'Codex workers'. Values in <angle brackets> are placeholders that load_codex_config refuses: set them in a local copy and pass `cli_worker.py start --codex-config <copy>` (nothing machine-specific is committed).",
+  "_comment": "Codex worker settings (decision 596), validated by codex_backend.load_codex_config; README.md 'Codex workers'. Values in <angle brackets> are placeholders that load_codex_config refuses: set them in a local copy and pass `cli_worker.py start --codex-config <copy>` (nothing machine-specific is committed). Decision 614 example only: trusted_extra_principals may include S-1-15-3-3557520199-3666692283-3112367039-3524159787-2791857073-3163583606-3692855932 after PM measurement; real extras and every worker SID/uid live in the ignored local profile. Windows sandbox setup requirements are unverified offline; the selected sandbox and tested version are explicit.",
   "runtime": {
     "codex_command": "<absolute path of the native codex.exe, not the .cmd shim>",
-    "codex_home": null,
+    "codex_home": ".tmp/agent-state/codex",
     "windows_sandbox": "elevated",
     "permission_profile": "project-worker",
     "extra_deny_paths": [],
@@ -13,6 +13,17 @@
     "env_allow": [],
     "disabled_features": ["apps", "computer_use", "multi_agent", "plugins", "remote_plugin", "skill_mcp_dependency_install", "memories"],
     "tested_codex_version": "0.167.0",
+    "acl": {
+      "worktrees_dir": ".tmp/worktrees",
+      "lease_dir": ".tmp/pm-state/worktree-turns",
+      "git_command": "<absolute trusted native git executable>",
+      "powershell_command": "<absolute trusted native PowerShell executable>",
+      "icacls_command": "<absolute trusted native icacls executable>",
+      "timeout_seconds": 60,
+      "state_dir": "tools/agent-workflow/.tmp/native-authority",
+      "trusted_extra_principals": [],
+      "worker_principals": []
+    },
     "hooks": {
       "policy_dir": ".tmp/pm-state/codex-hooks",
       "guard_config": "tools/agent-workflow/guard_config.json",
@@ -28,7 +39,7 @@
   },
   "roles": {
     "codex-dev": {"model": "<codex model id>", "effort": "high", "web_search": "disabled", "timeout_minutes": 240, "hook_allowed_tools": ["Bash", "apply_patch", "view_image"]},
-    "codex-review": {"model": "<codex model id>", "effort": "high", "web_search": "disabled", "timeout_minutes": 120, "hook_allowed_tools": ["Bash", "view_image"]},
+    "codex-review": {"model": "<codex model id>", "effort": "high", "web_search": "disabled", "timeout_minutes": 120, "hook_allowed_tools": ["Bash", "apply_patch", "view_image"]},
     "codex-research": {"model": "<codex model id>", "effort": "high", "web_search": "live", "timeout_minutes": 120, "hook_allowed_tools": ["Bash", "view_image", "webrun"]},
     "codex-docs": {"model": "<codex model id>", "effort": "high", "web_search": "cached", "timeout_minutes": 120, "hook_allowed_tools": ["Bash", "apply_patch", "view_image", "webrun"]},
     "codex-scout": {"model": "<codex model id>", "effort": "medium", "web_search": "cached", "timeout_minutes": 60, "hook_allowed_tools": ["Bash", "view_image", "webrun"]},

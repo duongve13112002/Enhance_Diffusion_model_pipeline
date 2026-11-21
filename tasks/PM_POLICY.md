@@ -6,7 +6,7 @@ Release 0.26, 2026-10-16. Companion of `CLAUDE.md` section 13; the PM reads it a
 
 | Family | Models |
 |---|---|
-| Claude | Haiku 5.5 (`claude-haiku-5-5`, agent `haiku-implementer-medium`; decision 171), Sonnet 5.5 (`claude-sonnet-5-5`), Opus 5.5 (`claude-opus-5-5`), Fable 5.1 (`claude-fable-5-1`) |
+| Claude | Haiku 5.5 (`claude-haiku-5-5`, agent `haiku-implementer-medium`; decision 171), Sonnet 5.5 (`claude-sonnet-5-5`), Opus 5.5 (`claude-opus-5-5`), Fable 5.2 (`claude-fable-5-2`) |
 | Gemini (Antigravity `agy`) | Gemini 3.8 Flash high (`gemini-3.8-flash-high`) |
 
 API vs agent: Haiku/Gemini API = pipeline calls, own budget; agent = CLI/`agy` coding, not API.
@@ -34,7 +34,7 @@ API vs agent: Haiku/Gemini API = pipeline calls, own budget; agent = CLI/`agy` c
   - Send an idle worker its next message within the hour (fix rounds, delta re-reviews, follow-ups, the next task in the same area) before starting a new session; no keep-alive pings unless a task follows within the hour.
   - An implementer session never reviews its own change; reviewer sessions stay separate.
   - Retire a session when the next task is unrelated or after 60 idle minutes, never mid-task to save context. Compaction and nudge sizes come from the worker profile (379; 251, 252).
-- **Slots:** at most 8 running agents on all platforms (500, replaces 233's 4 CLI + 1 Gemini); reuse warm agents first per `.agents/ORCHESTRATION.md` (dev TTL 1h, QA 5m); a limit, not a target (user rule, said twice): start a parallel task only if planned, briefed and sharing no hotspot file or `config.py` block with running work. Economy and quality outrank throughput.
+- **Slots:** at most 5 busy workers per project on all platforms (613, peer rules; replaces 500's 8); reuse warm agents first per `.agents/ORCHESTRATION.md` (dev TTL 1h, QA 5m); a limit, not a target (user rule, said twice): start a parallel task only if planned, briefed and sharing no hotspot file or `config.py` block with running work. Economy and quality outrank throughput.
 - **Implementer by difficulty (233, supersedes the Sonnet-first rule of 213 for new tasks):** easy or medium Haiku 5.5; moderately hard Sonnet 5.5; hard or high-risk Opus 5.5; Fable 5.1 if and only if Opus 5.5 cannot do it (593). Fable also advises the PM (see Advisory consultation). Reviewer routing (377): Gemini first, Sonnet when Gemini is out of quota, Haiku reviews only Haiku work, Opus only when truly needed (high-risk disagreement, P0/P1).
 - **Edge-case scout before every implementation:** the hazard pipeline below (Haiku at `low` effort, or Gemini); high-risk work also gets the Gemini pre-mortem. One Haiku session is scout and checker within the cache hour (353).
 - **Keep reusable caches:** keep CLI sessions, agy conversations and workspaces until the task chain is accepted and no follow-up is expected (`cli_worker.py send`, `gemini-launch.ps1 -Conversation <id>`). Continue an agy conversation only within about 20 minutes and under 400K per-turn context; otherwise save a short handoff summary and start anew. Arm the supervisor with `-MaxMinutes 50` or less so the PM's cache never lapses.
@@ -43,7 +43,7 @@ API vs agent: Haiku/Gemini API = pipeline calls, own budget; agent = CLI/`agy` c
 ## Workflow tools and guard hooks (decision 249)
 
 - Tooling: [README](../tools/agent-workflow/README.md) (usage, flags, rollback); [CLAUDE_CLI_SUBAGENTS.md](../tools/agent-workflow/CLAUDE_CLI_SUBAGENTS.md) (subagents, cache, usage, Gemini).
-- Start workers with `cli_worker.py start --profile <role>` (dev-large, dev-medium, dev-small, review, spike, scout, helper): window, nudge and cache TTL come from `tools/agent-workflow/worker_profiles.json` (decision 379); an explicit flag overrides; change values in the file, not in code. Hooks are on by default (`--process-guard on`, `--loop-warning 5`); `off` needs a recorded reason. A guard is a safety net, not a sandbox. Compare workflow changes with `workflow_metrics.py`; `--mcp minimal` is opt-in.
+- Start Claude workers with `cli_worker.py start --profile <role>`. `worker_profiles.json` supplies window, nudge, cache TTL, advisor, timeout and loop warning. Explicit flags override the profile. Without a profile, supply all six settings. `--process-guard on` is the default, and disabling it requires a recorded reason. Use `workflow_metrics.py` for Claude hook replay. `--mcp minimal` is opt-in.
 
 ## Sonnet-first mode (decision 213)
 
@@ -66,7 +66,7 @@ Fresh agents that did not write a change review it, routed per 377 (CLI-worker s
 - **Implementation runs only as the restricted Windows account `agy-runner`** (user-owned; no `.secrets/`, user-profile or other-project access; read-only project access; write only to `.tmp/agy-work/`). The PM writes `.tmp/agy-jobs/job.json` and a prompt file, starts the `AgyRunner` scheduled task; Gemini works in `.tmp/agy-work/<workspace>` and results land in `.tmp/agy-work/_results/`. The PM never handles or changes the account and copies a result into a worktree only after the required review ([N053](../docs/note/N053-agy-runner-restricted-account.md), `scripts/agy-runner/`).
 - **Review-only runs under the user account:** `agy -p` headless with `--output-format json`, a `--print-timeout` and the **default permission policy** (reads inside the working directory allowed; outside reads, writes and shell commands auto-denied, listed in `denied_actions`). **Never pass `--dangerously-skip-permissions`** (even with `--sandbox` it left the workspace).
 - **Workspace:** a PM-built `.tmp/` snapshot of brief, diff and relevant files, never `.secrets/`; the PM saves the JSON findings and reports any `agy` process it cannot stop.
-- **Launch guards (Windows, [note](../docs/note/R3-agy-failures-20261022.md)):** `gemini-launch.ps1` refuses while `AgyRunner` runs (names the job), fails on prompt or `notes/*.md` paths outside `.tmp/agy-work` (copy `.md` files in with `gemini-ws.ps1 -ExtraNotes`; no `..`, env-var or absolute filesystem paths), appends a fixed suffix (no background commands; one foreground test run; never end a turn waiting), defaults to 20 minutes and exits 2 `INCOMPLETE` on a denial, empty reply, background-task stderr or missing `REVIEW.md` (`-ExpectFile ''` for non-review jobs; a notice shows when the default applies). Never trust `SUCCESS` alone.
+- **Launch guards (Windows, [note](../docs/note/R3-agy-failures-20261022.md)):** `gemini-launch.ps1` refuses while `AgyRunner` runs and names the job. It checks workspace paths and appends the foreground-run rules. Supply `-TimeoutMinutes`, `-TaskName` and `-ExpectFile` explicitly. Use `-ExpectFile ''` when no result file is expected. Check the exit code and result before accepting the job.
 - **Concurrency (197, 233):** worker slots per Slots above; at most 4 test commands at once, 2 in a GPU job, through the limiter; pytest at most 2 workers.
 
 ### One-line Gemini form (PM-only; decision 353)

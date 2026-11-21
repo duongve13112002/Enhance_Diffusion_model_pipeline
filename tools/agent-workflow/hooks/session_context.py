@@ -4,8 +4,8 @@ Runs on `startup`, `resume` and `compact` (configured by the settings matcher). 
 documented SessionStart JSON output (`hookSpecificOutput.additionalContext`) with, in priority order:
 - the PM continuation note sections whose heading starts with one of the configured `inject_headings` (agreements,
   `## IN-FLIGHT`, `## NOW`; at most `note_inject_chars`), so they reach the context even if the PM forgets to read the
-  note after a compaction. If memory_hooks.json is missing, broken or lacks these two fields, the base behaviour stays
-  (`FALLBACK_HEADINGS`, `FALLBACK_NOTE_CHARS`) and the problem is shown on a `not configured` line;
+  note after a compaction. A bad note setting restricts the note to its user-agreements section, within the available
+  validated budget. A missing total budget yields only configuration diagnostics;
 - one line per configuration problem (`not configured: <field>`);
 - decisions from `applied_from_decision` on whose index row says `applied: pending` (decisions_applied.py), and a count
   of rows without a valid marker;
@@ -51,10 +51,6 @@ CONFIG_MODULE = TOOLS / "memory_hooks_config.py"
 APPLIED_MODULE = TOOLS / "decisions_applied.py"
 WORKER_ENV_FLAG = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 DECISIONS_REL = "tasks/DECISIONS_INDEX.md"
-# Fail-safe of the base behaviour (safety-bound): when memory_hooks.json cannot supply the note settings, the agreements
-# still reach the session with the headings and cut that the hook had before decision 353. The problem is shown.
-FALLBACK_HEADINGS = ("## USER AGREEMENTS", "## IN-FLIGHT", "## NOW")
-FALLBACK_NOTE_CHARS = 8000
 DECISION_ROW = re.compile(r"^\|\s*(\d+)([a-z]?)\s*\|\s*(\d{4}-\d{2}-\d{2})\s*\|([^|]*)")
 # The project .venv interpreter (CLAUDE.md section 4); its path differs by OS, so it is named, not spelled.
 RECALL_COMMAND = '<.venv python> -B -I tools/agent-workflow/recall.py search "<query>"'
@@ -88,7 +84,8 @@ def read_event() -> str:
     stream = getattr(sys.stdin, "buffer", None)
     if stream is None:
         return sys.stdin.read()
-    return stream.read().decode("utf-8-sig", errors="replace")
+    raw: bytes = stream.read()
+    return raw.decode("utf-8-sig", errors="replace")
 
 
 def is_worker(session: object) -> bool:
@@ -350,7 +347,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     try:
         settings: Any = load_module(CONFIG_MODULE, "memory_hooks_config").load(CONFIG)
-    except Exception as exc:  # a broken loader must not drop the agreements
+    except Exception as exc:
         settings = None
         notes = [f"memory_hooks_config unusable: {type(exc).__name__}"]
     else:
@@ -369,14 +366,26 @@ def main(argv: list[str] | None = None) -> int:
 
     blocks: list[tuple[str, str]] = []
     source = event.get("source", "?")
-    headings = setting("tuple_", "inject_headings") or FALLBACK_HEADINGS
-    note_chars = setting("int_", "note_inject_chars") or FALLBACK_NOTE_CHARS
+    headings = setting("tuple_", "inject_headings")
+    note_chars = setting("int_", "note_inject_chars")
     total = setting("int_", "total_inject_chars")
     if total is None:
-        # Protocol-bound ceiling (memory_hooks_config.HARD_INJECT_CAP): the harness shows nothing beyond it.
-        total = 10000
+        diagnostic = "\n".join(notes)
+        if settings is not None:
+            diagnostic = settings.bound_context(diagnostic)
+        print(
+            json.dumps(
+                {
+                    "hookSpecificOutput": {
+                        "hookEventName": "SessionStart",
+                        "additionalContext": diagnostic,
+                    }
+                }
+            )
+        )
+        return 0
     room = total - min(NOTICE_RESERVE, total // 4)
-    if note_chars > room:
+    if note_chars is not None and note_chars > room:
         notes.append(
             f"note_inject_chars {note_chars} is above the room in total_inject_chars ({room}): "
             "the note is cut by the total budget"
@@ -384,10 +393,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         # utf-8-sig: an editor (Notepad, PowerShell 5.1 `Set-Content`) may have saved the note with a BOM, which
         # would otherwise glue to the first heading; errors="replace": a stray byte must not drop the agreements.
+        note_headings = (
+            headings if headings is not None and note_chars is not None else ("## USER AGREEMENTS",)
+        )
         sections = note_sections(
             (STATE / NOTE_NAME).read_text(encoding="utf-8-sig", errors="replace"),
-            headings,
-            note_chars,
+            note_headings,
+            note_chars if note_chars is not None else room,
         )
     except OSError:
         sections = ""
@@ -436,8 +448,8 @@ def main(argv: list[str] | None = None) -> int:
         count = min(max(default_count if requested is None else requested, 0), max_count)
         try:
             newest = decision_index(index_text, count, text_chars) if count else ""
-        except Exception:
-            newest = ""
+        except Exception as exc:
+            newest = f"Decision index check failed: {type(exc).__name__}"
     try:
         budgets = over_budget(memory_dir)
     except (

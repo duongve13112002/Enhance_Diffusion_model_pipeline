@@ -12,7 +12,6 @@ import importlib.util
 import json
 import os
 import re
-import shutil
 import stat
 import subprocess
 import sys
@@ -46,6 +45,7 @@ RUNTIME_KEYS = (
     "disabled_features",
     "tested_codex_version",
     "hooks",
+    "acl",
 )
 # Variables a Codex child may inherit (compared upper-case): process basics, locations and locale only. Everything
 # else, in particular every credential variable, is dropped; `runtime.env_allow` adds names (never credential-like).
@@ -155,6 +155,24 @@ PROFILE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 EFFORT_NAME = re.compile(r"^[a-z][a-z0-9_-]*$")
 
 
+def acl_module() -> Any:
+    """Load only the host-owned shared ACL helper."""
+    name = "worktree_acl"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, HERE / "worktree_acl.py")
+        if spec is None or spec.loader is None:
+            raise ValueError("missing worktree ACL helper")
+        loaded = importlib.util.module_from_spec(spec)
+        sys.modules[name] = loaded
+        spec.loader.exec_module(loaded)
+    return sys.modules[name]
+
+
+def acl_check(worker: Mapping[str, Any]) -> None:
+    cx = worker["codex"]
+    acl_module().check(Path(cx["project_root"]), Path(worker["cwd"]), cx["acl"])
+
+
 def refuse(message: str) -> NoReturn:
     raise SystemExit(message)
 
@@ -246,6 +264,10 @@ def validate_command(owner: str, field: str, value: object, shim_ok: bool = Fals
         refuse(f"{owner}, field {field!r}: an executable path cannot start with '-'")
     if not shim_ok and Path(path).suffix.lower() in (".cmd", ".bat", ".ps1"):
         refuse(f"{owner}, field {field!r}: a shim breaks -c quoting; name the native executable")
+    try:
+        acl_module().native.absolute(path, allow_scripts=shim_ok)
+    except ValueError as exc:
+        refuse(f"{owner}, field {field!r}: {exc}")
     return [path]
 
 
@@ -272,9 +294,9 @@ def validate_usage(owner: str, entry: object) -> dict[str, Any]:
     }
 
 
-def validate_codex_home(owner: str, value: object) -> str | None:
-    """`null` (Codex's own home: CODEX_HOME if set, else ~/.codex) or a path anywhere (PM message 2026-11-07)."""
-    return None if value is None else _text(owner, "codex_home", value, spaces=True)
+def validate_codex_home(owner: str, value: object) -> str:
+    """An explicit contained deployment path; credential provisioning is user-owned."""
+    return _text(owner, "codex_home", value, spaces=True)
 
 
 def validate_runtime(entry: object) -> dict[str, Any]:
@@ -282,6 +304,7 @@ def validate_runtime(entry: object) -> dict[str, Any]:
     if not isinstance(entry, dict):
         refuse(f"{owner}: expected an object")
     _closed(owner, entry, RUNTIME_KEYS)
+    acl_policy = acl_module().validate(entry["acl"])
     hooks = hook_module()
     try:
         disabled = hooks.names(
@@ -327,6 +350,7 @@ def validate_runtime(entry: object) -> dict[str, Any]:
         )
     return {
         "env_allow": allowed,
+        "acl": acl_policy,
         "disabled_features": disabled,
         "tested_codex_version": version,
         "hooks": hook_options,
@@ -401,8 +425,12 @@ def load_codex_config(path: Path | None = None) -> dict[str, Any]:
     roles = raw["roles"]
     if not isinstance(roles, dict) or not roles:
         refuse("codex config: 'roles' must be a non-empty object of role -> settings")
+    try:
+        runtime = validate_runtime(raw["runtime"])
+    except ValueError as exc:
+        refuse(f"codex runtime placeholder or invalid ACL profile: {exc}")
     return {
-        "runtime": validate_runtime(raw["runtime"]),
+        "runtime": runtime,
         "roles": {str(r): validate_role(str(r), e) for r, e in roles.items()},
         "usage": validate_usage("codex usage", raw["usage"]),
     }
@@ -413,20 +441,27 @@ def load_usage_settings(path: Path | None = None) -> dict[str, Any]:
     return validate_usage("codex usage", read_config(path)["usage"])
 
 
-def load_home_setting(path: Path | None = None) -> str | None:
+def load_home_setting(path: Path | None = None) -> str:
     runtime = read_config(path)["runtime"]
     if not isinstance(runtime, dict) or "codex_home" not in runtime:
         refuse("codex runtime: missing field 'codex_home'")
     return validate_codex_home("codex runtime", runtime["codex_home"])
 
 
-def effective_home(configured: str | None, root: Path, env: Mapping[str, str]) -> Path:
-    """The Codex home: the configured value, else CODEX_HOME of the environment, else ~/.codex."""
-    text = configured or env.get("CODEX_HOME")
-    if text:
-        path = Path(os.path.expanduser(text))
-        return path if path.is_absolute() else root / path
-    return Path.home() / ".codex"
+def effective_home(configured: str | None, root: Path) -> Path:
+    """Resolve the explicit Codex home strictly inside the project."""
+    text = validate_codex_home("codex runtime", configured)
+    base = root.resolve()
+    try:
+        path = (base / text).resolve()
+        relative = path.relative_to(base)
+    except (OSError, RuntimeError, ValueError):
+        refuse("codex_home is outside the project root or cannot be resolved")
+    if not relative.parts or any(
+        part.casefold() in {".secrets", ".git", ".venv"} for part in relative.parts
+    ):
+        refuse("codex_home must name a project-local state directory")
+    return path
 
 
 def protected_roots(root: Path, cwd: Path) -> list[Path]:
@@ -452,6 +487,8 @@ def _write_relative(owner: str, value: object) -> str:
 
 def refuse_link_components(path: Path) -> None:
     """Inspect metadata only; never follow a private leaf or an unproved reparse point."""
+    if acl_module().native.is_unc(str(path)):
+        refuse("UNC path refused before metadata")
     for part in (*reversed(path.parents), path):
         try:
             info = part.lstat()
@@ -556,7 +593,7 @@ def resolve_worker(
         settings["timeout_minutes"] = _positive_int(
             "--timeout-minutes", "timeout_minutes", given["timeout_minutes"]
         )
-    home = effective_home(runtime["codex_home"], root, env)
+    home = effective_home(runtime["codex_home"], root)
     checkout = cwd.resolve()
     scratch_root = (cwd / runtime["scratch_dir"]).resolve()
     if scratch_root == checkout or not scratch_root.is_relative_to(checkout):
@@ -576,6 +613,7 @@ def resolve_worker(
     except (OSError, RuntimeError) as exc:
         refuse(f"cannot resolve venv_dir: {type(exc).__name__}")
     deny = [str(home / "auth.json")]
+    deny.append(str(root / runtime["acl"]["lease_dir"]))
     for checkout in protected_roots(root, cwd):
         deny.append(str(checkout / ".secrets"))
     for extra in runtime["extra_deny_paths"]:
@@ -583,12 +621,18 @@ def resolve_worker(
         deny.append(str(path if path.is_absolute() else root / path))
     grants = write_paths(root, deny, runtime["extra_write_paths"], relative=True)
     refuse_venv_writes(venv_dir, [cwd, *grants], root)
+    try:
+        executable = acl_module().native.cli_identity(
+            root, runtime["codex_command"][0], policy=runtime["acl"]
+        )
+    except ValueError as exc:
+        refuse(f"codex executable not found or untrusted installation: {exc}")
     cx: dict[str, Any] = {
         "role": role,
         "config_path": str(CONFIG if config_path is None else config_path),
         "command": list(runtime["codex_command"]),
         "home": str(home),
-        "export_home": runtime["codex_home"] is not None,
+        "export_home": True,
         "permission_profile": runtime["permission_profile"],
         "windows_sandbox": runtime["windows_sandbox"],
         "deny": list(dict.fromkeys(deny)),
@@ -607,6 +651,8 @@ def resolve_worker(
         "hooks": runtime["hooks"],
         "hook_allowed_tools": settings["hook_allowed_tools"],
         "hook_id": uuid.uuid4().hex,
+        "acl": runtime["acl"],
+        "executable": executable,
     }
     try:
         hook_module().image_destination(cx, "validation", "validation.png")
@@ -632,6 +678,12 @@ def stored_codex_problem(cx: object) -> str | None:
     """Inspect the current resolved-row contract without filling or rewriting any stored value."""
     if not isinstance(cx, dict):
         return "codex must be an object"
+    if not acl_module().native.valid_identity(cx.get("executable")):
+        return "codex.executable identity is missing or incompatible"
+    try:
+        acl_module().validate(cx.get("acl"))
+    except (TypeError, ValueError):
+        return "codex.acl is missing or incompatible"
     if "python_dir" in cx:
         return "codex.python_dir is obsolete"
     if not hook_module().valid_table(cx.get("hook_table")):
@@ -686,8 +738,16 @@ def stored_codex_problem(cx: object) -> str | None:
             or any(not isinstance(item, str) or not item.strip() for item in value)
         ):
             return f"codex.{key} must be a list of text"
-    if type(cx.get("export_home")) is not bool:
-        return "codex.export_home must be boolean"
+    if cx.get("export_home") is not True:
+        return "codex.export_home must bind an explicitly configured home"
+    try:
+        home = effective_home(cx["home"], Path(cx["project_root"]))
+    except SystemExit:
+        return "codex.home is outside the allowed project state directories"
+    if Path(cx["home"]) != home:
+        return "codex.home must be canonical"
+    if str(home / "auth.json") not in cx["deny"]:
+        return "the Codex profile does not deny the configured home credential path"
     for key in ("check_timeout_seconds", "timeout_minutes"):
         if type(cx.get(key)) is not int or cx[key] <= 0:
             return f"codex.{key} must be a positive integer"
@@ -705,6 +765,8 @@ def require_stored_codex(cx: object) -> None:
 def require_worker(worker: Mapping[str, Any]) -> None:
     require_stored_codex(worker.get("codex"))
     cx = worker["codex"]
+    if str(Path(cx["project_root"]) / cx["acl"]["lease_dir"]) not in cx["deny"]:
+        raise StaleWorkerError("worktree lease is not protected; retire and restart")
     refuse_venv_writes(cx["venv_dir"], [worker["cwd"]], Path(cx["project_root"]))
 
 
@@ -1038,25 +1100,42 @@ def prepare_scratch(cx: Mapping[str, Any], cwd: Path) -> Path:
 
 
 def child_env(worker: Mapping[str, Any], base: Mapping[str, str], root: Path) -> dict[str, str]:
-    """Environment of a Codex turn: an allowlist of the ambient one (no credential variable survives), CODEX_HOME
-    only when configured (an ambient one is kept so the derived home matches), TEMP/TMP in the checkout, the project
-    venv scripts first on PATH and the worker's own src on PYTHONPATH."""
+    """Build the allowlisted environment with configured home and checkout-local storage."""
     require_worker(worker)
     cx = worker["codex"]
     allowed = ENV_ALLOWLIST | {n.upper() for n in cx["env_allow"]}
     env = {k: v for k, v in base.items() if k.upper() in allowed}
     env["PYTHONNOUSERSITE"] = "1"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    if cx["export_home"]:
-        env["CODEX_HOME"] = cx["home"]
-    tmp = prepare_scratch(cx, Path(worker["cwd"])) / "tmp"
-    tmp.mkdir(exist_ok=True)
-    for key in ("TEMP", "TMP", "TMPDIR"):
-        env[key] = str(tmp)
+    env["CODEX_HOME"] = cx["home"]
+    scratch = prepare_scratch(cx, Path(worker["cwd"]))
+    env.update(child_storage(scratch, scratch / "tmp"))
     scripts, _ = venv_layout(Path(cx["venv_dir"]))
     env["PATH"] = str(scripts) + os.pathsep + env.get("PATH", "")
     env["PYTHONPATH"] = (Path(worker["cwd"]) / "src").as_posix()
     return env
+
+
+def child_storage(scratch: Path, temp: Path) -> dict[str, str]:
+    """Bind the shared temp/cache environment contract to validated scratch paths."""
+    cache = scratch / "cache"
+    result = dict.fromkeys(("TEMP", "TMP", "TMPDIR"), str(temp))
+    for key in (
+        "XDG_CACHE_HOME",
+        "HF_HOME",
+        "TORCH_HOME",
+        "PIP_CACHE_DIR",
+        "UV_CACHE_DIR",
+        "HUGGINGFACE_HUB_CACHE",
+        "TRANSFORMERS_CACHE",
+    ):
+        result[key] = str(cache / key.lower())
+    for path in {Path(value) for value in result.values()}:
+        if not path.resolve().is_relative_to(scratch) or path.resolve() != path:
+            raise ValueError("child storage path contains a link or leaves owned scratch")
+    if temp != scratch:
+        temp.mkdir(exist_ok=True)
+    return result
 
 
 def venv_layout(venv: Path) -> tuple[Path, Path]:
@@ -1073,8 +1152,23 @@ def preflight(cx: Mapping[str, Any], root: Path) -> None:
     require_stored_codex(cx)
     reader_interpreter(cx, root)
     first = cx["command"][0]
-    if not (Path(first).is_file() or shutil.which(first)):
+    try:
+        executable_identity(cx)
+    except ValueError as exc:
+        refuse(f"codex executable not found or untrusted installation: {exc}")
+    if not Path(first).is_file():
         refuse(f"codex executable not found: {first!r} (runtime.codex_command)")
+
+
+def executable_identity(cx: Mapping[str, Any]) -> dict[str, Any]:
+    native = acl_module().native
+    if not native.valid_identity(cx.get("executable")):
+        raise ValueError("missing Codex executable identity; retire/restart")
+    return dict(
+        native.cli_identity(
+            Path(cx["project_root"]), cx["command"][0], cx["executable"], policy=cx["acl"]
+        )
+    )
 
 
 def reader_interpreter(cx: Mapping[str, Any], root: Path) -> Path:
@@ -1087,6 +1181,7 @@ def reader_interpreter(cx: Mapping[str, Any], root: Path) -> Path:
             f"typed reader interpreter missing: {interpreter}; create the configured project venv. "
             + VENV_READ_GRANT_HELP
         )
+    acl_module().native.bootstrap_identity(root, interpreter, policy=cx["acl"])
     return interpreter
 
 
@@ -1098,7 +1193,7 @@ def startup_check(
     worker: Mapping[str, Any],
     root: Path,
     env: Mapping[str, str],
-    runner: Callable[..., Any] = subprocess.run,
+    runner: Callable[..., Any] | None = None,
 ) -> None:
     """Fail closed: the effective profile must deny `.secrets` before a job starts.
 
@@ -1110,6 +1205,7 @@ def startup_check(
     refuses. No other path under `.secrets/` and never auth.json is read; the auth.json deny is part of the same
     profile (`cx['deny']`) and cannot be probed without reading it.
     """
+    runner = acl_module().native.controlled_run if runner is None else runner
     require_worker(worker)
     cx = worker["codex"]
     interpreter = reader_interpreter(cx, root)
@@ -1140,7 +1236,9 @@ def startup_check(
     def read(path: Path, echo: bool = False) -> tuple[int, str, str]:
         argv = [*prefix, *reader_argv(interpreter, reader_script, path, echo)]
         check_argv(argv[len(cx["command"]) :], "sandbox", cx["write"])
+        acl_check(worker)
         try:
+            executable_identity(cx)
             done = runner(
                 argv,
                 capture_output=True,
@@ -1149,10 +1247,10 @@ def startup_check(
                 errors="replace",
                 timeout=cx["check_timeout_seconds"],
                 env=dict(env),
-                cwd=str(cwd),
+                cwd=str(root),
                 stdin=subprocess.DEVNULL,
             )
-        except (OSError, subprocess.SubprocessError) as exc:
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
             refuse(
                 f"codex startup check could not run `codex sandbox`: {type(exc).__name__}: {exc}. "
                 + VENV_READ_GRANT_HELP

@@ -18,7 +18,7 @@ Moved verbatim from CLAUDE.md (release 0.26). The PM reads this file with PM_POL
 
 ## Plan gate and fix-round cap (decision 336; tasks briefed after it)
 
-- **Briefs** open with the [template](AGENT_TASK_TEMPLATE.md) header; `Trivial: yes` only for a wording or configuration-value edit.
+- **Briefs** open with the [template](AGENT_TASK_TEMPLATE.md) header and the [structured launcher fields](../tools/agent-workflow/README.md#brief-contract). Use `Trivial: yes` only for a wording or configuration-value edit.
 - **Plan read:** the PM reads every Step 0 and answers it in the worker's next turn (`cli_worker.py send`; Gemini `-Conversation <id>`) before any build. A plan touching product semantics, edit permissions or spend also goes to the user, and only that task waits: the one exception to CLAUDE.md section 2 "never block". The PM asks in chat, logs the question in `tasks/STATUS.md` and continues independent work.
 - **Fix-round cap:** one fix round is one return to a builder after a failed review or verification, counted per task across attempts and tiers; a return caused only by a finding an earlier review missed in unchanged code does not count (decision 112(4)). The ladder ([PM_POLICY](PM_POLICY.md)) picks each round's model. After the third counted failed round the PM stops, asks the user one question and marks the task `BLOCKED`. Tier attempt budgets and decision 130's two review rounds per attempt chain still apply, but the cap usually ends a task first: going past tier 3 needs the user's answer.
 

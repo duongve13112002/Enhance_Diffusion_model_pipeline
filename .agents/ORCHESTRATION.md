@@ -16,7 +16,7 @@ Goal: **prefer giving tasks to agents whose cache is still within its TTL**, cre
 Scope:
 - Every agent the orchestrator coordinates: Claude, Codex (CLI `codex`), Antigravity (CLI `agy`), any model.
 - Dev agents and QA agents.
-- At most **8 running agents at once** (all three platforms together). Idle agents waiting for work do not count. The total number of agents is unlimited.
+- At most **5 running agents at once** per project (all three platforms together; decision 613, peer rules, replaces 500's 8). Idle agents waiting for work do not count. The total number of agents is unlimited.
 
 ## 1. Working mode
 
@@ -197,7 +197,7 @@ When there is something to evaluate (a task just finished, or a retest after a f
 1. Clean up expired QA agents per section 4 (30-second margin).
 2. Find a QA agent that is `ready` and within its TTL (just finished an evaluation, or idle within its TTL).
 3. Prefer giving a **retest to the QA agent that reviewed that task before**; then the oldest item in the queue.
-4. No suitable QA agent: create one if fewer than 8 agents are `busy`, otherwise queue.
+4. No suitable QA agent: create one if fewer than 5 agents are `busy`, otherwise queue.
 5. When a QA agent finishes and the evaluation queue still has work, give it the next item at once, before it expires.
 
 ## 8. Assignment message templates (always say clearly to the agent)
@@ -260,7 +260,7 @@ Risks / notes for QA: ...
 - [ ] Expired agents cleaned up per section 4 (registry, worktree, local session)?
 - [ ] Old agents within their TTL preferred over a new agent?
 - [ ] A `waiting_qa` agent under 2/3 of its TTL kept, with no new task?
-- [ ] At most 8 running agents?
+- [ ] At most 5 running agents?
 - [ ] The message says clearly "new task / feedback / retest" and the state of the previous work?
 - [ ] Registry updated and one line written to `.agents/log.md`?
 
@@ -269,7 +269,7 @@ Risks / notes for QA: ...
 After each round of assignments, report in 1-3 lines:
 - which task went to which agent;
 - **reused or new** (with the reason);
-- the number of running agents out of 8;
+- the number of running agents out of 5;
 - which agents were cleaned up, and the reason for any worktree kept.
 
 No long explanations.
@@ -312,10 +312,10 @@ Block 1 (orchestrator, carries the mode line) and Block 2 (worker agents) are th
 - **Platforms:** Gemini (agy) and Codex follow these rules now (reuse a conversation or thread by id inside its TTL; Codex back by decision 596).
 - **Antigravity = Claude workers (581, user 2026-11-06):** every rule for calling a Claude worker binds an agy job too: read this file first; a brief with `Kind:`, R-IDs, the user's words, task file and footer, linted before launch (`gemini-launch.ps1`, or its `-LintWaive <reason>`); Step 0 for file-changing jobs; `Root cause:` and `Class sweep:` in fix briefs; explicit scope and a short report; decision 112 findings format; related work batched; reuse before new; one `.agents/log.md` line; it counts in the 8; model and effort stated; no Git writes (the PM records the work); finished conversations cleaned up. Differences: reviews, pre-mortems and digests run read-only and in parallel like Claude workers (`gemini-review.ps1`, user account, one background call per job, result in the reply; probed 3 at once beside a runner job, 2026-11-06); only jobs that write files or run commands use the single `AgyRunner` (`gemini-launch.ps1`, shell reads, file-view tool denied); workspace from `gemini-ws.ps1` (`-Sanitize`), never hand-built; one-line prompt without double quotes; no network, GPU or paid calls; implements only work that is not high-risk.
 - **Codex (596, 597):** a full worker through `cli_worker.py start --backend codex` with a `codex-*` profile; facts, limits and update rules: `docs/note/R3-codex-worker-parity.md`. Codex stops at Step 0 unless the brief says plan approved, no Step 0 stop. No new Codex job until the hooks close the tool gap (exceptions so far: user-requested checks, security probes). Claude weekly use from 90%: no new Claude worker; from 95%: PM only. Never delete Codex app data (163); finished project `codex exec` sessions may be deleted by exact ID (127).
-- **Limit (500.3):** at most 8 running agents (supersedes 4 CLI workers + 1 Gemini job); every test still runs through `tools/agent-workflow/test_slot.py`. 8 is a ceiling, not a target.
+- **Limit (613, replaces 500.3's 8):** at most 5 running agents per project; every test still runs through `tools/agent-workflow/test_slot.py`. 5 is a ceiling, not a target.
 - **Model tiers and review routing:** `tasks/PM_POLICY.md` (Haiku easy, Sonnet medium/moderately hard, Opus hard and whenever needed (592); Fable 5.1 if and only if Opus 5.5 cannot do it (593); reviews Gemini first, Sonnet when Gemini is out; a reviewer never reviews its own work; two reviewers for high-risk work).
 - **Workers never commit;** the PM commits and merges. Flow overview for developers: [docs/agent-workflow.md](../docs/agent-workflow.md).
-- **PID identity and reboot:** a recorded worker PID counts as alive only with the same process creation time (`cli_worker.py status`; `send --pid-checked` after a manual check). After a reboot: CI visibility, supervisor, `status`/`send`, then relaunch Gemini jobs.
+- **PID identity and reboot:** a recorded worker PID counts as alive only with the same process creation time (`cli_worker.py status`; after a manual check, `retire --force`, then start again; a `tree_unverified` Claude row: `recover-tree --name X` (refuses unless launcher and worker are gone and the receipt binds them), then `retire`). After a reboot: CI visibility, supervisor, `status`/`send`, then relaunch Gemini jobs.
 - **Push marker:** the PM push guard blocks `git push` unless `prepush_mark.py` wrote a marker for HEAD, which only a clean `prepush_lint` run does (decision 503).
 - **Gemini workspace:** `tools/agent-workflow/gemini-ws.ps1` builds `.tmp/agy-work/<ws>` from a frozen commit; `-Sanitize` runs `agy_sanitize.py` over `notes/*.md` so the runner path lint passes.
 - **GPU peers:** other Claude sessions share this machine's GPU: check `nvidia-smi`, post a start and a free message, never kill another session's job.

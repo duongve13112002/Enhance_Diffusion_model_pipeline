@@ -6,6 +6,7 @@ No imports or configuration are selected by worker stdin. See README.md, Codex h
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -15,9 +16,29 @@ import subprocess
 import sys
 import unicodedata
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
+
+
+def native_module() -> Any:
+    source = Path(__file__).resolve().with_name("native_authority.py")
+    existing = sys.modules.get("native_authority")
+    if existing is not None:
+        origin = getattr(existing, "__file__", None)
+        if not isinstance(origin, str) or Path(origin).resolve() != source:
+            raise ValueError("native authority imported from an untrusted source")
+        return existing
+    spec = importlib.util.spec_from_file_location("native_authority", source)
+    if spec is None or spec.loader is None:
+        raise ValueError("missing host native authority resolver")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["native_authority"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+native = native_module()
 
 # Protocol names, not deployment defaults. Unknown names never broaden admission.
 DISABLED_FEATURES = frozenset(
@@ -41,6 +62,13 @@ EVENTS = {
     "PostModelRequest": "post_model_request",
     "PostToolUse": "post_tool_use",
 }
+MODEL_REQUEST_KINDS = ("sampling", "foreground_compaction", "background_compaction")
+HOOK_FAILURE_MESSAGES = {
+    "PreToolUse": "host hook failed (PreToolUse)",
+    "PostToolUse": "host hook failed (PostToolUse)",
+    "PostModelRequest": "host hook failed (PostModelRequest)",
+    "Stop": "host hook failed (Stop)",
+}
 OPTION_KEYS = (
     "policy_dir",
     "guard_config",
@@ -54,6 +82,10 @@ OPTION_KEYS = (
     "image_output_dir",
 )
 TRUST_FILES = (
+    "codex_backend.py",
+    "worktree_acl.py",
+    "native_authority.py",
+    "owned_process_tree.py",
     "codex_hooks.py",
     "guard_config.json",
     "hooks/codex_guard.py",
@@ -329,12 +361,16 @@ def prepare(worker: Mapping[str, Any]) -> Path:
     return policy
 
 
-def check_version(
-    cx: Mapping[str, Any], env: Mapping[str, str], runner: Any = subprocess.run
-) -> None:
+def check_version(cx: Mapping[str, Any], env: Mapping[str, str], runner: Any = None) -> None:
     expected = cx["tested_codex_version"]
+    runner = native.controlled_run if runner is None else runner
     help_text = "PM must pass tools/agent-workflow/codex_hook_probe.py on the host before updating tested_codex_version"
     try:
+        if not native.valid_identity(cx.get("executable")):
+            raise ValueError("missing Codex executable identity; retire/restart")
+        native.cli_identity(
+            Path(cx["project_root"]), cx["command"][0], cx["executable"], policy=cx["acl"]
+        )
         result = runner(
             [*cx["command"], "--version"],
             env=dict(env),
@@ -342,6 +378,7 @@ def check_version(
             text=True,
             timeout=cx["check_timeout_seconds"],
             check=False,
+            cwd=cx["project_root"],
         )
         actual = result.stdout.strip()
         if result.returncode != 0 or actual != "codex-cli " + expected:
@@ -350,6 +387,47 @@ def check_version(
             )
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         raise ValueError(f"Codex version refused: {exc}; {help_text}") from exc
+
+
+def receipt_records(receipt: Path, thread: str | None) -> Iterator[dict[str, Any]]:
+    """Read launch-bound receipts without performing image custody."""
+    no_links(receipt)
+    try:
+        stream = receipt.open(encoding="utf-8-sig")
+    except FileNotFoundError:
+        raise ValueError("no hook receipt: the host hooks did not run in this turn") from None
+    with stream:
+        for line in stream:
+            try:
+                item = json.loads(line)
+            except ValueError:
+                raise ValueError("invalid host hook receipt") from None
+            if not isinstance(item, dict) or "agent_id" in item or "agent_type" in item:
+                raise ValueError("invalid host hook receipt")
+            category = item.get("type")
+            if category == "hook_failure":
+                event = item.get("event")
+                reason = (
+                    HOOK_FAILURE_MESSAGES.get(event, "host hook failed")
+                    if isinstance(event, str)
+                    else "host hook failed"
+                )
+                raise ValueError(reason)
+            if not isinstance(item.get("session_id"), str) or item["session_id"] != thread:
+                raise ValueError("hook receipt belongs to another thread")
+            if category == "context":
+                if not isinstance(item.get("thread_id"), str) or item["thread_id"] != thread:
+                    raise ValueError("model request receipt belongs to another thread")
+                if item.get("kind") != "sampling":
+                    raise ValueError("invalid model request receipt kind")
+                count = item.get("input_tokens")
+                if "input_tokens" not in item or (
+                    count is not None and (type(count) is not int or count < 0)
+                ):
+                    raise ValueError("invalid context receipt")
+            elif category not in ("image_expected", "image"):
+                raise ValueError("invalid host hook receipt type")
+            yield item
 
 
 def read_receipts(
@@ -363,37 +441,25 @@ def read_receipts(
     received: set[str] = set()
     transfers: list[tuple[Path, Path]] = []
     receipt = directory / (body["launch_id"] + ".jsonl")
-    if not receipt.exists():
-        # PostModelRequest runs on every turn, so no file means no hook ran at all.
-        raise ValueError("no hook receipt: the host hooks did not run in this turn")
-    no_links(receipt)
-    with receipt.open(encoding="utf-8-sig") as stream:
-        for line in stream:
-            item = json.loads(line)
-            if item.get("type") == "hook_failure":
-                raise ValueError(f"host hook failed ({item['event']}): {item['reason']}")
-            if item["session_id"] != thread:
-                raise ValueError("hook receipt belongs to another thread")
-            if item["type"] == "context":
-                context = item["input_tokens"]
-                if context is not None and (type(context) is not int or context < 0):
-                    raise ValueError("invalid context receipt")
-            elif item["type"] == "image_expected":
-                expected.add(item["call_id"])
-            elif item["type"] == "image":
-                cx = worker["codex"]
-                if IMAGE_TOOL not in cx["hook_allowed_tools"]:
-                    raise ValueError("image receipt for non-image role")
-                source = Path(item["path"])
-                expected_path = image_path(Path(cx["home"]), thread or "", item["call_id"])
-                if (
-                    source != expected_path
-                    or item["call_id"] not in expected
-                    or item["call_id"] in received
-                ):
-                    raise ValueError("image receipt path does not match its call/thread")
-                transfers.append((source, image_destination(cx, thread or "", source.name)))
-                received.add(item["call_id"])
+    for item in receipt_records(receipt, thread):
+        if item["type"] == "context":
+            context = item["input_tokens"]
+        elif item["type"] == "image_expected":
+            expected.add(item["call_id"])
+        elif item["type"] == "image":
+            cx = worker["codex"]
+            if IMAGE_TOOL not in cx["hook_allowed_tools"]:
+                raise ValueError("image receipt for non-image role")
+            source = Path(item["path"])
+            expected_path = image_path(Path(cx["home"]), thread or "", item["call_id"])
+            if (
+                source != expected_path
+                or item["call_id"] not in expected
+                or item["call_id"] in received
+            ):
+                raise ValueError("image receipt path does not match its call/thread")
+            transfers.append((source, image_destination(cx, thread or "", source.name)))
+            received.add(item["call_id"])
     if expected - received:
         raise ValueError(
             "image admission has no successful custody receipt: "

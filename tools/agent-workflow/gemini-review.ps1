@@ -7,8 +7,8 @@ param(
     [Parameter(Mandatory = $true)][string]$Workspace,
     [Parameter(Mandatory = $true)][string]$PromptPath,
     [Parameter(Mandatory = $true)][string]$JobId,
-    [int]$TimeoutMinutes = 20,
-    [ValidatePattern('^[A-Za-z0-9._-]{1,64}$')][string]$Model = 'gemini-3.8-flash-high',
+    [Parameter(Mandatory = $true)][ValidateRange(1, [int]::MaxValue)][int]$TimeoutMinutes,
+    [Parameter(Mandatory = $true)][ValidatePattern('^[A-Za-z0-9._-]{1,64}$')][string]$Model,
     [string]$LintWaive = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -24,7 +24,7 @@ if ($prompt.TrimEnd("`r", "`n").Contains("`n")) { throw "Prompt is not one line:
 if (-not $LintWaive) {
     $brief = Join-Path $ws 'notes\brief.md'
     if (-not (Test-Path -LiteralPath $brief)) { throw "Workspace has no notes/brief.md (or pass -LintWaive): $Workspace" }
-    & (Join-Path $root '.venv\Scripts\python.exe') -B (Join-Path $root 'tools\agent-workflow\brief_lint.py') $brief
+    & (Join-Path $root '.venv\Scripts\python.exe') -B (Join-Path $root 'tools\agent-workflow\brief_lint.py') --brief $brief
     if ($LASTEXITCODE -ne 0) { throw "Brief lint refused $brief (fix it or pass -LintWaive <reason>)" }
 }
 $results = Join-Path $root '.tmp\agy-work\_results'

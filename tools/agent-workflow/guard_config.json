@@ -1,7 +1,12 @@
 {
   "schema_version": 1,
+  "trusted_extra_principals": [],
+  "worker_principals": [],
   "max_command_chars": 16384,
   "git_timeout_seconds": 10,
+  "native_git": {"windows": {"installation": "program_files", "path": "Git/mingw64/libexec/git-core/git.exe"}, "posix": "/usr/bin/git"},
+  "native_state_dir": "tools/agent-workflow/.tmp/native-authority",
+  "native_taskkill": {"command": {"installation": "system_root", "path": "System32/taskkill.exe"}, "timeout_seconds": 10},
   "tool_broken": {
     "mode": "block",
     "streak_length": 2,
@@ -16,7 +21,7 @@
     "reset_dir": ".tmp/pm-state/tool-health",
     "dependent_tools": {"Monitor": "Bash"},
     "probe_shell": {
-      "windows": {"env": "CLAUDE_CODE_GIT_BASH_PATH", "paths": ["C:/Program Files/Git/bin/bash.exe"]},
+      "windows": {"env": "CLAUDE_CODE_GIT_BASH_PATH", "paths": [{"installation": "program_files", "path": "Git/bin/bash.exe"}]},
       "posix": {"env": "SHELL", "paths": ["/bin/bash", "/usr/bin/bash"]}
     },
     "probe_args": ["-c", "echo ok"],
@@ -69,8 +74,6 @@
     "collection": "questions",
     "verified_field": "verified",
     "checked_against_field": "checked_against",
-    "decision_pattern": "(?i)\\bdecisions?\\s+#?(\\d{1,4}[a-z]?)\\b",
-    "rule_pattern": "(?i)\\b(S\\d{2})\\b",
     "decision_files": ["tasks/DECISIONS_INDEX.md", "tasks/archive/DECISIONS_INDEX-*.md"],
     "decision_row_pattern": "(?m)^\\|\\s*(\\d{1,4}[a-z]?)\\s*\\|",
     "rules_file": "tasks/USER_STANDING_RULES.md",
@@ -79,7 +82,7 @@
     "status_field": "status",
     "answered_status": "answered",
     "reopens_field": "reopens",
-    "reopen_evidence_pattern": "(?is)^\\s*user words\\s*:\\s*[\"'“‘«].{3,}",
+    "user_evidence_file": ".tmp/pm-state/board/user-evidence.json",
     "min_option_chars": 12
   },
   "ps_error": {
@@ -89,6 +92,11 @@
   "eol": {
     "mode": "warn",
     "check_after_shell": true
+  },
+  "worker_runtime": {
+    "project_busy_cap": 5,
+    "hook_timeout_seconds": 30,
+    "claude_projects": "~/.claude/projects"
   },
   "worker_progress": {
     "heading": "## AUTO PROGRESS",

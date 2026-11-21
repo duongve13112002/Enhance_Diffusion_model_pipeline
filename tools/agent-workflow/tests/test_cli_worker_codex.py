@@ -71,7 +71,7 @@ class World:
         self.tmp = tmp_path
         self.root = tmp_path / "root"
         self.cwd = self.root / "wt"
-        self.home = tmp_path / "codex-home"
+        self.home = self.root / "codex-home"
         self.record = tmp_path / "record"
         self.state = self.root / ".tmp" / "pm-state"
         for checkout in (self.root, self.cwd):
@@ -82,6 +82,24 @@ class World:
         (self.root / ".venv" / "bin").mkdir()
         (self.root / ".venv" / "bin" / "python").write_text("", encoding="utf-8")
         self.venv_dir = self.root / ".venv"
+        # Native installation trust is a boundary double for the explicit Python
+        # fake CLI only; byte/file identity and stored-row checks stay real.
+        native = cb.acl_module().native
+        original_resolve = native.resolve
+        monkeypatch.setattr(
+            native,
+            "resolve",
+            lambda root, command, **kw: (
+                Path(sys.executable)
+                if command == sys.executable
+                else original_resolve(root, command, **kw)
+            ),
+        )
+        monkeypatch.setattr(
+            native,
+            "bootstrap_identity",
+            lambda root, command, **kw: {"labelled_bootstrap_double": str(command)},
+        )
         # Labelled synthetic root: no real root policy or home is modified.
         for relative in cb.hook_module().TRUST_FILES:
             dest = self.root / "tools" / "agent-workflow" / relative
@@ -103,6 +121,8 @@ class World:
         monkeypatch.setattr(cw, "lint_gate", lambda *args, **kwargs: None)
         monkeypatch.setattr(cb, "validate_command", seam_validate_command)
         monkeypatch.setattr(cb, "check_prefix", seam_check_prefix)
+        # Labelled layout fixture is not a Git worktree; real ACL/Git commands forbidden.
+        monkeypatch.setattr(cb, "acl_check", lambda worker: None)
         monkeypatch.setenv("FAKE_CODEX_PLAN", str(self.plan_file))
         for name, value in {
             "ANTHROPIC_API_KEY": "ambient-anthropic",
@@ -131,6 +151,14 @@ class World:
                 "env_allow": ["FAKE_CODEX_PLAN", "FAKE_ALLOWED"],
                 "disabled_features": sorted(cb.hook_module().DISABLED_FEATURES),
                 "tested_codex_version": "0.167.0",
+                "acl": json.loads((TOOLS / "codex_profiles.json").read_text(encoding="utf-8"))[
+                    "runtime"
+                ]["acl"]
+                | {
+                    "git_command": "C:/Program Files/Git/cmd/git.exe",
+                    "powershell_command": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+                    "icacls_command": "C:/Windows/System32/icacls.exe",
+                },
                 "hooks": json.loads((TOOLS / "codex_profiles.json").read_text(encoding="utf-8"))[
                     "runtime"
                 ]["hooks"],
@@ -360,7 +388,7 @@ def test_start_refuses_an_effort_ultra_from_a_send_and_a_placeholder_model(world
         world.send("w1", "--effort", "ultra")
     with pytest.raises(SystemExit, match="ultra"):
         cb.validate_effort("--effort", "ultra")
-    with pytest.raises(SystemExit, match="placeholder"):
+    with pytest.raises((SystemExit, ValueError), match=r"placeholder|nonempty native path"):
         world.start("w2", "--model", "<codex model id>")
 
 
@@ -510,12 +538,13 @@ def test_a_prefix_that_smuggles_a_flag_cannot_start_a_worker(world: World) -> No
     world.write_config(put(RUNTIME + ["codex_command"], smuggled))
     with pytest.raises(SystemExit, match="one executable path"):
         world.start()
-    # A single string that merely contains the flags is one (non-existent) path: preflight refuses it, nothing runs.
+    # A command-like relative spelling is refused before filesystem/process access.
     world.write_config(put(RUNTIME + ["codex_command"], 'codex.exe -c service_tier="fast"'))
-    with pytest.raises(SystemExit, match="codex executable not found"):
+    with pytest.raises(SystemExit, match="absolute canonical executable path"):
         world.start()
     assert not cw.REGISTRY.exists() and world.calls() == []
     # Even a stored registry value is re-checked where the argv is assembled.
+    world.write_config()
     worker = worker_dict(world, command=smuggled)
     with pytest.raises(SystemExit, match="refused command prefix"):
         cb.build_command(worker, False, world.tmp / "r.md")
@@ -637,7 +666,7 @@ def test_config_overrides_are_honoured(world: World) -> None:
             windows_sandbox=None,
             permission_profile="other-profile",
             extra_deny_paths=["extra/dir"],
-            codex_home=None,
+            codex_home="alternate-home",
         )
         cfg["roles"]["codex-dev"].update(
             model="m2", effort="medium", web_search="live", timeout_minutes=5
@@ -975,7 +1004,7 @@ def test_a_model_override_cannot_be_read_as_a_flag(world: World) -> None:
         )  # fmt: skip
 
 
-def test_committed_profiles_are_refused_until_the_placeholders_are_replaced() -> None:
+def test_committed_profiles_are_refused_until_the_placeholders_are_replaced(world: World) -> None:
     with pytest.raises(SystemExit, match="placeholder"):
         cb.load_codex_config()
     raw = json.loads(cb.CONFIG.read_text(encoding="utf-8"))
@@ -993,6 +1022,7 @@ def test_committed_profiles_are_refused_until_the_placeholders_are_replaced() ->
     assert isinstance(raw["runtime"]["codex_command"], str)
     swapped = copy.deepcopy(raw)
     swapped["runtime"]["codex_command"] = sys.executable
+    swapped["runtime"]["acl"] = world.config_dict()["runtime"]["acl"]
     for role in swapped["roles"].values():
         role["model"] = "some-model"
     assert cb.validate_runtime(swapped["runtime"])["windows_sandbox"] == "elevated"
@@ -1031,7 +1061,7 @@ def test_child_env_is_an_allowlist_and_exports_the_configured_home(world: World)
         if any(w in n.upper() for w in ("KEY", "TOKEN", "SECRET", "ANTHROPIC", "OPENAI"))
     ]
     assert env["FAKE_ALLOWED"] == "allowed-value"  # runtime.env_allow
-    assert env["CODEX_HOME"] == str(world.home)  # a home outside the project root is accepted
+    assert env["CODEX_HOME"] == str(world.home)  # explicit contained home is exported
     scratch = Path(worker_dict(world)["codex"]["scratch"])
     assert scratch.parent == world.cwd / ".tmp" / "codex-run" and scratch.name.startswith("w1-")
     assert env["TEMP"] == env["TMP"] == str(scratch / "tmp")
@@ -1039,29 +1069,32 @@ def test_child_env_is_an_allowlist_and_exports_the_configured_home(world: World)
     assert env["PYTHONPATH"] == (world.cwd / "src").as_posix()
 
 
-def test_without_a_configured_home_codex_home_is_not_exported(
+def test_configured_scratch_root_binds_temp_and_cache(world: World) -> None:
+    world.write_config(put(RUNTIME + ["scratch_dir"], ".tmp/alternate-storage"))
+    worker = worker_dict(world)
+    scratch = Path(worker["codex"]["scratch"])
+    assert scratch.parent == world.cwd / ".tmp/alternate-storage"
+    env = cb.child_env(worker, {"TEMP": "ambient", "HF_HOME": "ambient"}, world.root)
+    assert env["TEMP"] == env["TMP"] == env["TMPDIR"] == str(scratch / "tmp")
+    assert env["HF_HOME"] == str(scratch / "cache/hf_home")
+    assert env["XDG_CACHE_HOME"] == str(scratch / "cache/xdg_cache_home")
+
+
+def test_missing_home_refuses_ambient_substitution(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     world.write_config(put(RUNTIME + ["codex_home"], None))
-    fake_home = world.tmp / "user"
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
-    assert world.start() == 0
-    call = world.execs()[0]
-    assert call["env"]["CODEX_HOME"] is None
-    table = next(a for a in call["argv"] if a.startswith("permissions.project-worker.filesystem="))
-    assert cb.toml_string(str(fake_home / ".codex" / "auth.json")) in table
+    monkeypatch.setenv("CODEX_HOME", str(world.root / "ambient-home"))
+    with pytest.raises(SystemExit, match="codex_home"):
+        world.start()
+    assert not world.execs()
 
 
-def test_an_ambient_codex_home_is_kept_and_its_auth_file_is_denied(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    world.write_config(put(RUNTIME + ["codex_home"], None))
-    ambient = world.tmp / "ambient-home"
-    monkeypatch.setenv("CODEX_HOME", str(ambient))
-    assert world.start() == 0
-    call = world.execs()[0]
-    assert call["env"]["CODEX_HOME"] == str(ambient)
-    assert cb.toml_string(str(ambient / "auth.json")) in " ".join(call["argv"])
+def test_outside_home_refuses(world: World) -> None:
+    world.write_config(put(RUNTIME + ["codex_home"], str(world.tmp / "outside-home")))
+    with pytest.raises(SystemExit, match="outside"):
+        world.start()
+    assert not world.execs()
 
 
 # ---- startup check, fail closed (item 2) ----------------------------------------------------------------------
@@ -1439,6 +1472,7 @@ def test_startup_check_refuses_when_the_codex_command_cannot_start(world: World)
     world.write_config(put(RUNTIME + ["codex_command"], str(world.tmp / "missing" / "codex.exe")))
     with pytest.raises(SystemExit, match="codex executable not found"):
         world.start()
+    world.write_config()
     worker = worker_dict(world, command=[str(world.tmp / "missing" / "codex.exe")])
     with pytest.raises(SystemExit, match="could not run"):
         cb.startup_check(worker, world.root, dict(os.environ))

@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import datetime as dt
+import errno
 import importlib.util
 import json
 import math
@@ -43,9 +45,15 @@ LOCK = REGISTRY.with_suffix(".lock")
 JOBS = ROOT / ".tmp" / "cli-jobs"
 # Same directory as hooks/ctx_nudge.py DEFAULT_INBOX (the hook's state root is <ROOT>/.tmp/pm-state).
 INBOX = ROOT / ".tmp" / "pm-state" / "inbox"
+
+
 # Claude Code keeps each session as <projects>/<cwd-slug>/<session_id>.jsonl plus a <session_id>/ directory;
 # only `retire --purge-transcript` deletes them.
-CLAUDE_PROJECTS = Path.home() / ".claude" / "projects"
+def claude_projects() -> Path:
+    """Explicit external transcript source; never enumerate credential stores."""
+    return Path(guard_config()["worker_runtime"]["claude_projects"]).expanduser().resolve()
+
+
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # Registry critical sections last milliseconds: a lock file older than this belongs to a launcher that died.
 STALE_LOCK_SECONDS = 30
@@ -127,30 +135,26 @@ LEGACY_SETTINGS = {
 GIT_GUARD_MODES = ("readonly", "merge")
 HOOKS = Path(__file__).resolve().parent / "hooks"
 MCP_MODES = ("default", "minimal")
-# Advisor aliases accepted by `claude --advisor`; the CLI itself rejects a pairing the main model does not allow.
-ADVISORS = ("off", "opus", "fable", "sonnet")
 # `--mcp minimal` with --strict-mcp-config: the worker sees no MCP server (no tool schemas or server instructions).
 MINIMAL_MCP_CONFIG = json.dumps({"mcpServers": {}})
-DEFAULT_CTX_NUDGE = "170000"
-DEFAULT_LOOP_WINDOW = 5
-# Per-worker auto-compact window (user decision 2026-10-10: workers compact near 200K, a nudge at 170K asks for a
-# checkpoint first). Claude Code compacts below the configured window: with a 400K window the 13 measured
-# auto-compactions fired at 366-384K (mean 371K, offset 16-34K, mean 29K; .tmp/context-policy/data-report.md section 4).
-# ASSUMPTION until a live run confirms it: the offset is constant, so 200K + 30K = 230K compacts near 200K.
-DEFAULT_AUTOCOMPACT_WINDOW = "230000"
 # Documented range of the window (claude --help: "100k-1M tokens"; env-vars and settings docs: 100000-1000000).
 AUTOCOMPACT_MIN, AUTOCOMPACT_MAX = 100_000, 1_000_000
 AUTOCOMPACT_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
 # Per-role window, nudge and cache TTL (decision 379); `start --profile <role>` reads it, an explicit flag overrides.
 PROFILES = Path(__file__).resolve().parent / "worker_profiles.json"
-PROFILE_REQUIRED = ("autocompact_window", "ctx_nudge", "cache_ttl")
+PROFILE_REQUIRED = (
+    "autocompact_window",
+    "ctx_nudge",
+    "cache_ttl",
+    "loop_warning",
+    "timeout_minutes",
+    "advisor",
+)
 PROFILE_OPTIONAL = ("model", "effort")
 CACHE_TTLS = ("5m", "1h")
-BACKENDS = ("claude", "codex")
+BACKENDS = ("claude", "codex", "agy")
 # One JSONL row per worker turn (usage_snapshot.append_ledger); same state directory as the registry.
 LEDGER = ROOT / ".tmp" / "pm-state" / "worker-ledger.jsonl"
-# Turn limit of a Claude worker when `--timeout-minutes` is not given (a Codex worker takes its role's value).
-DEFAULT_TIMEOUT_MINUTES = 300
 
 
 def sibling(name: str) -> Any:
@@ -260,10 +264,21 @@ def _profile_field(role: str, field: str, check: Any, value: Any) -> Any:
         raise SystemExit(f"worker profile {role!r}, field {field!r}: {exc.code}") from None
 
 
+def model_id(value: object, field: str) -> str:
+    if (
+        not isinstance(value, str)
+        or not value
+        or value.startswith("-")
+        or any(c.isspace() or not c.isprintable() for c in value)
+    ):
+        raise SystemExit(f"{field} requires a model ID" + (" or off" if field == "advisor" else ""))
+    return value
+
+
 def load_worker_profiles(path: Path | None = None) -> dict[str, dict[str, Any]]:
     """Validate worker_profiles.json (decision 379) and return role -> normalised settings.
 
-    Every role must carry `autocompact_window`, `ctx_nudge` and `cache_ttl`; `model` and `effort` are optional
+    Every role must carry the six execution settings; `model` and `effort` are optional
     (absent: the matching start flag stays required). Unknown keys, missing fields, invalid values and a nudge
     that does not stay below the window are refused with the role and field named.
     """
@@ -308,12 +323,14 @@ def load_worker_profiles(path: Path | None = None) -> dict[str, dict[str, Any]]:
             "ctx_nudge": nudge,
             "cache_ttl": ttl,
         }
-        if "model" in entry:
-            if not isinstance(entry["model"], str) or not entry["model"].strip():
-                raise SystemExit(
-                    f"worker profile {role!r}, field 'model': expected a non-empty string"
-                )
-            resolved["model"] = entry["model"]
+        for key in ("loop_warning", "timeout_minutes"):
+            v = entry[key]
+            if type(v) is not int or v < (0 if key == "loop_warning" else 1):
+                raise SystemExit(f"worker profile {role!r}, field {key!r}: invalid integer")
+            resolved[key] = v
+        for key in ("advisor", "model"):
+            if key in entry:
+                resolved[key] = model_id(entry[key], f"worker profile {role!r}, field {key!r}")
         if "effort" in entry and entry["effort"] not in EFFORTS:
             raise SystemExit(
                 f"worker profile {role!r}, field 'effort': must be one of {', '.join(EFFORTS)}: {entry['effort']!r}"
@@ -332,20 +349,21 @@ def resolve_profile(role: str, path: Path | None = None) -> dict[str, Any]:
 
 
 def apply_profile(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
-    """Fill the unset start settings: explicit flag, else the --profile value, else (no profile) the legacy default."""
+    """Fill explicit start settings from the selected profile and refuse missing values."""
     # An empty --profile is an unknown role (refused), never "no profile".
     profile = resolve_profile(a.profile) if a.profile is not None else {}
-    for attr in ("model", "effort", "cache_ttl", "ctx_nudge", "autocompact_window"):
-        if getattr(a, attr) is None and attr in profile:
+    for attr in ("model", "effort", *PROFILE_REQUIRED):
+        if getattr(a, attr, None) is None and attr in profile:
             value = profile[attr]
-            setattr(a, attr, "off" if value is None else str(value))  # window None means `off`
-    if a.profile is None:
-        a.ctx_nudge = DEFAULT_CTX_NUDGE if a.ctx_nudge is None else a.ctx_nudge
-        a.autocompact_window = (
-            DEFAULT_AUTOCOMPACT_WINDOW if a.autocompact_window is None else a.autocompact_window
-        )
-    for attr in ("model", "effort", "cache_ttl"):
-        if getattr(a, attr) is None:
+            setattr(
+                a,
+                attr,
+                value
+                if attr in ("loop_warning", "timeout_minutes")
+                else ("off" if value is None else str(value)),
+            )  # window None means `off`
+    for attr in ("model", "effort", *PROFILE_REQUIRED):
+        if getattr(a, attr, None) is None:
             ap.error(f"start needs --{attr.replace('_', '-')} (or a --profile that sets it)")
 
 
@@ -354,7 +372,7 @@ def _hook(py: str, script: str, *args: str) -> dict[str, Any]:
         "type": "command",
         "command": py,
         "args": ["-B", "-I", (HOOKS / script).as_posix(), *args],
-        "timeout": 30,
+        "timeout": guard_config()["worker_runtime"]["hook_timeout_seconds"],
     }
 
 
@@ -406,7 +424,7 @@ def hook_settings(cfg: dict[str, Any]) -> dict[str, Any]:
                     {
                         "type": "command",
                         "command": py,
-                        "timeout": 30,
+                        "timeout": guard_config()["worker_runtime"]["hook_timeout_seconds"],
                         "args": [
                             "-B",
                             "-I",
@@ -443,7 +461,7 @@ LINT_WAIVE_HELP = (
 def lint_gate(command: str, name: str, message: str, waive: str | None) -> None:
     """Refuse to launch on a brief_lint finding (T-MEM); `--lint-waive "<reason>"` logs the override instead.
 
-    A crash of the linter itself is shown loudly and logged, and does not block the PM."""
+    A crash of the linter refuses the launch; unavailable validation is never permission."""
     try:
         spec = importlib.util.spec_from_file_location(
             "brief_lint", Path(__file__).resolve().parent / "brief_lint.py"
@@ -460,13 +478,10 @@ def lint_gate(command: str, name: str, message: str, waive: str | None) -> None:
             footer = (ROOT / "tasks" / "AGENT_BRIEF_FOOTER.md").read_text(encoding="utf-8-sig")
         findings = lint.lint_message(message, full=full, footer=footer, task_file_text=task_text)
         findings = sorted([*findings, *extra], key=lambda f: (f.line, f.rule))
-    except Exception as exc:  # a broken linter must not stop the PM; the gap is visible and logged
-        print(
-            f"WARNING: brief lint crashed ({type(exc).__name__}); NOT applied to {name}",
-            file=sys.stderr,
-        )
-        log_waiver({"command": command, "worker": name, "lint_error": type(exc).__name__})
-        return
+    except Exception as exc:
+        raise SystemExit(
+            f"brief lint validation unavailable for {name}: {type(exc).__name__}"
+        ) from exc
     if not findings:
         return
     lines = [f"  {f.line}: [{f.rule}] {f.message}" for f in findings]
@@ -626,7 +641,10 @@ def windows_process_start(pid: int) -> float | None:
     kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE, *[ctypes.POINTER(wintypes.FILETIME)] * 4]
     handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
-        return None  # absent, or not ours to open (a process of this user always opens): never ours
+        # Win32 wire code: invalid PID (87) proves absence; access/query failures do not.
+        if ctypes.get_last_error() == 87:
+            return None
+        raise IdentityUnavailable("OpenProcess could not establish process identity")
     try:
         code = wintypes.DWORD()
         if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
@@ -666,7 +684,10 @@ def as_time(value: object) -> float | None:
     """A recorded epoch time, or None when damaged (bool, text, NaN, non-positive)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value) if math.isfinite(value) and value > 0 else None
+    try:
+        return float(value) if math.isfinite(value) and value > 0 else None
+    except OverflowError:
+        return None
 
 
 def process_state(
@@ -705,10 +726,11 @@ def entry_process_state(entry: dict[str, Any], role: str) -> tuple[int | None, s
       cannot be told apart from a reused PID (UNKNOWN).
     No readable `last_used` leaves a legacy entry UNKNOWN, as does a recorded time that is damaged.
     """
-    pid = as_pid(entry.get(f"{role}_pid"))
-    if pid is None:
-        return None, NO_PID
+    raw_pid = entry.get(f"{role}_pid")
+    pid = as_pid(raw_pid)
     recorded = entry.get(f"{role}_created")
+    if pid is None:
+        return None, NO_PID if raw_pid is None and recorded is None else UNKNOWN
     if recorded is not None and as_time(recorded) is None:
         return pid, UNKNOWN
     turn = turn_start_epoch(entry)
@@ -729,7 +751,21 @@ def kill_tree(pid: int, created: float | None) -> bool:
     if created is None or process_state(pid, created) != ALIVE:
         return False
     if sys.platform == "win32":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
+        try:
+            cfg = guard_config()
+            policy = cfg["native_taskkill"]
+            native = sibling("native_authority")
+            result = native.run(
+                ROOT,
+                [native.configured_path(policy["command"]), "/T", "/F", "/PID", str(pid)],
+                policy["timeout_seconds"],
+                native.controlled_run,
+                state_dir=cfg["native_state_dir"],
+                policy=cfg,
+            )
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return False
+        return bool(result.returncode == 0)
     else:
         with contextlib.suppress(OSError):
             os.killpg(pid, signal.SIGKILL)
@@ -737,10 +773,53 @@ def kill_tree(pid: int, created: float | None) -> bool:
 
 
 def stop_worker(proc: subprocess.Popen[Any], created: float | None) -> None:
-    """Stop the `claude` child of this turn: its whole tree when its identity was recorded, else only the child
-    itself through the Popen handle (which keeps the PID ours), never a bare PID."""
+    """Stop the prebound Windows job; retain the existing POSIX identity/group path."""
+    owned_stop = getattr(proc, "_owned_stop", None)
+    if owned_stop is not None:
+        owned_stop()
+        return
+    if sys.platform == "win32":
+        raise sibling("owned_process_tree").TreeError(
+            "Windows tree stop requires ownership established before process execution"
+        )
     if not kill_tree(proc.pid, created) and proc.poll() is None:
         proc.kill()
+
+
+def require_admission(data: dict[str, Any], cap: int) -> None:
+    """Called only under RegistryLock, immediately before the shared reservation.
+
+    Live reservations and quarantined trees occupy capacity across every backend.
+    Unclassified identity still refuses admission.
+    """
+    if type(cap) is not int or cap <= 0:
+        raise SystemExit("project_busy_cap must be a positive integer")
+    occupied = 0
+    for name, entry in data.items():
+        if not isinstance(entry, dict):
+            raise SystemExit(f"worker {name}: malformed registry identity")
+        status = entry.get("status")
+        if not isinstance(status, str) or (
+            status not in {"idle", "busy", "retired"} and not status.startswith("error ")
+        ):
+            raise SystemExit(f"worker {name}: registry status unknown; admission refused")
+        if status != "retired" and entry.get("backend") not in BACKENDS:
+            raise SystemExit(f"worker {name}: backend identity unknown; admission refused")
+        if entry.get("tree_unverified") is True:
+            print(f"worker {name}: unverified owned tree occupies one slot", file=sys.stderr)
+            occupied += 1
+            continue
+        states = [entry_process_state(entry, role)[1] for role in ("launcher", "worker")]
+        if (
+            UNKNOWN in states
+            or entry.get("tree_unverified")
+            or (status == "busy" and all(v == NO_PID for v in states))
+        ):
+            raise SystemExit(f"worker {name}: process identity unknown; admission refused")
+        if ALIVE in states:
+            occupied += 1
+    if occupied >= cap:
+        raise SystemExit(f"project worker capacity reached ({occupied}/{cap}); admission refused")
 
 
 class RegistryLock:
@@ -758,6 +837,35 @@ class RegistryLock:
 
     def __enter__(self) -> RegistryLock:
         LOCK.parent.mkdir(parents=True, exist_ok=True)
+        # Keep a stable inode locked while reclaiming old lock files. Without it two
+        # reclaimers can temporarily remove a successor's lock and both enter.
+        self.mutex = os.open(LOCK.with_suffix(".mutex"), os.O_CREAT | os.O_RDWR)
+        try:
+            for _ in range(600):
+                if self.acquire_mutex():
+                    return self.acquire_record()
+                time.sleep(0.1)
+            raise SystemExit(f"registry lock busy (owner {lock_owner()}): {LOCK}")
+        except BaseException:
+            os.close(self.mutex)
+            raise
+
+    def acquire_mutex(self) -> bool:
+        try:
+            if NATIVE_WINDOWS:
+                import msvcrt
+
+                msvcrt.locking(self.mutex, msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl = importlib.import_module("fcntl")
+                fcntl.flock(self.mutex, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in (errno.EAGAIN, errno.EACCES):
+                raise
+            return False
+        return True
+
+    def acquire_record(self) -> RegistryLock:
         created = own_start(os.getpid())
         self.token = f"{os.getpid()} {uuid.uuid4().hex}" + (
             "" if created is None else f" {created!r}"
@@ -807,11 +915,14 @@ class RegistryLock:
             graveyard.unlink(missing_ok=True)
 
     def __exit__(self, *exc: object) -> None:
-        os.close(self.fd)
-        # Remove only our own lock: a breaker that misjudged must not make us delete its successor's lock.
-        owner = lock_identity()
-        if owner is not None and owner[1] == self.token:
-            LOCK.unlink(missing_ok=True)
+        try:
+            os.close(self.fd)
+            # The owner record remains compatible with older launchers and status readers.
+            owner = lock_identity()
+            if owner is not None and owner[1] == self.token:
+                LOCK.unlink(missing_ok=True)
+        finally:
+            os.close(self.mutex)
 
 
 def lock_identity() -> tuple[int | None, str, int, int] | None:
@@ -853,10 +964,27 @@ def lock_owner() -> str:
 
 
 def load() -> dict[str, Any]:
-    if REGISTRY.exists():
-        data: dict[str, Any] = json.loads(REGISTRY.read_text(encoding="utf-8-sig"))
-        return data
-    return {}
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        values: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in values:
+                raise ValueError("duplicate registry key")
+            values[key] = value
+        return values
+
+    try:
+        raw = REGISTRY.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError) as exc:
+        raise SystemExit(f"registry unavailable: {type(exc).__name__}") from exc
+    try:
+        data = json.loads(raw, object_pairs_hook=unique)
+    except (ValueError, RecursionError) as exc:
+        raise SystemExit(f"invalid worker registry: {exc}") from exc
+    if not isinstance(data, dict):
+        raise SystemExit("invalid worker registry: expected an object")
+    return data
 
 
 def save(data: dict[str, Any]) -> None:
@@ -878,7 +1006,11 @@ def save(data: dict[str, Any]) -> None:
 
 def child_env(ttl: str, autocompact_window: int | None = None) -> dict[str, str]:
     # The desktop host sets ANTHROPIC_BASE_URL for its own session; the CLI must use its own login.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC")}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.upper().startswith("ANTHROPIC") and k.upper() != "CLAUDE_CODE_PROMPT_CACHE_TTL"
+    }
     env["PYTHONNOUSERSITE"] = "1"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     # Keep the cached prefix byte-identical across --resume turns (cache_check.py, 2026-10-10):
@@ -922,7 +1054,7 @@ def build_command(worker: dict[str, Any], message: str, resume: bool) -> list[st
         "claude",
         "-p",
         "--model",
-        worker["model"],
+        model_id(worker["model"], "model"),
         "--effort",
         worker["effort"],
         "--tools",
@@ -950,9 +1082,10 @@ def build_command(worker: dict[str, Any], message: str, resume: bool) -> list[st
     ]
     if worker.get("mcp", "default") == "minimal":
         cmd += ["--strict-mcp-config", "--mcp-config", MINIMAL_MCP_CONFIG]
-    if worker.get("advisor"):
+    advisor = worker.get("advisor")
+    if advisor is not None:
         # Claude Code advisor tool (decision 266 pilot): the main model consults this model when it decides to.
-        cmd += ["--advisor", worker["advisor"]]
+        cmd += ["--advisor", model_id(advisor, "advisor")]
     cmd += ["--resume", worker["session_id"]] if resume else ["--session-id", worker["session_id"]]
     return [*cmd, message]
 
@@ -1073,7 +1206,7 @@ def purge_transcript(
         canonical = ""
     if not session_id or canonical != session_id:
         raise SystemExit(f"session id {session_id!r} is not a canonical UUID; nothing deleted")
-    base = (projects if projects is not None else CLAUDE_PROJECTS).resolve()
+    base = (projects if projects is not None else claude_projects()).resolve()
     removed: list[Path] = []
     protected = protected_project_slugs()
     for folder in sorted(p for p in base.glob("*") if p.is_dir() and not is_link(p)):
@@ -1106,17 +1239,94 @@ def recorded_processes(entry: dict[str, Any], state: str) -> list[str]:
     found = []
     for role in ("launcher", "worker"):
         pid, got = entry_process_state(entry, role)
-        if pid is not None and got == state:
-            found.append(f"{role}_pid {pid}")
+        if got == state and (pid is not None or state == UNKNOWN):
+            found.append(f"{role}_pid {pid if pid is not None else 'malformed'}")
     return found
+
+
+TREE_RECEIPT_SCHEMA = "agy-tree-owner/1"  # Artifact-bound: OwnedTree.record() schema.
+RECOVERABLE_RECEIPT_STATES = frozenset({"assigned", "running", "exit-unverified", "close-failed"})
+
+
+def recover_tree(name: str) -> int:
+    """Release a Claude row left `tree_unverified`, on mechanical evidence only.
+
+    The launcher created the job unnamed and non-inheritable and never duplicated
+    its handle, so when the recorded launcher identity (pid plus creation time) is
+    gone its only job handle is closed and kill-on-close ended every member. The
+    worker leader must be gone too, and the tree-owner receipt must bind this row's
+    session and processes. Any other state refuses and changes nothing. The row
+    keeps its error status: the turn was never validated, so it is retired, not
+    resumed. Native (Codex, Agy) rows also hold a worktree ACL lease and are refused.
+    """
+    with RegistryLock():
+        data = load()
+        entry = data.get(name)
+        if not isinstance(entry, dict) or entry.get("tree_unverified") is not True:
+            raise SystemExit(f"recover-tree: worker {name} has no unverified owned tree")
+        if entry.get("backend") != "claude":
+            raise SystemExit("recover-tree refused: native backend rows hold a worktree ACL lease")
+        launcher_pid, launcher = entry_process_state(entry, "launcher")
+        if as_time(entry.get("launcher_created")) is None or launcher != GONE:
+            raise SystemExit(f"recover-tree refused: launcher identity is {launcher}, not gone")
+        worker_pid, worker = entry_process_state(entry, "worker")
+        if worker not in {GONE, NO_PID}:
+            raise SystemExit(f"recover-tree refused: worker identity is {worker}")
+        raw = entry.get("tree_owner")
+        receipt = Path(raw) if isinstance(raw, str) and raw else None
+        owner_dir = (JOBS / name).resolve()
+        if (
+            receipt is None
+            or receipt.is_symlink()
+            or not receipt.is_file()
+            or receipt.resolve().parent != owner_dir
+        ):
+            raise SystemExit(
+                "recover-tree refused: tree-owner receipt missing or outside the job directory"
+            )
+        try:
+            body = json.loads(receipt.read_text(encoding="utf8"))
+        except (OSError, ValueError) as exc:
+            raise SystemExit("recover-tree refused: tree-owner receipt unreadable") from exc
+        if (
+            not isinstance(body, dict)
+            or body.get("schema") != TREE_RECEIPT_SCHEMA
+            # Process-state probes above are host-local: a receipt from another platform binds nothing here.
+            or body.get("platform") != sys.platform
+            or body.get("worker") != entry.get("session_id")
+            or body.get("host_pid") != launcher_pid
+            or body.get("pid") != worker_pid
+            or body.get("state") not in RECOVERABLE_RECEIPT_STATES
+        ):
+            raise SystemExit(
+                "recover-tree refused: receipt does not bind this row's session and processes"
+            )
+        entry["tree_recovered"] = {
+            "at": now(),
+            "launcher": [launcher_pid, entry.get("launcher_created")],
+            "worker": [worker_pid, entry.get("worker_created")],
+            "receipt": str(receipt),
+            "receipt_state": body["state"],
+        }
+        for key in (*PROCESS_KEYS, "tree_owner", "tree_unverified", "tree_stop_error"):
+            entry.pop(key, None)
+        save(data)
+    try:
+        receipt.unlink()
+    except OSError as exc:
+        # The row is already released; a stale receipt is inert because the row no longer names it.
+        print(f"warning: recovered {name} but could not remove {receipt}: {exc}", file=sys.stderr)
+    print(
+        f"worker {name}: owned tree released on gone launcher and worker identities; retire it next"
+    )
+    return 0
 
 
 def unverifiable_message(name: str, found: list[str]) -> str:
     """The refusal for recorded PIDs that cannot be matched to a process (legacy entry, PID possibly reused)."""
     return (
-        f"worker {name}: {', '.join(found)} was recorded without a creation time, so it cannot be told from a reused "
-        f"PID; check that it is not the worker (Get-Process -Id <pid> / ps -p <pid>), then rerun `send` with "
-        f"--pid-checked or run `retire --name {name} --force`"
+        f"worker {name}: process identity unknown ({', '.join(found)}); inspect ownership before "
+        f"running `retire --name {name} --force`"
     )
 
 
@@ -1183,9 +1393,11 @@ def status_rows(include_retired: bool) -> list[dict[str, Any]]:
             continue
         if w.get("backend") == "codex" and w.get("status") != "retired":
             sibling("codex_backend").require_worker(w)
+        if w.get("backend") == "agy" and w.get("status") != "retired":
+            sibling("agy_backend").require_worker(w)
         row: dict[str, Any] = {
             "name": name,
-            "backend": w.get("backend", "claude"),
+            "backend": w.get("backend", "unknown"),
             "model": w.get("model"),
             "effort": w.get("effort"),
             "advisor": w.get("advisor"),
@@ -1235,7 +1447,7 @@ def format_row(row: dict[str, Any]) -> str:
                 f"active {row['log_idle_minutes']} min ago" + live
             )
     return (
-        f"{row['name']}: {'codex:' if row.get('backend') == 'codex' else ''}{row['model']}/{row['effort']}"
+        f"{row['name']}: {str(row['backend']) + ':' if row.get('backend') in {'codex', 'agy'} else ''}{row['model']}/{row['effort']}"
         f"{'+advisor:' + row['advisor'] if row.get('advisor') else ''} {row['status']} {idle} ctx={context} "
         f"window={window} turns={row['turns']} task={row['label']}"
         f"{' profile=' + row['profile'] if row.get('profile') else ''}{live}"
@@ -1250,43 +1462,276 @@ def launch_turn(
     log: Path,
     timeout_minutes: float,
     stdin_file: Path | None = None,
+    stderr_file: Path | None = None,
+    shutdown_timeout_seconds: int | None = None,
 ) -> int:
     """Run one worker turn's process, its output in `log`; returns the exit code (-9 after a timeout kill).
 
     The recorded PID and creation time make `send` refuse while the child runs, even if this launcher is killed;
     a timeout or an interrupted launcher stops the child's whole process tree (sandbox children included)."""
+    if worker.get("backend") == "agy":
+        return launch_agy_process(name, worker, cmd, env, log, timeout_minutes, stderr_file)
+    if worker.get("backend") == "codex":
+        if cmd[: len(worker["codex"]["command"])] != worker["codex"]["command"]:
+            raise ValueError("host command differs from qualified executable")
+        sibling("codex_backend").executable_identity(worker["codex"])
+    if sys.platform == "win32":
+        return launch_windows_process(
+            name,
+            worker,
+            cmd,
+            env,
+            log,
+            timeout_minutes,
+            stdin_file,
+            stderr_file,
+            shutdown_timeout_seconds,
+        )
     try:
         with log.open("w", encoding="utf-8") as out, contextlib.ExitStack() as stack:
             stdin = stack.enter_context(stdin_file.open("rb")) if stdin_file else subprocess.DEVNULL
+            errors = (
+                stack.enter_context(stderr_file.open("w", encoding="utf-8"))
+                if stderr_file
+                else subprocess.STDOUT
+            )
             proc = subprocess.Popen(
                 cmd,
+                # Worker CLI cwd is session context (Codex resume has no -C here).
+                # Native authority queries use their separate fixed host cwd.
                 cwd=worker["cwd"],
                 env=env,
                 stdout=out,
-                stderr=subprocess.STDOUT,
+                stderr=errors,
                 stdin=stdin,
                 start_new_session=os.name != "nt",
             )
-            created = own_start(proc.pid)
-            recorded: dict[str, Any] = {"worker_pid": proc.pid}
-            if created is not None:
-                recorded["worker_created"] = created
-            update_entry(name, worker["session_id"], recorded)
+            created = None
+            worker["_owned_process_exit"] = False
             try:
+                created = own_start(proc.pid)
+                recorded: dict[str, Any] = {"worker_pid": proc.pid}
+                if created is not None:
+                    recorded["worker_created"] = created
+                update_entry(name, worker["session_id"], recorded)
                 rc = proc.wait(timeout=timeout_minutes * 60)
+                worker["_owned_process_exit"] = True
             except subprocess.TimeoutExpired:
                 stop_worker(
                     proc, created
                 )  # only this worker's own process, verified by creation time
+                if shutdown_timeout_seconds is not None:
+                    proc.wait(timeout=shutdown_timeout_seconds)
+                    worker["_owned_process_exit"] = True
                 rc = -9
             except BaseException:
                 stop_worker(
                     proc, created
                 )  # interrupted launcher: never leave the worker running unsupervised
+                if shutdown_timeout_seconds is not None:
+                    proc.wait(timeout=shutdown_timeout_seconds)
+                    worker["_owned_process_exit"] = True
                 raise
     except BaseException as exc:
         # A launcher that dies here (missing executable, Ctrl-C) must not leave the worker `busy` forever.
         mark_error(name, f"error {type(exc).__name__}", worker["session_id"])
+        raise
+    return rc
+
+
+def launch_windows_process(
+    name: str,
+    worker: dict[str, Any],
+    cmd: list[str],
+    env: dict[str, str],
+    log: Path,
+    timeout_minutes: float,
+    stdin_file: Path | None,
+    stderr_file: Path | None,
+    shutdown_timeout_seconds: int | None,
+) -> int:
+    """Own native startup as well as all descendants; no parent-only exit attestation."""
+    owner = sibling("owned_process_tree")
+    cleanup_seconds = (
+        shutdown_timeout_seconds
+        if shutdown_timeout_seconds is not None
+        else worker["codex"]["check_timeout_seconds"]
+        if worker.get("backend") == "codex"
+        else timeout_minutes * 60
+    )
+    tree = owner.factory(
+        worker,
+        log.parent,
+        Path(sys.executable),
+        Path(__file__),
+        lambda pid, created: process_state(pid, created) == ALIVE,
+    )
+    rc, natural = -1, False
+
+    def on_spawn(proc: Any, receipt: Path) -> float | None:
+        created = own_start(proc.pid)
+        fields: dict[str, Any] = {
+            "worker_pid": proc.pid,
+            "tree_owner": str(receipt),
+            "tree_unverified": True,
+        }
+        if created is not None:
+            fields["worker_created"] = created
+        worker.update(fields)
+        proc._owned_stop = lambda: None if tree.empty else tree.finish(cleanup_seconds, None, False)
+        if not update_entry(name, worker["session_id"], fields):
+            raise owner.TreeError("registry binding changed before native process release")
+        return created
+
+    try:
+        with log.open("w", encoding="utf8") as out, contextlib.ExitStack() as stack:
+            stdin = stack.enter_context(stdin_file.open("rb")) if stdin_file else subprocess.DEVNULL
+            errors = (
+                stack.enter_context(stderr_file.open("w", encoding="utf8"))
+                if stderr_file
+                else subprocess.STDOUT
+            )
+            try:
+                tree.start_direct(
+                    cmd,
+                    {
+                        "cwd": worker["cwd"],
+                        "env": env,
+                        "stdout": out,
+                        "stderr": errors,
+                        "stdin": stdin,
+                    },
+                    on_spawn,
+                    popen=subprocess.Popen,
+                    cleanup_timeout_seconds=cleanup_seconds,
+                )
+                rc = tree.proc.wait(timeout=timeout_minutes * 60)
+                natural = True
+            except subprocess.TimeoutExpired:
+                rc = -9
+                stop_worker(tree.proc, tree.created)
+            finally:
+                leaked = False if tree.empty else tree.finish(cleanup_seconds, None, natural)
+                if leaked:
+                    raise owner.TreeError(
+                        "owned descendants outlived the worker; turn is incomplete"
+                    )
+        update_entry(
+            name,
+            worker["session_id"],
+            {},
+            drop=(*PROCESS_KEYS, "tree_owner", "tree_unverified", "tree_stop_error"),
+        )
+    except BaseException as exc:
+        update_entry(
+            name,
+            worker["session_id"],
+            {
+                "status": f"error {type(exc).__name__}",
+                **{
+                    key: worker[key]
+                    for key in ("tree_owner", "tree_unverified", "tree_stop_error")
+                    if key in worker
+                },
+            },
+            drop=(*PROCESS_KEYS, "tree_owner", "tree_unverified", "tree_stop_error")
+            if worker.get("_owned_process_exit") is True
+            else (),
+        )
+        raise
+    return rc
+
+
+def launch_agy_process(
+    name: str,
+    worker: dict[str, Any],
+    cmd: list[str],
+    env: dict[str, str],
+    log: Path,
+    timeout_minutes: float,
+    stderr_file: Path | None,
+) -> int:
+    backend = sibling("agy_backend")
+    ax = backend.require_worker(worker)
+    runtime = ax["config"]["runtime"]
+    tree: Any = None
+    rc, natural_exit = -1, False
+    worker["_owned_process_exit"] = True  # No process has been spawned yet.
+
+    def on_spawn(proc: Any, owner: Path) -> float | None:
+        created = own_start(proc.pid)
+        tree.created = created
+        fields: dict[str, Any] = {
+            "worker_pid": proc.pid,
+            "tree_owner": str(owner),
+            "tree_unverified": True,
+        }
+        if created is not None:
+            fields["worker_created"] = created
+        worker.update(fields)
+        tree.record("gated")
+        if not update_entry(name, worker["session_id"], fields):
+            raise ValueError("registry binding changed before wrapper release")
+        return created
+
+    try:
+        try:
+            if stderr_file is None:
+                raise ValueError("Agy requires its separate stderr artifact")
+            _, python = sibling("codex_backend").venv_layout(
+                backend.contained(Path(ax["root"]), runtime["venv_dir"])
+            )
+            sibling("native_authority").bootstrap_identity(
+                Path(ax["root"]), python, policy=ax["config"]["runtime"]["acl"]
+            )
+            tree = sibling("owned_process_tree").factory(
+                worker,
+                backend.contained(Path(ax["root"]), runtime["hooks"]["policy_dir"]),
+                python,
+                Path(__file__).with_name("agy_spawn.py"),
+                lambda pid, created: process_state(pid, created) == ALIVE,
+            )
+            with (
+                log.open("w", encoding="utf8") as out,
+                stderr_file.open("w", encoding="utf8") as errors,
+            ):
+                backend.qualification(ax)
+                if cmd[0] != runtime["agy_command"]:
+                    raise ValueError("Agy host command differs from qualified executable")
+                tree.start(
+                    cmd,
+                    {"cwd": worker["cwd"], "env": env, "stdout": out, "stderr": errors},
+                    on_spawn,
+                    popen=subprocess.Popen,
+                    cleanup_timeout_seconds=runtime["shutdown_timeout_seconds"],
+                )
+                rc = tree.proc.wait(timeout=timeout_minutes * 60)
+                natural_exit = True
+        except subprocess.TimeoutExpired:
+            rc = -9
+        finally:
+            if tree is not None:
+                leaked = tree.finish(
+                    runtime["shutdown_timeout_seconds"],
+                    runtime["tree_poll_milliseconds"],
+                    natural_exit,
+                )
+                if leaked:
+                    raise ValueError("owned descendants outlived the worker; turn is incomplete")
+    except BaseException as exc:
+        update_entry(
+            name,
+            worker["session_id"],
+            {
+                "status": f"error {type(exc).__name__}",
+                **{
+                    key: worker[key]
+                    for key in ("tree_owner", "tree_unverified", "tree_stop_error")
+                    if key in worker
+                },
+            },
+            drop=PROCESS_KEYS if worker.get("_owned_process_exit") is True else (),
+        )
         raise
     return rc
 
@@ -1333,6 +1778,8 @@ def record_ledger(
     the turn: it is printed."""
     if worker.get("backend") == "codex":
         sibling("codex_backend").require_worker(worker)
+    if worker.get("backend") == "agy":
+        sibling("agy_backend").require_worker(worker)
     settings = worker.get("_usage")
     if not settings:
         return
@@ -1352,7 +1799,7 @@ def record_ledger(
         "time": now(),
         "task": worker.get("label") or None,
         "worker": name,
-        "backend": worker.get("backend", "claude"),
+        "backend": worker.get("backend", "unknown"),
         "model": worker.get("model"),
         "effort": worker.get("effort"),
         "turn": turn,
@@ -1443,6 +1890,7 @@ def run_codex_turn(
     session_file_limit = worker["_usage"]["session_file_limit"]
     before = snap.ledger_usage(snap.codex_snapshot(home, time.time(), stale, session_file_limit))
     started = time.monotonic()
+    backend.acl_check(worker)
     rc = launch_turn(name, worker, cmd, env, log, timeout_minutes, stdin_file=prompt_file)
     seconds = time.monotonic() - started
     leftovers = clean_scratch(cx, worker["cwd"])
@@ -1533,6 +1981,157 @@ def run_codex_turn(
     return 0 if ok else 1
 
 
+def run_agy_turn(
+    name: str,
+    worker: dict[str, Any],
+    message: str,
+    resume: bool,
+    timeout_minutes: float,
+    log_number: int,
+) -> int:
+    """One explicitly bound Agy turn; failures never become success-shaped results."""
+    backend = sibling("agy_backend")
+    ax = backend.require_worker(worker)
+    job_dir = JOBS / name
+    job_dir.mkdir(parents=True, exist_ok=True)
+    log = job_dir / f"{log_number:03d}.jsonl"
+    errors = job_dir / f"{log_number:03d}.stderr.txt"
+    result_file = job_dir / f"{log_number:03d}.result.md"
+    prompt_file = job_dir / f"{log_number:03d}.prompt.md"
+    prompt_file.write_text(message, encoding="utf-8", newline="\n")
+    turn = worker.get("turns", 0) + 1
+    started, admitted, interrupted = time.monotonic(), False, None
+    problems: list[str] = []
+    parsed: dict[str, Any] = {}
+    rc = -1
+    worker["_owned_process_exit"] = True  # No spawn is possible before launch_turn.
+    try:
+        backend.preflight(worker)
+        sibling("worktree_acl").check(
+            Path(ax["root"]), Path(ax["cwd"]), ax["config"]["runtime"]["acl"]
+        )
+        admitted = True
+        backend.prepare_scratch(worker)
+        policy_file = sibling("agy_hooks").prepare(worker)
+        cmd = backend.build_command(worker, prompt_file, resume)
+        env = backend.child_env(worker, os.environ)
+        worker["_owned_process_exit"] = False
+        rc = launch_turn(
+            name,
+            worker,
+            cmd,
+            env,
+            log,
+            timeout_minutes,
+            stderr_file=errors,
+            shutdown_timeout_seconds=ax["config"]["runtime"]["shutdown_timeout_seconds"],
+        )
+        # Known headless diagnostics from recorded failed turns are protocol
+        # failures even when the CLI returns a SUCCESS object and exit zero.
+        diagnostics = errors.read_text(encoding="utf-8", errors="replace")
+        if any(
+            marker in diagnostics
+            for marker in ("background task", "auto-denied", "no output produced")
+        ):
+            raise ValueError("Agy reported incomplete or background execution")
+        with log.open("rb") as stream:
+            output = stream.read(ax["config"]["runtime"]["max_output_bytes"] + 1)
+        parsed = backend.parse_log(
+            output, ax, rc, worker.get("conversation_id") if resume else None
+        )
+        sibling("agy_hooks").read_receipts(worker, policy_file)
+    except BaseException as exc:
+        problems.append(type(exc).__name__ + ": " + str(exc))
+        if not isinstance(exc, (Exception, SystemExit)):
+            interrupted = exc
+    finally:
+        exit_established = worker.get("_owned_process_exit") is True
+        if not exit_established:
+            problems.append(
+                "owned tree exit is not established; ACL reset and scratch cleanup refused"
+            )
+            admitted = False
+        if admitted:
+            try:
+                sibling("worktree_acl").check(
+                    Path(ax["root"]), Path(ax["cwd"]), ax["config"]["runtime"]["acl"], after=True
+                )
+            except (OSError, ValueError) as exc:
+                problems.append("post-turn ACL: " + str(exc))
+        if exit_established:
+            try:
+                backend.clean_scratch(worker)
+            except (OSError, ValueError) as exc:
+                problems.append("scratch cleanup: " + str(exc))
+    ok = not problems
+    result_file.write_text(
+        parsed.get("response") or "INCOMPLETE: " + "; ".join(problems),
+        encoding="utf-8",
+        newline="\n",
+    )
+    given = parsed.get("usage")
+    gap = worker.get("agy_usage_gap", 0)
+    tokens, basis, folded = sibling("codex_backend").attribute_usage(
+        given, worker.get("agy_usage_total"), gap
+    )
+    conversation = parsed.get("conversation_id") or worker.get("conversation_id")
+    with RegistryLock():
+        data = load()
+        current = data.get(name)
+        if isinstance(current, dict) and current.get("session_id") == worker["session_id"]:
+            backend.require_worker(current)
+            for key in (*PROCESS_KEYS, "current_log") if exit_established else ("current_log",):
+                current.pop(key, None)
+            if exit_established:
+                current.pop("tree_unverified", None)
+                current.pop("tree_owner", None)
+            else:
+                current["tree_unverified"] = True
+                current.update({key: worker[key] for key in PROCESS_KEYS if key in worker})
+                if worker.get("tree_owner"):
+                    current["tree_owner"] = worker["tree_owner"]
+            current.update(
+                turns=turn,
+                last_used=now(),
+                status="idle" if ok else "error incomplete",
+                conversation_id=conversation,
+                context_tokens=None,
+                minutes_last_turn=round((time.monotonic() - started) / 60, 1),
+            )
+            if given is None:
+                current["agy_usage_gap"] = gap + 1
+            else:
+                current["agy_usage_total"] = given
+                current.pop("agy_usage_gap", None)
+            save(data)
+        else:
+            problems.append("registry binding changed; result not attached to replacement worker")
+            ok = False
+    record_ledger(
+        worker,
+        name,
+        turn,
+        time.monotonic() - started,
+        "ok" if ok else "error: " + "; ".join(problems),
+        tokens,
+        None,
+        None,
+        basis,
+        folded,
+    )
+    print(
+        f"worker {name} turn {turn} rc={rc} {'ok' if ok else 'ERROR'} conversation={conversation}"
+    )
+    print(f"result file: {result_file}")
+    if not exit_established:
+        raise sibling("worktree_acl").TreeUnverifiedError(
+            "owned tree exit unverified; worktree lease retained for PM"
+        )
+    if interrupted is not None:
+        raise interrupted
+    return 0 if ok else 1
+
+
 def run_turn(
     name: str,
     worker: dict[str, Any],
@@ -1541,8 +2140,13 @@ def run_turn(
     timeout_minutes: float,
     log_number: int,
 ) -> int:
-    if worker.get("backend") == "codex":
+    backend = worker.get("backend")
+    if backend == "codex":
         return run_codex_turn(name, worker, message, resume, timeout_minutes, log_number)
+    if backend == "agy":
+        return run_agy_turn(name, worker, message, resume, timeout_minutes, log_number)
+    if backend != "claude":
+        raise SystemExit("worker backend identity missing or invalid")
     job_dir = JOBS / name
     job_dir.mkdir(parents=True, exist_ok=True)
     turn = worker.get("turns", 0) + 1
@@ -1636,6 +2240,8 @@ def notify(name: str, message: str) -> int:
                 f"worker {name} is a Codex worker: Codex has no PostToolUse hook, so nothing can deliver a message "
                 "during a turn; wait for the turn to end and use send"
             )
+        if w.get("backend") == "agy":
+            raise SystemExit("Agy has no qualified mid-turn inbox; wait and use send")
         hooks = w.get("hooks") or {}
         if hooks.get("ctx_nudge", "off") == "off" and not hooks.get("loop_window"):
             raise SystemExit(
@@ -1675,6 +2281,7 @@ def main() -> int:
         "--codex-config",
         help="codex backend: a local copy of codex_profiles.json (default: the tracked file, whose placeholders are refused)",
     )
+    s.add_argument("--agy-config", help="Agy backend: validated local agy_profiles.json copy")
     s.add_argument(
         "--profile",
         help=(
@@ -1693,7 +2300,7 @@ def main() -> int:
     s.add_argument(
         "--timeout-minutes",
         type=int,
-        help=f"turn limit; default {DEFAULT_TIMEOUT_MINUTES} (claude) or the codex role's timeout_minutes",
+        help="turn limit from the required role value or explicit flag",
     )
     # Required so every start is a conscious cost choice: 1h for multi-turn chains or turns
     # with long tool runs, 5m for short one-shot jobs with no follow-up.
@@ -1729,7 +2336,7 @@ def main() -> int:
         "--ctx-nudge",
         help=(
             "context-size nudge thresholds in tokens, comma separated, or 'off'; default: the --profile value, "
-            f"else {DEFAULT_CTX_NUDGE} (no profile)"
+            "otherwise the flag is required"
         ),
     )
     s.add_argument(
@@ -1737,14 +2344,14 @@ def main() -> int:
         help=(
             f"auto-compact window in tokens ({AUTOCOMPACT_MIN}-{AUTOCOMPACT_MAX}) for this worker only, or 'off' to keep "
             "Claude Code's own window; fixed for the worker's life (send never changes it); default: the --profile "
-            f"value, else {DEFAULT_AUTOCOMPACT_WINDOW} (no profile)"
+            "value, otherwise the flag is required"
         ),
     )
     s.add_argument(
         "--loop-warning",
         type=int,
-        default=DEFAULT_LOOP_WINDOW,
-        help="warn after N identical consecutive tool calls; 0 disables; default %(default)s",
+        default=None,
+        help="warn after N identical consecutive tool calls; 0 disables; profile value or required flag",
     )
     s.add_argument(
         "--mcp",
@@ -1754,9 +2361,8 @@ def main() -> int:
     )
     s.add_argument(
         "--advisor",
-        choices=ADVISORS,
-        default="off",
-        help="Claude Code advisor model consulted by the worker (decision 266 pilot); default off",
+        default=None,
+        help="Claude Code advisor model or 'off'; profile value or required flag",
     )
     m = sub.add_parser("send")
     m.add_argument("--name", required=True)
@@ -1766,14 +2372,9 @@ def main() -> int:
     m.add_argument(
         "--timeout-minutes",
         type=int,
-        help=f"turn limit; default {DEFAULT_TIMEOUT_MINUTES} (claude) or the worker's stored timeout (codex)",
+        help="turn limit from the required stored value or explicit flag",
     )
     m.add_argument("--lint-waive", help=LINT_WAIVE_HELP)
-    m.add_argument(
-        "--pid-checked",
-        action="store_true",
-        help="resume although a recorded PID has no creation time: you verified it is not the worker",
-    )
     n = sub.add_parser(
         "notify",
         help="queue a PM message for a busy worker; its PostToolUse hook delivers it at the next tool call",
@@ -1801,16 +2402,133 @@ def main() -> int:
         help="also delete the worker's own Claude transcript <session_id>.jsonl, its <session_id>/ directory and "
         "the emptied project folder (decision 501); turn logs stay",
     )
+    rt = sub.add_parser(
+        "recover-tree",
+        help="release a Claude row left tree_unverified, only when its recorded launcher and worker "
+        "identities are gone and its tree-owner receipt binds them; then retire it",
+    )
+    rt.add_argument("--name", required=True)
     a = ap.parse_args()
-    if a.cmd in ("start", "send") and a.timeout_minutes is not None and a.timeout_minutes <= 0:
-        ap.error("--timeout-minutes must be positive")
+    if a.cmd == "recover-tree":
+        return recover_tree(a.name)
+    if a.cmd in ("start", "send"):
+        if (ROOT / ".git").is_file():
+            ap.error(
+                "run start and send from the canonical checkout launcher; use --cwd for the worktree"
+            )
+        if a.timeout_minutes is not None and a.timeout_minutes <= 0:
+            ap.error("--timeout-minutes must be positive")
     codex_start: dict[str, Any] | None = None
+    agy_start: dict[str, Any] | None = None
     if a.cmd == "start":
+        if a.backend != "agy" and a.agy_config:
+            ap.error("--agy-config applies to Agy workers only")
         if a.backend == "codex":
             codex_start = codex_start_fields(ap, a)
+        elif a.backend == "agy":
+            agy_start = agy_start_fields(ap, a)
         else:
             apply_profile(ap, a)
 
+    return leased_worker_command(ap, a, codex_start, agy_start)
+
+
+def leased_worker_command(
+    ap: argparse.ArgumentParser,
+    a: argparse.Namespace,
+    codex_start: dict[str, Any] | None,
+    agy_start: dict[str, Any] | None,
+) -> int:
+    native = codex_start is not None or agy_start is not None
+    if a.cmd in {"send", "retire"}:
+        selected = load().get(a.name)
+        if isinstance(selected, dict) and selected.get("tree_unverified"):
+            raise SystemExit(
+                "owned tree exit unverified; PM must inspect its ownership before resume or retirement"
+            )
+        native = isinstance(selected, dict) and selected.get("backend") in {"codex", "agy"}
+        if a.cmd == "retire" and isinstance(selected, dict) and selected.get("backend") == "codex":
+            # Invalid legacy rows cannot launch; retain their metadata-only
+            # retirement path, which explicitly skips scratch/session cleanup.
+            native = sibling("codex_backend").stored_codex_problem(selected.get("codex")) is None
+    if not native:
+        if a.cmd == "retire":
+            return worker_command(ap, a, codex_start, agy_start, None, (copy.deepcopy(selected),))
+        return worker_command(ap, a, codex_start, agy_start)
+    acl = sibling("worktree_acl")
+    try:
+        return execute_leased_command(ap, a, codex_start, agy_start)
+    except acl.TreeUnverifiedError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        if a.cmd == "retire":
+            raise SystemExit(str(exc)) from exc
+        raise
+
+
+def execute_leased_command(
+    ap: argparse.ArgumentParser,
+    a: argparse.Namespace,
+    codex_start: dict[str, Any] | None,
+    agy_start: dict[str, Any] | None,
+) -> int:
+    with contextlib.ExitStack() as leases:
+        lease_root = None
+        agy_lease = agy_start is not None
+        binding = None
+        lease_session = None
+        if codex_start is not None:
+            lease_root = (Path(a.cwd), codex_start["codex"]["acl"])
+        elif agy_start is not None:
+            lease_root = (Path(a.cwd), agy_start["agy"]["config"]["runtime"]["acl"])
+        elif a.cmd in {"send", "retire"}:
+            lease_entry = load().get(a.name)
+            if isinstance(lease_entry, dict) and lease_entry.get("backend") in {"codex", "agy"}:
+                backend = sibling(lease_entry["backend"] + "_backend")
+                if a.cmd == "send":
+                    backend.require_worker(lease_entry)
+                policy = (
+                    lease_entry["codex"]["acl"]
+                    if lease_entry["backend"] == "codex"
+                    else lease_entry["agy"]["config"]["runtime"]["acl"]
+                )
+                lease_root = (Path(lease_entry["cwd"]), policy)
+                agy_lease = lease_entry["backend"] == "agy"
+                lease_session = lease_entry["session_id"]
+                if not isinstance(lease_session, str) or not lease_session:
+                    raise SystemExit(
+                        "native worker stored session identity is missing; PM must inspect and restart"
+                    )
+        if lease_root is not None:
+            leases.enter_context(sibling("worktree_acl").lease(ROOT, *lease_root))
+            backend_name = "agy" if agy_lease else "codex"
+            binding = sibling("worktree_acl").TurnBinding(
+                backend_name,
+                str(lease_root[0].resolve()),
+                lease_session,
+            )
+        try:
+            if lease_root is not None and sibling("owned_process_tree").pending_for(lease_root[0]):
+                raise sibling("worktree_acl").TreeUnverifiedError(
+                    "owned tree exit unverified; worktree lease retained for PM"
+                )
+            return worker_command(ap, a, codex_start, agy_start, binding)
+        finally:
+            if lease_root is not None and sibling("owned_process_tree").pending_for(lease_root[0]):
+                raise sibling("worktree_acl").TreeUnverifiedError(
+                    "owned tree exit unverified; worktree lease retained for PM"
+                )
+
+
+def worker_command(
+    ap: argparse.ArgumentParser,
+    a: argparse.Namespace,
+    codex_start: dict[str, Any] | None,
+    agy_start: dict[str, Any] | None,
+    lease_binding: Any = None,
+    retirement_snapshot: tuple[Any] | None = None,
+) -> int:
     if a.cmd == "status":
         rows = status_rows(a.all)
         if a.json:
@@ -1828,6 +2546,25 @@ def main() -> int:
             entry = data.get(a.name)
             if not isinstance(entry, dict):
                 raise SystemExit(f"worker {a.name} is not registered")
+            if lease_binding is None:
+                if retirement_snapshot is None or entry != retirement_snapshot[0]:
+                    raise SystemExit(
+                        "worker binding changed before unleased retirement; cleanup refused"
+                    )
+                native_required = entry.get("backend") == "agy" or (
+                    entry.get("backend") == "codex"
+                    and sibling("codex_backend").stored_codex_problem(entry.get("codex")) is None
+                )
+                if native_required:
+                    raise SystemExit("native retirement requires its matching worktree lease")
+            if lease_binding is not None and not lease_binding.matches(entry):
+                raise SystemExit("worker lease binding changed before retirement; cleanup refused")
+            if entry.get("tree_unverified"):
+                raise SystemExit(
+                    "owned tree exit unverified; PM must inspect its ownership before retirement"
+                )
+            if a.purge_transcript and entry.get("backend") not in BACKENDS:
+                raise SystemExit("transcript purge refused: stored backend identity unknown")
             running = live_processes(entry)
             if running:
                 raise SystemExit(
@@ -1850,6 +2587,11 @@ def main() -> int:
                 entry.pop(key, None)
             save(data)
             failed: list[str] = []
+            if entry.get("backend") == "agy":
+                try:
+                    sibling("agy_backend").clean_scratch(entry)
+                except (OSError, ValueError) as exc:
+                    print(f"Agy cleanup skipped: incompatible or unsafe binding: {exc}")
             if entry.get("backend") == "codex":
                 # Host-side cleanup of the worker's own scratch directory (Codex cannot delete what it created there).
                 problem = sibling("codex_backend").stored_codex_problem(entry.get("codex"))
@@ -1860,7 +2602,11 @@ def main() -> int:
                 else:
                     failed += clean_scratch(entry["codex"], str(entry["cwd"]), drop_directory=True)
             if a.purge_transcript:
-                if entry.get("backend") == "codex":
+                if entry.get("backend") == "agy":
+                    print(
+                        "Agy auth/conversation stores are never inspected or purged by this launcher"
+                    )
+                elif entry.get("backend") == "codex":
                     thread = entry.get("thread_id")
                     deleted = (
                         sibling("codex_backend").purge_session(
@@ -1889,12 +2635,63 @@ def main() -> int:
 
     message = Path(a.message_file).read_text(encoding="utf-8-sig")
     lint_gate(a.cmd, a.name, message, a.lint_waive)
-    usage_settings = turn_usage_settings(a, codex_start)
+    agy_checked: str | None = None
+    send_snapshot = load().get(a.name) if a.cmd == "send" else None
+    if a.cmd == "send":
+        if lease_binding is not None and not lease_binding.matches(send_snapshot):
+            raise SystemExit(
+                "worker lease binding changed; retry the command against the current row"
+            )
+        if (
+            isinstance(send_snapshot, dict)
+            and send_snapshot.get("backend") in {"codex", "agy"}
+            and lease_binding is None
+        ):
+            raise SystemExit("native worker turn requires its bound worktree lease")
+    if agy_start is not None:
+        ax = agy_start["agy"]
+        sibling("agy_backend").preflight(
+            {
+                "agy": ax,
+                "cwd": ax["cwd"],
+                "model": ax["settings"]["model"],
+                "effort": ax["settings"]["effort"],
+            }
+        )
+        usage_settings = agy_start["agy"]["config"]["usage"]
+    elif isinstance(send_snapshot, dict) and send_snapshot.get("backend") == "agy":
+        agy_entry = send_snapshot
+        if a.effort or a.timeout_minutes is not None:
+            ap.error(
+                "Agy send retains the qualified stored role; restart with an explicit start override"
+            )
+        sibling("agy_backend").preflight(agy_entry)
+        agy_checked = agy_entry["session_id"]
+        usage_settings = agy_entry["agy"]["config"]["usage"]
+    else:
+        usage_settings = turn_usage_settings(a, codex_start)
     with RegistryLock():
         data = load()
+        require_admission(data, guard_config()["worker_runtime"]["project_busy_cap"])
+        if a.cmd == "send":
+            selected = data.get(a.name)
+            if not isinstance(selected, dict) or selected.get("backend") not in BACKENDS:
+                raise SystemExit("stored backend identity missing or invalid; restart explicitly")
+            if selected.get("tree_unverified"):
+                raise SystemExit("owned tree exit unverified; resume refused")
+            if type(selected.get("timeout_minutes")) is not int or selected["timeout_minutes"] <= 0:
+                raise SystemExit("stored timeout_minutes missing or invalid; restart explicitly")
+        if (
+            a.cmd == "send"
+            and lease_binding is not None
+            and not lease_binding.matches(data.get(a.name))
+        ):
+            raise SystemExit("worker lease binding changed after preflight; no turn started")
         if a.cmd == "start":
             old = data.get(a.name)
             if isinstance(old, dict):
+                if old.get("tree_unverified"):
+                    raise SystemExit("owned tree exit unverified; name reuse refused")
                 if old.get("status") != "retired":
                     raise SystemExit(f"worker {a.name} exists; retire it first")
                 running = live_processes(old)
@@ -1907,10 +2704,23 @@ def main() -> int:
                 if unverified:
                     raise SystemExit(unverifiable_message(a.name, unverified))
             cwd = Path(a.cwd).resolve()
+            if a.backend in {"codex", "agy"} and (
+                lease_binding is None
+                or not lease_binding.matches({"backend": a.backend, "cwd": str(cwd)})
+            ):
+                raise SystemExit("native worker start requires its bound worktree lease")
             if not cwd.is_relative_to(ROOT):
                 raise SystemExit("cwd must be inside the project root")
             worktrees = (ROOT / guard_config()["git_guard"]["worktrees_dir"]).resolve()
             task_file = validate_task_file(a.task_file, cwd, worktrees)
+            if agy_start is not None and task_file:
+                ax = agy_start["agy"]
+                if ax["settings"]["access"] == "readonly" and Path(task_file) not in list(
+                    map(Path, ax["reports"])
+                ):
+                    raise SystemExit(
+                        "Agy task file must be an explicitly configured report path for this readonly role"
+                    )
             if a.git_guard == "merge":
                 if a.tool_guard != "on":
                     raise SystemExit("--git-guard merge needs --tool-guard on")
@@ -1918,7 +2728,24 @@ def main() -> int:
                     raise SystemExit(
                         f"--git-guard merge needs --cwd inside a worktree under {worktrees}"
                     )
-            if codex_start is not None:
+            if agy_start is not None:
+                ax = agy_start["agy"]
+                data[a.name] = {
+                    "backend": "agy",
+                    "session_id": str(uuid.uuid4()),
+                    "conversation_id": None,
+                    "model": ax["settings"]["model"],
+                    "effort": ax["settings"]["effort"],
+                    "cwd": str(cwd),
+                    "created": now(),
+                    "turns": 0,
+                    "profile": a.profile,
+                    "timeout_minutes": ax["settings"]["timeout_minutes"],
+                    "autocompact_window": None,
+                    "hooks": {"task_file": task_file},
+                    "agy": ax,
+                }
+            elif codex_start is not None:
                 # A fresh binding: new registry id, no thread id until the first turn reports one (a retired name
                 # restarted never resumes its predecessor's thread).
                 data[a.name] = {
@@ -1942,15 +2769,25 @@ def main() -> int:
             w = data.get(a.name)
             if not w or w["status"] == "retired":
                 raise SystemExit(f"worker {a.name} is not available")
+            if w["backend"] == "claude":
+                model_id(w.get("model"), "model")
+                if w.get("advisor") is not None:
+                    model_id(w["advisor"], "advisor")
             if w.get("backend") == "codex":
                 sibling("codex_backend").require_worker(w)
+            if w.get("backend") == "agy":
+                if w.get("session_id") != agy_checked:
+                    raise SystemExit("Agy worker changed after preflight; send refused")
+                sibling("agy_backend").require_worker(w)
+                if not w.get("conversation_id"):
+                    raise SystemExit("Agy worker has no recorded conversation; retire and restart")
             running = live_processes(w)
             if running:
                 raise SystemExit(
                     f"worker {a.name} is not available: {', '.join(running)} still runs"
                 )
             unverified = recorded_processes(w, UNKNOWN)
-            if unverified and not a.pid_checked:
+            if unverified:
                 raise SystemExit(unverifiable_message(a.name, unverified))
             if w["status"] == "busy":
                 pid = as_pid(w.get("launcher_pid"))
@@ -1965,7 +2802,7 @@ def main() -> int:
                     else a.effort
                 )
             ttl_minutes = 60 if w.get("cache_ttl", "1h") == "1h" else 5
-            if w.get("last_used") and w.get("backend") != "codex":
+            if w.get("last_used") and w["backend"] == "claude":
                 idle_minutes = (
                     dt.datetime.now() - dt.datetime.fromisoformat(w["last_used"])
                 ).total_seconds() / 60
@@ -1990,14 +2827,11 @@ def main() -> int:
             current_log=f"{log_number:03d}.jsonl",
         )
         launcher_created = own_start(os.getpid())
-        if launcher_created is not None:
-            w["launcher_created"] = launcher_created
+        if launcher_created is None:
+            raise SystemExit("launcher process identity unknown; admission refused")
+        w["launcher_created"] = launcher_created
         save(data)
-    timeout = (
-        a.timeout_minutes
-        if a.timeout_minutes is not None
-        else w.get("timeout_minutes", DEFAULT_TIMEOUT_MINUTES)
-    )
+    timeout = a.timeout_minutes if a.timeout_minutes is not None else w["timeout_minutes"]
     return run_turn(
         a.name,
         {**w, "_usage": usage_settings},
@@ -2010,9 +2844,16 @@ def main() -> int:
 
 def claude_entry(a: argparse.Namespace, cwd: Path, task_file: str | None) -> dict[str, Any]:
     """Registry entry of a new Claude worker (validates the window and nudge, and that the hook interpreter exists)."""
+    if type(a.loop_warning) is not int or a.loop_warning < 0:
+        raise SystemExit("loop_warning must be a nonnegative integer")
+    if type(a.timeout_minutes) is not int or a.timeout_minutes <= 0:
+        raise SystemExit("timeout_minutes must be a positive integer")
+    advisor = model_id(a.advisor, "advisor")
     entry: dict[str, Any] = {
+        "backend": "claude",
+        "timeout_minutes": a.timeout_minutes,
         "session_id": str(uuid.uuid4()),
-        "model": a.model,
+        "model": model_id(a.model, "model"),
         "effort": a.effort,
         "cwd": str(cwd),
         "created": now(),
@@ -2020,11 +2861,11 @@ def claude_entry(a: argparse.Namespace, cwd: Path, task_file: str | None) -> dic
         "cache_ttl": a.cache_ttl,
         "profile": a.profile,
         "mcp": a.mcp,
-        "advisor": None if a.advisor == "off" else a.advisor,
+        "advisor": None if advisor == "off" else advisor,
         "hooks": {
             "process_guard": a.process_guard == "on",
             "ctx_nudge": validate_ctx_nudge(a.ctx_nudge),
-            "loop_window": max(0, a.loop_warning),
+            "loop_window": a.loop_warning,
             "tool_guard": a.tool_guard == "on",
             "git_guard": a.git_guard,
             "task_file": task_file,
@@ -2045,9 +2886,33 @@ CLAUDE_ONLY_FLAGS = (
     ("ctx_nudge", None),
     ("autocompact_window", None),
     ("mcp", "default"),
-    ("advisor", "off"),
+    ("advisor", None),
     ("git_guard", "readonly"),
 )
+
+
+def agy_start_fields(ap: argparse.ArgumentParser, a: argparse.Namespace) -> dict[str, Any]:
+    backend = sibling("agy_backend")
+    for attr, default in CLAUDE_ONLY_FLAGS:
+        if getattr(a, attr) != default:
+            ap.error(f"--{attr.replace('_', '-')} applies to Claude only")
+    if not a.profile:
+        ap.error("--backend agy needs an explicit --profile")
+    if a.codex_config:
+        ap.error("--codex-config applies to Codex only")
+    config_path = Path(a.agy_config).resolve() if a.agy_config else backend.CONFIG
+    cfg = backend.load_config(config_path, root=ROOT)
+    given = {"model": a.model, "effort": a.effort, "timeout_minutes": a.timeout_minutes}
+    ax = backend.resolve_worker(
+        cfg,
+        a.profile,
+        ROOT,
+        Path(a.cwd),
+        a.name,
+        config_path,
+        {key: value for key, value in given.items() if value is not None},
+    )
+    return {"agy": ax}
 
 
 def codex_start_fields(ap: argparse.ArgumentParser, a: argparse.Namespace) -> dict[str, Any]:

@@ -150,14 +150,14 @@ def test_missing_or_garbage_transcript_is_silent(tmp_path: Path) -> None:
     assert run(tmp_path, event(tmp_path, junk), "--thresholds", "100")[:2] == (0, "")
 
 
-def test_off_and_invalid_thresholds_disable_the_size_nudge(tmp_path: Path) -> None:
+def test_off_is_silent_and_invalid_thresholds_are_visible(tmp_path: Path) -> None:
     t = transcript(tmp_path, 500_000)
     assert run(tmp_path, event(tmp_path, t), "--thresholds", "off")[1] == ""
-    assert run(tmp_path, event(tmp_path, t, session="x"), "--thresholds", "150000,120000")[:2] == (
-        0,
-        "",
-    )
-    assert run(tmp_path, event(tmp_path, t, session="y"), "--thresholds", "abc")[:2] == (0, "")
+    for thresholds in ("150000,120000", "abc"):
+        code, out, _err = run(tmp_path, event(tmp_path, t), "--thresholds", thresholds)
+        assert code == 0
+        context = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+        assert context.startswith("ctx_nudge: ")
 
 
 def test_loop_warning_after_five_identical_calls_only(tmp_path: Path) -> None:

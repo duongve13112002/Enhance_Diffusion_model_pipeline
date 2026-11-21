@@ -1,31 +1,4 @@
-"""PreToolUse guard for the `ArtifactData` tool (decisions 503, T-AUDIT-GATES): a question is checked before it is asked.
-
-A write into the configured collection (`question_guard.collection`, today `questions`) that creates or replaces a
-question with options, as a single `set` or as a `set` inside a `batch`, is refused unless:
-
-1. `data.<verified_field>` is a non-empty list of non-empty strings: one per option, or one for the whole question.
-   Each string is evidence (`file.py:123`, `decision 148`, `user words`, a quoted test name).
-2. `data.<checked_against_field>` (S03) is a non-empty string or list of strings naming at least one decision
-   (`decision_pattern`) and one standing rule (`rule_pattern`), and every named id exists in the decision files /
-   the standing-rules file (rows matched by `decision_row_pattern` / `rule_row_pattern`).
-3. No option repeats, after normalisation (NFKC, accents and case folded, punctuation and spacing collapsed), an option
-   of an already answered question (S06): the mirror is `answered_dir`, one JSON document per question, those whose
-   `status_field` equals `answered_status`. Options shorter than `min_option_chars` are exempt (labels such as "A"),
-   as is the question's own earlier text. A question may repeat an answered option only when `data.<reopens_field>`
-   lists that question's id (file stem or `ref`) and an evidence string matches `reopen_evidence_pattern` (the user's
-   verbatim words); the exemption covers the listed ids only. Only exact normalised equality of an option's label,
-   description or both together is detected, not a paraphrase.
-
-A mirror or id file that cannot be read is itself a finding (fail closed), named by path. An `update` passes unless it
-sets `options` (then the same rules apply); updates that only set `status`, `answer` or `pm_status` pass. Reads, other
-tools and other collections pass.
-
-Input shape (observed in PM session transcripts, not documented by Claude Code): `tool_input` is
-`{action, url, collection, doc_id, data, if_version}`; `action: "batch"` carries `writes: [{op, collection,
-doc_id, data, if_version}]`. Fail-open policy: unreadable input, an invalid config or any crash prints nothing
-(config errors print one `additionalContext` line) and exits 0; only a malformed question exits 2 (mode `block`).
-Standard library only (runs with `python -B -I`).
-"""
+"""Validate structured question references and exact NFC user-evidence binding; fail closed."""
 
 from __future__ import annotations
 
@@ -50,20 +23,41 @@ def read_event() -> str:
     stream = getattr(sys.stdin, "buffer", None)
     if stream is None:
         return sys.stdin.read()
-    return str(stream.read().decode("utf-8-sig", errors="replace"))
+    return str(stream.read().decode("utf-8-sig"))
 
 
-def writes_of(tool_input: dict[str, Any]) -> list[dict[str, Any]]:
-    """Every document write of the call: the call itself for `set`/`update`, each item for `batch`."""
+def writes_of(
+    tool_input: dict[str, Any], guarded_collection: str
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Classify writes that can reach the configured collection."""
     action = tool_input.get("action")
-    if action in WRITE_OPS:
-        return [{**tool_input, "op": action}]
+    collection = tool_input.get("collection")
     items = tool_input.get("writes")
-    if action == "batch" and isinstance(items, list):
-        return [
-            {"collection": tool_input.get("collection"), **w} for w in items if isinstance(w, dict)
-        ]
-    return []
+
+    def outside(target: object) -> bool:
+        return isinstance(target, str) and bool(target.strip()) and target != guarded_collection
+
+    if action in ("get", "list"):
+        return [], []
+    if action == "batch" and isinstance(items, list) and items:
+        writes, problems = [], []
+        for item in items:
+            if not isinstance(item, dict):
+                problems.append("malformed ArtifactData batch item")
+                continue
+            target = item.get("collection", collection)
+            if outside(target):
+                continue
+            if item.get("op") not in WRITE_OPS or target != guarded_collection:
+                problems.append("unclassified ArtifactData batch write")
+            else:
+                writes.append({**item, "collection": target})
+        return writes, problems
+    if outside(collection) and items is None and action != "batch":
+        return [], []
+    if action in WRITE_OPS and collection == guarded_collection and items is None:
+        return [{**tool_input, "op": action}], []
+    return [], ["unclassified ArtifactData action or target collection"]
 
 
 def normalise(text: str) -> str:
@@ -105,12 +99,17 @@ def evidence_problem(name: str, data: dict[str, Any], field: str) -> str | None:
     return None
 
 
-def _strings(value: Any) -> list[str]:
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, list):
-        return [v for v in value if isinstance(v, str)]
-    return []
+def authority_path(root: Path, path: Path) -> Path:
+    base = root.resolve()
+
+    def check(relative: Path) -> None:
+        if any(part.casefold() in {".secrets", "auth.json"} for part in relative.parts):
+            raise ValueError("private authority path refused")
+
+    check(path.relative_to(root))
+    resolved = path.resolve()
+    check(resolved.relative_to(base))
+    return resolved
 
 
 def known_ids(root: Path, patterns: Iterable[str], row_pattern: str) -> tuple[set[str], list[str]]:
@@ -119,17 +118,14 @@ def known_ids(root: Path, patterns: Iterable[str], row_pattern: str) -> tuple[se
     Returns the ids (casefolded) and the files that matched nothing or could not be read."""
     found: set[str] = set()
     unreadable: list[str] = []
-    resolved_root = root.resolve()
     for pattern in patterns:
         matched = sorted(p for p in root.glob(pattern) if p.is_file())
         if not matched:
             unreadable.append(pattern)
         for path in matched:
             try:
-                if not path.resolve().is_relative_to(resolved_root):
-                    raise OSError("outside the project root")
-                text = path.read_text(encoding="utf-8-sig")
-            except (OSError, UnicodeDecodeError):
+                text = authority_path(root, path).read_text(encoding="utf-8-sig")
+            except (OSError, ValueError, RuntimeError):
                 unreadable.append(path.relative_to(root).as_posix())
                 continue
             found.update(i.casefold() for i in re.findall(row_pattern, text))
@@ -141,14 +137,21 @@ def checked_against_problem(
 ) -> str | None:
     """S03: the question names the decisions and standing rules it was checked against, and they exist."""
     field = cfg["checked_against_field"]
-    text = " ".join(_strings(data.get(field)))
-    decisions = {i.casefold() for i in re.findall(cfg["decision_pattern"], text)}
-    rules = {i.casefold() for i in re.findall(cfg["rule_pattern"], text)}
-    if not decisions or not rules:
-        return (
-            f"question `{name}` has options but `data.{field}` does not name at least one decision "
-            f"(`decision N`) and one standing rule (`Sxx`) it was checked against"
-        )
+    refs = data.get(field)
+    if not isinstance(refs, dict) or set(refs) != {"decisions", "rules"}:
+        return f"question `{name}`: {field} requires typed decisions and rules"
+    decisions_raw, rules_raw = refs["decisions"], refs["rules"]
+    if not all(
+        isinstance(v, list) and v and all(isinstance(i, str) for i in v) and len(set(v)) == len(v)
+        for v in (decisions_raw, rules_raw)
+    ):
+        return f"question `{name}`: {field} requires nonempty unique ID lists"
+    if any(not re.fullmatch(r"[0-9]+[a-z]?", i) for i in decisions_raw) or any(
+        not re.fullmatch(r"S[0-9]{2}", i) for i in rules_raw
+    ):
+        return f"question `{name}`: invalid typed ID"
+    decisions = set(decisions_raw)
+    rules = {i.casefold() for i in rules_raw}
     known_decisions, bad_d = known_ids(root, cfg["decision_files"], cfg["decision_row_pattern"])
     known_rules, bad_r = known_ids(root, [cfg["rules_file"]], cfg["rule_row_pattern"])
     if bad_d or bad_r:
@@ -165,14 +168,15 @@ def answered_options(
     root: Path, cfg: dict[str, Any]
 ) -> tuple[list[tuple[set[str], list[set[str]]]], list[str]]:
     """Per answered question: its ids (file stem, `ref`) and the texts of each option; plus unreadable files."""
-    directory = root / cfg["answered_dir"]
+    directory = authority_path(root, root / cfg["answered_dir"])
     if not directory.is_dir():
         return [], [cfg["answered_dir"]]
     answered: list[tuple[set[str], list[set[str]]]] = []
     unreadable: list[str] = []
+    used_ids: set[str] = set()
     for path in sorted(directory.glob("*.json")):
         try:
-            document = json.loads(path.read_text(encoding="utf-8-sig"))
+            document = gc.parse_json(authority_path(root, path).read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             unreadable.append(path.name)
             continue
@@ -189,6 +193,10 @@ def answered_options(
         ids = {path.stem}
         if isinstance(document.get("ref"), str):
             ids.add(document["ref"])
+        if ids & used_ids:
+            unreadable.append(path.name)
+            continue
+        used_ids.update(ids)
         texts = (
             [option_texts(o, cfg["min_option_chars"]) for o in options]
             if isinstance(options, list)
@@ -209,11 +217,47 @@ def repeat_problem(name: str, data: dict[str, Any], cfg: dict[str, Any], root: P
             f"question `{name}`: cannot compare its options with the answered questions, unreadable: "
             f"{', '.join(unreadable)}"
         )
-    reopens = set(_strings(data.get(cfg["reopens_field"])))
-    evidence_ok = any(
-        re.search(cfg["reopen_evidence_pattern"], v)
-        for v in _strings(data.get(cfg["verified_field"]))
-    )
+    reopens: set[str] = set()
+    references = data.get(cfg["reopens_field"], [])
+    if not isinstance(references, list):
+        return f"question `{name}`: reopening references must be a list"
+    if references:
+        try:
+            path = authority_path(root, root / cfg["user_evidence_file"])
+            records = gc.parse_json(path.read_text(encoding="utf-8-sig"))
+            if not isinstance(records, list) or not all(
+                isinstance(r, dict)
+                and set(r) == {"id", "quote", "reopens"}
+                and isinstance(r["id"], str)
+                and isinstance(r["quote"], str)
+                and isinstance(r["reopens"], list)
+                and all(isinstance(q, str) for q in r["reopens"])
+                for r in records
+            ):
+                raise ValueError("invalid authoritative evidence records")
+            if len({r["id"] for r in records}) != len(records):
+                raise ValueError("duplicate evidence identity")
+            authority = {r["id"]: r for r in records}
+            for ref in references:
+                if (
+                    not isinstance(ref, dict)
+                    or set(ref) != {"question_id", "evidence_id", "quote"}
+                    or not all(isinstance(v, str) and v for v in ref.values())
+                ):
+                    raise ValueError("invalid reopening reference")
+                record = authority[ref["evidence_id"]]
+                if (
+                    ref["question_id"] not in record["reopens"]
+                    or not record["quote"]
+                    or unicodedata.normalize("NFC", ref["quote"])
+                    != unicodedata.normalize("NFC", record["quote"])
+                ):
+                    raise ValueError("reopening does not bind exact NFC user quotation")
+                if ref["question_id"] in reopens:
+                    raise ValueError("duplicate reopening reference")
+                reopens.add(ref["question_id"])
+        except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
+            return f"question `{name}`: invalid user evidence: {exc}"
     repeats: list[str] = []
     own = {name}
     for index, option in enumerate(options, start=1):
@@ -224,15 +268,12 @@ def repeat_problem(name: str, data: dict[str, Any], cfg: dict[str, Any], root: P
             if ids & own or not any(mine & t for t in theirs):
                 continue
             label = sorted(ids)[0]
-            if ids & reopens and evidence_ok:
+            if ids & reopens:
                 continue
             repeats.append(f"option {index} repeats an option of the answered question `{label}`")
     if not repeats:
         return None
-    hint = (
-        f"set `data.{cfg['reopens_field']}` to the ids and quote the user's words in `data.{cfg['verified_field']}` "
-        '(`user words: "..."`) to reopen a question'
-    )
+    hint = f"set `data.{cfg['reopens_field']}` to reopening records with question_id, evidence_id and quote"
     return f"question `{name}`: " + "; ".join(repeats) + f" ({hint})"
 
 
@@ -241,8 +282,14 @@ def problem(write: dict[str, Any], cfg: dict[str, Any], root: Path) -> list[str]
     if write.get("op") not in WRITE_OPS or write.get("collection") != cfg["collection"]:
         return []
     data = write.get("data")
-    if not isinstance(data, dict) or "options" not in data:
+    if write.get("op") == "update" and isinstance(data, dict) and "options" not in data:
         return []
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("options"), list)
+        or not data["options"]
+    ):
+        return ["question write requires nonempty options"]
     name = str(write.get("doc_id") or "?")
     checks = (
         evidence_problem(name, data, cfg["verified_field"]),
@@ -254,29 +301,23 @@ def problem(write: dict[str, Any], cfg: dict[str, Any], root: Path) -> list[str]
 
 def main() -> int:
     try:
-        event = json.loads(read_event())
-        if not isinstance(event, dict) or event.get("tool_name") != TOOL_NAME:
+        event = gc.parse_json(read_event())
+        if (
+            not isinstance(event, dict)
+            or not isinstance(event.get("tool_name"), str)
+            or not event["tool_name"].strip()
+        ):
+            raise ValueError("tool event requires a name")
+        if event["tool_name"] != TOOL_NAME:
             return 0
         tool_input = event.get("tool_input")
         if not isinstance(tool_input, dict):
-            return 0
-        try:
-            cfg = gc.load()["question_guard"]
-        except gc.ConfigError as exc:
-            print(
-                json.dumps(
-                    {
-                        "hookSpecificOutput": {
-                            "hookEventName": "PreToolUse",
-                            "additionalContext": f"question_guard config invalid: {exc}",
-                        }
-                    }
-                )
-            )
-            return 0
+            raise ValueError("ArtifactData tool_input must be an object")
+        cfg = gc.load()["question_guard"]
         if cfg["mode"] == "off":
             return 0
-        found = [p for w in writes_of(tool_input) for p in problem(w, cfg, gc.ROOT)]
+        writes, found = writes_of(tool_input, cfg["collection"])
+        found.extend(p for w in writes for p in problem(w, cfg, gc.ROOT))
         if not found:
             return 0
         message = "question_guard: " + "; ".join(found)
@@ -294,8 +335,11 @@ def main() -> int:
             return 0
         sys.stderr.write("BLOCKED by " + message + "\n")
         return 2
-    except Exception:
-        return 0
+    except Exception as exc:
+        sys.stderr.write(
+            f"BLOCKED by question_guard: validation unavailable ({type(exc).__name__}: {exc})\n"
+        )
+        return 2
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ import tool_monitor as tm
 from conftest import GITATTRIBUTES, git
 
 CFG = gc.load()
+pytestmark = pytest.mark.usefixtures("native_installation_double")
 HOOKS = Path(tm.__file__).resolve().parent
 
 
@@ -270,16 +271,16 @@ def test_session_start_probe_failures_are_reported(tmp_path: Path) -> None:
     assert pre(tmp_path, session="a") == pre(tmp_path, session="b") == "A"
 
 
-def test_probe_shell_environment_variable_wins(
+def test_probe_shell_environment_variable_must_match_configured_authority(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cfg = probe_cfg(tmp_path / "no-such-shell", PY_OK)
+    cfg = probe_cfg(sys.executable, PY_OK)
     monkeypatch.setenv(TEST_SHELL_ENV, sys.executable)
-    assert th.probe_shell(cfg) == (sys.executable, f"${TEST_SHELL_ENV}")
+    assert th.probe_shell(cfg) == (Path(sys.executable).as_posix(), f"${TEST_SHELL_ENV}")
     assert th.probe(cfg) is None
     monkeypatch.setenv(TEST_SHELL_ENV, "bash")  # relative: refused, never looked up on PATH
     shell, why = th.probe_shell(cfg)
-    assert shell is None and "names no file" in why
+    assert shell is None and "configured shell" in why
     monkeypatch.setenv(TEST_SHELL_ENV, str(tmp_path / "gone.exe"))
     assert th.probe_shell(cfg)[0] is None
 

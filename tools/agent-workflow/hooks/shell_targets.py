@@ -14,15 +14,17 @@ from __future__ import annotations
 import glob
 import os
 import re
+import stat
 import subprocess
 import sys
 import unicodedata
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 # Sibling module: `python -I` leaves the script directory off sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import process_guard as pg
+from guard_config import is_unc
 
 Word = pg.Word
 WINDOWS = os.name == "nt"
@@ -1796,15 +1798,47 @@ MKDIR_VERBS = {"mkdir", "md"}
 MAX_GLOB_MATCHES = 200
 
 
+def native_authority() -> Any:
+    """Load the shared resolver only from the executing host's source closure."""
+    import importlib.util
+    import sys
+
+    source = Path(__file__).resolve().parents[1] / "native_authority.py"
+    existing = sys.modules.get("native_authority")
+    if existing is not None:
+        origin = getattr(existing, "__file__", None)
+        if not isinstance(origin, str) or Path(origin).resolve() != source:
+            raise ValueError("native authority imported from an untrusted source")
+        return existing
+    spec = importlib.util.spec_from_file_location("native_authority", source)
+    if spec is None or spec.loader is None:
+        raise ValueError("missing host native authority resolver")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["native_authority"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 class PathPolicy:
     """Decide whether shell-written paths stay inside the allowlist (relative to the innermost Git work tree)."""
 
-    def __init__(self, root: Path, allowed_dirs: list[str], git_timeout: int) -> None:
+    def __init__(
+        self,
+        root: Path,
+        allowed_dirs: list[str],
+        git_timeout: int,
+        native_git: str | None = None,
+        native_state_dir: str | None = None,
+        authority_policy: dict[str, Any] | None = None,
+    ) -> None:
         self.root = Path(os.path.realpath(root))
         # An entry is a path prefix (`.cache/tmp`): compared component by component, never as a string prefix.
         self._entries = [tuple(os.path.normcase(p) for p in d.split("/")) for d in allowed_dirs]
         self.allowed_text = ", ".join(f"`{d}/`" for d in allowed_dirs)
         self.git_timeout = git_timeout
+        self.native_git = native_git
+        self.native_state_dir = native_state_dir
+        self.authority_policy = authority_policy
         self._worktrees: dict[Path, list[Path] | None] = {}
 
     def check(self, target: Target, bases: list[Path]) -> str | None:
@@ -1840,6 +1874,8 @@ class PathPolicy:
         return None
 
     def _candidates(self, text: str, shell: str, bases: list[Path]) -> list[Path] | str:
+        if is_unc(text):
+            return "UNC path refused before filesystem access"
         if text == "~" or text.startswith(("~/", "~\\")):
             return [Path.home() / text[2:]] if len(text) > 1 else [Path.home()]
         if text.startswith("~"):
@@ -1861,6 +1897,8 @@ class PathPolicy:
         return [base / text for base in bases]
 
     def _check_path(self, path: Path, glob: bool, target: Target) -> str | None:
+        if is_unc(str(path)):
+            return "UNC path refused before filesystem access"
         if glob:
             # A wildcard may match anything below its literal directory, so that directory is the checked target:
             # it must itself lie strictly inside an allowed directory and hold no tracked file or work tree.
@@ -1889,12 +1927,14 @@ class PathPolicy:
         if not self._is_inside(rel_parts):
             shown = Path(rel).as_posix() if rel_parts else "."
             return f"`{shown}` (in {tree}) is outside the shell-write allowlist {self.allowed_text}; use the Write or Edit tool"
-        if real.is_file():
-            try:
-                if os.stat(real).st_nlink > 1:
-                    return "the file has other hard links (it may be a tracked file's content)"
-            except OSError:
-                pass
+        try:
+            identity = os.stat(real)
+        except FileNotFoundError:
+            identity = None
+        except OSError:
+            return "cannot establish file hard-link identity; write refused"
+        if identity is not None and stat.S_ISREG(identity.st_mode) and identity.st_nlink > 1:
+            return "the file has other hard links (it may be a tracked file's content)"
         tracked = self._tracked(tree, real)
         if tracked:
             return tracked
@@ -1950,13 +1990,18 @@ class PathPolicy:
 
     def _git(self, tree: Path, *args: str) -> tuple[int, bytes]:
         try:
-            proc = subprocess.run(
-                ["git", "-C", str(tree), *args],
-                capture_output=True,
-                timeout=self.git_timeout,
-                check=False,
+            if self.native_git is None or self.native_state_dir is None:
+                raise ValueError("missing configured native Git authority")
+            proc = native_authority().run(
+                self.root,
+                [self.native_git, "-C", str(tree), *args],
+                self.git_timeout,
+                native_authority().controlled_run,
+                state_dir=self.native_state_dir,
+                policy=self.authority_policy,
+                text=False,
             )
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             return -1, type(exc).__name__.encode()
         return proc.returncode, proc.stdout
 
@@ -1993,8 +2038,12 @@ def _basename(path: str) -> str:
 def cwd_candidates(cwd: Path, changes: list[str], shell: str) -> list[Path] | None:
     """Every working directory a relative target may resolve against; None when a `cd` is dynamic.
     The parser does not keep `&&`/`;`/subshell scoping, so each `cd` adds a candidate instead of replacing one."""
+    if is_unc(str(cwd)):
+        return None
     bases = [cwd]
     for change in changes:
+        if is_unc(change):
+            return None
         if any(ch in change for ch in "$`%") or change in ("-", "+"):
             return None
         if change == "~" or change.startswith(("~/", "~\\")):

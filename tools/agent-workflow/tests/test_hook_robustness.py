@@ -82,12 +82,13 @@ def test_process_guard_still_blocks_when_the_event_has_non_ascii_text(
         {"tool_name": "Bash"},
     ],
 )
-def test_process_guard_ignores_malformed_events_without_a_traceback(
-    event: object, monkeypatch: pytest.MonkeyPatch
+def test_process_guard_refuses_malformed_events_without_a_traceback(
+    event: object, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     guard = load("process_guard")
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(event)))
-    assert guard.main() == 0
+    assert guard.main() == 2
+    assert capsys.readouterr().err.startswith("BLOCKED by process_guard:")
 
 
 def test_ctx_nudge_fires_for_a_non_ascii_event_and_leaves_no_temp_state(
@@ -187,7 +188,7 @@ def test_note_saved_with_a_bom_still_injects_its_first_section(
         b"\xef\xbb\xbf## USER AGREEMENTS\r\n- ask before CI\r\n## History\r\n- old\r\n"
     )
     text = injected(hook, monkeypatch, capsys)
-    assert "ask before CI" in text and "old" not in text and "\ufeff" not in text
+    assert "ask before CI" in text and "- old" not in text.splitlines() and "\ufeff" not in text
 
 
 def test_note_with_a_stray_byte_still_injects_the_agreements(

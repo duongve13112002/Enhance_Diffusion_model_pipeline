@@ -1,0 +1,7 @@
+# STATUS rows archived verbatim (2026-11-21)
+
+Moved from `tasks/STATUS.md` to keep it within its character budget (decision 263). Both rows are still listed there by name as PM decisions pending user review.
+
+- **Local profiles (2026-10-30, PM decision pending user review):** the ignored smoke 517 and w4 local profiles got the newly required sections copied byte for byte from `configs/evaluation/r3-gen-8gb.example.yaml` (equal to `configs/dev.yaml`), including decision 502's `post_edit_verification` (Haiku, independent) in the w4 profiles; the 439 rerun is generation only, so it is not reached, and after decision 537 an unlisted verifier makes no call.
+- **Codex backend fix rounds (2026-11-08, PM decision pending user review):** a fourth round runs past the fix-round cap (336) without a user question: each review found a new defect class, security-relevant; no exposure in today's local config.
+- **Demo 2 (572) and T-FOLD-RELATION:** one live Haiku planner call (2026-11-06 07:35) showed "thành" as an unflagged relation, so edit11 would stop at planning. PM decision pending user review: a structural `edit_connective` fold (no word lists; at most one connective per order and (X, Y) pair; fail closed). 2 reviews + delta PASS. GPU next, after integration: re-probe (1 call), FLUX requal 1031g at the final head, then edit11 (<= 3 Haiku) and gen5 (S11 Haiku arm, <= 6; gen4 was capped `enhancement_unavailable` by the 2B rewrite).

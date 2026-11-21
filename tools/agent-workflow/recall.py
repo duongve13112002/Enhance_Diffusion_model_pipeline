@@ -1,9 +1,9 @@
 """Local full-text recall over the project's own records (decision 272, idea 2 of the claude-mem evaluation).
 
 `build --settled` also writes `.tmp/pm-state/settled.md`, a bounded keyword -> decision -> one line index of the decision
-rows (newest first; a row that an "Amends/Supersedes/Replaces N" row replaces is dropped, a partial "N(1)" amendment is
-annotated), which session_context.py injects at session start (decision 353, WP-09); its sizes and stop words are the
-`settled_*` fields of `memory_hooks.json`.
+rows in reverse ID order. Consult the decision index for the current status of a historical row.
+`session_context.py` injects the summary at session start (decision 353, WP-09). The `settled_*` settings
+in `memory_hooks.json` control its size and keyword count.
 `build` (re)creates `.tmp/pm-state/recall.sqlite` from `tasks/DECISIONS_INDEX.md`, `tasks/archive/*.md`,
 `docs/note/*.md`, `tasks/STATUS.md`, `tasks/LESSONS_LEARNED.md`, `tasks/REQUIREMENTS.md` and, only when given, the PM
 memory directory (`--memory-dir`, never guessed). Chunks are decision rows, requirement rows and markdown sections, each
@@ -53,9 +53,6 @@ SOURCE_GLOBS = ("tasks/archive/*.md", "docs/note/*.md")
 SECRETS_DIR = ".secrets"
 SCHEMA = "1"
 REDACTOR_VERSION = "2"  # bump when the redaction rules change so stored chunks are rebuilt
-DEFAULT_CHUNK_CHARS = 1500
-DEFAULT_LIMIT = 10
-EXCERPT_CHARS = 160
 REDACTED = "[REDACTED]"
 
 # safety-bound: redaction rules. Token shapes are the providers' documented prefixes; the entropy rule is a heuristic
@@ -225,7 +222,7 @@ def collect_sources(root: Path, memory_dir: Path | None) -> tuple[list[Path], li
             continue
         try:
             found.append(inside_root(candidate, root))
-        except RecallError as exc:
+        except (RecallError, ValueError) as exc:
             skipped.append(str(exc))
     return list(dict.fromkeys(found)), skipped
 
@@ -269,9 +266,16 @@ def build(
     root: Path,
     db_path: Path,
     memory_dir: Path | None,
-    chunk_chars: int = DEFAULT_CHUNK_CHARS,
+    chunk_chars: int | None = None,
     fts_probe: Callable[[sqlite3.Connection], bool] | None = None,
 ) -> dict[str, int]:
+    if chunk_chars is None:
+        try:
+            chunk_chars = _settings(CONFIG).int_("recall_chunk_chars")
+        except Exception as exc:
+            raise RecallError(str(exc)) from exc
+    if type(chunk_chars) is not int or chunk_chars <= 0:
+        raise RecallError("chunk_chars must be positive")
     root = root.resolve()
     db_path = inside_root(db_path, root)
     sources, skipped = collect_sources(root, memory_dir)
@@ -338,25 +342,32 @@ def _terms(query: str) -> list[str]:
     return re.findall(r"\w+", query.lower())
 
 
-def _excerpt(title: str, body: str, line: int, terms: list[str]) -> tuple[int, str]:
+def _excerpt(title: str, body: str, line: int, terms: list[str], limit: int) -> tuple[int, str]:
     """Line and one-line excerpt of the first body line that mentions a query term (else the chunk start)."""
     for offset, text in enumerate(body.split("\n")):
         if any(term in text.lower() for term in terms):
-            return line + offset, _clip(text)
-    return line, _clip(title or body.split("\n", 1)[0])
+            return line + offset, _clip(text, limit)
+    return line, _clip(title or body.split("\n", 1)[0], limit)
 
 
-def _clip(text: str) -> str:
+def _clip(text: str, limit: int) -> str:
     flat = " ".join(text.split())
-    return flat if len(flat) <= EXCERPT_CHARS else flat[:EXCERPT_CHARS].rstrip() + "..."
+    return flat if len(flat) <= limit else flat[:limit].rstrip() + "..."
 
 
 def search(
-    db_path: Path, query: str, limit: int, root: Path = ROOT
+    db_path: Path, query: str, limit: int | None, root: Path = ROOT
 ) -> list[tuple[str, int, str, str]]:
     """Ranked hits as (path, line, kind, excerpt). All query words must occur (AND)."""
     db_path = inside_root(db_path, root.resolve())
-    if limit < 1:
+    try:
+        settings = _settings(CONFIG)
+        if limit is None:
+            limit = settings.int_("recall_limit")
+        excerpt_chars = settings.int_("recall_excerpt_chars")
+    except Exception as exc:
+        raise RecallError(str(exc)) from exc
+    if type(limit) is not int or limit < 1:
         raise RecallError("--limit must be at least 1")
     terms = _terms(query)
     if not terms:
@@ -387,29 +398,19 @@ def search(
         conn.close()
     hits = []
     for path, line, kind, title, body in rows:
-        hit_line, excerpt = _excerpt(title, body, line, terms)
+        hit_line, excerpt = _excerpt(title, body, line, terms, excerpt_chars)
         hits.append((path, hit_line, kind, excerpt))
     return hits
 
 
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 SETTLED_ROW = re.compile(r"^\|\s*(\d+)([a-z]?)\s*\|\s*(\d{4}-\d{2}-\d{2})\s*\|([^|]*)")
-_REF = r"\d+[a-z]?(?:\(\d+\))?(?![A-Za-z0-9%])"
-# A decision id list after the verb must end the clause: any punctuation or the end of the cell follows it, so
-# "(supersedes 125)." and "Replaces 5 - user words" match, while "replaces 2 flaky tests" (a word follows) and
-# "replaces 1.5 seconds", "replaces 125,000 rows", "replaces 5-minute polling" (punctuation glued to a word) do not.
-_CLAUSE_END = r"(?=\s*(?:(?![.,-]\w)[^\w\s]|$))"
-SUPERSEDE = re.compile(
-    rf"\b(?:amends|supersedes|replaces)\s+(?:decisions?\s+)?({_REF}(?:\s*(?:,|/|&|and)\s*{_REF})*){_CLAUSE_END}",
-    re.IGNORECASE,
-)
-REFERENCE = re.compile(r"(\d+)([a-z]?)(\((\d+)\))?", re.IGNORECASE)
 MD_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 TICKED_TERM = re.compile(
     r"[A-Za-z_][\w./-]*\w"
 )  # a name, command or path; not a hash, a fragment or prose
 QUOTED = re.compile(r"\"[^\"]{25,}\"")
-SETTLED_WORD = re.compile(r"[A-Za-z][A-Za-z0-9_-]{3,}")
+SETTLED_WORD = re.compile(r"[^\W_]+")
 # Layout of settled.md, not a deployment choice: the tail line naming how many rows did not fit.
 SETTLED_TAIL = "[{n} older row(s) not listed: size limit]"
 
@@ -435,25 +436,14 @@ def _settled_rows(texts: list[str]) -> dict[tuple[int, str], str]:
     return rows
 
 
-def _references(rule: str) -> list[tuple[int, str, bool]]:
-    """(number, suffix, partial) for every id that the rule says it amends, supersedes or replaces."""
-    found = []
-    for match in SUPERSEDE.finditer(rule):
-        for ref in REFERENCE.finditer(match[1]):
-            found.append((int(ref[1]), ref[2].lower(), ref[3] is not None))
-    return found
-
-
-def _keywords(rule: str, frequency: Counter[str], count: int, stopwords: set[str]) -> str:
+def _keywords(rule: str, frequency: Counter[str], count: int) -> str:
     ticked = [
-        term.lower()
-        for term in re.findall(r"`([^`]{3,30})`", rule)
-        if TICKED_TERM.fullmatch(term) and term.lower() not in stopwords
+        term.lower() for term in re.findall(r"`([^`]{3,30})`", rule) if TICKED_TERM.fullmatch(term)
     ]
     words: list[str] = []
     for word in SETTLED_WORD.findall(rule):
         low = word.lower()
-        if low not in stopwords and low not in words:
+        if low not in words:
             words.append(low)
     # Rare words say more than common ones; ties keep the order of appearance.
     ranked = sorted(words, key=lambda w: (frequency[w], words.index(w)))
@@ -466,50 +456,26 @@ def _keywords(rule: str, frequency: Counter[str], count: int, stopwords: set[str
     return ", ".join(chosen)
 
 
-def settled_text(
-    texts: list[str], max_chars: int, line_chars: int, keywords: int, stopwords: set[str]
-) -> str:
+def settled_text(texts: list[str], max_chars: int, line_chars: int, keywords: int) -> str:
     """Deterministic settled index of at most `max_chars` characters from the decision-index texts."""
     rows = _settled_rows(texts)
-    replaced: dict[tuple[int, str], str] = {}  # row -> label of the later row that replaces it
-    partial: dict[tuple[int, str], str] = {}
-    replaces: dict[tuple[int, str], list[str]] = {}
-    for (number, suffix), rule in sorted(rows.items()):
-        label = f"{number}{suffix}"
-        for ref_number, ref_suffix, is_partial in _references(rule):
-            if ref_number > number or (ref_number == number and ref_suffix >= suffix):
-                continue  # only a later row replaces an earlier one
-            targets = [
-                key
-                for key in rows
-                if key[0] == ref_number and key[1] == ref_suffix  # "188" is not "188a"
-            ]
-            for key in targets:
-                (partial if is_partial else replaced)[key] = label
-            if targets and not is_partial:
-                replaces.setdefault((number, suffix), []).append(f"{ref_number}{ref_suffix}")
+    # Prose does not supersede authority. All decision rows stay searchable.
     frequency: Counter[str] = Counter()
     for rule in rows.values():
         frequency.update({w.lower() for w in SETTLED_WORD.findall(rule)})
     header = (
-        "# Settled decisions (newest first; replaced rows are dropped)\n"
+        "# Decision index (newest first; historical rows may be superseded)\n"
         "Generated by `recall.py build --settled` from the decision index and its numbered archives. "
         'Columns: keywords | decision | first words of the rule. Details: `recall.py search "<words>"`.\n'
     )
     lines = []
     for key in sorted(rows, reverse=True):
-        if key in replaced:
-            continue
         rule = rows[key]
         brief = QUOTED.sub(
             "...", rule
         )  # long quoted user words are in the index row, not in this line
         text = brief if len(brief) <= line_chars else brief[:line_chars].rstrip() + "..."
-        extra = f" [replaces {', '.join(replaces[key])}]" if key in replaces else ""
-        extra += f" [amended in part by {partial[key]}]" if key in partial else ""
-        lines.append(
-            f"- {_keywords(rule, frequency, keywords, stopwords)} | {key[0]}{key[1]} | {text}{extra}"
-        )
+        lines.append(f"- {_keywords(rule, frequency, keywords)} | {key[0]}{key[1]} | {text}")
     out = header
     shown = 0
     for line in lines:
@@ -533,7 +499,6 @@ def build_settled(root: Path, out: Path, config: Path = CONFIG) -> int:
         max_chars = settings.int_("settled_max_chars")
         line_chars = settings.int_("settled_line_chars")
         keywords = settings.int_("settled_keywords_per_row")
-        stopwords = {w.lower() for w in settings.tuple_("settled_stopwords")}
     except Exception as exc:  # NotConfigured (a path-loaded class, so no isinstance)
         raise RecallError(str(exc)) from exc
     candidates = [root / rel for rel in DECISION_FILES] + sorted(root.glob(DECISION_ARCHIVE_GLOB))
@@ -547,7 +512,7 @@ def build_settled(root: Path, out: Path, config: Path = CONFIG) -> int:
             continue
     if not texts:
         raise RecallError("no decision index found for --settled")
-    text = settled_text(texts, max_chars, line_chars, keywords, stopwords)
+    text = settled_text(texts, max_chars, line_chars, keywords)
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(f"{out.name}.{os.getpid()}.tmp")
     try:
@@ -568,7 +533,7 @@ def main(argv: list[str] | None = None) -> int:
         help="PM memory directory to index (must be inside the project root)",
     )
     build_cmd.add_argument("--db", type=Path, default=STATE / DB_NAME)
-    build_cmd.add_argument("--chunk-chars", type=int, default=DEFAULT_CHUNK_CHARS)
+    build_cmd.add_argument("--chunk-chars", type=int, default=None)
     build_cmd.add_argument(
         "--settled",
         action="store_true",
@@ -576,13 +541,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     search_cmd = sub.add_parser("search", help="print ranked hits for a query")
     search_cmd.add_argument("query")
-    search_cmd.add_argument("--limit", type=int, default=DEFAULT_LIMIT)
+    search_cmd.add_argument("--limit", type=int, default=None)
     search_cmd.add_argument("--db", type=Path, default=STATE / DB_NAME)
     args = parser.parse_args(argv)
     try:
         if args.command == "build":
-            if args.chunk_chars < 200:
-                raise RecallError("--chunk-chars must be at least 200")
+            if args.chunk_chars is not None and args.chunk_chars <= 0:
+                raise RecallError("--chunk-chars must be positive")
             stats = build(ROOT, args.db, args.memory_dir, args.chunk_chars)
             print(" ".join(f"{key}={value}" for key, value in stats.items()))
             if args.settled:

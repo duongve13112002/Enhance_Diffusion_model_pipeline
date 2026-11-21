@@ -18,19 +18,19 @@ Commands run from the canonical checkout (the scripts derive the project root fr
 | Opus fails repeatedly | Fable 5.1 (also the PM's advisor) | `xhigh`, `max` |
 
 - A reviewer is never weaker than the implementer and never the same session. A small worker writes an edge-case list before each implementation.
-- **Slots:** at most 4 busy CLI workers plus 1 Gemini job; test commands are limited separately by `test_slot.py` (footer rule 10).
+- **Slots:** at most 5 busy workers per project, Gemini jobs included (decision 613); test commands are limited separately by `test_slot.py` (footer rule 10).
 
 ## 2. Run a worker
 
 ```text
-python -B tools/agent-workflow/cli_worker.py start --name <w> --model <alias> --effort <level> --cwd <dir> --message-file <file> --profile <role> [options]   # without --profile: --cache-ttl 1h|5m is required
+python -B tools/agent-workflow/cli_worker.py start --name <w> --model <alias> --effort <level> --cwd <dir> --message-file <file> --profile <role> [options]
 python -B tools/agent-workflow/cli_worker.py send --name <w> --message-file <file> [--effort <level>] [--label <text>] [--timeout-minutes N]
 python -B tools/agent-workflow/cli_worker.py status
 python -B tools/agent-workflow/cli_worker.py notify --name <w> --message-file <file>
 python -B tools/agent-workflow/cli_worker.py retire --name <w>
 ```
 
-Run `start` and `send` in the background (the call blocks until the turn ends; default timeout 300 minutes, `--timeout-minutes`).
+Run `start` and `send` from the canonical checkout. The call blocks until the turn ends. The turn limit comes from the role or `--timeout-minutes`, and resume uses the stored value unless overridden. See the [brief fields and worker flags](README.md).
 
 | `start` flag | Meaning |
 |---|---|
@@ -40,10 +40,10 @@ Run `start` and `send` in the background (the call blocks until the turn ends; d
 | `--cwd` | Working directory; must be inside the project root (normally a worktree under `.tmp/worktrees/`) |
 | `--message-file` | The brief (see below) |
 | `--label` | Task label shown by `status` |
-| `--timeout-minutes` | Per-turn limit, default 300; the launcher kills only that worker's process tree |
-| `--profile <role>` | Normal path (decision 379): `dev-large`, `dev-medium`, `dev-small`, `review`, `spike`, `scout`, `helper` from [worker_profiles.json](worker_profiles.json) set window, nudge and TTL (values: [README](README.md#starting-workers)); an explicit flag overrides the profile value |
+| `--timeout-minutes` | Per-turn override of the role or stored limit |
+| `--profile <role>` | [worker_profiles.json](worker_profiles.json) supplies `autocompact_window`, `ctx_nudge`, `cache_ttl`, `loop_warning`, `advisor` and `timeout_minutes` for each role. Explicit flags override these settings and are required without a profile. |
 | `--cache-ttl 5m\|1h` | Profile value, else required (see section 3) |
-| `--process-guard`, `--ctx-nudge`, `--loop-warning` | Guard hooks, on by default ([README](README.md#guard-hooks)); the nudge is the profile value, else 170K |
+| `--process-guard`, `--ctx-nudge`, `--loop-warning` | The process guard defaults to on. Nudge thresholds and the loop window come from the profile or explicit flags. [Guard hooks](README.md#guard-hooks) |
 | `--autocompact-window N\|off` | Per-worker auto-compact window, profile value, else 230000 so compaction fires near 200K ([README](README.md#context-policy)); fixed for the worker's life |
 | `--mcp default\|minimal` | `minimal` removes all MCP servers (about 6% smaller first call; also removes the research connectors) |
 
@@ -101,8 +101,8 @@ Normative rules: PM_POLICY "Gemini through Antigravity" and `.agents/ORCHESTRATI
 
 ```text
 powershell -File tools/agent-workflow/gemini-ws.ps1 -Worktree <wt> -Base <sha> -Head <sha> -TaskFile <repo path> -Workspace <name>
-powershell -File tools/agent-workflow/gemini-review.ps1 -Workspace <name> -PromptPath <file under root> -JobId <id> [-TimeoutMinutes 20] [-LintWaive <reason>]
-powershell -File tools/agent-workflow/gemini-launch.ps1 -Workspace <name> -PromptPath <file under root> -JobId <id> [-TimeoutMinutes 45] [-Conversation <uuid>] [-LintWaive <reason>]
+powershell -File tools/agent-workflow/gemini-review.ps1 -Workspace <name> -PromptPath <file under root> -JobId <id> -TimeoutMinutes <minutes> -Model <id> [-LintWaive <reason>]
+powershell -File tools/agent-workflow/gemini-launch.ps1 -Workspace <name> -PromptPath <file under root> -JobId <id> -TimeoutMinutes <minutes> -ExpectFile <file> -TaskName <name> [-Conversation <uuid>] [-LintWaive <reason>]
 ```
 
 - `gemini-review.ps1` (reviews, pre-mortems, digests): user account, default permission policy (reads inside the workspace only, no writes, no shell), one background call per job, the result is the reply in `_results/<id>.json`; exits 2 `INCOMPLETE` on a bad status, an empty reply or a denial. Never add `--dangerously-skip-permissions`.

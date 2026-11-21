@@ -9,7 +9,9 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
+import owned_sleeper
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "cli_worker.py"
@@ -25,6 +27,14 @@ def no_brief_lint(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cw, "lint_gate", lambda *args, **kwargs: None)
 
 
+@pytest.fixture
+def posix_process_double(monkeypatch):
+    """Parent-only FakeProc contracts exercise POSIX; Windows uses job doubles."""
+    monkeypatch.setattr(
+        cw, "sys", SimpleNamespace(platform="linux", modules=sys.modules, executable=sys.executable)
+    )
+
+
 FAKE_CLAUDE = (
     "import json\n"
     "print(json.dumps({'type': 'assistant', 'message': {'usage': {'input_tokens': 5,"
@@ -35,6 +45,7 @@ FAKE_CLAUDE = (
 
 @pytest.fixture
 def reg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(cw, "ROOT", tmp_path)
     monkeypatch.setattr(cw, "REGISTRY", tmp_path / "cli-workers.json")
     monkeypatch.setattr(cw, "LOCK", tmp_path / "cli-workers.lock")
     monkeypatch.setattr(cw, "JOBS", tmp_path / "jobs")
@@ -43,6 +54,8 @@ def reg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def worker(**extra: object) -> dict:
     return {
+        "backend": "claude",
+        "timeout_minutes": 300,
         "model": "haiku",
         "effort": "low",
         "session_id": "sid",
@@ -70,19 +83,16 @@ def ours(pid: int, role: str) -> dict[str, object]:
     return {f"{role}_pid": pid, f"{role}_created": cw.process_start(pid)}
 
 
-def test_kill_tree_ends_only_the_given_process() -> None:
-    kwargs = {"start_new_session": True} if os.name != "nt" else {}
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], **kwargs)
+def test_prebound_stop_ends_only_the_given_process_tree() -> None:
+    child = owned_sleeper.spawn(cw, [sys.executable, "-c", "import time; time.sleep(60)"])
     try:
         assert cw.pid_alive(child.pid)
-        assert cw.kill_tree(child.pid, cw.process_start(child.pid))
+        cw.stop_worker(child, cw.process_start(child.pid))
         child.wait(timeout=20)
         assert not cw.pid_alive(child.pid)
         assert cw.pid_alive(os.getpid())
     finally:
-        if child.poll() is None:
-            child.kill()
-            child.wait()
+        owned_sleeper.stop(cw, child)
 
 
 def test_stale_registry_lock_is_broken_and_a_fresh_one_is_not(
@@ -236,7 +246,7 @@ def test_a_launcher_that_cannot_start_the_worker_leaves_it_in_error_not_busy(
 
 
 def test_an_interrupted_launcher_kills_the_worker_and_records_the_error(
-    reg: Path, monkeypatch: pytest.MonkeyPatch
+    reg: Path, monkeypatch: pytest.MonkeyPatch, posix_process_double
 ) -> None:
     killed: list[tuple[int, float | None]] = []
 
@@ -286,7 +296,7 @@ def test_send_refuses_a_busy_worker_whose_launcher_is_alive(
     with pytest.raises(SystemExit, match="not available"):
         send(monkeypatch, msg)
     cw.save({"w": worker(status="busy")})  # legacy entry without a PID: cannot be judged dead
-    with pytest.raises(SystemExit, match="not available"):
+    with pytest.raises(SystemExit, match="identity unknown"):
         send(monkeypatch, msg)
     assert runs == []
 
@@ -329,12 +339,11 @@ class Sleeper:
     """A real process standing in for a worker that outlives its launcher; stopped by its recorded PID."""
 
     def __enter__(self) -> int:
-        self.proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        self.proc = owned_sleeper.spawn(cw, [sys.executable, "-c", "import time; time.sleep(120)"])
         return self.proc.pid
 
     def __exit__(self, *exc: object) -> None:
-        self.proc.kill()
-        self.proc.wait()
+        owned_sleeper.stop(cw, self.proc)
 
 
 def argv(monkeypatch: pytest.MonkeyPatch, *args: str) -> int:
@@ -434,7 +443,7 @@ def test_run_turn_survives_a_malformed_stream_and_records_only_valid_fields(
 
 
 def test_run_turn_records_the_worker_pid_while_it_runs_and_clears_it_after(
-    reg: Path, monkeypatch: pytest.MonkeyPatch
+    reg: Path, monkeypatch: pytest.MonkeyPatch, posix_process_double
 ) -> None:
     seen: list[object] = []
 
@@ -463,7 +472,10 @@ def test_a_failed_turn_clears_the_worker_pid_too(
 
 
 def test_run_turn_does_not_write_into_an_entry_that_was_replaced_meanwhile(
-    reg: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    reg: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    posix_process_double,
 ) -> None:
     class FakeProc:
         pid = 888888
@@ -485,7 +497,7 @@ def test_run_turn_does_not_write_into_an_entry_that_was_replaced_meanwhile(
 
 
 def test_the_error_path_does_not_touch_an_entry_of_another_session(
-    reg: Path, monkeypatch: pytest.MonkeyPatch
+    reg: Path, monkeypatch: pytest.MonkeyPatch, posix_process_double
 ) -> None:
     class FakeProc:
         pid = 999999
@@ -567,7 +579,7 @@ def test_a_retired_name_cannot_be_started_again_while_its_process_lives(
     (reg / "wt").mkdir()
     start = [
         "start", "--name", "w", "--model", "haiku", "--effort", "low", "--cwd", str(reg / "wt"),
-        "--message-file", str(msg), "--cache-ttl", "5m",
+        "--message-file", str(msg), "--profile", "helper",
     ]  # fmt: skip
     with Sleeper() as child:
         cw.save(

@@ -140,6 +140,9 @@ def test_non_default_values_are_accepted() -> None:
     data["tool_broken"]["streak_length"] = 5
     data["eol"]["mode"] = "off"
     data["worker_progress"]["heading"] = "## Progress (auto)"
+    data["native_git"] = {"windows": "D:/ProtectedGit/bin/git.exe", "posix": "/opt/git/bin/git"}
+    data["native_taskkill"] = {"command": "D:/Windows/System32/taskkill.exe", "timeout_seconds": 17}
+    data["native_state_dir"] = "tools/agent-workflow/.tmp/nondefault-native"
     data["tool_broken"]["probe_shell"]["windows"] = {
         "env": "MY_BASH",
         "paths": ["D:/PortableGit/bin/bash.exe", "C:/Program Files/Git/bin/bash.exe"],
@@ -148,6 +151,28 @@ def test_non_default_values_are_accepted() -> None:
     assert cfg["tool_broken"]["probe_shell"]["windows"]["paths"][0] == "D:/PortableGit/bin/bash.exe"
     assert cfg["write_guard"]["allowed_dirs"] == ["runs", ".tmp/agents"]
     assert cfg["tool_broken"]["streak_length"] == 5
+    assert cfg["native_git"] == data["native_git"]
+    assert cfg["native_taskkill"] == data["native_taskkill"]
+    assert cfg["native_state_dir"] == data["native_state_dir"]
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("native_git", "windows"), "git.exe"),
+        (("native_git", "posix"), "git"),
+        (("native_git", "windows"), "C:/Windows/../git.exe"),
+        (("native_git", "windows"), "C:/Windows/\uff47it.exe"),
+        (("native_taskkill", "command"), "taskkill.exe"),
+        (("native_taskkill", "timeout_seconds"), 0),
+        (("native_state_dir",), ".tmp/worker-writable"),
+        (("native_state_dir",), "tools/agent-workflow/.git"),
+        (("native_state_dir",), "tools/agent-workflow/\uff0egit"),
+    ],
+)
+def test_native_authority_invalid_configuration_refuses(path, value):
+    with pytest.raises(gc.ConfigError):
+        gc.validate(edited(path, value))
 
 
 def test_load_refuses_bad_files(tmp_path: Path) -> None:

@@ -1,0 +1,57 @@
+{
+  "runtime": {
+    "agy_command": "<absolute native agy executable>",
+    "tested_agy_version": "1.5.3",
+    "platform": "win32",
+    "venv_dir": ".venv",
+    "scratch_dir": ".tmp/agy-worker",
+    "check_timeout_seconds": 60,
+    "shutdown_timeout_seconds": 60,
+    "tree_poll_milliseconds": 100,
+    "max_output_bytes": 16777216,
+    "env_allow": ["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "LANG"],
+    "extra_deny_paths": [],
+    "shared_write_paths": [".tmp/pm-state/test-slots"],
+    "external_deny_paths": ["<absolute denied auth-file path>", "<absolute denied CLI-state path>"],
+    "tool_schemas": {
+      "run_command": {"path_key": null, "command_key": "CommandLine", "required": ["CommandLine"], "optional": [], "types": {"CommandLine": "text"}},
+      "read_file": {"path_key": "<measured read path key>", "command_key": null, "required": ["<measured read path key>"], "optional": [], "types": {"<measured read path key>": "text"}},
+      "write_file": {"path_key": "<measured write path key>", "command_key": null, "required": ["<measured write path key>"], "optional": [], "types": {"<measured write path key>": "text"}},
+      "edit_file": {"path_key": "<measured edit path key>", "command_key": null, "required": ["<measured edit path key>"], "optional": [], "types": {"<measured edit path key>": "text"}}
+    },
+    "qualification_file": ".tmp/pm-state/agy-qualification.json",
+    "acl": {
+      "worktrees_dir": ".tmp/worktrees",
+      "lease_dir": ".tmp/pm-state/worktree-turns",
+      "git_command": "<absolute trusted native git executable>",
+      "powershell_command": "<absolute trusted native PowerShell executable>",
+      "icacls_command": "<absolute trusted native icacls executable>",
+      "timeout_seconds": 60,
+      "state_dir": "tools/agent-workflow/.tmp/native-authority",
+      "trusted_extra_principals": [],
+      "worker_principals": []
+    },
+    "command_policy": {
+      "interpreter_stems": ["python", "python3", "py"],
+      "forbidden_stems": ["agy", "codex", "claude", "cli_worker", "start-process", "start", "nohup"],
+      "allowed_tool_classes": ["command", "read", "write"]
+    },
+    "hooks": {
+      "deny_exit_code": 7,
+      "policy_dir": ".tmp/pm-state/agy-hooks",
+      "guard_config": "tools/agent-workflow/guard_config.json",
+      "hook_name": "project-worker",
+      "timeout_seconds": 20,
+      "max_input_bytes": 1048576,
+      "max_depth": 64
+    }
+  },
+  "roles": {
+    "agy-dev": {"model": "<model id>", "effort": "<effort id>", "access": "write", "timeout_minutes": 240, "print_timeout_minutes": 230, "allowed_tools": ["run_command", "read_file", "write_file", "edit_file"], "report_paths": []},
+    "agy-review": {"model": "<model id>", "effort": "<effort id>", "access": "write", "timeout_minutes": 120, "print_timeout_minutes": 110, "allowed_tools": ["run_command", "read_file", "write_file", "edit_file"], "report_paths": ["tasks/AGY_REVIEW.md"]},
+    "agy-research": {"model": "<model id>", "effort": "<effort id>", "access": "write", "timeout_minutes": 120, "print_timeout_minutes": 110, "allowed_tools": ["run_command", "read_file", "write_file", "edit_file"], "report_paths": ["tasks/AGY_RESEARCH.md"]},
+    "agy-docs": {"model": "<model id>", "effort": "<effort id>", "access": "write", "timeout_minutes": 120, "print_timeout_minutes": 110, "allowed_tools": ["run_command", "read_file", "write_file", "edit_file"], "report_paths": []},
+    "agy-scout": {"model": "<model id>", "effort": "<effort id>", "access": "write", "timeout_minutes": 60, "print_timeout_minutes": 50, "allowed_tools": ["run_command", "read_file", "write_file", "edit_file"], "report_paths": ["tasks/AGY_SCOUT.md"]}
+  },
+  "usage": {"cache_warn_ratio": 0.5}
+}

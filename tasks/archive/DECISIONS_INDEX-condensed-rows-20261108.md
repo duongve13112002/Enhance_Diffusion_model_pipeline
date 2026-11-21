@@ -17,4 +17,16 @@
 | 347 | 2026-10-15 | Specific-entity keyword with no approved record caps the case `completed_unverified` … (condensed) applied: pending | Remainder: model-memory pass mode and text-check off switch missing; [full](archive/DECISIONS_INDEX-pending-full-20261016.md) |
 | 348 | 2026-10-15 | Text checking off: reported "not checked"; case may pass on the others, labelled … (condensed) applied: pending | Remainder: min_agreeing_readers and text-not-checked label absent from src; [full](archive/DECISIONS_INDEX-pending-full-20261016.md) |
 | 603 | 2026-11-08 | "làm 98%": at 98% weekly the PM writes its note, stops clean, resumes after the reset. | applied: pending | ops |
+| 609 | 2026-11-08 | "A+B nha còn D làm cho xong": LMF-CAPS reviewed once after 5a; a second Codex worker runs the independent LMF queue (reader 2, scripts, gates) in parallel; agy parity is finished, not stopped. | applied: pending | LMF |
+| 596 | 2026-11-07 | Codex back (reverses 209): full worker "giống claude code"; `.secrets` blocked, PM commits; effort by task, never cut for quota; `~/.codex` stays (profile exception). | applied: pending | ops |
+| 599 | 2026-11-08 | Haiku pool +1000 calls; after LMF merge + green CI: enhancer ~14, compile probe, edit11 <= 3, gen5 <= 6. L40S still needs a go. | applied: pending | ops |
+| 580 | 2026-11-06 | (2A): run 2 adds a Haiku planner effort-low arm (~40 pool-563 calls); default moves only if quality holds. | applied: pending | LMF |
 | 374 | 2026-10-15 | (1) R3-NAME-IDENTITY: text the prompt quotes literally is exempt from the no-record identity cap (`quoted_identity_exempt: true`), still read by OCR … (condensed) applied: pending | Remainder: B6 planner typing merged; PaddleOCR-VL tuning task not found; [full](archive/DECISIONS_INDEX-pending-full-20261016.md) |
+| 597 | 2026-11-07 | Codex first; Claude only after Codex retries fail (B8). Claude at threshold: Codex + Gemini only. | applied: pending | ops |
+| 612 | 2026-11-08 | "để anti và codex có quyền như claude code": Codex and agy get Claude-worker rights in their worktree (its tools/agent-workflow copy too; review roles patch). | applied: pending | ops |
+| 611 | 2026-11-08 | "98% bỏ nha cứ dùng cho đến hết": no stop at 98%; use Claude until the limit; note kept current. | applied: pending | ops |
+| 610 | 2026-11-08 | "96% thì mới lo": Claude as needed; from 96% weekly prefer Codex/Gemini (was 90/95%, 597). | applied: pending | ops |
+| 613 | 2026-11-08 | "Ok tui đồng ý nha": at most 5 busy workers per project (peer rules, both repos); save usage, max quality, no overload. | applied: docs/shared/AGENT_PEER_RULES.md | ops |
+| 614 | 2026-11-08 | "Phương án 1 nha", no admin: user-installed CLI trusted if outside project, not worker-writable, hash pinned per launch. | applied: pending | ops |
+| 615 | 2026-11-08 | "Ok thêm 1 vòng sửa cho hoàn thiễn nha": one more agy fix round (past the 614 round) for AGY-R4-01 (trusted extra principals by positive SID-shape allowlist) and AGY-R4-02; then fresh Codex + Gemini delta check. | applied: pending | ops |
+| 474 | 2026-10-23 | User "Ok nha theo bạn đề xuất nha": object-fit margin is a profile option, default off (1.0x), never over protected regions or outside the frame; smart-fit spike after run 439. | applied: pending | Object fit | Option merged (`b572aa55`); smart-fit spike after run 439 still open |

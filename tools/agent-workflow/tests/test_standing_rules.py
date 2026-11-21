@@ -16,7 +16,7 @@ from hypothesis import strategies as st
 TOOLS = Path(__file__).resolve().parents[1]
 REPO = TOOLS.parents[1]
 HOOK = TOOLS / "hooks" / "standing_rules.py"
-PEER_SHA256 = "5FB544E5BC890B81952301315C10BC8A1AC5852C6C2307BD57175EBCB877569D"
+PEER_SHA256 = "13F8663566D58F28F0907D800693C081C70574B817E2784F8978A6570D65088E"
 GOOD = "S01 | rule | source | check\nS02 | other rule | decision 9 | remembered only\n"
 
 
@@ -84,14 +84,14 @@ def test_over_budget_is_loud_and_not_cut(hook, monkeypatch, capsys, tmp_path: Pa
     assert "[cut" not in text
 
 
-def test_total_over_the_harness_cap_is_flagged_first(
+def test_total_over_configured_budget_is_flagged_first(
     hook, monkeypatch, capsys, tmp_path: Path
 ) -> None:
     big = "\n".join(f"S{n:03d} | {'y' * 60} | source | check" for n in range(200))
     (tmp_path / "tasks" / "USER_STANDING_RULES.md").write_text(big, encoding="utf-8")
     text = run(hook, monkeypatch, capsys, {})
     first = text.split("\n")[0]
-    assert first.startswith("[standing_rules] TOTAL ") and "the harness drops the tail" in first
+    assert first.startswith("[standing_rules] TOTAL ") and "configured budget" in first
 
 
 def test_missing_files_warn_and_do_not_crash(hook, monkeypatch, capsys, tmp_path: Path) -> None:
@@ -202,19 +202,26 @@ def test_the_real_list_is_well_formed_within_budget_and_carries_the_audit_rule()
     assert len(text) <= budget["tasks/USER_STANDING_RULES.md"]
     assert "tasks/DECISIONS_INDEX.md" in text.split("\n")[2]
     audit = next(line for line in text.split("\n") if line.startswith("S22 |"))
+    # S22 was condensed (decision 567 commit); the full wording and the user's
+    # words stay verbatim in the dated archive, which this test also pins.
     for needle in (
-        "Haiku 5.5",
-        "effort high",
+        "Haiku 5.5 high",
         "`scout`",
         "one-shot",
         "read-only",
-        "daily while work is active",
-        "before every GPU round",
-        "once after T-MEM",
-        "the PM verifies every",
+        "daily while active",
+        "before GPU rounds",
+        "met/not met/cannot tell + evidence",
+        'PM verifies "not met"',
+        "`audit_extract.py`",
     ):
         assert needle in audit
-    assert "2026-10-29" in audit and "tui suggest dùng haiku 5.5" in audit
+    assert "2026-10-29 (verbatim: archive)" in audit
+    archive = (REPO / "tasks" / "archive" / "USER_STANDING_RULES-20261031.md").read_text(
+        encoding="utf-8"
+    )
+    archived = next(line for line in archive.split("\n") if line.startswith("S22 |"))
+    assert "tui suggest dùng haiku 5.5" in archived and "effort high" in archived
 
 
 def test_peer_rules_are_byte_identical_to_the_approved_text() -> None:
@@ -222,10 +229,10 @@ def test_peer_rules_are_byte_identical_to_the_approved_text() -> None:
     assert hashlib.sha256(data).hexdigest().upper() == PEER_SHA256
 
 
-def test_budgets_cover_both_injected_files_and_fit_the_harness_cap() -> None:
+def test_budgets_cover_both_injected_files_and_fit_the_configured_budget() -> None:
     module = load(HOOK, "standing_rules_budget")
     config = load(TOOLS / "memory_hooks_config.py", "memory_hooks_config")
     budgets = json.loads((TOOLS / "doc_budgets.json").read_text(encoding="utf-8"))["project"]
-    assert module.HARD_INJECT_CAP == config.HARD_INJECT_CAP
+    limit = config.load().int_("standing_rules_chars")
     parts = [budgets[module.RULES_REL], budgets[module.PEER_REL]]
-    assert sum(parts) < module.HARD_INJECT_CAP  # leaves room for the warning lines
+    assert sum(parts) < limit  # leaves room for the warning lines

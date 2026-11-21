@@ -14,6 +14,7 @@ fails open: any problem becomes one visible warning line and the exit code stays
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -26,9 +27,6 @@ BUDGETS = Path(__file__).resolve().parents[1] / "doc_budgets.json"
 WORKER_ENV_FLAG = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 RULES_REL = "tasks/USER_STANDING_RULES.md"
 PEER_REL = "docs/shared/AGENT_PEER_RULES.md"
-# Protocol-bound: Claude Code shows the model at most 10,000 characters of one hook's additionalContext
-# (memory_hooks_config.HARD_INJECT_CAP; a test keeps the two equal).
-HARD_INJECT_CAP = 10000
 # Grammar of one rule line (protocol-bound: the format the file documents): `Sxx | rule | source | check`.
 RULE_LINE = re.compile(r"^S(\d+)\s*\|")
 NO_CHECK = "remembered only"
@@ -125,10 +123,23 @@ def build_context() -> str:
     body = "\n\n".join(parts)
     head = "\n".join(f"[standing_rules] {warning}" for warning in warnings)
     total = len(head) + len(body) + (2 if head and body else 0)
-    if total > HARD_INJECT_CAP:
-        over = f"[standing_rules] TOTAL {total} > {HARD_INJECT_CAP}: the harness drops the tail of this injection"
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "standing_memory_config", Path(__file__).resolve().parents[1] / "memory_hooks_config.py"
+        )
+        if spec is None or spec.loader is None:
+            raise ValueError("memory settings loader unavailable")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        settings = module.load()
+        limit = settings.int_("standing_rules_chars")
+    except Exception as exc:
+        return f"[standing_rules] output budget unavailable: {exc}"
+    if total > limit:
+        over = f"[standing_rules] TOTAL {total} > configured budget {limit}: shorten the injection"
         head = f"{over}\n{head}" if head else over
-    return f"{head}\n\n{body}".strip() if head else body
+    context = f"{head}\n\n{body}".strip() if head else body
+    return str(settings.bound_context(context))
 
 
 def emit(context: str) -> None:

@@ -151,7 +151,7 @@ def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def start(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, msg: Path, *args: str) -> int:
     base = ["cli_worker.py", "start", "--name", "w", "--model", "haiku", "--effort", "low"]
-    base += ["--message-file", str(msg), "--cache-ttl", "5m"]
+    base += ["--message-file", str(msg), "--profile", "helper"]
     monkeypatch.setattr("sys.argv", [*base, *args])
     return cw.main()
 

@@ -281,5 +281,5 @@ def test_cli_build_and_search(recall, tree, capsys) -> None:
     assert "indexed=4" in capsys.readouterr().out
     assert recall.main(["search", "zebra", "--limit", "2"]) == 0
     assert capsys.readouterr().out.startswith("tasks/DECISIONS_INDEX.md:5 [decision] ")
-    assert recall.main(["build", "--chunk-chars", "10"]) == 2
+    assert recall.main(["build", "--chunk-chars", "0"]) == 2
     assert recall.main(["build", "--db", str(tree / ".secrets" / "r.sqlite")]) == 2

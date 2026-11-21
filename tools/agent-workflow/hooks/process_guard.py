@@ -22,7 +22,10 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from guard_config import parse_json
 
 GUARDED_TOOLS = {"Bash", "PowerShell"}
 MAX_DEPTH = 4
@@ -1161,30 +1164,41 @@ def _log(tool: str, command: str, reason: str) -> None:
         pass
 
 
-def read_event() -> str:
-    """Hook JSON from stdin as UTF-8. `python -I` ignores PYTHONUTF8, so the text layer would use the locale code
-    page and reject a command with a non-ASCII path, which the guard would then let through unchecked; a test double
-    without a byte layer falls back to `read()`."""
+def read_event(*, errors: str = "replace") -> str:
+    """Read hook stdin as UTF-8 independently of the locale used by `python -I`."""
     stream = getattr(sys.stdin, "buffer", None)
     if stream is None:
         return sys.stdin.read()
-    return stream.read().decode("utf-8-sig", errors="replace")
+    raw: bytes = stream.read()
+    return raw.decode("utf-8-sig", errors=errors)
+
+
+def read_tool_event() -> dict[str, Any]:
+    """Read the envelope used by enforcing PreToolUse hooks."""
+    event = parse_json(read_event(errors="strict"))
+    if (
+        not isinstance(event, dict)
+        or not isinstance(event.get("tool_name"), str)
+        or not event["tool_name"].strip()
+    ):
+        raise ValueError("tool event requires a name")
+    return event
 
 
 def main() -> int:
     try:
-        event = json.loads(read_event())
-    except ValueError:
-        return 0
-    if not isinstance(event, dict):
-        return 0
-    tool = event.get("tool_name")
+        event = read_tool_event()
+    except (OSError, ValueError, RecursionError) as exc:
+        sys.stderr.write(f"BLOCKED by process_guard: invalid tool event ({exc})\n")
+        return 2
+    tool = event["tool_name"]
     if tool not in GUARDED_TOOLS:
         return 0
     tool_input = event.get("tool_input")
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
-    if not isinstance(command, str):
-        return 0
+    if not isinstance(command, str) or not command.strip():
+        sys.stderr.write("BLOCKED by process_guard: shell tool requires a command\n")
+        return 2
     reason = classify(command, tool)
     if not reason:
         return 0

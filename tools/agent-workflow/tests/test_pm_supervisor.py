@@ -60,8 +60,14 @@ def start(
         max_minutes,
         "-PollSeconds",
         poll,
+        "-StallMinutes",
+        "30",
+        "-StatusTimeoutSeconds",
+        "45",
         "-Companion",
         "none",
+        *([] if "-CliStallMinutes" in args else ["-CliStallMinutes", "60"]),
+        *([] if "-HeartbeatFile" in args else ["-HeartbeatFile", "pm-supervisor.json"]),
         "-Python",
         python,
         *args,
@@ -195,7 +201,8 @@ def test_a_dead_launcher_with_an_unverifiable_worker_pid_does_not_say_send_resum
 ) -> None:
     out, pid = dead_launcher_output(tree, with_created=False)
     assert "EVENT dead_launcher cli w1 [T1]" in out
-    assert f"worker pid {pid} cannot be verified; send refuses until --pid-checked" in out
+    assert f"worker pid {pid} cannot be verified" in out
+    assert "verify no owned process remains before retire --force" in out
     assert "send resumes it" not in out
 
 
@@ -265,11 +272,7 @@ def test_the_heartbeat_file_name_is_a_parameter_and_stays_in_the_state_directory
 ) -> None:
     write_registry(tree, {})
     proc = start(tree, "-HeartbeatFile", "..\\..\\escape.json")
-    try:
-        assert wait_for(tree / ".tmp" / "pm-state" / "escape.json"), (
-            "name must be reduced to a file name"
-        )
-    finally:
-        proc.kill()
-        proc.communicate()
+    out = finish(proc)
+    assert proc.returncode != 0
+    assert "HeartbeatFile" in out
     assert not (tree / "escape.json").exists() and not (tree / ".tmp" / "escape.json").exists()

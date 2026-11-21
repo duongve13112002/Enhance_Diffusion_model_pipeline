@@ -256,7 +256,7 @@ def test_a_heartbeat_without_a_usable_creation_time_does_not_count(
     if created is not None:
         body["created"] = created
     path.write_text(json.dumps(body), encoding="utf-8")
-    assert "start the supervisor" in go(world, processes=procs(*NOTHING))
+    assert "Supervisor identity unknown" in go(world, processes=procs(*NOTHING))
 
 
 @pytest.mark.parametrize(
@@ -268,7 +268,7 @@ def test_a_damaged_heartbeat_does_not_count_and_does_not_crash(world: Path, text
     busy_worker(world)
     note(world, 1)
     (state(world) / "pm-supervisor.json").write_text(text, encoding="utf-8")
-    assert "start the supervisor" in go(world, processes=procs(*NOTHING))
+    assert "Supervisor identity unknown" in go(world, processes=procs(*NOTHING))
 
 
 def test_the_heartbeat_file_name_comes_from_the_configuration(world: Path, tmp_path: Path) -> None:
@@ -490,10 +490,10 @@ def test_record_with_a_reused_pid_is_ignored(repo_with_upstream: Path) -> None:
         '{"pid": 4, "created": -1}',
     ],
 )
-def test_damaged_watch_records_are_no_signal(repo_with_upstream: Path, text: str) -> None:
+def test_damaged_watch_records_report_unknown(repo_with_upstream: Path, text: str) -> None:
     commit_at(repo_with_upstream, "a.txt", NOW - 45 * 60)
     (state(repo_with_upstream) / "ci-watch-1.json").write_text(text, encoding="utf-8")
-    assert "push and run CI" in go(repo_with_upstream)
+    assert "CI watcher identity unknown" in go(repo_with_upstream)
 
 
 @pytest.mark.parametrize(
@@ -683,12 +683,13 @@ def test_unread_result_is_named(world: Path) -> None:
 
 def test_read_of_the_result_silences_it_until_it_changes(world: Path) -> None:
     path = result(world, "001.result.md")
+    os.utime(path, (NOW, NOW))
     quiet(world, event=read_event(path))
     # A later rewrite by the worker is unread again.
-    stamp = NOW + 30
+    stamp = time.time() + 30
     os.utime(path, (stamp, stamp))
     forget_check(world)
-    assert "001.result.md" in go(world, now=NOW + 40)
+    assert "001.result.md" in go(world, now=stamp + 10)
 
 
 def test_read_is_recorded_even_when_the_check_is_rate_limited(world: Path) -> None:
@@ -1071,11 +1072,11 @@ def test_launcher_gone_judges_by_creation_time_not_by_pid_alone(world: Path) -> 
         sleeper.wait(timeout=30)
 
 
-def test_launcher_gone_fails_quiet_when_cli_worker_cannot_be_loaded(
+def test_launcher_gone_preserves_unknown_when_cli_worker_cannot_be_loaded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(pi, "load_cli_worker", lambda: (_ for _ in ()).throw(OSError("missing")))
-    assert pi.launcher_gone({"launcher_pid": 1}) is False
+    assert pi.launcher_gone({"launcher_pid": 1}) is None
 
 
 # -- property tests (decision 130): the marker / heartbeat decision ----------------------------------------------
@@ -1112,4 +1113,4 @@ def test_property_arbitrary_heartbeat_text_is_never_liveness_and_never_raises(
 ) -> None:
     folder = tmp_path_factory.mktemp("hb")
     (folder / "pm-supervisor.json").write_text(text, encoding="utf-8")
-    assert pi.supervisor_alive(folder, "pm-supervisor.json") is False
+    assert pi.supervisor_alive(folder, "pm-supervisor.json") is not True

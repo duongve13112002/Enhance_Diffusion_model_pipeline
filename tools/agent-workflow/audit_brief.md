@@ -1,5 +1,10 @@
 [NEW TASK: AUDIT-<DATE>]
 Kind: scout
+Git: forbidden
+Change: other
+Environment: {"ANTHROPIC_BASE_URL":"unset"}
+Test sets: none
+Run preconditions: none
 Task file: tasks/USER_STANDING_RULES.md
 
 <!-- PM: copy to .tmp/pm-state/briefs/audit-<DATE>.msg.md, replace <DATE> (YYYY-MM-DD, from Get-Date) and <SINCE>,
@@ -20,8 +25,6 @@ You change nothing. The PM verifies every "not met" you report, so give evidence
    `tasks/archive/DECISIONS_INDEX-*`).
 4. Artifacts: code, `configs/`, `tasks/`, `.agents/registry.json`, `.agents/log.md`, `git log -20 --stat`,
    `git branch --no-merged r3-batch-20261011`, `tools/agent-workflow/`. Git is read-only for you.
-5. Optional: the PM memory directory `C:/Users/ADMIN/.claude/projects/D--Project-github-Enhance-Diffusion-model-pipeline/memory/`
-   (read only). If a read is denied, write "memory not readable" and go on.
 
 ## Evidence rules
 
