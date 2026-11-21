@@ -64,11 +64,10 @@ def fixture_store_policy():
     return labelled_store_reader().store_policy(allow_cloud=False)
 
 
-def judge_reader_resolved_test_only(resolved=None):
-    """Labelled test-only settings: a profile with the model-text reader on ``judge``.
+def judge_reader_resolved_test_only():
+    """Labelled test-only settings: ``configs/dev.yaml`` with the model-text reader on ``judge``.
 
-    ``resolved`` defaults to ``configs/dev.yaml``; a harness that resolves its own test profile
-    passes that one. Committed profiles keep ``mode: off``, so a runtime over a fixture stamped
+    Committed profiles keep ``mode: off``, so a runtime over a fixture stamped
     by the labelled reader refuses it (``store_transfer_reader_policy_stale``). This copy
     changes that one leaf and nothing else; it fails loudly unless the real profile resolution
     then yields exactly ``fixture_store_policy()``, so it never papers over another difference.
@@ -79,8 +78,7 @@ def judge_reader_resolved_test_only(resolved=None):
     from image_correction.config import load_runtime_settings
     from image_correction.requirement_runtime import configured_store_transfer_policy
 
-    if resolved is None:
-        resolved = load_runtime_settings("configs/dev.yaml", Path(__file__).resolve().parents[2])
+    resolved = load_runtime_settings("configs/dev.yaml", Path(__file__).resolve().parents[2])
     settings = resolved.settings.model_copy(deep=True)
     planner = settings.requirement_planner
     if planner is None:

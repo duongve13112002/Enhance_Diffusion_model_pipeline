@@ -27,12 +27,17 @@ from image_correction.count_qualification import (
     CountQualificationReport,
     CountVerifierSet,
     Trial,
+    _payload,
+    _probe_png,
+    _row,
     case_trials,
     noun_binding_problem,
     noun_occurrences,
     noun_quote_problem,
     set_digest,
+    trial_request,
 )
+from image_correction.editor_contracts import ImageMediaType, ImageRole
 
 DIGEST = "1" * 64  # test-only registered (non-zero) image digest
 EXAMPLE = ROOT / "configs" / "evaluation" / "count-verifier-set.example.json"
@@ -124,6 +129,32 @@ def test_the_noun_may_differ_from_the_entity_and_reaches_the_reading() -> None:
     trials = case_trials(count_set.cases[0])
     assert {trial.noun for trial in trials} == {"red cups"}
     assert {trial.reading.noun for trial in trials} == {"red cups"}
+
+
+def test_a_noun_unlike_the_entity_survives_the_request_and_row_hops() -> None:
+    # Class sweep (review P2-1): every hop after ``Trial.reading`` keeps the declared noun, so a
+    # refill from the entity at the request builder or the row builder is caught.
+    count_set = _set(_case(_totals("red cups", "{n} red cups"), entity="cups"))
+    trial = next(t for t in case_trials(count_set.cases[0]) if t.expected_total == 3)
+    assert (trial.entity, trial.claim, trial.noun) == ("cups", "3 red cups", "red cups")
+    request = trial_request(
+        request_id="noun.hop",
+        trial_kind=trial.kind,
+        claim=trial.claim,
+        entity=trial.entity,
+        source_total=trial.source_total,
+        source=_payload(_probe_png(0), ImageRole.SOURCE, ImageMediaType.PNG, 1, 1),
+        candidate=_payload(_probe_png(255), ImageRole.CANDIDATE, ImageMediaType.PNG, 1, 1),
+        provider_id="local",
+        model_id="noun-test",
+        reading=trial.reading,
+    )
+    requirement = request.requirements[0]
+    assert requirement.count_entities == ("cups",)
+    assert requirement.count_reading is not None
+    assert requirement.count_reading.noun_quote == "red cups"
+    row = _row(trial, "call_failed", "noun_hop_probe", None, None, None, 0.0)
+    assert row.noun_quote == "red cups"
 
 
 @pytest.mark.parametrize(("expected", "basis"), [(4, "added"), (1, "removed")])
