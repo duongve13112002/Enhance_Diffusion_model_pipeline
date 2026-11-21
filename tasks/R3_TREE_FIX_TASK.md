@@ -93,6 +93,15 @@ Job handle provably closed when the launcher is gone (from the code): `CreateJob
 - **Suites:** the 33 test files importing `owned_process_tree` or `cli_worker`: 2486 passed, 2 skipped. ruff check and format clean; mypy on both modules clean.
 - **Mutants (5, all killed):** M1 exit rule `<` -> `!=` (v9 unwitnessed test); M2 reaped pid skipped for the leader (v9 reaped test); M3 `ERROR_MORE_DATA` ignored (v9 regrow test); M4 recover accepts an unknown launcher (v9 refusal `launcher=unknown`); M5 final total check dropped (v9 member-added test).
 
+## v2 (2026-11-22, PM): partial snapshot after install
+
+- **Live symptom:** the installed fix still ended the s-tree-rev review turn with "incomplete job member snapshot" (`owned_process_tree.py:322`, via collector, then "job witness collection failed").
+- **Host experiment:** `.tmp/tree-probe/probe_snapshot.py` (Git Bash fork burst) recorded a successful list `(ok, error 0, assigned 10, count 9, capacity 51)`: a member counted but not listable although the buffer fit. v1 treated count < assigned as fatal.
+- **Fix:** `capture` accepts `ok and count <= assigned <= capacity` and retains the listed ids (exit still decided by job accounting); count > assigned stays fatal (v7 truncated test now uses assigned 1, count 2). Sonnet P3s applied: #1 `docs/note/R3-agy-parity.md` exit rule, #2 `tools/agent-workflow/README.md` names `recover-tree`, #3 receipt `platform` must equal `sys.platform` (process probes are host-local), #7 receipt unlink failure only warns (row already released). P3 #4-6, #8 kept as residuals.
+- **Tests:** v9 +3 (partial snapshot, `platform` refusal, unlink failure), v7/v9/tree/host: 163 passed; ruff, format, mypy clean. Mutants (4, all killed): break `<=` -> `==` (partial test); `<= capacity` dropped (truncated regrow test); platform check dropped (refusal `platform`); `except OSError` -> `ValueError` (unlink test).
+- **Host red/green:** `.tmp/tree-probe/probe_v2.py` (real `WindowsJob`, Git Bash 40-fork burst, assign/resume/drain), 20 runs each: installed v1 7 of 20 "job witness collection failed" from "incomplete job member snapshot"; v2 0 of 20.
+- **Live check pending:** a long Claude worker turn must end without `tree_unverified`.
+
 ### Research evidence
 
 | Question | Answer | Source | Kind |
@@ -102,6 +111,7 @@ Job handle provably closed when the launcher is gone (from the code): `CreateJob
 | Reaped pid | `OpenProcess` returns NULL, last error 87 | MS Learn OpenProcess (pre-mortem s1) | documented (secondary) + v9 double |
 | Job handle closable by anyone else | No: `CreateJobObjectW(None, None)` unnamed, NULL attributes (not inheritable); no `DuplicateHandle`/`OpenJobObject` in `tools/agent-workflow` | code inspection (o-tree Step 0, grep) | code |
 | Live race reproduces on the host | Yes, 1 of 3 concurrent-burst runs on HEAD | v9 real test | experiment |
+| Can a successful list be shorter than `assigned`? | Yes: `(True, 0, 10, 9, 51)` under a Git Bash fork burst | `.tmp/tree-probe/probe_snapshot.py` | experiment |
 | Step 0 unknowns 1-3 (ActiveProcesses drop timing, IsProcessInJob on zombies, nested jobs) | not resolved from primary docs; design does not depend on 1-2 (witnesses still awaited; non-member is skipped), 3: nested jobs count in the parent job | not_run (primary-doc read), PM | assumption, labelled |
 
 ### Configuration audit
@@ -113,6 +123,7 @@ Job handle provably closed when the launcher is gone (from the code): `CreateJob
 | `TREE_RECEIPT_SCHEMA` | `agy-tree-owner/1` from `OwnedTree.record` | artifact-bound | v9 refusal `schema` |
 | `RECOVERABLE_RECEIPT_STATES` | states `record()` writes before `closed` | artifact-bound | v9 refusal `state=closed` |
 | backend `claude` only for `recover-tree` | native rows hold an ACL lease (Q2) | safety-bound | v9 refusal `backend` |
+| receipt `platform` == `sys.platform` | host-local process probes | safety-bound | v9 refusal `platform` |
 | No new user/deployment value | timeouts and poll stay profile values | n/a | existing suites |
 
 `not_run`: Windows manual CI dispatch (with the nlink fix); Ubuntu CI on push; primary-doc reads of the three Step 0 unknowns.

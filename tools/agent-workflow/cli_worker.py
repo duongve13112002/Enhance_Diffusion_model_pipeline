@@ -1291,6 +1291,8 @@ def recover_tree(name: str) -> int:
         if (
             not isinstance(body, dict)
             or body.get("schema") != TREE_RECEIPT_SCHEMA
+            # Process-state probes above are host-local: a receipt from another platform binds nothing here.
+            or body.get("platform") != sys.platform
             or body.get("worker") != entry.get("session_id")
             or body.get("host_pid") != launcher_pid
             or body.get("pid") != worker_pid
@@ -1309,7 +1311,11 @@ def recover_tree(name: str) -> int:
         for key in (*PROCESS_KEYS, "tree_owner", "tree_unverified", "tree_stop_error"):
             entry.pop(key, None)
         save(data)
-    receipt.unlink()
+    try:
+        receipt.unlink()
+    except OSError as exc:
+        # The row is already released; a stale receipt is inert because the row no longer names it.
+        print(f"warning: recovered {name} but could not remove {receipt}: {exc}", file=sys.stderr)
     print(
         f"worker {name}: owned tree released on gone launcher and worker identities; retire it next"
     )

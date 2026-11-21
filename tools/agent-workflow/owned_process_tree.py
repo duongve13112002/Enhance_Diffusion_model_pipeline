@@ -290,8 +290,11 @@ class WindowsJob:
         Members can join between sizing and the query. Only kernel evidence that
         more ids exist (ERROR_MORE_DATA, or more assigned than the buffer holds)
         regrows the buffer, geometrically, so the loop is bounded by the real
-        member count and the Win32 buffer-length check; any other failure or an
-        inconsistent list stays fatal.
+        member count and the Win32 buffer-length check. A successful list shorter
+        than `assigned` while the buffer was large enough is a member counted but
+        not listable (being created or torn down; host experiment, TREE-FIX task):
+        the listed ids are retained and kernel accounting still decides exit. Any
+        other failure, or more ids than assigned or than the buffer, stays fatal.
         """
         with self.locked(deadline):
             capacity = max(1, self.active(), len(self.members))
@@ -313,7 +316,7 @@ class WindowsJob:
                     self.handle, JOB_PROCESS_LIST, ctypes.byref(info), ctypes.sizeof(info), None
                 )
                 error = 0 if ok else self.kernel.GetLastError()
-                if ok and info.count == info.assigned and info.count <= capacity:
+                if ok and info.count <= info.assigned <= capacity:
                     break
                 more = (not ok and error == ERROR_MORE_DATA) or (
                     ok and info.assigned > capacity and info.count <= capacity

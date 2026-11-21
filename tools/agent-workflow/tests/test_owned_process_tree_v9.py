@@ -103,6 +103,17 @@ def test_truncated_success_regrows_geometrically(monkeypatch):
         job.close()
 
 
+def test_counted_but_unlisted_member_is_a_valid_partial_snapshot(monkeypatch):
+    # Host experiment (TREE-FIX task): success with count < assigned although the buffer fit.
+    job = tree.WindowsJob(KernelDouble([]))
+    calls, retained = snapshot_kernel(monkeypatch, job, [(1, 0, 1, [])])
+    try:
+        job.capture()
+        assert calls == [1] and retained == []
+    finally:
+        job.close()
+
+
 @pytest.mark.parametrize("reply", [(0, 5, 0, []), (0, 233, 9, [])])  # 233: not ERROR_MORE_DATA
 def test_other_list_query_failures_stay_fatal(monkeypatch, reply):
     job = tree.WindowsJob(KernelDouble([]))
@@ -182,7 +193,7 @@ def recovery_world(tmp_path, monkeypatch, *, launcher="gone", worker="gone", **r
         "worker": "sess",
         "pid": 13156,
         "created": 2.0,
-        "platform": "win32",
+        "platform": sys.platform,
         "state": "exit-unverified",
     }
     body.update(receipt_change)
@@ -235,6 +246,7 @@ def test_recover_tree_releases_the_slot_only_on_gone_identities_and_a_bound_rece
         {"pid": 1},
         {"state": "closed"},
         {"schema": "other/1"},
+        {"platform": "other-os"},
         {"backend": "codex"},
         {"legacy": True},
         {"no_receipt": True},
@@ -243,7 +255,7 @@ def test_recover_tree_releases_the_slot_only_on_gone_identities_and_a_bound_rece
 def test_recover_tree_refuses_without_mechanical_evidence(tmp_path, monkeypatch, change):
     states = {key: change[key] for key in ("launcher", "worker") if key in change}
     receipt_change = {
-        k: v for k, v in change.items() if k in {"host_pid", "pid", "state", "schema"}
+        k: v for k, v in change.items() if k in {"host_pid", "pid", "state", "schema", "platform"}
     }
     if "worker_session" in change:
         receipt_change["worker"] = change["worker_session"]
@@ -268,6 +280,20 @@ def test_recover_tree_refuses_a_receipt_outside_the_job_directory(tmp_path, monk
     with pytest.raises(SystemExit, match="outside the job directory"):
         cw.recover_tree("w")
     assert not saved and outside.exists()
+
+
+def test_recover_tree_releases_the_row_even_when_the_receipt_cannot_be_removed(
+    tmp_path, monkeypatch, capsys
+):
+    _entry, receipt, saved = recovery_world(tmp_path, monkeypatch)
+
+    def refuse(self, *a, **k):
+        raise PermissionError("held open")
+
+    monkeypatch.setattr(type(receipt), "unlink", refuse)
+    assert cw.recover_tree("w") == 0
+    assert "tree_unverified" not in saved[-1]["w"] and receipt.exists()
+    assert "could not remove" in capsys.readouterr().err
 
 
 def test_recover_tree_on_a_verified_row_changes_nothing(tmp_path, monkeypatch):
