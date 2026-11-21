@@ -24,7 +24,8 @@ S19 | Relay every worker finding in full, conflicts with decisions first; check 
 S20 | Each own mistake gets a line with its prevention rule or gate | 2026-10-17 (verbatim: archive) | memory pm-mistake-log
 S21 | Scout audit for forgotten plan items once per wave and before a long away | 2026-10-28, 10-30 "thường xuyên kiểm tra plan" | `audit_brief.md`
 S22 | Audit: Haiku 5.5 high `scout`, read-only; daily while active, before GPU rounds; PM verifies "not met" | 2026-10-29 (verbatim: archive) | `audit_brief.md`, `audit_extract.py`
-S23 | Config everything: no source constant for a limit, window, provider or model; an absent key is refused | decisions 315, 457 | config sweep tests; G3 `test_src_no_literal_tables.py`S24 | Lean live files within their character budgets; repo text English, replies to the user in Vietnamese | decisions 165, 263 | `doc_budgets.json` via `session_context.py`
+S23 | Config everything: no source constant for a limit, window, provider or model; an absent key is refused | decisions 315, 457 | config sweep tests; G3 `test_src_no_literal_tables.py`
+S24 | Lean live files within their character budgets; repo text English, replies to the user in Vietnamese | decisions 165, 263 | `doc_budgets.json` via `session_context.py`
 S25 | Facts from the store or the run record, never from memory; references 0 = pipeline bug | 2026-10-18 "bạn lại làm sai requirement và quên những gì đã disscuss" | G1 `preflight_check.py` `references_zero`
 S26 | Supervisor every 45 min while work is active, never 120 | memory supervisor-cadence-45 | `pm_invariants.py`
 S27 | No hardcode to pass, nor as checker: anything that may vary = config or model; no per-language rules | decision 589, 2026-11-07 | language table ratchet
