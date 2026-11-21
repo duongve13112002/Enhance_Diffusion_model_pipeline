@@ -25,6 +25,7 @@ from image_correction.correction_pipeline import CorrectionPipelineResult, Pipel
 from image_correction.editor_contracts import ReferenceSupport
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.references import BindingStrength
+from tests.support.store_transfer import fixture_store_policy
 from tests.unit.test_auto_reference_stage import _references
 from tests.unit.test_auto_references import (
     _allocate,
@@ -617,6 +618,8 @@ def test_enabled_auto_two_object_chain_real_scoped_allocation(
             horizon=NOW,
             selected_edit_ids=frozenset(scope.edit_ids),
             selected_reference_ids=frozenset(scope.reference_ids),
+            # The store fixtures carry the labelled-reader stamp (tests.support.store_transfer).
+            transfer_reader_policy=fixture_store_policy(),
         )
         # Explicit labelled authority seam. Real-registry rights/carrier tests run separately.
         prepared = replace(prepared, use=cast(Any, object()))

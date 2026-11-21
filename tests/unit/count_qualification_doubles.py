@@ -247,10 +247,13 @@ def write_case_images(root: Path, cases: list[dict[str, Any]]) -> dict[str, tupl
     return truth
 
 
-def label(text: str, kind: str, expected: int) -> dict[str, Any]:
-    """One registered claim label of a ``/3`` set (test-only)."""
+def label(text: str, kind: str, expected: int, noun: str) -> dict[str, Any]:
+    """One registered claim label of a ``/3`` set (test-only, labelled example data).
 
-    return {"text": text, "kind": kind, "expected_total": expected}
+    ``noun`` is the declared ``noun_quote`` (decision 637); every caller states it.
+    """
+
+    return {"text": text, "kind": kind, "expected_total": expected, "noun_quote": noun}
 
 
 def cups_case(index: int, *, source: int = 2, candidate: int = 3) -> dict[str, Any]:
@@ -260,10 +263,10 @@ def cups_case(index: int, *, source: int = 2, candidate: int = 3) -> dict[str, A
     """
 
     totals = (candidate - 1, candidate, candidate + 1)
-    claims = [label(f"{total} cups", "total", total) for total in totals]
+    claims = [label(f"{total} cups", "total", total, "cups") for total in totals]
     for total in (candidate, candidate + 1):
         if total - source > 0:
-            claims.append(label(f"add {total - source} more cups", "relative", total))
+            claims.append(label(f"add {total - source} more cups", "relative", total, "cups"))
     return {
         "case_id": f"case-{index:03d}",
         "language": "en",

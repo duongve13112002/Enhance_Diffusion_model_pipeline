@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import fields, make_dataclass, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from test_reference_pipeline import _bundle
@@ -20,11 +21,13 @@ from test_support_assembly import (
 )
 
 from image_correction.audit_plan import AuditPlanValidationContext
+from image_correction.config import load_runtime_settings
 from image_correction.correction_jobs import CorrectionArtifactKind
 from image_correction.correction_pipeline import SupportStatus
 from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.editor_contracts import ReferenceSupport
 from image_correction.evaluation_replay import PlannerEvidenceSource, ReviewedPlanProvenance
+from image_correction.model_text_contract import StoreTransferSetupError
 from image_correction.reference_bundles import FrozenReferenceBundle, _digest
 from image_correction.references import BindingDecision, ReferenceBinding
 from image_correction.reviewed_authorizations import (
@@ -41,6 +44,9 @@ from image_correction.support_assembly import (
 )
 from image_correction.visual_composition import ReviewedVisualContext
 from tests.registry_authority_fixtures import review_bundle
+from tests.support.store_transfer import judge_reader_resolved_test_only
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def _bind(store, authorization, raw):
@@ -356,7 +362,7 @@ def test_approved_region_sets_must_equal_reviewed_plan(kind):
         registry.resolve_authority(authorization)
 
 
-def _reference_probe():
+def _reference_probe(*, real_profile=False):
     support = _request(
         reference=True, capabilities=_capabilities(references=ReferenceSupport.MULTIPLE)
     )
@@ -413,7 +419,26 @@ def _reference_probe():
             "bundle_sha256": draft.canonical_sha256,
         }
     )
-    return _stored_review_probe(support, frozen_references=frozen)
+    # The frozen binding carries a labelled-reader stamp; the runtime must expect that reader.
+    # ``real_profile`` keeps the committed dev.yaml (reader off), which must refuse the stamp.
+    resolved = (
+        load_runtime_settings("configs/dev.yaml", ROOT)
+        if real_profile
+        else judge_reader_resolved_test_only()
+    )
+    return _stored_review_probe(support, frozen_references=frozen, resolved=resolved)
+
+
+def test_the_committed_profile_refuses_the_labelled_reader_stamp():
+    # Decision 638 X01 reader fix: the unchanged profile keeps the store-reader gate closed.
+    # With a resolved profile the registry already binds the review bundle, so it refuses there.
+    with pytest.raises(
+        ReviewedAuthorizationError, match=r"^stored request/review binding changed$"
+    ) as error:
+        _reference_probe(real_profile=True)
+    cause = error.value.__cause__
+    assert isinstance(cause, StoreTransferSetupError)
+    assert str(cause) == "store_transfer_reader_policy_stale: explicit re-stamp required"
 
 
 _REFERENCE_FIELDS = {

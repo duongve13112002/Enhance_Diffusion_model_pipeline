@@ -221,6 +221,9 @@ class CaseSpec(_Model):
 
     language: StrictStr
     entity: Noun
+    # Decision 637: the plan author's declared quote of the thing every claim counts. Required;
+    # never derived from ``entity`` or from the ``{noun}`` slot (each claim must quote it once).
+    noun_quote: Noun
     numerals: Literal["digits", "words"]
     claim_numerals: tuple[ClaimNumeral, ...] | None = None
     claim_kinds: Annotated[tuple[Kind, ...], Field(min_length=1, max_length=2)]
@@ -467,7 +470,16 @@ def check_claims_readable(plan: Plan) -> None:
             case.spec, plan.claim_forms, case.source.planned_count, case.candidate.planned_count
         )
         for item in ladder:
-            label = ClaimLabel(text=item.text, kind=item.kind, expected_total=item.expected_total)
+            try:
+                label = ClaimLabel(
+                    text=item.text,
+                    kind=item.kind,
+                    expected_total=item.expected_total,
+                    noun_quote=case.spec.noun_quote,
+                )
+            except ValueError as error:
+                problems.append(f"{case.case_id}: {error}")
+                continue
             try:
                 registered_label(label, case.spec.entity, case.source.planned_count)
             except ValueError as error:
@@ -1466,7 +1478,12 @@ def build_set(
         source_count = confirmed.counts[case.source.image_id]
         candidate_count = confirmed.counts[case.candidate.image_id]
         claims = [
-            {"text": item.text, "kind": item.kind, "expected_total": item.expected_total}
+            {
+                "text": item.text,
+                "kind": item.kind,
+                "expected_total": item.expected_total,
+                "noun_quote": case.spec.noun_quote,
+            }
             for item in claim_ladder(case.spec, plan.claim_forms, source_count, candidate_count)
         ]
         if not claims:

@@ -110,6 +110,7 @@ def _total_trial(expected: int, true: int, alternatives: tuple[int, ...]) -> Tri
         true_total=true,
         source_total=0,
         candidate_sha256="a" * 64,
+        noun="cups",
         candidate_alternatives=alternatives,
     )
 
@@ -128,6 +129,7 @@ def _relative_trial(
         true_total=true,
         source_total=source,
         candidate_sha256="a" * 64,
+        noun="cups",
         source_alternatives=sources,
         candidate_alternatives=candidates,
     )

@@ -170,7 +170,8 @@ def _set_document(registered: CountVerifierSet) -> dict[str, Any]:
         (lambda doc: doc["cases"].pop(), "not built from the report's set"),
         (
             lambda doc: doc["cases"][1]["claims"].__setitem__(
-                1, {"text": "three cups", "kind": "total", "expected_total": 3}
+                1,
+                {"text": "three cups", "kind": "total", "expected_total": 3, "noun_quote": "cups"},
             ),
             "not built from the report's set",
         ),

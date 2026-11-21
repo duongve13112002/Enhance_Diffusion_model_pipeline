@@ -70,6 +70,7 @@ from image_correction.generation_registry import GeminiGeneratorSettings
 from tests.support.audit_a1_history import retired_a1_payload
 from tests.support.cloud_verifier_stack import relative_unverified
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.repin_638 import pre_638_stack, stack_row
 from tests.support.tracked_configs import tracked_configs
 from tests.support.vl_binding_history import revert_vl_binding_settings
 from tests.unit.claude_fixtures import USD_CALL, escalation_budget, reserve_evaluation
@@ -1576,8 +1577,13 @@ def test_only_retired_a1_fields_moved_the_historical_stack_identity(name: str) -
     settings = STACKS[name]()
     current = settings.model_dump(mode="json", exclude=_GRANTED_ROLES)
     encoded = json.dumps(current, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    # Decision 638: the A1 stack pins froze the eba0ce82 dump; the listed moves alone rebuild it
+    # (order kept) from today's dump, whose digest is the row's ``new``.
+    assert hashlib.sha256(encoded).hexdigest() == stack_row(name, "granted")["new"]
+    branch = pre_638_stack(current, name, "granted")
+    encoded = json.dumps(branch, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     assert hashlib.sha256(encoded).hexdigest() == _A1_STACK_PINS[name]["current"]
-    dump = json.dumps(retired_a1_payload(current), ensure_ascii=False, separators=(",", ":"))
+    dump = json.dumps(retired_a1_payload(branch), ensure_ascii=False, separators=(",", ":"))
 
     assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == RESOLVED_STACK_SHA256[name]
 
@@ -1678,10 +1684,10 @@ def test_the_untrusted_ledger_block_alone_moved_each_stack_pin(name: str) -> Non
         "knowledge": {"image_channel": True, "index": {"transfer_reader"}},
     }
     # Decision 560: the committed embedding binding is put back to the 0.6B one as well.
+    # Decision 638: the moves after the A1 tree are undone first (order kept).
+    current = revert_vl_binding_settings(STACKS[name]()).model_dump(mode="json", exclude=exclude)
     dump = json.dumps(
-        retired_a1_payload(
-            revert_vl_binding_settings(STACKS[name]()).model_dump(mode="json", exclude=exclude)
-        ),
+        retired_a1_payload(pre_638_stack(current, name, "untrusted")),
         ensure_ascii=False,
         separators=(",", ":"),
     )

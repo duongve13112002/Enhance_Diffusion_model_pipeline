@@ -294,7 +294,13 @@ def make_cases() -> list[dict[str, Any]]:
             language=language,
             claims=[
                 *(
-                    {"text": f"{total} {entity}", "kind": "total", "expected_total": total}
+                    {
+                        "text": f"{total} {entity}",
+                        "kind": "total",
+                        "expected_total": total,
+                        # Labelled test data: the declared noun is stated per claim.
+                        "noun_quote": entity,
+                    }
                     for total in (count - 1, count, count + 1)
                 ),
                 *(
@@ -302,6 +308,7 @@ def make_cases() -> list[dict[str, Any]]:
                         "text": CHANGE_TEXT[language].format(change=total - source, entity=entity),
                         "kind": "relative",
                         "expected_total": total,
+                        "noun_quote": entity,
                     }
                     for total in (count, count + 1)
                     if total > source

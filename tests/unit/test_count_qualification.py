@@ -222,9 +222,9 @@ def test_the_registered_example_carries_every_claim_label_as_registered() -> Non
     ("claim", "message"),
     [
         # A claim that does not quote the case's entity is not a claim about it.
-        (label("3 plates", "total", 3), "does not quote the entity"),
+        (label("3 plates", "total", 3, "plates"), "does not quote the entity"),
         # A relative claim never names the SOURCE total itself.
-        (label("add 0 more cups", "relative", 2), "other than it"),
+        (label("add 0 more cups", "relative", 2, "cups"), "other than it"),
         # A plain text among labels is a mixed case.
         ("3 cups more", "all texts or all labelled"),
     ],
@@ -252,17 +252,17 @@ def test_a_plain_text_set_is_refused_because_no_grammar_reads_its_claims() -> No
     [
         (
             [
-                label("2 cups", "total", 2),
-                label("3 cups", "total", 3),
-                label("add one more to the cups", "relative", 3),
-                label("add two more cups", "relative", 4),
+                label("2 cups", "total", 2, "cups"),
+                label("3 cups", "total", 3, "cups"),
+                label("add one more to the cups", "relative", 3, "cups"),
+                label("add two more cups", "relative", 4, "cups"),
             ],
             "total claims miss",
         ),
         (
             [
-                *(label(f"{n} cups", "total", n) for n in (2, 3, 4)),
-                label("add one more to the cups", "relative", 3),
+                *(label(f"{n} cups", "total", n, "cups") for n in (2, 3, 4)),
+                label("add one more to the cups", "relative", 3, "cups"),
             ],
             "relative claims miss",
         ),
@@ -724,7 +724,7 @@ def test_a_row_attests_only_a_satisfied_typed_reading_of_its_own_total(
     else:
         assume(expected > source)
         claim = f"add {expected - source} more cups"
-    trial = Trial("c", 0, "en", "cups", claim, kind, expected, true_total, source, "f" * 64)
+    trial = Trial("c", 0, "en", "cups", claim, kind, expected, true_total, source, "f" * 64, "cups")
     # The registered label is the checked reading (no word of the claim is read).
     checked = trial.reading
     if kind == "total":
@@ -768,6 +768,7 @@ def _row(kind: str, case: int, positive: bool, false: bool, failed: bool) -> Tri
         index=0,
         language="en",
         claim="3 cups",
+        noun_quote="cups",
         kind=kind,  # type: ignore[arg-type]
         expected_total=3 if positive else 4,
         true_total=3,
@@ -1317,6 +1318,7 @@ def _longest_row(answered: bool) -> dict[str, Any]:
         "index": 15,
         "language": "",
         "claim": "",
+        "noun_quote": "",
         "kind": "relative",
         "expected_total": 999,
         "true_total": 999,

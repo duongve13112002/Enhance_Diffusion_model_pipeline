@@ -2,9 +2,10 @@
 # Exact multilingual and confusable fixture text is intentional.
 """T-LANG-MODEL-FIRST S2: wire-v8, prompt V23, merged template v02, profile key and callers.
 
-``language_fields.mode: off`` is the shipped protocol byte for byte (prompt V22, wire-v7, merged
-template ``merged_vlm_v03``); ``required`` is the only mode that renders the new fields. The profile
-key is required in every shipped profile, refused when inconsistent, and proven by its report.
+``language_fields.mode: off`` renders merged template ``merged_vlm_v11`` (wire-v13 since
+``eba0ce82``); ``required`` (``merged_vlm_v12``) is the only mode that renders the new fields.
+The profile key is required in every shipped profile, refused when inconsistent, and proven by
+its report.
 """
 
 from __future__ import annotations
@@ -211,10 +212,12 @@ def merged(**kwargs: Any) -> Any:
 
 def test_merged_template_is_v01_under_off_and_v02_under_required() -> None:
     off, on = render_merged_request(merged()), render_merged_request(merged(language_fields=True))
-    assert off.prompt_revision == MERGED_VLM_TEMPLATE_ID == "merged_vlm_v03"
-    assert on.prompt_revision == MERGED_VLM_TEMPLATE_ID_V2 == "merged_vlm_v06"
-    assert "requirement-planner-wire-v7" in off.system_text
-    assert "requirement-planner-wire-v12" in on.system_text
+    # Decision-638 re-pin: eba0ce82 (decisions 628-633) moved v03/v06 to v09/v10 and both modes
+    # to planner wire v13; ae6a52c2 (decision 628) moved them to v11/v12. The mode split stays.
+    assert off.prompt_revision == MERGED_VLM_TEMPLATE_ID == "merged_vlm_v11"
+    assert on.prompt_revision == MERGED_VLM_TEMPLATE_ID_V2 == "merged_vlm_v12"
+    assert "requirement-planner-wire-v13" in off.system_text
+    assert "requirement-planner-wire-v13" in on.system_text
     assert "relation_anchor" in on.system_text and "relation_anchor" not in off.system_text
     assert "count_noun_quote" in on.system_text and "count_noun_quote" not in off.system_text
     assert "negation_quote" in on.system_text and "negation_quote" not in off.system_text

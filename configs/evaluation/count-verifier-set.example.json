@@ -13,11 +13,11 @@
       "candidate_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "candidate_count": 3,
       "claims": [
-        {"text": "2 cups", "kind": "total", "expected_total": 2},
-        {"text": "3 cups", "kind": "total", "expected_total": 3},
-        {"text": "4 cups", "kind": "total", "expected_total": 4},
-        {"text": "add one more to the cups", "kind": "relative", "expected_total": 3},
-        {"text": "add two more cups", "kind": "relative", "expected_total": 4}
+        {"text": "2 cups", "kind": "total", "expected_total": 2, "noun_quote": "cups"},
+        {"text": "3 cups", "kind": "total", "expected_total": 3, "noun_quote": "cups"},
+        {"text": "4 cups", "kind": "total", "expected_total": 4, "noun_quote": "cups"},
+        {"text": "add one more to the cups", "kind": "relative", "expected_total": 3, "noun_quote": "cups"},
+        {"text": "add two more cups", "kind": "relative", "expected_total": 4, "noun_quote": "cups"}
       ]
     },
     {
@@ -31,9 +31,9 @@
       "candidate_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "candidate_count": 3,
       "claims": [
-        {"text": "2 Tassen", "kind": "total", "expected_total": 2},
-        {"text": "3 Tassen", "kind": "total", "expected_total": 3},
-        {"text": "4 Tassen", "kind": "total", "expected_total": 4}
+        {"text": "2 Tassen", "kind": "total", "expected_total": 2, "noun_quote": "Tassen"},
+        {"text": "3 Tassen", "kind": "total", "expected_total": 3, "noun_quote": "Tassen"},
+        {"text": "4 Tassen", "kind": "total", "expected_total": 4, "noun_quote": "Tassen"}
       ]
     },
     {
@@ -47,7 +47,7 @@
       "candidate_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "candidate_count": 0,
       "claims": [
-        {"text": "loại bỏ 2 cốc", "kind": "relative", "expected_total": 1}
+        {"text": "loại bỏ 2 cốc", "kind": "relative", "expected_total": 1, "noun_quote": "cốc"}
       ]
     },
     {
@@ -61,9 +61,9 @@
       "candidate_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "candidate_count": 4,
       "claims": [
-        {"text": "añade 1 tazas más", "kind": "relative", "expected_total": 3},
-        {"text": "añade 2 tazas más", "kind": "relative", "expected_total": 4},
-        {"text": "añade 3 tazas más", "kind": "relative", "expected_total": 5}
+        {"text": "añade 1 tazas más", "kind": "relative", "expected_total": 3, "noun_quote": "tazas"},
+        {"text": "añade 2 tazas más", "kind": "relative", "expected_total": 4, "noun_quote": "tazas"},
+        {"text": "añade 3 tazas más", "kind": "relative", "expected_total": 5, "noun_quote": "tazas"}
       ]
     }
   ]

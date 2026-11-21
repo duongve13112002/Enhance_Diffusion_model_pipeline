@@ -129,10 +129,11 @@ def minted_noun(prompt: str, payload: dict[str, Any]) -> tuple[str, ...]:
 
 
 def test_the_intent_contract_has_distinct_required_and_base_templates() -> None:
-    assert MERGED_VLM_TEMPLATE_ID_V2 == "merged_vlm_v10"
-    assert MERGED_VLM_TEMPLATE_ID == "merged_vlm_v09"
-    assert template_identity("merged_vlm_v10") == (
-        "merged_vlm_v10",
+    # Decision-638 re-pin: ae6a52c2 (decision 628) moved v09/v10 to v11/v12; both retire.
+    assert MERGED_VLM_TEMPLATE_ID_V2 == "merged_vlm_v12"
+    assert MERGED_VLM_TEMPLATE_ID == "merged_vlm_v11"
+    assert template_identity("merged_vlm_v12") == (
+        "merged_vlm_v12",
         MERGED_VLM_TEMPLATE_SHA256_V2,
     )
     assert merged_template_sha256(False) != MERGED_VLM_TEMPLATE_SHA256_V2
@@ -143,6 +144,8 @@ def test_the_intent_contract_has_distinct_required_and_base_templates() -> None:
         "merged_vlm_v06",
         "merged_vlm_v07",
         "merged_vlm_v08",
+        "merged_vlm_v09",
+        "merged_vlm_v10",
     ):
         with pytest.raises(ValueError, match="unknown"):
             template_identity(retired)

@@ -39,12 +39,18 @@ from tests.support.tracked_configs import copy_tracked_tree
 _SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 
 
-def registered(item: Any, entity: str, source: int) -> tuple[str, int]:
-    """The kind and total a ladder item registers as a /3 label (structure only, no grammar)."""
+def registered(item: Any, spec: Any, source: int) -> tuple[str, int]:
+    """The kind and total a ladder item registers as a /3 label (structure only, no grammar),
+    with the case's plan-authored noun quote (decision 637)."""
 
     return registered_label(
-        ClaimLabel(text=item.text, kind=item.kind, expected_total=item.expected_total),
-        entity,
+        ClaimLabel(
+            text=item.text,
+            kind=item.kind,
+            expected_total=item.expected_total,
+            noun_quote=spec.noun_quote,
+        ),
+        spec.entity,
         source,
     )
 
@@ -323,7 +329,7 @@ def test_languages_and_claim_kinds_are_covered_and_every_claim_reads() -> None:
         )
         assert [item.text for item in ladder] == list(case.spec.claims)
         for item in ladder:
-            kind, _ = registered(item, case.spec.entity, case.source.planned_count)
+            kind, _ = registered(item, case.spec, case.source.planned_count)
             kinds.add(kind)
     assert kinds == {"total", "relative"}
     gen.check_claims_readable(plan)
@@ -454,8 +460,10 @@ def test_a_total_claim_needs_a_language_with_a_total_form() -> None:
 
 def test_a_claim_that_does_not_quote_its_entity_is_caught_by_the_label_check() -> None:
     document = example_document()
-    # A suffix glued to the noun makes the entity no whole-word quote of the claim.
-    document["claim_forms"]["en"]["total"] = "{n} {noun}ish"
+    # A combining mark glued to the noun composes under NFC ("cups" + U+0301 reads "cupś"), so
+    # the entity is no exact-NFC quote of the claim (binding has no word-edge rule, so a plain
+    # suffix such as "cupsish" still quotes "cups").
+    document["claim_forms"]["en"]["total"] = "{n} {noun}́"
     new_forms = {
         name: gen.ClaimForm.model_validate(form) for name, form in document["claim_forms"].items()
     }
@@ -498,6 +506,8 @@ def _spec(**changes: Any) -> Any:
     values: dict[str, Any] = {
         "language": "en",
         "entity": "cups",
+        # Test-only plan data: the author's noun quote (a caller changing entity states its own).
+        "noun_quote": "cups",
         "numerals": "digits",
         "claim_kinds": ["total", "relative"],
         "claims": ["x"],
@@ -650,24 +660,25 @@ def test_every_ladder_claim_reads_back_as_the_ladder_intends(
     spec = _spec(
         language=language,
         entity=_NOUNS[language],
+        noun_quote=_NOUNS[language],
         numerals="words" if words and language == "en" else "digits",
     )
     for item in gen.claim_ladder(
         _model_numerals(spec, source, candidate), forms(), source, candidate
     ):
-        assert registered(item, spec.entity, source) == (item.kind, item.expected_total)
+        assert registered(item, spec, source) == (item.kind, item.expected_total)
         if item.kind == "relative":
             assert item.expected_total != source
 
 
 @given(candidate=st.integers(0, 40), source=st.integers(1, 40))
 def test_japanese_ladder_is_relative_only_and_readable(candidate: int, source: int) -> None:
-    spec = _spec(language="ja", entity="コップ", claim_kinds=["relative"])
+    spec = _spec(language="ja", entity="コップ", noun_quote="コップ", claim_kinds=["relative"])
     for item in gen.claim_ladder(
         _model_numerals(spec, source, candidate), forms(), source, candidate
     ):
         assert item.kind == "relative"
-        assert registered(item, spec.entity, source) == ("relative", item.expected_total)
+        assert registered(item, spec, source) == ("relative", item.expected_total)
 
 
 # Counts typed by the user ---------------------------------------------------------------------
@@ -2203,7 +2214,7 @@ def test_every_ladder_claim_registers_as_the_ladder_intends(
     for item in gen.claim_ladder(
         _model_numerals(spec, source, candidate), forms(), source, candidate
     ):
-        assert registered(item, spec.entity, source) == (item.kind, item.expected_total)
+        assert registered(item, spec, source) == (item.kind, item.expected_total)
 
 
 def test_every_claim_of_the_example_plan_quotes_its_case_entity() -> None:

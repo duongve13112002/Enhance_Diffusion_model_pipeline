@@ -16,6 +16,7 @@ from tests.config_factories import make_editor_process_config
 from tests.support.audit_a1_history import retired_a1_payload
 from tests.support.hardcode_profile_history import without_worker_memory_poll
 from tests.support.qualification_migration import without_store_transfer_reader
+from tests.support.repin_638 import pre_638, repin_row
 from tests.unit.test_editor_process import FixtureProcess
 from tests.unit.test_vlm_provider_neutral import composition
 
@@ -36,8 +37,14 @@ def test_only_the_explicit_worker_cadence_changes_the_profile_pin(row: dict[str,
     current = runtime_settings_identity_payload(settings)
     table = "profiles" if row["table"] == "EXPECTED_PROFILE_DIGESTS" else "compositions"
     resolved = type("Resolved", (), {"settings": settings})()
-    assert runtime_config_sha256(resolved) == _A1_IDENTITIES[table][row["key"]]["current"]
-    historical = without_store_transfer_reader(retired_a1_payload(current))
+    # Decision 638: the A1 table pins the eba0ce82 tree; the listed moves alone rebuild it.
+    assert runtime_config_sha256(resolved) == repin_row("a1", row["key"])["new"]
+    branch = pre_638(current, "a1", row["key"])
+    encoded = json.dumps(
+        branch, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode()
+    assert hashlib.sha256(encoded).hexdigest() == _A1_IDENTITIES[table][row["key"]]["current"]
+    historical = without_store_transfer_reader(retired_a1_payload(branch))
     encoded = json.dumps(
         historical, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
     ).encode()

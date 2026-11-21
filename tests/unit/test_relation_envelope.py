@@ -188,6 +188,8 @@ from image_correction.wp8_evaluation import (
     validate_plan_decision,
 )
 from tests.registry_authority_fixtures import review_registry
+from tests.support.repin_638 import FIXTURE as REPIN_638
+from tests.support.repin_638 import pre_638_authorization
 from tests.support.reviewed_fork_profile import affirmative_items
 from tests.support.tracked_configs import copy_tracked_tree, tracked_configs
 from tests.unit import test_support_preview as plural_fixtures
@@ -1615,17 +1617,18 @@ def test_v2_and_v3_authorization_codec(tmp_path: Path) -> None:
 def test_legacy_authorization_bytes_are_unchanged_by_the_reader_stamp(tmp_path: Path) -> None:
     # Golden: these digests were computed by the encoder before the reader stamp existed (the
     # commit that added `second_reader_ledger_sha256` to the approval), over the same fixtures.
+    # Decision 638: both pins predate the two cd343b60 support leaves; deleting exactly those
+    # (values checked) and re-encoding canonically reproduces them from today's bytes.
     plain = encode_reviewed_execution_authorization(
         _authorization(tmp_path / "plain", relation=False)
     )
-    assert (
-        hashlib.sha256(plain).hexdigest()
-        == "d93ab48cca6e14aa57d65f12d76773f83212525544712fc76c44ada1421dc326"
-    )
+    (row,) = (item for item in REPIN_638["authorizations"] if item["name"] == "relation-plain")
+    assert hashlib.sha256(plain).hexdigest() == row["new"]
+    assert hashlib.sha256(pre_638_authorization(plain)).hexdigest() == row["old"]
     related = _authorization(tmp_path / "related", relation=True)
     legacy = encode_reviewed_execution_authorization(related)
     assert (
-        hashlib.sha256(legacy).hexdigest()
+        hashlib.sha256(pre_638_authorization(legacy)).hexdigest()
         == "50af0134637c5bd0db5e406231d27e6e1e8406ddc94e68ff033d3b3680cb3e3f"
     )
     assert b"second_reader_ledger_sha256" not in legacy

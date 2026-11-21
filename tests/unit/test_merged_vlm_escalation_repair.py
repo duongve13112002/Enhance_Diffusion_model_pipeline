@@ -100,8 +100,31 @@ def test_the_repair_template_has_its_own_id_and_digest_and_the_base_template_doe
         hashlib.sha256(f"{MERGED_VLM_REPAIR_TEMPLATE_ID}\0{REPAIR_RULES}".encode()).hexdigest()
         == MERGED_VLM_REPAIR_TEMPLATE_SHA256
     )
-    assert contract.MERGED_VLM_TEMPLATE_SHA256 == BASE_TEMPLATE_SHA256
-    assert contract.MERGED_VLM_TEMPLATE_ID == "merged_vlm_v09"
+    # Re-pin (decision 638): the frozen A1 projection names v09 (``eba0ce82``). ``ae6a52c2``
+    # (decision 628, integrated merged-schema repair) moved exactly the template id v09 -> v11
+    # and appended the two schema-projection parts to the fingerprint. Undoing exactly those
+    # moves on today's parts must reproduce the frozen digest; each undo alone must not.
+    parts = [
+        contract.MERGED_VLM_TEMPLATE_ID,
+        contract._SYSTEM_WITH_PLAN,
+        contract._SYSTEM_WITHOUT_PLAN,
+        contract.MERGED_PLANNER_WIRE_REVISION,
+        contract._PLANNER_SYSTEM_TEXT,
+        contract._render_illustrations(),
+        contract._PLANNER_SCHEMA_TOKEN,
+        contract._MERGED_PLAN_SCHEMA_PATH,
+    ]
+
+    def digest(items: list[str]) -> str:
+        return hashlib.sha256("\0".join(items).encode()).hexdigest()
+
+    current = "1787fdf4677c558509871d07c45240eda371f595ca9e7c440dbabbd259b65909"
+    assert contract.MERGED_VLM_TEMPLATE_SHA256 == digest(parts) == current
+    assert contract.MERGED_VLM_TEMPLATE_SHA256 != BASE_TEMPLATE_SHA256
+    assert digest(["merged_vlm_v09", *parts[1:6]]) == BASE_TEMPLATE_SHA256
+    assert digest(["merged_vlm_v09", *parts[1:]]) != BASE_TEMPLATE_SHA256
+    assert digest(parts[:6]) != BASE_TEMPLATE_SHA256
+    assert contract.MERGED_VLM_TEMPLATE_ID == "merged_vlm_v11"
 
 
 def test_the_repair_rule_block_forbids_loosening_and_names_no_deployment_choice() -> None:

@@ -77,6 +77,7 @@ from tests.support.qualification_migration import (
     without_fixture_plan,
     without_store_transfer_reader,
 )
+from tests.support.repin_638 import pre_638, repin_row
 from tests.support.vl_binding_history import revert_vl_binding_payload
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.test_claude_escalation import merged
@@ -942,8 +943,12 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     key: str,
 ) -> None:
     settings = composition(key)
-    assert runtime_config_sha256(SimpleNamespace(settings=settings)) == MERGED_DIGESTS[key]
-    restored = retired_a1_payload(runtime_settings_identity_payload(settings))
+    # Decision 638: MERGED_DIGESTS pin the A1 (eba0ce82) tree; the listed moves alone rebuild
+    # that tree's payload from the current one, whose identity is the row's ``new``.
+    assert runtime_config_sha256(SimpleNamespace(settings=settings)) == repin_row("a1", key)["new"]
+    branch = pre_638(runtime_settings_identity_payload(settings), "a1", key)
+    assert canonical_sha256(branch) == MERGED_DIGESTS[key]
+    restored = retired_a1_payload(branch)
     assert canonical_sha256(restored) == _A1_COMPOSITION_IDENTITIES[key]["baseline_serialization"]
     assert (
         _DECLARED_PRE_A1_MERGED_DIGESTS[key] == (_A1_COMPOSITION_IDENTITIES[key]["declared_pre_a1"])
@@ -952,7 +957,7 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     assert canonical_sha256(prior) == _PRE_TRANSFER_MERGED_DIGESTS[key]
 
     # MERGE-VLMN: the config-cleanup A1 grant leaf is the only key on top of the R1 digests.
-    payload = without_fixture_plan(retired_a1_payload(runtime_settings_identity_payload(settings)))
+    payload = without_fixture_plan(retired_a1_payload(branch))
     # T-FOLD-RISKS (decision 562): the fold check (off) is the very last leaf; deleting it
     # reproduces the pins of the tree before the fold-risks merge.
     planner = payload.get("requirement_planner")

@@ -18,8 +18,9 @@ larger total, an unread or unmeasured language set) never attests.
 
 - The set (``count-verifier-set/1``) is the user's: per case a SOURCE and a CANDIDATE image
   with their SHA-256 and true counts, the counted entity text, a language tag and the
-  claims. A ``/3`` set registers each claim's label (kind and expected total) as user data and
-  the entity as a quote of the claim (``ClaimLabel``); a ``/1`` or ``/2`` set carries plain claim
+  claims. A ``/3`` set registers each claim's label (kind, expected total and the declared
+  ``noun_quote`` of the thing counted, decision 637) as user data and the entity as a quote of
+  the claim (``ClaimLabel``); a ``/1`` or ``/2`` set carries plain claim
   texts, which no reader labels any more (the grammar is gone, decisions 576, 577), so it is
   refused until it is re-registered as ``/3``. Scoring never reads a claim by grammar (the label
   is the reading). A claim that cannot be labelled refuses the set, and every case probes the
@@ -60,6 +61,7 @@ import re
 import secrets
 import struct
 import time
+import unicodedata
 import zlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
@@ -364,17 +366,86 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
+def noun_quote_problem(value: str) -> str | None:
+    """Why ``value`` is not a well-formed declared noun quote, else ``None`` (structure only).
+
+    Stripped and non-blank, already NFC (the declared bytes are the bound quote, so no
+    normalization can make two registrations of one noun differ), no Unicode category ``C*``
+    character (control, format, surrogate, private use, unassigned) and no leading combining
+    mark (a quote never starts inside another character's combining sequence).
+    """
+
+    if not value or value != value.strip():
+        return "must be non-blank without surrounding whitespace"
+    if unicodedata.normalize("NFC", value) != value:
+        return "must be NFC-normalized"
+    if any(unicodedata.category(character).startswith("C") for character in value):
+        return "holds a control, format, surrogate or unassigned character"
+    if unicodedata.combining(value[0]):
+        return "starts with a combining mark"
+    return None
+
+
+def noun_occurrences(text: str, noun: str) -> tuple[int, ...]:
+    """Every start of ``noun`` in ``text`` after NFC normalization of both, overlaps included.
+
+    The scan advances one code point after each hit, so ``aa`` occurs twice in ``aaa``. No case,
+    compatibility (NFKC), accent or space folding: only canonical equivalence is accepted.
+    """
+
+    folded = unicodedata.normalize("NFC", text)
+    needle = unicodedata.normalize("NFC", noun)
+    starts: list[int] = []
+    at = folded.find(needle) if needle else -1
+    while at >= 0:
+        starts.append(at)
+        at = folded.find(needle, at + 1)
+    return tuple(starts)
+
+
+def noun_binding_problem(text: str, noun: str) -> str | None:
+    """Why ``noun`` is not bound to exactly one place of the claim ``text``, else ``None``."""
+
+    starts = noun_occurrences(text, noun)
+    if not starts:
+        return "does not occur in the claim (exact NFC)"
+    folded = unicodedata.normalize("NFC", text)
+    width = len(unicodedata.normalize("NFC", noun))
+    for start in starts:
+        end = start + width
+        # A match that ends inside a combining sequence quotes part of a character.
+        if end < len(folded) and unicodedata.combining(folded[end]):
+            return "ends inside a combining sequence of the claim"
+    if len(starts) > 1:
+        return f"is ambiguous: it occurs {len(starts)} times in the claim"
+    return None
+
+
 class ClaimLabel(_Model):
     """One claim of a /3 set with its registered truth (user data, digest-bound).
 
     ``kind`` says whether the claim states a total or a change against SOURCE, and
     ``expected_total`` is the total of the CANDIDATE it asks for (for a change, SOURCE plus the
     change). The claim text must hold the case's entity as a quote (``quotes_bound``).
+
+    ``noun_quote`` (decision 637) is the registrant's declared quote of the thing the claim
+    counts: required, digest-bound with the set, and the only noun a qualification reading
+    carries. It is never derived from ``entity``, the claim text or the registered truth. Its
+    shape is checked here; ``registered_label`` requires exactly one exact NFC occurrence.
     """
 
     text: ClaimText
     kind: CountKind
     expected_total: StrictInt = Field(ge=1, le=COUNT_VALUE_MAX)
+    noun_quote: ClaimText
+
+    @field_validator("noun_quote")
+    @classmethod
+    def require_exact_noun_quote(cls, value: str) -> str:
+        problem = noun_quote_problem(value)
+        if problem is not None:
+            raise ValueError(f"noun_quote {problem}")
+        return value
 
 
 _LANGUAGE_TAG: Final = re.compile(LANGUAGE_TAG_PATTERN)
@@ -417,6 +488,8 @@ class Trial:
     source_total: int
     # The CANDIDATE image read: the summary counts distinct images by this digest.
     candidate_sha256: str
+    # Decision 637: the claim's registered ``noun_quote``; required, never filled from ``entity``.
+    noun: str
     # Decision 325: the case's accepted alternative counts (none on an unambiguous case).
     source_alternatives: tuple[int, ...] = ()
     candidate_alternatives: tuple[int, ...] = ()
@@ -436,15 +509,17 @@ class Trial:
         """The registered label as the checked reading the production F4 functions consume.
 
         A total reads as a total of ``expected_total`` single things; a change as the added or
-        removed amount against SOURCE. It is registered data (or, on a /1 or /2 set, the legacy
-        label read once at load), never a reading of the claim text at scoring time.
+        removed amount against SOURCE. It is registered data, never a reading of the claim text
+        at scoring time; its noun is the claim's declared ``noun_quote`` (decision 637).
         """
 
         if self.kind == "total":
-            return FieldCountReading("total", self.expected_total, None, "single", False)
+            return FieldCountReading(
+                "total", self.expected_total, None, "single", False, noun=self.noun
+            )
         change = self.expected_total - self.source_total
         basis = "added" if change > 0 else "removed"
-        return FieldCountReading(basis, abs(change), None, "single", False)
+        return FieldCountReading(basis, abs(change), None, "single", False, noun=self.noun)
 
     @property
     def accepted_sources(self) -> tuple[int, ...]:
@@ -480,12 +555,16 @@ def registered_label(label: ClaimLabel, entity: str, source_total: int) -> tuple
     """The kind and expected total a /3 claim registers, checked structurally, else ``ValueError``.
 
     No reader decides: the user registered the label. Only structure is checked: the claim holds
-    the case's entity as a quote, and a change needs a SOURCE of at least one and a total other
-    than SOURCE (a claim never names M itself).
+    the case's entity as a quote, its declared ``noun_quote`` occurs exactly once (exact NFC), and
+    a change needs a SOURCE of at least one and a total other than SOURCE (a claim never names M
+    itself).
     """
 
     if not quotes_bound(label.text, (entity,)):
         raise ValueError(f"claim {label.text!r} does not quote the entity {entity!r}")
+    problem = noun_binding_problem(label.text, label.noun_quote)
+    if problem is not None:
+        raise ValueError(f"claim {label.text!r} noun_quote {label.noun_quote!r} {problem}")
     if label.kind == "relative" and (source_total < 1 or label.expected_total == source_total):
         raise ValueError(
             f"relative claim {label.text!r} needs source_count >= 1 and a total other than it"
@@ -590,6 +669,7 @@ def case_trials(case: CountCase) -> tuple[Trial, ...]:
         try:
             if isinstance(item, ClaimLabel):
                 claim = item.text
+                noun = item.noun_quote
                 kind, expected = registered_label(item, case.entity, case.source_count)
             else:
                 # The grammar that labelled a plain claim text is gone (decisions 576, 577): the
@@ -612,6 +692,7 @@ def case_trials(case: CountCase) -> tuple[Trial, ...]:
                 true_total=case.candidate_count,
                 source_total=case.source_count,
                 candidate_sha256=case.candidate_sha256,
+                noun=noun,
                 source_alternatives=case.source_alternatives or (),
                 candidate_alternatives=case.candidate_alternatives or (),
             )
@@ -718,6 +799,7 @@ def report_bytes_bound(set_document: Mapping[str, Any], trials: Iterable[Trial])
     rows = sum(
         ROW_FIXED_BYTES
         + _text_bytes(trial.claim)
+        + _text_bytes(trial.noun)
         + _text_bytes(trial.case_id)
         + _text_bytes(trial.language)
         for trial in trials
@@ -948,6 +1030,8 @@ class TrialRow(_Model):
     index: StrictInt = Field(ge=0, lt=MAX_CLAIMS_PER_CASE)
     language: StrictStr
     claim: ClaimText
+    # Decision 637: the claim's registered noun quote the reading carried; bound to the set.
+    noun_quote: ClaimText
     kind: CountKind
     expected_total: StrictInt = Field(ge=1, le=COUNT_VALUE_MAX)
     true_total: StrictInt = Field(ge=0, le=COUNT_VALUE_MAX)
@@ -1264,6 +1348,7 @@ class CountQualificationReport(_Model):
                 trial.index,
                 trial.language,
                 trial.claim,
+                trial.noun,
                 trial.kind,
                 trial.expected_total,
                 trial.true_total,
@@ -1275,6 +1360,7 @@ class CountQualificationReport(_Model):
                 row.index,
                 row.language,
                 row.claim,
+                row.noun_quote,
                 row.kind,
                 row.expected_total,
                 row.true_total,
@@ -2490,6 +2576,7 @@ def _row(
         index=trial.index,
         language=trial.language,
         claim=trial.claim,
+        noun_quote=trial.noun,
         kind=trial.kind,
         expected_total=trial.expected_total,
         true_total=trial.true_total,
@@ -3438,6 +3525,9 @@ __all__ = [
     "concept_verbatim_languages",
     "load_report",
     "load_set",
+    "noun_binding_problem",
+    "noun_occurrences",
+    "noun_quote_problem",
     "qualification_settings",
     "read_image",
     "read_member_report",
