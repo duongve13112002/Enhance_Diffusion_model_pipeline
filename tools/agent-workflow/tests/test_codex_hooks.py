@@ -2,20 +2,23 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import codex_guard as guard
 import pytest
 from conftest import make_link
 from hypothesis import given
 from hypothesis import strategies as st
-from test_cli_worker_codex import THREAD_A, World, cb, cw, worker_dict
+from test_cli_worker_codex import THREAD_A, TOOLS, World, cb, cw, worker_dict
 
 
 @pytest.fixture
@@ -24,6 +27,199 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
 
 
 host = cb.hook_module()
+
+MODEL_REQUEST_BYTES = base64.b64decode(
+    b"".join(
+        (
+            Path(__file__).with_name("fixtures")
+            / "model-request.command.input.schema.rust-v0.171.0.json.b64"
+        )
+        .read_bytes()
+        .split()
+    ),
+    validate=True,
+)
+MODEL_REQUEST_SCHEMA = json.loads(MODEL_REQUEST_BYTES)
+MODEL_REQUEST_DEFS = MODEL_REQUEST_SCHEMA["definitions"]
+POST_MODEL_SCHEMA = next(
+    branch
+    for branch in MODEL_REQUEST_SCHEMA["oneOf"]
+    if "PostModelRequest" in branch["properties"]["hook_event_name"]["enum"]
+)
+POST_MODEL_REQUIRED = set(MODEL_REQUEST_SCHEMA["required"]) | set(POST_MODEL_SCHEMA["required"])
+MODEL_REQUEST_KINDS = MODEL_REQUEST_DEFS["SamplingKind"]["enum"]
+MODEL_REQUEST_STATUSES = MODEL_REQUEST_DEFS["ModelRequestStatus"]["enum"]
+RESPONSE_ID_DEFINITION = POST_MODEL_SCHEMA["properties"]["response_id"]["allOf"][0]["$ref"]
+RESPONSE_ID_TYPES = MODEL_REQUEST_DEFS[RESPONSE_ID_DEFINITION.rsplit("/", 1)[-1]]["type"]
+MODEL_REQUEST_FIELDS_ADDED_IN_0171 = {
+    "attempt_number",
+    "kind",
+    "request_id",
+    "thread_id",
+    "response_id",
+}
+Admission = tuple[dict[str, Any], Path, dict[str, Any]]
+
+
+def model_request(worker: dict[str, Any], **overrides: object) -> dict[str, Any]:
+    model_event = {
+        "hook_event_name": "PostModelRequest",
+        "session_id": THREAD_A,
+        "thread_id": THREAD_A,
+        "request_id": "provider-request",
+        "attempt_number": 1,
+        "kind": "sampling",
+        "turn_id": "turn-1",
+        "transcript_path": str(Path(worker["cwd"]) / "synthetic-transcript.jsonl"),
+        "cwd": worker["cwd"],
+        "model": "test-model",
+        "status": "completed",
+        "error": None,
+        "response_id": "synthetic-response",
+        "token_usage": dict.fromkeys(MODEL_REQUEST_DEFS["TokenUsage"]["required"], 301),
+    }
+    return {**model_event, **overrides}
+
+
+def test_model_request_schema_is_pinned() -> None:
+    assert hashlib.sha256(MODEL_REQUEST_BYTES).hexdigest() == (
+        "5182c45dad9a6f6ece6ded590052323ccd80aaa9ae3649e04a107936fc7a13b0"
+    )
+
+
+@pytest.mark.parametrize("status", MODEL_REQUEST_STATUSES)
+@pytest.mark.parametrize("request_kind", MODEL_REQUEST_KINDS)
+@pytest.mark.parametrize(
+    "response_id",
+    [{"null": None, "string": "synthetic-response"}[typ] for typ in RESPONSE_ID_TYPES],
+)
+def test_model_request_schema_matrix(
+    admitted: Admission, status: str, request_kind: str, response_id: str | None
+) -> None:
+    worker, policy, body = admitted
+    payload = model_request(worker, status=status, kind=request_kind, response_id=response_id)
+    if status != "completed":
+        payload.update(token_usage=None, error="Synthetic error: lỗi ✓")
+    assert set(payload) == POST_MODEL_REQUIRED
+    assert invoke(admitted, payload, "PostModelRequest") == {}
+    receipt = policy.parent / (body["launch_id"] + ".jsonl")
+    row = json.loads(receipt.read_text(encoding="utf-8"))
+    assert row["kind"] == request_kind and row["thread_id"] == THREAD_A
+    expect = 301 if status == "completed" and request_kind == "sampling" else None
+    assert host.read_receipts(worker, policy, THREAD_A) == (expect, [])
+
+
+@given(st.sampled_from(sorted(POST_MODEL_REQUIRED)), st.booleans())
+def test_model_request_exact_required_shape(field: str, add: bool) -> None:
+    cwd = str(TOOLS)
+    payload = model_request({"cwd": cwd})
+    if add:
+        payload["unexpected_" + field] = payload[field]
+    else:
+        del payload[field]
+    with pytest.raises(ValueError, match="shape"):
+        guard.identity(payload, {"cwd": cwd, "thread_id": THREAD_A}, "PostModelRequest")
+
+
+def test_model_request_0169_shape_refused(admitted: Admission) -> None:
+    payload = model_request(admitted[0])
+    for key in MODEL_REQUEST_FIELDS_ADDED_IN_0171:
+        del payload[key]
+    with pytest.raises(ValueError, match="shape"):
+        invoke(admitted, payload, "PostModelRequest")
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"attempt_number": True},
+        {"attempt_number": 0},
+        {"attempt_number": -1},
+        {"attempt_number": 1.0},
+        {"attempt_number": None},
+        {"kind": "sample"},
+        {"kind": ""},
+        {"status": "unknown"},
+        {"status": None},
+        {"error": {}},
+        {"response_id": 42},
+        {"transcript_path": None},
+        {"request_id": None},
+        {"request_id": "   "},
+        {"request_id": "bad\x00id"},
+        {"thread_id": ""},
+        {"thread_id": None},
+        {"agent_id": None},
+        {"agent_type": False},
+    ],
+)
+def test_model_request_strict_values(admitted: Admission, overrides: dict[str, object]) -> None:
+    with pytest.raises(ValueError):
+        invoke(admitted, model_request(admitted[0], **overrides), "PostModelRequest")
+
+
+@pytest.mark.parametrize("field", MODEL_REQUEST_DEFS["TokenUsage"]["required"])
+@pytest.mark.parametrize("bad", [True, -1, "1", None])
+def test_model_request_usage_refuses_non_counts(
+    admitted: Admission, field: str, bad: object
+) -> None:
+    payload = model_request(admitted[0], status="failed")
+    payload["token_usage"][field] = bad
+    with pytest.raises(ValueError):
+        invoke(admitted, payload, "PostModelRequest")
+
+
+@pytest.mark.parametrize(
+    "ids",
+    [
+        {"thread_id": "another-thread"},
+        {"session_id": "another-session"},
+        {"thread_id": "another-thread", "session_id": "another-thread"},
+    ],
+)
+def test_model_request_known_thread_binding(admitted: Admission, ids: dict[str, str]) -> None:
+    with pytest.raises(ValueError, match=r"thread|session"):
+        invoke(admitted, model_request(admitted[0], **ids), "PostModelRequest")
+
+
+def test_model_request_binds_fresh_receipt_at_readback(admitted: Admission) -> None:
+    worker, policy, body = admitted
+    policy.write_text(json.dumps({**body, "thread_id": None}), encoding="utf-8")
+    invoke(admitted, model_request(worker, thread_id="foreign-thread"), "PostModelRequest")
+    with pytest.raises(ValueError, match="thread"):
+        host.read_receipts(worker, policy, THREAD_A)
+
+
+def test_model_request_compaction_never_replaces_sampling_context(admitted: Admission) -> None:
+    worker, policy, _body = admitted
+    for request_kind, count in zip(MODEL_REQUEST_KINDS, (301, 99999, 88888), strict=True):
+        payload = model_request(
+            worker, kind=request_kind, attempt_number=count, request_id=f"request-{count}"
+        )
+        payload["token_usage"]["input_tokens"] = count
+        invoke(admitted, payload, "PostModelRequest")
+    assert host.read_receipts(worker, policy, THREAD_A) == (301, [])
+
+
+@pytest.mark.parametrize("bad_utf8", [False, True])
+def test_model_request_invalid_input_leaves_only_failure_receipt(
+    admitted: Admission, capsys: pytest.CaptureFixture[str], bad_utf8: bool
+) -> None:
+    worker, policy, body = admitted
+    bad = b"\xff" if bad_utf8 else model_request(worker, attempt_number=True)
+    code, reply = main_reply(admitted, bad, "PostModelRequest", capsys)
+    assert code == 1 and "systemMessage" in reply
+    receipt = policy.parent / (body["launch_id"] + ".jsonl")
+    row = json.loads(receipt.read_text(encoding="utf-8"))
+    assert row["type"] == "hook_failure" and row["event"] == "PostModelRequest"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows path spelling")
+def test_model_request_windows_cwd_spelling(admitted: Admission) -> None:
+    worker, _policy, _body = admitted
+    path = Path(worker["cwd"]).as_posix()
+    payload = model_request(worker, cwd=path[0].lower() + path[1:])
+    assert invoke(admitted, payload, "PostModelRequest") == {}
 
 
 def event(worker: dict, name: str = "apply_patch", args: object = None) -> dict:
@@ -44,7 +240,7 @@ def event(worker: dict, name: str = "apply_patch", args: object = None) -> dict:
 
 
 @pytest.fixture
-def admitted(world: World, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, Path, dict]:
+def admitted(world: World, monkeypatch: pytest.MonkeyPatch) -> Admission:
     worker = worker_dict(world)
     path = host.prepare(worker)
     body = json.loads(path.read_text(encoding="utf-8"))
@@ -498,14 +694,9 @@ def test_start_and_send_version_refused_before_registry_mutation(
 
 def test_context_observation_uses_last_response_and_not_cumulative(admitted: tuple) -> None:
     worker, path, _body = admitted
-    e = {
-        k: v
-        for k, v in event(worker).items()
-        if k not in ("tool_name", "tool_input", "tool_use_id", "permission_mode")
-    }
-    e.update(hook_event_name="PostModelRequest", status="completed", error=None)
+    e = model_request(worker)
     for tokens in (301, 407):
-        e["token_usage"] = {"input_tokens": tokens, "cached_input_tokens": 300, "output_tokens": 3}
+        e["token_usage"].update(input_tokens=tokens, cached_input_tokens=300, output_tokens=3)
         assert invoke(admitted, e, "PostModelRequest") == {}
     assert host.read_receipts(worker, path, THREAD_A) == (407, [])
     assert (
@@ -741,23 +932,17 @@ def test_worktree_launcher_and_write_grant_cannot_supply_host_hooks(world: World
 
 
 def test_context_reaches_registry_status_from_receipt(
-    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+    world: World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     original = cw.launch_turn
 
-    def launch(*args: object, **kwargs: object) -> int:
-        result = original(*args, **kwargs)
-        worker = args[1]
+    def launch(name: str, worker: dict[str, Any], *args: Any, **kwargs: Any) -> int:
+        result: int = original(name, worker, *args, **kwargs)
         directory = world.root / worker["codex"]["hooks"]["policy_dir"]
         policy = directory / (worker["codex"]["hook_id"] + ".json")
         body = json.loads(policy.read_text(encoding="utf-8"))
-        observation = event(worker)
-        observation.update(
-            hook_event_name="PostModelRequest",
-            status="completed",
-            error=None,
-            token_usage={"input_tokens": 12345},
-        )
+        observation = model_request(worker)
+        observation["token_usage"]["input_tokens"] = 12345
         guard.observe(observation, body, directory, "PostModelRequest")
         return result
 
@@ -852,7 +1037,9 @@ def test_root_workflow_tools_stay_protected(admitted: tuple) -> None:
     with pytest.raises(ValueError, match="host hook path is protected"):
         guard.target("tools/agent-workflow/guard_config.json", root, root)
     with pytest.raises(ValueError, match="target outside worker cwd"):
-        guard.target(str(root / "tools/agent-workflow/guard_config.json"), Path(worker["cwd"]), root)
+        guard.target(
+            str(root / "tools/agent-workflow/guard_config.json"), Path(worker["cwd"]), root
+        )
 
 
 @pytest.mark.parametrize("path", ["NUL", "CON.txt", "COM1", "folder/aux.log", "LPT9.txt"])
@@ -999,18 +1186,14 @@ def test_observe_parser_contract_and_failure_is_not_success(
     admitted: tuple, capsys: pytest.CaptureFixture
 ) -> None:
     worker, policy, body = admitted
-    observation = event(worker)
-    observation.update(
-        hook_event_name="PostModelRequest",
-        status="completed",
-        error=None,
-        token_usage={"input_tokens": 2468},
-    )
+    observation = model_request(worker)
+    observation["token_usage"]["input_tokens"] = 2468
     guard.observe(observation, body, policy.parent, "PostModelRequest")
     assert host.read_receipts(worker, policy, THREAD_A) == (2468, [])
-    malformed = {**observation, "token_usage": {"input_tokens": "invalid"}}
-    for key in ("tool_name", "tool_input", "tool_use_id", "permission_mode"):
-        malformed.pop(key)
+    malformed = {
+        **observation,
+        "token_usage": {**observation["token_usage"], "input_tokens": "invalid"},
+    }
     assert main_reply(admitted, malformed, "PostModelRequest", capsys)[1]["systemMessage"]
     with pytest.raises(ValueError, match="host hook failed"):
         host.read_receipts(worker, policy, THREAD_A)

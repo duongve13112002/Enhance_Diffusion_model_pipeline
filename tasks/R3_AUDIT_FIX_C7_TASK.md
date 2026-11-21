@@ -185,7 +185,7 @@ All JSON paths below are in `tools/agent-workflow`. `C7` refers to `tests/test_c
 
 ## Worker completion
 
-- [x] **Changes:** Continued C7 from `cf88a5cd` and updated the owned launcher, hooks, profiles, tests and documentation.
-- [x] **Checks:** The configuration and digest bundle passed 445 tests. The focused delta passed 1,947 tests, and both fixture fixes passed exact-node replay. Three red proofs, three mutants and the scoped static checks are recorded above.
-- [x] **Cleanup:** Removed the C7 test and mutant scratch. The final cleanup reclaimed 0.514014 GB of measured files.
-- [x] **Remaining:** Acceptance is blocked on the outside-scope caller and test migrations, P6-06 primary evidence, host verification and the consumer-proof gaps listed in the configuration audit.
+- [x] Changes: Continued C7 from `cf88a5cd` and updated the owned launcher, hooks, profiles, tests and documentation.
+- [x] Checks: The configuration and digest bundle passed 445 tests. The focused delta passed 1,947 tests, and both fixture fixes passed exact-node replay. Three red proofs, three mutants and the scoped static checks are recorded above.
+- [x] Cleanup: Removed the C7 test and mutant scratch. The final cleanup reclaimed 0.514014 GB of measured files.
+- [x] Remaining: Acceptance is blocked on the outside-scope caller and test migrations, P6-06 primary evidence, host verification and the consumer-proof gaps listed in the configuration audit.

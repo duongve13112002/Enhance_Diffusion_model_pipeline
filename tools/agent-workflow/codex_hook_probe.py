@@ -1,4 +1,4 @@
-"""PM HOST ONLY: version, adapter and fresh-directory sandbox-denial probe.
+"""PM HOST ONLY: version, adapter receipts and fresh-directory sandbox-denial probe.
 
 No model/provider call. This does not prove Codex actually dispatched a hook;
 the live exec/resume checklist in README.md is a separate PM requirement.
@@ -61,7 +61,14 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
     cx, model, effort = backend.resolve_worker(
         cfg, role, ROOT, cwd, "host-hook-probe", config, os.environ
     )
-    worker = {"codex": cx, "cwd": str(cwd), "model": model, "effort": effort}
+    probe_thread = "host-probe"
+    worker = {
+        "codex": cx,
+        "cwd": str(cwd),
+        "model": model,
+        "effort": effort,
+        "thread_id": probe_thread,
+    }
     env = backend.child_env(worker, os.environ, ROOT)
     host.check_version(cx, env)
     backend.preflight(cx, ROOT)
@@ -119,10 +126,11 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
             )
         policy = host.prepare(worker)
         body = json.loads(policy.read_text(encoding="utf-8"))
+        receipt = policy.parent / (body["launch_id"] + ".jsonl")
         try:
             event: dict[str, Any] = {
                 "hook_event_name": "PreToolUse",
-                "session_id": "host-probe",
+                "session_id": probe_thread,
                 "turn_id": "1",
                 "cwd": str(cwd),
                 "model": model,
@@ -142,16 +150,19 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
                 "--digest",
                 body["digest"],
                 "--event",
-                "PreToolUse",
             ]
-            adapter = run(
-                adapter_argv,
-                authority_policy=cx["acl"],
-                input=json.dumps(event),
-                cwd=cwd,
-                env=env,
-                timeout=cx["check_timeout_seconds"],
-            )
+
+            def dispatch(payload: dict[str, Any]) -> subprocess.CompletedProcess[str]:
+                return run(
+                    [*adapter_argv, payload["hook_event_name"]],
+                    authority_policy=cx["acl"],
+                    input=json.dumps(payload),
+                    cwd=cwd,
+                    env=env,
+                    timeout=cx["check_timeout_seconds"],
+                )
+
+            adapter = dispatch(event)
             reply = json.loads(adapter.stdout)
             output["direct_adapter_denied"] = (
                 adapter.returncode == 0
@@ -182,14 +193,7 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
             event.update(
                 tool_name=allowed_name, tool_input=allowed_input, tool_use_id="allowed-probe"
             )
-            allowed = run(
-                adapter_argv,
-                authority_policy=cx["acl"],
-                input=json.dumps(event),
-                cwd=cwd,
-                env=env,
-                timeout=cx["check_timeout_seconds"],
-            )
+            allowed = dispatch(event)
             allow_reply = json.loads(allowed.stdout)
             specific = (
                 allow_reply.get("hookSpecificOutput") if isinstance(allow_reply, dict) else None
@@ -208,7 +212,59 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
                 raise ValueError(
                     "direct host adapter rejected or failed the allowed-tool positive control"
                 )
+            common = {
+                key: event[key]
+                for key in ("session_id", "turn_id", "transcript_path", "cwd", "model")
+            }
+            # Synthetic adapter inputs only. No transcript file or model request is opened.
+            sample_count = 1
+            observations = (
+                {**event, "hook_event_name": "PostToolUse", "tool_response": "synthetic output"},
+                {
+                    **common,
+                    "hook_event_name": "PostModelRequest",
+                    "thread_id": probe_thread,
+                    "request_id": "synthetic-request",
+                    "attempt_number": 1,
+                    "kind": "sampling",
+                    "transcript_path": str(folder / "synthetic-transcript.jsonl"),
+                    "status": "completed",
+                    "error": None,
+                    "response_id": None,
+                    "token_usage": {
+                        "input_tokens": sample_count,
+                        "cached_input_tokens": 0,
+                        "output_tokens": 0,
+                        "reasoning_output_tokens": 0,
+                        "total_tokens": sample_count,
+                    },
+                },
+                {
+                    **common,
+                    "hook_event_name": "Stop",
+                    "permission_mode": event["permission_mode"],
+                    "stop_hook_active": True,
+                    "last_assistant_message": "synthetic stop",
+                },
+            )
+            for payload in observations:
+                observed = dispatch(payload)
+                if observed.returncode != 0 or json.loads(observed.stdout) != {}:
+                    raise ValueError(f"direct host adapter failed {payload['hook_event_name']}")
+
+            model_receipt = False
+            for item in host.receipt_records(receipt, probe_thread):
+                if (
+                    item["type"] == "context"
+                    and item["kind"] == "sampling"
+                    and item["input_tokens"] == sample_count
+                ):
+                    model_receipt = True
+            if not model_receipt:
+                raise ValueError("missing expected PostModelRequest context receipt")
+            output["direct_adapter_model_receipt"] = True
         finally:
+            receipt.unlink(missing_ok=True)
             policy.unlink()
         output["tested_codex_version"] = cx["tested_codex_version"]
         output["expected_hook_tools"] = cx["hook_allowed_tools"]
@@ -246,7 +302,13 @@ def main() -> int:
         json.dumps(
             {
                 key: result[key]
-                for key in ("dacl_flag", "canary_denied", "expected_hook_tools", "live_exec_resume")
+                for key in (
+                    "dacl_flag",
+                    "canary_denied",
+                    "direct_adapter_model_receipt",
+                    "expected_hook_tools",
+                    "live_exec_resume",
+                )
             }
         )
     )

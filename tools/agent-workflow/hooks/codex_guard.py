@@ -171,6 +171,43 @@ def shape(value: object, required: set[str], optional: set[str] | None = None) -
     return value
 
 
+def validate_model_request(event: dict[str, Any], thread: str | None) -> None:
+    import codex_hooks as host
+
+    if type(event["attempt_number"]) is not int or event["attempt_number"] < 1:
+        raise ValueError("invalid one-based model request attempt")
+    if event["kind"] not in host.MODEL_REQUEST_KINDS:
+        raise ValueError("unknown model request kind")
+    if event["status"] not in ("completed", "failed", "cancelled"):
+        raise ValueError("unknown model request status")
+    if not text(event["request_id"]).strip() or not text(event["thread_id"]).strip():
+        raise ValueError("blank model request or thread identity")
+    if thread is not None and event["thread_id"] != thread:
+        raise ValueError("unexpected model request thread")
+    text(event["transcript_path"])
+    for field in ("agent_id", "agent_type"):
+        if field in event and not isinstance(event[field], str):
+            raise ValueError("invalid optional subagent metadata")
+    for field in ("error", "response_id"):
+        if event[field] is not None and not isinstance(event[field], str):
+            raise ValueError(f"invalid model request {field}")
+    usage = event["token_usage"]
+    if usage is not None:
+        counts = shape(
+            usage,
+            {
+                "cached_input_tokens",
+                "input_tokens",
+                "output_tokens",
+                "reasoning_output_tokens",
+                "total_tokens",
+            },
+            {"cache_write_input_tokens"},
+        )
+        if any(type(value) is not int or value < 0 for value in counts.values()):
+            raise ValueError("invalid model request token count")
+
+
 def identity(event: dict[str, Any], policy: dict[str, Any], kind: str) -> None:
     common = {"session_id", "turn_id", "transcript_path", "cwd", "hook_event_name", "model"}
     extra = {
@@ -183,7 +220,16 @@ def identity(event: dict[str, Any], policy: dict[str, Any], kind: str) -> None:
             "tool_response",
         },
         "Stop": {"permission_mode", "stop_hook_active", "last_assistant_message"},
-        "PostModelRequest": {"status", "error", "token_usage"},
+        "PostModelRequest": {
+            "attempt_number",
+            "kind",
+            "request_id",
+            "thread_id",
+            "status",
+            "error",
+            "response_id",
+            "token_usage",
+        },
     }[kind]
     shape(event, common | extra, {"agent_id", "agent_type"} if kind != "Stop" else set())
     for key in ("session_id", "turn_id", "cwd", "model"):
@@ -199,7 +245,9 @@ def identity(event: dict[str, Any], policy: dict[str, Any], kind: str) -> None:
         raise ValueError("event cwd escaped worker")
     if policy["thread_id"] is not None and event["session_id"] != policy["thread_id"]:
         raise ValueError("unexpected session")
-    if event["transcript_path"] is not None:
+    if kind == "PostModelRequest":
+        validate_model_request(event, policy["thread_id"])
+    elif event["transcript_path"] is not None:
         text(event["transcript_path"])  # validate only, never open a transcript
     if "permission_mode" in event:
         text(event["permission_mode"])
@@ -369,13 +417,14 @@ def observe(event: dict[str, Any], policy: dict[str, Any], directory: Path, kind
     receipt: dict[str, Any] | None = None
     if kind == "PostModelRequest":
         usage = event["token_usage"]
-        if event["status"] == "completed" and isinstance(usage, dict):
-            count = usage.get("input_tokens")
-            if type(count) is not int or count < 0:
-                raise ValueError("invalid observed input_tokens")
-            receipt = {"type": "context", "input_tokens": count}
-        else:
-            receipt = {"type": "context", "input_tokens": None}
+        receipt = {
+            "type": "context",
+            "kind": event["kind"],
+            "thread_id": event["thread_id"],
+            "input_tokens": usage["input_tokens"]
+            if event["status"] == "completed" and usage is not None
+            else None,
+        }
     elif event["tool_name"] == host.IMAGE_TOOL:
         if host.IMAGE_TOOL not in policy["allowed_tools"]:
             raise ValueError("image response outside role admission")

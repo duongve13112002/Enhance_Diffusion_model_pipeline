@@ -18,8 +18,12 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     return World(tmp_path, monkeypatch)
 
 
+@pytest.mark.parametrize("receipt_fault", ["none", "missing", "compaction_only", "failure"])
 def test_probe_fresh_canary_denial_and_dacl_are_required(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    receipt_fault: str,
 ) -> None:
     monkeypatch.syspath_prepend(str(TOOLS))
     probe = cw.sibling("codex_hook_probe")
@@ -27,6 +31,9 @@ def test_probe_fresh_canary_denial_and_dacl_are_required(
     monkeypatch.setattr(probe, "backend", cb)
     monkeypatch.setattr(cb, "startup_check", lambda *args: None)
     monkeypatch.setattr(cb.hook_module(), "check_version", lambda *args: None)
+    monkeypatch.setattr(
+        guard, "__file__", str(world.root / "tools/agent-workflow/hooks/codex_guard.py")
+    )
     folders: list[Path] = []
 
     def dacl(folder: Path, timeout: int, **kwargs) -> str:
@@ -42,7 +49,37 @@ def test_probe_fresh_canary_denial_and_dacl_are_required(
 
     def run(argv: list[str], **kwargs: object) -> SimpleNamespace:
         if "--event" in argv:
-            payload = json.loads(kwargs["input"])
+            event_input = kwargs["input"]
+            assert isinstance(event_input, str)
+            payload = json.loads(event_input)
+            if payload["hook_event_name"] != "PreToolUse":
+                if payload["hook_event_name"] == "PostModelRequest" and receipt_fault == "missing":
+                    return SimpleNamespace(returncode=0, stdout="{}")
+                if (
+                    payload["hook_event_name"] == "PostModelRequest"
+                    and receipt_fault == "compaction_only"
+                ):
+                    payload["kind"] = "foreground_compaction"
+                capsys.readouterr()
+                code = guard.main(argv[4:], io.BytesIO(json.dumps(payload).encode("utf-8")))
+                stdout = capsys.readouterr().out
+                if payload["hook_event_name"] == "Stop" and receipt_fault == "failure":
+                    policy = Path(argv[argv.index("--policy") + 1])
+                    body = json.loads(policy.read_text(encoding="utf-8"))
+                    with (policy.parent / (body["launch_id"] + ".jsonl")).open(
+                        "a", encoding="utf-8"
+                    ) as log:
+                        log.write(
+                            json.dumps(
+                                {
+                                    "type": "hook_failure",
+                                    "event": "Stop",
+                                    "reason": "owned test double",
+                                }
+                            )
+                            + "\n"
+                        )
+                return SimpleNamespace(returncode=code, stdout=stdout)
             if payload["tool_name"] == "Bash":
                 assert payload["tool_input"] == {"command": "echo codex-hook-positive-control"}
                 return SimpleNamespace(returncode=0, stdout="{}")
@@ -68,11 +105,23 @@ def test_probe_fresh_canary_denial_and_dacl_are_required(
 
     monkeypatch.setattr(probe, "run", run)
     report = world.root / "probe-report.json"
+    if receipt_fault != "none":
+        message = {
+            "missing": "no hook receipt",
+            "compaction_only": "missing expected PostModelRequest context receipt",
+            "failure": "host hook failed",
+        }[receipt_fault]
+        with pytest.raises(ValueError, match=message):
+            probe.probe(world.config, world.cwd, "codex-dev", report)
+        assert not report.exists() and not folders[0].exists()
+        assert not list((world.root / "tools/agent-workflow/.tmp").rglob("*.jsonl"))
+        return
     result = probe.probe(world.config, world.cwd, "codex-dev", report)
     assert (
         result["canary_denied"]
         and result["direct_adapter_denied"]
         and result["direct_adapter_allowed"]
+        and result["direct_adapter_model_receipt"]
     )
     assert result["dacl_flag"] == "D:AI" and len(folders) == 1 and not folders[0].exists()
     assert result["live_exec_resume"].startswith("not_run")
