@@ -201,7 +201,8 @@ def test_a_dead_launcher_with_an_unverifiable_worker_pid_does_not_say_send_resum
 ) -> None:
     out, pid = dead_launcher_output(tree, with_created=False)
     assert "EVENT dead_launcher cli w1 [T1]" in out
-    assert f"worker pid {pid} cannot be verified; send refuses until --pid-checked" in out
+    assert f"worker pid {pid} cannot be verified" in out
+    assert "verify no owned process remains before retire --force" in out
     assert "send resumes it" not in out
 
 

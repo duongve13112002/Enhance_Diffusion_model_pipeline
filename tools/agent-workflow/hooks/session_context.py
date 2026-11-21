@@ -4,8 +4,8 @@ Runs on `startup`, `resume` and `compact` (configured by the settings matcher). 
 documented SessionStart JSON output (`hookSpecificOutput.additionalContext`) with, in priority order:
 - the PM continuation note sections whose heading starts with one of the configured `inject_headings` (agreements,
   `## IN-FLIGHT`, `## NOW`; at most `note_inject_chars`), so they reach the context even if the PM forgets to read the
-  note after a compaction. If memory_hooks.json is missing, broken or lacks these two fields, the base behaviour stays
-  (`FALLBACK_HEADINGS`, `FALLBACK_NOTE_CHARS`) and the problem is shown on a `not configured` line;
+  note after a compaction. A bad note setting restricts the note to its user-agreements section, within the available
+  validated budget. A missing total budget yields only configuration diagnostics;
 - one line per configuration problem (`not configured: <field>`);
 - decisions from `applied_from_decision` on whose index row says `applied: pending` (decisions_applied.py), and a count
   of rows without a valid marker;
@@ -84,7 +84,8 @@ def read_event() -> str:
     stream = getattr(sys.stdin, "buffer", None)
     if stream is None:
         return sys.stdin.read()
-    return stream.read().decode("utf-8-sig", errors="replace")
+    raw: bytes = stream.read()
+    return raw.decode("utf-8-sig", errors="replace")
 
 
 def is_worker(session: object) -> bool:
@@ -346,7 +347,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     try:
         settings: Any = load_module(CONFIG_MODULE, "memory_hooks_config").load(CONFIG)
-    except Exception as exc:  # a broken loader must not drop the agreements
+    except Exception as exc:
         settings = None
         notes = [f"memory_hooks_config unusable: {type(exc).__name__}"]
     else:
@@ -368,20 +369,23 @@ def main(argv: list[str] | None = None) -> int:
     headings = setting("tuple_", "inject_headings")
     note_chars = setting("int_", "note_inject_chars")
     total = setting("int_", "total_inject_chars")
-    if total is None or headings is None or note_chars is None:
+    if total is None:
+        diagnostic = "\n".join(notes)
+        if settings is not None:
+            diagnostic = settings.bound_context(diagnostic)
         print(
             json.dumps(
                 {
                     "hookSpecificOutput": {
                         "hookEventName": "SessionStart",
-                        "additionalContext": "\n".join(notes),
+                        "additionalContext": diagnostic,
                     }
                 }
             )
         )
         return 0
     room = total - min(NOTICE_RESERVE, total // 4)
-    if note_chars > room:
+    if note_chars is not None and note_chars > room:
         notes.append(
             f"note_inject_chars {note_chars} is above the room in total_inject_chars ({room}): "
             "the note is cut by the total budget"
@@ -389,10 +393,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         # utf-8-sig: an editor (Notepad, PowerShell 5.1 `Set-Content`) may have saved the note with a BOM, which
         # would otherwise glue to the first heading; errors="replace": a stray byte must not drop the agreements.
+        note_headings = (
+            headings if headings is not None and note_chars is not None else ("## USER AGREEMENTS",)
+        )
         sections = note_sections(
             (STATE / NOTE_NAME).read_text(encoding="utf-8-sig", errors="replace"),
-            headings,
-            note_chars,
+            note_headings,
+            note_chars if note_chars is not None else room,
         )
     except OSError:
         sections = ""

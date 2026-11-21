@@ -64,6 +64,11 @@ def _clean(text: str) -> str:
     return "\n".join(line.rstrip() for line in text.replace("\r\n", "\n").split("\n")).strip()
 
 
+def _has_footer(text: str, footer: str | None) -> bool:
+    canonical = _clean(footer) if footer is not None else ""
+    return bool(canonical) and canonical in _clean(text[len(_strip_footer(text)) :])
+
+
 def _rows(text: str) -> dict[str, list[tuple[int, str]]]:
     found: dict[str, list[tuple[int, str]]] = {}
     fenced = False
@@ -221,11 +226,7 @@ def lint_message(
     kind = value("kind")
     require("kind", kind in KINDS, "Kind must be a canonical kind")
     require("change", value("change") in {"fix", "other"}, "Change must be fix or other")
-    require(
-        "footer",
-        footer is not None and _clean(footer) in _clean(text),
-        "canonical footer is required",
-    )
+    require("footer", _has_footer(text, footer), "canonical footer is required")
     if kind == "feature":
         ids = [item.strip() for item in value("r-ids").split(",")]
         require(
@@ -268,10 +269,11 @@ def lint_message(
         require("approach note", ok, "Approach note needs a distinct path or a typed code waiver")
     if task_file_text is not None:
         # Slice IDs are exact identifiers, not meanings inferred from prose.
+        body = _strip_footer(text)
         missing = [
             ident
             for ident in _slice_ids(task_file_text)
-            if not re.search(rf"(?<![\w.-]){re.escape(ident)}(?![\w.-])", text)
+            if not re.search(rf"(?<![\w.-]){re.escape(ident)}(?![\w.-])", body)
         ]
         require("slices", not missing, "missing slice IDs: " + ", ".join(missing))
     return findings
@@ -288,17 +290,16 @@ def main(argv: list[str] | None = None) -> int:
         default=Path(__file__).resolve().parents[2] / "tasks" / "AGENT_BRIEF_FOOTER.md",
     )
     args = parser.parse_args(argv)
+    footer = _read(args.footer)
     failed = False
     for path in args.briefs:
         text = path.read_text(encoding="utf-8-sig")
         task, extra = task_file_findings(text, args.footer.parents[1]) if args.brief else (None, [])
-        findings = lint_message(
-            text, full=args.brief, footer=_read(args.footer), task_file_text=task
-        )
+        findings = lint_message(text, full=args.brief, footer=footer, task_file_text=task)
         for finding in [*findings, *extra]:
             print(f"{path}:{finding.line}: [{finding.rule}] {finding.message}")
             failed = True
-        if args.require_footer and FOOTER_HEADING not in text:
+        if args.require_footer and not args.brief and not _has_footer(text, footer):
             print(f"{path}: footer missing")
             failed = True
     return int(failed)

@@ -4,10 +4,10 @@ Decisions: `tasks/DECISIONS_INDEX.md` (and `tasks/archive/DECISIONS_INDEX-*`). O
 
 S01 | Never assume; unclear means ask. Ask only what is the user's: new product meaning, overriding a decision, paid calls beyond budget | 2026-10-22 (verbatim: archive) | remembered only
 S02 | Do every decidable next step yourself; the user must not chase | 2026-10-11 "đừng để tui giục" | remembered only
-S03 | Never re-ask a settled point: grep memory, DECISIONS_INDEX plus archive row, `recall.py search` first | decision 299e | `question_guard.py` G4 (a repeated option needs `reopens` + user words; warns, 503)
+S03 | Never re-ask a settled point: grep memory, DECISIONS_INDEX plus archive row, `recall.py search` first | decision 299e | `question_guard.py` G4 (`reopens` binds an exact NFC quote)
 S04 | Outcome-deciding defaults (route, verifier, deadline, fail-closed) go to the user with an example BEFORE an expensive run; smoke one job and read its record | 2026-10-18 (verbatim: archive) | `run_approval_gate.py check`, `preflight_check.py`
 S05 | Paid run = per-run go; budgets are ceilings: Haiku 439 gen rerun 500 total, Gemini check after 439 max 10, no Vast spend without go | decisions 365, 478, 491, 480, 417 | ledger limits in the run profile
-S06 | Questions: board plus Vietnamese `cau-hoi-cho-ban.md`, recommendation and example, end "Việc bạn cần làm:"; read the board every wake | agreement 2026-10-11, decision 503 | `question_guard.py` G4 (`checked_against` line, repeated options; warns, 503)
+S06 | Questions: board plus Vietnamese `cau-hoi-cho-ban.md`, recommendation and example, end "Việc bạn cần làm:"; read the board every wake | agreement 2026-10-11, decision 503 | `question_guard.py` G4 (typed `checked_against` IDs, repeated options)
 S07 | GPU: `nvidia-smi` first, tell the peer "starting GPU job"/"GPU free", busy = recheck every 30 min and never kill, one heavy model | memory gpu-shared-wait-30, gpu-peer-agent; `docs/shared/AGENT_PEER_RULES.md` | `gpu_preflight.py` (memory, lease)
 S08 | Each GPU test: one job, STOP, PM verdict per image after opening the ORIGINAL input | decision 439, memory gpu-per-image-review | G2 `previous_job_gate.py` + `pm_verdict.py` (required `--verdict-gate` of both e2e drivers refuses a run while an earlier job lacks a bound verdict)
 S09 | Build every approved feature before the GPU round; requalify once | 298d "Tui nghĩ nên làm trước nha để test 1 lần luon" | remembered only

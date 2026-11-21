@@ -327,12 +327,12 @@ def test_hook_exit_codes_and_message(tmp_path: Path) -> None:
     assert ok.returncode == 0 and ok.stderr == ""
 
 
-def test_hook_ignores_other_tools_and_bad_input(tmp_path: Path) -> None:
+def test_hook_ignores_other_tools_and_refuses_bad_input(tmp_path: Path) -> None:
     other = run_hook({"tool_name": "Read", "tool_input": {"command": "pkill python"}}, tmp_path)
     assert other.returncode == 0
-    assert run_hook("not json", tmp_path).returncode == 0
-    assert run_hook({"tool_name": "Bash", "tool_input": {}}, tmp_path).returncode == 0
-    assert run_hook({"tool_name": "Bash"}, tmp_path).returncode == 0
+    assert run_hook("not json", tmp_path).returncode == 2
+    assert run_hook({"tool_name": "Bash", "tool_input": {}}, tmp_path).returncode == 2
+    assert run_hook({"tool_name": "Bash"}, tmp_path).returncode == 2
 
 
 try:

@@ -198,11 +198,13 @@ def test_p08_script_restores_location_and_counts_exit_5() -> None:
 
 FOOTER_TEXT = FOOTER.read_text(encoding="utf-8")
 OPUS_WORDING = "Run the focused tests, fix the failures, and commit locally if git allows it.\n"
+GIT_HEADER = "Git: forbidden\n"
+LINT_HEADER = GIT_HEADER + 'Environment: {"ANTHROPIC_BASE_URL":"unset"}\n'
 
 
-def test_p10_rejects_commit_wording_from_opus_batch_test_repair() -> None:
+def test_p10_prose_cannot_substitute_for_git_field() -> None:
     hits = brief_lint.lint_brief("# Brief\n\n" + OPUS_WORDING + "\n" + FOOTER_TEXT)
-    assert [n for n, _ in hits] == [3]
+    assert hits == [(1, "exactly one Git: forbidden is required")]
 
 
 @pytest.mark.parametrize(
@@ -223,8 +225,9 @@ def test_p10_rejects_commit_wording_from_opus_batch_test_repair() -> None:
         "Never edit src/; push onto the batch branch.",
     ],
 )
-def test_p10_rejects_other_git_write_requests(line: str) -> None:
+def test_p10_prose_is_opaque_to_git_policy(line: str) -> None:
     assert brief_lint.lint_brief(line)
+    assert brief_lint.lint_brief(GIT_HEADER + line) == []
 
 
 @pytest.mark.parametrize(
@@ -253,13 +256,15 @@ def test_p10_rejects_other_git_write_requests(line: str) -> None:
         "Never merge,\nstash or push.",
     ],
 )
-def test_p10_accepts_negations_quotes_and_nouns(line: str) -> None:
-    assert brief_lint.lint_brief(line) == []
+def test_p10_prose_never_supplies_or_changes_git_policy(line: str) -> None:
+    assert brief_lint.lint_brief(line)
+    assert brief_lint.lint_brief(GIT_HEADER + line) == []
 
 
-def test_p10_footer_only_brief_passes_and_fenced_code_is_skipped() -> None:
-    assert brief_lint.lint_brief(FOOTER_TEXT) == []
-    assert brief_lint.lint_brief("```\ngit commit -m x\n```\n") == []
+def test_p10_footer_only_brief_and_fenced_git_field_are_refused() -> None:
+    assert brief_lint.lint_brief(FOOTER_TEXT)
+    assert brief_lint.lint_brief("```\n" + GIT_HEADER + "```\n")
+    assert brief_lint.lint_brief(GIT_HEADER + "```\nGit: allowed\n```\n") == []
 
 
 def test_p10_footer_states_denial_is_final() -> None:
@@ -269,7 +274,7 @@ def test_p10_footer_states_denial_is_final() -> None:
 def test_p10_cli_exit_codes(tmp_path: Path) -> None:
     bad, good = tmp_path / "bad.md", tmp_path / "good.md"
     bad.write_text(OPUS_WORDING, encoding="utf-8")
-    good.write_text("Do not commit.\n\n" + FOOTER_TEXT, encoding="utf-8")
+    good.write_text(LINT_HEADER + "\n" + FOOTER_TEXT, encoding="utf-8")
     assert brief_lint.main([str(bad)]) == 1
     assert brief_lint.main([str(good), "--require-footer"]) == 0
     assert brief_lint.main(["--require-footer", str(bad)]) == 1
@@ -284,7 +289,8 @@ def test_p10_cli_exit_codes(tmp_path: Path) -> None:
 )
 def test_p10_property_quoted_text_and_footer_never_change_the_result(body: str) -> None:
     quoted = f'"{body}"'
-    assert brief_lint.lint_brief(quoted) == []
+    assert brief_lint.lint_brief(quoted)
+    assert brief_lint.lint_brief(GIT_HEADER + quoted) == []
     assert brief_lint.lint_brief(body + "\n" + FOOTER_TEXT) == brief_lint.lint_brief(body)
 
 
@@ -418,9 +424,7 @@ def test_p16_template_matches_known_live_shape() -> None:
     assert summary["SessionStart"][0][0] == "startup|resume|compact"
 
 
-def test_p10_text_after_the_footer_heading_is_not_checked() -> None:
-    footer_block = brief_lint.FOOTER_HEADING + "\n\nCommit the changes.\n"
-    assert brief_lint.lint_brief(footer_block) == []
-    assert brief_lint.lint_brief("Commit the changes.\n\n" + footer_block) == [
-        (1, "Commit the changes.")
-    ]
+def test_p10_git_field_after_the_footer_heading_is_not_checked() -> None:
+    footer_block = brief_lint.FOOTER_HEADING + "\n\n" + GIT_HEADER
+    assert brief_lint.lint_brief(footer_block)
+    assert brief_lint.lint_brief(GIT_HEADER + footer_block) == []

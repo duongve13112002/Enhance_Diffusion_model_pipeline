@@ -26,21 +26,38 @@ def read_event() -> str:
     return str(stream.read().decode("utf-8-sig"))
 
 
-def writes_of(tool_input: dict[str, Any]) -> list[dict[str, Any]]:
-    """Every document write of the call: the call itself for `set`/`update`, each item for `batch`."""
+def writes_of(
+    tool_input: dict[str, Any], guarded_collection: str
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Classify writes that can reach the configured collection."""
     action = tool_input.get("action")
-    if action in WRITE_OPS:
-        return [{**tool_input, "op": action}]
+    collection = tool_input.get("collection")
     items = tool_input.get("writes")
-    if action == "batch" and isinstance(items, list):
-        if not items or not all(isinstance(w, dict) and w.get("op") in WRITE_OPS for w in items):
-            raise ValueError("malformed ArtifactData batch writes")
-        return [
-            {"collection": tool_input.get("collection"), **w} for w in items if isinstance(w, dict)
-        ]
-    if action not in {"get", "list"}:
-        raise ValueError("unknown or malformed ArtifactData action")
-    return []
+
+    def outside(target: object) -> bool:
+        return isinstance(target, str) and bool(target.strip()) and target != guarded_collection
+
+    if action in ("get", "list"):
+        return [], []
+    if action == "batch" and isinstance(items, list) and items:
+        writes, problems = [], []
+        for item in items:
+            if not isinstance(item, dict):
+                problems.append("malformed ArtifactData batch item")
+                continue
+            target = item.get("collection", collection)
+            if outside(target):
+                continue
+            if item.get("op") not in WRITE_OPS or target != guarded_collection:
+                problems.append("unclassified ArtifactData batch write")
+            else:
+                writes.append({**item, "collection": target})
+        return writes, problems
+    if outside(collection) and items is None and action != "batch":
+        return [], []
+    if action in WRITE_OPS and collection == guarded_collection and items is None:
+        return [{**tool_input, "op": action}], []
+    return [], ["unclassified ArtifactData action or target collection"]
 
 
 def normalise(text: str) -> str:
@@ -285,9 +302,13 @@ def problem(write: dict[str, Any], cfg: dict[str, Any], root: Path) -> list[str]
 def main() -> int:
     try:
         event = gc.parse_json(read_event())
-        if not isinstance(event, dict):
-            raise ValueError("hook event must be an object")
-        if event.get("tool_name") != TOOL_NAME:
+        if (
+            not isinstance(event, dict)
+            or not isinstance(event.get("tool_name"), str)
+            or not event["tool_name"].strip()
+        ):
+            raise ValueError("tool event requires a name")
+        if event["tool_name"] != TOOL_NAME:
             return 0
         tool_input = event.get("tool_input")
         if not isinstance(tool_input, dict):
@@ -295,7 +316,8 @@ def main() -> int:
         cfg = gc.load()["question_guard"]
         if cfg["mode"] == "off":
             return 0
-        found = [p for w in writes_of(tool_input) for p in problem(w, cfg, gc.ROOT)]
+        writes, found = writes_of(tool_input, cfg["collection"])
+        found.extend(p for w in writes for p in problem(w, cfg, gc.ROOT))
         if not found:
             return 0
         message = "question_guard: " + "; ".join(found)

@@ -41,9 +41,9 @@ Run `start` and `send` from the canonical checkout. The call blocks until the tu
 | `--message-file` | The brief (see below) |
 | `--label` | Task label shown by `status` |
 | `--timeout-minutes` | Per-turn override of the role or stored limit |
-| `--profile <role>` | Normal path (decision 379): `dev-large`, `dev-medium`, `dev-small`, `review`, `spike`, `scout`, `helper` from [worker_profiles.json](worker_profiles.json) set window, nudge and TTL (values: [README](README.md#starting-workers)); an explicit flag overrides the profile value |
+| `--profile <role>` | [worker_profiles.json](worker_profiles.json) supplies `autocompact_window`, `ctx_nudge`, `cache_ttl`, `loop_warning`, `advisor` and `timeout_minutes` for each role. Explicit flags override these settings and are required without a profile. |
 | `--cache-ttl 5m\|1h` | Profile value, else required (see section 3) |
-| `--process-guard`, `--ctx-nudge`, `--loop-warning` | Guard hooks, on by default ([README](README.md#guard-hooks)); the nudge is the profile value, else 170K |
+| `--process-guard`, `--ctx-nudge`, `--loop-warning` | The process guard defaults to on. Nudge thresholds and the loop window come from the profile or explicit flags. [Guard hooks](README.md#guard-hooks) |
 | `--autocompact-window N\|off` | Per-worker auto-compact window, profile value, else 230000 so compaction fires near 200K ([README](README.md#context-policy)); fixed for the worker's life |
 | `--mcp default\|minimal` | `minimal` removes all MCP servers (about 6% smaller first call; also removes the research connectors) |
 

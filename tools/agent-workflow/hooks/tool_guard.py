@@ -1321,10 +1321,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None, root: Path = gc.ROOT) -> int:
     try:
-        event = json.loads(pg.read_event())
-    except ValueError:
-        return 0
-    if not isinstance(event, dict) or event.get("tool_name") not in SHELL_TOOLS:
+        event = pg.read_tool_event()
+    except (OSError, ValueError, RecursionError) as exc:
+        sys.stderr.write(f"BLOCKED by tool_guard: invalid tool event ({exc})\n")
+        return 2
+    if event["tool_name"] not in SHELL_TOOLS:
         return 0  # never block Read, Edit, Write, Grep, Glob or any other tool
     if event.get("tool_name") in NEVER_BLOCKED:
         return 0
@@ -1338,8 +1339,9 @@ def main(argv: list[str] | None = None, root: Path = gc.ROOT) -> int:
         )
         return 2
     ctx = Context(event, cfg, args, root)
-    if not ctx.command:
-        return 0
+    if not ctx.command.strip():
+        sys.stderr.write("BLOCKED by tool_guard: shell tool requires a command\n")
+        return 2
     blocks, warns = evaluate(ctx)
     if blocks:
         _log(ctx.tool, ctx.command, blocks)

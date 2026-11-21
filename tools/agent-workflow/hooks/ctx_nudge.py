@@ -39,7 +39,6 @@ STATE_DIR = Path(
 DEFAULT_STATE = STATE_DIR / "ctx-nudge"
 # PM inbox: `cli_worker.py notify` writes <session>.md here; the worker's next tool call delivers it once.
 DEFAULT_INBOX = STATE_DIR / "inbox"
-# Configurable output budgets; no host truncation limit is assumed.
 PM_EVENTS_NAME = "pm.events.md"
 PM_NOTE = ".tmp/pm-state/pm-continuation.md"
 WORKER_ENV_FLAG = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
@@ -268,7 +267,16 @@ def read_event() -> str:
     stream = getattr(sys.stdin, "buffer", None)
     if stream is None:
         return sys.stdin.read()
-    return stream.read().decode("utf-8-sig", errors="replace")
+    raw: bytes = stream.read()
+    return raw.decode("utf-8-sig", errors="replace")
+
+
+def emit_context(text: str) -> None:
+    print(
+        json.dumps(
+            {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}}
+        )
+    )
 
 
 def main() -> int:
@@ -282,7 +290,6 @@ def main() -> int:
     ap.add_argument("--inbox-dir", default=str(DEFAULT_INBOX))
     a = ap.parse_args()
     try:
-        thresholds = parse_thresholds(a.thresholds)
         event = json.loads(read_event())
     except ValueError:
         return 0
@@ -294,8 +301,10 @@ def main() -> int:
         return 0
     session = re.sub(r"[^A-Za-z0-9_-]", "_", str(event["session_id"]))[:80]
     state_file = Path(a.state_dir) / f"{'pm-' if a.role == 'pm' else ''}{session}.json"
+    cfg = None
     try:
         cfg = settings()
+        thresholds = parse_thresholds(a.thresholds)
         loop_window = cfg.int_(a.role + "_loop_window") if a.loop_window is None else a.loop_window
         if loop_window < 0:
             raise ValueError("loop-window must be nonnegative")
@@ -306,8 +315,9 @@ def main() -> int:
             if a.compaction_near <= 0:
                 raise ValueError("compaction-near must be positive")
     except Exception as exc:
-        sys.stderr.write(f"ctx_nudge: {exc}\n")
-        return 1
+        diagnostic = f"ctx_nudge: {exc}"
+        emit_context(cfg.bound_context(diagnostic) if cfg is not None else diagnostic)
+        return 0
     state = load_state(state_file)
     inbox = Path(a.inbox_dir)
     lines = (
@@ -326,16 +336,7 @@ def main() -> int:
     lines += loop_lines(loop_window, call_digest(event), state, str(event.get("tool_name")), a.role)
     save_state(state_file, state)
     if lines:
-        sys.stdout.write(
-            json.dumps(
-                {
-                    "hookSpecificOutput": {
-                        "hookEventName": "PostToolUse",
-                        "additionalContext": " ".join(lines),
-                    }
-                }
-            )
-        )
+        emit_context(cfg.bound_context(" ".join(lines)))
     return 0
 
 

@@ -10,9 +10,8 @@ A task is one registry worker. Columns:
   (first call of a resumed turn / any later call); miss write = tokens rewritten by those calls;
 - blocked: tool results carrying "BLOCKED by process_guard" (actual, only for workers started with the guard);
   would-block: the same classifier replayed over every Bash/PowerShell call (what the guard would have stopped);
-- nudge / loop: the hook rules replayed over the transcript with the worker's own settings, or the defaults
-  (120000,150000 and window 5) for workers started before the hooks existed. Hook output is not echoed in the
-  stream, so these are replays of the deterministic hook rules, not observations.
+- nudge / loop: the hook rules replayed over the transcript with the worker's stored settings.
+  Hook output is not echoed in the stream. Agy and Codex use other event schemas.
 
 Usage: python -B workflow_metrics.py [--since TS] [--until TS] [--last N] [--guarded any|yes|no]
                                     [--split TS] [--out FILE] [--json]
@@ -54,9 +53,10 @@ def load_hook(name: str) -> ModuleType:
 
 def parse_ts(text: str) -> dt.datetime:
     try:
-        return dt.datetime.fromisoformat(text)
+        value = dt.datetime.fromisoformat(text)
     except ValueError:
         raise SystemExit(f"not an ISO date or datetime: {text!r}") from None
+    return value.astimezone().replace(tzinfo=None) if value.tzinfo is not None else value
 
 
 def read_events(log: Path) -> list[dict[str, Any]]:
@@ -76,26 +76,36 @@ def analyse_worker(
     name: str, entry: dict[str, Any], weights: tuple[float, float, float]
 ) -> dict[str, Any] | None:
     logs = sorted((JOBS / name).glob("*.jsonl"))
-    if not logs:
+    backend = entry.get("backend")
+    if not logs or backend in ("agy", "codex"):
         return None
+    if backend != "claude":
+        raise ValueError("unrecognized stored backend")
+    created = entry.get("created", "")
+    label = entry.get("label", "")
+    if not isinstance(created, str) or not isinstance(label, str):
+        raise ValueError("created and label must be text")
+    if created:
+        dt.datetime.fromisoformat(created)
     guard, nudge = load_hook("process_guard"), load_hook("ctx_nudge")
     hooks = entry.get("hooks") or {}
     if (
-        "ctx_nudge" not in hooks
+        not isinstance(hooks, dict)
+        or not isinstance(hooks.get("ctx_nudge"), str)
         or type(hooks.get("loop_window")) is not int
         or hooks["loop_window"] < 0
     ):
-        raise ValueError(f"worker {name}: missing or invalid stored hook settings")
-    thresholds = nudge.parse_thresholds(str(hooks["ctx_nudge"]))
+        raise ValueError("missing or invalid stored hook settings")
+    thresholds = nudge.parse_thresholds(hooks["ctx_nudge"])
     window = int(hooks["loop_window"])
     state: dict[str, Any] = {}
     row: dict[str, Any] = {
         "worker": name,
-        "label": entry.get("label", ""),
+        "label": label,
         "model": entry.get("model", "?"),
         "effort": entry.get("effort", "?"),
         "status": entry.get("status", "?"),
-        "created": entry.get("created", ""),
+        "created": created,
         "guarded": bool(hooks),
         "mcp": entry.get("mcp", "default"),
         "turns": len(logs),
@@ -294,7 +304,19 @@ def main() -> int:
         raise SystemExit("--last must be at least 1")
     weights = (1.0, a.read_weight, a.write_weight)
     registry = json.loads(REGISTRY.read_text(encoding="utf-8-sig")) if REGISTRY.exists() else {}
-    rows = [r for n, e in registry.items() if (r := analyse_worker(n, e, weights)) is not None]
+    if not isinstance(registry, dict):
+        raise SystemExit("workflow_metrics: worker registry must be an object")
+    rows = []
+    for name, entry in registry.items():
+        try:
+            if not isinstance(entry, dict):
+                raise ValueError("worker entry must be an object")
+            row = analyse_worker(name, entry, weights)
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            print(f"workflow_metrics: skipped worker {name}: {exc}", file=sys.stderr)
+            continue
+        if row is not None:
+            rows.append(row)
     since = parse_ts(a.since) if a.since else None
     until = parse_ts(a.until) if a.until else None
     if a.split:

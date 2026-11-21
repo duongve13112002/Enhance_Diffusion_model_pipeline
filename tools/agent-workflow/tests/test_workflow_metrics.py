@@ -44,6 +44,7 @@ def jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def entry(created: str, **extra: Any) -> dict[str, Any]:
     return {
+        "backend": "claude",
         "model": "haiku",
         "effort": "low",
         "status": "retired",

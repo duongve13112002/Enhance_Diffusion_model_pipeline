@@ -264,10 +264,21 @@ def _profile_field(role: str, field: str, check: Any, value: Any) -> Any:
         raise SystemExit(f"worker profile {role!r}, field {field!r}: {exc.code}") from None
 
 
+def model_id(value: object, field: str) -> str:
+    if (
+        not isinstance(value, str)
+        or not value
+        or value.startswith("-")
+        or any(c.isspace() or not c.isprintable() for c in value)
+    ):
+        raise SystemExit(f"{field} requires a model ID" + (" or off" if field == "advisor" else ""))
+    return value
+
+
 def load_worker_profiles(path: Path | None = None) -> dict[str, dict[str, Any]]:
     """Validate worker_profiles.json (decision 379) and return role -> normalised settings.
 
-    Every role must carry `autocompact_window`, `ctx_nudge` and `cache_ttl`; `model` and `effort` are optional
+    Every role must carry the six execution settings; `model` and `effort` are optional
     (absent: the matching start flag stays required). Unknown keys, missing fields, invalid values and a nudge
     that does not stay below the window are refused with the role and field named.
     """
@@ -317,15 +328,9 @@ def load_worker_profiles(path: Path | None = None) -> dict[str, dict[str, Any]]:
             if type(v) is not int or v < (0 if key == "loop_warning" else 1):
                 raise SystemExit(f"worker profile {role!r}, field {key!r}: invalid integer")
             resolved[key] = v
-        if not isinstance(entry["advisor"], str) or not entry["advisor"].strip():
-            raise SystemExit(f"worker profile {role!r}: advisor requires a model ID or off")
-        resolved["advisor"] = entry["advisor"]
-        if "model" in entry:
-            if not isinstance(entry["model"], str) or not entry["model"].strip():
-                raise SystemExit(
-                    f"worker profile {role!r}, field 'model': expected a non-empty string"
-                )
-            resolved["model"] = entry["model"]
+        for key in ("advisor", "model"):
+            if key in entry:
+                resolved[key] = model_id(entry[key], f"worker profile {role!r}, field {key!r}")
         if "effort" in entry and entry["effort"] not in EFFORTS:
             raise SystemExit(
                 f"worker profile {role!r}, field 'effort': must be one of {', '.join(EFFORTS)}: {entry['effort']!r}"
@@ -784,8 +789,8 @@ def stop_worker(proc: subprocess.Popen[Any], created: float | None) -> None:
 def require_admission(data: dict[str, Any], cap: int) -> None:
     """Called only under RegistryLock, immediately before the shared reservation.
 
-    Unknown identity is never capacity. Live/still-reserved rows count across
-    every backend; provably dead launchers release stale reservations.
+    Live reservations and quarantined trees occupy capacity across every backend.
+    Unclassified identity still refuses admission.
     """
     if type(cap) is not int or cap <= 0:
         raise SystemExit("project_busy_cap must be a positive integer")
@@ -800,6 +805,10 @@ def require_admission(data: dict[str, Any], cap: int) -> None:
             raise SystemExit(f"worker {name}: registry status unknown; admission refused")
         if status != "retired" and entry.get("backend") not in BACKENDS:
             raise SystemExit(f"worker {name}: backend identity unknown; admission refused")
+        if entry.get("tree_unverified") is True:
+            print(f"worker {name}: unverified owned tree occupies one slot", file=sys.stderr)
+            occupied += 1
+            continue
         states = [entry_process_state(entry, role)[1] for role in ("launcher", "worker")]
         if (
             UNKNOWN in states
@@ -1045,7 +1054,7 @@ def build_command(worker: dict[str, Any], message: str, resume: bool) -> list[st
         "claude",
         "-p",
         "--model",
-        worker["model"],
+        model_id(worker["model"], "model"),
         "--effort",
         worker["effort"],
         "--tools",
@@ -1073,9 +1082,10 @@ def build_command(worker: dict[str, Any], message: str, resume: bool) -> list[st
     ]
     if worker.get("mcp", "default") == "minimal":
         cmd += ["--strict-mcp-config", "--mcp-config", MINIMAL_MCP_CONFIG]
-    if worker.get("advisor"):
+    advisor = worker.get("advisor")
+    if advisor is not None:
         # Claude Code advisor tool (decision 266 pilot): the main model consults this model when it decides to.
-        cmd += ["--advisor", worker["advisor"]]
+        cmd += ["--advisor", model_id(advisor, "advisor")]
     cmd += ["--resume", worker["session_id"]] if resume else ["--session-id", worker["session_id"]]
     return [*cmd, message]
 
@@ -2263,7 +2273,7 @@ def main() -> int:
         "--loop-warning",
         type=int,
         default=None,
-        help="warn after N identical consecutive tool calls; 0 disables; default %(default)s",
+        help="warn after N identical consecutive tool calls; 0 disables; profile value or required flag",
     )
     s.add_argument(
         "--mcp",
@@ -2274,7 +2284,7 @@ def main() -> int:
     s.add_argument(
         "--advisor",
         default=None,
-        help="Claude Code advisor model consulted by the worker (decision 266 pilot); default off",
+        help="Claude Code advisor model or 'off'; profile value or required flag",
     )
     m = sub.add_parser("send")
     m.add_argument("--name", required=True)
@@ -2346,9 +2356,9 @@ def leased_worker_command(
     native = codex_start is not None or agy_start is not None
     if a.cmd in {"send", "retire"}:
         selected = load().get(a.name)
-        if a.cmd == "retire" and isinstance(selected, dict) and selected.get("tree_unverified"):
+        if isinstance(selected, dict) and selected.get("tree_unverified"):
             raise SystemExit(
-                "owned tree exit unverified; PM must inspect its ownership before retirement"
+                "owned tree exit unverified; PM must inspect its ownership before resume or retirement"
             )
         native = isinstance(selected, dict) and selected.get("backend") in {"codex", "agy"}
         if a.cmd == "retire" and isinstance(selected, dict) and selected.get("backend") == "codex":
@@ -2581,6 +2591,8 @@ def worker_command(
             selected = data.get(a.name)
             if not isinstance(selected, dict) or selected.get("backend") not in BACKENDS:
                 raise SystemExit("stored backend identity missing or invalid; restart explicitly")
+            if selected.get("tree_unverified"):
+                raise SystemExit("owned tree exit unverified; resume refused")
             if type(selected.get("timeout_minutes")) is not int or selected["timeout_minutes"] <= 0:
                 raise SystemExit("stored timeout_minutes missing or invalid; restart explicitly")
         if (
@@ -2592,6 +2604,8 @@ def worker_command(
         if a.cmd == "start":
             old = data.get(a.name)
             if isinstance(old, dict):
+                if old.get("tree_unverified"):
+                    raise SystemExit("owned tree exit unverified; name reuse refused")
                 if old.get("status") != "retired":
                     raise SystemExit(f"worker {a.name} exists; retire it first")
                 running = live_processes(old)
@@ -2669,6 +2683,10 @@ def worker_command(
             w = data.get(a.name)
             if not w or w["status"] == "retired":
                 raise SystemExit(f"worker {a.name} is not available")
+            if w["backend"] == "claude":
+                model_id(w.get("model"), "model")
+                if w.get("advisor") is not None:
+                    model_id(w["advisor"], "advisor")
             if w.get("backend") == "codex":
                 sibling("codex_backend").require_worker(w)
             if w.get("backend") == "agy":
@@ -2744,13 +2762,12 @@ def claude_entry(a: argparse.Namespace, cwd: Path, task_file: str | None) -> dic
         raise SystemExit("loop_warning must be a nonnegative integer")
     if type(a.timeout_minutes) is not int or a.timeout_minutes <= 0:
         raise SystemExit("timeout_minutes must be a positive integer")
-    if not isinstance(a.advisor, str) or not a.advisor.strip():
-        raise SystemExit("advisor requires a model ID or off")
+    advisor = model_id(a.advisor, "advisor")
     entry: dict[str, Any] = {
         "backend": "claude",
         "timeout_minutes": a.timeout_minutes,
         "session_id": str(uuid.uuid4()),
-        "model": a.model,
+        "model": model_id(a.model, "model"),
         "effort": a.effort,
         "cwd": str(cwd),
         "created": now(),
@@ -2758,7 +2775,7 @@ def claude_entry(a: argparse.Namespace, cwd: Path, task_file: str | None) -> dic
         "cache_ttl": a.cache_ttl,
         "profile": a.profile,
         "mcp": a.mcp,
-        "advisor": None if a.advisor == "off" else a.advisor,
+        "advisor": None if advisor == "off" else advisor,
         "hooks": {
             "process_guard": a.process_guard == "on",
             "ctx_nudge": validate_ctx_nudge(a.ctx_nudge),

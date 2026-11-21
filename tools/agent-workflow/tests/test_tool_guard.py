@@ -686,9 +686,11 @@ def test_other_tools_are_never_blocked(guard_repo: Path) -> None:
         assert run_hook(event, "--git-mode", "worker").returncode == 0
 
 
-def test_malformed_event_passes() -> None:
-    assert run_hook(None, "--git-mode", "pm", raw="{not json").returncode == 0
-    assert run_hook(None, "--git-mode", "pm", raw="[1, 2]").returncode == 0
+@pytest.mark.parametrize("raw", ["{not json", "[1, 2]"])
+def test_malformed_event_refuses(raw: str) -> None:
+    result = run_hook(None, "--git-mode", "pm", raw=raw)
+    assert result.returncode == 2
+    assert result.stderr.startswith("BLOCKED by tool_guard:")
 
 
 def test_broken_config_blocks_only_shells(tmp_path: Path) -> None:

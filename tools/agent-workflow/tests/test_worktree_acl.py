@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from hypothesis import given
@@ -75,6 +76,18 @@ def test_missing_ai_resets_only_registered_worktree_then_rechecks(acl_world):
         "powershell.exe",
     ]
     assert observed[-1]["flags"] == "AI"
+
+
+@pytest.mark.parametrize("field", ["git_command", "powershell_command", "icacls_command"])
+def test_configured_absolute_acl_command_reaches_runner_and_invalid_is_refused(
+    acl_world: Any, field: str
+) -> None:
+    root, wt, cfg, calls, run = acl_world
+    cfg[field] = str(root.parent / "alternate-install" / Path(cfg[field]).name)
+    acl.check(root, wt, cfg, runner=run, platform="win32")
+    assert any(argv[0] == cfg[field] for argv in calls)
+    with pytest.raises(ValueError):
+        acl.check(root, wt, {**cfg, field: "relative.exe"}, runner=run, platform="win32")
 
 
 def test_root_ancestor_flags_do_not_block_valid_worktree(acl_world):

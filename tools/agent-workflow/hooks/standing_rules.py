@@ -131,13 +131,15 @@ def build_context() -> str:
             raise ValueError("memory settings loader unavailable")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        limit = module.load().int_("standing_rules_chars")
+        settings = module.load()
+        limit = settings.int_("standing_rules_chars")
     except Exception as exc:
         return f"[standing_rules] output budget unavailable: {exc}"
     if total > limit:
         over = f"[standing_rules] TOTAL {total} > configured budget {limit}: shorten the injection"
         head = f"{over}\n{head}" if head else over
-    return f"{head}\n\n{body}".strip() if head else body
+    context = f"{head}\n\n{body}".strip() if head else body
+    return str(settings.bound_context(context))
 
 
 def emit(context: str) -> None:

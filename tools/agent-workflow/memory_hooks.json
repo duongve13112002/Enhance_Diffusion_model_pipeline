@@ -1,5 +1,5 @@
 {
-  "_comment": "Required session-memory settings. Output budgets are deployment choices, not verified host limits. Missing or invalid settings emit a visible diagnostic; no source fallback.",
+  "_comment": "Required session-memory settings. The hook transport permits up to 10000 context characters. Missing or invalid settings emit a visible diagnostic.",
   "batch_branch": "r3-batch-20261011",
   "git_timeout_seconds": 8,
   "max_branch_lines": 15,

@@ -68,13 +68,16 @@ def _text_list(minimum_items: int, prefix: str = "") -> Callable[[object], tuple
     return check
 
 
+# Claude Code's documented character limit for hook additionalContext.
+HOOK_CONTEXT_MAX_CHARS = 10_000
+
 SPEC: dict[str, Callable[[object], object]] = {
     "batch_branch": _branch,
     "git_timeout_seconds": _int(1),
     "max_branch_lines": _int(1),
     "max_worktree_lines": _int(1),
-    "total_inject_chars": _int(1),
-    "standing_rules_chars": _int(1),
+    "total_inject_chars": _int(1, HOOK_CONTEXT_MAX_CHARS),
+    "standing_rules_chars": _int(1, HOOK_CONTEXT_MAX_CHARS),
     "note_inject_chars": _int(1),
     "decisions_default": _int(0),
     "decisions_max": _int(1),
@@ -90,8 +93,8 @@ SPEC: dict[str, Callable[[object], object]] = {
     "applied_from_decision": _int(1),
     "pending_rows_max": _int(1),
     "inbox_max_chars": _int(1),
-    "worker_inbox_max_chars": _int(1),
-    "pm_events_max_chars": _int(1),
+    "worker_inbox_max_chars": _int(1, HOOK_CONTEXT_MAX_CHARS),
+    "pm_events_max_chars": _int(1, HOOK_CONTEXT_MAX_CHARS),
     "pm_compaction_near": _int(1),
     "worker_loop_window": _int(0),
     "pm_loop_window": _int(0),
@@ -144,6 +147,13 @@ class Settings:
         if self.unknown:
             out.append("memory_hooks.json has unknown field(s): " + ", ".join(self.unknown))
         return out
+
+    @staticmethod
+    def bound_context(text: str) -> str:
+        if len(text) <= HOOK_CONTEXT_MAX_CHARS:
+            return text
+        marker = " [cut: hook context limit]"
+        return text[: HOOK_CONTEXT_MAX_CHARS - len(marker)] + marker
 
 
 def load(path: Path = CONFIG_PATH) -> Settings:

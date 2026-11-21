@@ -1069,6 +1069,17 @@ def test_child_env_is_an_allowlist_and_exports_the_configured_home(world: World)
     assert env["PYTHONPATH"] == (world.cwd / "src").as_posix()
 
 
+def test_configured_scratch_root_binds_temp_and_cache(world: World) -> None:
+    world.write_config(put(RUNTIME + ["scratch_dir"], ".tmp/alternate-storage"))
+    worker = worker_dict(world)
+    scratch = Path(worker["codex"]["scratch"])
+    assert scratch.parent == world.cwd / ".tmp/alternate-storage"
+    env = cb.child_env(worker, {"TEMP": "ambient", "HF_HOME": "ambient"}, world.root)
+    assert env["TEMP"] == env["TMP"] == env["TMPDIR"] == str(scratch / "tmp")
+    assert env["HF_HOME"] == str(scratch / "cache/hf_home")
+    assert env["XDG_CACHE_HOME"] == str(scratch / "cache/xdg_cache_home")
+
+
 def test_missing_home_refuses_ambient_substitution(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

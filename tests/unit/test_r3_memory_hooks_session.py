@@ -51,14 +51,10 @@ def test_committed_config_is_complete_and_valid() -> None:
     settings = CONFIG_MODULE.load(COMMITTED_CONFIG)
     assert settings.notes() == [] and settings.problems == {}
     assert set(settings.values) == set(CONFIG_MODULE.SPEC)
-    assert settings.int_("total_inject_chars") <= CONFIG_MODULE.HARD_INJECT_CAP == 10000
+    assert settings.int_("total_inject_chars") <= CONFIG_MODULE.HOOK_CONTEXT_MAX_CHARS == 10000
     assert settings.int_("applied_from_decision") == 340
     assert settings.int_("note_inject_chars") == 8000  # the approved default (review R1)
-    assert settings.int_("inbox_max_chars") <= CONFIG_MODULE.HARD_EVENTS_CAP == 9000
-    assert (
-        load(HOOKS / "ctx_nudge.py", "ctx_nudge").PM_EVENTS_MAX_CHARS
-        == CONFIG_MODULE.HARD_EVENTS_CAP
-    )
+    assert settings.int_("inbox_max_chars") <= settings.int_("pm_events_max_chars")
 
 
 @pytest.mark.parametrize("field", sorted(CONFIG_MODULE.SPEC))
@@ -89,7 +85,6 @@ def test_every_missing_field_is_refused_by_name(tmp_path: Path, field: str) -> N
         ("inject_headings", ["USER AGREEMENTS"]),
         ("inject_headings", "## NOW"),
         ("settled_line_chars", 5),
-        ("settled_stopwords", [1]),
         ("applied_from_decision", 0),
         ("decisions_default", -1),
         ("decisions_max", 0),
@@ -97,7 +92,9 @@ def test_every_missing_field_is_refused_by_name(tmp_path: Path, field: str) -> N
         ("precompact_git_timeout_seconds", 0),
         ("precompact_git_status_lines", 0),
         ("inbox_max_chars", 0),
-        ("inbox_max_chars", 9001),
+        ("pm_events_max_chars", 10001),
+        ("worker_inbox_max_chars", 10001),
+        ("inbox_max_chars", 10001),
     ],
 )
 def test_invalid_values_are_refused(tmp_path: Path, field: str, bad: object) -> None:
@@ -114,7 +111,6 @@ def test_values_override_and_the_documented_cap_is_accepted(tmp_path: Path) -> N
             batch_branch="release/2",
             total_inject_chars=10000,
             inject_headings=["## A", "## B"],
-            settled_stopwords=[],
             inbox_max_chars=9000,
             decisions_default=0,
             precompact_git_status_lines=3,
@@ -125,7 +121,6 @@ def test_values_override_and_the_documented_cap_is_accepted(tmp_path: Path) -> N
     assert settings.str_("batch_branch") == "release/2"
     assert settings.int_("total_inject_chars") == 10000
     assert settings.tuple_("inject_headings") == ("## A", "## B")
-    assert settings.tuple_("settled_stopwords") == ()
 
 
 def test_unreadable_or_non_object_file_and_unknown_fields_are_visible(tmp_path: Path) -> None:
@@ -416,27 +411,41 @@ def test_unconfigured_git_field_switches_off_only_the_git_block(
     )
 
 
-def test_unconfigured_note_and_total_fields_follow_the_documented_fallbacks(
-    hook, monkeypatch, capsys
+def test_bad_note_settings_preserve_agreements_with_a_valid_total_budget(
+    hook: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # Review R2: a missing setting must never remove the agreements, NOW and IN-FLIGHT.
     for removed in ("inject_headings", "note_inject_chars"):
         reconfigure(hook, remove=(removed,))
         text = run(hook, monkeypatch, capsys)
         assert f"not configured: {removed}" in text
-        for needed in ("ask before CI", "worker w1", "user question: Q9", "worker x busy"):
-            assert needed in text
-        assert "old detail" not in text
+        assert "ask before CI" in text
+        for skipped in ("worker w1", "user question: Q9", "worker x busy", "old detail"):
+            assert skipped not in text
     reconfigure(hook, remove=("total_inject_chars",))
-    text = run(hook, monkeypatch, capsys)  # the protocol-bound 10,000 ceiling applies
-    assert "not configured: total_inject_chars" in text and "ask before CI" in text
+    text = run(hook, monkeypatch, capsys)
+    assert "not configured: total_inject_chars" in text
+    assert "ask before CI" not in text
     hook.CONFIG.write_text("{broken", encoding="utf-8")
     text = run(hook, monkeypatch, capsys)
     assert "memory_hooks.json unusable" in text
-    assert "ask before CI" in text and "worker w1" in text and "worker x busy" in text
+    assert "ask before CI" not in text
     hook.CONFIG.unlink()
     text = run(hook, monkeypatch, capsys)
-    assert "unusable" in text and "ask before CI" in text and "worker w1" in text
+    assert "unusable" in text and "ask before CI" not in text
+
+
+def test_nondefault_headings_and_note_budget_limit_actual_injection(
+    hook: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (hook.STATE / hook.NOTE_NAME).write_text(
+        "## CUSTOM\n- keep from the configured section " + "x" * 220 + " end marker\n"
+        "## NOW\n- unselected section\n",
+        encoding="utf-8",
+    )
+    reconfigure(hook, inject_headings=["## CUSTOM"], note_inject_chars=97, total_inject_chars=1400)
+    text = run(hook, monkeypatch, capsys)
+    assert "keep from the configured section" in text
+    assert "end marker" not in text and "unselected section" not in text
 
 
 def test_note_cap_default_keeps_a_long_note_whole_and_a_cut_is_named(

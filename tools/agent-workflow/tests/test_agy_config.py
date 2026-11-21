@@ -56,7 +56,12 @@ def test_runtime_path_and_environment_overrides_have_effect(agy_world, field, va
     if field == "agy_command":
         assert agy.build_command(worker, w.root / "brief.md", False)[0] == actual
     elif field == "scratch_dir":
-        assert str(w.cwd / value) in agy.child_env(worker, {})["TEMP"]
+        scratch = Path(ax["scratch"])
+        assert scratch.parent == w.cwd / value
+        env = agy.child_env(worker, {"TEMP": "ambient", "HF_HOME": "ambient"})
+        assert env["TEMP"] == env["TMP"] == env["TMPDIR"] == str(scratch)
+        assert env["HF_HOME"] == str(scratch / "cache/hf_home")
+        assert env["XDG_CACHE_HOME"] == str(scratch / "cache/xdg_cache_home")
     elif field == "venv_dir":
         assert agy.child_env(worker, {})["PATH"].startswith(str(w.root / value))
     elif field == "env_allow":
