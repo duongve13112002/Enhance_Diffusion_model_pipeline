@@ -159,8 +159,13 @@ def test_all_member_waits_share_the_configured_absolute_deadline(monkeypatch):
         job.close()
 
 
-@pytest.mark.parametrize("wrong", ["pid", "membership", "times"])
-def test_unbound_member_identity_refuses_and_closes_opened_handle(monkeypatch, wrong):
+@pytest.mark.parametrize(
+    ("wrong", "leader"),
+    # A pid or time mismatch refuses any witness; a non-member refuses only the leader
+    # (a non-leader snapshot pid outside the job is skipped: v9 reused-pid test).
+    [("pid", True), ("pid", False), ("times", True), ("times", False), ("membership", True)],
+)
+def test_unbound_member_identity_refuses_and_closes_opened_handle(monkeypatch, wrong, leader):
     kernel = KernelDouble([])
     job = tree.WindowsJob(kernel)
     monkeypatch.setattr(kernel, "OpenProcess", lambda *a: 900)
@@ -169,9 +174,8 @@ def test_unbound_member_identity_refuses_and_closes_opened_handle(monkeypatch, w
     if wrong == "membership":
         kernel.member = False
     try:
-        # TREE-FIX: a non-member snapshot pid is skipped (v9); the leader stays strict.
         with pytest.raises(tree.TreeError, match="identity or membership"):
-            job.retain(77, leader=wrong == "membership")
+            job.retain(77, leader=leader)
         assert not job.members
         assert any(name == "CloseHandle" and args == (900,) for name, args in kernel.calls)
     finally:
@@ -192,16 +196,16 @@ def test_missing_notification_is_not_an_exit_witness(monkeypatch):
         job.close()
 
 
-def test_truncated_snapshot_and_protocol_overflow_never_attest_completeness(monkeypatch):
+def test_more_ids_than_assigned_and_buffer_overflow_never_attest_completeness(monkeypatch):
+    # A short list is a valid partial snapshot (v9 counted-but-unlisted test).
     job = tree.WindowsJob(KernelDouble([]))
     monkeypatch.setattr(job, "active", lambda: 1)
 
-    def truncated(handle, kind, output, size, length):
-        # TREE-FIX: a short list is a valid partial snapshot (v9); more ids than assigned is not.
+    def more_ids_than_assigned(handle, kind, output, size, length):
         output._obj.assigned, output._obj.count = 1, 2
         return 1
 
-    monkeypatch.setattr(job.kernel, "QueryInformationJobObject", truncated)
+    monkeypatch.setattr(job.kernel, "QueryInformationJobObject", more_ids_than_assigned)
     try:
         with pytest.raises(tree.TreeError, match="incomplete"):
             job.capture()

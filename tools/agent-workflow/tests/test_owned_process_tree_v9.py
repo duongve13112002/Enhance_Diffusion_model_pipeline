@@ -247,7 +247,10 @@ def test_recover_tree_releases_the_slot_only_on_gone_identities_and_a_bound_rece
         {"state": "closed"},
         {"schema": "other/1"},
         {"platform": "other-os"},
+        {"created": 3.0},
+        {"created": None},
         {"backend": "codex"},
+        {"backend": "agy"},
         {"legacy": True},
         {"no_receipt": True},
     ],
@@ -255,7 +258,9 @@ def test_recover_tree_releases_the_slot_only_on_gone_identities_and_a_bound_rece
 def test_recover_tree_refuses_without_mechanical_evidence(tmp_path, monkeypatch, change):
     states = {key: change[key] for key in ("launcher", "worker") if key in change}
     receipt_change = {
-        k: v for k, v in change.items() if k in {"host_pid", "pid", "state", "schema", "platform"}
+        k: v
+        for k, v in change.items()
+        if k in {"host_pid", "pid", "created", "state", "schema", "platform"}
     }
     if "worker_session" in change:
         receipt_change["worker"] = change["worker_session"]
@@ -294,6 +299,61 @@ def test_recover_tree_releases_the_row_even_when_the_receipt_cannot_be_removed(
     assert cw.recover_tree("w") == 0
     assert "tree_unverified" not in saved[-1]["w"] and receipt.exists()
     assert "could not remove" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("backend", ["codex", "agy", None])
+def test_recover_tree_refuses_rows_whose_turn_path_left_more_than_the_tree(
+    tmp_path, monkeypatch, backend
+):
+    # Only the Claude turn path leaves the owned tree as its sole unfinished obligation.
+    entry, receipt, saved = recovery_world(tmp_path, monkeypatch)
+    if backend is None:
+        entry.pop("backend")
+    else:
+        entry["backend"] = backend
+    with pytest.raises(SystemExit, match="ACL check and scratch cleanup"):
+        cw.recover_tree("w")
+    assert not saved and receipt.exists()
+
+
+@pytest.mark.parametrize(("receipt_pid", "recovers"), [(None, True), (13156, False)])
+def test_recover_tree_accepts_an_unrecorded_worker_only_when_no_process_was_spawned(
+    tmp_path, monkeypatch, receipt_pid, recovers
+):
+    # finish() failing before on_spawn leaves no worker_pid; the receipt pid is then
+    # proc.pid, so only a never-spawned tree (null receipt pid) has nothing to prove.
+    entry, receipt, saved = recovery_world(
+        tmp_path, monkeypatch, worker=cw.NO_PID, pid=receipt_pid, created=None
+    )
+    entry.pop("worker_pid")
+    entry.pop("worker_created")
+    if recovers:
+        assert cw.recover_tree("w") == 0
+        assert "tree_unverified" not in saved[-1]["w"] and not receipt.exists()
+    else:
+        with pytest.raises(SystemExit, match="does not bind"):
+            cw.recover_tree("w")
+        assert not saved and receipt.exists()
+
+
+def test_recoverable_receipt_states_are_unverified_states_the_owner_writes():
+    import ast
+    from pathlib import Path
+
+    # Every OwnedTree.record(...) state literal, in the owner and in the Agy launcher.
+    written = {
+        arg.value
+        for module in (tree, cw)
+        for node in ast.walk(ast.parse(Path(module.__file__).read_text(encoding="utf8")))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "record"
+        for arg in ast.walk(node)
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+    }
+    assert written >= cw.RECOVERABLE_RECEIPT_STATES
+    # `closed` is proven exit (then unlinked); `gated` is the Agy wrapper gate.
+    assert written - cw.RECOVERABLE_RECEIPT_STATES == {"closed", "gated"}
 
 
 def test_recover_tree_on_a_verified_row_changes_nothing(tmp_path, monkeypatch):
