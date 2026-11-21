@@ -30,6 +30,7 @@ from image_correction.merged_vlm_contract import (
     validate_merged_payload,
 )
 from image_correction.planner_wire_schema import PLANNER_WIRE_SCHEMA_REVISION_V13
+from image_correction.prompt_segments import nfc_occurrences
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
     ExtractionMethod,
@@ -196,14 +197,13 @@ def test_a_merged_reply_without_a_noun_reads_none(
 @pytest.mark.parametrize(
     ("prompt", "number", "noun"),
     [
-        # The whole-word case: a noun inside a longer word is not that word.
-        ("3 cupcakes", "3", "cup"),
-        ("3 cupcakes", "3", "cakes"),
-        ("3 кошки", "3", "кош"),
-        # Another noun, or the number itself, is not the thing counted.
+        # Absent from the item: another noun is not a span of it.
         ("3 cats", "3", "dogs"),
-        ("3 cats", "3", "3 cats"),
-        ("three cats", "three", "three cats"),
+        # Not an exact NFC span: case differs, or equal only under NFKC.
+        ("3 cats", "3", "Cats"),
+        ("3 cats", "3", "ｃａｔｓ"),  # noqa: RUF001 (fullwidth on purpose)
+        # Ambiguous: two occurrences of the noun in the item.
+        ("3 cats, 4 cats", "3", "cats"),
     ],
 )
 def test_a_merged_noun_that_fails_the_mint_check_binds_nothing(
@@ -229,10 +229,29 @@ def test_a_noun_under_mode_off_is_refused_not_kept() -> None:
         validate_merged_payload(payload, merged, reply_sha256="0" * 64)
 
 
+@pytest.mark.parametrize(
+    ("prompt", "number", "noun"),
+    [
+        # Decision 644: the noun may name more than any entity label; the only rule is one exact
+        # NFC span of the item, so a more specific noun binds as written.
+        ("3 red cats", "3", "red cats"),
+        ("3 con mèo đen", "3", "con mèo đen"),
+        # The exact-span rule has no word edge and no number rule (decisions 631, 576): the
+        # model's quote is data, so these bind exactly as quoted.
+        ("3 cupcakes", "3", "cup"),
+        ("3 cats", "3", "3 cats"),
+    ],
+)
+def test_a_merged_noun_that_is_one_exact_span_binds_as_quoted(
+    prompt: str, number: str, noun: str
+) -> None:
+    assert minted_noun(prompt, reply_payload(prompt, number, noun)) == (noun,)
+
+
 @given(
     noun=st.text(min_size=1, max_size=12).filter(lambda text: text.strip() == text),
 )
-def test_a_merged_noun_never_binds_unless_it_is_whole_words_of_the_item(noun: str) -> None:
+def test_a_merged_noun_never_binds_unless_it_is_one_exact_span_of_the_item(noun: str) -> None:
     prompt = "3 cats and a hat"
     payload = reply_payload(prompt, "3", noun)
     try:
@@ -240,5 +259,5 @@ def test_a_merged_noun_never_binds_unless_it_is_whole_words_of_the_item(noun: st
     except Exception:  # a refused reply binds nothing
         return
     for bound in nouns:
-        padded = f" {prompt.casefold()} "
-        assert f" {bound.casefold()} " in padded.replace(",", " ")
+        assert bound == noun
+        assert len(nfc_occurrences(prompt, bound)) == 1

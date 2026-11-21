@@ -29,6 +29,7 @@ from pydantic import ValidationError
 from image_correction.count_qualification import (
     ClaimLabel,
     load_set,
+    noun_binding_problem,
     registered_label,
     set_digest,
 )
@@ -332,6 +333,19 @@ def test_languages_and_claim_kinds_are_covered_and_every_claim_reads() -> None:
             kind, _ = registered(item, case.spec, case.source.planned_count)
             kinds.add(kind)
     assert kinds == {"total", "relative"}
+    gen.check_claims_readable(plan)
+
+
+def test_the_example_has_a_hand_authored_noun_unlike_its_entity() -> None:
+    # Decision 644 (P3-2): no equality between ``noun_quote`` and ``entity``. The example data
+    # carries one case whose noun differs from its entity; both stay plan-authored values and the
+    # noun is one exact NFC span of every claim (the load-time ``ClaimLabel`` check).
+    plan = gen.Plan.model_validate(example_document())
+    unlike = [case for case in gen.plan_cases(plan) if case.spec.noun_quote != case.spec.entity]
+    assert [case.candidate.image_id for case in unlike] == ["cups-07"]
+    spec = unlike[0].spec
+    assert (spec.entity, spec.noun_quote) == ("red cups", "cups")
+    assert all(noun_binding_problem(claim, spec.noun_quote) is None for claim in spec.claims)
     gen.check_claims_readable(plan)
 
 

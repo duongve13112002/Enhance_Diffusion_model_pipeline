@@ -190,19 +190,19 @@
           "planned_count": 5,
           "seed": 1007,
           "tag": "distractor",
-          "prompt": "A realistic photo of exactly five cups on a wooden table, soft daylight, every cup clearly visible. Unrelated objects (a vase, a lamp, a plant) are also in the scene.",
+          "prompt": "A realistic photo of exactly five red cups on a wooden table, soft daylight, every cup clearly visible. Unrelated objects (a vase, a lamp, a plant) are also in the scene.",
           "case": {
             "language": "en",
-            "entity": "cups",
+            "entity": "red cups",
             "noun_quote": "cups",
             "numerals": "digits",
             "claim_kinds": [
               "total"
             ],
             "claims": [
-              "4 cups",
-              "5 cups",
-              "6 cups"
+              "4 red cups",
+              "5 red cups",
+              "6 red cups"
             ]
           }
         }
