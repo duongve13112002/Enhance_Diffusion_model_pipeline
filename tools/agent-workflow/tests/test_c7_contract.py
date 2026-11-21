@@ -655,7 +655,7 @@ def test_native_commands_use_configured_installation_roots(monkeypatch, tmp_path
     monkeypatch.setattr(native, "windows_roots", lambda: (system, programs))
     paths = gc.validate(config)
     assert native.configured_path(paths["native_git"]["windows"]) == str(
-        programs / "Git/cmd/git.exe"
+        programs / "Git/mingw64/libexec/git-core/git.exe"
     )
     assert native.configured_path(paths["native_taskkill"]["command"]) == str(
         system / "System32/taskkill.exe"
