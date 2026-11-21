@@ -13,8 +13,8 @@ from __future__ import annotations
 
 import glob
 import os
-import stat
 import re
+import stat
 import subprocess
 import sys
 import unicodedata

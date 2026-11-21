@@ -80,7 +80,11 @@ def analyse_worker(
         return None
     guard, nudge = load_hook("process_guard"), load_hook("ctx_nudge")
     hooks = entry.get("hooks") or {}
-    if "ctx_nudge" not in hooks or type(hooks.get("loop_window")) is not int or hooks["loop_window"] < 0:
+    if (
+        "ctx_nudge" not in hooks
+        or type(hooks.get("loop_window")) is not int
+        or hooks["loop_window"] < 0
+    ):
         raise ValueError(f"worker {name}: missing or invalid stored hook settings")
     thresholds = nudge.parse_thresholds(str(hooks["ctx_nudge"]))
     window = int(hooks["loop_window"])

@@ -355,7 +355,9 @@ def check_write(ctx: Context) -> list[str]:
         ctx.root,
         ctx.cfg["write_guard"]["allowed_dirs"],
         ctx.cfg["git_timeout_seconds"],
-        ctx.cfg["native_git"]["windows" if st.WINDOWS else "posix"],
+        st.native_authority().configured_path(
+            ctx.cfg["native_git"]["windows" if st.WINDOWS else "posix"]
+        ),
         ctx.cfg["native_state_dir"],
         authority_policy=ctx.cfg,
     )
@@ -547,7 +549,9 @@ def _alias_at(ctx: Context, directory: Path, name: str) -> tuple[str | None, str
         proc = st.native_authority().run(
             ctx.root,
             [
-                ctx.cfg["native_git"]["windows" if st.WINDOWS else "posix"],
+                st.native_authority().configured_path(
+                    ctx.cfg["native_git"]["windows" if st.WINDOWS else "posix"]
+                ),
                 "-C",
                 str(directory),
                 "config",
@@ -947,7 +951,9 @@ def _push_reasons(ctx: Context) -> list[str]:
                     d,
                     ctx.cfg["git_timeout_seconds"],
                     root=ctx.root,
-                    native_git=ctx.cfg["native_git"]["windows" if st.WINDOWS else "posix"],
+                    native_git=st.native_authority().configured_path(
+                        ctx.cfg["native_git"]["windows" if st.WINDOWS else "posix"]
+                    ),
                     native_state_dir=ctx.cfg["native_state_dir"],
                     authority_policy=ctx.cfg,
                 )

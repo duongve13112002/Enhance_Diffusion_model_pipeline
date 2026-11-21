@@ -74,6 +74,7 @@ SPEC: dict[str, Callable[[object], object]] = {
     "max_branch_lines": _int(1),
     "max_worktree_lines": _int(1),
     "total_inject_chars": _int(1),
+    "standing_rules_chars": _int(1),
     "note_inject_chars": _int(1),
     "decisions_default": _int(0),
     "decisions_max": _int(1),
@@ -86,7 +87,6 @@ SPEC: dict[str, Callable[[object], object]] = {
     "settled_head_chars": _int(1),
     "settled_line_chars": _int(20),
     "settled_keywords_per_row": _int(1),
-
     "applied_from_decision": _int(1),
     "pending_rows_max": _int(1),
     "inbox_max_chars": _int(1),
@@ -164,7 +164,9 @@ def load(path: Path = CONFIG_PATH) -> Settings:
         except ValueError as exc:
             problems[field] = str(exc)
     unknown = tuple(sorted(k for k in data if k not in SPEC and not k.startswith("_")))
-    if "inbox_max_chars" in values and "pm_events_max_chars" in values and values["inbox_max_chars"] > values["pm_events_max_chars"]:
+    inbox = values.get("inbox_max_chars")
+    events = values.get("pm_events_max_chars")
+    if isinstance(inbox, int) and isinstance(events, int) and inbox > events:
         values.pop("inbox_max_chars")
         problems["inbox_max_chars"] = "must not exceed pm_events_max_chars"
     return Settings(values, problems, unknown, None)

@@ -368,11 +368,17 @@ def main(argv: list[str] | None = None) -> int:
     headings = setting("tuple_", "inject_headings")
     note_chars = setting("int_", "note_inject_chars")
     total = setting("int_", "total_inject_chars")
-    if total is None:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "\\n".join(notes)}}))
-        return 0
-    if headings is None or note_chars is None:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "\\n".join(notes)}}))
+    if total is None or headings is None or note_chars is None:
+        print(
+            json.dumps(
+                {
+                    "hookSpecificOutput": {
+                        "hookEventName": "SessionStart",
+                        "additionalContext": "\n".join(notes),
+                    }
+                }
+            )
+        )
         return 0
     room = total - min(NOTICE_RESERVE, total // 4)
     if note_chars > room:

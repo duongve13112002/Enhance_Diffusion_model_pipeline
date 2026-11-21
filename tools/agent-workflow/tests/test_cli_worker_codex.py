@@ -153,7 +153,8 @@ class World:
                 "tested_codex_version": "0.167.0",
                 "acl": json.loads((TOOLS / "codex_profiles.json").read_text(encoding="utf-8"))[
                     "runtime"
-                ]["acl"] | {
+                ]["acl"]
+                | {
                     "git_command": "C:/Program Files/Git/cmd/git.exe",
                     "powershell_command": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
                     "icacls_command": "C:/Windows/System32/icacls.exe",
@@ -387,7 +388,7 @@ def test_start_refuses_an_effort_ultra_from_a_send_and_a_placeholder_model(world
         world.send("w1", "--effort", "ultra")
     with pytest.raises(SystemExit, match="ultra"):
         cb.validate_effort("--effort", "ultra")
-    with pytest.raises((SystemExit, ValueError), match="placeholder|nonempty native path"):
+    with pytest.raises((SystemExit, ValueError), match=r"placeholder|nonempty native path"):
         world.start("w2", "--model", "<codex model id>")
 
 
@@ -1003,7 +1004,7 @@ def test_a_model_override_cannot_be_read_as_a_flag(world: World) -> None:
         )  # fmt: skip
 
 
-def test_committed_profiles_are_refused_until_the_placeholders_are_replaced() -> None:
+def test_committed_profiles_are_refused_until_the_placeholders_are_replaced(world: World) -> None:
     with pytest.raises(SystemExit, match="placeholder"):
         cb.load_codex_config()
     raw = json.loads(cb.CONFIG.read_text(encoding="utf-8"))
@@ -1021,6 +1022,7 @@ def test_committed_profiles_are_refused_until_the_placeholders_are_replaced() ->
     assert isinstance(raw["runtime"]["codex_command"], str)
     swapped = copy.deepcopy(raw)
     swapped["runtime"]["codex_command"] = sys.executable
+    swapped["runtime"]["acl"] = world.config_dict()["runtime"]["acl"]
     for role in swapped["roles"].values():
         role["model"] = "some-model"
     assert cb.validate_runtime(swapped["runtime"])["windows_sandbox"] == "elevated"
@@ -1067,7 +1069,9 @@ def test_child_env_is_an_allowlist_and_exports_the_configured_home(world: World)
     assert env["PYTHONPATH"] == (world.cwd / "src").as_posix()
 
 
-def test_missing_home_refuses_ambient_substitution(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_missing_home_refuses_ambient_substitution(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     world.write_config(put(RUNTIME + ["codex_home"], None))
     monkeypatch.setenv("CODEX_HOME", str(world.root / "ambient-home"))
     with pytest.raises(SystemExit, match="codex_home"):

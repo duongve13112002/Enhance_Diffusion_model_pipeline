@@ -32,7 +32,7 @@ Assert-AgyPathLint -Root $root -Workspace $Workspace -PromptText $prompt -Prompt
 if (-not $LintWaive) {
     $brief = Join-Path $root ".tmp\agy-work\$Workspace\notes\brief.md"
     if (-not (Test-Path -LiteralPath $brief)) { throw "Workspace has no notes/brief.md (or pass -LintWaive): $Workspace" }
-    & (Join-Path $root '.venv\Scripts\python.exe') -B (Join-Path $root 'tools\agent-workflow\brief_lint.py') $brief
+    & (Join-Path $root '.venv\Scripts\python.exe') -B (Join-Path $root 'tools\agent-workflow\brief_lint.py') --brief $brief
     if ($LASTEXITCODE -ne 0) { throw "Brief lint refused $brief (fix it or pass -LintWaive <reason>)" }
 }
 foreach ($suffix in '.done', '.json', '.stderr.txt') {

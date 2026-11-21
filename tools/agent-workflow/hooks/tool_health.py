@@ -166,20 +166,26 @@ def probe_shell(cfg: dict[str, Any]) -> tuple[str | None, str]:
     Claude Code reads `CLAUDE_CODE_GIT_BASH_PATH`), else the first configured path that exists. Never a PATH lookup:
     on Windows `CreateProcess` finds the WSL launcher in System32 before Git Bash. Returns (path, how) or (None, why)."""
     spec = cfg["tool_broken"]["probe_shell"][platform_key()]
+    try:
+        import shell_targets
+
+        paths = [shell_targets.native_authority().configured_path(p) for p in spec["paths"]]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return None, f"cannot resolve configured shell installation: {type(exc).__name__}"
     named = os.environ.get(spec["env"], "")
     if named:
         configured = next(
-            (p for p in spec["paths"] if os.path.normcase(p) == os.path.normcase(named)), None
+            (p for p in paths if os.path.normcase(p) == os.path.normcase(named)), None
         )
         if configured is None:
             return None, f"${spec['env']} does not name a configured shell"
         if os.path.isabs(configured) and os.path.isfile(configured):
             return configured, f"${spec['env']}"
         return None, f"${spec['env']} names no file: {named[:160]!r}"
-    for candidate in spec["paths"]:
+    for candidate in paths:
         if os.path.isfile(candidate):
             return candidate, "configured path"
-    return None, f"no configured shell exists ({', '.join(spec['paths'])}); set ${spec['env']}"
+    return None, f"no configured shell exists ({', '.join(paths)}); set ${spec['env']}"
 
 
 def _decode(data: bytes) -> str:

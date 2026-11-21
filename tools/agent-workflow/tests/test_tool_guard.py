@@ -642,14 +642,16 @@ def test_override_merge_lists_and_worktrees_dir(guard_repo: Path) -> None:
     assert verdict(guard_repo, "git add src/fix.py", **merge)[0] == "A"  # type: ignore[arg-type]
 
 
-def test_override_git_timeout(guard_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_override_git_timeout(
+    guard_repo: Path, monkeypatch: pytest.MonkeyPatch, native_installation_double
+) -> None:
     seen: list[Any] = []
 
     def fake_run(*_a: Any, **k: Any) -> subprocess.CompletedProcess[bytes]:
         seen.append(k.get("timeout"))
         return subprocess.CompletedProcess([], 1, b"", b"")
 
-    monkeypatch.setattr(tg.subprocess, "run", fake_run)
+    monkeypatch.setattr(tg.st.native_authority(), "controlled_run", fake_run)
     cfg = gc.validate({**json.loads(json.dumps(CFG)), "git_timeout_seconds": 7})
     assert verdict(guard_repo, "git frobnicate", cfg=cfg)[0] == "A"  # PM: alias lookup, no alias
     assert seen and set(seen) == {7}

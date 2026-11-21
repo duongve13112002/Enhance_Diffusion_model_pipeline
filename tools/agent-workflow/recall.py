@@ -342,26 +342,32 @@ def _terms(query: str) -> list[str]:
     return re.findall(r"\w+", query.lower())
 
 
-def _excerpt(title: str, body: str, line: int, terms: list[str]) -> tuple[int, str]:
+def _excerpt(title: str, body: str, line: int, terms: list[str], limit: int) -> tuple[int, str]:
     """Line and one-line excerpt of the first body line that mentions a query term (else the chunk start)."""
     for offset, text in enumerate(body.split("\n")):
         if any(term in text.lower() for term in terms):
-            return line + offset, _clip(text)
-    return line, _clip(title or body.split("\n", 1)[0])
+            return line + offset, _clip(text, limit)
+    return line, _clip(title or body.split("\n", 1)[0], limit)
 
 
-def _clip(text: str) -> str:
+def _clip(text: str, limit: int) -> str:
     flat = " ".join(text.split())
-    limit = _settings(CONFIG).int_("recall_excerpt_chars")
     return flat if len(flat) <= limit else flat[:limit].rstrip() + "..."
 
 
 def search(
-    db_path: Path, query: str, limit: int, root: Path = ROOT
+    db_path: Path, query: str, limit: int | None, root: Path = ROOT
 ) -> list[tuple[str, int, str, str]]:
     """Ranked hits as (path, line, kind, excerpt). All query words must occur (AND)."""
     db_path = inside_root(db_path, root.resolve())
-    if limit < 1:
+    try:
+        settings = _settings(CONFIG)
+        if limit is None:
+            limit = settings.int_("recall_limit")
+        excerpt_chars = settings.int_("recall_excerpt_chars")
+    except Exception as exc:
+        raise RecallError(str(exc)) from exc
+    if type(limit) is not int or limit < 1:
         raise RecallError("--limit must be at least 1")
     terms = _terms(query)
     if not terms:
@@ -392,7 +398,7 @@ def search(
         conn.close()
     hits = []
     for path, line, kind, title, body in rows:
-        hit_line, excerpt = _excerpt(title, body, line, terms)
+        hit_line, excerpt = _excerpt(title, body, line, terms, excerpt_chars)
         hits.append((path, hit_line, kind, excerpt))
     return hits
 
@@ -432,9 +438,7 @@ def _settled_rows(texts: list[str]) -> dict[tuple[int, str], str]:
 
 def _keywords(rule: str, frequency: Counter[str], count: int) -> str:
     ticked = [
-        term.lower()
-        for term in re.findall(r"`([^`]{3,30})`", rule)
-        if TICKED_TERM.fullmatch(term)
+        term.lower() for term in re.findall(r"`([^`]{3,30})`", rule) if TICKED_TERM.fullmatch(term)
     ]
     words: list[str] = []
     for word in SETTLED_WORD.findall(rule):
@@ -452,9 +456,7 @@ def _keywords(rule: str, frequency: Counter[str], count: int) -> str:
     return ", ".join(chosen)
 
 
-def settled_text(
-    texts: list[str], max_chars: int, line_chars: int, keywords: int
-) -> str:
+def settled_text(texts: list[str], max_chars: int, line_chars: int, keywords: int) -> str:
     """Deterministic settled index of at most `max_chars` characters from the decision-index texts."""
     rows = _settled_rows(texts)
     # Prose does not supersede authority. All decision rows stay searchable.
@@ -473,9 +475,7 @@ def settled_text(
             "...", rule
         )  # long quoted user words are in the index row, not in this line
         text = brief if len(brief) <= line_chars else brief[:line_chars].rstrip() + "..."
-        lines.append(
-            f"- {_keywords(rule, frequency, keywords)} | {key[0]}{key[1]} | {text}"
-        )
+        lines.append(f"- {_keywords(rule, frequency, keywords)} | {key[0]}{key[1]} | {text}")
     out = header
     shown = 0
     for line in lines:
@@ -553,8 +553,6 @@ def main(argv: list[str] | None = None) -> int:
             if args.settled:
                 print(f"settled={build_settled(ROOT, STATE / SETTLED_NAME, CONFIG)}")
         else:
-            if args.limit is None:
-                args.limit = _settings(CONFIG).int_("recall_limit")
             for path, line, kind, excerpt in search(args.db, args.query, args.limit, ROOT):
                 print(f"{path}:{line} [{kind}] {excerpt}")
     except RecallError as exc:

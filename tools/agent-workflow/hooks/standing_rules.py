@@ -14,8 +14,8 @@ fails open: any problem becomes one visible warning line and the exit code stays
 
 from __future__ import annotations
 
-import json
 import importlib.util
+import json
 import os
 import re
 import sys
@@ -124,12 +124,14 @@ def build_context() -> str:
     head = "\n".join(f"[standing_rules] {warning}" for warning in warnings)
     total = len(head) + len(body) + (2 if head and body else 0)
     try:
-        spec = importlib.util.spec_from_file_location("standing_memory_config", Path(__file__).resolve().parents[1] / "memory_hooks_config.py")
+        spec = importlib.util.spec_from_file_location(
+            "standing_memory_config", Path(__file__).resolve().parents[1] / "memory_hooks_config.py"
+        )
         if spec is None or spec.loader is None:
             raise ValueError("memory settings loader unavailable")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        limit = module.load().int_("total_inject_chars")
+        limit = module.load().int_("standing_rules_chars")
     except Exception as exc:
         return f"[standing_rules] output budget unavailable: {exc}"
     if total > limit:

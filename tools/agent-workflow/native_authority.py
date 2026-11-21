@@ -107,6 +107,15 @@ def windows_roots() -> tuple[Path, ...]:
     return tuple(result)
 
 
+def configured_path(value: str | dict[str, str]) -> str:
+    """Resolve a validated Windows installation-relative entry on that host."""
+    if isinstance(value, str):
+        return value
+    system_root, program_files = windows_roots()
+    root = {"system_root": system_root, "program_files": program_files}[value["installation"]]
+    return str(root / value["path"])
+
+
 # Well-known identity/rights values are Win32 protocol constants.
 TRUSTED_INSTALLER = guard_paths().TRUSTED_INSTALLER_SID
 SID_ALIASES = {

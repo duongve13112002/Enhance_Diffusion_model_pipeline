@@ -313,15 +313,18 @@ def main() -> int:
     ap.add_argument(
         "--codex-home",
         type=Path,
-        help="Codex home (default: runtime.codex_home, CODEX_HOME, ~/.codex)",
+        help="project-local Codex home (otherwise use runtime.codex_home)",
     )
     ap.add_argument("--claude-file", type=Path, help="PM-written JSON with the Claude usage")
     args = ap.parse_args()
     backend = sibling("codex_backend")
     settings = backend.load_usage_settings(args.config)
-    home = args.codex_home or backend.effective_home(
-        backend.load_home_setting(args.config), ROOT, os.environ
+    configured_home = (
+        str(args.codex_home)
+        if args.codex_home is not None
+        else backend.load_home_setting(args.config)
     )
+    home = backend.effective_home(configured_home, ROOT)
     result = collect(
         home,
         args.claude_file,

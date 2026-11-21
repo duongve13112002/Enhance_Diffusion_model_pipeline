@@ -365,7 +365,10 @@ def test_a_question_without_a_valid_checked_against_line_is_blocked(checked: Any
 
 def test_unknown_ids_are_named(tmp_path: Path) -> None:
     code, _out, err = run(
-        single("set", question(verified=["x"], checked_against={"decisions": ["9999"], "rules": ["S77"]}))
+        single(
+            "set",
+            question(verified=["x"], checked_against={"decisions": ["9999"], "rules": ["S77"]}),
+        )
     )
     assert code == 2 and "9999" in err and "S77" in err
 

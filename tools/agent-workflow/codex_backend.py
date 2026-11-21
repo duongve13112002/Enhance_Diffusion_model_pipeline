@@ -425,8 +425,12 @@ def load_codex_config(path: Path | None = None) -> dict[str, Any]:
     roles = raw["roles"]
     if not isinstance(roles, dict) or not roles:
         refuse("codex config: 'roles' must be a non-empty object of role -> settings")
+    try:
+        runtime = validate_runtime(raw["runtime"])
+    except ValueError as exc:
+        refuse(f"codex runtime placeholder or invalid ACL profile: {exc}")
     return {
-        "runtime": validate_runtime(raw["runtime"]),
+        "runtime": runtime,
         "roles": {str(r): validate_role(str(r), e) for r, e in roles.items()},
         "usage": validate_usage("codex usage", raw["usage"]),
     }
@@ -437,19 +441,26 @@ def load_usage_settings(path: Path | None = None) -> dict[str, Any]:
     return validate_usage("codex usage", read_config(path)["usage"])
 
 
-def load_home_setting(path: Path | None = None) -> str | None:
+def load_home_setting(path: Path | None = None) -> str:
     runtime = read_config(path)["runtime"]
     if not isinstance(runtime, dict) or "codex_home" not in runtime:
         refuse("codex runtime: missing field 'codex_home'")
     return validate_codex_home("codex runtime", runtime["codex_home"])
 
 
-def effective_home(configured: str | None, root: Path, env: Mapping[str, str]) -> Path:
-    """Ambient home never selects authentication or storage."""
+def effective_home(configured: str | None, root: Path) -> Path:
+    """Resolve the explicit Codex home strictly inside the project."""
     text = validate_codex_home("codex runtime", configured)
-    path = (root / text).resolve()
-    if not path.is_relative_to(root.resolve()):
-        refuse("codex_home resolves outside the project root")
+    base = root.resolve()
+    try:
+        path = (base / text).resolve()
+        relative = path.relative_to(base)
+    except (OSError, RuntimeError, ValueError):
+        refuse("codex_home is outside the project root or cannot be resolved")
+    if not relative.parts or any(
+        part.casefold() in {".secrets", ".git", ".venv"} for part in relative.parts
+    ):
+        refuse("codex_home must name a project-local state directory")
     return path
 
 
@@ -582,7 +593,7 @@ def resolve_worker(
         settings["timeout_minutes"] = _positive_int(
             "--timeout-minutes", "timeout_minutes", given["timeout_minutes"]
         )
-    home = effective_home(runtime["codex_home"], root, env)
+    home = effective_home(runtime["codex_home"], root)
     checkout = cwd.resolve()
     scratch_root = (cwd / runtime["scratch_dir"]).resolve()
     if scratch_root == checkout or not scratch_root.is_relative_to(checkout):
@@ -621,7 +632,7 @@ def resolve_worker(
         "config_path": str(CONFIG if config_path is None else config_path),
         "command": list(runtime["codex_command"]),
         "home": str(home),
-        "export_home": runtime["codex_home"] is not None,
+        "export_home": True,
         "permission_profile": runtime["permission_profile"],
         "windows_sandbox": runtime["windows_sandbox"],
         "deny": list(dict.fromkeys(deny)),
@@ -727,8 +738,16 @@ def stored_codex_problem(cx: object) -> str | None:
             or any(not isinstance(item, str) or not item.strip() for item in value)
         ):
             return f"codex.{key} must be a list of text"
-    if type(cx.get("export_home")) is not bool:
-        return "codex.export_home must be boolean"
+    if cx.get("export_home") is not True:
+        return "codex.export_home must bind an explicitly configured home"
+    try:
+        home = effective_home(cx["home"], Path(cx["project_root"]))
+    except SystemExit:
+        return "codex.home is outside the allowed project state directories"
+    if Path(cx["home"]) != home:
+        return "codex.home must be canonical"
+    if str(home / "auth.json") not in cx["deny"]:
+        return "the Codex profile does not deny the configured home credential path"
     for key in ("check_timeout_seconds", "timeout_minutes"):
         if type(cx.get(key)) is not int or cx[key] <= 0:
             return f"codex.{key} must be a positive integer"
@@ -1081,9 +1100,7 @@ def prepare_scratch(cx: Mapping[str, Any], cwd: Path) -> Path:
 
 
 def child_env(worker: Mapping[str, Any], base: Mapping[str, str], root: Path) -> dict[str, str]:
-    """Environment of a Codex turn: an allowlist of the ambient one (no credential variable survives), CODEX_HOME
-    only when configured (an ambient one is kept so the derived home matches), TEMP/TMP in the checkout, the project
-    venv scripts first on PATH and the worker's own src on PYTHONPATH."""
+    """Build the allowlisted environment with configured home and checkout-local storage."""
     require_worker(worker)
     cx = worker["codex"]
     allowed = ENV_ALLOWLIST | {n.upper() for n in cx["env_allow"]}
@@ -1091,18 +1108,34 @@ def child_env(worker: Mapping[str, Any], base: Mapping[str, str], root: Path) ->
     env["PYTHONNOUSERSITE"] = "1"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["CODEX_HOME"] = cx["home"]
-    tmp = prepare_scratch(cx, Path(worker["cwd"])) / "tmp"
-    tmp.mkdir(exist_ok=True)
-    for key in ("TEMP", "TMP", "TMPDIR"):
-        env[key] = str(tmp)
-    cache = tmp.parent / "cache"
-    cache.mkdir(exist_ok=True)
-    for key in ("XDG_CACHE_HOME", "HF_HOME", "TORCH_HOME", "PIP_CACHE_DIR", "UV_CACHE_DIR", "HUGGINGFACE_HUB_CACHE", "TRANSFORMERS_CACHE"):
-        env[key] = str(cache / key.lower())
+    scratch = prepare_scratch(cx, Path(worker["cwd"]))
+    env.update(child_storage(scratch, scratch / "tmp"))
     scripts, _ = venv_layout(Path(cx["venv_dir"]))
     env["PATH"] = str(scripts) + os.pathsep + env.get("PATH", "")
     env["PYTHONPATH"] = (Path(worker["cwd"]) / "src").as_posix()
     return env
+
+
+def child_storage(scratch: Path, temp: Path) -> dict[str, str]:
+    """Bind the shared temp/cache environment contract to validated scratch paths."""
+    cache = scratch / "cache"
+    result = dict.fromkeys(("TEMP", "TMP", "TMPDIR"), str(temp))
+    for key in (
+        "XDG_CACHE_HOME",
+        "HF_HOME",
+        "TORCH_HOME",
+        "PIP_CACHE_DIR",
+        "UV_CACHE_DIR",
+        "HUGGINGFACE_HUB_CACHE",
+        "TRANSFORMERS_CACHE",
+    ):
+        result[key] = str(cache / key.lower())
+    for path in {Path(value) for value in result.values()}:
+        if not path.resolve().is_relative_to(scratch) or path.resolve() != path:
+            raise ValueError("child storage path contains a link or leaves owned scratch")
+    if temp != scratch:
+        temp.mkdir(exist_ok=True)
+    return result
 
 
 def venv_layout(venv: Path) -> tuple[Path, Path]:

@@ -604,11 +604,8 @@ def child_env(worker: Mapping[str, Any], base: Mapping[str, str]) -> dict[str, s
     )
     scripts, _ = module("codex_backend").venv_layout(contained(Path(ax["root"]), rt["venv_dir"]))
     env["PATH"] = str(scripts) + os.pathsep + env.get("PATH", "")
-    for key in ("TEMP", "TMP", "TMPDIR"):
-        env[key] = ax["scratch"]
-    cache = Path(ax["scratch"]) / "cache"
-    for key in ("XDG_CACHE_HOME", "HF_HOME", "TORCH_HOME", "PIP_CACHE_DIR", "UV_CACHE_DIR", "HUGGINGFACE_HUB_CACHE", "TRANSFORMERS_CACHE"):
-        env[key] = str(cache / key.lower())
+    scratch = Path(ax["scratch"])
+    env.update(module("codex_backend").child_storage(scratch, scratch))
     return env
 
 

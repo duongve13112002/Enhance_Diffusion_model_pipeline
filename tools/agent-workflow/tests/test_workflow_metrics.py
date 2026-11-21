@@ -43,7 +43,14 @@ def jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def entry(created: str, **extra: Any) -> dict[str, Any]:
-    return {"model": "haiku", "effort": "low", "status": "retired", "created": created, "hooks": {"ctx_nudge": "120000,150000", "loop_window": 5}, **extra}
+    return {
+        "model": "haiku",
+        "effort": "low",
+        "status": "retired",
+        "created": created,
+        "hooks": {"ctx_nudge": "120000,150000", "loop_window": 5},
+        **extra,
+    }
 
 
 def test_tokens_cost_and_resume_miss(jobs: Path) -> None:

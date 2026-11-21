@@ -204,8 +204,10 @@ def _abs_path(pattern: str, form: str) -> Check:
     return check
 
 
-def _shell_spec(pattern: str, form: str) -> Check:
-    return _section({"env": _env_name, "paths": _list(_abs_path(pattern, form))})
+def _windows_shell_path(value: Any, where: str) -> Any:
+    if isinstance(value, dict):
+        return _windows_installation_path(value, where)
+    return _abs_path(r"^[A-Za-z]:/", "an absolute drive path")(value, where)
 
 
 def _tool_map(value: Any, where: str) -> dict[str, str]:
@@ -274,6 +276,20 @@ def _native_path(value: Any, where: str) -> str:
     return text
 
 
+def _windows_installation_path(value: Any, where: str) -> Any:
+    if not isinstance(value, dict):
+        path = _native_path(value, where)
+        if not PureWindowsPath(path).drive:
+            raise ConfigError(f"{where} requires a Windows drive or an installation-relative path")
+        return path
+    entry = _section(
+        {"installation": _mode(("system_root", "program_files")), "path": _relative_dir}
+    )(value, where)
+    # Drive prefix for native path grammar validation only; runtime uses the OS installation root.
+    _native_path("C:/" + entry["path"], where)
+    return entry
+
+
 def _native_state(value: Any, where: str) -> str:
     text = _relative_dir(value, where)
     parts = text.split("/")
@@ -297,11 +313,13 @@ SCHEMA = _section(
         "schema_version": _version,
         "max_command_chars": _positive_int,
         "git_timeout_seconds": _positive_int,
-        "native_git": _section({"windows": _native_path, "posix": _native_path}),
+        "native_git": _section({"windows": _windows_installation_path, "posix": _native_path}),
         "native_state_dir": _native_state,
         "trusted_extra_principals": _list(_extra_principal, allow_empty=True),
         "worker_principals": _list(_worker_principal, allow_empty=True),
-        "native_taskkill": _section({"command": _native_path, "timeout_seconds": _positive_int}),
+        "native_taskkill": _section(
+            {"command": _windows_installation_path, "timeout_seconds": _positive_int}
+        ),
         "tool_broken": _section(
             {
                 "mode": _mode(MODES),
@@ -312,8 +330,12 @@ SCHEMA = _section(
                 "dependent_tools": _tool_map,
                 "probe_shell": _section(
                     {
-                        "windows": _shell_spec(r"^[A-Za-z]:/", "an absolute drive path"),
-                        "posix": _shell_spec(r"^/", "an absolute path"),
+                        "windows": _section(
+                            {"env": _env_name, "paths": _list(_windows_shell_path)}
+                        ),
+                        "posix": _section(
+                            {"env": _env_name, "paths": _list(_abs_path(r"^/", "an absolute path"))}
+                        ),
                     }
                 ),
                 "probe_args": _command,
@@ -380,8 +402,11 @@ SCHEMA = _section(
             }
         ),
         "worker_runtime": _section(
-            {"project_busy_cap": _positive_int, "hook_timeout_seconds": _positive_int,
-             "claude_projects": _text}
+            {
+                "project_busy_cap": _positive_int,
+                "hook_timeout_seconds": _positive_int,
+                "claude_projects": _text,
+            }
         ),
     }
 )
@@ -408,6 +433,20 @@ def validate(data: Any, where: str = "guard_config") -> dict[str, Any]:
     return cfg
 
 
+def parse_json(raw: str) -> Any:
+    """Read a structured record without allowing later keys to replace earlier ones."""
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"duplicate field {key!r}")
+            result[key] = value
+        return result
+
+    return json.loads(raw, object_pairs_hook=unique)
+
+
 def load(path: Path | None = None) -> dict[str, Any]:
     path = path or DEFAULT_PATH
     try:
@@ -415,7 +454,7 @@ def load(path: Path | None = None) -> dict[str, Any]:
     except OSError as exc:
         raise ConfigError(f"cannot read {path}: {exc.strerror or exc}") from None
     try:
-        data = json.loads(raw)
-    except ValueError as exc:
+        data = parse_json(raw)
+    except (ValueError, RecursionError) as exc:
         raise ConfigError(f"{path} is not valid JSON: {exc}") from None
     return validate(data, path.name)

@@ -37,6 +37,7 @@ TOL = cw.PROCESS_TIME_TOLERANCE_SECONDS
 
 @pytest.fixture
 def reg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(cw, "ROOT", tmp_path)
     monkeypatch.setattr(cw, "REGISTRY", tmp_path / "cli-workers.json")
     monkeypatch.setattr(cw, "LOCK", tmp_path / "cli-workers.lock")
     monkeypatch.setattr(cw, "JOBS", tmp_path / "jobs")
@@ -158,7 +159,7 @@ def test_legacy_worker_is_gone_before_its_turn_and_unknown_after() -> None:
 
 def test_no_recorded_pid_has_no_state_and_a_missing_process_is_gone() -> None:
     assert cw.entry_process_state({}, "launcher") == (None, cw.NO_PID)
-    assert cw.entry_process_state({"worker_pid": "x"}, "worker") == (None, cw.NO_PID)
+    assert cw.entry_process_state({"worker_pid": "x"}, "worker") == (None, cw.UNKNOWN)
     dead = subprocess.Popen([sys.executable, "-c", "pass"])
     dead.wait()
     assert cw.entry_process_state({"worker_pid": dead.pid}, "worker")[1] == cw.GONE
@@ -214,7 +215,7 @@ def send(monkeypatch: pytest.MonkeyPatch, msg: Path, *extra: str) -> int:
     return argv(monkeypatch, "send", "--name", "w", "--message-file", str(msg), *extra)
 
 
-def test_send_refuses_an_unverifiable_pid_with_the_remedy_and_resumes_once_it_is_checked(
+def test_send_refuses_an_unverifiable_pid_without_mutating_registry(
     reg: Path, send_env: tuple[Path, list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     msg, runs = send_env
@@ -224,15 +225,8 @@ def test_send_refuses_an_unverifiable_pid_with_the_remedy_and_resumes_once_it_is
         )  # legacy entry: no creation time, no last_used
         with pytest.raises(SystemExit) as refused:
             send(monkeypatch, msg)
-        text = str(refused.value)
-        assert f"launcher_pid {child.pid}" in text and "--pid-checked" in text
-        assert "retire --name w --force" in text and "\n" not in text
+        assert "worker w: process identity unknown" in str(refused.value)
         assert runs == [] and cw.load()["w"]["launcher_pid"] == child.pid
-        assert send(monkeypatch, msg, "--pid-checked") == 0
-    assert len(runs) == 1
-    stored = cw.load()["w"]
-    assert stored["launcher_pid"] == os.getpid()
-    assert stored["launcher_created"] == pytest.approx(cw.process_start(os.getpid()))
 
 
 def test_send_resumes_when_the_recorded_pid_was_reused_by_another_program(
@@ -268,7 +262,7 @@ def test_retire_needs_force_for_an_unverifiable_pid_and_never_overrides_a_proven
     with Sleeper() as child:
         assert child.created is not None
         cw.save({"w": worker(launcher_pid=child.pid)})
-        with pytest.raises(SystemExit, match="--pid-checked"):
+        with pytest.raises(SystemExit, match="identity unknown"):
             argv(monkeypatch, "retire", "--name", "w")
         assert cw.load()["w"]["status"] == "busy"
         assert argv(monkeypatch, "retire", "--name", "w", "--force") == 0
@@ -310,11 +304,11 @@ def test_a_retired_name_with_an_unverifiable_pid_is_not_reused(
     (reg / "wt").mkdir()
     with Sleeper() as child:
         cw.save({"w": worker(status="retired", worker_pid=child.pid)})
-        with pytest.raises(SystemExit, match="--pid-checked"):
+        with pytest.raises(SystemExit, match="identity unknown"):
             argv(
                 monkeypatch,
                 *["start", "--name", "w", "--model", "haiku", "--effort", "low"],
-                *["--cwd", str(reg / "wt"), "--message-file", str(msg), "--cache-ttl", "5m"],
+                *["--cwd", str(reg / "wt"), "--message-file", str(msg), "--profile", "helper"],
             )
         assert cw.load()["w"]["session_id"] == "sid"
 

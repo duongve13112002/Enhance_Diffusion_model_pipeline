@@ -4,9 +4,9 @@
   "worker_principals": [],
   "max_command_chars": 16384,
   "git_timeout_seconds": 10,
-  "native_git": {"windows": "C:/Program Files/Git/cmd/git.exe", "posix": "/usr/bin/git"},
+  "native_git": {"windows": {"installation": "program_files", "path": "Git/cmd/git.exe"}, "posix": "/usr/bin/git"},
   "native_state_dir": "tools/agent-workflow/.tmp/native-authority",
-  "native_taskkill": {"command": "C:/Windows/System32/taskkill.exe", "timeout_seconds": 10},
+  "native_taskkill": {"command": {"installation": "system_root", "path": "System32/taskkill.exe"}, "timeout_seconds": 10},
   "tool_broken": {
     "mode": "block",
     "streak_length": 2,
@@ -21,7 +21,7 @@
     "reset_dir": ".tmp/pm-state/tool-health",
     "dependent_tools": {"Monitor": "Bash"},
     "probe_shell": {
-      "windows": {"env": "CLAUDE_CODE_GIT_BASH_PATH", "paths": ["C:/Program Files/Git/bin/bash.exe"]},
+      "windows": {"env": "CLAUDE_CODE_GIT_BASH_PATH", "paths": [{"installation": "program_files", "path": "Git/bin/bash.exe"}]},
       "posix": {"env": "SHELL", "paths": ["/bin/bash", "/usr/bin/bash"]}
     },
     "probe_args": ["-c", "echo ok"],

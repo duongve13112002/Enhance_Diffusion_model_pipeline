@@ -295,7 +295,16 @@ def launcher(agy_world, monkeypatch):
     )
     monkeypatch.setattr(cw, "lint_gate", lambda *a: None)
     monkeypatch.setattr(
-        cw, "guard_config", lambda: {"git_guard": {"worktrees_dir": ".tmp/worktrees"}, "worker_runtime": {"project_busy_cap": 5, "hook_timeout_seconds": 30, "claude_projects": str(w.root / "transcripts")}}
+        cw,
+        "guard_config",
+        lambda: {
+            "git_guard": {"worktrees_dir": ".tmp/worktrees"},
+            "worker_runtime": {
+                "project_busy_cap": 5,
+                "hook_timeout_seconds": 30,
+                "claude_projects": str(w.root / "transcripts"),
+            },
+        },
     )
     # Explicit labelled doubles: source/qualification/preflight and ACL are tested
     # separately; this fixture cannot run the real CLI or an ACL executable.

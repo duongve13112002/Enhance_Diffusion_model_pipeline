@@ -22,6 +22,7 @@ import argparse
 import contextlib
 import copy
 import datetime as dt
+import errno
 import importlib.util
 import json
 import math
@@ -44,11 +45,14 @@ LOCK = REGISTRY.with_suffix(".lock")
 JOBS = ROOT / ".tmp" / "cli-jobs"
 # Same directory as hooks/ctx_nudge.py DEFAULT_INBOX (the hook's state root is <ROOT>/.tmp/pm-state).
 INBOX = ROOT / ".tmp" / "pm-state" / "inbox"
+
+
 # Claude Code keeps each session as <projects>/<cwd-slug>/<session_id>.jsonl plus a <session_id>/ directory;
 # only `retire --purge-transcript` deletes them.
 def claude_projects() -> Path:
     """Explicit external transcript source; never enumerate credential stores."""
     return Path(guard_config()["worker_runtime"]["claude_projects"]).expanduser().resolve()
+
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # Registry critical sections last milliseconds: a lock file older than this belongs to a launcher that died.
@@ -138,7 +142,14 @@ AUTOCOMPACT_MIN, AUTOCOMPACT_MAX = 100_000, 1_000_000
 AUTOCOMPACT_ENV = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
 # Per-role window, nudge and cache TTL (decision 379); `start --profile <role>` reads it, an explicit flag overrides.
 PROFILES = Path(__file__).resolve().parent / "worker_profiles.json"
-PROFILE_REQUIRED = ("autocompact_window", "ctx_nudge", "cache_ttl", "loop_warning", "timeout_minutes", "advisor")
+PROFILE_REQUIRED = (
+    "autocompact_window",
+    "ctx_nudge",
+    "cache_ttl",
+    "loop_warning",
+    "timeout_minutes",
+    "advisor",
+)
 PROFILE_OPTIONAL = ("model", "effort")
 CACHE_TTLS = ("5m", "1h")
 BACKENDS = ("claude", "codex", "agy")
@@ -333,13 +344,19 @@ def resolve_profile(role: str, path: Path | None = None) -> dict[str, Any]:
 
 
 def apply_profile(ap: argparse.ArgumentParser, a: argparse.Namespace) -> None:
-    """Fill the unset start settings: explicit flag, else the --profile value, else (no profile) the legacy default."""
+    """Fill explicit start settings from the selected profile and refuse missing values."""
     # An empty --profile is an unknown role (refused), never "no profile".
     profile = resolve_profile(a.profile) if a.profile is not None else {}
     for attr in ("model", "effort", *PROFILE_REQUIRED):
         if getattr(a, attr, None) is None and attr in profile:
             value = profile[attr]
-            setattr(a, attr, value if attr in ("loop_warning", "timeout_minutes") else ("off" if value is None else str(value)))  # window None means `off`
+            setattr(
+                a,
+                attr,
+                value
+                if attr in ("loop_warning", "timeout_minutes")
+                else ("off" if value is None else str(value)),
+            )  # window None means `off`
     for attr in ("model", "effort", *PROFILE_REQUIRED):
         if getattr(a, attr, None) is None:
             ap.error(f"start needs --{attr.replace('_', '-')} (or a --profile that sets it)")
@@ -457,7 +474,9 @@ def lint_gate(command: str, name: str, message: str, waive: str | None) -> None:
         findings = lint.lint_message(message, full=full, footer=footer, task_file_text=task_text)
         findings = sorted([*findings, *extra], key=lambda f: (f.line, f.rule))
     except Exception as exc:
-        raise SystemExit(f"brief lint validation unavailable for {name}: {type(exc).__name__}") from exc
+        raise SystemExit(
+            f"brief lint validation unavailable for {name}: {type(exc).__name__}"
+        ) from exc
     if not findings:
         return
     lines = [f"  {f.line}: [{f.rule}] {f.message}" for f in findings]
@@ -660,7 +679,10 @@ def as_time(value: object) -> float | None:
     """A recorded epoch time, or None when damaged (bool, text, NaN, non-positive)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value) if math.isfinite(value) and value > 0 else None
+    try:
+        return float(value) if math.isfinite(value) and value > 0 else None
+    except OverflowError:
+        return None
 
 
 def process_state(
@@ -699,10 +721,11 @@ def entry_process_state(entry: dict[str, Any], role: str) -> tuple[int | None, s
       cannot be told apart from a reused PID (UNKNOWN).
     No readable `last_used` leaves a legacy entry UNKNOWN, as does a recorded time that is damaged.
     """
-    pid = as_pid(entry.get(f"{role}_pid"))
-    if pid is None:
-        return None, NO_PID
+    raw_pid = entry.get(f"{role}_pid")
+    pid = as_pid(raw_pid)
     recorded = entry.get(f"{role}_created")
+    if pid is None:
+        return None, NO_PID if raw_pid is None and recorded is None else UNKNOWN
     if recorded is not None and as_time(recorded) is None:
         return pid, UNKNOWN
     turn = turn_start_epoch(entry)
@@ -726,11 +749,12 @@ def kill_tree(pid: int, created: float | None) -> bool:
         try:
             cfg = guard_config()
             policy = cfg["native_taskkill"]
-            result = sibling("native_authority").run(
+            native = sibling("native_authority")
+            result = native.run(
                 ROOT,
-                [policy["command"], "/T", "/F", "/PID", str(pid)],
+                [native.configured_path(policy["command"]), "/T", "/F", "/PID", str(pid)],
                 policy["timeout_seconds"],
-                sibling("native_authority").controlled_run,
+                native.controlled_run,
                 state_dir=cfg["native_state_dir"],
                 policy=cfg,
             )
@@ -769,10 +793,19 @@ def require_admission(data: dict[str, Any], cap: int) -> None:
     for name, entry in data.items():
         if not isinstance(entry, dict):
             raise SystemExit(f"worker {name}: malformed registry identity")
-        if entry.get("status") != "retired" and entry.get("backend") not in BACKENDS:
+        status = entry.get("status")
+        if not isinstance(status, str) or (
+            status not in {"idle", "busy", "retired"} and not status.startswith("error ")
+        ):
+            raise SystemExit(f"worker {name}: registry status unknown; admission refused")
+        if status != "retired" and entry.get("backend") not in BACKENDS:
             raise SystemExit(f"worker {name}: backend identity unknown; admission refused")
         states = [entry_process_state(entry, role)[1] for role in ("launcher", "worker")]
-        if UNKNOWN in states or (entry.get("status") == "busy" and all(v == NO_PID for v in states)):
+        if (
+            UNKNOWN in states
+            or entry.get("tree_unverified")
+            or (status == "busy" and all(v == NO_PID for v in states))
+        ):
             raise SystemExit(f"worker {name}: process identity unknown; admission refused")
         if ALIVE in states:
             occupied += 1
@@ -795,6 +828,35 @@ class RegistryLock:
 
     def __enter__(self) -> RegistryLock:
         LOCK.parent.mkdir(parents=True, exist_ok=True)
+        # Keep a stable inode locked while reclaiming old lock files. Without it two
+        # reclaimers can temporarily remove a successor's lock and both enter.
+        self.mutex = os.open(LOCK.with_suffix(".mutex"), os.O_CREAT | os.O_RDWR)
+        try:
+            for _ in range(600):
+                if self.acquire_mutex():
+                    return self.acquire_record()
+                time.sleep(0.1)
+            raise SystemExit(f"registry lock busy (owner {lock_owner()}): {LOCK}")
+        except BaseException:
+            os.close(self.mutex)
+            raise
+
+    def acquire_mutex(self) -> bool:
+        try:
+            if NATIVE_WINDOWS:
+                import msvcrt
+
+                msvcrt.locking(self.mutex, msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl = importlib.import_module("fcntl")
+                fcntl.flock(self.mutex, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in (errno.EAGAIN, errno.EACCES):
+                raise
+            return False
+        return True
+
+    def acquire_record(self) -> RegistryLock:
         created = own_start(os.getpid())
         self.token = f"{os.getpid()} {uuid.uuid4().hex}" + (
             "" if created is None else f" {created!r}"
@@ -844,11 +906,14 @@ class RegistryLock:
             graveyard.unlink(missing_ok=True)
 
     def __exit__(self, *exc: object) -> None:
-        os.close(self.fd)
-        # Remove only our own lock: a breaker that misjudged must not make us delete its successor's lock.
-        owner = lock_identity()
-        if owner is not None and owner[1] == self.token:
-            LOCK.unlink(missing_ok=True)
+        try:
+            os.close(self.fd)
+            # The owner record remains compatible with older launchers and status readers.
+            owner = lock_identity()
+            if owner is not None and owner[1] == self.token:
+                LOCK.unlink(missing_ok=True)
+        finally:
+            os.close(self.mutex)
 
 
 def lock_identity() -> tuple[int | None, str, int, int] | None:
@@ -890,10 +955,27 @@ def lock_owner() -> str:
 
 
 def load() -> dict[str, Any]:
-    if REGISTRY.exists():
-        data: dict[str, Any] = json.loads(REGISTRY.read_text(encoding="utf-8-sig"))
-        return data
-    return {}
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        values: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in values:
+                raise ValueError("duplicate registry key")
+            values[key] = value
+        return values
+
+    try:
+        raw = REGISTRY.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError) as exc:
+        raise SystemExit(f"registry unavailable: {type(exc).__name__}") from exc
+    try:
+        data = json.loads(raw, object_pairs_hook=unique)
+    except (ValueError, RecursionError) as exc:
+        raise SystemExit(f"invalid worker registry: {exc}") from exc
+    if not isinstance(data, dict):
+        raise SystemExit("invalid worker registry: expected an object")
+    return data
 
 
 def save(data: dict[str, Any]) -> None:
@@ -915,7 +997,11 @@ def save(data: dict[str, Any]) -> None:
 
 def child_env(ttl: str, autocompact_window: int | None = None) -> dict[str, str]:
     # The desktop host sets ANTHROPIC_BASE_URL for its own session; the CLI must use its own login.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC")}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.upper().startswith("ANTHROPIC") and k.upper() != "CLAUDE_CODE_PROMPT_CACHE_TTL"
+    }
     env["PYTHONNOUSERSITE"] = "1"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     # Keep the cached prefix byte-identical across --resume turns (cache_check.py, 2026-10-10):
@@ -1143,17 +1229,16 @@ def recorded_processes(entry: dict[str, Any], state: str) -> list[str]:
     found = []
     for role in ("launcher", "worker"):
         pid, got = entry_process_state(entry, role)
-        if pid is not None and got == state:
-            found.append(f"{role}_pid {pid}")
+        if got == state and (pid is not None or state == UNKNOWN):
+            found.append(f"{role}_pid {pid if pid is not None else 'malformed'}")
     return found
 
 
 def unverifiable_message(name: str, found: list[str]) -> str:
     """The refusal for recorded PIDs that cannot be matched to a process (legacy entry, PID possibly reused)."""
     return (
-        f"worker {name}: {', '.join(found)} was recorded without a creation time, so it cannot be told from a reused "
-        f"PID; check that it is not the worker (Get-Process -Id <pid> / ps -p <pid>), then rerun `send` with "
-        f"--pid-checked or run `retire --name {name} --force`"
+        f"worker {name}: process identity unknown ({', '.join(found)}); inspect ownership before "
+        f"running `retire --name {name} --force`"
     )
 
 
@@ -1967,10 +2052,13 @@ def run_turn(
     timeout_minutes: float,
     log_number: int,
 ) -> int:
-    if worker.get("backend") == "codex":
+    backend = worker.get("backend")
+    if backend == "codex":
         return run_codex_turn(name, worker, message, resume, timeout_minutes, log_number)
-    if worker.get("backend") == "agy":
+    if backend == "agy":
         return run_agy_turn(name, worker, message, resume, timeout_minutes, log_number)
+    if backend != "claude":
+        raise SystemExit("worker backend identity missing or invalid")
     job_dir = JOBS / name
     job_dir.mkdir(parents=True, exist_ok=True)
     turn = worker.get("turns", 0) + 1
@@ -2199,11 +2287,6 @@ def main() -> int:
         help="turn limit from the required stored value or explicit flag",
     )
     m.add_argument("--lint-waive", help=LINT_WAIVE_HELP)
-    m.add_argument(
-        "--pid-checked",
-        action="store_true",
-        help="resume although a recorded PID has no creation time: you verified it is not the worker",
-    )
     n = sub.add_parser(
         "notify",
         help="queue a PM message for a busy worker; its PostToolUse hook delivers it at the next tool call",
@@ -2232,8 +2315,13 @@ def main() -> int:
         "the emptied project folder (decision 501); turn logs stay",
     )
     a = ap.parse_args()
-    if a.cmd in ("start", "send") and a.timeout_minutes is not None and a.timeout_minutes <= 0:
-        ap.error("--timeout-minutes must be positive")
+    if a.cmd in ("start", "send"):
+        if (ROOT / ".git").is_file():
+            ap.error(
+                "run start and send from the canonical checkout launcher; use --cwd for the worktree"
+            )
+        if a.timeout_minutes is not None and a.timeout_minutes <= 0:
+            ap.error("--timeout-minutes must be positive")
     codex_start: dict[str, Any] | None = None
     agy_start: dict[str, Any] | None = None
     if a.cmd == "start":
@@ -2379,6 +2467,8 @@ def worker_command(
                 raise SystemExit(
                     "owned tree exit unverified; PM must inspect its ownership before retirement"
                 )
+            if a.purge_transcript and entry.get("backend") not in BACKENDS:
+                raise SystemExit("transcript purge refused: stored backend identity unknown")
             running = live_processes(entry)
             if running:
                 raise SystemExit(
@@ -2593,7 +2683,7 @@ def worker_command(
                     f"worker {a.name} is not available: {', '.join(running)} still runs"
                 )
             unverified = recorded_processes(w, UNKNOWN)
-            if unverified and not a.pid_checked:
+            if unverified:
                 raise SystemExit(unverifiable_message(a.name, unverified))
             if w["status"] == "busy":
                 pid = as_pid(w.get("launcher_pid"))
@@ -2637,11 +2727,7 @@ def worker_command(
             raise SystemExit("launcher process identity unknown; admission refused")
         w["launcher_created"] = launcher_created
         save(data)
-    timeout = (
-        a.timeout_minutes
-        if a.timeout_minutes is not None
-        else w["timeout_minutes"]
-    )
+    timeout = a.timeout_minutes if a.timeout_minutes is not None else w["timeout_minutes"]
     return run_turn(
         a.name,
         {**w, "_usage": usage_settings},

@@ -187,7 +187,7 @@ def test_note_saved_with_a_bom_still_injects_its_first_section(
         b"\xef\xbb\xbf## USER AGREEMENTS\r\n- ask before CI\r\n## History\r\n- old\r\n"
     )
     text = injected(hook, monkeypatch, capsys)
-    assert "ask before CI" in text and "old" not in text and "\ufeff" not in text
+    assert "ask before CI" in text and "- old" not in text.splitlines() and "\ufeff" not in text
 
 
 def test_note_with_a_stray_byte_still_injects_the_agreements(

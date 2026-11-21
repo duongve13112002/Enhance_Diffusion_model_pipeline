@@ -45,6 +45,7 @@ FAKE_CLAUDE = (
 
 @pytest.fixture
 def reg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(cw, "ROOT", tmp_path)
     monkeypatch.setattr(cw, "REGISTRY", tmp_path / "cli-workers.json")
     monkeypatch.setattr(cw, "LOCK", tmp_path / "cli-workers.lock")
     monkeypatch.setattr(cw, "JOBS", tmp_path / "jobs")
@@ -53,6 +54,8 @@ def reg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def worker(**extra: object) -> dict:
     return {
+        "backend": "claude",
+        "timeout_minutes": 300,
         "model": "haiku",
         "effort": "low",
         "session_id": "sid",
@@ -293,7 +296,7 @@ def test_send_refuses_a_busy_worker_whose_launcher_is_alive(
     with pytest.raises(SystemExit, match="not available"):
         send(monkeypatch, msg)
     cw.save({"w": worker(status="busy")})  # legacy entry without a PID: cannot be judged dead
-    with pytest.raises(SystemExit, match="not available"):
+    with pytest.raises(SystemExit, match="identity unknown"):
         send(monkeypatch, msg)
     assert runs == []
 
@@ -576,7 +579,7 @@ def test_a_retired_name_cannot_be_started_again_while_its_process_lives(
     (reg / "wt").mkdir()
     start = [
         "start", "--name", "w", "--model", "haiku", "--effort", "low", "--cwd", str(reg / "wt"),
-        "--message-file", str(msg), "--cache-ttl", "5m",
+        "--message-file", str(msg), "--profile", "helper",
     ]  # fmt: skip
     with Sleeper() as child:
         cw.save(

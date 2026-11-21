@@ -18,8 +18,8 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import json
 import importlib.util
+import json
 import re
 import sys
 from collections.abc import Iterable, Iterator

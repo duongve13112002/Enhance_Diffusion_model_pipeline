@@ -213,7 +213,7 @@ def loop_lines(
     return []
 
 
-def inbox_lines(inbox: Path, session: str) -> list[str]:
+def inbox_lines(inbox: Path, session: str, limit: int) -> list[str]:
     """Deliver a pending PM message once. Parallel tool calls run several hook processes, so the file is claimed by
     an atomic rename first: only one process wins, the others see no file."""
     pending = inbox / f"{session}.md"
@@ -231,7 +231,6 @@ def inbox_lines(inbox: Path, session: str) -> list[str]:
             claimed.unlink()
     if not text:
         return []
-    limit = settings().int_("worker_inbox_max_chars")
     if len(text) > limit:
         text = text[:limit] + " [truncated by the hook]"
     return [
@@ -240,7 +239,7 @@ def inbox_lines(inbox: Path, session: str) -> list[str]:
     ]
 
 
-def pm_event_lines(inbox: Path) -> list[str]:
+def pm_event_lines(inbox: Path, limit: int) -> list[str]:
     """`--role pm`: deliver the worker events that supervisor_events.py queued (decision 353, WP-12), once. The file
     name has a dot, which no sanitized session id can contain, so it never collides with a worker's inbox file."""
     pending = inbox / PM_EVENTS_NAME
@@ -258,7 +257,6 @@ def pm_event_lines(inbox: Path) -> list[str]:
             claimed.unlink()
     if not text:
         return []
-    limit = settings().int_("pm_events_max_chars")
     if len(text) > limit:
         text = text[:limit] + " [truncated by the hook]"
     return ["[supervisor-event] Worker events since your last tool call:\n" + text]
@@ -301,16 +299,20 @@ def main() -> int:
         loop_window = cfg.int_(a.role + "_loop_window") if a.loop_window is None else a.loop_window
         if loop_window < 0:
             raise ValueError("loop-window must be nonnegative")
-        if a.compaction_near is None:
-            a.compaction_near = cfg.int_("pm_compaction_near")
-        if a.compaction_near <= 0:
-            raise ValueError("compaction-near must be positive")
+        budget = cfg.int_("worker_inbox_max_chars" if a.role == "worker" else "pm_events_max_chars")
+        if a.role == "pm":
+            if a.compaction_near is None:
+                a.compaction_near = cfg.int_("pm_compaction_near")
+            if a.compaction_near <= 0:
+                raise ValueError("compaction-near must be positive")
     except Exception as exc:
-        sys.stderr.write(f"ctx_nudge: {exc}\\n")
+        sys.stderr.write(f"ctx_nudge: {exc}\n")
         return 1
     state = load_state(state_file)
     inbox = Path(a.inbox_dir)
-    lines: list[str] = inbox_lines(inbox, session) if a.role == "worker" else pm_event_lines(inbox)
+    lines = (
+        inbox_lines(inbox, session, budget) if a.role == "worker" else pm_event_lines(inbox, budget)
+    )
     transcript = event.get("transcript_path")
     if thresholds and isinstance(transcript, str):
         lines += nudge_lines(

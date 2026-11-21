@@ -10,12 +10,19 @@ Research evidence: inspected current project-owned parsers, schema and consumers
 
 ## Steps
 
+### Continuation baseline at `cf88a5cd`
+
+- Implemented in the baseline, awaiting verification: P6-01/02/07/10/13–20/22/23 and W2-F1/F2/F5/F6/F7/F8. This records source disposition only; earlier partial test counts are historical.
+- Partly implemented: P6-03/W2-F3 (review script has a malformed parameter declaration), P6-04 (shared check exists, reservation/read errors and contention still need review), P6-05 (backend examples changed, guard paths still pinned), P6-11/12/W2-F4 (home/cache changes exist, persisted identity and path validation need review), P6-08/09 (configured limits need consumer and fixture checks).
+- Open evidence: P6-06 sandbox setup and P6-21 host truncation. The latter's local budget reclassification is already implemented. No cited module is missing from this supplied baseline. No runtime edits were made by the continuation before this inventory.
+
 1. Corrected the malformed duplicate-target patch using one Update, then verified the approved plan's hash.
    Result: full approved Step 0 copied; no new approval gate, no Git writes or live workers.
 2. Reconciled all 31 scout entries and migrated structured briefs/questions, worker settings, shared admission and memory budgets.
    Result: 42 new CPU contract tests passed; first broad run interrupted during fixture migration, then 243 launcher tests passed with 24 failures rooted in the old outside-root home fixture; not a passing suite.
 
-Required destination: `tasks/R3_AUDIT_FIX_C7_TASK.md`. The patch write failed; the seed remains unchanged. This small report preserves the proposal for PM review. No runtime, configuration or test changes were made.
+3. Continued the held build and fixed the incomplete launcher, question-evidence, storage and native-command paths.
+   Result: scoped verification and external blockers are recorded in the completion report.
 
 ## Brief header (decision 336)
 
@@ -95,55 +102,90 @@ Worker loader/profiles: advisor/model selection, timeouts, hook deadlines, conte
 
 ## Completion report
 
-- **Work completed:** discovery and Step 0 proposal only; required task file unchanged after failed write.
-- **Result and evidence:** source gaps and initial sites recorded; no runtime/config/test changes or completion claim.
-- **Important changes and reasons:** this temporary report preserves reviewable work after the task-file write failed.
-- **Problems, risks and remaining work:** resolve ranked questions and PM plan gate, then implement and verify.
+- **Work completed:** continued the 36-file WIP at `cf88a5cd`. C7 tooling now parses brief fields and typed question evidence, checks all three launcher backends in one registry reservation, validates identity and configured storage, and uses explicit operational settings. Added tracked C7 contracts and migrated owned fixtures and caller examples.
+- **Disposition:** P6-01/02/03/04/05/07/08/09/10/11/12/13/14/15/16/17/18/19/20/22/23 and W2-F1–F8 have source changes. P6-21's label and default budget corrected; actual PostToolUse host truncation is unverified. P6-06 remains open; offline primary evidence for Codex bootstrap privileges was unavailable. You cannot infer bootstrap requirements from a successful run on a provisioned host. No cited source was absent.
+- **Outside scope:** `.agents/ORCHESTRATION.md:307`, `:308`, `:313`, `:314`, `:318`; `tasks/PM_POLICY.md:40`, `:46`, `:69`; `tasks/PM_WORKFLOW_RULES.md:22`; `tasks/USER_STANDING_RULES.md:7`, `:10`; `scripts/agy-runner/invoke-job.ps1` (runner invoked by the legacy wrapper). The PM owns brief-generator, board writer and local installation profile updates. Legacy Gemini wrappers remain separate entry points; shared admission covers `cli_worker.py start/send` for Claude, Codex and Agy.
+- **Outside-scope test importers:** `tests/unit/test_r3_audit_nonhook.py:29` (old prose Git rules), `tests/unit/test_r3_memory_hooks_session.py:54` (old hard limits and stopwords), `tests/unit/test_r3_memory_hooks_tools.py:267` (old recall contract and prose supersession), `:687` (old event constants). Their 67 failures require migration by the owner of `tests/`.
+- **Setup:** use the canonical launcher with `--cwd`. Supply structured briefs and authoritative reopening records. Retire incompatible stored worker rows after checking ownership. Codex/Agy local profiles require validated native executable paths and Codex requires a contained home that the user provisions.
 
 ### Research evidence
 
-| Question | Source/version | Read raw or summary | Finding | Class |
+| Question | Source/version | Read | Finding | Class |
 |---|---|---|---|---|
-| Current bytes/source availability | Scoped Git reads, HEAD 1636b5f1 | Raw | Correct checkout; cited newer backend modules absent. | source-verified |
-| Historical audit applicability | Supplied P6 at lines 2079-2238 and classifier rows | Raw selections | P6 used a82fd0df; recheck each finding on current source. | documented |
-| Current consumers/defaults | Owned brief/worker/question/guard files, JSON profiles and tests at HEAD | Raw targeted reads | Semantic rules, defaults and fail-open behavior remain; full closure pending. | source-verified |
-| Plan approval | Template and PM_WORKFLOW_RULES.md:19-23, assignment | Raw | PM reads/responds before build. | documented |
-| Environment/recall | Canonical venv pip --version; recall --help/build/search | Raw output | Python 3.12, pip 25.0.1; recall indexed 242 files/6260 chunks. Searches 632/613 returned unrelated hits; assignment remains authority. | experiment |
+| Current contract and source | Approved C7 brief, `.tmp/c7-scout/findings.md`, `.tmp/afix-input/AUDIT-2026-11-08-FULL.md:2097`, scoped Git reads at `cf88a5cd`/parent `feadf79d` | Raw | Source available for all findings. Prose remains opaque to policy selection. | source-verified |
+| Durable lock and process identity | Installed CPython 3.12.10 `msvcrt.locking.__doc__`; existing `cli_worker` PID checks; Windows owned lock contention tests | Raw | Byte-range lock can extend beyond EOF. The retained owner record preserves PID diagnostics, and a stable mutex serializes reclaims. POSIX advisory branch was inspected. | source-verified |
+| Native Windows installation identity | `native_authority.py` `windows_roots` at `cf88a5cd` | Raw | Root paths come from literal HKLM installation values. Selected executable still goes through the existing link/writer/identity validation. | source-verified |
+| Codex elevated bootstrap | `docs/note/R3-codex-worker-parity.md:7`, PM Codex 0.167.0 evidence; no installed Codex on PATH | Raw | The PM measured base-Python visibility after an elevated read-only grant. Vendor bootstrap requirement remains unverified. Network and live launch were outside scope. | documented / unresolved |
+| Hook transport | `tasks/R3_MEMORY_HOOKS_TASK.md:56` records a 2026-10-15 summary of the primary Claude hook docs | Summary | Historical SessionStart docs describe 10,000 characters. This does not measure current PostToolUse truncation. The worker inbox profile allows 8,000 message characters plus wrapper text. | documented / unresolved |
 
 ### Configuration audit
 
-All rows are planned, **not_run**. Before acceptance replace grouped rows with every concrete key and its actual test evidence.
+All JSON paths below are in `tools/agent-workflow`. `C7` refers to `tests/test_c7_contract.py`. Configurable rows with schema-only or parse-only evidence still need consumer override and refusal evidence before acceptance.
 
-| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override and refusal test | Retained-literal class |
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override and refusal tests | Retained-literal class |
 |---|---|---|---|---|---|
-| Advisor/model choices | Worker schema; keys pending | Explicit configured IDs | All roles | not_run, plan gate | configurable |
-| Turn/hook deadline | Worker/tool schema; keys pending | Valid required duration | All affected roles/examples | not_run, plan gate | configurable |
-| Context/window/loop | Worker/PM config | Types and cross-field invariants; no clamp | All affected profiles/settings | not_run, plan gate | configurable |
-| Project busy cap | Shared config/locked admission, source pending | Positive integer; atomic reservation; unknown refused | Explicit 5 | not_run, override/refusal/contention/resume planned | configurable |
-| Output/search/inbox/events | Existing memory/tool owners | Required values; real consumers | All affected configs | not_run, sweep pending | configurable |
-| Brief/question pass policies | Guard/tool schema and structured fields | Missing/invalid refused; exact NFC evidence binding | README/examples | not_run, schema/property/error tests planned | configurable |
-| Backend paths/platform | Absent schemas/profiles | Containment after link resolution; no home fallback | Source missing | not_run, unavailable implementation | configurable |
-| Parser identities/integrity | Per-site inventory pending | Syntax only; reason required | Schema vocabulary | not_run, sweep pending | protocol-bound |
-| Synthetic fixtures | Owned tests | Labelled test-only data | Test fixtures | not_run, red/green pending | test-only |
+| Auto-compact window | `worker_profiles.<role>.autocompact_window` | Protocol range or off; nudge below active window | Seven roles | `test_explicit_flags_override_the_profile`, `test_profile_loader_refuses_invalid_entries` | configurable |
+| Nudge thresholds | `worker_profiles.<role>.ctx_nudge` | Increasing positive thresholds or off | Seven roles | Same profile tests and `test_nudge_text_states_the_configured_window` | configurable |
+| Prompt cache TTL | `worker_profiles.<role>.cache_ttl` | Claude protocol values | Seven roles | `test_explicit_flags_override_the_profile`, `test_profile_loader_refuses_invalid_entries` | configurable |
+| Advisor | `worker_profiles.<role>.advisor` | Required model ID text or explicit off | Seven roles | C7 `test_worker_required_setting_override_and_refusal` | configurable |
+| Turn deadline | `worker_profiles.<role>.timeout_minutes` | Positive integer; resumed stored value required | Seven roles | C7 required-setting test, `test_non_default_overrides_reach_the_command_and_the_registry` | configurable |
+| Worker role loop warning | `worker_profiles.<role>.loop_warning` | Nonnegative integer; zero disables | Seven roles | C7 required-setting test and `test_negative_loop_is_refused_before_entry` | configurable |
+| Project active-worker cap | `guard_config.worker_runtime.project_busy_cap` | Positive int; fail closed on unknown identity | 5 | C7 `test_admission_cap_counts_every_family_and_override`, `test_admission_invalid_cap_refuses`, `test_contention_admits_at_most_one_across_backends` | configurable |
+| Generated hook deadline | `guard_config.worker_runtime.hook_timeout_seconds` | Positive integer, required | 30 s | C7 `test_hook_deadline_override_reaches_generated_hook`, `test_worker_runtime_required_setting_refuses_missing` | configurable |
+| External Claude transcript source | `guard_config.worker_runtime.claude_projects` | Required deployment path; read-only extractor, explicit retirement purge | `~/.claude/projects` | `test_default_transcripts_directory_matches_claude_code_naming`, C7 missing-setting test; config override consumer proof pending | configurable |
+| Evidence store | `guard_config.question_guard.user_evidence_file` | Required relative path, resolved inside root; strongly typed records and exact NFC | Board user-evidence JSON | C7 `test_exact_nfc_quotation_binding_and_typed_ids`, `test_question_config_failure_blocks` | configurable |
+| Windows native Git | `guard_config.native_git.windows` | Trusted absolute or validated Windows installation-relative | Program Files Git executable | C7 `test_native_commands_use_configured_installation_roots`, `test_native_authority_invalid_configuration_refuses` | configurable |
+| Windows native termination | `guard_config.native_taskkill.command` | Windows-only installation path or trusted absolute override | SystemRoot taskkill executable | `test_native_tree_kill_uses_configured_command_deadline_and_state`, guard config invalid native authority test | configurable |
+| Windows probe shell | `guard_config.tool_broken.probe_shell.windows.paths` | Validated list; native trust retained | Program Files Git Bash | C7 rooted-command test, `test_invalid_values_are_refused` | configurable |
+| Native ACL Git, PowerShell, icacls | `codex_profiles.runtime.acl.{git_command,powershell_command,icacls_command}` and `agy_profiles.runtime.acl.{git_command,powershell_command,icacls_command}` | Each required; verified native install; placeholder refused | Explicit local profile required | `test_committed_profiles_are_refused_until_the_placeholders_are_replaced`, mock ACL tests; no real installation qualification | configurable |
+| Codex runtime home | `codex_profiles.runtime.codex_home` | Required, strictly contained and canonical on resume; credential deny bound | `.tmp/agent-state/codex` | C7 `test_home_missing_and_outside_refuse`, `test_outside_home_refuses`, `test_config_overrides_are_honoured` | configurable |
+| Native temp and cache storage | Backend runtime `scratch_dir` and resolved worker binding | Contained; linked paths refuse; child env replaces ambient destinations | Backend profiles | Existing `test_child_env_drops_credentials_and_anthropic_base_url` and scratch refusal tests; non-default cache override evidence pending | configurable |
+| Session note headings | `memory_hooks.inject_headings` | Nonempty heading list; invalid emits diagnostic | Committed JSON | `test_note_without_agreement_headings_says_so`; explicit override/refusal outside-scope importer | configurable |
+| Session note budget | `memory_hooks.note_inject_chars` | Positive int, shared output room | Committed JSON | Out-of-scope memory hook tests need migration | configurable |
+| Session total budget | `memory_hooks.total_inject_chars` | Positive int; data omissions diagnosed | 9500 | Out-of-scope memory hook tests need migration | configurable |
+| Standing rules budget | `memory_hooks.standing_rules_chars` | Positive int; warns over budget | 10000 | C7 memory schema tests; `test_total_over_configured_budget_is_flagged_first` | configurable |
+| PM event producer budget | `memory_hooks.inbox_max_chars` | Positive int; at most configured event receiver budget | 4000 | Out-of-scope memory hook importer; new shared-override proof pending | configurable |
+| Worker inbox budget | `memory_hooks.worker_inbox_max_chars` | Positive int before file is claimed | 8000 | C7 context budget effect and invalid-budget retains-message tests | configurable |
+| PM event receiver budget | `memory_hooks.pm_events_max_chars` | Positive int before file is claimed | 9000 | C7 context budget effect and memory setting refusal tests | configurable |
+| PM compaction threshold | `memory_hooks.pm_compaction_near` | Positive int or explicit positive override | 370000 | C7 memory setting refusal; runtime config override proof pending | configurable |
+| Worker default loop window | `memory_hooks.worker_loop_window` | Nonnegative int | 5 | C7 memory setting refusal and `test_loop_window_is_configurable_and_can_be_disabled` | configurable |
+| PM default loop window | `memory_hooks.pm_loop_window` | Nonnegative int | 4 | C7 memory setting refusal and `test_pm_loop_window_can_be_overridden_or_disabled` | configurable |
+| Recall chunk size | `memory_hooks.recall_chunk_chars` | Positive int, CLI override | 1500 | C7 memory setting refusal and recall build tests | configurable |
+| Recall result count | `memory_hooks.recall_limit` | Positive int, CLI override | 10 | C7 memory setting refusal and recall search tests | configurable |
+| Recall excerpt size | `memory_hooks.recall_excerpt_chars` | Positive int, validated before search | 160 | C7 memory setting schema test; effect proof pending | configurable |
+| Legacy Gemini review model | `gemini-review.ps1 -Model` | Required protocol identifier | Owned CLI guide | PowerShell AST probe; live dispatch and effect not_run | configurable |
+| Legacy Gemini turn deadlines | Both wrappers `-TimeoutMinutes` | Required positive int | Owned CLI guide | PowerShell AST probe; live effect not_run | configurable |
+| Legacy Gemini output and label | Launch wrapper `-ExpectFile`, `-TaskName` | Required; explicit empty output permitted; label nonempty | Owned CLI guide | PowerShell AST and Agy static contract tests; launch not_run | configurable |
+| Supervisor polling | `-MaxMinutes`, `-PollSeconds`, `-StallMinutes`, `-CliStallMinutes` | All explicitly required, nonnegative minutes, positive polling seconds | Owned CLI guide | PowerShell AST; execution not_run under Start-Process restriction | configurable |
+| Supervisor status timeout | `-StatusTimeoutSeconds` | Required positive seconds within signed 32-bit milliseconds | Owned CLI guide | PowerShell AST; effect not_run under Start-Process restriction | configurable |
+| Supervisor companion/heartbeat | `-Companion`, `-HeartbeatFile` | Required; explicit empty companion; heartbeat JSON basename | Owned CLI guide | PowerShell AST; effect not_run under Start-Process restriction | configurable |
+| Structured vocabulary | Brief fields, typed evidence identifiers, env names, state values and PowerShell output flags | Shared wire grammar | Owned README | Brief property and question contracts | protocol-bound |
+| Registry and path protections | Process identity, mutex byte range, home/private-path refusal and hard-link checks | Fail closed on indeterminate state | Launcher/hook code | Tracked C7 regressions, owned process and guard tests | safety-bound |
+| Provider handshake paths and wrappers | Host-owned hooks, fixture digests, owned scratch markers | Bound to existing declarations | Backend profiles | Codex/Agy fixture suites | artifact-bound |
+| Synthetic data | Test fixture IDs, worker stubs and mutant inputs | Test harness only | C7/owned tests | CPU doubles | test-only |
 
 ### Checks and actual commands
 
-- Actual: scoped Git/source reads; canonical `.venv/Scripts/python.exe -B -I -m pip --version`; `recall.py --help`; `build --db <worktree>/.tmp/c7-step0/recall.sqlite`; search 632 and 613 with `--limit 3 --db` that path. No application import probe or tests yet.
-- After approval: assert candidate `image_correction` origin through the limiter; `PYTHONNOUSERSITE=1`, `PYTHONDONTWRITEBYTECODE=1`, PYTHONPATH and pytest `-o pythonpath` at absolute candidate `src` with forward slashes; task-local absolute TEMP/TMP/basetemp/scratch.
-- Every test/probe/mutant via `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B D:/Project_github/Enhance_Diffusion_model_pipeline/tools/agent-workflow/test_slot.py -- <canonical-interpreter> -m pytest ... -q -n 2 -o pythonpath=<candidate-src> --basetemp=<task-path>`. Scratch roots for red proofs/mutants. Foreground, labelled doubles only.
-- Selection: test_config_key_effect, test_evidence_hash_scopes, test_json_depth, digest-pin suites, every changed-module importer, configs sweep if profiles change, and affected owned suites. Inventory exact paths before running. No full suite.
-- Ruff/format/mypy/tests/red proofs/mutants/live/platform checks: **not_run**, Step 0. Quote exact format-check output when run. No GPU/quality/performance claim.
+- All pytest commands used canonical `.venv/Scripts/python.exe -B <canonical tools/agent-workflow/test_slot.py> -- <python> -B -m pytest -q`, `-p no:cacheprovider`, worktree `pythonpath`, absolute `--basetemp` under `.tmp/c7-build`. Confirmed import origin `r3-afix-c7/src/image_correction/__init__.py`. No full application suite or application profile edits.
+- First bundle (`test_c7_contract`, config key effect, hash scopes, JSON depth, knowledge digest, requirement/runtime pins): **445 passed**, 1 dependency deprecation warning.
+- Broad tooling plus 3 outside importers (`-n 2 --dist loadfile --ignore .../test_pm_supervisor.py`): **4,243 passed, 193 failed, 8 skipped**. This diagnostic run overlapped the installation-path migration, so mixed-byte collection failures are not release evidence. It also captured 67 outside-scope old-contract failures and two Windows host process-list failures.
+- Focused owned delta (`-n 2 --dist loadfile`, the 25 affected owned suites plus `test_c7_probes.py`): **1,947 passed, 2 failed, 4 skipped**. The two remaining fixture failures were corrected and replayed by exact node ID (`test_committed_profiles_are_refused_until_the_placeholders_are_replaced` and `test_read_of_the_result_silences_it_until_it_changes`): **2 passed**. Host-only skips: three native authority cases and one owned file-symlink case. The two broad host process-list failures, `test_real_busy_worker_without_supervisor_end_to_end` and `test_process_listing_finds_a_real_child_by_its_command_line`, were excluded from the focused replay because this sandbox supplied no process list.
+- Red proof list: prior prose brief lint rejects valid structured policy with opaque prose, prior question guard permits unexpected config errors, and `cf88a5cd` treats a malformed PID as available capacity. All three original-source red proofs passed by observing the tracked regression assertion fail. Their final C7 contracts passed.
+- Three scratch-only changed-line mutants were killed: cap boundary comparison, worker inbox cut comparison, and exact NFC quotation comparison. Only target files were copied. Legacy mutant replays `not_run` because the relevant classes were tested by these probes. The three Windows PowerShell AST checks passed for required parameters in Gemini launch/review and the supervisor. The scripts were parsed without executing them.
+- Static: `ruff format --check --no-cache <37 changed Python files>` printed exactly `37 files already formatted`. `ruff check --no-cache tools/agent-workflow` printed `All checks passed!`. Strict mypy with `--follow-imports=silent --ignore-missing-imports --no-incremental` passed on brief lint, launcher, Codex/Agy backends, metrics, recall and memory settings (**7 files**). Scoped `git diff HEAD~1 --check` passed.
+- Disk: removed the C7 build scratch and all mutant copies. The second cleanup measured **0.514014 GB** reclaimed after the first pass stopped on read-only Git fixture objects. The recovery changed the mode only on single-link read-only fixture files inside the checked scratch root. Total cumulative writes were unmeasured. Supplied scout and Step 0 inputs remain.
+- `not_run`: supervisor runtime (uses Start-Process), live workers/provider calls/GPU/network, Linux native run, CI, full 388-module application suite, application `configs/` sweep (no application profile changed). No project Git writes.
 
 ## Handoff
 
-- **Current status:** waiting for PM plan read; task destination write and source gaps unresolved.
-- **What was already done:** scoped discovery, initial class inventory and configuration impact.
-- **What the next agent must do:** read proposal, resolve questions, place approved template in required task file, then implement. PM arranges fresh security/lifecycle pre-mortem/review; worker spawns no sub-agents.
-- **What must not be repeated:** no code before approval, treating historical findings as current proof, credential access, outside-owner changes, live launch or claiming unrun checks passed.
+- **Current status:** BLOCKED for acceptance. Downstream tests and callers are outside the assignment, primary P6-06 evidence needs an offline source or network permission, and the audit names remaining consumer-proof gaps.
+- **What was already done:** source migration, owned docs, broad test diagnosis and owned fixture migration.
+- **What the next agent must do:** authorize and migrate the named outside-scope callers and tests, obtain offline primary evidence for P6-06 or permission to verify, qualify transport and Windows process listing separately, and close the per-key evidence gaps before declaring acceptance.
+- **What must not be repeated:** relaunch providers or workers, rerun unchanged batteries, infer policy from prose, restore implicit config fallback, or treat host-sensitive doubles as live evidence.
 
 ## Worker completion
 
-- [x] **Changes:** saved the Step 0 proposal in this report only; the required task-file write failed and its seed remains unchanged. No runtime, configuration or test edits.
-- [x] **Checks:** confirmed assigned HEAD/branch and inspected scoped source/config/test evidence. Scoped Git status shows no changes under `tools/agent-workflow/`; the seed task file is untracked. Tests, lint, format checks and mutants are `not_run` because PM has not read the plan.
-- [x] **Cleanup:** removed the owned 12,312,576-byte recall database; `Test-Path .tmp/c7-step0/recall.sqlite` returned `False`. Kept this cited report. No workers or background processes were started.
-- [x] **Remaining:** PM must resolve the task-file write failure, identify/supply absent P6 source and review the structured-contract/admission plan. All implementation, regression proofs, per-key configuration audit and acceptance checks remain pending; this checklist records Step 0 status, not task completion.
+- [x] **Changes:** Continued C7 from `cf88a5cd` and updated the owned launcher, hooks, profiles, tests and documentation.
+- [x] **Checks:** The configuration and digest bundle passed 445 tests. The focused delta passed 1,947 tests, and both fixture fixes passed exact-node replay. Three red proofs, three mutants and the scoped static checks are recorded above.
+- [x] **Cleanup:** Removed the C7 test and mutant scratch. The final cleanup reclaimed 0.514014 GB of measured files.
+- [x] **Remaining:** Acceptance is blocked on the outside-scope caller and test migrations, P6-06 primary evidence, host verification and the consumer-proof gaps listed in the configuration audit.

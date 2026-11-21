@@ -194,7 +194,18 @@ def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, lis
 
 def cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, msg: Path, *args: str) -> int:
     base = ["cli_worker.py", "start", "--name", "w", "--model", "haiku", "--effort", "low"]
-    base += ["--ctx-nudge", "170000", "--autocompact-window", "230000", "--loop-warning", "5", "--timeout-minutes", "300", "--advisor", "off"]
+    base += [
+        "--ctx-nudge",
+        "170000",
+        "--autocompact-window",
+        "230000",
+        "--loop-warning",
+        "5",
+        "--timeout-minutes",
+        "300",
+        "--advisor",
+        "off",
+    ]
     base += ["--cwd", str(tmp_path / "wt"), "--message-file", str(msg), "--cache-ttl", "5m"]
     monkeypatch.setattr("sys.argv", [*base, *args])
     return cw.main()
@@ -247,9 +258,8 @@ def test_send_keeps_the_stored_window_and_legacy_workers_stay_unset(
     def set_idle(**drop: bool) -> None:  # the stubbed turn does not move the worker out of `busy`
         data = json.loads((tmp_path / "cli-workers.json").read_text(encoding="utf-8"))
         data["w"]["status"] = "idle"
-        data["w"].pop(
-            "launcher_pid", None
-        )  # the stubbed turn leaves this test process's pid behind
+        for key in cw.PROCESS_KEYS:
+            data["w"].pop(key, None)
         for key in drop:
             del data["w"][key]
         (tmp_path / "cli-workers.json").write_text(json.dumps(data), encoding="utf-8")
@@ -336,7 +346,14 @@ PROFILE_TABLE = {
     "scout": (150000, "120000", "5m"),
     "helper": (150000, "120000", "5m"),
 }
-GOOD = {"autocompact_window": 200000, "ctx_nudge": "150000", "cache_ttl": "1h", "loop_warning": 5, "timeout_minutes": 300, "advisor": "off"}
+GOOD = {
+    "autocompact_window": 200000,
+    "ctx_nudge": "150000",
+    "cache_ttl": "1h",
+    "loop_warning": 5,
+    "timeout_minutes": 300,
+    "advisor": "off",
+}
 
 
 def write_profiles(tmp_path: Path, data: object) -> Path:
@@ -366,7 +383,9 @@ def test_profile_loader_accepts_optional_model_effort_and_off(tmp_path: Path) ->
         "autocompact_window": None,
         "ctx_nudge": "150000",
         "cache_ttl": "1h",
-        "loop_warning": 5, "timeout_minutes": 300, "advisor": "off",
+        "loop_warning": 5,
+        "timeout_minutes": 300,
+        "advisor": "off",
         "model": "sonnet",
         "effort": "high",
     }
