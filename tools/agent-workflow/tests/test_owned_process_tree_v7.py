@@ -197,7 +197,8 @@ def test_truncated_snapshot_and_protocol_overflow_never_attest_completeness(monk
     monkeypatch.setattr(job, "active", lambda: 1)
 
     def truncated(handle, kind, output, size, length):
-        output._obj.assigned, output._obj.count = 2, 1
+        # TREE-FIX: a short list is a valid partial snapshot (v9); more ids than assigned is not.
+        output._obj.assigned, output._obj.count = 1, 2
         return 1
 
     monkeypatch.setattr(job.kernel, "QueryInformationJobObject", truncated)
