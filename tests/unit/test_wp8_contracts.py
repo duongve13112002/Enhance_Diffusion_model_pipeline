@@ -401,6 +401,28 @@ def test_local_http_timeout_is_consumed_and_bounded() -> None:
             settings_with(_set("resources.local_http_timeout_seconds", refused))
 
 
+@pytest.mark.parametrize("value", [1, 3, 10**9])
+def test_residency_cap_is_a_consumed_profile_value_without_a_ceiling(value: int) -> None:
+    """Decision 636: the example's 1 and non-default caps parse; no source ceiling."""
+
+    assert raw_example()["resources"]["max_resident_heavy_models"] == 1
+    settings = settings_with(_set("resources.max_resident_heavy_models", value))
+    assert settings.resources.max_resident_heavy_models == value
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 1.0, "1", None])
+def test_residency_cap_refuses_a_missing_or_invalid_value(value: object) -> None:
+    with pytest.raises(WP8ContractError, match="settings are invalid"):
+        settings_with(_set("resources.max_resident_heavy_models", value))
+    with pytest.raises(WP8ContractError, match="settings are invalid"):
+        settings_with(_drop("resources.max_resident_heavy_models"))
+
+
+def test_quality_generations_per_row_stays_an_obsolete_refusal() -> None:
+    with pytest.raises(WP8ContractError, match="quality_generations_per_row"):
+        settings_with(_set("generation.quality_generations_per_row", 1))
+
+
 def test_non_default_dilation_and_budget_overrides_change_the_sheet(suite: EvaluationSuite) -> None:
     def tighter(raw: dict[str, Any]) -> None:
         _block_c2(raw)

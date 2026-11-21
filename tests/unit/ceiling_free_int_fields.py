@@ -377,6 +377,7 @@ CEILING_FREE_INT_FIELDS: tuple[tuple[str, str, str, bool], ...] = (
     ("wp8_contracts", "LimitSettings", "max_score_bytes", False),
     ("wp8_contracts", "ResourceSettings", "gpu_return_tolerance_mib", False),
     ("wp8_contracts", "ResourceSettings", "host_ram_return_tolerance_bytes", False),
+    ("wp8_contracts", "ResourceSettings", "max_resident_heavy_models", False),
     ("wp8_contracts", "ResourceSettings", "minimum_free_host_ram_bytes", False),
     ("wp8_contracts", "StageMeasurement", "attempts", False),
     ("wp8_contracts", "ThinkingSettings", "max_output_tokens", False),

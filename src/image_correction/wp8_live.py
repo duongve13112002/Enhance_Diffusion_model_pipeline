@@ -213,6 +213,17 @@ from image_correction.wp8_live_runtime import (
     verify_release,
     write_baseline_result,
 )
+from image_correction.wp8_residency import (
+    RESIDENCY_CAP_EXCEEDED,
+    ResidencyError,
+    ResidencyRegistry,
+    ResidencyReservation,
+    ResidencyUnit,
+    SpecKey,
+    phase_owned_services,
+    reserve_residency,
+    spec_key,
+)
 
 # Protocol-bound run-root layout owned by this module. Candidate copies live outside
 # ``jobs/`` (the correction service's own output directories) and outside the sealed
@@ -290,6 +301,9 @@ class RouteFacts:
     # The coordinator's candidate window already includes support and references.
     candidate_timeout_seconds: float
     cleanup_timeout_seconds: float
+    # Decision 636: heavy residency units of every owned service, read from the same
+    # hash-checked profile the launcher starts (keyed by command and service ID).
+    residency_units: Mapping[SpecKey, tuple[ResidencyUnit, ...]]
 
 
 class SourceLoader(Protocol):
@@ -309,6 +323,8 @@ class LiveContext:
     open_store: Callable[[ProfileRecord], StoreReader | None]
     facts: Callable[[ProfileRecord], RouteFacts]
     sources: SourceLoader
+    # The process-wide residency registry in production (wp8_residency.REGISTRY).
+    residency: ResidencyRegistry
 
 
 @dataclass(frozen=True, slots=True)
@@ -462,6 +478,34 @@ def _editor_origin(route: RouteSettings) -> str:
     if len(editors) != 1:
         raise WP8EvaluationError(f"route {route.route_id} owns no single editor listener")
     return editors[0].readiness_base_url
+
+
+def _reserve(
+    run: FrozenRun, ctx: LiveContext, facts: RouteFacts, specs: Sequence[ServiceSpec]
+) -> ResidencyReservation:
+    """Reserve the specs' heavy units before any debit, or refuse (decision 636).
+
+    Use the result as a context manager: leaving it releases every spec that never
+    launched; a launched spec is released only by its session's verified stop.
+    """
+
+    try:
+        units = {
+            spec_key(spec.command, spec.service_id): facts.residency_units[
+                spec_key(spec.command, spec.service_id)
+            ]
+            for spec in specs
+        }
+    except KeyError as error:
+        raise InfrastructureStopError(
+            RESIDENCY_CAP_EXCEEDED, "an owned service has no classified residency"
+        ) from error
+    try:
+        return reserve_residency(
+            units, run.settings.resources.max_resident_heavy_models, registry=ctx.residency
+        )
+    except ResidencyError as error:
+        raise InfrastructureStopError(RESIDENCY_CAP_EXCEEDED, str(error)) from error
 
 
 def _service_bound(run: FrozenRun, count: int) -> float:
@@ -751,7 +795,6 @@ def run_plan_phase(run: FrozenRun, ctx: LiveContext, inputs: LiveInputs) -> dict
     """Plan every unplanned shared unit, one owned correction-serve job per profile."""
 
     require_families_unsealed(run)
-    resources = run.settings.resources
     groups: dict[str, list[PlanningUnit]] = {}
     for unit in run.units:
         if load_unit_plan(run, unit.unit_id) is None:
@@ -762,77 +805,95 @@ def run_plan_phase(run: FrozenRun, ctx: LiveContext, inputs: LiveInputs) -> dict
         route = run.settings.route(profile.route_id)
         facts = ctx.facts(profile)
         specs = service_specs(
-            route.owned_services,
+            phase_owned_services(route, "plan"),
             profile_path=profile.relative_path,
-            include_editor=False,
+            include_editor=True,
             label=f"plan-{profile_id}",
         )
-        per_unit = (
-            facts.planning_timeout_seconds
-            + facts.cleanup_timeout_seconds
-            + resources.progress_poll_interval_seconds
-        )
-        bound = (
-            _service_bound(run, len(specs))
-            + len(units) * per_unit
-            + resources.resource_wait_timeout_seconds
-            + resources.cancel_release_timeout_seconds
-            + resources.cooldown_seconds
-        )
-        try:
-            require_budget(run, bound, ctx.clock.now())
-        except BudgetRefusedError as error:
-            raise InfrastructureStopError(RUNTIME_BUDGET_EXHAUSTED, str(error)) from error
-        before = admit_resources(ctx.resources, resources, ctx.clock)
-        scan_store(
-            ctx.open_store(profile),
-            known_job_ids=known_job_ids(run),
-            allowed_queued={unit.job_id for unit in units},
-        )
-        begin = begin_job(
-            run, label=f"plan:{profile_id}", heavy=True, bound_seconds=bound, now=ctx.clock.now()
-        )
-        started = ctx.clock.monotonic()
-        observed: list[_Observed] = []
-        stop: InfrastructureStopError | None = None
-        try:
-            with owned_services(
-                ctx.launcher, ctx.ports, resources, ctx.clock, specs, ctx.http
-            ) as session:
-                jobs = _jobs(ctx, run, route, facts)
-                for unit in units:
-                    try:
-                        observed.append(_settle_unit(run, ctx, inputs, jobs, session, unit, facts))
-                    except InfrastructureStopError as error:
-                        stop = error
-                        break
-        except InfrastructureStopError as error:
-            if error.reason_code == OWNED_CLEANUP_UNVERIFIED or stop is None:
-                stop = error
-        if stop is not None and stop.reason_code == OWNED_CLEANUP_UNVERIFIED:
-            # An owned tree may still write the store: record nothing more, charge the bound.
-            raise stop
-        reader = ctx.open_store(profile)
-        try:
-            for item in observed:
-                _record_unit_plan(run, reader, inputs, item)
-                planned.append(item.unit.unit_id)
-        finally:
-            release = verify_release(ctx.resources, before, resources, ctx.clock)
-            end_job(
-                run,
-                begin,
-                active_seconds=ctx.clock.monotonic() - started,
-                now=ctx.clock.now(),
-            )
-            _cooldown(ctx, run)
-        if stop is not None:
-            raise stop
-        if not release.returned:
-            raise InfrastructureStopError(
-                RESOURCE_RELEASE_UNVERIFIED, "planning memory did not return"
-            )
+        with _reserve(run, ctx, facts, specs) as reservation:
+            _plan_group(run, ctx, inputs, route, profile, facts, units, specs, reservation, planned)
     return {"phase": "plan", "planned_units": planned}
+
+
+def _plan_group(
+    run: FrozenRun,
+    ctx: LiveContext,
+    inputs: LiveInputs,
+    route: RouteSettings,
+    profile: ProfileRecord,
+    facts: RouteFacts,
+    units: Sequence[PlanningUnit],
+    specs: Sequence[ServiceSpec],
+    reservation: ResidencyReservation,
+    planned: list[str],
+) -> None:
+    """Plan one profile's units in one owned session under its residency reservation."""
+
+    resources = run.settings.resources
+    profile_id = profile.profile_id
+    per_unit = (
+        facts.planning_timeout_seconds
+        + facts.cleanup_timeout_seconds
+        + resources.progress_poll_interval_seconds
+    )
+    bound = (
+        _service_bound(run, len(specs))
+        + len(units) * per_unit
+        + resources.resource_wait_timeout_seconds
+        + resources.cancel_release_timeout_seconds
+        + resources.cooldown_seconds
+    )
+    try:
+        require_budget(run, bound, ctx.clock.now())
+    except BudgetRefusedError as error:
+        raise InfrastructureStopError(RUNTIME_BUDGET_EXHAUSTED, str(error)) from error
+    before = admit_resources(ctx.resources, resources, ctx.clock)
+    scan_store(
+        ctx.open_store(profile),
+        known_job_ids=known_job_ids(run),
+        allowed_queued={unit.job_id for unit in units},
+    )
+    begin = begin_job(
+        run, label=f"plan:{profile_id}", heavy=True, bound_seconds=bound, now=ctx.clock.now()
+    )
+    started = ctx.clock.monotonic()
+    observed: list[_Observed] = []
+    stop: InfrastructureStopError | None = None
+    try:
+        with owned_services(
+            ctx.launcher, ctx.ports, resources, ctx.clock, specs, ctx.http, reservation=reservation
+        ) as session:
+            jobs = _jobs(ctx, run, route, facts)
+            for unit in units:
+                try:
+                    observed.append(_settle_unit(run, ctx, inputs, jobs, session, unit, facts))
+                except InfrastructureStopError as error:
+                    stop = error
+                    break
+    except InfrastructureStopError as error:
+        if error.reason_code == OWNED_CLEANUP_UNVERIFIED or stop is None:
+            stop = error
+    if stop is not None and stop.reason_code == OWNED_CLEANUP_UNVERIFIED:
+        # An owned tree may still write the store: record nothing more, charge the bound.
+        raise stop
+    reader = ctx.open_store(profile)
+    try:
+        for item in observed:
+            _record_unit_plan(run, reader, inputs, item)
+            planned.append(item.unit.unit_id)
+    finally:
+        release = verify_release(ctx.resources, before, resources, ctx.clock)
+        end_job(
+            run,
+            begin,
+            active_seconds=ctx.clock.monotonic() - started,
+            now=ctx.clock.now(),
+        )
+        _cooldown(ctx, run)
+    if stop is not None:
+        raise stop
+    if not release.returned:
+        raise InfrastructureStopError(RESOURCE_RELEASE_UNVERIFIED, "planning memory did not return")
 
 
 def advance_rows(run: FrozenRun, ctx: LiveContext, inputs: LiveInputs) -> dict[str, object]:
@@ -1066,22 +1127,37 @@ def run_support_preview_phase(
                 + resources.operator_command_timeout_seconds
                 + resources.resource_wait_timeout_seconds
             )
-            require_budget(run, bound, ctx.clock.now())
-            before = admit_resources(ctx.resources, resources, ctx.clock)
-            begin = begin_job(
-                run,
-                label=f"support-preview:{slug}",
-                heavy=True,
-                bound_seconds=bound,
-                now=ctx.clock.now(),
-            )
-            started = ctx.clock.monotonic()
-            with owned_services(ctx.launcher, ctx.ports, resources, ctx.clock, specs, ctx.http):
-                outcome = _operator(
-                    run, ctx, "support-preview", profile, run.store.project_relative(packet_path)
+            with _reserve(run, ctx, facts, specs) as reservation:
+                require_budget(run, bound, ctx.clock.now())
+                before = admit_resources(ctx.resources, resources, ctx.clock)
+                begin = begin_job(
+                    run,
+                    label=f"support-preview:{slug}",
+                    heavy=True,
+                    bound_seconds=bound,
+                    now=ctx.clock.now(),
                 )
-            release = verify_release(ctx.resources, before, resources, ctx.clock)
-            end_job(run, begin, active_seconds=ctx.clock.monotonic() - started, now=ctx.clock.now())
+                started = ctx.clock.monotonic()
+                with owned_services(
+                    ctx.launcher,
+                    ctx.ports,
+                    resources,
+                    ctx.clock,
+                    specs,
+                    ctx.http,
+                    reservation=reservation,
+                ):
+                    outcome = _operator(
+                        run,
+                        ctx,
+                        "support-preview",
+                        profile,
+                        run.store.project_relative(packet_path),
+                    )
+                release = verify_release(ctx.resources, before, resources, ctx.clock)
+                end_job(
+                    run, begin, active_seconds=ctx.clock.monotonic() - started, now=ctx.clock.now()
+                )
             if not release.returned:
                 raise InfrastructureStopError(
                     RESOURCE_RELEASE_UNVERIFIED, "preview memory did not return"
@@ -1831,7 +1907,6 @@ def _execute_row(
     """Register, dispatch and watch one generation row; returns its summary status."""
 
     settings = run.settings
-    resources = settings.resources
     clock = ctx.clock
     slug = slot.key.slug
     profile = run.profile(fork.profile_id)
@@ -1872,11 +1947,58 @@ def _execute_row(
             append_receipt(run, plan_row.model_copy(update={"reason_code": STEP_BASELINE_MISSING}))
         return STEP_BASELINE_MISSING
     specs = service_specs(
-        route.owned_services,
+        phase_owned_services(route, "execute"),
         profile_path=profile.relative_path,
         include_editor=True,
         label=fork.child_job_id,
     )
+    try:
+        reservation = _reserve(run, ctx, facts, specs)
+    except InfrastructureStopError:
+        # Refused before any debit: the row closes not_run, like a resource refusal.
+        _close_not_run(run, slot, RESIDENCY_CAP_EXCEEDED)
+        raise
+    with reservation:
+        return _execute_reserved(
+            run,
+            ctx,
+            slot=slot,
+            route=route,
+            profile=profile,
+            facts=facts,
+            fork=fork,
+            decision=decision,
+            unit_plan=unit_plan,
+            plan_row=plan_row,
+            baseline=baseline,
+            calibration=calibration,
+            specs=specs,
+            reservation=reservation,
+        )
+
+
+def _execute_reserved(
+    run: FrozenRun,
+    ctx: LiveContext,
+    *,
+    slot: MatrixSlot,
+    route: RouteSettings,
+    profile: ProfileRecord,
+    facts: RouteFacts,
+    fork: ForkRecord,
+    decision: HumanPlanReview,
+    unit_plan: UnitPlanRecord,
+    plan_row: RowRecord,
+    baseline: StepBaseline | None,
+    calibration: tuple[str, str] | None,
+    specs: Sequence[ServiceSpec],
+    reservation: ResidencyReservation,
+) -> str:
+    """Debit, register, dispatch and settle one row under its residency reservation."""
+
+    resources = run.settings.resources
+    clock = ctx.clock
+    slug = slot.key.slug
     dispatch_deadline = facts.dispatch_timeout_seconds + facts.cleanup_timeout_seconds
     bound = (
         _service_bound(run, len(specs))
@@ -1920,7 +2042,9 @@ def _execute_row(
     scan_store(ctx.open_store(profile), known_job_ids=known_job_ids(run), allowed_queued=set())
     state = _Dispatch()
     try:
-        with owned_services(ctx.launcher, ctx.ports, resources, clock, specs, ctx.http) as session:
+        with owned_services(
+            ctx.launcher, ctx.ports, resources, clock, specs, ctx.http, reservation=reservation
+        ) as session:
             try:
                 _dispatch_and_watch(
                     run,
@@ -2222,24 +2346,16 @@ def _settle_candidate_review(
     decision: Literal["accept", "reject"],
     expected_etag: str,
     started: float,
+    specs: Sequence[ServiceSpec],
+    reservation: ResidencyReservation,
 ) -> DurableCorrectionJob | None:
     """POST one review to an owned correction-serve and wait until the job settles."""
 
     resources = run.settings.resources
-    # A candidate review is a durable store transition: only correction-serve runs (no
-    # editor, VLM or SAM child), so no model can load during this phase.
-    specs = tuple(
-        item
-        for item in service_specs(
-            route.owned_services,
-            profile_path=profile.relative_path,
-            include_editor=False,
-            label=f"review-{job_id}",
-        )
-        if item.command is ServeCommand.CORRECTION
-    )
     settle = facts.jobs_limits.request_timeout_seconds + facts.cleanup_timeout_seconds
-    with owned_services(ctx.launcher, ctx.ports, resources, ctx.clock, specs, ctx.http) as session:
+    with owned_services(
+        ctx.launcher, ctx.ports, resources, ctx.clock, specs, ctx.http, reservation=reservation
+    ) as session:
         jobs = _jobs(ctx, run, route, facts)
         try:
             receipt = jobs.candidate_review(job_id, decision=decision, expected_etag=expected_etag)
@@ -2360,26 +2476,41 @@ def run_candidate_review_phase(
         started = ctx.clock.monotonic()
         if job.state.value == "awaiting_candidate_review" and job.etag == expected_etag:
             settle = facts.jobs_limits.request_timeout_seconds + facts.cleanup_timeout_seconds
+            # A candidate review is a durable store transition: only correction-serve runs
+            # (no editor or SAM child). Its tree still owns the managed VLM, so it reserves.
+            specs = service_specs(
+                phase_owned_services(route, "candidate-review"),
+                profile_path=profile.relative_path,
+                include_editor=False,
+                label=f"review-{last.job_id}",
+            )
             bound = _service_bound(run, 1) + settle
-            try:
-                require_budget(run, bound, ctx.clock.now())
-            except BudgetRefusedError as error:
-                raise InfrastructureStopError(RUNTIME_BUDGET_EXHAUSTED, str(error)) from error
-            scan_store(reader, known_job_ids=known_job_ids(run), allowed_queued=set())
-            begin = begin_job(
-                run, label=f"review:{slug}", heavy=False, bound_seconds=bound, now=ctx.clock.now()
-            )
-            refused = _settle_candidate_review(
-                run,
-                ctx,
-                route=route,
-                profile=profile,
-                facts=facts,
-                job_id=last.job_id,
-                decision=review.decision,
-                expected_etag=expected_etag,
-                started=started,
-            )
+            with _reserve(run, ctx, facts, specs) as reservation:
+                try:
+                    require_budget(run, bound, ctx.clock.now())
+                except BudgetRefusedError as error:
+                    raise InfrastructureStopError(RUNTIME_BUDGET_EXHAUSTED, str(error)) from error
+                scan_store(reader, known_job_ids=known_job_ids(run), allowed_queued=set())
+                begin = begin_job(
+                    run,
+                    label=f"review:{slug}",
+                    heavy=False,
+                    bound_seconds=bound,
+                    now=ctx.clock.now(),
+                )
+                refused = _settle_candidate_review(
+                    run,
+                    ctx,
+                    route=route,
+                    profile=profile,
+                    facts=facts,
+                    job_id=last.job_id,
+                    decision=review.decision,
+                    expected_etag=expected_etag,
+                    started=started,
+                    specs=specs,
+                    reservation=reservation,
+                )
         elif job.state.value not in TERMINAL_STATES:
             raise InfrastructureStopError(
                 JOB_STATUS_UNAVAILABLE, "the candidate job is not awaiting this review"

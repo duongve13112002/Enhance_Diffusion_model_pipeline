@@ -524,6 +524,7 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("wp8_live_process", _WP8),
     ("wp8_live_runtime", _WP8),
     ("wp8_report", _WP8),
+    ("wp8_residency", _WP8),
 )
 
 
@@ -2086,6 +2087,8 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "wp8_contracts.LimitSettings.max_review_text_characters",
             "wp8_contracts.ResourceSettings.cancel_release_timeout_seconds",
             "wp8_contracts.ResourceSettings.cooldown_seconds",
+            # Decision 636: read by wp8_live._reserve and the freeze's validate_route_profile.
+            "wp8_contracts.ResourceSettings.max_resident_heavy_models",
             "wp8_contracts.ResourceSettings.operator_command_timeout_seconds",
             "wp8_contracts.ResourceSettings.progress_poll_interval_seconds",
             "wp8_contracts.ResourceSettings.release_poll_interval_seconds",

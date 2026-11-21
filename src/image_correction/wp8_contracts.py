@@ -484,6 +484,10 @@ class ResourceSettings(_Strict):
     # Per-request bound of the harness's loopback reads that have no profile deadline of
     # their own: readiness probes and the editor step-telemetry route.
     local_http_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    # Decision 636: upper bound of heavy models (editor, SAM 3, Qwen replicas) the owned
+    # service trees can hold at once, counted from their frozen profiles under the host GPU
+    # lease (wp8_residency). Required, no source ceiling; ``ge=1`` because 0 admits no phase.
+    max_resident_heavy_models: StrictInt = Field(ge=1)
 
     @model_validator(mode="after")
     def poll_within_wait(self) -> Self:
@@ -873,10 +877,7 @@ def canonical_sha256(value: object) -> str:
 def parse_wp8_settings(data: bytes) -> WP8Settings:
     raw = load_strict_yaml(data, max_bytes=MAX_SETTINGS_BYTES)
     if isinstance(raw, Mapping):
-        for section, key in (
-            ("resources", "max_resident_heavy_models"),
-            ("generation", "quality_generations_per_row"),
-        ):
+        for section, key in (("generation", "quality_generations_per_row"),):
             block = raw.get(section)
             if isinstance(block, Mapping) and key in block:
                 raise WP8ContractError(

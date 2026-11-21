@@ -144,6 +144,9 @@ resources:
   # Per-request bound of loopback reads with no profile deadline (readiness probes and
   # the editor step-telemetry route).
   local_http_timeout_seconds: 5.0
+  # Decision 636: heavy models (editor, SAM 3, Qwen replicas) the owned services can hold at
+  # once, counted from their frozen profiles under the host GPU lease; over it a phase refuses.
+  max_resident_heavy_models: 1
 generation:
   images_edit_retries: 0
   generation_timeout_seconds: 900.0

@@ -299,6 +299,8 @@ def test_wp8_collects_the_selected_route_profiles_and_refuses_a_failed_preflight
     assert seen[0][1].runtime_profiles == ("a", "b") and seen[0][1].run_kind == (
         "wp8_editor_comparison"
     )
+    # Decision 636 / PM Q4: unloadable profiles bind no GPU list; their rows name the failure.
+    assert seen[0][1].gpu_ids is None
     arguments.preflight_profile = "bad"
     with pytest.raises(script.WP8EvaluationError, match="GPU preflight failed"):
         script._require_preflight(arguments, ROOT, run)

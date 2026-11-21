@@ -45,6 +45,7 @@ from image_correction.wp8_live_runtime import (
     ServiceSpec,
     owned_services,
 )
+from tests.support.residency import unit_free_reservation
 
 EDITOR_URL = "http://127.0.0.1:8100"
 CORRECTION_URL = "http://127.0.0.1:8070"
@@ -180,6 +181,7 @@ def test_session_attempts_all_children_after_cleanup_exception(
             clock,
             specs(),
             ready,
+            reservation=unit_free_reservation(specs()),
         ) as session,
     ):
         observed.append(session)
@@ -234,7 +236,9 @@ def test_session_normal_stop_and_first_interrupt_precedence(
     events: list[float] = []
     second = SystemExit("later") if initial is not None else None
     ports = Ports()
-    session = ServiceSession(Launcher({}), ports, example_resources(), fixed_clock())
+    session = ServiceSession(
+        Launcher({}), ports, example_resources(), fixed_clock(), unit_free_reservation(specs())
+    )
     session._started = [(specs()[0], Child(second, events)), (specs()[1], Child(initial, events))]
     if initial is None:
         session.stop()
@@ -643,7 +647,9 @@ def test_ordered_cleanup_outcomes_preserve_owners_interrupts_and_all_failures(
         assert all(error is None or error in graph for error in failures)
 
     events: list[float] = []
-    session = ServiceSession(Launcher({}), Ports(), example_resources(), fixed_clock())
+    session = ServiceSession(
+        Launcher({}), Ports(), example_resources(), fixed_clock(), unit_free_reservation(specs())
+    )
     children = [Child(error, events) for error in failures]
     spec = specs()[0]
     session._started = [(spec, child) for child in reversed(children)]
@@ -759,6 +765,7 @@ def test_wp8_stop_and_probe_share_one_deadline_even_after_exhaustion() -> None:
         SpendingPorts(),
         example_resources(service_stop_timeout_seconds=17.25, release_poll_interval_seconds=0.25),
         Clock(lambda: now[0], lambda: datetime(2026, 10, 7, tzinfo=UTC), lambda _s: None),
+        unit_free_reservation(specs()),
     )
     session._started = [(spec, SpendingChild(None, [])) for spec in specs()]
     session.stop()
@@ -830,7 +837,13 @@ def test_ordered_port_failures_preserve_all_owners_and_interrupts(
             return True
 
     children = [Child(None, []) for _ in failures]
-    session = ServiceSession(Launcher({}), OutcomePorts(), example_resources(), fixed_clock())
+    session = ServiceSession(
+        Launcher({}),
+        OutcomePorts(),
+        example_resources(),
+        fixed_clock(),
+        unit_free_reservation(specs()),
+    )
     session._started = [(specs()[0], child) for child in reversed(children)]
     try:
         if any(error is not None for error in failures):
@@ -1031,7 +1044,9 @@ def test_wp8_false_stop_and_port_results_each_have_failure_evidence() -> None:
 
     ports = Ports()
     ports.failures = {spec.readiness_base_url: False for spec in specs()}
-    session = ServiceSession(Launcher({}), ports, example_resources(), fixed_clock())
+    session = ServiceSession(
+        Launcher({}), ports, example_resources(), fixed_clock(), unit_free_reservation(specs())
+    )
     session._started = [(spec, UnknownChild(None, [])) for spec in specs()]
     try:
         with pytest.raises(InfrastructureStopError) as caught:
@@ -1081,6 +1096,7 @@ def test_wp8_native_port_wait_floor_cannot_renew_exhausted_budget(
         NativeRelease(),
         example_resources(service_stop_timeout_seconds=17.25, release_poll_interval_seconds=0.25),
         clock,
+        unit_free_reservation(specs()),
     )
     session._started = [(spec, SpendingChild(None, [])) for spec in specs()]
     session.stop()

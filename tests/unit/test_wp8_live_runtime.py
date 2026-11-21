@@ -74,6 +74,7 @@ from image_correction.wp8_live_runtime import (
     verify_release,
     write_baseline_result,
 )
+from tests.support.residency import unit_free_reservation
 
 WORKTREE = Path(__file__).resolve().parents[2]
 PROPERTY = settings(database=None, derandomize=True, deadline=None, max_examples=200)
@@ -1327,7 +1328,13 @@ def run_session(
 ) -> FakeClock:
     fake = FakeClock()
     with owned_services(
-        launcher, ports, settings_ or example_resources(), fake.clock, specs(), http
+        launcher,
+        ports,
+        settings_ or example_resources(),
+        fake.clock,
+        specs(),
+        http,
+        reservation=unit_free_reservation(specs()),
     ) as session:
         body(session)
     return fake

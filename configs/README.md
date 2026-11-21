@@ -323,7 +323,7 @@ for the full boundary and the current anonymous qualification-runner limit.
 
 `correction.service.auto_reference_retention_interval_seconds` is required nullable and retained in configuration dumps. Explicit null selects `references.retention_sweep_interval_seconds`; a positive value overrides that configured cadence, including when retrieval is absent. Retained data without a cleanup cadence still refuses startup.
 
-WP8 no longer accepts `resources.max_resident_heavy_models` or `generation.quality_generations_per_row`: both controls are unsupported until implemented. Its required positive runtime budgets have no source week ceiling; wall runtime must still cover active runtime.
+WP8 no longer accepts `generation.quality_generations_per_row` (unsupported until implemented). `resources.max_resident_heavy_models` (decision 636) is a required integer of at least 1 with no source ceiling: the freeze refuses a route whose plan, support-preview, execute or candidate-review services could hold more heavy models at once, and the harness refuses a session at the cap with `residency_cap_exceeded` before any debit, never waiting or evicting ([docs/gpu-execution.md](../docs/gpu-execution.md)). Its required positive runtime budgets have no source week ceiling; wall runtime must still cover active runtime.
 
 **Listener rules:**
 - A non-loopback bind requires `allow_remote_bind: true`, `tls.mode: service` and a key.

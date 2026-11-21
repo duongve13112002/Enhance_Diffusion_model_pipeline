@@ -36,6 +36,7 @@ from test_wp8_evaluation import (  # noqa: F401  (wp8_root fixture import)
     QWEN_PROVIDER,
     ROUTE_PROFILES,
     SDXL,
+    SETTINGS_PATH,
     decision_payload,
     main_unit,
     packet_payload,
@@ -92,6 +93,7 @@ from image_correction.wp8_contracts import (
     Stratum,
     WP8ContractError,
     outcome_for_state,
+    parse_wp8_settings,
 )
 from image_correction.wp8_evaluation import (
     UNMAPPED_JOB_STATE,
@@ -176,6 +178,12 @@ from image_correction.wp8_live_runtime import (
     budget_state,
     claim_baseline,
     load_baseline,
+)
+from image_correction.wp8_residency import (
+    RESIDENCY_CAP_EXCEEDED,
+    ResidencyRegistry,
+    ResidencyUnit,
+    route_residency_units,
 )
 
 WORKTREE = Path(__file__).resolve().parents[2]
@@ -536,7 +544,17 @@ def route_facts(root: Path) -> Callable[[ProfileRecord], RouteFacts]:
 
     limits = correction_api_limits_from_runtime(load_runtime_settings(ROUTE_PROFILES[SDXL], root))
 
+    residencies: dict[str, Any] = {}
+
     def facts(profile: ProfileRecord) -> RouteFacts:
+        # Residency comes from the run's own generated profile, as in production (cached).
+        residency = residencies.get(profile.relative_path)
+        if residency is None:
+            residency = route_residency_units(
+                load_runtime_settings(profile.relative_path, root),
+                parse_wp8_settings((root / SETTINGS_PATH).read_bytes()).route(profile.route_id),
+            )
+            residencies[profile.relative_path] = residency
         return RouteFacts(
             capability_id=CAPABILITY,
             qwen_provider_id=QWEN_PROVIDER,
@@ -547,6 +565,7 @@ def route_facts(root: Path) -> Callable[[ProfileRecord], RouteFacts]:
             dispatch_timeout_seconds=600.0,
             candidate_timeout_seconds=600.0,
             cleanup_timeout_seconds=5.0,
+            residency_units=residency,
         )
 
     return facts
@@ -584,6 +603,7 @@ def live(root: Path, run_id: str = "t1", *, launcher: Launcher | None = None) ->
         open_store=lambda profile: sim,
         facts=route_facts(root),
         sources=Sources(),
+        residency=ResidencyRegistry(),
     )
     return Live(root, run, inputs, sim, operator, clock, log, ctx)
 
@@ -3238,3 +3258,88 @@ def test_pending_calibration_stays_open_with_truthful_seal(
     assert debit_for_row(env.run, next_row) is None
     module._recover_debited(env.run, env.ctx, env.run.slot(C03), receipts(env.run, C03)[-1], first)
     assert_sealed_baseline_missing(env, next_row)
+
+
+# Decision 636 residency cap at the four heavy call sites (example cap 1).
+
+
+def hold_residue(env: Live, *, same_directory: bool = False) -> None:
+    """A test-owned unverified residue on GPU 0 of this process (D6: sessions add).
+
+    ``same_directory`` puts it in the fixture routes' own lease directory (FC-3.3).
+    """
+
+    domain = "test-other-domain"
+    if same_directory:
+        units = env.ctx.facts(env.run.profile(SDXL_PROFILE)).residency_units
+        (domain,) = {item.domain for found in units.values() for item in found}
+    residue = ResidencyUnit("test-owned-residue", domain, frozenset({0}))
+    env.ctx.residency.reserve([(residue,)], 10)
+
+
+@pytest.mark.parametrize("same_directory", [True, False], ids=["same-gpu-dir", "other-dir"])
+def test_execute_at_the_residency_cap_closes_the_row_not_run_before_any_launch(
+    wp8_root: Path,  # noqa: F811
+    same_directory: bool,
+) -> None:
+    env = live(wp8_root)
+    fork_row(env, C03)
+    # Every earlier owned session released its verified reservations.
+    assert env.ctx.residency.reservation_count() == 0
+    hold_residue(env, same_directory=same_directory)
+    env.log.clear()
+    begun = phase_names(env.run).count("job-begin")
+    with pytest.raises(InfrastructureStopError) as refused:
+        run_execute_phase(env.run, env.ctx, env.inputs)
+    assert refused.value.reason_code == RESIDENCY_CAP_EXCEEDED
+    row = receipts(env.run, C03)[-1]
+    assert row.outcome is Outcome.NOT_RUN and row.reason_code == RESIDENCY_CAP_EXCEEDED
+    assert env.log == [] and debit_for_row(env.run, C03) is None
+    assert phase_names(env.run).count("job-begin") == begun
+    assert env.ctx.residency.reservation_count() == 1
+
+
+def test_plan_at_the_residency_cap_stops_before_the_job_and_any_launch(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    env = live(wp8_root)
+    preplan_except(env, "C03")
+    hold_residue(env)
+    with pytest.raises(InfrastructureStopError) as refused:
+        run_plan_phase(env.run, env.ctx, env.inputs)
+    assert refused.value.reason_code == RESIDENCY_CAP_EXCEEDED
+    assert env.log == [] and "job-begin" not in phase_names(env.run)
+    assert load_unit_plan(env.run, main_unit("C03")) is None
+    assert env.ctx.residency.reservation_count() == 1
+
+
+def test_candidate_review_at_the_residency_cap_stops_before_the_job(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    env = live(wp8_root)
+    pending_candidate(env)
+    write_candidate_review(env, "accept")
+    hold_residue(env)
+    env.log.clear()
+    before = receipts(env.run, C03)
+    begun = phase_names(env.run).count("job-begin")
+    with pytest.raises(InfrastructureStopError) as refused:
+        run_candidate_review_phase(env.run, env.ctx, env.inputs)
+    assert refused.value.reason_code == RESIDENCY_CAP_EXCEEDED
+    assert env.log == [] and receipts(env.run, C03) == before
+    assert phase_names(env.run).count("job-begin") == begun
+
+
+def test_an_unverified_plan_cleanup_keeps_its_reservation(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    log: list[str] = []
+    stuck = Child("correction-serve", log)
+    stuck.stop_result = False
+    env = live(wp8_root, launcher=Launcher(log, **{"correction-serve": stuck}))
+    preplan_except(env, "C08")
+    with pytest.raises(InfrastructureStopError) as stopped:
+        run_plan_phase(env.run, env.ctx, env.inputs)
+    assert stopped.value.reason_code == OWNED_CLEANUP_UNVERIFIED
+    # The SAM tree stopped verified; the stuck correction tree stays counted.
+    assert [item.owner for item in env.ctx.residency.held_units()] == ["correction-serve#0"]

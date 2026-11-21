@@ -6,6 +6,7 @@ import pytest
 
 from image_correction.wp8_evaluation import WP8EvaluationError, debit_for_row, record_phase
 from image_correction.wp8_live import run_support_preview_phase
+from tests.support.residency import unit_free_reservation
 from tests.unit.test_wp8_evaluation import wp8_root  # noqa: F401
 from tests.unit.test_wp8_live import C03, fork_row, live, phase_names
 from tests.unit.test_wp8_live_runtime import Child, Launcher, Readiness
@@ -62,7 +63,13 @@ def test_owned_sam_preview_lifecycle_closes_five_sessions_and_failure(wp8_root):
     ready = Readiness({specs[0].readiness_base_url + "/health": [200] * 6})
     for _ in range(5):
         with owned_services(
-            env.ctx.launcher, env.ctx.ports, env.run.settings.resources, env.ctx.clock, specs, ready
+            env.ctx.launcher,
+            env.ctx.ports,
+            env.run.settings.resources,
+            env.ctx.clock,
+            specs,
+            ready,
+            reservation=unit_free_reservation(specs),
         ):
             pass
     assert len([line for line in env.log if line.startswith("stop:sam3-serve:")]) == 5
@@ -78,6 +85,7 @@ def test_owned_sam_preview_lifecycle_closes_five_sessions_and_failure(wp8_root):
             env.ctx.clock,
             specs,
             ready,
+            reservation=unit_free_reservation(specs),
         ),
     ):
         pass

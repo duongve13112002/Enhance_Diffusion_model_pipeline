@@ -229,11 +229,17 @@ def test_only_real_consumer_rows_replace_obsolete_wp8_exemptions():
         "generation_jobs.py",
         "GenerationStoreLimits.__post_init__",
     )
-    obsolete = {
-        "wp8_contracts.GenerationSettings.quality_generations_per_row",
-        "wp8_contracts.ResourceSettings.max_resident_heavy_models",
-    }
+    obsolete = {"wp8_contracts.GenerationSettings.quality_generations_per_row"}
     assert not obsolete & {row.key for row in allow.EXEMPTIONS}
+    # Decision 636 implements the residency cap: its consumer is the WP8 live harness.
+    implemented = [
+        row
+        for row in allow.EXEMPTIONS
+        if row.key == "wp8_contracts.ResourceSettings.max_resident_heavy_models"
+    ]
+    assert [row.category for row in implemented] == [
+        "consumed-by-tool:src/image_correction/wp8_live.py"
+    ]
     assert "config.CorrectionPreservationSettings.source_resample" not in rows
 
 

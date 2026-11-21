@@ -79,7 +79,7 @@ def test_support_candidate_budget_is_required_and_reaches_the_sam_work_item():
 @pytest.mark.parametrize(
     "section,key",
     [
-        ("resources", "max_resident_heavy_models"),
+        # resources.max_resident_heavy_models is implemented (decision 636).
         ("generation", "quality_generations_per_row"),
     ],
 )

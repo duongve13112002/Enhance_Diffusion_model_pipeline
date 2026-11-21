@@ -231,7 +231,7 @@ Decision 315 forbids a source pin of a deployment choice; nothing reads these at
 | `sam_count_sweep_profile.SweepProfile.schema_id` | src/image_correction/sam_count_sweep_profile.py:230 | none |
 | `wp8_contracts.GenerationSettings.images_edit_retries` | src/image_correction/wp8_contracts.py:502 | none |
 | `wp8_contracts.GenerationSettings.quality_generations_per_row` | src/image_correction/wp8_contracts.py:501 | none |
-| `wp8_contracts.ResourceSettings.max_resident_heavy_models` | src/image_correction/wp8_contracts.py:468 | none |
+| `wp8_contracts.ResourceSettings.max_resident_heavy_models` | src/image_correction/wp8_contracts.py:468 | none (resolved by decision 636: a required `ge=1` value, no pin, read by `wp8_live._reserve` and the freeze check in `wp8_evaluation.validate_route_profile`) |
 | `wp8_contracts.WP8Settings.schema_version` | src/image_correction/wp8_contracts.py:659 | none |
 
 #### pinned and read only by an evaluation or diagnostic tool (9 new, plus 3 moved here: the `VlmDiagnosticSettings` pins `data_boundary`, `provider`, `purpose`)

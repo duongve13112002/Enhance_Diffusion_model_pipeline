@@ -1010,6 +1010,13 @@ def validate_route_profile(
     planner = runtime.requirement_planner
     _require(planner is not None and planner.enabled, "WP8 requires the enabled Qwen planner")
     validate_loopback_dependencies(resolved, route)
+    # Decision 636: every heavy phase's owned services must fit the residency cap.
+    from image_correction.wp8_residency import ResidencyError, require_route_residency
+
+    try:
+        require_route_residency(resolved, route, settings.resources.max_resident_heavy_models)
+    except (ResidencyError, ProjectPathError) as error:
+        raise WP8EvaluationError(f"{route.route_id} residency: {error}") from error
 
 
 def planning_identity(resolved: ResolvedRuntimeSettings, *, include_store: bool) -> str:

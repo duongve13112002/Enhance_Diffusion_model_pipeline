@@ -37,10 +37,14 @@ from image_correction.gpu_preflight import (
     RunBinding,
     add_preflight_argument,
     enforce_preflight,
-    runtime_gpu_ids,
 )
 from image_correction.paths import ProjectPathError, resolve_project_path
-from image_correction.wp8_contracts import EditorFamily, WP8ContractError, canonical_json
+from image_correction.wp8_contracts import (
+    EditorFamily,
+    RouteSettings,
+    WP8ContractError,
+    canonical_json,
+)
 from image_correction.wp8_evaluation import (
     FrozenRun,
     RouteEvidenceChecker,
@@ -73,6 +77,7 @@ from image_correction.wp8_report import (
     score_import_path,
     select_pm_sample,
 )
+from image_correction.wp8_residency import preflight_gpu_ids
 
 ROOT = Path(__file__).resolve().parents[1]
 # Bounded diagnostic text of one failed evidence check (the checkers already redact).
@@ -231,12 +236,15 @@ def _require_preflight(args: argparse.Namespace, root: Path, run: FrozenRun) -> 
 
     family = _family(args.family)
     profiles: list[str] = []
+    owners: list[tuple[RouteSettings, str]] = []
     for route in run.settings.active_routes:
         if family is not None and route.family is not family:
             continue
         for candidate in (route.runtime_profile, route.reference_profile):
-            if candidate is not None and candidate not in profiles:
-                profiles.append(candidate)
+            if candidate is not None:
+                owners.append((route, candidate))
+                if candidate not in profiles:
+                    profiles.append(candidate)
     refused = enforce_preflight(
         root,
         args.preflight_profile,
@@ -244,7 +252,9 @@ def _require_preflight(args: argparse.Namespace, root: Path, run: FrozenRun) -> 
             "wp8_editor_comparison",
             tuple(profiles),
             groups=("sam3", "editor_local"),
-            gpu_ids=runtime_gpu_ids(root, profiles, ("sam3", "editor_local")),
+            # Decision 636 / PM Q4: the GPUs of every heavy unit the routes' owned services
+            # hold (editor, SAM 3 and correction-serve's managed Qwen replicas).
+            gpu_ids=preflight_gpu_ids(root, owners),
         ),
     )
     if refused is not None:
