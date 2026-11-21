@@ -125,6 +125,7 @@ from tests.support.qualification_migration import (
     without_fixture_plan,
     without_store_transfer_reader,
 )
+from tests.support.repin_638 import pre_638, repin_row, strip_638
 from tests.support.vl_binding_history import revert_vl_binding_payload
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -830,7 +831,9 @@ def _historical_identity_payload(settings, profile: str) -> dict:
 
     historical = json.loads((ROOT / "tests/fixtures/a2_profile_history.json").read_text("utf-8"))
     assert historical["source_commit"] == "1636b5f1"
-    payload = runtime_settings_identity_payload(settings)
+    # Decision 638: the chain below predates the cd343b60 required leaves; it restores the A1
+    # and A2 retired keys itself, so only the listed strips are applied here.
+    payload = strip_638(runtime_settings_identity_payload(settings), "a2", profile)
     for section, retired in historical["retired_keys"][profile].items():
         if retired:
             assert not set(retired) & set(payload[section])
@@ -855,7 +858,11 @@ def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) 
     assert correction.references.mode == "off"
     assert correction.references.synthesize_absent_add is False
     assert correction.references.synthesize_mismatch_edits is False
-    assert runtime_config_sha256(resolved) == EXPECTED_PROFILE_DIGESTS[profile]
+    # Decision 638: EXPECTED_PROFILE_DIGESTS pin the A2 (cbebd5be) tree; the listed moves alone
+    # rebuild that tree's payload from the current one, whose identity is the row's ``new``.
+    assert runtime_config_sha256(resolved) == repin_row("a2", profile)["new"]
+    branch = pre_638(runtime_settings_identity_payload(resolved.settings), "a2", profile)
+    assert hashlib.sha256(_canonical_json(branch)).hexdigest() == EXPECTED_PROFILE_DIGESTS[profile]
     restored = _historical_identity_payload(resolved.settings, profile)
     assert (
         hashlib.sha256(_canonical_json(restored)).hexdigest() == _A1_IDENTITIES[profile]["baseline"]

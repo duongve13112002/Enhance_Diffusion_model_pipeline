@@ -256,7 +256,10 @@ def composed_runtime(
     allow_partial_result: bool = False,
     max_extra_vlm_calls: int | None = 1,
     change_kind_ceiling: tuple[ChangeKindGrant, ...] = (),
+    transfer_reader_policy: Any = None,
 ) -> DurableCorrectionRuntime:
+    """``transfer_reader_policy`` is the runtime's expected store reader (``None``: every reader
+    ``off``, as in the committed profiles); a harness passes its profile's resolved policy."""
     store = durable_store(project_tmp)
     planner = make_requirement_planner_service(
         include_source_image=False,
@@ -310,6 +313,7 @@ def composed_runtime(
             max_extra_vlm_calls=max_extra_vlm_calls,
             change_kind_ceiling=change_kind_ceiling,
         ),
+        transfer_reader_policy=transfer_reader_policy,
     )
 
 

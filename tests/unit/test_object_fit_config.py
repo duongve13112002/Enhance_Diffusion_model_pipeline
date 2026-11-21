@@ -173,10 +173,11 @@ def test_the_disabled_block_leaves_each_pinned_config_digest_unchanged(profile: 
     assert "object_fit" not in payload["correction"]
     from tests.support.hardcode_profile_history import without_worker_memory_poll
     from tests.support.qualification_migration import without_store_transfer_reader
-    from tests.unit.test_auto_reference_off_golden import EXPECTED_PROFILE_DIGESTS
+    from tests.support.repin_638 import pre_638, repin_row
 
-    assert runtime_config_sha256(resolved) == EXPECTED_PROFILE_DIGESTS[profile]
-    payload = retired_a1_payload(payload)
+    # Decision 638: these pins predate the cd343b60 leaves on the A1 (eba0ce82) tree.
+    assert runtime_config_sha256(resolved) == repin_row("a1", profile)["new"]
+    payload = retired_a1_payload(pre_638(payload, "a1", profile))
     without_store_transfer_reader(payload)
     without_worker_memory_poll(payload)
     assert hashlib.sha256(_canonical_json(payload)).hexdigest() == PRE_BLOCK_DIGESTS[profile]

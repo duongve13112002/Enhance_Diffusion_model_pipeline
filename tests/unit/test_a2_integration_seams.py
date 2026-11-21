@@ -1,5 +1,7 @@
 """R-261 integration regressions; all model declarations are labelled CPU doubles."""
 
+from dataclasses import replace
+
 import pytest
 from pydantic import ValidationError
 
@@ -159,25 +161,35 @@ def test_verification_count_transport_requires_the_noun_field_even_when_unknown(
     assert caught.value.errors(include_input=False)[0]["loc"] == ("noun_quote",)
 
 
+_LEGACY_GOLD = {
+    "case_id": "legacy-gold",
+    "index": 0,
+    "language": "en",
+    "entity": "cups",
+    "claim": "two cups",
+    "expected_total": 2,
+    "true_total": 2,
+    "source_total": 3,
+    "candidate_sha256": "b" * 64,
+}
+
+
 @pytest.mark.parametrize("kind", ["total", "relative"])
-def test_legacy_qualification_gold_without_model_noun_cannot_attest(kind):
-    trial = Trial(
-        case_id="legacy-gold",
-        index=0,
-        language="en",
-        entity="cups",
-        claim="two cups",
-        kind=kind,
-        expected_total=2,
-        true_total=2,
-        source_total=3,
-        candidate_sha256="b" * 64,
-    )
-    # A gold label is not VLM intent evidence. The unresolved migration must not
-    # be hidden by filling noun from entity or by accepting the registered total.
-    assert trial.reading.noun is None
-    assert attested_total(trial.claim, (trial.entity,), fields=True, reading=trial.reading) is None
-    assert change_of(trial.claim, (trial.entity,), fields=True, reading=trial.reading) is None
+def test_a_qualification_trial_without_a_declared_noun_cannot_be_built(kind):
+    # Decision 637: a gold-derived trial has no noun of its own; the field is required with no
+    # default, so nothing can fill it from the entity or the registered truth.
+    with pytest.raises(TypeError, match="noun"):
+        Trial(kind=kind, **_LEGACY_GOLD)  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize("kind", ["total", "relative"])
+def test_a_registered_reading_with_its_noun_removed_cannot_attest(kind):
+    trial = Trial(kind=kind, noun="cups", **_LEGACY_GOLD)
+    assert trial.reading.noun == "cups"
+    # The strict path still refuses a reading whose noun is absent (legacy gold evidence).
+    reading = replace(trial.reading, noun=None)
+    assert attested_total(trial.claim, (trial.entity,), fields=True, reading=reading) is None
+    assert change_of(trial.claim, (trial.entity,), fields=True, reading=reading) is None
     status, observation = sam_reading(
         trial.claim,
         trial.entity,
@@ -185,7 +197,7 @@ def test_legacy_qualification_gold_without_model_noun_cannot_attest(kind):
         relative=kind == "relative",
         source=trial.source_total if kind == "relative" else None,
         fields=True,
-        reading=trial.reading,
+        reading=reading,
     )
     assert status is RequirementStatus.UNVERIFIABLE
     assert observation is None or not observation.typed

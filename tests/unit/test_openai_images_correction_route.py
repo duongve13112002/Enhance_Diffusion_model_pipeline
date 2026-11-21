@@ -734,6 +734,7 @@ class Registry:
 
     def resolve_authority(self, authorization: Any) -> Any:
         from tests.registry_authority_fixtures import review_registry
+        from tests.support.store_transfer import judge_reader_resolved_test_only
 
         assert self.authorizations[authorization.job_id] is authorization
         reference_scope: dict[str, set[str]] = {}
@@ -750,6 +751,12 @@ class Registry:
             reference_requirement_allowlist=reference_scope,
             source_bytes=authorization.support_request.source_bytes,
             reference_bindings=() if evidence is None else evidence.reference_bindings,
+            # Stamped reference bindings need a runtime that expects the labelled reader.
+            resolved=(
+                judge_reader_resolved_test_only()
+                if evidence is not None and evidence.reference_bindings
+                else None
+            ),
         )[1]
 
     def validate_destination_now(self, *_args: object, **_kwargs: object) -> None:

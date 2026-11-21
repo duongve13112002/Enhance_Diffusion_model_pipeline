@@ -180,6 +180,7 @@ def review_registry(
     reference_requirement_allowlist=None,
     source_bytes=None,
     reference_bindings=(),
+    resolved=None,
 ):
     context = review_context()
     context_payload = context.model_dump(mode="python")
@@ -243,7 +244,9 @@ def review_registry(
             "application/json",
             review.model_dump_json().encode(),
         )
-        registry = ReviewedExecutionRegistry(store, config_sha256=provenance.config_sha256)
+        registry = ReviewedExecutionRegistry(
+            store, config_sha256=provenance.config_sha256, resolved=resolved
+        )
         authority = registry.resolve_review_bundle(
             "job-1",
             actor_id="reviewer",

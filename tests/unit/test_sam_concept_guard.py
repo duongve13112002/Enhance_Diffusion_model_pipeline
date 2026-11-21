@@ -48,7 +48,7 @@ def test_zero_count_is_not_erased_by_model_translation_spelling(project_tmp: Pat
         entity="taco",
         source_count=1,
         candidate_count=0,
-        claims=[label("un taco", "total", 1), label("dos taco", "total", 2)],
+        claims=[label("un taco", "total", 1, "taco"), label("dos taco", "total", 2, "taco")],
     )
     count_set = registered(project_tmp, [case])
     identity = sam_count_identity(runtime(sam_document(count_set)))

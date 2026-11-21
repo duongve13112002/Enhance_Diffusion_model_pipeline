@@ -141,7 +141,7 @@ class StoredReviewProbe(CorrectionJobStore):
         return authorization
 
 
-def _stored_review_probe(support=None, *, frozen_references=None):
+def _stored_review_probe(support=None, *, frozen_references=None, resolved=None):
     support = support or _request()
     scope = {}
     for edit in support.reviewed_plan.plan.edits:
@@ -184,7 +184,7 @@ def _stored_review_probe(support=None, *, frozen_references=None):
     store.records["source"] = replace(store.records["source"], media_type="image/png")
     store.refresh_request_digest()
     registry = ReviewedExecutionRegistry(
-        store, config_sha256=support.reviewed_plan.provenance.config_sha256
+        store, config_sha256=support.reviewed_plan.provenance.config_sha256, resolved=resolved
     )
     authority = registry.resolve_review_bundle(
         "job-1",

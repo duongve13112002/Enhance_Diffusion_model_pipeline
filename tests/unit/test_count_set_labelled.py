@@ -7,6 +7,7 @@ reader of any language labels a claim, and scoring never reads a claim by gramma
 from __future__ import annotations
 
 import copy
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -32,15 +33,16 @@ LANGUAGES = [
 ]
 
 
-def label(text: str, kind: str, expected: int) -> dict[str, Any]:
-    return {"text": text, "kind": kind, "expected_total": expected}
+def label(text: str, kind: str, expected: int, noun: str) -> dict[str, Any]:
+    # Test-only labelled example data: the declared noun quote is stated, never derived.
+    return {"text": text, "kind": kind, "expected_total": expected, "noun_quote": noun}
 
 
 def case_of(index: int, tag: str, entity: str, total: str, add: str) -> dict[str, Any]:
     """Source 2, candidate 3: totals 2, 3, 4 and the changes +1, +2 (N-1, N, N+1 probes)."""
 
-    claims = [label(total.format(n=n), "total", n) for n in (2, 3, 4)]
-    claims += [label(add.format(k=k), "relative", 2 + k) for k in (1, 2)]
+    claims = [label(total.format(n=n), "total", n, entity) for n in (2, 3, 4)]
+    claims += [label(add.format(k=k), "relative", 2 + k, entity) for k in (1, 2)]
     return {
         "case_id": f"case-{index:03d}",
         "language": tag,
@@ -67,14 +69,15 @@ def test_a_labelled_set_loads_every_language_with_its_registered_labels() -> Non
     loaded = CountVerifierSet.model_validate(document())
     trials = loaded.trials()
     assert len(trials) == 5 * len(LANGUAGES)
+    # Decision 637: the reading carries the claim's registered noun quote (here the entity).
     for trial in trials:
         if trial.kind == "total":
             assert trial.reading == CountReading(
-                "total", trial.expected_total, None, "single", False
+                "total", trial.expected_total, None, "single", False, noun=trial.entity
             )
         else:
             assert trial.reading == CountReading(
-                "added", trial.expected_total - 2, None, "single", False
+                "added", trial.expected_total - 2, None, "single", False, noun=trial.entity
             )
 
 
@@ -83,7 +86,7 @@ def test_the_registered_label_is_what_the_trial_reads_not_the_claim_text() -> No
     documents = []
     for registered in (5, 6):
         changed = document()
-        changed["cases"][0]["claims"].append(label("5 cups", "total", registered))
+        changed["cases"][0]["claims"].append(label("5 cups", "total", registered, "cups"))
         documents.append(CountVerifierSet.model_validate(changed))
     first, second = documents
     assert (first.trials()[5].claim, second.trials()[5].claim) == ("5 cups", "5 cups")
@@ -168,6 +171,10 @@ def test_scoring_reads_the_label_never_the_claim_in_any_language(
     assert attested and not false and exact_flag
     wrong = observe_count(trial.claim, CountBound.EXACT, 3, 2, (entity,), **fields)
     assert not row_flags(trial, RequirementStatus.SATISFIED, wrong)[0]
-    # A reading of another noun is never attested, whatever the verifier counted.
-    foreign = observe_count(trial.claim, CountBound.EXACT, 3, 3, ("xyz",), **fields)
+    # A reading of another noun is never attested, whatever the verifier counted. Authority
+    # comes from the reading's noun quote, never from the bound entity labels.
+    other = {"fields": True, "reading": replace(trial.reading, noun="xyz")}
+    foreign = observe_count(trial.claim, CountBound.EXACT, 3, 3, (entity,), **other)
     assert not foreign.typed and not row_flags(trial, RequirementStatus.SATISFIED, foreign)[0]
+    nounless = {"fields": True, "reading": replace(trial.reading, noun=None)}
+    assert not observe_count(trial.claim, CountBound.EXACT, 3, 3, (entity,), **nounless).typed

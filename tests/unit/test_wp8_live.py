@@ -47,7 +47,6 @@ from test_wp8_evaluation import (  # noqa: F401  (wp8_root fixture import)
     wp8_root,
     write_settings,
 )
-from test_wp8_grounding import v08_planning_evidence
 from test_wp8_live_runtime import (
     PROPERTY,
     Child,
@@ -80,11 +79,9 @@ from image_correction.requirement_ledger import (
     RequirementLedger,
 )
 from image_correction.requirement_reconciliation import reconcile_audit_plan
-from image_correction.requirement_runtime import placement_limits_from_settings
 from image_correction.support_assembly import policy_sha256
 from image_correction.wp8_contracts import (
     C2_BLOCKED_REASON,
-    C2_GATE_NOT_PASSED,
     CANDIDATE_STABLE_STATES,
     STEP_BASELINE_MISSING,
     TERMINAL_STATES,
@@ -3017,57 +3014,15 @@ async def test_accepted_ground_phase_reads_real_v08_evidence_and_closes_continua
     wp8_root: Path,  # noqa: F811
 ) -> None:
     write_settings(wp8_root, blocked_c2=False)
-    run = prepare(wp8_root)
-    # No double: the freeze binds the merged V09 revision.
-    assert run.freeze["c2_code_revision"] == wp8_grounding.ACCEPTED_PLACEMENT_REVISION
-    inputs = load_live_inputs(run, require_verified_fixtures=False)
-    ids = placement_case_ids(run, inputs)
-    assert list(ids) == ["C02", "C05"]
-    route = load_runtime_settings(ROUTE_PROFILES[SDXL], wp8_root).settings
-    limits = placement_limits_from_settings(route.placement_planning)
-    assert limits is not None and route.policy.placement_approval == "review_required"
-    for case_id in ids:
-        # The exact policy the harness submits for this case (decisions 124b/127).
-        policy = unit_request(run, inputs, run.unit(main_unit(case_id))).policy
-        assert policy.placement_approval == "review_required" and not policy.allow_cloud
-        # The scripted C2 cat case stands in for this case's planning; the gate reads only
-        # the reason codes that the real V09 service and gate emit under this policy.
-        outcome, evidence, calls = await v08_planning_evidence(
-            wp8_root.parent / f"v08-{case_id}", policy, limits
-        )
-        assert calls == 3 and outcome.review_bundle is None
-        assert outcome.placement_proposal is not None
-        plan_unit(
-            run,
-            main_unit(case_id),
-            state="needs_review",
-            reason="planning_requires_review",
-            bundle=None,
-            audit_plan=None,
-            evidence_bytes=evidence,
-        )
-    expected = [
-        slot.key.slug
-        for slot in run.slots
-        if slot.key.experiment_stratum is Stratum.PLACEMENT
-        and not is_zero_call(slot)
-        and not receipts(run, slot.key.slug)
-    ]
-    # The accepted branch reserves one continuation per placement case and family.
-    assert len(expected) == 4
-    result: Any = run_ground_phase(run, inputs)
-    assert (result["status"], result["reason_code"]) == ("not_passed", C2_GATE_NOT_PASSED)
-    assert result["closed_rows"] == expected
-    for row in expected:
-        assert receipts(run, row)[-1].reason_code == C2_GATE_NOT_PASSED
-    record = load_ground_record(run)
-    assert record is not None
-    assert record["code_revision"] == wp8_grounding.ACCEPTED_PLACEMENT_REVISION
-    assert [item["status"] for item in record["cases"]] == ["unreachable", "unreachable"]
-    assert record["case_reasons"] == [wp8_grounding.PLACEMENT_NOT_PERMITTED] * 2
-    # approved_scope stays dev-only after V09: only a separate freeze may enable it.
-    assert record["approved_scope_enabled"] is False
-    assert record["continuation_reason"] == C2_GATE_NOT_PASSED
+    # Decision 638: the accepted V09 is stale on the V10 code (cbebd5be), so the freeze refuses
+    # it before any run root exists. The accepted ground phase needs re-qualification on the
+    # running revision (a live GPU run, not_run), never a profile that claims V10 unqualified.
+    assert wp8_grounding.c2_code_revision() != wp8_grounding.ACCEPTED_PLACEMENT_REVISION
+    with pytest.raises(
+        WP8EvaluationError, match=r"^the accepted C2 revision is not the running code's revision$"
+    ):
+        prepare(wp8_root)
+    assert not (wp8_root / "runs").exists()
 
 
 @pytest.mark.parametrize(

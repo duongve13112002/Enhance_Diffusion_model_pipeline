@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Sequence
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -392,6 +393,24 @@ def test_allocation_sends_tops_then_same_identity_extras_within_the_cap() -> Non
     ]
     targets = {item.keyword_id: item.requirement_id for item in prepared.overlay.identity_targets}
     assert targets == {"K1": "req-hat", "K2": "req-cat"}
+
+
+def test_the_committed_profile_refuses_the_labelled_reader_stamp() -> None:
+    # Decision 638 X01 reader fix: the unchanged dev.yaml (reader off) expects no store reader,
+    # so allocation over the labelled-reader stamp is refused, never sent.
+    from image_correction.config import load_runtime_settings
+    from image_correction.model_text_contract import StoreTransferSetupError
+    from image_correction.requirement_runtime import configured_store_transfer_policy
+
+    resolved = load_runtime_settings("configs/dev.yaml", Path(__file__).resolve().parents[2])
+    expected = configured_store_transfer_policy(resolved, index=False)
+    assert expected is None
+    plan, evidence = _edited()
+    with pytest.raises(
+        StoreTransferSetupError,
+        match=r"^store_transfer_reader_policy_stale: explicit re-stamp required$",
+    ):
+        _allocate(_material(evidence), plan, transfer_reader_policy=expected)
 
 
 def test_cap_keeps_the_best_keywords_and_records_every_drop() -> None:

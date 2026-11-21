@@ -64,6 +64,38 @@ def fixture_store_policy():
     return labelled_store_reader().store_policy(allow_cloud=False)
 
 
+def judge_reader_resolved_test_only():
+    """Labelled test-only settings: ``configs/dev.yaml`` with the model-text reader on ``judge``.
+
+    Committed profiles keep ``mode: off``, so a runtime over a fixture stamped
+    by the labelled reader refuses it (``store_transfer_reader_policy_stale``). This copy
+    changes that one leaf and nothing else; it fails loudly unless the real profile resolution
+    then yields exactly ``fixture_store_policy()``, so it never papers over another difference.
+    """
+    from dataclasses import replace
+    from pathlib import Path
+
+    from image_correction.config import load_runtime_settings
+    from image_correction.requirement_runtime import configured_store_transfer_policy
+
+    resolved = load_runtime_settings("configs/dev.yaml", Path(__file__).resolve().parents[2])
+    settings = resolved.settings.model_copy(deep=True)
+    planner = settings.requirement_planner
+    if planner is None:
+        raise ValueError("test-only judge reader: dev.yaml has no requirement planner")
+    fields = planner.language_fields
+    reader = fields.model_text_reader.model_copy(update={"mode": "judge"})
+    planner = planner.model_copy(
+        update={"language_fields": fields.model_copy(update={"model_text_reader": reader})}
+    )
+    judged = replace(
+        resolved, settings=settings.model_copy(update={"requirement_planner": planner})
+    )
+    if configured_store_transfer_policy(judged, index=False) != fixture_store_policy():
+        raise ValueError("test-only judge reader: dev.yaml differs from the fixture policy")
+    return judged
+
+
 def stamp_fixture_binding(binding):
     """Stamp a standalone synthetic binding before freezing its containing fixture."""
     configured = labelled_store_reader()

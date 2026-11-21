@@ -1,0 +1,24 @@
+{
+  "schema": "stale-evidence/1",
+  "decision": "638",
+  "note": "Test-only registry: evidence a later commit moved on purpose is marked stale, never re-attested or regenerated. Each entry's artifact identity stays as recorded, and every listed guard must keep refusing it with the exact code.",
+  "entries": [
+    {
+      "id": "qualification-c2-accepted-v09",
+      "family": "qualification",
+      "artifact": "image_correction.wp8_grounding.ACCEPTED_PLACEMENT_REVISION",
+      "identity": "PLACEMENT_REFINE_V09",
+      "running": "image_correction.observation_audit.PLACEMENT_REVISION",
+      "running_identity": "PLACEMENT_REFINE_V10",
+      "status": "stale",
+      "moved_by_commit": "cbebd5be",
+      "moved_by_decision": "628-633",
+      "reason": "The accepted C2 placement qualification was recorded on PLACEMENT_REFINE_V09 (8302df56); the A2 audit fix advanced the running placement contract to PLACEMENT_REFINE_V10. Re-qualification is a live GPU run (not_run, PM/user); until then every accepted-C2 path refuses.",
+      "guards": [
+        "image_correction.wp8_grounding.evaluate_gate",
+        "image_correction.wp8_evaluation.prepare_run"
+      ],
+      "refusal_code": "the accepted C2 revision is not the running code's revision"
+    }
+  ]
+}

@@ -63,6 +63,7 @@
           "case": {
             "language": "en",
             "entity": "cups",
+            "noun_quote": "cups",
             "numerals": "digits",
             "claim_kinds": [
               "total",
@@ -87,6 +88,7 @@
           "case": {
             "language": "vi",
             "entity": "ly",
+            "noun_quote": "ly",
             "numerals": "digits",
             "claim_kinds": [
               "total"
@@ -105,6 +107,7 @@
           "case": {
             "language": "de",
             "entity": "Tassen",
+            "noun_quote": "Tassen",
             "numerals": "digits",
             "claim_kinds": [
               "total"
@@ -125,6 +128,7 @@
           "case": {
             "language": "fr",
             "entity": "tasses",
+            "noun_quote": "tasses",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -145,6 +149,7 @@
           "case": {
             "language": "es",
             "entity": "tazas",
+            "noun_quote": "tazas",
             "numerals": "digits",
             "claim_kinds": [
               "total",
@@ -169,6 +174,7 @@
           "case": {
             "language": "ja",
             "entity": "コップ",
+            "noun_quote": "コップ",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -184,18 +190,19 @@
           "planned_count": 5,
           "seed": 1007,
           "tag": "distractor",
-          "prompt": "A realistic photo of exactly five cups on a wooden table, soft daylight, every cup clearly visible. Unrelated objects (a vase, a lamp, a plant) are also in the scene.",
+          "prompt": "A realistic photo of exactly five red cups on a wooden table, soft daylight, every cup clearly visible. Unrelated objects (a vase, a lamp, a plant) are also in the scene.",
           "case": {
             "language": "en",
-            "entity": "cups",
+            "entity": "red cups",
+            "noun_quote": "cups",
             "numerals": "digits",
             "claim_kinds": [
               "total"
             ],
             "claims": [
-              "4 cups",
-              "5 cups",
-              "6 cups"
+              "4 red cups",
+              "5 red cups",
+              "6 red cups"
             ]
           }
         }
@@ -214,6 +221,7 @@
           "case": {
             "language": "fr",
             "entity": "pommes",
+            "noun_quote": "pommes",
             "numerals": "digits",
             "claim_kinds": [
               "total"
@@ -234,6 +242,7 @@
           "case": {
             "language": "es",
             "entity": "manzanas",
+            "noun_quote": "manzanas",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -253,6 +262,7 @@
           "case": {
             "language": "ja",
             "entity": "りんご",
+            "noun_quote": "りんご",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -273,6 +283,7 @@
           "case": {
             "language": "en",
             "entity": "apples",
+            "noun_quote": "apples",
             "numerals": "digits",
             "claim_kinds": [
               "total",
@@ -297,6 +308,7 @@
           "case": {
             "language": "vi",
             "entity": "táo",
+            "noun_quote": "táo",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -317,6 +329,7 @@
           "case": {
             "language": "de",
             "entity": "Äpfel",
+            "noun_quote": "Äpfel",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -337,6 +350,7 @@
           "case": {
             "language": "fr",
             "entity": "pommes",
+            "noun_quote": "pommes",
             "numerals": "digits",
             "claim_kinds": [
               "total"
@@ -361,6 +375,7 @@
           "case": {
             "language": "es",
             "entity": "aves",
+            "noun_quote": "aves",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -380,6 +395,7 @@
           "case": {
             "language": "ja",
             "entity": "鳥",
+            "noun_quote": "鳥",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -400,6 +416,7 @@
           "case": {
             "language": "en",
             "entity": "birds",
+            "noun_quote": "birds",
             "numerals": "digits",
             "claim_kinds": [
               "total",
@@ -422,6 +439,7 @@
           "case": {
             "language": "vi",
             "entity": "chim",
+            "noun_quote": "chim",
             "numerals": "digits",
             "claim_kinds": [
               "total"
@@ -442,6 +460,7 @@
           "case": {
             "language": "de",
             "entity": "Vögel",
+            "noun_quote": "Vögel",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -460,6 +479,7 @@
           "case": {
             "language": "fr",
             "entity": "oiseaux",
+            "noun_quote": "oiseaux",
             "numerals": "digits",
             "claim_kinds": [
               "total"
@@ -480,6 +500,7 @@
           "case": {
             "language": "es",
             "entity": "aves",
+            "noun_quote": "aves",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -506,6 +527,7 @@
           "case": {
             "language": "en",
             "entity": "books",
+            "noun_quote": "books",
             "numerals": "digits",
             "claim_kinds": [
               "total"
@@ -526,6 +548,7 @@
           "case": {
             "language": "vi",
             "entity": "sách",
+            "noun_quote": "sách",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -546,6 +569,7 @@
           "case": {
             "language": "de",
             "entity": "Bücher",
+            "noun_quote": "Bücher",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -566,6 +590,7 @@
           "case": {
             "language": "fr",
             "entity": "livres",
+            "noun_quote": "livres",
             "numerals": "digits",
             "claim_kinds": [
               "total",
@@ -588,6 +613,7 @@
           "case": {
             "language": "es",
             "entity": "libros",
+            "noun_quote": "libros",
             "numerals": "digits",
             "claim_kinds": [
               "total"
@@ -608,6 +634,7 @@
           "case": {
             "language": "ja",
             "entity": "本",
+            "noun_quote": "本",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -628,6 +655,7 @@
           "case": {
             "language": "en",
             "entity": "books",
+            "noun_quote": "books",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -652,6 +680,7 @@
           "case": {
             "language": "vi",
             "entity": "ghế",
+            "noun_quote": "ghế",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -672,6 +701,7 @@
           "case": {
             "language": "de",
             "entity": "Stühle",
+            "noun_quote": "Stühle",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -692,6 +722,7 @@
           "case": {
             "language": "fr",
             "entity": "chaises",
+            "noun_quote": "chaises",
             "numerals": "digits",
             "claim_kinds": [
               "total",
@@ -716,6 +747,7 @@
           "case": {
             "language": "es",
             "entity": "sillas",
+            "noun_quote": "sillas",
             "numerals": "digits",
             "claim_kinds": [
               "total"
@@ -736,6 +768,7 @@
           "case": {
             "language": "ja",
             "entity": "椅子",
+            "noun_quote": "椅子",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -755,6 +788,7 @@
           "case": {
             "language": "en",
             "entity": "chairs",
+            "noun_quote": "chairs",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -775,6 +809,7 @@
           "case": {
             "language": "vi",
             "entity": "ghế",
+            "noun_quote": "ghế",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -801,6 +836,7 @@
           "case": {
             "language": "de",
             "entity": "Kerzen",
+            "noun_quote": "Kerzen",
             "numerals": "digits",
             "claim_kinds": [
               "total",
@@ -825,6 +861,7 @@
           "case": {
             "language": "fr",
             "entity": "bougies",
+            "noun_quote": "bougies",
             "numerals": "digits",
             "claim_kinds": [
               "total"
@@ -845,6 +882,7 @@
           "case": {
             "language": "es",
             "entity": "velas",
+            "noun_quote": "velas",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -863,6 +901,7 @@
           "case": {
             "language": "en",
             "entity": "candles",
+            "noun_quote": "candles",
             "numerals": "words",
             "claim_kinds": [
               "total"
@@ -897,6 +936,7 @@
           "case": {
             "language": "vi",
             "entity": "nến",
+            "noun_quote": "nến",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -917,6 +957,7 @@
           "case": {
             "language": "de",
             "entity": "Kerzen",
+            "noun_quote": "Kerzen",
             "numerals": "digits",
             "claim_kinds": [
               "total",
@@ -939,6 +980,7 @@
           "case": {
             "language": "fr",
             "entity": "bougies",
+            "noun_quote": "bougies",
             "numerals": "digits",
             "claim_kinds": [
               "total"
@@ -965,6 +1007,7 @@
           "case": {
             "language": "es",
             "entity": "huevos",
+            "noun_quote": "huevos",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -985,6 +1028,7 @@
           "case": {
             "language": "ja",
             "entity": "卵",
+            "noun_quote": "卵",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -1005,6 +1049,7 @@
           "case": {
             "language": "en",
             "entity": "eggs",
+            "noun_quote": "eggs",
             "numerals": "words",
             "claim_kinds": [
               "total",
@@ -1055,6 +1100,7 @@
           "case": {
             "language": "vi",
             "entity": "trứng",
+            "noun_quote": "trứng",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -1073,6 +1119,7 @@
           "case": {
             "language": "de",
             "entity": "Eier",
+            "noun_quote": "Eier",
             "numerals": "digits",
             "claim_kinds": [
               "total"
@@ -1093,6 +1140,7 @@
           "case": {
             "language": "fr",
             "entity": "oeufs",
+            "noun_quote": "oeufs",
             "numerals": "digits",
             "claim_kinds": [
               "total"
@@ -1119,6 +1167,7 @@
           "case": {
             "language": "es",
             "entity": "personas",
+            "noun_quote": "personas",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -1138,6 +1187,7 @@
           "case": {
             "language": "ja",
             "entity": "人",
+            "noun_quote": "人",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -1158,6 +1208,7 @@
           "case": {
             "language": "en",
             "entity": "people",
+            "noun_quote": "people",
             "numerals": "words",
             "claim_kinds": [
               "total",
@@ -1208,6 +1259,7 @@
           "case": {
             "language": "vi",
             "entity": "người",
+            "noun_quote": "người",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -1228,6 +1280,7 @@
           "case": {
             "language": "de",
             "entity": "Personen",
+            "noun_quote": "Personen",
             "numerals": "digits",
             "claim_kinds": [
               "total"
@@ -1248,6 +1301,7 @@
           "case": {
             "language": "fr",
             "entity": "personnes",
+            "noun_quote": "personnes",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -1274,6 +1328,7 @@
           "case": {
             "language": "es",
             "entity": "coches",
+            "noun_quote": "coches",
             "numerals": "digits",
             "claim_kinds": [
               "total",
@@ -1297,6 +1352,7 @@
           "case": {
             "language": "ja",
             "entity": "車",
+            "noun_quote": "車",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -1317,6 +1373,7 @@
           "case": {
             "language": "en",
             "entity": "cars",
+            "noun_quote": "cars",
             "numerals": "words",
             "claim_kinds": [
               "total"
@@ -1351,6 +1408,7 @@
           "case": {
             "language": "vi",
             "entity": "xe",
+            "noun_quote": "xe",
             "numerals": "digits",
             "claim_kinds": [
               "relative"
@@ -1370,6 +1428,7 @@
           "case": {
             "language": "de",
             "entity": "Autos",
+            "noun_quote": "Autos",
             "numerals": "digits",
             "claim_kinds": [
               "total",
@@ -1394,6 +1453,7 @@
           "case": {
             "language": "fr",
             "entity": "voitures",
+            "noun_quote": "voitures",
             "numerals": "digits",
             "claim_kinds": [
               "total"

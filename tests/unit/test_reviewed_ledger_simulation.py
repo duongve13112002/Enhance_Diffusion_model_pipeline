@@ -33,6 +33,7 @@ from image_correction.correction_review_operator import (
 )
 from image_correction.correction_runtime import planning_request
 from image_correction.evaluation_replay import PlannerEvidenceSource
+from image_correction.model_text_contract import StoreTransferSetupError
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
     LOCAL_PLANNER_PROVIDER_ID,
@@ -75,6 +76,7 @@ from tests.unit.test_language_fields_runtime import Judge, settings_with
 from tests.unit.test_reviewed_fork import (
     QWEN_ALIAS,
     QWEN_MODEL_ID,
+    STALE_READER_MESSAGE,
     _artifact_identity,
     _decision,
     _Harness,
@@ -215,14 +217,21 @@ async def _parent(
     terminal_coverage: bool = False,
     fmt: PromptFormat = PromptFormat.NATURAL_LANGUAGE,
     language_fields: dict[str, Any] | None = None,
+    judge_store_reader: bool = False,
 ) -> tuple[_Harness, ReviewedLedgerProposal]:
     """New test-owned durable failure, never rewritten historical/live evidence.
 
     ``language_fields`` (see ``tests/support/reviewed_fork_profile.py``) turns the structure check
-    on; the default requirement then carries the checked polarity field.
+    on; the default requirement then carries the checked polarity field. ``judge_store_reader``
+    selects the labelled test-only judge-reader variant (``judge_reader_fork_variant_test_only``).
     """
     h = await _planned_parent(
-        project_tmp, project_root, monkeypatch, mode="fail", language_fields=language_fields
+        project_tmp,
+        project_root,
+        monkeypatch,
+        mode="fail",
+        language_fields=language_fields,
+        judge_store_reader=judge_store_reader,
     )
     original = _envelope(text, fmt)
     payload = h.parent_request.model_dump(mode="python")
@@ -940,8 +949,14 @@ async def test_parent_etag_race_is_atomic_before_child_creation(
 async def test_reference_binding_uses_replacement_ledger(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Labelled test-only judge-reader variant: the reference fixture carries the labelled store
+    # reader's stamp; the unchanged profile's refusal is asserted below.
     h, proposal = await _parent(
-        project_tmp, project_root, monkeypatch, language_fields=SIMULATION_FIELDS
+        project_tmp,
+        project_root,
+        monkeypatch,
+        language_fields=SIMULATION_FIELDS,
+        judge_store_reader=True,
     )
     try:
         reference = h.source
@@ -984,6 +999,38 @@ async def test_reference_binding_uses_replacement_ledger(
             ),
             "another requirement ledger",
         )
+    finally:
+        await h.runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_the_unchanged_simulation_profile_refuses_the_labelled_reader_stamp(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h, proposal = await _parent(
+        project_tmp, project_root, monkeypatch, language_fields=SIMULATION_FIELDS
+    )
+    try:
+        planner = h.resolved.settings.requirement_planner
+        assert planner is not None and planner.language_fields.model_text_reader.mode == "off"
+        path = _write(
+            h, "child-reference.json", _reference_bundle(h, h.source).model_dump_json().encode()
+        )
+        plan = copy.deepcopy(h.plan_payload)
+        plan["edits"][0]["reference_ids"] = ["asset-w"]
+        packet = _v2(h, proposal).model_copy(
+            update={
+                "reference_bundle_path": path,
+                "explicit_reference_ids": ("asset-w",),
+                "reviewed_plan": plan,
+            }
+        )
+        with pytest.raises(StoreTransferSetupError) as refused:
+            fork_reviewed_child(
+                h.composition, packet, evaluated_at=datetime.now(UTC), second_reader=Judge()
+            )
+        assert str(refused.value) == STALE_READER_MESSAGE
+        assert h.runtime.store.get_job(packet.child_job_id) is None
     finally:
         await h.runtime.close()
 

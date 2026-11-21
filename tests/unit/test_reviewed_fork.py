@@ -66,6 +66,7 @@ from image_correction.correction_runtime import (
 )
 from image_correction.editor_contracts import ReferenceSupport
 from image_correction.evaluation_replay import PlannerEvidenceSource
+from image_correction.model_text_contract import StoreTransferSetupError
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import (
     LocalImageAttachment,
@@ -82,6 +83,7 @@ from image_correction.references import BindingStrength, ReferenceRole
 from image_correction.requirement_ledger import (
     RequirementLedger,
 )
+from image_correction.requirement_runtime import configured_store_transfer_policy
 from image_correction.reviewed_authorizations import (
     ReviewedExecutionRegistry,
     runtime_config_sha256,
@@ -100,9 +102,13 @@ from image_correction.support_assembly import (
 )
 from image_correction.vlm_prompts import VlmPromptRenderer
 from tests.support.model_ledger_fixtures import annotated_model_ledger
+from tests.support.reviewed_fork_profile import judge_reader_fork_variant_test_only
+from tests.support.store_transfer import stamp_fixture_binding
 from tests.support.tracked_configs import copy_tracked_tree
 
 ROUTE = "sdxl-images-edit"
+# The reader gate's exact refusal (``model_text_contract.require_store_reader_policy``).
+STALE_READER_MESSAGE = "store_transfer_reader_policy_stale: explicit re-stamp required"
 # The wire alias (transport only) and the descriptor id (recorded planner identity, D-V1).
 QWEN_ALIAS = "qwen-operator-test"
 QWEN_MODEL_ID = "qwen35-2b"
@@ -213,6 +219,7 @@ async def _planned_parent(
     mode: str = "qwen",
     user_mask: bytes | None = None,
     language_fields: dict[str, Any] | None = None,
+    judge_store_reader: bool = False,
 ) -> _Harness:
     root = project_tmp / "fork-project"
     root.mkdir()
@@ -224,6 +231,10 @@ async def _planned_parent(
 
     monkeypatch.setattr(cli_module, "_require_project_environment", require_test_environment)
     resolved = _resolved(root, language_fields=language_fields)
+    if judge_store_reader:
+        # Labelled test-only variant (decision 638 finish, option A2): the reader that stamped
+        # the fork fixtures; the committed profile's refusal is asserted separately.
+        resolved = judge_reader_fork_variant_test_only(resolved, root)
     config_hash = runtime_config_sha256(resolved)
     source = png_bytes()
     run_root = f"runs/fork-tests/{project_tmp.name}"
@@ -245,7 +256,13 @@ async def _planned_parent(
         auditor = _qwen_auditor(root, invocation, calls)
     else:
         auditor = ScriptedAuditor(mode="fail" if mode == "fail" else "edit")
-    runtime = composed_runtime(project_tmp, auditor=cast(ScriptedAuditor, auditor))
+    # The runtime expects the store reader its profile resolves (``None`` while every reader is
+    # ``off``), as production composes it.
+    runtime = composed_runtime(
+        project_tmp,
+        auditor=cast(ScriptedAuditor, auditor),
+        transfer_reader_policy=configured_store_transfer_policy(resolved, index=False),
+    )
     # Test-only: this fixture exercises many independent durable refusal probes.
     # Its lifetime must cover the whole scenario on a loaded CI worker; deadline
     # enforcement has its own focused runtime tests.
@@ -269,7 +286,10 @@ async def _planned_parent(
     composition = CorrectionProductionComposition(
         app=cast(FastAPI, object()),
         runtime=runtime,
-        registry=ReviewedExecutionRegistry(runtime.store, config_sha256=config_hash),
+        # The registry rebinds stored references against the same profile's reader policy.
+        registry=ReviewedExecutionRegistry(
+            runtime.store, config_sha256=config_hash, resolved=resolved
+        ),
         resolved=resolved,
         route_capability_ids={ROUTE: capability.capability_id},
     )
@@ -384,7 +404,9 @@ def _reference_bundle(
         expires_at=now - timedelta(hours=1) if expired else now + timedelta(hours=1),
         cloud_retention_required=False,
         status=status,
-        evaluated_bindings=(_binding(entry),),
+        # The binding names transfer phrases, so it carries the labelled store reader's stamp
+        # (test-built here, never frozen evidence); only a judge-reader profile accepts it.
+        evaluated_bindings=(stamp_fixture_binding(_binding(entry)),),
         selected_entries=selected,
         editor_projection=selected,
         cloud_editor_projection=(),
@@ -488,7 +510,9 @@ async def test_reviewed_forks_bind_route_and_reference_variants(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    h = await _planned_parent(project_tmp, project_root, monkeypatch)
+    # Labelled test-only judge-reader variant: the W reference fixture is stamped by the
+    # labelled store reader (the unchanged profile's refusal is the test below).
+    h = await _planned_parent(project_tmp, project_root, monkeypatch, judge_store_reader=True)
     store = h.runtime.store
     try:
         assert h.qwen_calls == ["audit"]
@@ -809,6 +833,40 @@ async def test_reviewed_forks_bind_route_and_reference_variants(
         outside_args = Namespace(**{**vars(args), "fork_packet": outside})
         assert await asyncio.to_thread(cli_module._correction_review_fork, outside_args) == 2
         assert h.qwen_calls == ["audit"]
+    finally:
+        await h.runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_the_committed_fork_profile_refuses_the_labelled_reader_stamp(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The unchanged fork profile (every reader ``off``) refuses the labelled stamp exactly."""
+
+    h = await _planned_parent(project_tmp, project_root, monkeypatch)
+    try:
+        planner = h.resolved.settings.requirement_planner
+        assert planner is not None and planner.language_fields.model_text_reader.mode == "off"
+        reference = _png((80, 90, 100))
+        bundle_path = _write(
+            h, "bundle-w.json", _reference_bundle(h, reference).model_dump_json().encode("utf-8")
+        )
+        w_plan = json.loads(json.dumps(h.plan_payload))
+        w_plan["edits"][0]["reference_ids"] = ["asset-w"]
+        packet = _packet(
+            h,
+            "child-w",
+            plan_source=ReviewedPlanSource.REVIEWER_CORRECTED,
+            planner_provider_id="human-review",
+            planner_model_id="reviewer-1",
+            reviewed_plan=w_plan,
+            explicit_reference_ids=("asset-w",),
+            reference_bundle_path=bundle_path,
+        )
+        with pytest.raises(StoreTransferSetupError) as refused:
+            fork_reviewed_child(h.composition, packet, evaluated_at=datetime.now(UTC))
+        assert str(refused.value) == STALE_READER_MESSAGE
+        assert h.runtime.store.get_job(packet.child_job_id) is None
     finally:
         await h.runtime.close()
 

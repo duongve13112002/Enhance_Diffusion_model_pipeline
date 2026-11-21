@@ -160,8 +160,11 @@ def criteria(prop: PlacementProposal, note: GroundingAnnotation) -> dict[str, An
 
 def test_protocol_copies_equal_the_merged_c2_code() -> None:
     assert tuple(item.value for item in PlacementCode) == PLACEMENT_WIRE_CODES
-    assert observation_audit.PLACEMENT_REVISION == ACCEPTED_PLACEMENT_REVISION
-    assert wp8_grounding.c2_code_revision() == ACCEPTED_PLACEMENT_REVISION
+    # Decision 638: cbebd5be advanced the running contract to V10; the accepted V09 stays as
+    # recorded and is registered stale (tests/fixtures/stale_evidence_638.json), never re-pinned.
+    assert ACCEPTED_PLACEMENT_REVISION == "PLACEMENT_REFINE_V09"
+    assert wp8_grounding.c2_code_revision() == observation_audit.PLACEMENT_REVISION
+    assert observation_audit.PLACEMENT_REVISION == "PLACEMENT_REFINE_V10"
 
 
 class TrustedLedgerPlanner(RequirementPlannerService):
@@ -288,18 +291,17 @@ async def test_real_v08_review_evidence_makes_the_accepted_gate_unreachable(
     assert PLACEMENT_NOT_PERMITTED in outcome.reason_codes
     codes = placement_codes_from_evidence(data, max_bytes=MAX_PLAN_BUNDLE_BYTES)
     assert codes == (PLACEMENT_NOT_PERMITTED,)
-    record = evaluate_gate(
-        ACCEPTED,
-        [case(codes=codes)],
-        expected_case_ids=["C02"],
-        code_revision=wp8_grounding.c2_code_revision(),
-    )
-    assert (record["status"], record["reason_code"]) == ("not_passed", C2_GATE_NOT_PASSED)
-    assert record["case_reasons"] == [PLACEMENT_NOT_PERMITTED]
-    assert [item["status"] for item in record["cases"]] == ["unreachable"]
-    assert record["code_revision"] == ACCEPTED_PLACEMENT_REVISION
-    assert record["approved_scope_enabled"] is False
-    assert record["continuation_reason"] == C2_GATE_NOT_PASSED
+    # Decision 638: the accepted V09 is stale on the V10 code (cbebd5be), so the accepted gate
+    # refuses it. The gate record of an accepted C2 needs re-qualification (live GPU, not_run).
+    with pytest.raises(
+        GroundingError, match=r"^the accepted C2 revision is not the running code's revision$"
+    ):
+        evaluate_gate(
+            ACCEPTED,
+            [case(codes=codes)],
+            expected_case_ids=["C02"],
+            code_revision=wp8_grounding.c2_code_revision(),
+        )
 
 
 def test_code_revision_is_none_without_a_string_revision(monkeypatch: pytest.MonkeyPatch) -> None:

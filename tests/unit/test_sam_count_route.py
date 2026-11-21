@@ -740,11 +740,11 @@ def words_case(index: int) -> dict[str, Any]:
         "candidate_image": f"data/count-set/{index:03d}/candidate.png",
         "candidate_count": 3,
         "claims": [
-            label("two cups", "total", 2),
-            label("three cups", "total", 3),
-            label("four cups", "total", 4),
-            label("add one more cups", "relative", 3),
-            label("add two more cups", "relative", 4),
+            label("two cups", "total", 2, "cups"),
+            label("three cups", "total", 3, "cups"),
+            label("four cups", "total", 4, "cups"),
+            label("add one more cups", "relative", 3, "cups"),
+            label("add two more cups", "relative", 4, "cups"),
         ],
     }
 
@@ -754,7 +754,9 @@ def foreign_case(index: int) -> dict[str, Any]:
 
     case = words_case(index)
     case.update(
-        language="fr", entity=TASSES, claims=[label(f"{n} {TASSES}", "total", n) for n in (2, 3, 4)]
+        language="fr",
+        entity=TASSES,
+        claims=[label(f"{n} {TASSES}", "total", n, TASSES) for n in (2, 3, 4)],
     )
     return case
 
