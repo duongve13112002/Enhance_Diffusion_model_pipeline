@@ -93,3 +93,34 @@ No P0-P2 defect. Five P3 items, none blocking. `test_codex_hooks.py` + `test_cod
 - **What was already done:** diff read, fixture decoded and hashed, guard probed with hook-shaped dicts, the two named suites run once (263 passed), scratch removed.
 - **What the next agent must do:** the PM decides on F1 and F2 (cheap, aligned with peer lessons b and c); record F5 in the live host checklist; run the host probe against the real binary.
 - **What must not be repeated:** rerunning the two suites on unchanged bytes, or adding an attempt or token ceiling.
+
+## Retest (fix round 1)
+
+Step 0 plan: (1) read `git diff 9f274bb7 7925c0ad` for the guard, reader, probe, README and tests; (2) decide F1-F5 and the Gemini P1 against the changed lines and sweep the sibling hook kinds and identity readers; (3) run the two hook suites plus `test_cli_worker_codex.py` once, then check the changed lines for regressions.
+
+Reviewed bytes: HEAD `7925c0ad` (`tools/agent-workflow` clean). Test run: `test_codex_hooks.py` + `test_codex_hook_probe.py` + `test_cli_worker_codex.py`, one slot, `-n 2 --dist loadfile`: **656 passed, 1 skipped** (host cannot create file symlinks), 114.57 s.
+
+| Finding | Verdict | Evidence |
+|---|---|---|
+| Gemini P1 / F3: subagent markers admitted | **Fixed** | `identity()` now calls `shape(event, common \| extra)` with no optional set (`codex_guard.py:240-241`), so any `agent_id` or `agent_type` key is refused for all four kinds (PreToolUse, PostToolUse, PostModelRequest, Stop) by presence, whatever its value. The marker check in `validate_model_request` is removed. The reader also refuses a receipt row carrying either key (`codex_hooks.py:404`). Test `test_review_guard_refuses_any_subagent_marker` runs 4 kinds x 2 fields x 7 values (`""`, None, False, 0, `[]`, `{}`, `"subagent"`) and passes. Upstream basis: `SubagentHookContext` fields in `common.rust-v0.171.0.rs:17-22`. |
+| F1: fresh launch admitted `thread_id != session_id` | **Fixed** | `validate_model_request` requires `event["thread_id"] == event["session_id"]` unconditionally (`codex_guard.py:194-195`). With a known policy thread, `identity()` still binds `session_id` (`:253`), so both ids equal the policy thread. The old fresh-readback test was replaced by `test_review_fresh_model_request_requires_equal_thread_and_session`, which passes. The reader still checks `session_id` and `thread_id` against the launcher thread (`codex_hooks.py:418-421`). |
+| F2: compaction wrote a `context` receipt | **Fixed** | `observe()` returns before writing for any kind other than `sampling` (`codex_guard.py:425-426`). The reader accepts a `context` row only with `kind == "sampling"` (`codex_hooks.py:423`), and `read_receipts` no longer filters because only sampling rows exist. The reader also refuses unknown receipt types (`:430`). README updated: "Foreground and background compaction write no context receipt." |
+| F4: probe cleanup order | **Fixed** | Two `ExitStack`s in `codex_hook_probe.py`: policy and receipt unlinks are registered as separate callbacks, and the canary, reader and folder callbacks run independently, so one failing unlink no longer skips the next. The report is written after teardown. The probe test now injects unlink failures for the receipt and the canary. |
+| F5: non-null `transcript_path` required | **Fixed as documented residual** | The refusal stays, as the PM approved. The live-host checklist item (non-null PostModelRequest transcript on fresh and resumed turns, root ids equal) is added to the task file and to README host checklist step 3. The probe cannot prove this by design, so it stays a PM host check. |
+
+### Class sweep
+
+- **Subagent marker, every kind:** all four events go through one `shape()` call in `identity()`, and `run()` calls `identity()` before any dispatch (PreToolUse admit, Stop, observe). No sibling path in `codex_guard.py` was missed. The receipt reader is a second layer, and the matrix test covers all four kinds.
+- **Thread binding, every identity reader:** `session_id` is bound to the policy thread for all kinds when known (`codex_guard.py:253`). `thread_id` exists only on PostModelRequest and now always equals `session_id`. Image receipts (`image_expected`, `image`) carry `session_id`, which the reader checks against the launcher thread (`codex_hooks.py:418`), and `image_path` derives the expected path from the same thread. No path reads identity without one of these checks. No missed sibling.
+
+### Regression check on the changed lines
+
+No regression at P0-P2 and no new blocking finding. Two notes, both nit-level and not required:
+
+- **N1 (nit, reasoned):** fixed denial text (`TOOL_INPUT_REFUSED`, `INVALID_STATE`) removes the reason a worker previously saw for a refused tool input (the deleted comment said a blind retry was the cost). This follows the PM ruling and peer lesson (a); `TOOL_NOT_ALLOWED` stays distinct. If workers need the reason, category-specific fixed literals can be added later.
+- **N2 (nit, reasoned):** a failing probe cleanup now surfaces the raw `OSError`; the earlier `probe cleanup refused; inspect <paths>` wrapper is gone. The error still names the owned path, and no secret or worker data is involved.
+- Lesson (a) re-check: failure reasons, hook-failure receipts and the readback message are fixed literals. `strict_json`'s non-finite message no longer echoes the constant, and the reporting-failure stderr text is fixed.
+
+### Verdict: ACCEPT
+
+All six items are fixed (F5 as a documented live-host check). No new P0-P2. Mutants `not_run` in this retest: the implementer reported five killed, the delta is small, and the matrix tests exercise each changed branch.
