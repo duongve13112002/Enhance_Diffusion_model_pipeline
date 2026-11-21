@@ -1189,6 +1189,11 @@ def certified_transfer_entry(
 
     if any(not transfer_text_is_safe(text) for text in entry.binding.prohibited_transfers):
         return None
+    if expected_policy is None:
+        # No reader is configured (mode off), so no receipt can be current: the entry is a
+        # named drop, never an error. Every validated entry carries the standard prohibited
+        # phrases, so there is no phrase-free entry that could pass without a reader.
+        return None
     require_store_reader_policy(
         actual_policy,
         expected_policy,
@@ -1196,8 +1201,7 @@ def certified_transfer_entry(
     )
     proof = entry.transfer.proof
     if (
-        expected_policy is None
-        or proof is None
+        proof is None
         or proof.record_id != entry.transfer.policy_id
         or proof.payload_sha256 != entry.transfer.payload_sha256
         or proof != entry.binding.store_transfer_proof

@@ -354,3 +354,149 @@ Other prior-task mutants `not_run`: unchanged targets, no redundant replay. Muta
 - [x] **Checks:** Focused passes, five killed mutants, typing and exact Ruff output recorded. Required regression union is incomplete; overbound commands and unresolved failures are explicit. Latest property/enhancer group is awaiting admission, not passed evidence.
 - [x] **Cleanup:** Completed mutant source/test copies and mypy cache removed with checked in-task targets and no link traversal. Small cited logs/manifests retained. Timed-out scratch and possible xdist worker cleanup unresolved; no false claim that nothing remains running.
 - [x] **Remaining:** Final feature-group result, importer/config/hash/pin/preflight/review-registry validation gaps, failure triage, process/scratch cleanup and fresh review. No acceptance or CI/full-suite result claimed.
+
+## Validation 2026-11-22
+
+Task `[NEW TASK: finish validation of the LMF transfer-stamp WIP 0fa35b4f]`, R-261, decision 648. Worktree `r3-codex-worker`, branch `r3-lmf-validate`, base `r3-audit-int` 3343e8d3. Step 0 only: read-only code/config reading (no test, probe, mutant, model call or Git write), stopped for the PM. Every claim below is from reading source and YAML; none is executed.
+
+### Step 0 (a): which committed run paths now refuse or drop store entries
+
+**Mechanism (source, in order).**
+
+1. `configured_store_transfer_policy` returns `None` unless the reader's mode is `judge` (`requirement_runtime.py:856-857`). The consumer side reads `requirement_planner.language_fields.model_text_reader.mode` (`:851-855`); the index side reads `knowledge.index.transfer_reader.mode` (`:841-849`). Every committed value is `off`: the 13 `transfer_reader` blocks (`dev.yaml:1759`, `linux-h200.yaml:1069`, `r3-gen-8gb.example.yaml:1738-1739`, `r3-gen-8gb-correction.example.yaml:1746`, and the other nine in the scout list), and every committed `model_text_reader` block, including `haiku-planner-lmf1/2/3` (`overlays/*:45-47`, `"off"`). No overlay sets `judge` for either block (grep of `configs/overlays` found none for `transfer_reader`).
+2. **Consumer, edit.** `auto_reference_execution.py:148` passes `None` into `allocate_references`; `auto_references.py:524-528` calls `certified_transfer_entry` for every entry that has passed rights/TTL/binding.
+3. **Consumer, generation.** `generation_pipeline_runtime.py:1869-1873` passes `None`; `generation_retrieval.py:628-637` forwards it; `generation_references.py:1080-1084` calls `certified_transfer_entry` after the subject check.
+4. `certified_transfer_entry` (`knowledge_auto_bundles.py:1178-1209`):
+   - the entry has at least one allowed or prohibited phrase: `require_store_reader_policy` (`model_text_contract.py:374-385`) raises `StoreTransferSetupError`, a bare `ValueError` subclass (`:348`);
+   - the entry has **no** phrase: `:1198-1205` still returns `None` because `expected_policy is None`, which both allocators record as `dropped_unsafe_transfer_text`.
+5. **Producer.** `knowledge_production.py:2236-2238` raises `KnowledgeRuntimeConfigurationError("store_transfer_reader_off_or_missing")` at the start of every index build when the index policy is `None`, with or without phrases. `knowledge_server.py:271` composes the service with that `None`. At load, a persisted store whose header has no policy and which holds any phrase raises through `require_store_reader_policy` (`:2742-2750`) and surfaces as a setup error (`:2665-2666`).
+
+**Per committed path** (GPU round = `r3-gen-8gb*.example.yaml` plus `overlays/vast-edit.yaml`, `vast-generation.yaml`, `vast-generate-edit.yaml`, `vast-knowledge-service.yaml`; none of them touches either reader block):
+
+| Path | Reaches store entries? | Result now |
+|---|---|---|
+| `r3-gen-8gb.example.yaml` and `r3-gen-8gb-correction.example.yaml` alone, `dev.yaml`, `linux-h200.yaml` | No: `knowledge.auto_bundle.enabled: false` (`r3-gen-8gb.example.yaml:1839-1840`; `dev.yaml:1857-1858`; `r3-gen-8gb-correction.example.yaml:1847-1848`; `linux-h200.yaml:1167-1168`), `generation_pipeline.retrieval.mode` and `correction.references.mode` are `off` | Unaffected as committed. The knowledge block is only loaded. |
+| GPU-round edit: base plus `vast-edit.yaml` (`correction.references.mode: auto`, `auto_bundle.enabled: true`) | Yes, through `auto_references.py:524` | **Every** store entry is dropped (`dropped_unsafe_transfer_text`) and any entry with a phrase raises `StoreTransferSetupError` out of `allocate_references`. Not traced: whether an outer handler turns that raise into a job failure. |
+| GPU-round generation: base plus `vast-generation.yaml` (`auto_bundle.enabled: true`) with a retrieval mode that is on | Yes, through `generation_references.py:1080` | Same. `generation_retrieval.py:638` catches only `GenerationReferenceError` (`generation_references.py:189`), so the `ValueError` subclass is not turned into a text-only fallback; it propagates. |
+| Knowledge service, `vast-knowledge-service.yaml` or any 13-profile composition | n/a (producer) | A new index build is refused outright (`knowledge_production.py:2237`). A store built before the WIP, with phrases, is refused at load (`:2742`). |
+
+**Answer.** Yes, and it is wider than scout item 4.3: with all committed modes `off`, approved Vietnamese concept references (S25) drop to zero on the edit and generation GPU paths, or the job raises. The drop is not limited to entries with phrases. Phrase-less entries are dropped too because `knowledge_auto_bundles.py:1198-1205` demands an expected policy before it ever looks at phrases. That second effect is stronger than the stated invariant requires (a phrase needs a receipt; an entry with nothing to certify has nothing to refuse). In `test_store_transfer_{config,consumers,edit}.py` only `test_active_consumer_requires_matching_store_policy_and_off_stamping_is_refused` (`test_store_transfer_config.py:55-66`) touches `off`, and it covers the stamping refusal, not the allocators with an `off` consumer policy (grep, not a full read), so the allocator effect looks unexercised.
+
+**What needs a decision (PM, possibly user).** No fix is made until then.
+
+- **Entries with phrases** cannot be both fail-closed and admitted under `off`: a receipt needs a reader (the `judge` mode of both blocks, a configured identity and, for stamping, a live model call at build time, one per build at the committed `max_calls: 1`). Options: (1) enable `judge` for the GPU round with a named reader; (2) accept zero phrase-bearing references on `off`, which fails `references_zero` by design. A hidden fallback or an `off` pass-through for phrases would be a weakened guard and is not proposed.
+- **Entries without phrases**: a narrow class fix is available inside the invariant (skip the policy demand when an entry has no phrase, still require the proof/identity checks that do not depend on a reader). It tightens nothing and loosens nothing that carries text, but it changes admission for stores, so it needs the PM's approval first.
+
+### Step 0 (b): triage plan for the 14 failures
+
+Evidence recovered (read-only) from the old run's logs in `r3-lmf-queue/.tmp/lmf-transfer-stamp/`: they hold progress dots and `F` markers but no tracebacks or node ids, so the 14 failures are not yet attributable; nothing is assigned to a base residual by assumption. They also predate 37 later commits, so they must be re-observed on current bytes, not trusted.
+
+| Batch | Files | Visible failures | Position |
+|---|---|---|---|
+| `sweep-00-delta` | `test_a3_synthesized_placement`, `test_agreement_count_route`, `test_attest_listing_paths`, `test_attestation_listing_resolve`, `test_audit_config`, `test_audit_failure_capture`, `test_auto_bundle_outlives_job`, `test_auto_bundle_v3`, `test_auto_bundle_v3_service`, `test_auto_reference_a8_fix1`, `test_auto_reference_a8_regressions`, `test_auto_reference_a9`, `test_auto_reference_a9_fix1`, `test_auto_reference_artifacts`, `test_auto_reference_audit`, `test_auto_reference_authority` | 10 (1, then 9 in a row) | one near 12%, nine consecutive near 40% |
+| `sweep-04` | `test_b3_tls_qualifier`, `test_batch_e1_units`, `test_batch_e1b_units`, `test_best_effort_edit`, `test_best_effort_edit_config`, `test_best_effort_executor`, `test_best_effort_flow`, `test_bound_scope_ties`, `test_build_concept_cards` | 3 consecutive | near 83% |
+| `sweep-03` | `test_automatic_p3_lifecycle`, `test_automatic_recovery_and_stops`, `test_b3_acl`, `test_b3_cluster_smoke`, `test_b3_correction_setup`, `test_b3_service_resources` | 1 | near 38% |
+
+Steps after the PM answer (all foreground, one pytest at a time, `-n` at most 2, absolute `--basetemp` under this worktree's `.tmp/r3-lmf-validate/`, each command under 10 minutes and each partition under 4):
+
+1. Rerun each batch's files in per-file or small groups with `-n 0 -rf --tb=short` (no `--maxfail`), so every failing node id and traceback is printed; the old timeouts at 195 s mean each partition must be split to finish. Record node ids in a table here.
+2. For each failing node classify exactly one of: **real defect** (fix as a class and name sibling forms), **base residual** (proven by running the same node on the parent bytes: extract `6c669e95` with read-only `git archive` into `.tmp/` scratch, no checkout; size stated before copying), **test needing an approved change** (the PM approves before any edit, because the likely cause is shared helpers that predate the store policy, and the consecutive runs suggest one shared fixture per cluster).
+3. Recompute the required union against the current changed modules (`selection.json` listed 654 files; recomputed, not reused) and rerun the remainder in partitions; the earlier passing logs (`final-feature-delta`, `prompt-focus`, `stamp-consumers`, `sweep-02` 491 passed but over the wall bound) are not counted.
+4. Pins: reconcile the 8 digest pins and the `repin_638.json` rows with byte-exact witnesses and a per-key reason (decision 638/648 method); say whether 638 row 5 (`RegionProposal.target_quotes`, d33a7c19) and row 6 (ledger source bytes, 01b25c1b/ab775062) are explained. Not started.
+5. Ruff and mypy once on final bytes; mutants only on lines changed in this task, each killed.
+
+### Class sweep (WIP guards, scout 4.1-4.6; static reading; the pinning test is the existing one named, or none)
+
+| # | Guard | Direction | Pinning test |
+|---|---|---|---|
+| 4.1 | Allowed phrase: whole-entry drop became per-phrase drop (`auto_references.py:529-536`, `generation_references.py:1086-1093`) | loosened (approved: PM answer 4, 2026-11-08), allowed set only narrows | `test_edit_admission_drops_only_allowed_phrase_but_entire_uncertified_restriction[allowed]` |
+| 4.2 | Prohibited phrase: any uncertified one drops the entry (`model_text_contract.py:453-458`, `knowledge_auto_bundles.py:1190`) | unchanged in effect | same test `[prohibited]` |
+| 4.3 | `require_store_reader_policy` raise and `None` expected policy (`model_text_contract.py:374-385`, `knowledge_auto_bundles.py:1198`) | tightened; per (a) wider than intended and untested for `off` | none for `off` (gap) |
+| 4.4 | S25 `unsafe_transfer` in `preflight_check.py:875-881` | tightened | `test_unsafe_transfer_drop_reaches_the_s25_preflight_gate[*]` |
+| 4.5 | Snapshot size bound adds `_transfer_proof_max_bytes()` (`knowledge_production.py` about 2989) | loosened by a computed amount (`max_calls` times `max_envelope_bytes`), no new free limit | store-index tests (not rerun) |
+| 4.6 | Config validator for `judge` (`config.py:12482-12497`) | inert while all modes are `off`; its refusal is untested by committed profiles | `test_active_consumer_requires_matching_store_policy_and_off_stamping_is_refused` |
+
+### Step 0 (c): questions (ranked; the first needs the user if the PM cannot settle it)
+
+1. For the GPU round, which reader certifies store phrases: a local role on the knowledge host (its own VLM connection and GPU), the Claude or Gemini window (budget and `verification.attesting_providers`, decision 537), or none (phrase-bearing references then stay at zero)?
+2. Approve the narrow fix that lets an entry with no phrase through without an expected policy, while phrase-bearing entries keep the exact receipt rule?
+3. On `off` with a phrase-bearing entry, should the consumer allocators record a named drop with run evidence (so `references_zero` shows it, S25) instead of raising a `ValueError` that today escapes both allocators?
+4. May the build refusal at `knowledge_production.py:2237` stay for stores with no phrase at all, or should an all-phrase-less index build with `off`?
+5. May I extract the parent bytes `6c669e95` with read-only `git archive` into this worktree's `.tmp/` (size stated first) to prove base residuals?
+
+## PM answers 2026-11-22
+
+Decisions 646, 648. No code was changed before these were recorded.
+
+- **Q1 (which reader certifies phrases on the GPU round): the user's decision, not decided here.** Every committed reader mode stays as is (`off`).
+- **Q2 YES:** an entry that structurally carries zero transfer phrases passes without an expected policy. Phrase-bearing entries keep the exact receipt rule.
+- **Q3 YES (PM decision pending user review):** with the reader `off`, a phrase-bearing entry becomes a named drop (one reason code, visible in `references_zero` and the run record) instead of a raised `ValueError`. The preflight `references_zero` check refuses a run whose profile would drop approved references. Never a silent text-only fallback.
+- **Q4 YES:** the build refusal at `knowledge_production.py:2237` applies only to stores that hold phrases; a phrase-free store builds.
+- **Q5:** no full `git archive`; extract only the files a base-residual check needs with `git show 6c669e95:<path>` into this worktree's `.tmp/`, state the size first, delete after.
+- **Stop conditions:** weakening the exact receipt rule for phrase-bearing entries, adding a word list or language rule, or changing a committed profile's reader mode.
+
+### Triage of the failures (HEAD 69081442, re-observed, `-n 2 -rf --tb=short`; logs `.tmp/r3-lmf-validate/tri*.log`)
+
+The old counts (10 / 3 / 1) were truncated by the 195 s kills; complete reruns of the same files give **37 failures** (22 / 5 / 10 across the three batches; the other 7 `sweep-00-delta` files passed, 227 tests). Base proof: parent bytes `6c669e95` extracted file by file with `git show` into `.tmp/r3-lmf-validate/parent/` (size stated: `src` 14.5 MB, `configs` 2.4 MB, `scripts` 2.3 MB, all of `tests/` 28 MB, about 50 MB in total; the test modules import each other, so a partial tree did not run). Parent logs `par1.log`, `par2.log`, `flk*.log`, `pflk*.log`. `test_the_equality_table_covers_every_committed_weellm_listener` fails only on the extracted copy (it lists files with `git ls-files`) and is not counted.
+
+| Node (`tests/unit/`) | Count | Parent `6c669e95` | Class and cause |
+|---|---|---|---|
+| `test_auto_bundle_v3_service.py` (the 21 listed in `tri00a.log`: 8 `binding_refusals…`, 2 `concept_path_blob_integrity…`, `a_concept_keyword_without_a_registry…`, `an_expired_binding…`, `v3_idempotency_conflicts…`, `v3_digest_separates…`, `v3_concurrent_identical_freezes`, `replayable_after_a_round_trip…`, `a_cloud_concept_keyword_is_gated…`, `an_oversized_concept_blob…`, `nfd_and_nfc_keywords…`, `a_pool_result_of_the_real_pool_service…`, `a_recorded_concept_freezes…`) | 21 | pass (stamp code absent) | **real defect (this WIP)**: `start_index_build` refuses with `Configure Reader 2 before stamping an index` (`knowledge_production.py:859-864`) although the fixture store holds no phrase (PM Q4) |
+| `test_audit_failure_capture.py::test_concurrent_writers_of_one_identity_write_exactly_once` | 1 | flaky: 1 of 3 parent runs failed; HEAD 2 of 4 runs failed (same file bytes) | **base residual**: Windows write race, nondeterministic, unchanged since parent |
+| `test_b3_cluster_smoke.py::test_qualification_settings_overrides_and_invalid_strength` | 1 | fails (same assertion, `poll_milliseconds` floor, `gt=0` at `b3_cluster_smoke.py:308`) | **base residual** (test stale against the LMF clamp removal 8302df56/81730098) |
+| `test_bound_scope_ties.py` (`…prompt_bytes_default…`, `…image_default…[Visual…]`, `…[Generation…]`) | 3 | fail (fields are required, no default) | **base residual** (stale against required keys already at the parent) |
+| `test_b3_cluster_smoke.py::test_b3_omitted_optional_paths_use_validated_common_defaults[vlm,sam3,editor,embedding,knowledge,correction]` | 6 | pass | **test needing an approved change**: `paths` became required in `cd343b60` (C3/C4, decisions 628-633) |
+| `test_b3_service_resources.py::test_an_invalid_byte_budget_is_refused[flux2-klein-change5,6,7-WeeLLM]` | 3 | pass | **test needing an approved change**: the WeeLLM floors were removed in `cd343b60` (C3/C4, clamp removal) |
+| `test_b3_tls_qualifier.py::test_rehashed_listener_tampering_is_refused_through_composition[flux2-klein-images-edit-external_listener, qwen-image-2048-images-edit-external_listener]` | 2 | pass | **test needing an approved change**: `worker_memory_poll_seconds` (required, nullable) came with `9e16a22d` (hardcode WIP); the helper `_MANAGED_ONLY_FIELDS` (`test_b3_tls_qualifier.py:1290-1303`) does not null it, so the "strictly valid external listener" is refused earlier |
+
+Only the first row is this task's defect. The 11 "approved change" and parent rows belong to the C3/C4 and hardcode work or to older LMF work; they are reported, not edited, because fixing them needs a PM go (they would be test edits for another WIP's contract).
+
+### Fix plan and progress (checkpoint at ~75 tool calls; nothing in `src/` edited yet)
+
+Design, one structural predicate for all sites (no word list, no language rule, no reader-mode change):
+
+1. `knowledge_auto_bundles.certified_transfer_entry`: an entry whose binding has no allowed and no prohibited phrase is returned unchanged (Q2); otherwise, with no expected policy (reader `off`), return `None` so both allocators record the existing named drop `dropped_unsafe_transfer_text` (Q3, no new reason code: it already flows to `list_zero_reference_jobs`, `auto_reference_evidence` and the S25 preflight as LOSS); with an expected policy the existing exact receipt rule and the `StoreTransferSetupError` for a stale policy stay unchanged.
+2. `knowledge_index`: new `prepared_has_transfer_phrases`; `build_and_activate_knowledge_index` and `finalize_knowledge_index_build` demand a reader/policy only when phrases exist (Q4).
+3. `knowledge_production`: `start_index_build` no longer refuses up front (it cannot know the store); `_build_candidate` refuses after `prepare` only when phrases exist, with the named failure code `store_transfer_reader_off_or_missing` (a `ModelTextReadingError`, recorded as the build's failure code, the previous active store kept).
+4. `scripts/r3_e2e/preflight_check.py`: `ProfileView.transfer_reader_mode` (consumer reader mode of the loaded profile); with `retrieval_mode == auto`, a record that shows any `dropped_unsafe_transfer_text` outcome under a profile whose consumer reader is not `judge` fails `references_transfer_reader_off` (also when some references were still sent); the existing zero-reference refusal stays.
+
+Red tests (new file `tests/unit/test_store_transfer_reader_off.py`) must fail on current bytes first: (R1) allocator with expected policy `None` keeps a phrase-less entry; (R2) with `None` and a phrase-bearing entry both allocators record `dropped_unsafe_transfer_text` and do not raise; (R3) preflight refuses a profile whose reader is off when the record shows the drop; (R4) a phrase-free store builds with no reader, a phrase-bearing store with no reader fails with the named code. Cross-checks: the 21 `test_auto_bundle_v3_service.py` failures should turn green (if the fixture store holds phrases they need the labelled service like the other WIP-migrated files).
+
+### Results 2026-11-22 (stopped at the step cap; Git read-only)
+
+**Premise correction (read first).** Items 2 and 4 above and Q2/Q4 of the PM answers assumed a phrase-free validated entry exists. It does not: `TransferPolicy` (`references.py:359-380`) forces the 14 `STANDARD_PROHIBITED_TRANSFERS` tokens into `prohibited_properties`, so every validated entry carries phrases. Consequences with all reader modes `off`: Q2 and Q4 are vacuous (no entry passes without a receipt; every phrase-bearing store build is refused). Q3 is what is implemented, so with `off` every approved reference becomes a named drop, never a silent text-only fallback. S25 (zero references = pipeline bug) can only be cured by a judge reader (Q1, the user's decision) or by exempting the application-owned standard prohibited constants from per-phrase receipts (a design change for the PM, not made here). No committed reader mode, profile or word list was changed.
+
+**Source changes.** `knowledge_auto_bundles.certified_transfer_entry`: expected policy `None` returns `None` (named drop) instead of raising; a configured but stale/mismatched policy still raises `StoreTransferSetupError` and the exact receipt rule is untouched. `scripts/r3_e2e/preflight_check.py`: `ProfileView.transfer_reader_mode`, `check_references(..., transfer_reader_mode=)`, code `references_transfer_reader_off`, `load_profile` reads `requirement_planner.language_fields.model_text_reader.mode`.
+
+**Red/green.** `tests/unit/test_store_transfer_reader_off.py` (7 tests): on the HEAD source (scratch copy) 3 failed (`test_edit_reader_off_...`, `test_generation_reader_off_...`, `test_preflight_refuses_...`) and 4 passed (the stale-policy, configured-policy, validated-policy and service-build checks already held); on the fixed worktree 7 passed. Tests migrated: `test_auto_bundle_v3_service.py` now imports `LabelledStoreProductionService as ConcreteKnowledgeProductionService` (the pattern of `test_knowledge_auto_bundle_service.py`): 21 passed (were 21 failed; passes on parent 6c669e95).
+
+**Triage of the 37 observed failures (the old 14 were truncated by the 195 s kills).**
+
+| Nodes | n | Parent | Class |
+|---|---|---|---|
+| `test_auto_bundle_v3_service.py` | 21 | pass | real WIP defect (test migration omitted); fixed |
+| `test_audit_failure_capture::test_concurrent_writers_of_one_identity_write_exactly_once` | 1 | flaky 1 of 3 | base residual |
+| `test_b3_cluster_smoke::test_qualification_settings_overrides_and_invalid_strength` | 1 | fails | base residual |
+| `test_bound_scope_ties` | 3 | fail | base residual |
+| `test_b3_cluster_smoke ...omitted_optional_paths...[vlm,sam3,editor,embedding,knowledge,correction]` | 6 | pass | needs an approved change (`paths` required since `cd343b60`) |
+| `test_b3_service_resources::test_an_invalid_byte_budget_is_refused[flux2-klein ... WeeLLM]` | 3 | pass | needs an approved change (WeeLLM floors removed in `cd343b60`) |
+| `test_b3_tls_qualifier::...external_listener` (flux2-klein, qwen-image-2048) | 2 | pass | needs an approved change (`_MANAGED_ONLY_FIELDS` lacks `worker_memory_poll_seconds`, from `9e16a22d`) |
+
+The 11 non-WIP rows are not edited without a PM go.
+
+**Class sweep.** `configured_store_transfer_policy` consumers (`auto_reference_execution`, `correction_production`, `correction_review_operator`, `generation_pipeline_runtime`, `reviewed_authorizations._configured_transfer_policy`) feed the two allocators, so `off` is now a named drop. `knowledge_server` (index side) keeps the explicit build refusal. `reference_pipeline.py:165-181` and `flux_prompt_preflight.py:116-123` stay explicit refusals for an already frozen bundle with phrases and no policy (not silent; a bundle built under `off` holds no references). `StoreTransferSetupError` raises at `knowledge_index.py:289,377`, `knowledge_production.py:2249,2742-2757` (mapped at `:2665`) are unchanged.
+
+**Check ledger.** Ruff format: `4 files already formatted`; ruff check: `All checks passed!` (the 4 changed files). Mypy once on `knowledge_auto_bundles.py` + `preflight_check.py`: 4 errors, all in untouched `preflight_check.py` lines 138, 139 (relative imports `.list_zero_reference_jobs`, `.tool_config` not found when checked as a bare path), 270 (`StrictModel` is `Any`), 528 (`no-any-return`); none in changed lines; not rerun with a package-mode invocation. `not_run` for lack of step budget: the recomputed union (the old selection is 654 files from 26 changed modules; the new changes only add `scripts/r3_e2e/preflight_check.py`, so the importers `test_r3_e2e_preflight*.py` and the earlier `sweep-02` 491 passed still apply, not recounted), config_key_effect / evidence_hash_scopes / json_depth, the 8 digest pins and 638 rows 5 and 6 (unexplained, not examined here), and the 3 mutants (reader-off check removed, named drop turned into a keep, preflight refusal dropped). Scratch: the 50 MB extracted parent and red roots are deleted; small logs and scripts (140 KB) remain in `.tmp/r3-lmf-validate/`. No process started by this task is running; PID 27160 untouched; `.secrets/` untouched.
+
+(Step 0 status line, superseded:) Current status: Step 0 only; stopped for PM. Check ledger: tests, mutants, ruff, mypy `not_run`; Git read-only (`log`, none written); scratch none; processes none started; PID 27160 untouched.
+
+## AUTO PROGRESS 2026-11-22T05:56:17+07:00 (PreCompact, trigger=auto)
+Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
+- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-codex-worker):
+  - `## r3-lmf-validate`
+  - `M scripts/r3_e2e/preflight_check.py`
+  - `M src/image_correction/knowledge_auto_bundles.py`
+  - `M tasks/R3_LMF_TRANSFER_STAMP_TASK.md`
+  - `?? tests/unit/test_store_transfer_reader_off.py`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/r3-lmf-validate/run_red.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/r3-lmf-validate/build_redroot.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/scripts/r3_e2e/preflight_check.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/src/image_correction/knowledge_auto_bundles.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/tests/unit/test_store_transfer_reader_off.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/r3-lmf-validate/probe_entry.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/tasks/R3_LMF_TRANSFER_STAMP_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/r3-lmf-validate/flake.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/r3-lmf-validate/extract_parent5.sh`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/r3-lmf-validate/extract_parent4.sh`
+- last assistant text: Now the preflight: 'ProfileView.transfer_reader_mode', the check, and the profile load.

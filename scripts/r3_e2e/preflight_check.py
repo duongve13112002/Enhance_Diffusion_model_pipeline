@@ -421,6 +421,9 @@ class ProfileView:
     gemini_window: ArmView | None = None
     # `generation_pipeline.retrieval.mode` (`None`: no generation_pipeline block).
     retrieval_mode: str | None = None
+    # `requirement_planner.language_fields.model_text_reader.mode` (`None`: no planner block).
+    # Only `judge` yields a store reader policy; any other value drops every store reference.
+    transfer_reader_mode: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -859,6 +862,7 @@ def check_references(
     *,
     retrieval_mode: str | None = None,
     zero_reference_allowed_reasons: Collection[str] = (),
+    transfer_reader_mode: str | None = None,
 ) -> dict[str, Any]:
     """S25: zero references needs an allowed reason; unsafe transfer loss cannot be exempted."""
 
@@ -866,17 +870,27 @@ def check_references(
         job, terminal, lookup, expected_concepts, reference_send, output_size
     )
     sent = detail.get("references_sent")
-    # Allowlist: only a positive integer count is "sent"; a missing or odd count is not.
-    if retrieval_mode != RETRIEVAL_AUTO or (type(sent) is int and sent > 0):
+    if retrieval_mode != RETRIEVAL_AUTO:
         return detail
-    # No reason is looked up for a count that is not exactly 0, so an odd count can never pass.
-    record = _need_type(job, dict, "record")
-    reason = zero_reference_reason(record) if type(sent) is int and sent == 0 else None
     # Safety-bound: a failed receipt is a pipeline integrity loss, not a deliberate empty result.
     unsafe_transfer = any(
         isinstance(item, Mapping) and item.get("outcome") == "dropped_unsafe_transfer_text"
         for item in detail.get("dropped", ())
     )
+    # Allowlist: only a positive integer count is "sent"; a missing or odd count is not.
+    if type(sent) is int and sent > 0:
+        if unsafe_transfer and transfer_reader_mode != "judge":
+            # Without a judge reader no store receipt is current, so every store reference is
+            # dropped: a profile that cannot keep approved references is refused, not passed.
+            raise _CheckError(
+                "references_transfer_reader_off",
+                transfer_reader_mode=transfer_reader_mode,
+                **detail,
+            )
+        return detail
+    # No reason is looked up for a count that is not exactly 0, so an odd count can never pass.
+    record = _need_type(job, dict, "record")
+    reason = zero_reference_reason(record) if type(sent) is int and sent == 0 else None
     # A skipped retrieval already failed in the core; `None` here is fail-closed all the same.
     if unsafe_transfer or reason is None or reason not in zero_reference_allowed_reasons:
         raise _CheckError(
@@ -2015,6 +2029,7 @@ def evaluate(
             profile.output_size,
             retrieval_mode=profile.retrieval_mode,
             zero_reference_allowed_reasons=config.zero_reference_allowed_reasons,
+            transfer_reader_mode=profile.transfer_reader_mode,
         ),
         "prompt": lambda: check_prompt(job, config, job_dir),
         "verifier": lambda: check_verifier(job, job_dir, config, profile),
@@ -2184,6 +2199,9 @@ def load_profile(root: Path, profile: str) -> tuple[ProfileView, Any]:
         None
         if resolved.settings.generation_pipeline is None
         else resolved.settings.generation_pipeline.retrieval.mode,
+        None
+        if resolved.settings.requirement_planner is None
+        else resolved.settings.requirement_planner.language_fields.model_text_reader.mode,
     )
     return view, resolved
 

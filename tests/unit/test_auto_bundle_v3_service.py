@@ -27,8 +27,10 @@ from image_correction.knowledge_auto_bundles import (
     SERVICE_PRINCIPAL_ID,
     AutoBundleRequest,
 )
-from image_correction.knowledge_production import ConcreteKnowledgeProductionService
 from image_correction.knowledge_store import KnowledgeStore
+from tests.support.store_transfer import (
+    LabelledStoreProductionService as ConcreteKnowledgeProductionService,
+)
 from tests.unit import test_knowledge_index as index_fixture
 from tests.unit.test_knowledge_auto_bundle_service import (  # noqa: F401  (fixture re-export)
     NOW,
