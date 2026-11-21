@@ -1245,7 +1245,14 @@ def recorded_processes(entry: dict[str, Any], state: str) -> list[str]:
 
 
 TREE_RECEIPT_SCHEMA = "agy-tree-owner/1"  # Artifact-bound: OwnedTree.record() schema.
+# Artifact-bound: the OwnedTree.record() states of an owned tree whose exit was never
+# proven; `closed` (proven, then unlinked) and the Agy `gated` state are excluded.
 RECOVERABLE_RECEIPT_STATES = frozenset({"assigned", "running", "exit-unverified", "close-failed"})
+# Protocol-bound: the registry `backend` discriminator selects the turn path. Only the
+# Claude path leaves the owned tree as its sole unfinished obligation; a native path also
+# leaves its worktree lease, post-turn ACL check and scratch cleanup, which no row field
+# records as done, so a lease lock's absence cannot stand in for this.
+TREE_ONLY_BACKEND = "claude"
 
 
 def recover_tree(name: str) -> int:
@@ -1257,15 +1264,19 @@ def recover_tree(name: str) -> int:
     worker leader must be gone too, and the tree-owner receipt must bind this row's
     session and processes. Any other state refuses and changes nothing. The row
     keeps its error status: the turn was never validated, so it is retired, not
-    resumed. Native (Codex, Agy) rows also hold a worktree ACL lease and are refused.
+    resumed. Native (Codex, Agy) rows also left their worktree lease, post-turn ACL
+    check and scratch cleanup unfinished and are refused.
     """
     with RegistryLock():
         data = load()
         entry = data.get(name)
         if not isinstance(entry, dict) or entry.get("tree_unverified") is not True:
             raise SystemExit(f"recover-tree: worker {name} has no unverified owned tree")
-        if entry.get("backend") != "claude":
-            raise SystemExit("recover-tree refused: native backend rows hold a worktree ACL lease")
+        if entry.get("backend") != TREE_ONLY_BACKEND:
+            raise SystemExit(
+                "recover-tree refused: a native row also left its worktree lease, post-turn "
+                "ACL check and scratch cleanup unfinished"
+            )
         launcher_pid, launcher = entry_process_state(entry, "launcher")
         if as_time(entry.get("launcher_created")) is None or launcher != GONE:
             raise SystemExit(f"recover-tree refused: launcher identity is {launcher}, not gone")
@@ -1296,6 +1307,8 @@ def recover_tree(name: str) -> int:
             or body.get("worker") != entry.get("session_id")
             or body.get("host_pid") != launcher_pid
             or body.get("pid") != worker_pid
+            # The receipt's `created` is the value on_spawn recorded as `worker_created`.
+            or body.get("created") != entry.get("worker_created")
             or body.get("state") not in RECOVERABLE_RECEIPT_STATES
         ):
             raise SystemExit(
