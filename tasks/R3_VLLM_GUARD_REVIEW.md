@@ -48,3 +48,7 @@ Sibling forms probed for the walker class (keyword confusion): property names `a
 ### Verdict
 
 ACCEPT. No P0-P2 defects. F1-F4 are P3: nonblocking, follow-up or backlog.
+
+## Follow-up review (Gemini `vllm-fu-rev-1`, 2026-11-22)
+
+Scope: commit `93a22951` (4 producers + 2 derived variants pinned on all 4 profiles, async transport parity, ref-graph cycle and structure pins, key-set equality; F1-F4). VERDICT: ACCEPT, no P0-P3 findings. Full text: `.tmp/agy-work/vllm-fu/review.md` in the canonical root.
