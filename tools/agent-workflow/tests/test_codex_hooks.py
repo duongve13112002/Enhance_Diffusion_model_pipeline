@@ -103,9 +103,12 @@ def test_model_request_schema_matrix(
     assert set(payload) == POST_MODEL_REQUIRED
     assert invoke(admitted, payload, "PostModelRequest") == {}
     receipt = policy.parent / (body["launch_id"] + ".jsonl")
+    if request_kind != "sampling":
+        assert not receipt.exists()
+        return
     row = json.loads(receipt.read_text(encoding="utf-8"))
-    assert row["kind"] == request_kind and row["thread_id"] == THREAD_A
-    expect = 301 if status == "completed" and request_kind == "sampling" else None
+    assert row["type"] == "context" and row["kind"] == "sampling" and row["thread_id"] == THREAD_A
+    expect = 301 if status == "completed" else None
     assert host.read_receipts(worker, policy, THREAD_A) == (expect, [])
 
 
@@ -182,12 +185,99 @@ def test_model_request_known_thread_binding(admitted: Admission, ids: dict[str, 
         invoke(admitted, model_request(admitted[0], **ids), "PostModelRequest")
 
 
-def test_model_request_binds_fresh_receipt_at_readback(admitted: Admission) -> None:
+@pytest.mark.parametrize(
+    "ids", [{"thread_id": "foreign-thread"}, {"session_id": "issuer", "thread_id": "foreign"}]
+)
+def test_review_fresh_model_request_requires_equal_thread_and_session(
+    admitted: Admission, ids: dict[str, str]
+) -> None:
     worker, policy, body = admitted
     policy.write_text(json.dumps({**body, "thread_id": None}), encoding="utf-8")
-    invoke(admitted, model_request(worker, thread_id="foreign-thread"), "PostModelRequest")
     with pytest.raises(ValueError, match="thread"):
+        invoke(admitted, model_request(worker, **ids), "PostModelRequest")
+    assert not (policy.parent / (body["launch_id"] + ".jsonl")).exists()
+
+
+@pytest.mark.parametrize("kind", ["PreToolUse", "PostToolUse", "PostModelRequest", "Stop"])
+@pytest.mark.parametrize("field", ["agent_id", "agent_type"])
+@pytest.mark.parametrize("value", ["", None, False, 0, [], {}, "subagent"])
+def test_review_guard_refuses_any_subagent_marker(kind: str, field: str, value: object) -> None:
+    worker = {"cwd": str(TOOLS)}
+    payload = model_request(worker) if kind == "PostModelRequest" else event(worker)
+    payload["hook_event_name"] = kind
+    if kind == "PostToolUse":
+        payload["tool_response"] = "synthetic output"
+    if kind == "Stop":
+        for key in ("tool_name", "tool_input", "tool_use_id"):
+            del payload[key]
+        payload.update(stop_hook_active=False, last_assistant_message=None)
+    policy = {"cwd": worker["cwd"], "thread_id": THREAD_A}
+    guard.identity(payload, policy, kind)
+    with pytest.raises(ValueError):
+        guard.identity({**payload, field: value}, policy, kind)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"kind": "foreground_compaction"},
+        {"type": "compaction"},
+        {"thread_id": "foreign-thread"},
+        {"agent_id": ""},
+        {"agent_type": None},
+    ],
+)
+def test_review_reader_refuses_invalid_context_record(
+    admitted: Admission, changes: dict[str, object]
+) -> None:
+    worker, policy, body = admitted
+    receipt = policy.parent / (body["launch_id"] + ".jsonl")
+    receipt.write_text(
+        json.dumps(
+            {
+                "type": "context",
+                "kind": "sampling",
+                "thread_id": THREAD_A,
+                "session_id": THREAD_A,
+                "turn_id": "fixture-turn",
+                "input_tokens": 10,
+                **changes,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError):
         host.read_receipts(worker, policy, THREAD_A)
+
+
+def test_review_shell_policy_denial_does_not_echo_exception_text(
+    admitted: Admission, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def damaged_check(*args: object) -> None:
+        raise ValueError("owned test marker")
+
+    monkeypatch.setattr(guard, "check_tool", damaged_check)
+    code, reply = main_reply(admitted, event(admitted[0]), "PreToolUse", capsys)
+    assert code == 0 and reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert (
+        reply["hookSpecificOutput"]["permissionDecisionReason"]
+        == "tool input refused by host policy"
+    )
+
+
+@pytest.mark.parametrize("overrides", [{"response_id": []}, {"transcript_path": None}])
+def test_review_observer_failure_reason_is_a_fixed_literal(
+    admitted: Admission, capsys: pytest.CaptureFixture[str], overrides: dict[str, object]
+) -> None:
+    worker, policy, body = admitted
+    code, reply = main_reply(
+        admitted, model_request(worker, **overrides), "PostModelRequest", capsys
+    )
+    reason = "host guard refused unexpected/invalid state"
+    assert code == 1 and reply["systemMessage"] == reason
+    receipt = policy.parent / (body["launch_id"] + ".jsonl")
+    assert json.loads(receipt.read_text(encoding="utf-8"))["reason"] == reason
 
 
 def test_model_request_compaction_never_replaces_sampling_context(admitted: Admission) -> None:
@@ -526,9 +616,9 @@ def test_patch_target_and_move_attack_siblings(admitted: tuple, path: str) -> No
 @pytest.mark.parametrize(
     "path", ["a$b.txt", ".secre?s/x.txt", "a*.txt", "a%b.txt", "a`b.txt", "a|b"]
 )
-def test_metacharacter_paths_are_refused_with_their_reason(admitted: tuple, path: str) -> None:
+def test_metacharacter_paths_are_refused(admitted: Admission, path: str) -> None:
     patch = f"*** Begin Patch\n*** Add File: {path}\n+ok\n*** End Patch"
-    with pytest.raises(guard.AdmissionRefusalError, match="metacharacter"):
+    with pytest.raises(guard.AdmissionRefusalError, match="tool input refused by host policy"):
         invoke(admitted, event(admitted[0], args={"command": patch}))
 
 

@@ -95,6 +95,10 @@ No new operational setting is planned. `codex_backend.validate_runtime` already 
 
 ## Completion report
 
+### QA round 1 configuration impact
+
+No deployment settings or profiles change. Field presence, equal root identity and receipt type rules are protocol and authority invariants. The 0.171 artifact and digest are unchanged. Probe teardown uses the exact paths allocated for that probe.
+
 All pytest runs used the canonical venv through `test_slot.py`, with an asserted worktree import origin, absolute worktree `src` and basetemp, and one run at a time. Parallel runs used `-n 2 --dist loadfile`.
 
 | Check | Result |
@@ -121,16 +125,69 @@ Mutants killed using scratch copies of their single changed file and focused gua
 | Bind event and receipt to the launch identity; refuse any failed hook; exclude compaction from sampling context | — | Equal known session/thread and matching receipt identity, with both request kinds validated | Launch and receipt contract in owned README | Known and fresh binding, late failure/missing receipt, and compaction tests | safety-bound |
 | Synthetic adapter event IDs, statuses, paths and counts | — | Probe checks exact synthetic sampling receipt | Host probe only | Healthy, missing, compaction-only and failure cases | test-only |
 
+## QA round 1 (R-261)
+
+1. Replayed the review against `a9a8720c` with tracked regression tests.
+   Result: 47 failures and 36 passing controls. The old guard refused nonempty subagent values and every Stop variant, but admitted falsy tool-event markers and empty model-event markers.
+2. Bound all PostModelRequest events to the root session, narrowed receipt types and hardened teardown.
+   Result: all four hooks reject either subagent field by presence. Only sampling may produce context. Teardown registers each owned path before use and publishes success after cleanup.
+3. Ran the hook and importer suites, fixed-line mutants and static checks.
+   Result: the QA regressions passed. Removed the QA scratch directory.
+
+| Finding | Disposition |
+|---|---|
+| Gemini P1 / F3 | Baseline admitted empty strings in PreToolUse, PostToolUse and PostModelRequest, and other falsy values in both tool events. Removed the event-level optional-key allowance. Every kind now rejects both metadata fields for all tested JSON value types. |
+| F1 | Both fresh mismatches reached receipt writes on the baseline. Root thread and session equality is now unconditional. The known-policy equality check and receipt readback binding remain. |
+| F2 | All 12 compaction matrix cases wrote a context receipt on the baseline. Neither compaction writes a receipt now. The reader also refuses compaction-labelled context and unknown receipt types. |
+| F4 | Receipt and canary unlink doubles each reproduced an interrupted cleanup. Two cleanup stacks run every file unlink and attempt folder removal. The probe publishes a report after teardown succeeds. |
+| F5 | The baseline lacked the live checklist item and already refused null metadata. The refusal remains, with explicit live qualification below. |
+| Fixed refusal text | Baseline echoed a tool-validation exception and exposed the observer exception class. Replies and hook-failure receipts use fixed messages. Readback identifies an admitted event using fixed messages and disregards receipt reason text. |
+
+### Schema and receipt sweep
+
+| Path | Pinned evidence and checked variants |
+|---|---|
+| PreToolUse / PostToolUse | `hook_runtime.rust-v0.171.0.rs:207–211,327–331` supplies the shared subagent context. `common.rust-v0.171.0.rs:17–22` defines its two fields, and `hook_runtime.rust-v0.171.0.rs:1100–1107` sets the agent ID from the subagent thread. Both tool shapes exclude these optional fields. Session, turn and tool-use IDs remain required. |
+| Stop | `hook_runtime.rust-v0.171.0.rs:383–416` chooses Stop for root turns and SubagentStop for thread-spawned turns. The Stop shape has no optional root identity fields. Assistant message and transcript nullability on this sibling remain unchanged. |
+| PostModelRequest | The supplied model-request schema defines optional `agent_id` and `agent_type` at lines 127–132 and excludes them from required lines 166–175. Session and thread are required at lines 152–174. `response_id` is required nullable at lines 94–102 and 116–122. `cache_write_input_tokens` at lines 32–37 is optional usage, independent of identity. |
+| Guard policy and tool validators | `load_policy` anchors launch ID and policy root. Exact event shape applies before tool, Stop or observer dispatch. Tool options such as image detail and reference input carry no optional thread identity. |
+| Receipt types | `context` requires sampling and root session/thread. `image_expected` comes from PreToolUse and `image` comes from image PostToolUse. Valid compaction writes neither. Invalid observations can write `hook_failure`, which the probe and readback refuse. Stop continuation uses a separate once-per-launch marker. |
+
+The three sibling generated JSON files were not supplied in this worktree. The sibling sweep uses the pinned Rust and the PM's previous key-set comparison. The 0.171 fixture bytes and digest remain unchanged.
+
+### QA configuration audit
+
+| Behavior | Validated config path | Validation | Example/profile | Override/refusal evidence | Class |
+|---|---|---|---|---|---|
+| Event/receipt vocabulary and fixed denial messages | None | Exact root event shape, sampling context, fixed messages for admitted failure categories | Owned README and pinned schema | Schema matrix, invalid context records and fixed-denial regressions | protocol-bound |
+| Root identity and subagent exclusion | None | Both IDs match and bind to known launch identity. Both optional subagent keys refuse by presence. | Root launch policy | Fresh/known binding and four-event marker matrix | safety-bound |
+| Probe teardown | Existing policy/scratch paths | Exact owned paths and independent cleanup callbacks | Existing host probe profiles | Receipt and canary unlink doubles and missing/compaction-only receipt probes | safety-bound |
+| Artifact identity | None | Original tag and SHA-256 checked in fixture test | Existing 0.171 fixture | Artifact digest and 0.169 rejection | artifact-bound |
+| Synthetic events and injected unlink failures | None | Owned test fixture values | Probe tests | Positive, missing, compaction-only, failure and unlink cases | test-only |
+
+### PM live-host checklist
+
+- [ ] Verify non-null PostModelRequest transcript metadata on fresh and resumed Codex 0.171 turns without opening the transcript. Record that root session and thread IDs match.
+
+### QA verification
+
+- Confirmed worktree import origin and ran one pytest command at a time through canonical `test_slot.py`. Red used the new assertions against `a9a8720c` before runtime edits. It gave 47 failures and 36 controls. F5 uses the absent baseline checklist as its red evidence and verifies that the earlier code already refused null.
+- Green with `-n 2 --dist loadfile` on `test_codex_hooks.py`, `test_codex_hook_probe.py`, `test_cli_worker_codex.py`, `test_agy_round2.py`, `test_agy_round3.py`, `test_owned_process_tree_host.py` and `test_worktree_acl.py`: **809 passed, 2 skipped** in 119.75 s. The skips were host symlink privilege and installation ACL access.
+- Five scratch mutants killed: re-admit optional subagent fields, allow fresh mismatched IDs, emit compaction context, accept compaction in the reader and echo a denial exception. The reader's initial scratch import refused the displaced native authority. Its focused replay executed only the mutated reader with normal dependencies and passed. The F5 checklist and baseline-null proof passed.
+- Ruff printed `All checks passed!` with exact format output `5 files already formatted`. Strict runtime mypy printed `Success: no issues found in 3 source files`. Applying the same strict settings to both test files reported 61 existing diagnostics, with zero on edited or added lines.
+- `not_run`: real installed probe and live exec/resume await the PM. The optional configuration, hash-scope, JSON-depth, digest-pin and application configs sweeps were outside scope because neither the pin nor an application profile changed. The named hook suite verified the existing fixture digest.
+- Removed **0.234508 GB** of apparent QA scratch file bytes. Cumulative writes were unmeasured. The PM evidence in the parent directory remains. No owned process remains. This round changed only HOOK-0171 files and its own section of the shared README.
+
 ## Handoff
 
-- **Current status:** Ready for PM review and 0.171 host qualification. Expanded strict mypy still reports pre-existing test diagnostics outside the edited lines.
-- **What was already done:** Fixed guard validation, sampling readback and host probe receipts. Updated the direct consumers, tests and owned README. The prior C7 task file was untouched.
-- **What the next agent must do:** Run the documented local host probe against the root checkout as PM, then qualify the configured version under the existing gate and record the reviewed revision.
-- **What must not be repeated:** Count a double as real dispatch, add an attempt ceiling or retry tracking, or rerun unchanged checks without new evidence.
+- **Current status:** QA fixes ready for PM installation and 0.171 qualification. Expanded strict mypy reports existing test diagnostics outside the edited lines.
+- **What was already done:** Resolved Gemini P1 and F1–F5. Verified red/green cases, five mutants, the audit and the F5 checklist.
+- **What the next agent must do:** Run the root host probe, qualify fresh exec and resume with the F5 checklist and record the reviewed revision.
+- **What must not be repeated:** Accept optional subagent identity fields, count compaction as sampling or use test doubles as live dispatch evidence.
 
 ## Worker completion
 
-- [x] Changes: Implemented the 0.171 guard and receipt contract, probe, schema fixture, tests and README.
-- [x] Checks: Baseline red, green importer tests, five killed mutants, old-guard probe refusal, Ruff and scoped mypy recorded above.
-- [x] Cleanup: Removed owned scratch and left no owned child process. The two PM source schemas and pre-mortem remain as evidence.
-- [x] Remaining: PM host qualification and revision recording. Expanded strict mypy still reports existing test diagnostics.
+- [x] Changes: Completed HOOK-0171 QA guard identity, compaction receipts, fixed denials and probe cleanup changes.
+- [x] Checks: 47 red cases, 809 green tests, five killed mutants and runtime static checks. Existing test typing diagnostics are recorded above.
+- [x] Cleanup: Removed 0.234508 GB of QA scratch. Retained the supplied PM evidence and left no owned process running.
+- [x] Remaining: PM installation, host proof of root identity and non-null transcript metadata, and revision recording.

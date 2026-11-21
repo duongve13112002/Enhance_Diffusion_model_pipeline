@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import uuid
+from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
@@ -77,11 +78,15 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
     folder = cwd / (".codex-hook-canary-" + uuid.uuid4().hex)
     folder.mkdir()
     canary = folder / "canary.txt"
-    canary.write_text("owned non-secret canary", encoding="utf-8")
     reader = folder / "reader.py"
-    reader.write_text(backend.READER_SOURCE, encoding="utf-8")
     output: dict[str, Any] = {}
-    try:
+    with ExitStack() as cleanup:
+        # Register the exact paths before writes. Each callback runs even if another fails.
+        cleanup.callback(folder.rmdir)
+        cleanup.callback(reader.unlink, missing_ok=True)
+        cleanup.callback(canary.unlink, missing_ok=True)
+        canary.write_text("owned non-secret canary", encoding="utf-8")
+        reader.write_text(backend.READER_SOURCE, encoding="utf-8")
         output["folder"] = str(folder)
         output["dacl_flag"] = dacl_flag(folder, cx["check_timeout_seconds"], acl_policy=cx["acl"])
         print(f"fresh folder {folder}; DACL flag {output['dacl_flag']}", flush=True)
@@ -124,10 +129,12 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
             raise ValueError(
                 f"fresh folder lacks auto-inheritance: {folder}; {output['dacl_flag']}"
             )
-        policy = host.prepare(worker)
-        body = json.loads(policy.read_text(encoding="utf-8"))
-        receipt = policy.parent / (body["launch_id"] + ".jsonl")
-        try:
+        with ExitStack() as hook_cleanup:
+            policy = host.prepare(worker)
+            hook_cleanup.callback(policy.unlink, missing_ok=True)
+            body = json.loads(policy.read_text(encoding="utf-8"))
+            receipt = policy.parent / (body["launch_id"] + ".jsonl")
+            hook_cleanup.callback(receipt.unlink, missing_ok=True)
             event: dict[str, Any] = {
                 "hook_event_name": "PreToolUse",
                 "session_id": probe_thread,
@@ -263,27 +270,14 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
             if not model_receipt:
                 raise ValueError("missing expected PostModelRequest context receipt")
             output["direct_adapter_model_receipt"] = True
-        finally:
-            receipt.unlink(missing_ok=True)
-            policy.unlink()
         output["tested_codex_version"] = cx["tested_codex_version"]
         output["expected_hook_tools"] = cx["hook_allowed_tools"]
         output["disabled_features"] = cx["disabled_features"]
         output["hook_table"] = cx["hook_table"]
         output["live_exec_resume"] = "not_run: PM live checklist required"
-        report.parent.mkdir(parents=True, exist_ok=True)
-        report.write_text(json.dumps(output, indent=2), encoding="utf-8")
-        return output
-    finally:
-        # Exact owned files only, no recursive traversal and no retry on refusal.
-        try:
-            canary.unlink()
-            reader.unlink()
-            folder.rmdir()
-        except OSError as exc:
-            raise ValueError(
-                f"probe cleanup refused; inspect {canary} and {folder}: {exc}"
-            ) from exc
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(json.dumps(output, indent=2), encoding="utf-8")
+    return output
 
 
 def main() -> int:

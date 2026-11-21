@@ -63,6 +63,12 @@ EVENTS = {
     "PostToolUse": "post_tool_use",
 }
 MODEL_REQUEST_KINDS = ("sampling", "foreground_compaction", "background_compaction")
+HOOK_FAILURE_MESSAGES = {
+    "PreToolUse": "host hook failed (PreToolUse)",
+    "PostToolUse": "host hook failed (PostToolUse)",
+    "PostModelRequest": "host hook failed (PostModelRequest)",
+    "Stop": "host hook failed (Stop)",
+}
 OPTION_KEYS = (
     "policy_dir",
     "guard_config",
@@ -392,21 +398,35 @@ def receipt_records(receipt: Path, thread: str | None) -> Iterator[dict[str, Any
         raise ValueError("no hook receipt: the host hooks did not run in this turn") from None
     with stream:
         for line in stream:
-            item = json.loads(line)
-            if not isinstance(item, dict):
+            try:
+                item = json.loads(line)
+            except ValueError:
+                raise ValueError("invalid host hook receipt") from None
+            if not isinstance(item, dict) or "agent_id" in item or "agent_type" in item:
                 raise ValueError("invalid host hook receipt")
-            if item.get("type") == "hook_failure":
-                raise ValueError(f"host hook failed ({item['event']}): {item['reason']}")
-            if "session_id" not in item or item["session_id"] != thread:
+            category = item.get("type")
+            if category == "hook_failure":
+                event = item.get("event")
+                reason = (
+                    HOOK_FAILURE_MESSAGES.get(event, "host hook failed")
+                    if isinstance(event, str)
+                    else "host hook failed"
+                )
+                raise ValueError(reason)
+            if not isinstance(item.get("session_id"), str) or item["session_id"] != thread:
                 raise ValueError("hook receipt belongs to another thread")
-            if item["type"] == "context":
+            if category == "context":
                 if not isinstance(item.get("thread_id"), str) or item["thread_id"] != thread:
                     raise ValueError("model request receipt belongs to another thread")
-                if item.get("kind") not in MODEL_REQUEST_KINDS:
+                if item.get("kind") != "sampling":
                     raise ValueError("invalid model request receipt kind")
-                count = item["input_tokens"]
-                if count is not None and (type(count) is not int or count < 0):
+                count = item.get("input_tokens")
+                if "input_tokens" not in item or (
+                    count is not None and (type(count) is not int or count < 0)
+                ):
                     raise ValueError("invalid context receipt")
+            elif category not in ("image_expected", "image"):
+                raise ValueError("invalid host hook receipt type")
             yield item
 
 
@@ -423,8 +443,7 @@ def read_receipts(
     receipt = directory / (body["launch_id"] + ".jsonl")
     for item in receipt_records(receipt, thread):
         if item["type"] == "context":
-            if item["kind"] == "sampling":
-                context = item["input_tokens"]
+            context = item["input_tokens"]
         elif item["type"] == "image_expected":
             expected.add(item["call_id"])
         elif item["type"] == "image":

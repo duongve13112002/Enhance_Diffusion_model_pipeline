@@ -20,6 +20,15 @@ class AdmissionRefusalError(ValueError):
     """An expected role refusal, distinguishable from a broken adapter."""
 
 
+class ToolNotAllowedError(AdmissionRefusalError):
+    """The supplied tool is outside the role's exact allowlist."""
+
+
+TOOL_NOT_ALLOWED = "tool name not on the exact role allowlist"
+TOOL_INPUT_REFUSED = "tool input refused by host policy"
+INVALID_STATE = "host guard refused unexpected/invalid state"
+
+
 def deny(reason: str) -> dict[str, Any]:
     return {
         "hookSpecificOutput": {
@@ -39,8 +48,8 @@ def strict_json(data: bytes) -> Any:
             out[key] = value
         return out
 
-    def invalid(value: str) -> Any:
-        raise ValueError(f"non-finite JSON constant: {value}")
+    def invalid(_value: str) -> Any:
+        raise ValueError("non-finite JSON constant")
 
     return json.loads(
         data.decode("utf-8-sig", errors="strict"), object_pairs_hook=pairs, parse_constant=invalid
@@ -171,7 +180,7 @@ def shape(value: object, required: set[str], optional: set[str] | None = None) -
     return value
 
 
-def validate_model_request(event: dict[str, Any], thread: str | None) -> None:
+def validate_model_request(event: dict[str, Any]) -> None:
     import codex_hooks as host
 
     if type(event["attempt_number"]) is not int or event["attempt_number"] < 1:
@@ -182,15 +191,12 @@ def validate_model_request(event: dict[str, Any], thread: str | None) -> None:
         raise ValueError("unknown model request status")
     if not text(event["request_id"]).strip() or not text(event["thread_id"]).strip():
         raise ValueError("blank model request or thread identity")
-    if thread is not None and event["thread_id"] != thread:
-        raise ValueError("unexpected model request thread")
+    if event["thread_id"] != event["session_id"]:
+        raise ValueError("model request thread differs from session")
     text(event["transcript_path"])
-    for field in ("agent_id", "agent_type"):
-        if field in event and not isinstance(event[field], str):
-            raise ValueError("invalid optional subagent metadata")
     for field in ("error", "response_id"):
         if event[field] is not None and not isinstance(event[field], str):
-            raise ValueError(f"invalid model request {field}")
+            raise ValueError("invalid model request response metadata")
     usage = event["token_usage"]
     if usage is not None:
         counts = shape(
@@ -231,11 +237,12 @@ def identity(event: dict[str, Any], policy: dict[str, Any], kind: str) -> None:
             "token_usage",
         },
     }[kind]
-    shape(event, common | extra, {"agent_id", "agent_type"} if kind != "Stop" else set())
+    # The optional upstream subagent markers are outside the exact root event shape.
+    shape(event, common | extra)
     for key in ("session_id", "turn_id", "cwd", "model"):
         text(event[key])
-    if event["hook_event_name"] != kind or event.get("agent_id") or event.get("agent_type"):
-        raise ValueError("unexpected event/subagent")
+    if event["hook_event_name"] != kind:
+        raise ValueError("unexpected event type")
     cwd = Path(event["cwd"]).resolve()
     if not Path(event["cwd"]).is_absolute():
         raise ValueError("event cwd must be absolute")
@@ -246,7 +253,7 @@ def identity(event: dict[str, Any], policy: dict[str, Any], kind: str) -> None:
     if policy["thread_id"] is not None and event["session_id"] != policy["thread_id"]:
         raise ValueError("unexpected session")
     if kind == "PostModelRequest":
-        validate_model_request(event, policy["thread_id"])
+        validate_model_request(event)
     elif event["transcript_path"] is not None:
         text(event["transcript_path"])  # validate only, never open a transcript
     if "permission_mode" in event:
@@ -267,14 +274,13 @@ def admit(event: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
     except AdmissionRefusalError:
         raise
     except ValueError as exc:
-        # The worker must see why it was refused, or it retries blind.
-        raise AdmissionRefusalError(str(exc)) from exc
+        raise AdmissionRefusalError(TOOL_INPUT_REFUSED) from exc
 
 
 def check_tool(event: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
     name, args = event["tool_name"], event["tool_input"]
     if type(name) is not str or name not in policy["allowed_tools"]:
-        raise AdmissionRefusalError("tool name not on the exact role allowlist")
+        raise ToolNotAllowedError(TOOL_NOT_ALLOWED)
     import codex_hooks as host
 
     if name == host.WEB_TOOL:
@@ -361,7 +367,7 @@ def check_tool(event: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
 
 def stop(event: dict[str, Any], policy: dict[str, Any], directory: Path) -> dict[str, Any]:
     if type(event["stop_hook_active"]) is not bool:
-        raise ValueError("invalid stop_hook_active")
+        raise ValueError("invalid stop flag")
     if event["stop_hook_active"]:
         return {}
     opts, complete = policy["options"], False
@@ -416,6 +422,8 @@ def observe(event: dict[str, Any], policy: dict[str, Any], directory: Path, kind
 
     receipt: dict[str, Any] | None = None
     if kind == "PostModelRequest":
+        if event["kind"] != "sampling":
+            return
         usage = event["token_usage"]
         receipt = {
             "type": "context",
@@ -527,13 +535,17 @@ def run(argv: list[str], stream: BinaryIO, context: dict[str, Any] | None = None
 def failure_reply(
     argv: list[str], exc: BaseException, event: Any = None
 ) -> tuple[dict[str, Any], int]:
-    reason = "host guard refused unexpected/invalid state: " + type(exc).__name__
+    reason = INVALID_STATE
     try:
         args = parse_args(argv)
     except BaseException:
         return deny(reason), 0
     if args.event == "PreToolUse":
-        return deny(str(exc) if isinstance(exc, AdmissionRefusalError) else reason), 0
+        if isinstance(exc, ToolNotAllowedError):
+            reason = TOOL_NOT_ALLOWED
+        elif isinstance(exc, AdmissionRefusalError):
+            reason = TOOL_INPUT_REFUSED
+        return deny(reason), 0
     try:
         # Definitions may have changed, causing the original failure. The policy
         # must still pass root/path/schema/launch checks; never read worker config.
@@ -550,12 +562,10 @@ def failure_reply(
             if isinstance(event, dict) and event.get("stop_hook_active") is True:
                 return {}, 0
             return request_continuation(policy, path.parent, reason), 0
-    except BaseException as reporting_error:
+    except BaseException:
         # No safe marker means no continuation: valid Stop termination cannot
         # loop. Observer reporting failure is loud on stderr and nonzero too.
-        sys.stderr.write(
-            reason + "; failure reporting unavailable: " + type(reporting_error).__name__ + "\n"
-        )
+        sys.stderr.write("host guard failure reporting unavailable\n")
         if args.event == "Stop":
             return {"continue": False, "stopReason": reason}, 0
         if args.event == "PostToolUse":
