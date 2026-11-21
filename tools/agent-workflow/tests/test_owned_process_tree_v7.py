@@ -119,16 +119,20 @@ def test_zero_accounting_cannot_replace_member_signal(monkeypatch, result):
         job.close()  # Fake API/model only; no real process exists.
 
 
-@given(st.lists(st.booleans(), max_size=7), st.integers(0, 2), st.integers(0, 1))
-def test_property_exit_authority_requires_complete_signaled_identity_set(signals, missing, active):
+@given(st.lists(st.booleans(), max_size=7), st.integers(-2, 2), st.integers(0, 1))
+def test_property_exit_authority_is_zero_active_accounting_plus_every_witness(
+    signals, missing, active
+):
+    # TREE-FIX: unwitnessed short-lived members (missing > 0) no longer block exit;
+    # fewer counted than witnessed (missing < 0) is impossible and refused.
     job = tree.WindowsJob(KernelDouble([]))
     job.members = {(index + 10, index + 1000): index + 100 for index in range(len(signals))}
     job.accounting = lambda: SimpleNamespace(
-        ActiveProcesses=active, TotalProcesses=len(signals) + missing
+        ActiveProcesses=active, TotalProcesses=max(0, len(signals) + missing)
     )
     job.kernel.WaitForSingleObject = lambda handle, timeout: 0 if signals[handle - 100] else 258
     try:
-        if missing or active or not all(signals):
+        if active or not all(signals) or max(0, len(signals) + missing) < len(signals):
             with pytest.raises(tree.TreeError):
                 job.wait_members(__import__("time").monotonic() + 7)
         else:
@@ -165,8 +169,9 @@ def test_unbound_member_identity_refuses_and_closes_opened_handle(monkeypatch, w
     if wrong == "membership":
         kernel.member = False
     try:
+        # TREE-FIX: a non-member snapshot pid is skipped (v9); the leader stays strict.
         with pytest.raises(tree.TreeError, match="identity or membership"):
-            job.retain(77)
+            job.retain(77, leader=wrong == "membership")
         assert not job.members
         assert any(name == "CloseHandle" and args == (900,) for name, args in kernel.calls)
     finally:
