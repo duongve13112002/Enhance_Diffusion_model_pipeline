@@ -1114,8 +1114,8 @@ def test_leak_check_writes_matches(workspace: dict[str, Any]) -> None:
         (store_root(root) / "leak-checks" / "l1" / "leak.json").read_text(encoding="utf-8")
     )
     assert payload["matches"] == [
-        {"source": "pho_bo:visual", "ngram": "Một bát phở"},
-        {"source": "pho_bo:visual", "ngram": "bát phở bò"},
+        {"source": "pho_bo:visual", "ngram": "bat pho bo"},
+        {"source": "pho_bo:visual", "ngram": "mot bat pho"},
     ]
 
 
