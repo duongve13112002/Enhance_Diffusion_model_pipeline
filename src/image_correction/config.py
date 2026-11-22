@@ -7861,10 +7861,11 @@ class SamCountRouteSettings(FrozenConfigModel):
         default=None, gt=0.0, allow_inf_nan=False, exclude_if=lambda value: value is None
     )
     # Decision 555 (1B): the provider of the English-concept call (``local`` converts with
-    # ``count_verification.local_vlm``, ``claude`` books the arm role ``sam_concept``, ``gemini`` the stage
-    # ``sam_concept``) and the calls one job may make to it (``null`` is unlimited, decision 457;
-    # an explicit ``null`` is kept in the dump). Both are declared exactly with
-    # ``concept_timeout_seconds``; neither is read by a block that makes no concept call.
+    # ``count_verification.local_vlm``, ``claude`` books the arm role ``sam_concept``,
+    # ``gemini`` the stage ``sam_concept``) and the calls one job may make to it (``null`` is
+    # unlimited, decision 457; an explicit ``null`` is kept in the dump). Both are declared
+    # exactly with ``concept_timeout_seconds``; neither is read by a block that makes no
+    # concept call.
     concept_provider_id: str | None = Field(
         default=None, min_length=1, max_length=64, exclude_if=lambda value: value is None
     )
