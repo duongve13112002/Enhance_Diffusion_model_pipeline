@@ -78,6 +78,9 @@ claude:
     path: ./runs/claude-provider/store-transfer-649.sqlite3
     max_successful_calls: 5000
     role_limits:
+      planner: 0
+      audit: 0
+      verification: 0
       reader: 5000
 knowledge:
   index:

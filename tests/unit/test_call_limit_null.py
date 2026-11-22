@@ -128,6 +128,9 @@ def raw_profile() -> dict[str, Any]:
 
 
 READER_ROW = "ledger.role_limits.reader"
+ROLE_ROWS = {
+    f"ledger.role_limits.{name}" for name in ("planner", "audit", "verification", "reader")
+}
 
 
 def with_limit(key: str, value: Any) -> dict[str, Any]:
@@ -165,8 +168,10 @@ def test_a_call_limit_is_the_profiles_value(key: str) -> None:
 @pytest.mark.parametrize("key", sorted(LIMIT_ROWS))
 @pytest.mark.parametrize("bad", BAD, ids=repr)
 def test_an_invalid_call_limit_is_refused(key: str, bad: Any) -> None:
-    if key == READER_ROW and type(bad) is int and bad == 0:
-        pytest.skip("0 is the documented no-reader-window value, not an invalid limit")
+    if key in ROLE_ROWS and type(bad) is int and bad == 0:
+        # Decision 589 (reader) and 658 (the other roles): ``0`` is the value of a role that is
+        # off, not an invalid limit; an enabled role with it is refused by the role gate.
+        pytest.skip("0 is the documented value of a role that is off, not an invalid limit")
     with pytest.raises(ValidationError):
         ClaudeSettings.model_validate(with_limit(key, bad))
 

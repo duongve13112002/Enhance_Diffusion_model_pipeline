@@ -1381,9 +1381,14 @@ def _evaluation_admits(
         if stored_role == role and spends(stored_role, state)
     )
     errors_held = sum(state in _ERROR_HELD_STATES for _, state, _ in rows)
+    role_limit = getattr(settings.role_limits, role)
+    if settings.reader_window is not None and role_limit is None:
+        # Decision 658: a named window grants only roles with a finite ceiling (``0`` admits
+        # nothing below), so the ledger does not rely on the load-time gate alone.
+        return False
     return (
         admits(spent + weight, settings.max_successful_calls)
-        and admits(role_spent + weight, getattr(settings.role_limits, role))
+        and admits(role_spent + weight, role_limit)
         and errors_held < settings.max_api_errors
     )
 
