@@ -106,7 +106,7 @@ Whole-set run after the last edit: 30 touched test files plus `test_config_key_e
 | 2 | b3_cluster_smoke | `81730098` replaced the 50..5000 ms poll clamp with `gt=0` (`b3_cluster_smoke.py:308`): deliberate | accepts 1..10**9, refuses 0 and -1. Deviation: measure-only item, fixed with the same cause as C05 poll |
 | 8 | r3a1_prompt_settings | `cd343b60` made `negative_prompt` required (`configs/dev.yaml` states `null`): deliberate | asserts the key is present and `None` |
 | 10 | r3_gen_8gb_profile | `cd343b60` removed the 4 GiB WeeLLM floor (`config.py:925`, `ge=1`): deliberate | `0` is the refused value, matched on `ram_budget_bytes`. Deviation: measure-only item, fixed with the same cause as C05 |
-| 1 | r3_gpu_runbook_profiles | NOT FIXED. Runbook anchor `tasks/R3_GPU_BATCH_RUNBOOK.md:108` expects `worker_startup_timeout_seconds` directly followed by `worker_shutdown_seconds`; `worker_memory_poll_seconds: 0.2` sits between them in `configs/evaluation/r3-gen-8gb.example.yaml` since `9e16a22d`. The fix is a runbook edit (a doc), outside this task | report |
+| 1 | r3_gpu_runbook_profiles | FIXED by the PM in 267dffde (flip string now carries `worker_memory_poll_seconds: 0.2`, matches profile line 933 once; runbook test 6 passed). Worker finding: runbook anchor `tasks/R3_GPU_BATCH_RUNBOOK.md:108` expects `worker_startup_timeout_seconds` directly followed by `worker_shutdown_seconds`; `worker_memory_poll_seconds: 0.2` sits between them in `configs/evaluation/r3-gen-8gb.example.yaml` since `9e16a22d`. The fix is a runbook edit (a doc), outside this task | report |
 
 No product regression found: no committed profile lacks a required field, and every removed refusal traces to a named commit.
 
