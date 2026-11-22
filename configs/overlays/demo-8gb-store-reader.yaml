@@ -35,11 +35,14 @@ claude:
     reader_window: store-transfer-649
     path: ./runs/claude-provider/store-transfer-649.sqlite3
     max_successful_calls: 5000
-    # Decision 658: a role that is off is 0 in a named window (the ledger admits nothing for it).
+    # Decision 658: every ceiling is finite in a named window and every profile that shares this
+    # window declares these same values (the budget hash binds them), a role that is off included:
+    # the roles an overlay does not enable stay refused by the client's role gate, not by a 0.
+    # The demo verified edit enables verification under its 5 calls.
     role_limits:
       planner: 0
       audit: 0
-      verification: 0
+      verification: 5
       reader: 5000
   # A named reader window cannot host the escalation budget (decision 658), so the base's planner
   # escalation (decision 236) is off while this overlay is applied.

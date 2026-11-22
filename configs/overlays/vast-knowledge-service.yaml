@@ -77,7 +77,7 @@ claude:
     role_limits:
       planner: 0
       audit: 0
-      verification: 0
+      verification: 5
       reader: 5000
   roles:
     planner_primary:

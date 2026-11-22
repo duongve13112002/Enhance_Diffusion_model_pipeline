@@ -346,8 +346,10 @@ class ClaudeRoleSettings(ClaudeConfigModel):
 
 class ClaudeRoleLimits(ClaudeConfigModel):
     # Lifetime evaluation calls per role; ``null`` is no limit (decisions 315, 457).
-    # ``0`` admits nothing and is the value of a role that is off in a named window (decision 658);
-    # an enabled role never has it. Outside a named window a role that is off may keep any ceiling.
+    # ``0`` admits nothing; an enabled role never has it. In a named window every ceiling is finite
+    # (decision 658) and profiles that share the window declare the same values, a role that is off
+    # included (the budget hash binds them). Outside a named window a role that is off may keep
+    # any ceiling, ``null`` included.
     planner: CallLimitOrZero
     audit: CallLimitOrZero
     verification: CallLimitOrZero
@@ -1057,9 +1059,11 @@ class ClaudeSettings(ClaudeConfigModel):
             )
         active = any(self.roles.allows(role) for role in CLAUDE_ROLES) or escalation.enabled
         # Decision 658: a named window hosts every enabled evaluation role, each under its own
-        # finite ceiling (a call counts against that ceiling and the window total); a role that is
-        # off is 0. The escalation budget (job, day and USD caps) is a different regime and stays
-        # out.
+        # finite ceiling (a call counts against that ceiling and the window total). Every role
+        # ceiling is finite there, a role that is off included, so that profiles which enable
+        # different roles declare identical ``role_limits`` and open the same window; the client's
+        # role gate, not the ceiling, keeps an off role from calling. The escalation budget (job,
+        # day and USD caps) is a different regime and stays out.
         if self.ledger.reader_window is not None and escalation.enabled:
             raise ValueError(
                 "claude.ledger.reader_window cannot host the escalation budget "
@@ -1067,23 +1071,15 @@ class ClaudeSettings(ClaudeConfigModel):
             )
         for role in CLAUDE_ROLES:
             ceiling = getattr(self.ledger.role_limits, role)
-            if self.roles.allows(role):
-                if ceiling == 0:
-                    # ``0`` admits nothing: an enabled role with it could never make a call.
-                    raise ValueError(
-                        f"claude.ledger.role_limits.{role} is 0 while the {role} role is enabled"
-                    )
-                if self.ledger.reader_window is not None and ceiling is None:
-                    raise ValueError(
-                        f"claude.ledger.role_limits.{role} must be a finite ceiling while "
-                        f"claude.ledger.reader_window hosts the {role} role"
-                    )
-            elif self.ledger.reader_window is not None and ceiling != 0:
-                # The ledger holds ceilings only, so a role that is off must be 0 there: a named
-                # window then admits no call of a role its profile did not enable.
+            if self.roles.allows(role) and ceiling == 0:
+                # ``0`` admits nothing: an enabled role with it could never make a call.
                 raise ValueError(
-                    f"claude.ledger.role_limits.{role} must be 0 while claude.ledger.reader_window "
-                    f"is named and the {role} role is off"
+                    f"claude.ledger.role_limits.{role} is 0 while the {role} role is enabled"
+                )
+            if self.ledger.reader_window is not None and ceiling is None:
+                raise ValueError(
+                    f"claude.ledger.role_limits.{role} must be a finite ceiling while "
+                    "claude.ledger.reader_window is named (0 is allowed for a role that is off)"
                 )
         if active and not self.enabled:
             raise ValueError("Claude roles require claude.enabled")
