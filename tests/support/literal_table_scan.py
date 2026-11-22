@@ -4,6 +4,10 @@ Single decision/name/ordinary string collections, literal mappings, regex API ca
 JSON/YAML documents require content-bound review. Labels do not approve changed source bytes.
 The scanner inventories syntax; it cannot prove semantic compliance or independent review.
 Nonliteral dynamic tables still need the manual class sweep required by R-261.
+
+Decision 660: only decision-id and provider/model tables under ``image_correction/``
+(``gate_scope``) block; the wide scan is a report (``report``,
+``python -m tests.support.literal_table_scan``).
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ ACTIONS = {
     "adapter-wiring": ("keep",),
     "protocol-bound": ("keep",),
     "artifact-bound": ("keep",),
+    "safety-bound": ("keep",),
     "defect-pending": ("remove",),
 }
 ROW_FIELDS = ("key", "class", "action", "owner", "reason", "source_sha256")
@@ -41,6 +46,19 @@ KIND_STRING_TABLE = "string-table"
 KIND_STRING_SET = "string-set"
 KIND_REGEX = "regex-pattern"
 KEY_PREVIEW = 80
+# Decision 660: the blocking gate covers decision-id and provider/model tables in runtime code
+# (``src/image_correction``); every other candidate is a non-blocking report (``report``).
+GATE_KINDS = frozenset(
+    {
+        KIND_DECISION_TABLE,
+        KIND_DECISION_SET,
+        KIND_DECISION_PAIRS,
+        KIND_NAME_TABLE,
+        KIND_NAME_SET,
+    }
+)
+GATE_AREA = "image_correction/"
+REPORT_SCHEMA = "literal-table-report/1"
 
 
 @dataclass(frozen=True)
@@ -383,6 +401,58 @@ def scan_data(filename: str, text: str) -> list[Table]:
     return rows
 
 
+def gate_scope(found: Iterable[Table]) -> list[Table]:
+    """The tables the blocking gate covers: decision/name kinds in runtime code."""
+
+    return [t for t in found if t.kind in GATE_KINDS and t.file.startswith(GATE_AREA)]
+
+
+def report(found: Sequence[Table]) -> dict[str, Any]:
+    """Counts of every candidate by kind and area; informational, it never fails."""
+
+    in_gate = {id(table) for table in gate_scope(found)}
+    return {
+        "schema": REPORT_SCHEMA,
+        "candidates": len(found),
+        "files": len({table.file for table in found}),
+        "gate_scope": len(in_gate),
+        "outside_gate": len(found) - len(in_gate),
+        "by_kind": dict(sorted(Counter(table.kind for table in found).items())),
+        "by_area": dict(sorted(Counter(table.file.split("/")[0] for table in found).items())),
+    }
+
+
+def write_report(summary: Mapping[str, Any], out: Path, root: Path) -> Path:
+    """Write ``summary`` as JSON to ``out``, which must resolve inside ``root``."""
+
+    resolved = out.resolve()
+    if not resolved.is_relative_to(root.resolve()):
+        raise ValueError(f"report path is outside the project root: {out}")
+    resolved.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return resolved
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Print the wide-scan report; ``--out`` also writes it as JSON inside the project root."""
+
+    import argparse
+
+    from tests.support.source_root import source_root
+
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    parser.add_argument("--out", type=Path, default=None, help="JSON path inside the project root")
+    args = parser.parse_args(argv)
+    source = source_root()
+    summary = report(scan(source, load()["patterns"]))
+    if args.out is not None:
+        try:
+            write_report(summary, args.out, source.parent)
+        except ValueError as error:
+            parser.error(str(error))
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0
+
+
 def compare(
     found: Sequence[Table], rows: Sequence[Mapping[str, object]]
 ) -> tuple[list[str], list[str]]:
@@ -404,3 +474,7 @@ def compare(
         sorted(present - reviewed),
         sorted(listed - reviewed),
     )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

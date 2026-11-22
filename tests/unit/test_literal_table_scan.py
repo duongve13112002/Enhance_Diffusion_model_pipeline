@@ -8,6 +8,7 @@ the comparison reports an unreviewed table and a stale row, so a fix that remove
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -239,6 +240,67 @@ def test_the_committed_patterns_are_valid_regular_expressions() -> None:
 
     for name in ("decision_key", "name_key"):
         re.compile(PATTERNS[name])
+
+
+TABLE_SOURCE = 'PROVIDERS = {"claude", "gemini"}\nWORDS = {"arbitrary phrase": 1}\n'
+
+
+def scan_tree(tmp_path: Path) -> list[scan.Table]:
+    """The same two tables under runtime code, an operator script and a test."""
+
+    for relative in ("src/image_correction/m.py", "scripts/s.py", "tests/unit/test_t.py"):
+        file = tmp_path / relative
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(TABLE_SOURCE, encoding="utf-8")
+    return scan.scan(tmp_path / "src", PATTERNS)
+
+
+def test_the_gate_scope_is_runtime_decision_and_name_tables_only(tmp_path: Path) -> None:
+    found = scan_tree(tmp_path)
+    scope = scan.gate_scope(found)
+    # Decision 660: the string-keyed table and the script/test copies are outside the gate.
+    assert [(t.file, t.kind) for t in scope] == [("image_correction/m.py", scan.KIND_NAME_SET)]
+    assert {t.file for t in found} == {
+        "image_correction/m.py",
+        "scripts/s.py",
+        "tests/unit/test_t.py",
+    }
+    assert {t.kind for t in found} > {t.kind for t in scope}
+
+
+def test_a_table_outside_the_gate_scope_never_needs_a_row(tmp_path: Path) -> None:
+    found = scan_tree(tmp_path)
+    unclassified, _ = scan.compare(scan.gate_scope(found), [])
+    assert unclassified == [scan.gate_scope(found)[0].key]
+    assert len(scan.compare(found, [])[0]) == len(found) > 1
+
+
+def test_a_reviewed_row_outside_the_gate_scope_is_not_stale(tmp_path: Path) -> None:
+    found = scan_tree(tmp_path)
+    script = next(t for t in found if t.file == "scripts/s.py" and t.kind == scan.KIND_NAME_SET)
+    row = {"key": script.key, "source_sha256": script.source_sha256}
+    assert scan.compare(found, [row])[1] == []
+    assert scan.compare(scan.gate_scope(found), [row])[1] == [script.key]
+
+
+def test_the_report_counts_every_candidate_and_never_fails(tmp_path: Path) -> None:
+    found = scan_tree(tmp_path)
+    summary = scan.report(found)
+    assert summary["candidates"] == len(found) == sum(summary["by_kind"].values())
+    assert summary["gate_scope"] == 1 and summary["outside_gate"] == len(found) - 1
+    assert summary["by_area"] == {"image_correction": 2, "scripts": 2, "tests": 2}
+    assert scan.report([])["candidates"] == 0
+
+
+def test_the_report_is_written_only_inside_the_project_root(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    summary = scan.report(scan_tree(tmp_path / "tree"))
+    written = scan.write_report(summary, root / "report.json", root)
+    assert json.loads(written.read_text(encoding="utf-8")) == summary
+    with pytest.raises(ValueError, match="outside the project root"):
+        scan.write_report(summary, root / ".." / "escape.json", root)
+    assert not (tmp_path / "escape.json").exists()
 
 
 IDS = st.integers(min_value=100, max_value=999_999).map(str)
