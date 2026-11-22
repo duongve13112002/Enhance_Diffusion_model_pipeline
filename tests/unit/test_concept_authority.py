@@ -468,7 +468,9 @@ def apply_step(ledger: Any, gold: dict[str, str], concepts: list[Any], route_a: 
         leak_min_span_bytes=24,
     )
     plan = MergedGenerationPlan(
-        outcome=SimpleNamespace(ledger=ledger, call=_gen_result(bundle, gold)),  # type: ignore[arg-type]
+        outcome=SimpleNamespace(  # type: ignore[arg-type]
+            ledger=ledger, call=_gen_result(bundle, gold)
+        ),
         concepts=tuple(concepts),
         descriptor=None,  # type: ignore[arg-type]
         leak_min_span_bytes=24,

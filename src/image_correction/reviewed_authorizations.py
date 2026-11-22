@@ -95,6 +95,7 @@ from image_correction.global_edits import AutomaticGlobalRegionApproval
 from image_correction.image_headers import read_encoded_image_header, validate_encoded_image_header
 from image_correction.immutables import deep_thaw
 from image_correction.merged_vlm_edit import EditRewriteBinding
+from image_correction.model_text_contract import StoreTransferSetupError
 from image_correction.placement_authority import (
     _PLACEMENT_RESOLUTION_KEY,
     RegistryResolvedEditorPlacement,
@@ -106,7 +107,6 @@ from image_correction.placement_authority import (
     plan_edit_facts,
     plan_sha256_of,
 )
-from image_correction.model_text_contract import StoreTransferSetupError
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_bundles import _digest as reference_bundle_digest
 from image_correction.reference_pipeline import (

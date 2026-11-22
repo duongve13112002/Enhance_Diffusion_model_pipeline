@@ -1601,7 +1601,9 @@ def render_local_profile(
     )
     text = _replace_block_values(
         text,
-        "\n  openai_images:\n    protocol: openai_images_edit\n",
+        # Anchored on the block key alone: the keys inside it are replaced by name, so a template
+        # that reorders or adds keys in the block must not break the render.
+        "\n  openai_images:\n",
         "\n  # R2 WP12-A2: per-route Images Edit bindings",
         {"base_url": _tunnel_url(sglang), "service_api_key_file": "./" + sglang.key_file},
         "    ",

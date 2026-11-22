@@ -16,8 +16,6 @@ are ``test-only`` revision pins; a mismatch means a producer's wire schema chang
 change, then re-pin. Prompt texts, ids and digests passed to producers are ``test-only`` inputs.
 """
 
-# ruff: noqa: E501  (the 64-character digest pins exceed the line limit by design)
-
 from __future__ import annotations
 
 import asyncio
@@ -37,6 +35,7 @@ from image_correction.qwen_client import (
     _OfficialOpenAITransport,
     qwen_client_config_from_settings,
 )
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -603,13 +602,17 @@ PRODUCERS: dict[str, Callable[[], dict[str, Any]]] = {
 PINNED_DIGESTS: dict[str, str] = {
     "audit-plan-legacy": "5a3f1e3bbd1aa50119e3ba31499f257f87b59ab49905e6eb65b56eac48664196",
     "auto-reference-audit": "0a49887abf8d9bc3cac17c21a265e2d0d7a75169326458401ddcb886a0c3b404",
-    "auto-reference-negation-judge": "36686218bd291a78335c7f9857fddacbf77636fc83ee0027acf255b91c282833",
+    "auto-reference-negation-judge": (
+        "36686218bd291a78335c7f9857fddacbf77636fc83ee0027acf255b91c282833"
+    ),
     "concept-card": "d1912fb6c1600d37182e68d110a374368c3438389dd114821229bbffe936f38d",
     "concept-relations": "ccd0e2169f3a5e2d3d9c09f6e08b63fffc0efd6f9fe0aa6832d1d84ddc95b1b2",
     "concept-selection": "bb3c64569058ff9a9b4e21852c679f99488dc6cbb399d99bfe12078d909c9a09",
     "count-removal-selection": "5ac9e10fb81b7c068b373974b3d6125b9c0464f0907c3f97aa94bf3f2227e9d6",
     "edit-proposals": "6e36519b331277690e311281d31d7bf2030c1aaa78a540533c8c15e47826f078",
-    "edit-proposals-count-removal": "2d9521d4b8f11eaffd4daecd105351e3a60b735ccf981ea2b42c37e2dc66be9f",
+    "edit-proposals-count-removal": (
+        "2d9521d4b8f11eaffd4daecd105351e3a60b735ccf981ea2b42c37e2dc66be9f"
+    ),
     "editor-placed-exterior": "dea2413be4fefbf8cbf0b0d663c249a143bc06f56002c65aebd71e83808636b6",
     "fold-order-check": "c517253e5a63d6c579a477e394db5300bc8987069d6c25dafa6058dc5c8a8dfa",
     "merged-equivalence": "4c37f4e042dffc4a086d425fdd7acb80ca8e7777b996a44c5f1726b2d6e8e347",
@@ -620,7 +623,9 @@ PINNED_DIGESTS: dict[str, str] = {
     "observation-verdicts": "8b51ae45c7ab11c352870dfaee03802d0f295acf5f275ae6c4ea3af280683592",
     "placement-batch": "67d7c6131c5aa3e6634a9c08ee3f1d4f6fe955e63ad846fc2d75ddc1a48b0c0f",
     "planner-all-fields": "f62ce44b7cc52eafbd263ba35b31a929a6f2dc6bba464c004ad018331fb1ad0d",
-    "planner-candidate-language": "3c073169af538bf3b2047a16411f0a14fc1adc5ffa939b3d9ae2898b187767dd",
+    "planner-candidate-language": (
+        "3c073169af538bf3b2047a16411f0a14fc1adc5ffa939b3d9ae2898b187767dd"
+    ),
     "planner-candidate-plain": "f14c6f8cd337f937ec628a7535b360f1a70fab0a9b050bca1331f1c7f18b21dd",
     "planner-count-noun": "370596a83e9e35f45d3bc40f5b845de9bfd33124147306eddbb639e14e69cf36",
     "planner-language": "00f4c5d155971fbc2a2efed51b5e7d478f73084061a22217432594b4a9bfa328",
@@ -634,15 +639,27 @@ PINNED_DIGESTS: dict[str, str] = {
     "smoke-concurrency": "e6058a4aa18467837082cdb8126e2cb8ba86d108687bcfae023895bbf197eda2",
     "smoke-vision": "f3f4b3b8e2aa6a036e19e71f6c09dda98c163487cc3b7b099c04f241f3441093",
     "source-count": "8d7eed8c9b9a7a76575736bd2c3abf352c7fbc5aad62e59e09b59811d2012f10",
-    "structural-repair-envelope": "024cdb584b5112a955eaeca038b1cea7765fab9011077b5a6775702a5005f160",
+    "structural-repair-envelope": (
+        "024cdb584b5112a955eaeca038b1cea7765fab9011077b5a6775702a5005f160"
+    ),
     "untrusted-keyword-judge": "cf2299f74f52aa124e781e75265dd58f42d3abe70b9c45987fe2daa42101d39d",
-    "untrusted-keyword-judge-reader-pinned": "11023fec26e43ae573fcb976567f71e357cd552590dd13a38899465d3e655c7d",
+    "untrusted-keyword-judge-reader-pinned": (
+        "11023fec26e43ae573fcb976567f71e357cd552590dd13a38899465d3e655c7d"
+    ),
     "verification-edit": "daaf9c101fa9b7a22b3224f8d668e6c5ba736fa628e807e486a0048b4a79fee1",
     "verification-generation": "1dfd8e71cb13143653c724a603fd239578f3e9a80bfdd37c49c38e9cf7f2e8e7",
-    "verification-global-structure": "796c1901303caaa6f15f36ad6db447e5bcd14c3826f844decd2e407b99e39114",
-    "verification-legacy-payload": "ca272ea31f99409868f0792db2009632cb0f5008d19e558ffa7e768097b477d6",
-    "verification-not-applicable": "45b910fa19ec655bca4f2f882ec0a9e28a894fb7ba85ddc79c52b9064a96dc9b",
-    "verification-source-counts": "c791ea4bc3f270872abb1334a73157aff64052c0e58ce015353669600d6c770b",
+    "verification-global-structure": (
+        "796c1901303caaa6f15f36ad6db447e5bcd14c3826f844decd2e407b99e39114"
+    ),
+    "verification-legacy-payload": (
+        "ca272ea31f99409868f0792db2009632cb0f5008d19e558ffa7e768097b477d6"
+    ),
+    "verification-not-applicable": (
+        "45b910fa19ec655bca4f2f882ec0a9e28a894fb7ba85ddc79c52b9064a96dc9b"
+    ),
+    "verification-source-counts": (
+        "c791ea4bc3f270872abb1334a73157aff64052c0e58ce015353669600d6c770b"
+    ),
 }
 
 # Structure pins: (distinct $refs, nullable anyOf unions, recursive $defs) per producer.
@@ -746,7 +763,9 @@ def test_the_planner_wire_revision_is_the_intended_one() -> None:
 
 
 def test_every_local_profile_is_selected_by_a_parametrize_id() -> None:
-    profiles = sorted(path.name for path in (ROOT / "configs").glob("vlm-*.example.yaml"))
+    profiles = sorted(
+        path.name for path in tracked_configs(ROOT, "vlm-*.example.yaml", recursive=False)
+    )
     assert profiles == sorted(LOCAL_PROFILES)
 
 

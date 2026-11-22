@@ -123,3 +123,16 @@ The step-0 estimate of 36 bound-scope rows was low: the real scanner also reads 
 - Not run: `config_profiles`, `digest_pins`, `changed_module_importers` have no tracked test file of that name (same finding as R3_CLI_HOMES_647_TASK.md:143, 277); the root-import check `scripts/check_evidence_composition.py` was not run; the rest of the batch-side `tools/agent-workflow/tests`; the full suite (651).
 - `ruff check` on the 4 shared `src` files and 2 shared tests: `All checks passed!`; `ruff format --check`: `6 files already formatted`; `mypy` on the 4 shared `src` files: `Success: no issues found in 4 source files`.
 - Changed tracked content by me: `tests/support/le_cap_inventory.json`, `tests/support/bound_scope_inventory.json`, the two generated tables in `tasks/`. No source module edited. Scratch: `.tmp/intlmf` keeps scripts and cited reports only (about 290 KB); `bt`, temp and mypy cache removed; every child ran in the foreground and exited.
+
+## AUTO PROGRESS 2026-11-22T13:59:23+07:00 (PreCompact, trigger=auto)
+Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
+- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-lang-model):
+  - `## r3-int-lmf`
+  - `M src/image_correction/vast_remote.py`
+  - `M tests/support/literal_table_inventory.json`
+  - `M tests/unit/test_bound_scope_ties.py`
+  - `M tests/unit/test_count_noun_quote_637.py`
+  - `M tests/unit/test_vllm_local_schema_guard.py`
+  - `?? tasks/R3_LMF_LINE_FAILURES_TASK.md`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-lang-model/.tmp/lmffail/mutload.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-lang-model/.tmp/lmffail/bind_sha.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-lang-model/.tmp/lmffail/rows_review.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-lang-model/tests/unit/test_vllm_local_schema_guard.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-lang-model/tests/unit/test_count_noun_quote_637.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-lang-model/tests/unit/test_bound_scope_ties.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-lang-model/.tmp/lmffail/ver_blocks.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-lang-model/src/image_correction/vast_remote.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-lang-model/tasks/R3_LMF_LINE_FAILURES_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-lang-model/.tmp/lmffail/markers.py`
+- last assistant text: Generating the review sheet for the 16 tables (reason beside the current source lines).

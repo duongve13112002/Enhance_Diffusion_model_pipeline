@@ -349,9 +349,9 @@ def test_resource_monitor_samples_during_work_and_joins_deterministically(
 
 
 def test_resource_monitor_rejects_invalid_cadence_and_duplicate_start() -> None:
-    for invalid in (0, -0.1, math.nan, math.inf, True, "0.2"):
+    for bad in (0, -0.1, math.nan, math.inf, True, "0.2"):
         with pytest.raises(ValueError, match="cadence"):
-            smoke_module._ResourceMonitor(123, (), cadence_seconds=invalid)  # type: ignore[arg-type]
+            smoke_module._ResourceMonitor(123, (), cadence_seconds=bad)  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         smoke_module._ResourceMonitor(123, ())  # type: ignore[call-arg]
     # No source ceiling: one second, above the former 0.25 s cap, is a valid caller value.

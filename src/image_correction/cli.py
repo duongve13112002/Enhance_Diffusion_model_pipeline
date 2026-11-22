@@ -817,7 +817,9 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
                 (
                     GitHubReleaseDownloader(
                         vision.runtime_release,
-                        timeout_seconds=resolved.settings.require_model_setup().release_download_timeout_seconds,
+                        timeout_seconds=(
+                            resolved.settings.require_model_setup().release_download_timeout_seconds
+                        ),
                     )
                     if args.download
                     else OfflineArtifactDownloader()

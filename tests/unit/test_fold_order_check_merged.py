@@ -59,12 +59,15 @@ def plan() -> dict[str, Any]:
 
 def service(checker: Checker | None, *, timeout: float = 5.0) -> tuple[MergedVlmService, Any]:
     transport = TransportDouble(default=MergedVlmDouble(gold={}, plan=plan()))
+    order_check = (
+        None if checker is None else MergedOrderCheck(checker, timeout)  # type: ignore[arg-type]
+    )
     built = MergedVlmService(
         transport=transport,
         settings=settings(**FAST),
         planning=fast_planning(),
         escalation=None,
-        order_check=None if checker is None else MergedOrderCheck(checker, timeout),  # type: ignore[arg-type]
+        order_check=order_check,
     )
     return built, transport
 
@@ -109,7 +112,8 @@ async def test_a_failed_checker_keeps_the_event_on_the_merged_route() -> None:
     built, _ = service(Checker(["garbage"]))
     outcome = await built.run(edit_step())
     assert has_event(outcome) and outcome.ledger.folded_fragments == ()
-    assert outcome.attempts[-1].order_check.outcome == "response_refused"  # type: ignore[union-attr]
+    last_check = outcome.attempts[-1].order_check
+    assert last_check.outcome == "response_refused"  # type: ignore[union-attr]
 
 
 @pytest.mark.asyncio
@@ -152,4 +156,5 @@ async def test_a_slow_checker_is_cut_by_its_own_timeout_on_the_merged_route() ->
     built, _ = service(checker, timeout=0.05)
     outcome = await built.run(edit_step())
     assert has_event(outcome) and outcome.ledger.folded_fragments == ()
-    assert outcome.attempts[-1].order_check.outcome == "deadline_exceeded"  # type: ignore[union-attr]
+    last_check = outcome.attempts[-1].order_check
+    assert last_check.outcome == "deadline_exceeded"  # type: ignore[union-attr]

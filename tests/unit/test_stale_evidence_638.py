@@ -13,9 +13,9 @@ import pytest
 from image_correction.wp8_contracts import C2Settings
 from image_correction.wp8_evaluation import WP8EvaluationError
 from image_correction.wp8_grounding import GroundingError, evaluate_gate
-from tests.unit.test_wp8_evaluation import (
+from tests.unit.test_wp8_evaluation import (  # noqa: F401
     prepare,
-    wp8_root,  # noqa: F401
+    wp8_root,
     write_settings,
 )
 from tests.unit.test_wp8_grounding import PLACEMENT_NOT_PERMITTED, case

@@ -38,6 +38,7 @@ from image_correction.count_qualification import (
     trial_request,
 )
 from image_correction.editor_contracts import ImageMediaType, ImageRole
+from tests.support.tracked_configs import tracked_configs
 
 DIGEST = "1" * 64  # test-only registered (non-zero) image digest
 EXAMPLE = ROOT / "configs" / "evaluation" / "count-verifier-set.example.json"
@@ -199,12 +200,19 @@ def test_a_report_row_with_a_tampered_noun_quote_is_refused(project_tmp: Path) -
         CountQualificationReport.model_validate(tampered)
 
 
+def _repository_json_files(directory: str) -> list[Path]:
+    """Tracked ``configs/`` files (never an untracked local copy); the other trees as on disk."""
+
+    if directory == "configs":
+        return tracked_configs(ROOT, "*.json")
+    base = ROOT / directory
+    return sorted(base.rglob("*.json")) if base.is_dir() else []
+
+
 def test_every_repository_set_declaring_schema_3_gives_each_claim_a_noun_quote() -> None:
     declared = []
     for directory in ("configs", "data", "runs", "tests"):
-        for path in (
-            sorted((ROOT / directory).rglob("*.json")) if (ROOT / directory).is_dir() else ()
-        ):
+        for path in _repository_json_files(directory):
             if path.stat().st_size > 4_000_000:
                 continue
             text = path.read_text("utf-8", errors="replace")
