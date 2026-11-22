@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Final
 
+from image_correction.paths import _without_extended_drive_prefix
+
 # Protocol-bound: the one project tree captures may live under (ignored by Git). A capture
 # directory is a proper subdirectory of it; the root itself holds every run and store.
 CAPTURE_TREE_ROOT: Final = "runs"
@@ -69,10 +71,22 @@ def _strictly_inside_tree(parts: tuple[str, ...], tree: tuple[str, ...]) -> bool
     return len(parts) > len(tree) and parts[: len(tree)] == tree
 
 
+def _path_parts(path: str | os.PathLike[str]) -> tuple[str, ...]:
+    """The comparable parts of a resolved path.
+
+    CPython 3.12 ``ntpath.realpath(strict=False)`` probes a missing path twice and keeps a
+    ``\\\\?\\D:\\`` prefix when a concurrent ``mkdir`` changes the Win32 error between the probes
+    (3 then 2), so one directory can resolve with and without the prefix. Both spellings name the
+    same directory and compare equal here; device and UNC forms are left unchanged.
+    """
+
+    return directory_parts(_without_extended_drive_prefix(os.fspath(path)).replace("\\", "/"))
+
+
 def _resolved_parts(root: Path, value: str) -> tuple[str, ...]:
     """The comparable parts of a project-relative path after links are followed."""
 
-    return directory_parts(os.path.realpath(root / value).replace("\\", "/"))
+    return _path_parts(os.path.realpath(root / value))
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,7 +116,7 @@ class CaptureNeighbours:
     def resolved_overlap(self, root: Path, directory: Path) -> str | None:
         """The key of the first neighbour a resolved capture directory overlaps, if any."""
 
-        parts = directory_parts(os.fspath(directory).replace("\\", "/"))
+        parts = _path_parts(directory)
         for key, other in self.directories:
             if parts_overlap(parts, _resolved_parts(root, other)):
                 return key
@@ -128,7 +142,7 @@ def write_site_refusal(
     ``vlm/``); a capture equal to, inside or around it is refused.
     """
 
-    resolved = directory_parts(os.fspath(directory).replace("\\", "/"))
+    resolved = _path_parts(directory)
     # The ``runs`` root itself (a link planted to it, or a directory around it) would put the
     # capture next to every run and store; only a proper subdirectory is a capture directory.
     if not _strictly_inside_tree(resolved, _resolved_parts(root, CAPTURE_TREE_ROOT)):
