@@ -225,10 +225,7 @@ def test_pre_mortem_11_a_text_tag_on_another_kind_is_invalid(kind: str) -> None:
 def test_pre_mortem_6_a_quote_inside_a_longer_word_is_the_models_exact_quote() -> None:
     prompt = "A store with a REOPENED banner"
     value = trusted_ledger(prompt, [written("OPEN")])
-    # Measured: the A2 binder and the plan take an exact, unique NFC quote as the model wrote it.
-    # The whole-word veto (decisions 533, 535, ``on_unit_boundary``) was removed from the plan by
-    # eba0ce82 ("exact NFC prompt excerpt"), so a cut inside "REOPENED" is the expectation
-    # "OPEN", not a problem. The span check against a forged ledger stays (next test).
+    # R3_AUDIT_FIX_A2_TASK.md:46,165-167, decision 631: a unique exact model quote can cut a word.
     result = plan_text_expectations(ledger=value, prompt=prompt, **LIMITS)
     assert result.status == "expectations" and result.problems == ()
     assert kinds(result) == [("present", "OPEN")]
@@ -236,9 +233,8 @@ def test_pre_mortem_6_a_quote_inside_a_longer_word_is_the_models_exact_quote() -
     assert plan_text_expectations(ledger=forced, prompt=prompt, **LIMITS).status == "expectations"
 
 
-def test_a_trusted_ledger_with_a_carrier_cut_inside_a_word_is_a_span_problem() -> None:
-    # Defence in depth (decision 535, review F1): the resolver never binds such a span any more,
-    # so a hand-built trusted ledger is the only way to reach the ``on_unit_boundary`` check.
+def test_a_trusted_ledger_rejects_a_carrier_that_disagrees_with_its_excerpt() -> None:
+    # The edited raw span matches its source excerpt while the carrier still says "REOPENED".
     prompt = "A store with a REOPENED banner"
     value = trusted_ledger(prompt, [written("REOPENED")])
     (carrier,) = value.requirements
@@ -252,7 +248,7 @@ def test_a_trusted_ledger_with_a_carrier_cut_inside_a_word_is_a_span_problem() -
     result = plan_text_expectations(ledger=forged, prompt=prompt, **LIMITS)
     assert result.status == "problems" and result.problems == ("text_carrier_span_invalid",)
     assert result.expectations == ()
-    # the unmoved ledger is accepted, so the refusal is the cut and nothing else
+    # The original carrier and its source agree and produce an expectation.
     unmoved = plan(prompt, [written("REOPENED")])
     assert unmoved.status == "expectations" and unmoved.problems == ()
 
@@ -315,8 +311,7 @@ def test_the_first_problem_is_stable_and_all_are_listed_sorted() -> None:
 def test_pre_mortem_13_the_new_text_may_contain_the_old_one(
     prompt: str, old: str, new: str
 ) -> None:
-    # Under exact-quote binding (decision 631) the old text also occurs inside the new one, so a
-    # model cannot quote it uniquely: the reply is refused, never guessed (planner unavailable).
+    # R3_AUDIT_FIX_A2_TASK.md:169,187, decision 631: repeated exact quotes need unique evidence.
     refused = plan(prompt, [removal(old), written(new)])
     assert refused.status == "planner_unavailable" and refused.planner == "untrusted"
     assert refused.expectations == ()
@@ -329,9 +324,9 @@ def test_pre_mortem_13_the_new_text_may_contain_the_old_one(
 
 
 def test_pre_mortem_13_the_old_text_may_contain_the_new_one_too() -> None:
+    # R3_AUDIT_FIX_A2_TASK.md:169,187, decision 631: the shorter quote has two exact locations.
     prompt = 'Change the sign from "OPEN NOW" to "OPEN"'
     refused = plan(prompt, [removal("OPEN NOW"), written("OPEN")])
-    # "OPEN" also occurs inside "OPEN NOW": no unique exact quote, so the reply is refused.
     assert refused.status == "planner_unavailable" and refused.planner == "untrusted"
     texts = (TextExpectation("absent", "OPEN NOW"), TextExpectation("present", "OPEN"))
     assert judge_text(texts, [reading("OPEN")], mode="lenient", min_agreeing_readers=1).verified

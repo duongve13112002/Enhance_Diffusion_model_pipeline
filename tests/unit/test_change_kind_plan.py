@@ -205,18 +205,28 @@ def test_an_excerpt_in_another_unicode_form_binds_the_same_span() -> None:
 
 @pytest.mark.parametrize("spelling", ["ĐỔI NỀN", "đổi  nền", "doi nen"])
 def test_an_excerpt_that_is_not_the_same_nfc_text_binds_no_tag(spelling: str) -> None:
-    # Case, spacing and accent folding never bind (decision 631): the quote is unbound.
+    # R3_AUDIT_FIX_A2_TASK.md:165, decision 631: check the exact NFC quote before atomicity.
     raw = "đổi nền"
-    reply = RequirementPlannerPayload.model_validate(
-        model_payload(
-            raw,
-            [model_item(raw, spelling, "global", atomic=False, change_kind="background")],
-            coverage_complete=None,
-        )
+    wire = model_payload(
+        raw, [model_item(raw, raw, "global", atomic=True, change_kind="background")]
     )
-    bound, issues = resolve_planner_payload(envelope(raw), reply)
-    assert not [item for item in bound if item.provider_authored]
-    assert any(issue.code == "excerpt_not_found" for issue in issues)
+    original = envelope(raw)
+    exact, exact_issues = resolve_planner_payload(
+        original, RequirementPlannerPayload.model_validate(wire)
+    )
+    assert sum(item.provider_authored for item in exact) == 1
+    assert exact_issues == ()
+
+    # The fixture builder rejects unbound atomic quotes. Send the hostile quote on the wire.
+    wire["requirements"][0]["excerpt"] = spelling
+    bound, issues = resolve_planner_payload(
+        original, RequirementPlannerPayload.model_validate(wire)
+    )
+    assert [(issue.item, issue.code) for issue in issues if issue.item == 0] == [
+        (0, "excerpt_not_found"),
+        (0, "binding_unbound"),
+    ]
+    assert not any(item.provider_authored for item in bound)
 
 
 def verdicts(*pairs: tuple[RequirementStatus, ObservationType]) -> tuple[ObservationVerdict, ...]:

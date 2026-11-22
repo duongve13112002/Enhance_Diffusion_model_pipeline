@@ -208,8 +208,7 @@ def test_a5_real_rows_keep_their_answers_and_produce_the_one_edit() -> None:
 
 
 def test_a_replay_ledger_with_a_non_atomic_item_is_refused_by_the_observation_schema() -> None:
-    # A2 refusal for this family's builder: one item the model does not declare atomic leaves the
-    # ledger incomplete, so no observation is asked and no edit can follow.
+    # R3_AUDIT_FIX_A2_TASK.md:163-167, decision 630: the model declares atomicity.
     job = _replays()["a5"]
     prompt = job["prompt"]
     refused = model_ledger(
@@ -221,7 +220,11 @@ def test_a_replay_ledger_with_a_non_atomic_item_is_refused_by_the_observation_sc
             for index, row in enumerate(job["requirements"])
         ],
     )
-    with pytest.raises(ObservationAuditError):
+    codes = {item.code for item in refused.diagnostics}
+    assert "planner_segment_not_atomic" in codes
+    assert codes <= {"planner_segment_not_atomic", "planner_segment_uncovered"}
+    assert observation_schema(_job_ledger(job))["required"]
+    with pytest.raises(ObservationAuditError, match="requires a complete ledger"):
         observation_schema(refused)
 
 

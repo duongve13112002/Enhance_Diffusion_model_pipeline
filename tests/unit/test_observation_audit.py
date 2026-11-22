@@ -491,17 +491,17 @@ def test_observation_protocol_requires_a_trusted_ledger_and_known_protocol(
 
 def test_an_item_the_model_does_not_declare_atomic_is_refused_by_the_schema() -> None:
     prompt = "a fox jumping"
-    # A2 refusal: ``atomic`` False (the model says the quote is more than one obligation) can
-    # never give a complete ledger, so the observation schema is refused.
-    refused = model_ledger(
-        prompt,
-        [
-            model_item(prompt, "a fox", "entity"),
-            model_item(prompt, "fox jumping", "event", depends_on=[0], atomic=False),
-        ],
-    )
+    # R3_AUDIT_FIX_A2_TASK.md:163-167, decision 630: the model declares atomicity.
+    items = [
+        model_item(prompt, "a fox", "entity"),
+        model_item(prompt, "fox jumping", "event", depends_on=[0]),
+    ]
+    assert observation_schema(model_ledger(prompt, items))["required"] == ["r0", "r1"]
+    items[1]["atomic"] = False
+    refused = model_ledger(prompt, items)
     assert refused.status is not LedgerStatus.COMPLETE
-    with pytest.raises(ObservationAuditError):
+    assert [item.code for item in refused.diagnostics] == ["planner_segment_not_atomic"]
+    with pytest.raises(ObservationAuditError, match="requires a complete ledger"):
         observation_schema(refused)
 
 
@@ -514,5 +514,6 @@ def test_deployed_threshold_refuses_uncovered_prompt_unit() -> None:
     # leaves "spoon" out says so (coverage_complete false), and only then is the ledger refused.
     omitted = ledger(PROMPT + ", spoon", coverage_complete=False)
     assert omitted.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
-    with pytest.raises(ObservationAuditError):
+    assert [item.code for item in omitted.diagnostics] == ["planner_segment_uncovered"]
+    with pytest.raises(ObservationAuditError, match="requires a complete ledger"):
         observation_schema(omitted)

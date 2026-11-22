@@ -347,10 +347,7 @@ def test_a_rewrite_whose_reply_states_an_image_number_is_refused_in_any_wording(
 
 
 def test_a_tag_block_reply_never_becomes_a_prompt_at_all(tmp_path: Path) -> None:
-    # Measured after cbebd5be (probe .tmp/c09b/probe_rg.py): the merged reply check refuses the
-    # unsafe prompt, so the whole merged call is unavailable. The tag-format original is no longer
-    # read structurally (``planner_segments`` drops declared kinds), so nothing falls back to a
-    # structured ledger: the gate ends in review with no bundle and nothing bound.
+    # R3_AUDIT_FIX_A2_TASK.md:163-164, decision 630: unavailable model coverage requires review.
     outcome = run_gate(tmp_path, "entity:cat\U000e0041")
 
     assert outcome.status is PreEditorStatus.NEEDS_REVIEW
@@ -366,8 +363,7 @@ def test_a_rewrite_that_is_not_equivalent_to_the_ledger_is_refused_with_its_clos
 
     evidence = outcome.merged_edit_rewrite
     assert evidence is not None and evidence.status == NOT_ADMITTED
-    # Measured after cbebd5be: declared tag keys no longer complete a structured ledger, so the
-    # strict check stops at the incomplete structured read before any requirement comparison.
+    # PM decision pending user review: did A2 supersede M3c's structured tag equivalence?
     assert evidence.reason == STRUCTURED_INCOMPLETE
     assert outcome.review_bundle is not None and outcome.review_bundle.edit_rewrite is None
 
@@ -375,8 +371,7 @@ def test_a_rewrite_that_is_not_equivalent_to_the_ledger_is_refused_with_its_clos
 def test_a_rewrite_that_only_differs_in_whitespace_is_refused_not_collapsed(
     tmp_path: Path,
 ) -> None:
-    # Refusal test of this family: only a byte-identical candidate is bound now, because no
-    # structured ledger of a different candidate can be complete (product finding in the task file).
+    # PM decision pending user review: did A2 supersede M3c's structured tag equivalence?
     outcome = run_gate(tmp_path, "  entity:cat\t")
 
     evidence = outcome.merged_edit_rewrite

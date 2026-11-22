@@ -14,17 +14,20 @@ import pytest
 from pydantic import ValidationError
 
 from image_correction.audit_plan import AuditPlan, Recommendation
-from image_correction.audit_service import AuditExecution, AuditExecutionError
+from image_correction.audit_service import AuditExecution
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.immutables import deep_thaw
 from image_correction.observation_audit import (
     PlacementCode,
+    PlacementGroup,
     PlacementLimits,
+    _bind_group,
     parse_placement_reply,
     placement_groups,
     placement_proposal_groups,
     validate_placement,
 )
+from image_correction.requirement_ledger import RequirementLedger
 from tests.unit import test_missing_object_placement as fixture
 from tests.unit.test_observation_audit import ScriptedTransport
 
@@ -93,19 +96,42 @@ def test_proposal_group_entrypoint_does_not_relax_executable_grouping() -> None:
     assert not proposed.failures
 
 
-def test_a_target_label_that_names_no_ledger_entity_no_longer_gates_the_placement_call(
-    project_tmp: Path,
+@pytest.mark.parametrize(
+    ("conflict", "reason"),
+    [
+        ("none", PlacementCode.NOT_PERMITTED),
+        ("n0", PlacementCode.CONFLICTS_WITH_NEGATION),
+    ],
+    ids=["clear-proposal", "reported-conflict"],
+)
+def test_placement_uses_the_model_label_and_checks_the_reported_conflict(
+    project_tmp: Path, conflict: str, reason: PlacementCode
 ) -> None:
-    # Measured after cbebd5be: the group is built from the ledger's model-declared structure, not
-    # from the text of the edit proposal's target label, so a label ("dog") that names no ledger
-    # entity does not stop the placement call. The old "unbound target spends no call" case is
-    # gone; what stays is that no plan passes without a validated placement reply.
-    transport = ScriptedTransport(fixture._scripted_cat_calls(target="dog"))
-    with pytest.raises(AuditExecutionError, match="did not produce a validated plan"):
-        fixture._service(project_tmp, transport, fixture.LIMITS).audit(
-            fixture._invocation(project_tmp, fixture.approved(placement_approval="review_required"))
-        )
+    # R3_AUDIT_FIX_A2_TASK.md:161-162,185, decision 630: the model supplies label and conflict.
+    transport = ScriptedTransport(
+        [
+            *fixture._scripted_cat_calls(target="dog"),
+            json.dumps(fixture.cat_reply(object="dog", forbidden_conflict=conflict)),
+        ]
+    )
+    execution = fixture._service(project_tmp, transport, fixture.LIMITS).audit(
+        fixture._invocation(project_tmp, fixture.approved(placement_approval="review_required"))
+    )
+    assert execution.review_reason_codes == (reason.value,)
+    if conflict == "n0":
+        assert execution.placement_proposal is None
+    else:
+        assert execution.placement_proposal is not None
+    assert execution.plan.recommendation is Recommendation.REVIEW
+    assert not execution.plan.edits
     assert len(transport.calls) == 3
+
+
+@pytest.mark.parametrize("indices", [(), (4,)], ids=["empty", "out-of-range"])
+def test_unbound_placement_requirement_indices_are_refused(indices: tuple[int, ...]) -> None:
+    ledger, _, _ = fixture.cat_case()
+    assert _bind_group(ledger, indices, "dog") is PlacementCode.TARGET_UNBOUND
+    assert not isinstance(_bind_group(ledger, (2,), "dog"), PlacementCode)
 
 
 @pytest.mark.parametrize("reason", ["unconfigured", "unverifiable"])
@@ -122,6 +148,8 @@ def test_refused_eligibility_never_spends_a_placement_call(project_tmp: Path, re
         fixture._invocation(project_tmp, fixture.approved(placement_approval="review_required"))
     )
     assert len(transport.calls) == 2
+    if reason == "unconfigured":
+        assert execution.review_reason_codes == (PlacementCode.NOT_CONFIGURED.value,)
     assert execution.placement_proposal is None
     assert execution.plan.recommendation is Recommendation.REVIEW
     assert not execution.plan.edits
@@ -199,41 +227,74 @@ def test_mixed_existing_edit_cannot_inherit_placement_acceptance(project_tmp: Pa
     assert not execution.plan.edits
 
 
-@pytest.mark.parametrize("negation", ["no cat", "no cats", "NO CAT", "no \uff43\uff41\uff54"])
-def test_a_forged_empty_forbidden_list_is_not_rescanned_by_text_and_the_model_flag_decides(
-    negation: str,
-) -> None:
-    ledger, verdicts, proposals = fixture.cat_case()
+@pytest.fixture
+def placement_negative_context() -> tuple[RequirementLedger, PlacementGroup, str]:
+    prompt = f"{fixture.CAT_PROMPT}, no fox"
+    ledger = fixture.make_ledger(
+        prompt,
+        [
+            ("entity", "a bench"),
+            ("global", "in a park"),
+            ("entity", "a cat"),
+            ("negative", "no dog"),
+            ("negative", "no fox"),
+        ],
+    )
     (group,) = placement_proposal_groups(
         ledger=ledger,
-        verdicts=verdicts,
-        proposals=proposals,
+        verdicts=fixture.verdicts(
+            fixture.SAT, fixture.SAT, fixture.MISSING, fixture.ABSENT, fixture.ABSENT
+        ),
+        proposals={2: fixture.add("cat")},
         policy=fixture.approved(placement_approval="review_required"),
         limits=fixture.LIMITS,
     ).groups
+    return ledger, group, prompt
+
+
+@pytest.mark.parametrize(
+    ("conflict", "code"),
+    [
+        ("none", None),
+        ("n0", PlacementCode.CONFLICTS_WITH_NEGATION),
+        ("n1", PlacementCode.CONFLICTS_WITH_NEGATION),
+    ],
+)
+def test_placement_with_intact_negative_context_uses_the_model_report(
+    placement_negative_context: tuple[RequirementLedger, PlacementGroup, str],
+    conflict: str,
+    code: PlacementCode | None,
+) -> None:
+    # R3_AUDIT_FIX_A2_TASK.md:161-162,185, decision 630: check the model's typed conflict.
+    ledger, group, prompt = placement_negative_context
+    assert group.forbidden_indices == (3, 4)
+    reply = parse_placement_reply(
+        ledger, group, fixture.LIMITS, fixture.cat_reply(forbidden_conflict=conflict)
+    )
+    decision = validate_placement(ledger, group, reply, fixture.LIMITS, original_prompt=prompt)
+    assert decision.code is code
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="C09 G4: placement validation does not rebind the typed negative context",
+)
+@pytest.mark.parametrize("indices", [(), (3,)], ids=["empty", "partial"])
+def test_placement_rejects_dropped_typed_negative_context(
+    placement_negative_context: tuple[RequirementLedger, PlacementGroup, str],
+    indices: tuple[int, ...],
+) -> None:
+    ledger, group, prompt = placement_negative_context
     reply = parse_placement_reply(ledger, group, fixture.LIMITS, fixture.cat_reply())
-    # Labeled hostile data: bypass ledger construction to isolate the revalidation boundary.
-    negative = ledger.requirements[-1].model_copy(update={"text": negation})
-    changed = ledger.model_copy(update={"requirements": (*ledger.requirements[:-1], negative)})
     decision = validate_placement(
-        changed,
-        replace(group, forbidden_indices=()),
+        ledger,
+        replace(group, forbidden_indices=indices),
         reply,
         fixture.LIMITS,
-        original_prompt=fixture.CAT_PROMPT,
+        original_prompt=prompt,
     )
-    # Measured after cbebd5be (decision 576, no word lists): the old rescan of every negative's
-    # text is gone, so forged empty indices leave the decision to the model's own conflict flag.
-    # The group builder owns the indices; a PM product item records the lost defence in depth.
-    assert decision.code is None
-    # The model's flag still rejects on the intact group: a reported conflict is never attested.
-    flagged = parse_placement_reply(
-        ledger, group, fixture.LIMITS, fixture.cat_reply(forbidden_conflict="n0")
-    )
-    rejected = validate_placement(
-        ledger, group, flagged, fixture.LIMITS, original_prompt=fixture.CAT_PROMPT
-    )
-    assert rejected.code is PlacementCode.CONFLICTS_WITH_NEGATION
+    assert decision.code is not None
 
 
 def test_three_additions_need_no_configured_count_limit() -> None:

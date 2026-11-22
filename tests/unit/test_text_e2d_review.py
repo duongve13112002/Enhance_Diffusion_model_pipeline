@@ -106,10 +106,8 @@ BAD_TEXT = stray(
 SIGN_ENTITY = entry("OPEN NOW", "entity")
 
 
-# Measured (.tmp/c09b/probe_r11.py): a repair that leaves the unbound text out ends complete and
-# trusted, unbound_text_items 0 and the text plan "none" (nothing to read on the sign). The old
-# expectation (a carried unbound count and the "text_planner_unbound" problem) is kept below as a
-# strict xfail: carry_unbound_text has no emitter since cbebd5be (requirement_ledger.py:1976-1987).
+# C09 trace F1/F2: both repair paths call the carry, but the binder no longer emits the issue
+# it counts. A repair that drops the text ends trusted with count zero and text plan "none".
 DROPPED_UNBOUND_TEXT = pytest.mark.xfail(
     strict=True,
     reason="product item: a repair may drop an unbound text unnoticed since cbebd5be",
@@ -494,10 +492,7 @@ def test_fix3_an_ambiguous_absent_text_with_depends_on_still_blocks() -> None:
 def test_fix3_an_entity_inside_a_text_is_the_models_declaration_and_an_ambiguous_one_refuses() -> (
     None
 ):
-    # Before cbebd5be the binder refused "an object extracted from inside a text" with
-    # binding_entity_in_identity. That code has no emitter now (requirement_ledger.py:179,195 are
-    # the only mentions): the A2 binder infers nothing from containment, so a unique text with an
-    # entity inside it is the model's atomic declaration and binds (PM product item).
+    # R3_AUDIT_FIX_A2_TASK.md:165-167, decision 630: the model declares entity and identity.
     prompt = "Sign reading Cafe Roma beside a Cafe Roma wall"
     items = [
         entry("Sign", "entity"),
@@ -505,8 +500,7 @@ def test_fix3_an_entity_inside_a_text_is_the_models_declaration_and_an_ambiguous
         entry("Cafe Roma", "identity", TEXT, depends_on=NO_ENTITY),
         entry("a Cafe Roma wall", "entity"),
     ]
-    # The repeated text is refused as ambiguous before the entity rule runs (cbebd5be); the rule
-    # itself is still checked on the unambiguous sibling below.
+    # Repeated exact quotes remain ambiguous. The unique sibling binds both declarations.
     assert "binding_ambiguous" in codes(prompt, items)
     assert not trusted(ledger(prompt, items))
     unique = "Sign reading Cafe Roma beside a wall"
