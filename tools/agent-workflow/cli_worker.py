@@ -1386,12 +1386,108 @@ RECOVERABLE_RECEIPT_STATES = frozenset({"assigned", "running", "exit-unverified"
 # Protocol-bound: the registry `backend` discriminator selects the turn path. Only the
 # Claude path leaves the owned tree as its sole unfinished obligation; a native path also
 # leaves its worktree lease, post-turn ACL check and scratch cleanup, which no row field
-# records as done, so a lease lock's absence cannot stand in for this.
+# records as done, so a lease lock's absence cannot stand in for this (`recover_tree`).
 TREE_ONLY_BACKEND = "claude"
 
 
-def recover_tree(name: str) -> int:
-    """Release a Claude row left `tree_unverified`, on mechanical evidence only.
+# Protocol-bound: the native turn paths (every registered backend but the tree-only one).
+NATIVE_TREE_BACKENDS = tuple(b for b in BACKENDS if b != TREE_ONLY_BACKEND)
+NATIVE_UNFINISHED = (
+    "a native row also left its worktree lease, post-turn ACL check and scratch cleanup unfinished"
+)
+
+
+def native_refusal(reason: str) -> str:
+    return f"recover-tree refused: {NATIVE_UNFINISHED}; {reason}"
+
+
+def native_binding(entry: dict[str, Any]) -> tuple[Path, Path, Any]:
+    """(project root, worktree, ACL policy) a stored native row names, or a refusal.
+
+    The row's own validated configuration is the only source: no path, policy or
+    backend is assumed here, and a row bound to another project root is not ours.
+    """
+    backend = entry.get("backend")
+    try:
+        if backend == "codex":
+            cx: Any = entry.get("codex")
+            problem = sibling("codex_backend").stored_codex_problem(cx)
+            if problem:
+                raise ValueError(problem)
+            root, policy = Path(cx["project_root"]), cx["acl"]
+        else:
+            ax = sibling("agy_backend").require_worker(entry)
+            root, policy = Path(ax["root"]), ax["config"]["runtime"]["acl"]
+        cwd = entry["cwd"]
+        if not isinstance(cwd, str) or not cwd:
+            raise ValueError("no worktree recorded")
+        if any(sibling("worktree_acl").native.is_unc(str(p)) for p in (root, cwd)):
+            raise ValueError("UNC path refused before metadata")
+    except (KeyError, TypeError, ValueError, OSError) as exc:
+        raise SystemExit(native_refusal(f"stored native binding unusable ({exc})")) from exc
+    if os.path.normcase(str(root.resolve())) != os.path.normcase(str(ROOT.resolve())):
+        raise SystemExit(native_refusal("the row is bound to another project root"))
+    return root, Path(cwd), policy
+
+
+def require_exclusive_worktree(data: dict[str, Any], name: str, cwd: Path) -> None:
+    """Refuse while any other non-retired row names the same canonical worktree."""
+    here = os.path.normcase(str(cwd.resolve()))
+    for other, row in data.items():
+        if other == name:
+            continue
+        if not isinstance(row, dict):
+            raise SystemExit(native_refusal(f"worker {other}: malformed registry identity"))
+        if row.get("status") == "retired" or not isinstance(row.get("cwd"), str):
+            continue
+        if os.path.normcase(str(Path(row["cwd"]).resolve())) == here:
+            raise SystemExit(native_refusal(f"worktree is shared by worker {other}"))
+
+
+def tree_evidence(name: str, entry: dict[str, Any]) -> tuple[Any, Any, Path, dict[str, Any]]:
+    """Gone launcher and worker identities plus a receipt binding this row, or a refusal."""
+    launcher_pid, launcher = entry_process_state(entry, "launcher")
+    if as_time(entry.get("launcher_created")) is None or launcher != GONE:
+        raise SystemExit(f"recover-tree refused: launcher identity is {launcher}, not gone")
+    worker_pid, worker = entry_process_state(entry, "worker")
+    if worker not in {GONE, NO_PID}:
+        raise SystemExit(f"recover-tree refused: worker identity is {worker}")
+    raw = entry.get("tree_owner")
+    receipt = Path(raw) if isinstance(raw, str) and raw else None
+    owner_dir = (JOBS / name).resolve()
+    if (
+        receipt is None
+        or receipt.is_symlink()
+        or not receipt.is_file()
+        or receipt.resolve().parent != owner_dir
+    ):
+        raise SystemExit(
+            "recover-tree refused: tree-owner receipt missing or outside the job directory"
+        )
+    try:
+        body = json.loads(receipt.read_text(encoding="utf8"))
+    except (OSError, ValueError) as exc:
+        raise SystemExit("recover-tree refused: tree-owner receipt unreadable") from exc
+    if (
+        not isinstance(body, dict)
+        or body.get("schema") != TREE_RECEIPT_SCHEMA
+        # Process-state probes above are host-local: a receipt from another platform binds nothing here.
+        or body.get("platform") != sys.platform
+        or body.get("worker") != entry.get("session_id")
+        or body.get("host_pid") != launcher_pid
+        or body.get("pid") != worker_pid
+        # The receipt's `created` is the value on_spawn recorded as `worker_created`.
+        or body.get("created") != entry.get("worker_created")
+        or body.get("state") not in RECOVERABLE_RECEIPT_STATES
+    ):
+        raise SystemExit(
+            "recover-tree refused: receipt does not bind this row's session and processes"
+        )
+    return launcher_pid, worker_pid, receipt, body
+
+
+def recover_tree(name: str, worktree_only: bool = False) -> int:
+    """Release a row left `tree_unverified`, on mechanical evidence only.
 
     The launcher created the job unnamed and non-inheritable and never duplicated
     its handle, so when the recorded launcher identity (pid plus creation time) is
@@ -1399,56 +1495,43 @@ def recover_tree(name: str) -> int:
     worker leader must be gone too, and the tree-owner receipt must bind this row's
     session and processes. Any other state refuses and changes nothing. The row
     keeps its error status: the turn was never validated, so it is retired, not
-    resumed. Native (Codex, Agy) rows also left their worktree lease, post-turn ACL
-    check and scratch cleanup unfinished and are refused.
+    resumed.
+
+    A native (Codex, Agy) row also left its worktree lease, post-turn ACL check and
+    scratch cleanup unfinished. Phase A releases the row (and its slot) once the
+    retained lease names the recorded launcher; phase B (`release_worktree`)
+    releases the worktree itself only after the ACL check and the scratch cleanup
+    both pass, and `worktree_only` reruns it alone on a row that phase A recovered.
     """
+    if worktree_only:
+        return release_worktree(name)
     with RegistryLock():
         data = load()
         entry = data.get(name)
         if not isinstance(entry, dict) or entry.get("tree_unverified") is not True:
             raise SystemExit(f"recover-tree: worker {name} has no unverified owned tree")
-        if entry.get("backend") != TREE_ONLY_BACKEND:
-            raise SystemExit(
-                "recover-tree refused: a native row also left its worktree lease, post-turn "
-                "ACL check and scratch cleanup unfinished"
-            )
-        launcher_pid, launcher = entry_process_state(entry, "launcher")
-        if as_time(entry.get("launcher_created")) is None or launcher != GONE:
-            raise SystemExit(f"recover-tree refused: launcher identity is {launcher}, not gone")
-        worker_pid, worker = entry_process_state(entry, "worker")
-        if worker not in {GONE, NO_PID}:
-            raise SystemExit(f"recover-tree refused: worker identity is {worker}")
-        raw = entry.get("tree_owner")
-        receipt = Path(raw) if isinstance(raw, str) and raw else None
-        owner_dir = (JOBS / name).resolve()
-        if (
-            receipt is None
-            or receipt.is_symlink()
-            or not receipt.is_file()
-            or receipt.resolve().parent != owner_dir
-        ):
-            raise SystemExit(
-                "recover-tree refused: tree-owner receipt missing or outside the job directory"
-            )
-        try:
-            body = json.loads(receipt.read_text(encoding="utf8"))
-        except (OSError, ValueError) as exc:
-            raise SystemExit("recover-tree refused: tree-owner receipt unreadable") from exc
-        if (
-            not isinstance(body, dict)
-            or body.get("schema") != TREE_RECEIPT_SCHEMA
-            # Process-state probes above are host-local: a receipt from another platform binds nothing here.
-            or body.get("platform") != sys.platform
-            or body.get("worker") != entry.get("session_id")
-            or body.get("host_pid") != launcher_pid
-            or body.get("pid") != worker_pid
-            # The receipt's `created` is the value on_spawn recorded as `worker_created`.
-            or body.get("created") != entry.get("worker_created")
-            or body.get("state") not in RECOVERABLE_RECEIPT_STATES
-        ):
-            raise SystemExit(
-                "recover-tree refused: receipt does not bind this row's session and processes"
-            )
+        backend = entry.get("backend")
+        native = backend in NATIVE_TREE_BACKENDS
+        if backend != TREE_ONLY_BACKEND and not native:
+            raise SystemExit(native_refusal("its backend is not recoverable"))
+        target = None
+        if native:
+            _root, cwd, policy = native_binding(entry)
+            require_exclusive_worktree(data, name, cwd)
+        launcher_pid, worker_pid, receipt, body = tree_evidence(name, entry)
+        if native:
+            acl = sibling("worktree_acl")
+            try:
+                target = acl.lease_target(ROOT, cwd, policy)
+                holder = acl.retained_lease_owner(target)
+            except (OSError, ValueError) as exc:
+                raise SystemExit(
+                    native_refusal(f"retained worktree lease unusable ({exc})")
+                ) from exc
+            if holder != str(launcher_pid):
+                raise SystemExit(
+                    native_refusal("the retained worktree lease names another launcher")
+                )
         entry["tree_recovered"] = {
             "at": now(),
             "launcher": [launcher_pid, entry.get("launcher_created")],
@@ -1456,6 +1539,12 @@ def recover_tree(name: str) -> int:
             "receipt": str(receipt),
             "receipt_state": body["state"],
         }
+        if target is not None:
+            entry["tree_recovered"].update(
+                session=entry.get("session_id"), platform=sys.platform, lease=str(target)
+            )
+            # The lease stays until phase B proves the ACL check and the scratch cleanup.
+            entry["worktree_quarantined"] = True
         for key in (*PROCESS_KEYS, "tree_owner", "tree_unverified", "tree_stop_error"):
             entry.pop(key, None)
         save(data)
@@ -1464,8 +1553,101 @@ def recover_tree(name: str) -> int:
     except OSError as exc:
         # The row is already released; a stale receipt is inert because the row no longer names it.
         print(f"warning: recovered {name} but could not remove {receipt}: {exc}", file=sys.stderr)
+    if target is not None:
+        print(f"worker {name}: owned tree released; releasing its worktree lease next")
+        return release_worktree(name)
     print(
         f"worker {name}: owned tree released on gone launcher and worker identities; retire it next"
+    )
+    return 0
+
+
+def native_scratch_leftovers(entry: dict[str, Any]) -> list[str]:
+    """Entries the owned, marked scratch cleanup could not remove; empty only when none remain."""
+    if entry["backend"] == "codex":
+        return clean_scratch(entry["codex"], str(entry["cwd"]))
+    backend = sibling("agy_backend")
+    backend.clean_scratch(entry)
+    scratch = Path(backend.require_worker(entry)["scratch"])
+    return [f"{scratch}: still present"] if scratch.exists() or is_link(scratch) else []
+
+
+def worktree_blocked(name: str, cwd: Path, stage: str, why: object) -> int:
+    print(
+        f"worker {name}: row released, but worktree {cwd} stays quarantined with its lease kept: "
+        f"{stage} did not pass ({why}). Nothing was retried or elevated. User-only fix: reset the "
+        f"permissions of that folder tree as its owner or an administrator outside this tool, then "
+        f"run `recover-tree --name {name} --worktree-only`.",
+        file=sys.stderr,
+    )
+    return 1
+
+
+def release_worktree(name: str) -> int:
+    """Phase B: with the retained lease still held, run the post-turn ACL check and the owned
+    scratch cleanup; only when both pass, unlink the exact lease and clear the quarantine.
+
+    Long work runs outside the registry lock (the lease file already isolates the worktree and
+    this never calls `lease`, so the lease-then-registry order cannot invert).
+    """
+    acl = sibling("worktree_acl")
+    with RegistryLock():
+        data = load()
+        entry = data.get(name)
+        recovered = entry.get("tree_recovered") if isinstance(entry, dict) else None
+        if (
+            not isinstance(entry, dict)
+            or entry.get("worktree_quarantined") is not True
+            or not isinstance(recovered, dict)
+            or entry.get("tree_unverified")
+        ):
+            raise SystemExit(f"recover-tree: worker {name} has no quarantined worktree")
+        if entry.get("backend") not in NATIVE_TREE_BACKENDS:
+            raise SystemExit(native_refusal("its backend is not recoverable"))
+        launcher = recovered.get("launcher")
+        owner = launcher[0] if isinstance(launcher, list) and launcher else None
+        if (
+            recovered.get("platform") != sys.platform
+            or recovered.get("session") != entry.get("session_id")
+            or as_pid(owner) is None
+        ):
+            raise SystemExit(native_refusal("the recorded recovery does not bind this row"))
+        root, cwd, policy = native_binding(entry)
+        require_exclusive_worktree(data, name, cwd)
+        try:
+            target = acl.lease_target(ROOT, cwd, policy)
+            holder = acl.retained_lease_owner(target)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(native_refusal(f"retained worktree lease unusable ({exc})")) from exc
+        if holder != str(owner) or recovered.get("lease") != str(target):
+            raise SystemExit(native_refusal("the retained worktree lease names another launcher"))
+        snapshot = copy.deepcopy(entry)
+    try:
+        acl.check(root, cwd, policy, after=True)
+    except (OSError, ValueError) as exc:
+        return worktree_blocked(name, cwd, "the post-turn ACL check", exc)
+    try:
+        leftovers = native_scratch_leftovers(snapshot)
+    except (OSError, ValueError) as exc:
+        return worktree_blocked(name, cwd, "the scratch cleanup", exc)
+    if leftovers:
+        return worktree_blocked(name, cwd, "the scratch cleanup", "; ".join(leftovers))
+    with RegistryLock():
+        data = load()
+        if data.get(name) != snapshot:
+            raise SystemExit(
+                native_refusal("registry entry changed during recovery; the lease is kept")
+            )
+        try:
+            acl.release_retained_lease(target, owner)
+        except (OSError, ValueError) as exc:
+            return worktree_blocked(name, cwd, "the lease release", exc)
+        current = data[name]
+        current.pop("worktree_quarantined")
+        current["tree_recovered"]["worktree_released_at"] = now()
+        save(data)
+    print(
+        f"worker {name}: worktree lease released after the ACL check and scratch cleanup; retire it next"
     )
     return 0
 
@@ -2572,13 +2754,21 @@ def main() -> int:
     )
     rt = sub.add_parser(
         "recover-tree",
-        help="release a Claude row left tree_unverified, only when its recorded launcher and worker "
-        "identities are gone and its tree-owner receipt binds them; then retire it",
+        help="release a row left tree_unverified, only when its recorded launcher and worker "
+        "identities are gone and its tree-owner receipt binds them; then retire it. A Codex or Agy "
+        "row also needs its retained worktree lease to name the recorded launcher, and its "
+        "worktree is released only after the post-turn ACL check and the scratch cleanup pass",
     )
     rt.add_argument("--name", required=True)
+    rt.add_argument(
+        "--worktree-only",
+        action="store_true",
+        help="rerun only the worktree release (post-turn ACL check, scratch cleanup, lease "
+        "unlink) of a native row this command already recovered and left quarantined",
+    )
     a = ap.parse_args()
     if a.cmd == "recover-tree":
-        return recover_tree(a.name)
+        return recover_tree(a.name, a.worktree_only)
     if a.cmd in ("start", "send"):
         if (ROOT / ".git").is_file():
             ap.error(
@@ -2615,6 +2805,16 @@ def leased_worker_command(
                 "owned tree exit unverified; PM must inspect its ownership before resume or retirement"
             )
         native = isinstance(selected, dict) and selected.get("backend") in {"codex", "agy"}
+        if (
+            a.cmd == "send"
+            and native
+            and isinstance(selected, dict)
+            and "tree_recovered" in selected
+        ):
+            # A recovered turn was never validated: the row is retired, never resumed.
+            raise SystemExit(
+                f"worker {a.name}: its owned tree was recovered, not verified; retire it, do not resume"
+            )
         if a.cmd == "retire" and isinstance(selected, dict) and selected.get("backend") == "codex":
             # Invalid legacy rows cannot launch; retain their metadata-only
             # retirement path, which explicitly skips scratch/session cleanup.
@@ -2631,6 +2831,11 @@ def leased_worker_command(
         return 1
     except ValueError as exc:
         if a.cmd == "retire":
+            held = load().get(a.name)
+            if isinstance(held, dict) and held.get("worktree_quarantined") is True:
+                raise SystemExit(
+                    f"{exc}; worktree quarantined: run `recover-tree --name {a.name} --worktree-only` first"
+                ) from exc
             raise SystemExit(str(exc)) from exc
         raise
 

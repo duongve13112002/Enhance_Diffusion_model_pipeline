@@ -111,13 +111,8 @@ def no_links(path: Path) -> None:
             raise ValueError(f"linked ACL target refused: {part}")
 
 
-@contextlib.contextmanager
-def lease(root: Path, cwd: Path, policy: object) -> Iterator[Path]:
-    """Serialize turns sharing an ACL target, including their preflight and reset.
-
-    No automatic stale-lock deletion: after launcher death the PM must verify the
-    recorded owner and repair its worktree before removing the exact stale lease.
-    """
+def lease_target(root: Path, cwd: Path, policy: object, *, create: bool = False) -> Path:
+    """The lease file of one worktree; `lease` and the recovery path share this one identity."""
     cfg = validate(policy)
     no_links(root)
     no_links(cwd)
@@ -126,10 +121,45 @@ def lease(root: Path, cwd: Path, policy: object) -> Iterator[Path]:
     root, cwd = root.resolve(), cwd.resolve()
     if cwd == root or not cwd.is_relative_to(root) or not directory.resolve().is_relative_to(root):
         raise ValueError("worktree lease paths must stay inside canonical root")
-    directory.mkdir(parents=True, exist_ok=True)
+    if create:
+        directory.mkdir(parents=True, exist_ok=True)
     identity = hashlib.sha256(os.path.normcase(str(cwd)).encode()).hexdigest()
-    target = directory / (identity + ".lock")
+    target: Path = directory / (identity + ".lock")
     no_links(target)
+    return target
+
+
+# Artifact-bound: the token `lease` writes, `<pid> <uuid4 hex>`; only the pid is ever recorded elsewhere.
+LEASE_TOKEN = re.compile(r"([0-9]+) [0-9a-f]{32}")
+
+
+def retained_lease_owner(target: Path) -> str:
+    """Pid text of a retained lease; a missing file is an OSError, anything not a plain lease a ValueError."""
+    no_links(target)
+    info = target.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("retained worktree lease is not a single regular file")
+    match = LEASE_TOKEN.fullmatch(target.read_text("ascii"))
+    if match is None:
+        raise ValueError("retained worktree lease token is malformed")
+    return match[1]
+
+
+def release_retained_lease(target: Path, owner_pid: int) -> None:
+    """Unlink the exact retained lease whose token names `owner_pid`; the token's uuid is not recoverable."""
+    if retained_lease_owner(target) != str(owner_pid):
+        raise ValueError("retained worktree lease names another launcher; release refused")
+    target.unlink()
+
+
+@contextlib.contextmanager
+def lease(root: Path, cwd: Path, policy: object) -> Iterator[Path]:
+    """Serialize turns sharing an ACL target, including their preflight and reset.
+
+    No automatic stale-lock deletion: after launcher death the PM must verify the
+    recorded owner and repair its worktree before removing the exact stale lease.
+    """
+    target = lease_target(root, cwd, policy, create=True)
     token = f"{os.getpid()} {uuid.uuid4().hex}"
     try:
         with target.open("x", encoding="ascii") as handle:
