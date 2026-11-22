@@ -60,7 +60,7 @@ def test_collection_requires_no_licence_or_credit_metadata(tmp_path, api):
 
 @pytest.mark.parametrize("section", ["collector", "knowledge_export"])
 def test_obsolete_licence_key_is_refused_with_a_clear_field_error(section):
-    raw = yaml.safe_load(EXAMPLE.read_text())
+    raw = yaml.safe_load(EXAMPLE.read_text(encoding="utf-8"))
     raw[section]["accepted_licenses"] = ["CC0-1.0"]
     with pytest.raises(ValidationError) as caught:
         EvaluationConfig.model_validate(raw)

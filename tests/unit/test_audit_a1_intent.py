@@ -17,6 +17,7 @@ from image_correction.reference_prompt_compiler import prompt_image_indexes
 from image_correction.sam_count_route import english_concept
 from image_correction.text_check import extract_prompt_excerpt
 from image_correction.text_expectations import plan_text_expectations
+from tests.support.source_root import source_root
 
 # Explicit audit-only environment: normal collection must not change other tests' network policy.
 pytest_plugins = (
@@ -27,11 +28,7 @@ pytest_plugins = (
 
 
 def test_a00_source_origin():
-    assert (
-        Path(image_correction.__file__)
-        .resolve()
-        .is_relative_to(Path(os.environ["PYTHONPATH"]).resolve())
-    )
+    assert Path(image_correction.__file__).resolve().is_relative_to(source_root())
 
 
 def test_f9_distinct_accented_obligations_survive_strict_planning():

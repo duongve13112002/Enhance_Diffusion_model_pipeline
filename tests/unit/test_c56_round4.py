@@ -38,7 +38,7 @@ def comparison():
 
 def test_real_capability_call_includes_required_policy():
     """Evaluate only the owned call expression with a strict labelled capability double."""
-    source = (ROOT / "scripts/qwen21_condition_size_compare.py").read_text()
+    source = (ROOT / "scripts/qwen21_condition_size_compare.py").read_text(encoding="utf-8")
     calls = [
         node
         for node in ast.walk(ast.parse(source))
@@ -374,7 +374,7 @@ def test_displayed_base_profile_matches_the_real_shell_forward(tmp_path):
     bash = os.environ.get("C56_BASH_EXECUTABLE")
     if not bash:
         pytest.skip("C56_BASH_EXECUTABLE is required for this shell contract test")
-    text = (ROOT / "scripts/vast/run_flow.sh").read_text()
+    text = (ROOT / "scripts/vast/run_flow.sh").read_text(encoding="utf-8")
     block = text[text.index('if [ -n "${ARM}" ]; then') : text.index("# Service keys:")]
     script = tmp_path / "display.sh"
     script.write_text(
@@ -407,4 +407,7 @@ def test_displayed_base_profile_matches_the_real_shell_forward(tmp_path):
         timeout=30,
         check=True,
     )
-    assert shlex.split(displayed.stdout)[2:] == (tmp_path / "args").read_text().splitlines()
+    assert (
+        shlex.split(displayed.stdout)[2:]
+        == (tmp_path / "args").read_text(encoding="utf-8").splitlines()
+    )
