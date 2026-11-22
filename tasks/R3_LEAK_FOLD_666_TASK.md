@@ -172,12 +172,37 @@ The following six assertions failed. The diagnostic probe ran under the root lim
 | Unsafe envelope stops before rewrite evidence | `test_edit_rewrite_gate.py:279`, `test_a_refused_rewrite_leaves_the_bundle_bytes_as_they_were`, and `:353`, `test_a_tag_block_reply_never_becomes_a_prompt_at_all`. The U+E0041 candidate produced `needs_review`, bundle absent, rewrite evidence absent. The assertions expect an existing bundle or explicit `not_produced` rewrite evidence. | The other two inputs from the bundle loop, `entity:dog` and `a bold red cat on a throne`, both produced `awaiting_review`, bundle present and a `not_admitted` rewrite. The zero-width, bidi, tag and image-index refusal test passed its six cases. |
 | Tag-format structured ledger and raw identity | `test_edit_rewrite_gate.py:367`, `test_a_rewrite_that_is_not_equivalent_to_the_ledger_is_refused_with_its_closed_reason`, and `:704`, `test_property_a_reply_is_bound_only_when_it_is_safe_unindexed_and_equivalent`. `entity:dog` and `  entity:cat\t` both built `needs_review` candidate ledgers. Both differ from the raw original, and `prompt_enhancement.py:600–616` checks raw equality before requiring `COMPLETE`; both returned `candidate_ledger_structured_incomplete`. The tests expect a requirement mismatch and `bound`, respectively. | The exact-original binding test passed. The manually probed whitespace case reproduced the property failure, and the prose rewrite also returned structured incomplete. |
 
+### Post-merge fix and verification
+
+9. Changed the missing-key test to assert the model-level diagnostic and verify the reported input lacks the span key.
+   Preserved field-level matching for the four invalid values. The edit fixture now keeps U+0111, with one strict xfail for replacing it with `d`.
+10. Ran the recorded foreground selection once against the merged checkout after asserting import origin.
+    JUnit and pytest agreed on 483 passes, zero failures and one expected failure. All four C09 nodes passed.
+
+The PM reported the C09 merge as `fd3da621` in this worktree. The fix round changed two test files and this report. The production guard digest remained `ec5b8313e02319291f5cf286365eb5599fb35b71659be5ce4a250a9e6fdb9582`.
+
+- `test_merged_reference_leak.py:234–246` validates the missing key via `merged_vlm must declare every setting explicitly` and checks absence in Pydantic's recorded input. The `[None]`, `[0]`, `[24.0]`, `[24]` (string) and `[True]` cases all passed.
+- `test_edit_rewrite_gate.py:431–456` verifies refusal for the accent-dropped copy that keeps `đ`. The probe measured 31 contiguous folded bytes and refusal. The `stroke-letter-replaced` case measured 18 bytes, below 24, and is the sole strict xfail. Its reason records no Unicode decomposition for U+0111, S27's restriction on per-language maps, and a model-based check as an open option.
+
+**Class sweep.** The `sweep.py` probe parsed string literals in all three 666 test files and ran each non-ASCII Latin character through the worktree fold. Only U+0111 remained in the reported fixtures. `test_merged_reference_leak.py:261` includes it in the property alphabet and exercises copying or case/normal-form variants of the same base letter. That case stays valid. `test_edit_rewrite_gate.py:434,450` are the corrected edit fixture and its description. The ASCII replacement is recorded at `:436` as the strict xfail. `test_merged_vlm_prompt_enhancer.py:440–449` uses decomposable accents and the scan found zero unmapped Latin characters. No additional fixture assumes a fold the algorithm cannot provide.
+
+**Results.** The one invocation reused the exact recorded foreground selection and flags with `.tmp/fold666b/bt` and `.tmp/fold666b/suite.xml`. `TEMP`, `TMP` and `HYPOTHESIS_STORAGE_DIRECTORY` were under `.tmp/fold666b`; both Python source paths stayed at the worktree `src`. The exit code was 0. `suite.xml` recorded `tests=484`, `failures=0`, `errors=0`, `skipped=1` and `time=312.915`. The skipped item is typed `pytest.xfail`. Pytest printed `483 passed, 1 xfailed, 1 warning in 312.92s`; the warning was the Starlette deprecation recorded in the first retest.
+
+| C09 node in `test_edit_rewrite_gate.py` | Result |
+| --- | --- |
+| `test_a_refused_rewrite_leaves_the_bundle_bytes_as_they_were` | Passed |
+| `test_a_tag_block_reply_never_becomes_a_prompt_at_all` | Passed |
+| `test_a_rewrite_that_is_not_equivalent_to_the_ledger_is_refused_with_its_closed_reason` | Passed |
+| `test_property_a_reply_is_bound_only_when_it_is_safe_unindexed_and_equivalent` | Passed |
+
+Static checks on the two changed test files were `$python -B -m ruff check --no-cache`, `$python -B -m ruff format --check --no-cache` and `$python -B -m flake8`. All exited 0. Ruff printed `All checks passed!`, Ruff format printed `2 files already formatted`, and flake8 had empty output. The host hook refused a compound PowerShell XML read, so a project-Python scratch reader checked the existing XML without re-running tests. Mutants and mypy were `not_run` for this test-only round. The earlier five mutation kills and mypy remain recorded above.
+
 ## Completion report
 
 - **Work completed:** Added the Unicode comparison in `merged_reference_leak.py:60,99–136`. Added guard, profile and property tests in `test_merged_reference_leak.py`, plus caller regressions in `test_edit_rewrite_gate.py:419` and `test_merged_vlm_prompt_enhancer.py:440`.
-- **Result and evidence:** Actual CPU differential kept 5/5 old refusals, added 3 and lost 0 in 12 cases. Ruff printed `All checks passed!`, Ruff format printed `4 files already formatted`, flake8 had empty output, and mypy reported `Success: no issues found in 482 source files`. Each exited 0. The retest foreground suite had 476 passes and 6 failures. All five focused mutants were killed, with their killing nodes passing in the foreground suite.
+- **Result and evidence:** Actual CPU differential kept 5/5 old refusals, added 3 and lost 0 in 12 cases. All five mutants were killed. The initial retest had 476 passes and 6 failures. The post-merge suite had 483 passes, zero failures, and one strict xfail. Implementation static evidence and the two-file fix-round checks are recorded above.
 - **Important changes and reasons:** The local additive refusal preserves both the old byte threshold and old exemption checks. Both comparison paths use the same configured minimum, each on its own folded stream.
-- **Problems, risks and remaining work:** The initial implementation run expired waiting for the slot and removed 212,616,849 bytes of scratch. The retest completed and classified its six failures above. The code remains uncommitted. Git-backed collection and live requalification are outside the brief. `rg` was unavailable, so symbol inventory used scoped PowerShell searches.
+- **Problems, risks and remaining work:** The six failures have no unexpected counterparts in the post-merge run. The distinct-base copy remains tracked as an xfail. The two test changes are uncommitted. Git-backed collection and live requalification are outside the brief.
 
 ### Research evidence
 
@@ -192,21 +217,21 @@ The following six assertions failed. The diagnostic probe ran under the root lim
 
 | Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
 | --- | --- | --- | --- | --- | --- |
-| Minimum UTF-8 byte span | `merged_vlm.reference_leak_min_span_bytes` | `MergedVlmSettings`, required `StrictInt`, `ge=1`; guard validates exact `int` and positivity | `configs/dev.yaml`, `configs/linux-h200.yaml` | Both caller profile override tests, guard invalid-size test and the 4/5-byte edge passed. Four invalid schema values passed their refusal tests. The missing value refused with the block-level diagnostic, failing the test's field-name match. | configurable |
-| Added Unicode comparison | N/A, decision 666 | Unicode normalization names `NFKD` and `NFC`, combining-class truth test and empty join separator implement the equivalence. | N/A | Both Vietnamese and Greek matrix variants, the unrelated case, and both exemptions passed. The edit ASCII fixture fails the 24-byte threshold for the measured distinct-base reason above. | protocol-bound |
-| Existing refusal reason and letter/digit/mark filter, retained in the additive check | N/A, R-261 | Reuse the established reason and category set, with legacy refusal preserved by OR. | N/A | Measured five prior refusals retained. Formal monotonicity, iterator and generation caller tests passed. The edit accent-copy caller assertion remains open. | safety-bound |
-| Matrix thresholds, Unicode fixtures, exception collisions and caller prompts | N/A | Fixed inputs in tracked tests | N/A | All 12 matrix cases passed in pytest and the differential. Caller results are recorded above. | test-only |
+| Minimum UTF-8 byte span | `merged_vlm.reference_leak_min_span_bytes` | `MergedVlmSettings`, required `StrictInt`, `ge=1`; guard validates exact `int` and positivity | `configs/dev.yaml`, `configs/linux-h200.yaml` | Both caller profile overrides, guard invalid-size test and 4/5-byte edge passed. All five missing/invalid schema tests passed with their respective diagnostics. | configurable |
+| Added Unicode comparison | N/A, decision 666 | Unicode normalization names `NFKD` and `NFC`, combining-class truth test and empty join separator implement the equivalence. | N/A | Both Vietnamese and Greek variants, unrelated case, exemptions, and both supported caller regressions passed. The distinct-base copy is the measured strict xfail. | protocol-bound |
+| Existing refusal reason and letter/digit/mark filter, retained in the additive check | N/A, R-261 | Reuse the established reason and category set, with legacy refusal preserved by OR. | N/A | Measured five prior refusals retained. Formal monotonicity, iterator and both caller tests passed. | safety-bound |
+| Matrix thresholds, Unicode fixtures, exception collisions and caller prompts | N/A | Fixed inputs in tracked tests | N/A | 12 passing matrix cases and the positive edit fixture. The stroke-letter replacement is the one strict xfail. | test-only |
 
 ## Handoff
 
-- **Current status:** REVIEWING. Retest complete, with six foreground failures and five mutants killed.
-- **What was already done:** Ran the recorded foreground selection, diagnosed the six failures, and verified each mutation result against its passing foreground node.
-- **What the next agent must do:** Review the measured failure classes and handle any follow-up changes under a new brief. Decision 666 remains uncommitted.
+- **Current status:** REVIEWING. The post-merge fix is verified and uncommitted. 483 tests passed and one strict xfail tracks the distinct-base limitation.
+- **What was already done:** Corrected the two test fixtures, reran the recorded suite once and confirmed all four C09 nodes passed. The guard digest is unchanged.
+- **What the next agent must do:** Integrate the verified test changes. Track any model-based leak check under its own decision.
 - **What must not be repeated:** Avoid an accent-only replacement, a raw-byte threshold, a second pass over `shown`, and changes to quote binding or the independent guards.
 
 ## Worker completion
 
-- [x] Changes: Retest recorded in this task file. Runtime and test files retain their implementation bytes. The work is uncommitted.
-- [x] Checks: Foreground JUnit had 476 passed, 6 failed, 0 errors, and 0 skips. All five mutants were killed. Failure classes and sibling evidence are above.
-- [x] Cleanup: Copied the JUnit counts before removing 455 files and 87 directories totaling 749,129 bytes. Verified `.tmp/fold666` absent and all retest sessions exited.
-- [x] Remaining: PM review of the six failures. Production evidence requalification is outside this retest.
+- [x] Changes: Corrected the two test fixtures and added one strict xfail. The guard bytes are unchanged. The test changes remain uncommitted.
+- [x] Checks: Foreground JUnit had 483 passed, 0 failed, 0 errors and 1 xfailed. All four C09 nodes and lint checks passed.
+- [x] Cleanup: Copied the post-merge JUnit counts before removing 535 files and 142 directories totaling 764,820 bytes. Verified `.tmp/fold666b` absent and all fix-round sessions exited.
+- [x] Remaining: PM integration and any separate model-based leak-check decision.

@@ -233,13 +233,17 @@ def test_the_span_length_must_be_a_positive_integer() -> None:
 @pytest.mark.parametrize("value", [None, 0, 24.0, "24", True])
 def test_profile_refuses_missing_or_invalid_leak_span(value: object) -> None:
     payload = dict(SETTINGS)
+    diagnostic = "reference_leak_min_span_bytes"
     if value is None:
         del payload["reference_leak_min_span_bytes"]
+        diagnostic = "merged_vlm must declare every setting explicitly"
     else:
         payload["reference_leak_min_span_bytes"] = value
 
-    with pytest.raises(ValidationError, match="reference_leak_min_span_bytes"):
+    with pytest.raises(ValidationError, match=diagnostic) as error:
         MergedVlmSettings.model_validate(payload)
+    if value is None:
+        assert "reference_leak_min_span_bytes" not in error.value.errors()[0]["input"]
 
 
 def test_a_larger_span_length_admits_what_a_smaller_one_refuses() -> None:
