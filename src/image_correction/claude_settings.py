@@ -399,6 +399,9 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
     named_escalation_role_limits: ClaudeNamedEscalationRoleLimits | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    budget_binding_migration_from_sha256: StrictStr | None = Field(
+        default=None, pattern=r"^[0-9a-f]{64}$", exclude_if=lambda value: value is None
+    )
     # Length of the rolling "per day" escalation window (seconds); operational, so it is not
     # part of the ledger budget hash and an existing ledger keeps opening. The cutoff is the float
     # ``now - window`` compared with the REAL ``reserved_at`` column; the protocol-bound upper
@@ -409,7 +412,11 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
     @classmethod
     def explicit_profile(cls, value: object) -> object:
         if isinstance(value, Mapping):
-            optional = {"reader_window", "named_escalation_role_limits"}
+            optional = {
+                "reader_window",
+                "named_escalation_role_limits",
+                "budget_binding_migration_from_sha256",
+            }
             if (set(cls.model_fields) - optional) - set(value):
                 raise ValueError("Claude profile must declare every setting explicitly")
             if (
@@ -417,6 +424,11 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
                 and value["named_escalation_role_limits"] is None
             ):
                 raise ValueError("claude.ledger.named_escalation_role_limits must be a mapping")
+            if (
+                "budget_binding_migration_from_sha256" in value
+                and value["budget_binding_migration_from_sha256"] is None
+            ):
+                raise ValueError("claude.ledger.budget_binding_migration_from_sha256 must be a SHA")
         return value
 
     @model_validator(mode="after")
@@ -446,6 +458,11 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
             raise ValueError(
                 "claude.ledger.named_escalation_role_limits need a finite named window total "
                 "that holds each role ceiling"
+            )
+        if self.budget_binding_migration_from_sha256 is not None and limits is None:
+            raise ValueError(
+                "claude.ledger.budget_binding_migration_from_sha256 requires "
+                "named_escalation_role_limits"
             )
         return self
 

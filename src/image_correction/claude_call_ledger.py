@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -87,6 +88,9 @@ _WEIGHTED_JOIN = (
 _WINDOW_COUNTERS = "SELECT r.purpose, r.role, r.state, COALESCE(s.attempts, 1) " + _WEIGHTED_JOIN
 # Protocol-bound ledger schema revision written by this module's own migration.
 _SCHEMA_VERSION = "2"
+# Protocol-bound v2 metadata. An existing migrated ledger records its predecessor instead.
+_BUDGET_BINDING_ORIGIN = "budget_binding_origin"
+_CREATED_AT_TARGET = "created_at_target"
 _USAGE_KEYS = (
     "input_tokens",
     "output_tokens",
@@ -277,7 +281,11 @@ class ClaudeCallLedger:
             exhausted=ClaudeArmWindowExhaustedError,
             storage_bound=CLAUDE_ESCALATION_STORAGE_BOUND,
         )
-        with self._transaction() as connection:
+        source = self._settings.budget_binding_migration_from_sha256
+        if source is not None and not self._claim_budget_binding_path():
+            self._open_budget_binding(source)
+            return
+        with self._transaction(no_wait=source is not None) as connection:
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS claude_ledger_meta (key TEXT PRIMARY KEY, value TEXT "
                 "NOT NULL)"
@@ -299,12 +307,16 @@ class ClaudeCallLedger:
                     (self._budget_hash(),),
                 )
             else:
-                self._instance_id = str(row[0])
-                row = connection.execute(
-                    "SELECT value FROM claude_ledger_meta WHERE key='budget_sha256'"
-                ).fetchone()
-                if row is None or row[0] != self._budget_hash():
+                if source is not None:
                     raise ClaudeLedgerError()
+                self._instance_id = str(row[0])
+                meta = dict(connection.execute("SELECT key, value FROM claude_ledger_meta"))
+                _check_budget_binding(meta, self._settings)
+            if source is not None:
+                connection.execute(
+                    "INSERT INTO claude_ledger_meta VALUES (?, ?)",
+                    (_BUDGET_BINDING_ORIGIN, _CREATED_AT_TARGET),
+                )
             self._pin_ledger_path(connection)
             self._migrate(connection)
             # Additive, idempotent, no schema-version change: call ids of in-flight calls a
@@ -338,7 +350,69 @@ class ClaudeCallLedger:
                     "ADD COLUMN attempts INTEGER NOT NULL DEFAULT 1"
                 )
             _check_named_pin(paths, self._settings, self._instance_id, create=True)
-        self._file_identity = self._identity(self._path)
+        if self._file_identity is None:
+            self._file_identity = self._identity(self._path)
+
+    def _claim_budget_binding_path(self) -> bool:
+        """Exclusively create a missing target, or pin the file an opener must validate."""
+        if self._settings.budget_binding_migration_from_sha256 != claude_window_budget_hash(
+            _legacy_budget_settings(self._settings)
+        ):
+            raise ClaudeLedgerError()
+        try:
+            if not self._path.exists():
+                pin = _named_pin_path(self._paths, self._settings)
+                if pin.exists() or pin.is_symlink():
+                    raise ClaudeLedgerError()
+                try:
+                    with self._path.open("xb") as handle:
+                        info = os.fstat(handle.fileno())
+                        self._file_identity = info.st_dev, info.st_ino
+                    return True
+                except FileExistsError:
+                    pass  # Another opener won exclusive creation. Verify its committed binding.
+            self._file_identity = self._identity(self._path)
+        except OSError:
+            raise ClaudeLedgerError() from None
+        return False
+
+    def _open_budget_binding(self, source: str) -> None:
+        """Open an existing v2 target or replace only the authorized legacy budget binding."""
+        # A read-only hint keeps the normal configured busy wait for already migrated opens.
+        try:
+            with closing(
+                self._sqlite.connect(f"{self._path.as_uri()}?mode=ro", uri=True, timeout=0)
+            ) as connection:
+                row = connection.execute(
+                    "SELECT value FROM claude_ledger_meta WHERE key='budget_sha256'"
+                ).fetchone()
+        except (OSError, self._sqlite.Error):
+            raise ClaudeLedgerError() from None
+        target = self._budget_hash()
+        cutover = row is None or row[0] != target
+        with self._transaction(no_wait=cutover) as connection:
+            meta = dict(connection.execute("SELECT key, value FROM claude_ledger_meta"))
+            instance = _named_budget_instance(meta, self._settings)
+            if meta.get("budget_sha256") == target:
+                _check_budget_binding(meta, self._settings)
+                _check_named_pin(self._paths, self._settings, instance)
+                self._check_rows(connection, self._settings)
+            else:
+                if (
+                    not cutover
+                    or meta.get("budget_sha256") != source
+                    or _BUDGET_BINDING_ORIGIN in meta
+                ):
+                    raise ClaudeLedgerError()
+                self._check_rows(connection, _legacy_budget_settings(self._settings))
+                connection.execute(
+                    "UPDATE claude_ledger_meta SET value=? WHERE key='budget_sha256'", (target,)
+                )
+                connection.execute(
+                    "INSERT INTO claude_ledger_meta VALUES (?, ?)", (_BUDGET_BINDING_ORIGIN, source)
+                )
+                _check_named_pin(self._paths, self._settings, instance, create=True)
+            self._instance_id = instance
 
     def _pin_ledger_path(self, connection: SqliteConnection) -> None:
         """Bind the ledger to the profile path it was created for, beside the budget hash.
@@ -464,11 +538,13 @@ class ClaudeCallLedger:
         ) and (
             normalized_ledger_path(settings.path) != normalized_ledger_path(self._settings.path)
             or claude_window_budget_hash(settings) != self._budget_hash()
+            or settings.budget_binding_migration_from_sha256
+            != self._settings.budget_binding_migration_from_sha256
         ):
             raise ClaudeLedgerError()
 
     @contextmanager
-    def _transaction(self) -> Iterator[SqliteConnection]:
+    def _transaction(self, *, no_wait: bool = False) -> Iterator[SqliteConnection]:
         try:
             resolved = self._paths.resolve(self._path, approved_directories={"runs"})
             if resolved != self._path or self._identity(self._path.parent) != self._parent_identity:
@@ -478,32 +554,36 @@ class ClaudeCallLedger:
                 and self._identity(self._path) != self._file_identity
             ):
                 raise ClaudeLedgerError()
+            uri = self._file_identity is not None
+            timeout = (
+                0
+                if no_wait
+                else bounded_wait(milliseconds_to_seconds(self._settings.busy_timeout_ms))
+            )
             with closing(
                 self._sqlite.connect(
-                    self._path,
-                    timeout=bounded_wait(milliseconds_to_seconds(self._settings.busy_timeout_ms)),
+                    f"{self._path.as_uri()}?mode=rw" if uri else self._path,
+                    uri=uri,
+                    timeout=timeout,
                     isolation_level=None,
                 )
             ) as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 try:
+                    if uri and self._identity(self._path) != self._file_identity:
+                        raise ClaudeLedgerError()
                     if self._instance_id is not None:
                         row = connection.execute(
                             "SELECT value FROM claude_ledger_meta WHERE key='instance_id'"
                         ).fetchone()
                         if row is None or row[0] != self._instance_id:
                             raise ClaudeLedgerError()
-                        if self._settings.named_escalation_role_limits is not None:
+                        if self._settings.reader_window is not None:
                             meta = dict(
                                 connection.execute("SELECT key, value FROM claude_ledger_meta")
                             )
-                            if (
-                                meta.get("budget_sha256") != self._budget_hash()
-                                or meta.get("ledger_path")
-                                != normalized_ledger_path(self._settings.path)
-                                or meta.get("schema_version") != _SCHEMA_VERSION
-                            ):
-                                raise ClaudeLedgerError()
+                            _named_budget_instance(meta, self._settings)
+                            _check_budget_binding(meta, self._settings)
                         _check_named_pin(self._paths, self._settings, self._instance_id)
                     yield connection
                     connection.commit()
@@ -1450,6 +1530,7 @@ def claude_window_budget_hash(settings: ClaudeLedgerSettings) -> str:
             "sqlite_driver",
             "sqlite_minimum_version",
             "sqlite_accepted_risk",
+            "budget_binding_migration_from_sha256",
         }
     )
     if value["role_limits"]["reader"] == 0:
@@ -1457,18 +1538,55 @@ def claude_window_budget_hash(settings: ClaudeLedgerSettings) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+def _legacy_budget_settings(settings: ClaudeLedgerSettings) -> ClaudeLedgerSettings:
+    return settings.model_copy(
+        update={
+            "named_escalation_role_limits": None,
+            "budget_binding_migration_from_sha256": None,
+        }
+    )
+
+
+def _named_budget_instance(meta: dict[str, str], settings: ClaudeLedgerSettings) -> str:
+    instance = meta.get("instance_id")
+    if (
+        not instance
+        or meta.get("schema_version") != _SCHEMA_VERSION
+        or meta.get("ledger_path") != normalized_ledger_path(settings.path)
+    ):
+        raise ClaudeLedgerError()
+    return instance
+
+
+def _check_budget_binding(meta: dict[str, str], settings: ClaudeLedgerSettings) -> None:
+    source = settings.budget_binding_migration_from_sha256
+    origin = meta.get(_BUDGET_BINDING_ORIGIN)
+    if (
+        meta.get("budget_sha256") != claude_window_budget_hash(settings)
+        or (origin is not None and (source is None or origin not in (source, _CREATED_AT_TARGET)))
+        or (
+            source is not None
+            and source != claude_window_budget_hash(_legacy_budget_settings(settings))
+        )
+    ):
+        raise ClaudeLedgerError()
+
+
+def _named_pin_path(paths: ProjectPaths, settings: ClaudeLedgerSettings) -> Path:
+    # Protocol-bound witness name. The ledger path itself remains profile-selected.
+    return paths.root / "runs" / f".claude-named-window-{settings.reader_window}.pin"
+
+
 def _check_named_pin(
     paths: ProjectPaths, settings: ClaudeLedgerSettings, instance_id: str, *, create: bool = False
 ) -> None:
     """Bind a new window to one path and ledger instance within this project."""
 
-    window = settings.reader_window
-    if window is None:
+    if settings.reader_window is None:
         return
-    # Protocol-bound witness name; the ledger path itself remains profile-selected.
-    candidate = paths.root / "runs" / f".claude-named-window-{window}.pin"
+    candidate = _named_pin_path(paths, settings)
     if settings.named_escalation_role_limits is None:
-        if candidate.exists():
+        if candidate.exists() or candidate.is_symlink():
             # A reader-only participant must still declare the expanded window's limits.
             raise ClaudeLedgerError()
         return
@@ -1578,14 +1696,9 @@ def require_store_transfer_window(
         ) as connection:
             connection.execute("BEGIN")
             meta = dict(connection.execute("SELECT key, value FROM claude_ledger_meta").fetchall())
-            if (
-                not meta.get("instance_id")
-                or meta.get("budget_sha256") != claude_window_budget_hash(settings)
-                or meta.get("ledger_path") != normalized_ledger_path(settings.path)
-                or meta.get("schema_version") != _SCHEMA_VERSION
-            ):
-                raise ClaudeLedgerError()
-            _check_named_pin(paths, settings, meta["instance_id"])
+            instance = _named_budget_instance(meta, settings)
+            _check_budget_binding(meta, settings)
+            _check_named_pin(paths, settings, instance)
             ClaudeCallLedger._check_rows(connection, settings)
             if not _evaluation_admits(connection, settings, "reader", attempts):
                 raise StoreTransferWindowError("store_transfer_window_spent")

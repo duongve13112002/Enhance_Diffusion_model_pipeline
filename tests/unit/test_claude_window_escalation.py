@@ -1,4 +1,4 @@
-"""Decision 664 CPU tests. All provider replies and job registrations are test doubles."""
+"""Decisions 664 and 669 CPU tests with synthetic ledgers and provider doubles."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from typing import Any, Literal
 from uuid import uuid4
 
 import pytest
-from hypothesis import HealthCheck, given
+from hypothesis import HealthCheck, assume, given
 from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
@@ -34,14 +34,18 @@ from image_correction.claude_settings import (
     CLAUDE_NAMED_SAM_CONCEPT_TRIGGER,
     ClaudeCallRole,
     ClaudeEscalationBudget,
+    ClaudeLedgerSettings,
     ClaudeSettings,
 )
+from image_correction.sqlite_driver import SqliteDriver, SqliteSetupError
 from tests.unit.claude_fixtures import USD_CALL, paths
 from tests.unit.test_claude_ledger_window_roles import window_profile
 
 DIGEST = "8" * 64
 WINDOW = "test-demo-664"
 LEGACY = "store-transfer-649"
+SOURCE = "budget_binding_migration_from_sha256"
+ESCALATION_LIMITS = "named_escalation_role_limits"
 Role = Literal["reader", "merged_vlm", "sam_concept"]
 
 
@@ -333,11 +337,7 @@ def test_legacy_v2_window_preserves_reader_reservations_and_budget_hash(tmp_path
     config = ClaudeSettings.model_validate(raw)
     store = ClaudeCallLedger(paths(tmp_path), config.ledger)
     finish(store, reserve(config, store, "old-reader", "reader"), "reader")
-    legacy_table = {
-        key: raw["ledger"][key]
-        for key in ("max_successful_calls", "max_api_errors", "role_limits", "reader_window")
-    }
-    old_hash = hashlib.sha256(json.dumps(legacy_table, sort_keys=True).encode()).hexdigest()
+    old_hash = legacy_budget_sha(raw["ledger"])
     with closing(sqlite3.connect(tmp_path / config.ledger.path)) as connection:
         meta = dict(connection.execute("SELECT key, value FROM claude_ledger_meta"))
     assert meta["schema_version"] == "2"
@@ -345,6 +345,245 @@ def test_legacy_v2_window_preserves_reader_reservations_and_budget_hash(tmp_path
     open_ledger(tmp_path)
     reopened = ClaudeCallLedger(paths(tmp_path), config.ledger)
     assert reopened.call_limits("old-reader") == store.call_limits("old-reader")
+
+
+def legacy_budget_sha(raw: dict[str, Any]) -> str:
+    budget = {
+        key: raw[key]
+        for key in ("max_successful_calls", "max_api_errors", "role_limits", "reader_window")
+    }
+    return hashlib.sha256(json.dumps(budget, sort_keys=True).encode()).hexdigest()
+
+
+def synthetic_649_profiles() -> tuple[dict[str, Any], dict[str, Any]]:
+    legacy = window_profile(reader=5000, verification=5, errors=20)
+    legacy["ledger"].update(reader_window=LEGACY, path=f"runs/{LEGACY}.sqlite3")
+    target = expanded_raw(total=5000, reader=5000)
+    target["ledger"] = dict(
+        legacy["ledger"],
+        named_escalation_role_limits={"merged_vlm": 6, "sam_concept": 4},
+        budget_binding_migration_from_sha256=legacy_budget_sha(legacy["ledger"]),
+    )
+    return legacy, target
+
+
+def ledger_contents(path: Path) -> tuple[dict[str, str], tuple[str, ...]]:
+    with closing(sqlite3.connect(path)) as connection:
+        meta = dict(connection.execute("SELECT key, value FROM claude_ledger_meta"))
+        rows = tuple(
+            line
+            for line in connection.iterdump()
+            if not line.startswith('INSERT INTO "claude_ledger_meta"')
+        )
+    return meta, rows
+
+
+def test_649_budget_cutover_preserves_v2_rows_and_bindings(tmp_path):
+    legacy, target = synthetic_649_profiles()
+    old, new = (ClaudeSettings.model_validate(data) for data in (legacy, target))
+    project = paths(tmp_path)
+    sqlite_path = tmp_path / old.ledger.path
+    pin = sqlite_path.with_name(f".claude-named-window-{LEGACY}.pin")
+    old_ledger = ClaudeCallLedger(project, old.ledger)
+    finish(old_ledger, reserve(old, old_ledger, "index-reader", "reader"), "reader")
+    before = ledger_contents(sqlite_path)
+    assert not pin.exists()
+    with pytest.raises(StoreTransferWindowError, match="store_transfer_window_unreadable"):
+        require_store_transfer_window(project, new.ledger, attempts=1)
+    assert ledger_contents(sqlite_path) == before
+    assert not pin.exists()
+
+    migrated = ClaudeCallLedger(project, new.ledger)
+    old_meta, old_rows = before
+    target_sha = claude_window_budget_hash(new.ledger)
+    assert old_meta["schema_version"] == "2"
+    assert old_meta["budget_sha256"] == target["ledger"][SOURCE] != target_sha
+    assert ledger_contents(sqlite_path) == (
+        dict(old_meta, budget_sha256=target_sha, budget_binding_origin=old_meta["budget_sha256"]),
+        old_rows,
+    )
+    migrated_counts = migrated.counts()
+    assert migrated_counts["successful"] == 1
+    assert ClaudeCallLedger(project, new.ledger).counts() == migrated_counts
+    require_store_transfer_window(project, new.ledger, attempts=4999)
+    with pytest.raises(StoreTransferWindowError, match="store_transfer_window_spent"):
+        require_store_transfer_window(project, new.ledger, attempts=5000)
+    with pytest.raises(ClaudeLedgerError):
+        reserve(old, old_ledger, "old-writer", "reader")
+    for role in ("merged_vlm", "sam_concept"):
+        finish(migrated, reserve(new, migrated, role, role), role)
+
+
+@pytest.mark.parametrize("missing", [(SOURCE,), (SOURCE, ESCALATION_LIMITS)])
+def test_649_migrated_budget_requires_both_profile_fields(tmp_path, missing):
+    legacy, target = synthetic_649_profiles()
+    project = paths(tmp_path)
+    ClaudeCallLedger(project, ClaudeLedgerSettings.model_validate(legacy["ledger"]))
+    new = ClaudeLedgerSettings.model_validate(target["ledger"])
+    ClaudeCallLedger(project, new)
+    for key in missing:
+        target["ledger"].pop(key)
+    stale = ClaudeLedgerSettings.model_validate(target["ledger"])
+    if missing == (SOURCE,):
+        assert claude_window_budget_hash(new) == claude_window_budget_hash(stale)
+    with pytest.raises(ClaudeLedgerError):
+        ClaudeCallLedger(project, stale)
+    with pytest.raises(StoreTransferWindowError, match="store_transfer_window_unreadable"):
+        require_store_transfer_window(project, stale, attempts=1)
+
+
+@pytest.mark.parametrize("bad", [None, "", "a" * 63, "A" * 64, "a" * 64 + "\n", True, 64])
+def test_649_profile_rejects_invalid_budget_binding_source(bad):
+    _, target = synthetic_649_profiles()
+    with pytest.raises(ValidationError, match=SOURCE):
+        ClaudeLedgerSettings.model_validate(dict(target["ledger"], **{SOURCE: bad}))
+
+
+def test_649_binding_source_requires_named_escalation_limits():
+    _, target = synthetic_649_profiles()
+    raw = target["ledger"]
+    unnamed = dict(raw)
+    unnamed.pop("reader_window")
+    with pytest.raises(ValidationError, match=ESCALATION_LIMITS):
+        ClaudeLedgerSettings.model_validate(unnamed)
+    raw.pop(ESCALATION_LIMITS)
+    with pytest.raises(ValidationError, match=ESCALATION_LIMITS):
+        ClaudeLedgerSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    ("stored_change", "profile_change"),
+    [
+        (("budget_sha256", "b" * 64), {}),
+        (("budget_sha256", "b" * 64), {SOURCE: "b" * 64}),
+        (("ledger_path", "runs/foreign.sqlite3"), {}),
+        (("schema_version", "1"), {}),
+        (None, {"max_successful_calls": 5001}),
+        (None, {"role_limits": {"reader": 4999, "audit": 0, "planner": 0, "verification": 5}}),
+    ],
+)
+def test_649_migration_refuses_unrecognized_or_rebound_source(
+    tmp_path, stored_change, profile_change
+):
+    legacy, target = synthetic_649_profiles()
+    old = ClaudeLedgerSettings.model_validate(legacy["ledger"])
+    project = paths(tmp_path)
+    ClaudeCallLedger(project, old)
+    sqlite_path = tmp_path / old.path
+    if stored_change is not None:
+        key, value = stored_change
+        with closing(sqlite3.connect(sqlite_path)) as connection, connection:
+            connection.execute("UPDATE claude_ledger_meta SET value=? WHERE key=?", (value, key))
+    before = ledger_contents(sqlite_path)
+    new = ClaudeLedgerSettings.model_validate(dict(target["ledger"], **profile_change))
+    with pytest.raises(ClaudeLedgerError):
+        ClaudeCallLedger(project, new)
+    assert ledger_contents(sqlite_path) == before
+    assert not sqlite_path.with_name(f".claude-named-window-{LEGACY}.pin").exists()
+
+
+@pytest.mark.parametrize("driver_name", ["stdlib", "pysqlite3"])
+def test_649_cutover_refuses_while_another_sqlite_writer_holds_lock(tmp_path, driver_name):
+    legacy, target = synthetic_649_profiles()
+    for profile in (legacy, target):
+        profile["ledger"]["sqlite_driver"] = driver_name
+        if driver_name == "stdlib":
+            profile["ledger"]["sqlite_accepted_risk"] = "Test-only rollback journal fixture"
+    old, new = (ClaudeLedgerSettings.model_validate(data["ledger"]) for data in (legacy, target))
+    try:
+        driver = SqliteDriver(old.sqlite_policy())
+    except SqliteSetupError as error:
+        pytest.skip(str(error))
+    project = paths(tmp_path)
+    sqlite_path = tmp_path / old.path
+    ClaudeCallLedger(project, old)
+    before = ledger_contents(sqlite_path)
+    with closing(driver.connect(sqlite_path, isolation_level=None)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            attempt = executor.submit(ClaudeCallLedger, project, new)
+            try:
+                with pytest.raises(ClaudeLedgerError):
+                    attempt.result(timeout=2)
+                assert ledger_contents(sqlite_path) == before
+            finally:
+                writer.rollback()
+    ClaudeCallLedger(project, new)
+
+
+def test_649_fresh_creation_pins_target_and_refuses_reset(tmp_path):
+    _, target = synthetic_649_profiles()
+    new = ClaudeLedgerSettings.model_validate(target["ledger"])
+    project = paths(tmp_path)
+    sqlite_path = tmp_path / new.path
+    assert not sqlite_path.exists()
+    with pytest.raises(StoreTransferWindowError, match="store_transfer_window_missing"):
+        require_store_transfer_window(project, new, attempts=1)
+    assert not sqlite_path.exists()
+    ClaudeCallLedger(project, new)
+    snapshot = ledger_contents(sqlite_path)
+    assert snapshot[0]["budget_binding_origin"] == "created_at_target"
+    assert new.budget_binding_migration_from_sha256 not in snapshot[0].values()
+    assert snapshot[0]["budget_sha256"] == claude_window_budget_hash(new)
+    require_store_transfer_window(project, new, attempts=1)
+    ClaudeCallLedger(project, new)
+    assert ledger_contents(sqlite_path) == snapshot
+    sqlite_path.unlink()
+    with pytest.raises(ClaudeLedgerError):
+        ClaudeCallLedger(project, new)
+    assert not sqlite_path.exists()
+
+
+def test_649_existing_empty_database_is_not_new_target(tmp_path):
+    _, target = synthetic_649_profiles()
+    new = ClaudeLedgerSettings.model_validate(target["ledger"])
+    sqlite_path = tmp_path / new.path
+    sqlite_path.parent.mkdir()
+    sqlite_path.touch()
+    with pytest.raises(ClaudeLedgerError):
+        ClaudeCallLedger(paths(tmp_path), new)
+    assert sqlite_path.read_bytes() == b""
+
+
+def test_649_cutover_rolls_back_on_foreign_pin_and_reuses_exact_pin(tmp_path):
+    legacy, target = synthetic_649_profiles()
+    old, new = (ClaudeLedgerSettings.model_validate(data["ledger"]) for data in (legacy, target))
+    project = paths(tmp_path)
+    sqlite_path = tmp_path / old.path
+    ClaudeCallLedger(project, old)
+    before = ledger_contents(sqlite_path)
+    pin = sqlite_path.with_name(f".claude-named-window-{LEGACY}.pin")
+    pin.write_bytes(b"foreign\n")
+    with pytest.raises(ClaudeLedgerError):
+        ClaudeCallLedger(project, new)
+    assert ledger_contents(sqlite_path) == before
+    assert pin.read_bytes() == b"foreign\n"
+    meta = before[0]
+    exact = f"{meta['instance_id']}\n{meta['ledger_path']}\n".encode()
+    pin.write_bytes(exact)
+    ClaudeCallLedger(project, new)
+    assert pin.read_bytes() == exact
+    assert ledger_contents(sqlite_path)[0]["budget_sha256"] == claude_window_budget_hash(new)
+
+
+@given(foreign_sha=st.binary(min_size=32, max_size=32).map(bytes.hex))
+@hypothesis_settings(max_examples=12, suppress_health_check=[HealthCheck.function_scoped_fixture])
+def test_property_649_profile_cannot_authorize_a_foreign_digest(tmp_path, foreign_sha):
+    legacy, target = synthetic_649_profiles()
+    assume(foreign_sha != target["ledger"][SOURCE])
+    old = ClaudeLedgerSettings.model_validate(legacy["ledger"])
+    project = paths(tmp_path / uuid4().hex)
+    sqlite_path = project.root / old.path
+    ClaudeCallLedger(project, old)
+    target["ledger"][SOURCE] = foreign_sha
+    with closing(sqlite3.connect(sqlite_path)) as connection, connection:
+        connection.execute(
+            "UPDATE claude_ledger_meta SET value=? WHERE key='budget_sha256'", (foreign_sha,)
+        )
+    before = ledger_contents(sqlite_path)
+    with pytest.raises(ClaudeLedgerError):
+        ClaudeCallLedger(project, ClaudeLedgerSettings.model_validate(target["ledger"]))
+    assert ledger_contents(sqlite_path) == before
 
 
 def test_expanded_v2_window_reopens_with_reader_and_escalation_rows(tmp_path):
@@ -491,13 +730,14 @@ def test_named_sam_grant_fields_are_explicit(field, override, invalid):
         ClaudeSettings.model_validate(raw)
 
 
-def _named_sam_manifest(tmp_path, *, altered_table=None, mode="edit"):
+def _named_sam_manifest(tmp_path, *, altered_table=None, mode="edit", raw=None):
     from image_correction.claude_arm_manifest import (
         NAMED_SAM_MANIFEST_RULES,
         named_sam_manifest_limits,
     )
 
-    raw = expanded_raw()
+    if raw is None:
+        raw = expanded_raw()
     config = ClaudeSettings.model_validate(raw)
     project_paths = paths(tmp_path)
     manifest = {
@@ -600,7 +840,13 @@ def test_composed_demo_edit_profile_uses_named_sam_factory(tmp_path):
     from tests.unit.test_demo_overlay_655 import _flow
     from tests.unit.test_vlm_gaps_1b_config import sam_raw
 
-    config, project_paths = _named_sam_manifest(tmp_path)
+    old_raw, target_raw = synthetic_649_profiles()
+    config, project_paths = _named_sam_manifest(tmp_path, raw=target_raw)
+    old_ledger = ClaudeCallLedger(
+        project_paths, ClaudeLedgerSettings.model_validate(old_raw["ledger"])
+    )
+    reserve(ClaudeSettings.model_validate(old_raw), old_ledger, "old-index", "reader")
+    ClaudeCallLedger(project_paths, config.ledger)
     raw = _flow("r3-gen-8gb-correction")
     raw["claude"] = config.model_dump(mode="json")
     raw["count_verification"] = sam_raw()["count_verification"]

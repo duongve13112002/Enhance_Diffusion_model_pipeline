@@ -7,15 +7,19 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 
+from image_correction.claude_call_ledger import claude_window_budget_hash
+from image_correction.claude_settings import ClaudeLedgerSettings
 from image_correction.config import RuntimeSettings, references_without_store_reader
 from image_correction.vast_flow_profile import merge_overlay
 from tests.support.tracked_profiles import is_partial_overlay
+from tests.unit.test_claude_window_escalation import ESCALATION_LIMITS, SOURCE, legacy_budget_sha
 
 ROOT = Path(__file__).resolve().parents[2]
 OVERLAY = ROOT / "configs/overlays/demo-8gb-store-reader.yaml"
@@ -106,17 +110,31 @@ def test_the_overlay_composes_on_each_8gb_profile_with_the_649_window(name: str)
     assert not any(role.enabled for role in (claude.roles.audit, claude.roles.verification))
 
 
-def test_every_named_window_overlay_declares_the_same_role_limits() -> None:
-    names = ("demo-8gb-store-reader", "vast-edit", "vast-generation", "vast-knowledge-service")
-    limits = [
-        _load(ROOT / f"configs/overlays/{name}.yaml")["claude"]["ledger"]["role_limits"]
-        for name in names
-    ]
+def test_every_named_window_overlay_declares_the_649_target_and_source() -> None:
+    recipe = json.loads((ROOT / "configs/vast/flow-profiles.json").read_text(encoding="utf-8"))
+    ledgers = [_composed(name)["claude"]["ledger"] for name in sorted(BASES)]
+    for name in ("edit-config", "generation-config", "knowledge-service"):
+        spec = recipe["documents"][name]
+        base = "configs/dev.yaml" if spec["base"] == "rendered" else spec["base"]
+        raw = _load(ROOT / base)
+        for overlay in spec["overlays"]:
+            merge_overlay(raw, _load(ROOT / overlay))
+        ledgers.append(raw["claude"]["ledger"])
 
-    # The budget hash binds role_limits: profiles that enable different roles open one window only
-    # when they say the same (decision 658).
-    assert all(item == limits[0] for item in limits)
-    assert limits[0] == {"planner": 0, "audit": 0, "verification": 5, "reader": 5000}
+    effective_digests = set()
+    for raw_ledger in ledgers:
+        ledger = ClaudeLedgerSettings.model_validate(raw_ledger)
+        assert ledger.max_successful_calls == 5000
+        assert raw_ledger["role_limits"] == {
+            "planner": 0,
+            "audit": 0,
+            "verification": 5,
+            "reader": 5000,
+        }
+        assert raw_ledger[ESCALATION_LIMITS] == {"merged_vlm": 6, "sam_concept": 4}
+        assert raw_ledger[SOURCE] == legacy_budget_sha(raw_ledger)
+        effective_digests.add(claude_window_budget_hash(ledger))
+    assert len(effective_digests) == 1
 
 
 @pytest.mark.parametrize("name", sorted(BASES))
@@ -146,7 +164,7 @@ def test_a_profile_without_the_window_name_or_its_ceiling_is_refused(name: str) 
             del overlay["claude"]["ledger"]["reader_window"]
         else:
             overlay["claude"]["ledger"]["role_limits"]["reader"] = 0
-        with pytest.raises(ValueError, match=r"reader_window|role_limits\.reader"):
+        with pytest.raises(ValueError, match=r"reader_window|named_escalation_role_limits"):
             RuntimeSettings.model_validate(_composed(name, overlay=overlay))
 
 

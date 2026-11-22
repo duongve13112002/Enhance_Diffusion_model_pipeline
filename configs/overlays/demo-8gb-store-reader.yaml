@@ -33,6 +33,10 @@ claude:
       enabled: true
   ledger:
     reader_window: store-transfer-649
+    budget_binding_migration_from_sha256: 75ba40e13e13f8f70ec558a898e9d2d5278f3c5aa16cea0c8da9acc0b87bcbf7
+    named_escalation_role_limits:
+      merged_vlm: 6
+      sam_concept: 4
     path: ./runs/claude-provider/store-transfer-649.sqlite3
     max_successful_calls: 5000
     # Decision 658: every ceiling is finite in a named window and every profile that shares this
@@ -44,8 +48,7 @@ claude:
       audit: 0
       verification: 5
       reader: 5000
-  # A named reader window cannot host the escalation budget (decision 658), so the base's planner
-  # escalation (decision 236) is off while this overlay is applied.
+  # Decision 669 binds the shared escalation ceilings. The reader overlay leaves escalation off.
   escalation:
     enabled: false
     roles:

@@ -56,7 +56,7 @@ def test_index_stamps_exact_source_record_without_changing_payload(project_root,
     assert len(configured.judge.calls) == 1
 
 
-def test_distinct_664_reader_can_use_store_stamped_in_649(project_root, project_tmp):
+def test_migrated_649_reader_can_use_store_stamped_before_cutover(project_root, project_tmp):
     from image_correction.claude_call_ledger import ClaudeCallLedger, store_transfer_window_check
     from image_correction.config import (
         ImageReaderSettings,
@@ -71,11 +71,18 @@ def test_distinct_664_reader_can_use_store_stamped_in_649(project_root, project_
     )
     from tests.support.store_transfer import LabelledStoreReader
     from tests.unit.claude_fixtures import paths, reserve_evaluation
-    from tests.unit.test_claude_window_escalation import WINDOW
+    from tests.unit.test_claude_window_escalation import (
+        ESCALATION_LIMITS,
+        SOURCE,
+        legacy_budget_sha,
+    )
     from tests.unit.test_demo_overlay_655 import _composed
 
     project_paths = paths(project_tmp)
     raw = _composed("r3-gen-8gb")
+    ledger_raw = raw["claude"]["ledger"]
+    ledger_raw.pop(ESCALATION_LIMITS, None)
+    ledger_raw.pop(SOURCE, None)
     old = RuntimeSettings.model_validate(raw)
     assert old.claude is not None and old.knowledge is not None
     assert old.claude.ledger.reader_window == "store-transfer-649"
@@ -109,18 +116,13 @@ def test_distinct_664_reader_can_use_store_stamped_in_649(project_root, project_
         remaining_seconds=lambda: 30.0,
         cancelled=lambda: False,
     )
-    raw["claude"]["ledger"].update(
-        path=f"runs/{WINDOW}.sqlite3",
-        reader_window=WINDOW,
-        max_successful_calls=13,
-        named_escalation_role_limits={"merged_vlm": 6, "sam_concept": 4},
-    )
-    raw["claude"]["ledger"]["role_limits"]["reader"] = 3
+    ledger_raw[ESCALATION_LIMITS] = {"merged_vlm": 6, "sam_concept": 4}
+    ledger_raw[SOURCE] = legacy_budget_sha(ledger_raw)
     consumer = RuntimeSettings.model_validate(raw)
     assert consumer.claude is not None
     resolved = ResolvedRuntimeSettings(consumer, project_paths, {}, {}, {})
-    configured = configured_store_transfer_reader(resolved)
     new_ledger = ClaudeCallLedger(project_paths, consumer.claude.ledger)
+    configured = configured_store_transfer_reader(resolved)
     check = store_transfer_window_check(resolved)
     assert check is not None
     check()
@@ -135,8 +137,9 @@ def test_distinct_664_reader_can_use_store_stamped_in_649(project_root, project_
     new_ledger.dispatch(slot)
     new_ledger.settle(slot, "succeeded")
     assert len(labelled.calls) == 1
-    assert old_ledger.counts() == new_ledger.counts()
-    assert old_ledger.call_limits("consumer-reader") is None
+    assert new_ledger.counts()["successful"] == 2
+    assert new_ledger.call_limits("index-reader") is not None
+    assert new_ledger.call_limits("consumer-reader") is not None
 
 
 @pytest.mark.asyncio
