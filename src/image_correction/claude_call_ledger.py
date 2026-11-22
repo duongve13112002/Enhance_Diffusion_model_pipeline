@@ -1364,10 +1364,21 @@ def _evaluation_admits(
     connection: SqliteConnection, settings: ClaudeLedgerSettings, role: ClaudeCallRole, weight: int
 ) -> bool:
     rows = connection.execute(_EVALUATION_COUNTERS).fetchall()
-    states = (*_SPEND_STATES, "api_error") if settings.reader_window is not None else _SPEND_STATES
-    spent = sum(int(n) for _, state, n in rows if state in states)
+
+    def spends(stored_role: str, state: str) -> bool:
+        # A named reader window also counts the reader's own ``api_error`` rows (decision 589);
+        # every other role counts the protocol spend states, as in an unnamed ledger (decision 658).
+        if state in _SPEND_STATES:
+            return True
+        return (
+            state == "api_error" and settings.reader_window is not None and stored_role == "reader"
+        )
+
+    spent = sum(int(n) for stored_role, state, n in rows if spends(stored_role, state))
     role_spent = sum(
-        int(n) for stored_role, state, n in rows if state in states and stored_role == role
+        int(n)
+        for stored_role, state, n in rows
+        if stored_role == role and spends(stored_role, state)
     )
     errors_held = sum(state in _ERROR_HELD_STATES for _, state, _ in rows)
     return (

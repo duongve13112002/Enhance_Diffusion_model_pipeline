@@ -367,7 +367,8 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
     max_successful_calls: CallLimit
     max_api_errors: StrictInt = Field(ge=1)
     role_limits: ClaudeRoleLimits
-    # An explicit name binds the dedicated reader grant to its ledger filename and budget hash.
+    # An explicit name binds the window (the store-transfer reader's grant and any other enabled
+    # evaluation role, decision 658) to its ledger filename and budget hash.
     reader_window: StrictStr | None = Field(default=None, exclude_if=lambda value: value is None)
     # Length of the rolling "per day" escalation window (seconds); operational, so it is not
     # part of the ledger budget hash and an existing ledger keeps opening. The cutoff is the float
@@ -1053,11 +1054,21 @@ class ClaudeSettings(ClaudeConfigModel):
                 "claude.roles.reader.enabled exactly when claude.ledger.role_limits.reader is not 0"
             )
         active = any(self.roles.allows(role) for role in CLAUDE_ROLES) or escalation.enabled
-        if self.ledger.reader_window is not None and (
-            escalation.enabled
-            or any(self.roles.allows(role) for role in CLAUDE_ROLES if role != "reader")
-        ):
-            raise ValueError("claude.ledger.reader_window is dedicated to the reader role")
+        if self.ledger.reader_window is not None:
+            # Decision 658: a named window hosts every enabled evaluation role, each under its own
+            # finite ceiling (a call counts against that ceiling and the window total). The
+            # escalation budget (job, day and USD caps) is a different regime and stays out.
+            if escalation.enabled:
+                raise ValueError(
+                    "claude.ledger.reader_window cannot host the escalation budget "
+                    "(claude.escalation.enabled)"
+                )
+            for role in CLAUDE_ROLES:
+                if self.roles.allows(role) and getattr(self.ledger.role_limits, role) is None:
+                    raise ValueError(
+                        f"claude.ledger.role_limits.{role} must be a finite ceiling while "
+                        f"claude.ledger.reader_window hosts the {role} role"
+                    )
         if active and not self.enabled:
             raise ValueError("Claude roles require claude.enabled")
         if self.enabled and not active:
