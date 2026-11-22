@@ -171,3 +171,66 @@ Written by the worker's PreCompact hook (mechanical); the sections above stay au
   - `... 30 more lines`
 - last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/src/image_correction/count_source_counter.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/src/image_correction/count_route_reading.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/src/image_correction/count_qualification.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/src/image_correction/config.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/src/image_correction/concept_provider_clients.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/configs/overlays/gemini-edit-vlm.example.yaml`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/prompts/README.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/configs/README.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/tests/unit/test_vlm_gaps_1b_concept_composition.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/vsplit/run_mutants.py`
 - last assistant text: Still waiting on the run.
+
+## Review (Sonnet)
+
+Step 0 plan (read-only reviewer, decision 112 single pass, R-261):
+1. Read `git diff 39b9f2f8 66c1a7ab` for config.py / qwen_client / count_* and sweep every count/concept client selection site; probe checks 1-3 in scratch `.tmp/vsplitrev/`.
+2. Recompute repin_638 digests and one demo-profile pin from base bytes; grep `src/`, `scripts/`, `tools/` for other writers of a `verification:` block.
+3. Run the focused suites once through test_slot (`-n 2`), at most 3 mutants on the riskiest lines; append findings, coverage table, verdict; remove scratch.
+
+Reviewer: Sonnet 5.5 (claude-sonnet-5-5), effort not set by me. Diff reviewed: `git diff 39b9f2f8 66c1a7ab` (worktree HEAD = 66c1a7ab, `git status` clean except the untracked scratch test file noted below).
+
+### Findings
+
+No P0, P1 or P2 finding. Three P3 (nonblocking):
+
+- **P3-1 (reasoned): stale test docstring.** `tests/unit/test_edit_window_profiles.py:49` still says "A Claude verifier has no local VLM for method B's English-concept call (G2k)". After decision 659 a Claude verifier keeps the local VLM through `count_verification.local_vlm`; the helper sets `local_vlm = None` only because it drops method B. Fix: reword the sentence. The task file (round 1 "Known follow-ups") already lists it as obsolete.
+- **P3-2 (reasoned): positional text splice in both Vast renderers.** `vast_host.py:1655-1659` and `vast_remote.py:1595-1599` call `_replace_block_values(text, "\n  local_vlm:", "\n  sam:", {"model_id": ...}, "    ")`. `_replace_block_values` (`vast_host.py:1539-1557`) takes the first `"\n  sam:"` anywhere after the start. A base profile with `local_vlm` declared after `sam:` or with no `sam:` after it would splice a wrong span; a base with no `local_vlm` fails closed with `VastHostError("profile block '\\n  local_vlm:' was not found")`. Only `configs/dev.yaml` is a base today (`vast_flow_profile.py:1768`; every committed profile that carries `local_vlm` lists it before `sam:`, measured by grep), so nothing is wrong now; there is no test for a base without the block or with another order. Fix (optional): end the span at the next top-level key at the same indent, or add one refusal test.
+- **P3-3 (reasoned): scratch file left in the tree.** `tests/unit/test_zz_measure_659.py` is untracked (the worker says it cannot delete it). The PM should delete it before commit. Not touched by me.
+
+Observation, not a defect (matches the accepted Step 0 Q1): under a cloud verifier with route `vlm` + `use: qualify_only`, the COUNT rows read inside the verdict call are the cloud verifier's reading; they never attest (`candidate_coordinator.py:2146`, `_verifier_checks_attest`, and the attesting `vlm` route stays refused for a cloud verifier, `config.py:13015-13026` untouched). "Counting stays local" is therefore true for the SAM concept translation and a `vlm` SOURCE counter only. Any report must say so (648).
+
+### Probes (reproduced; scratch `.tmp/vsplitrev/`, removed)
+
+1. `probe1.py` (real `RuntimeSettings` from `dev` + arm overlay with `verification.provider_id: claude`, attesting `[local, claude]`, `local_vlm.timeout_seconds: 45.5`; supervisor pool and client builder replaced by labelled doubles; `claude_stage_client_from_settings` and `cloud_concept_client_factory` replaced by functions that record and raise; `anthropic` and `google.genai` set to `None` in `sys.modules` after the imports): `sam_concept_client(resolved)()` built one stage-`verification` config, `expected_model qwen35-2b`, `timeout_seconds 45.5` (verification deadline is 120.0), pool stopped once; `CLOUD CALLS: []`. `_translator_identity` and `sam_translator_identity` return provider `local`, model `qwen35-2b`. The `vlm` source counter variant of the same shape is refused by decision 317(3) (source counter must differ from route `vlm`): not reachable under a `vlm` route, covered by the author's test with a different route.
+2. `probe2.py` refusal matrix on the verified shape (all `ValidationError`, first error shown): `local_vlm` missing or `null` with concept local -> "count_verification.local_vlm belongs exactly to a local sam concept provider or a vlm source counter"; string/list instead of a mapping -> `model_type`; `timeout_seconds` "120" or `true` -> `float_type`, `0.0` -> `greater_than`, NaN -> `finite_number`, 121.0 or `vision.request_timeout_seconds` lowered to 100 -> "cannot exceed vision.request_timeout_seconds"; `provider_id` `claude` -> "must be local"; `5` -> `vlm_provider_unknown`; missing -> `missing`; `model_id` list -> `string_type`, other approved id -> "must be an approved VLM id", uppercase -> `string_pattern_mismatch`; extra key -> `extra_forbidden`; present with a `claude` concept provider -> the "belongs exactly" refusal. Integer `120` loads (the type is `StrictFloat`, as in the other deadline fields; not a defect).
+3. Attestation (decision 537): the diff touches no line of `_validate_attesting_providers`, `verification.attesting_providers`, or the listing checks at `config.py:13073` and `13115-13117`; `probe2.py` shows a Claude verifier with attesting `[local]` still loads (an unlisted provider makes no attesting call, as before).
+4. Digests: `probe3.py` strips `count_verification.local_vlm` from the CURRENT identity payload and hashes it; against the BASE fixture's (`git show 39b9f2f8:tests/fixtures/repin_638.json`) `new` digest it reproduced 18 of 18 profile rows (9 profiles x A1/A2), each of which carries the block. This is a different route than the worker's (they reproduced `old`); both agree. Demo pins: `git show 39b9f2f8:configs/evaluation/r3-gen-8gb.example.yaml | sha256sum` = `f5cf2075...` (the old pin); the worktree file = `1461731c...` (the new pin); the correction profile `702f4239...` -> `0f433159...`, both equal.
+5. Writers: `grep` over `src`, `scripts`, `tools` for `_replace_block_values`, `verification:` text splices and `concept_provider_id` assignment finds only `vast_host.py:1652` and `vast_remote.py:1592` (both now also rewrite `local_vlm.model_id`), plus `vast_flow_profile.py` which merges overlays into the already-rendered text. Nothing else emits `count_verification`. The 12 committed profiles that carry `local_vlm` all also carry a `vlm:` block (needed by `role_settings`, `vlm_selection.py:439-441`; measured by grep).
+6. Mutants (3, scratch `src` copies; `probe4.py` imports no test module because `test_claude_escalation.py` asserts the import origin at import time, so the tracked tests cannot run on a scratch `src`): M1 presence rule weakened to "required when used" only -> the unused-block profile (`qwen-image-2-1.example` plus `local_vlm`) LOADS (killed: baseline refuses); M2 provider check disabled -> `provider_id: claude` LOADS (killed); M3 explicit deadline ignored -> counter client deadline 120.0 instead of 45.5 (killed). Baseline gave REFUSED, REFUSED, 45.5.
+
+Tests: ONE command through `test_slot.py`, `-n 2`, `-p no:cacheprovider`, basetemp under `.tmp/vsplitrev/bt`, `PYTHONPATH` = worktree `src`: `test_count_local_vlm`, `test_count_routes`, `test_count_attestation`, `test_sam_count_route`, `test_vlm_gaps_1b_{cloud_route,concept_clients,concept_composition,config,gemini_verifiers}`, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`, `test_repin_638`, `test_demo_overlay_655`, `test_attest_listing_paths`, `test_edit_window_profiles`, `test_call_limit_null`: **1 failed, 1534 passed, 5 skipped in 395 s**. The one failure, `test_edit_window_profiles.py::test_the_attest_different_model_overlay_loads_and_changes_only_the_trust_scope`, asserts the overlay file `edit-attest-different-model.example.yaml` holds only `verification.independence_scope`; that file is not in the diff (`git diff --stat 39b9f2f8 66c1a7ab` lists no overlay of that name), so it fails on the base too (consistent with the worker's class-d list; I did not run the base). I did not rerun the 164-file importer set the worker ran (`not_run`, reason: their result is recorded and my probes target the changed lines; no new evidence expected). Ruff/mypy: `not_run` (author ran them once; no reviewer suspicion).
+
+### Class sweep: every site that selects a client for counting or concept translation
+
+| file:line | selects | reads |
+|---|---|---|
+| `count_source_counter.py:905-945` `counter_client_context` | local VLM client (managed pool or external) | `count_verification.local_vlm.timeout_seconds` only; the model is the vision connection alias; `ValueError` when the block is absent |
+| `count_source_counter.py:948-969` `sam_concept_client` | local (`counter_client_context`) or cloud factory | `count_verification.sam.concept_provider_id` |
+| `count_source_counter.py:972-987` `source_counter_from_settings` | `VlmSourceCounter(counter_client_context)` for kind `vlm` | `source_counter_identity` (route/source fields) |
+| `correction_production.py:750`, `correction_review_operator.py:389` | callers of `sam_concept_client` | `sam.concept_provider_id`, `sam.concept_timeout_seconds` |
+| `correction_production.py:775` | caller of `source_counter_from_settings` | route fields |
+| `scripts/count_verifier_qualification.py:228-238` | `counter_client_context` or cloud factory | `_cloud_concept_provider(resolved)` |
+| `count_qualification.py:1887-1911` `_translator_identity` | identity bytes of the local translator | `count_verification.local_vlm` provider/model (key `"verification"` kept) |
+| `count_qualification.py:3138-3162` `bind_concept_client` | checks the client type matches `sam.concept_provider_id` | `sam.concept_provider_id` |
+| `qwen_client.py:1639-1645`, `1789`, `ManagedQwenClientPool.session` | deadline of a stage-`verification` client | explicit `timeout_seconds` when passed, else `verification.timeout_seconds` (verdict callers: `visual_composition.py:1032-1040`, `generation_pipeline_runtime.py:1790-1795`, both verdict-only and still guarded by `verification.provider_id`) |
+
+No count or concept path reads `verification.provider_id`, `model_id` or `timeout_seconds` any more (grep `settings.verification` in the count/sam/concept/qwen_client modules: only `claude_count_route.py:137`, `gemini_count_route.py:125,131` (`independence_scope`, `max_prompt_bytes`, shared cloud bounds, as in Step 0) and `count_qualification.py:2128` `vlm_route_identity` (in-verdict reading)).
+
+### Coverage table
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Cloud verifier: count/concept resolve to `local_vlm`, no cloud call | clean (probe1: deadline 45.5 vs 120, model `qwen35-2b`, 0 cloud calls) |
+| 2 | Refusals at load with a clear code | clean (probe2: 20 cases, each refused with its own message; int `120` accepted by design) |
+| 3 | `attesting_providers` (537) unchanged | clean (no touched line; probe2) |
+| 4 | Re-pins recomputed from base bytes | clean (18/18 `repin_638` rows from the base `new`; two demo pins from base bytes) |
+| 5 | Other `verification:` writers | clean beyond `vast_host.py`/`vast_remote.py` (P3-2 brittleness only) |
+| 6 | Mutants | 3 of 3 killed (probe4); tracked tests not run on scratch (origin assertion) |
+| class sweep | client selection sites | complete (table above) |
+| tests | 17 files, 1 pre-existing failure | see above |
+
+Verdict: **ACCEPT** (P3-1, P3-2, P3-3 are nonblocking; P3-3 should be done by the PM before commit).
+
+Scratch `.tmp/vsplitrev/` removed; no child process started (every pytest ended before reporting).
