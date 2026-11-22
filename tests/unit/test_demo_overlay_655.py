@@ -104,6 +104,19 @@ def test_the_overlay_composes_on_each_8gb_profile_with_the_649_window(name: str)
     assert not any(role.enabled for role in (claude.roles.audit, claude.roles.verification))
 
 
+def test_every_named_window_overlay_declares_the_same_role_limits() -> None:
+    names = ("demo-8gb-store-reader", "vast-edit", "vast-generation", "vast-knowledge-service")
+    limits = [
+        _load(ROOT / f"configs/overlays/{name}.yaml")["claude"]["ledger"]["role_limits"]
+        for name in names
+    ]
+
+    # The budget hash binds role_limits: profiles that enable different roles open one window only
+    # when they say the same (decision 658).
+    assert all(item == limits[0] for item in limits)
+    assert limits[0] == {"planner": 0, "audit": 0, "verification": 5, "reader": 5000}
+
+
 @pytest.mark.parametrize("name", sorted(BASES))
 def test_the_window_matches_the_vast_overlays_and_the_predicate_follows_the_reader(
     name: str,

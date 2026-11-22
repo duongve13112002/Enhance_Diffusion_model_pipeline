@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -9,7 +10,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from hypothesis import HealthCheck, given
+from hypothesis import HealthCheck, assume, given
 from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
@@ -21,13 +22,16 @@ from image_correction.claude_call_ledger import (
     StoreTransferWindowError,
     require_store_transfer_window,
 )
+from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_settings import ClaudeLedgerSettings, ClaudeSettings
 from image_correction.claude_usd_budget import ClaudeUsdCall
 from tests.unit.claude_fixtures import (
     USD_CALL,
+    client,
     evaluation_usd_budget,
     paths,
     profile,
+    request,
     reserve_evaluation,
 )
 
@@ -133,22 +137,31 @@ def test_a_planner_fallback_with_a_null_ceiling_is_refused_in_a_named_window() -
         ClaudeSettings.model_validate(window_profile(**options))
 
 
-def test_a_role_that_is_off_has_a_zero_ceiling_in_a_named_window() -> None:
-    claude = ClaudeSettings.model_validate(window_profile())
+@pytest.mark.parametrize("role", ["verification", "planner", "audit"])
+@pytest.mark.parametrize("ceiling", [0, 3, 5000])
+def test_a_role_that_is_off_may_carry_zero_or_a_finite_ceiling_in_a_named_window(
+    role: Any, ceiling: int
+) -> None:
+    options: dict[str, Any] = {role: ceiling, "on": ("reader",)}
 
-    limits = claude.ledger.role_limits
-    assert (limits.planner, limits.audit) == (0, 0) and not claude.roles.audit.enabled
+    claude = ClaudeSettings.model_validate(window_profile(**options))
+
+    assert getattr(claude.ledger.role_limits, role) == ceiling
+    assert not claude.roles.allows(role)
 
 
 @pytest.mark.parametrize("role", ["verification", "planner", "audit"])
-@pytest.mark.parametrize("ceiling", [None, 3])
-def test_a_role_that_is_off_needs_a_zero_ceiling_in_a_named_window(
-    role: str, ceiling: int | None
-) -> None:
-    options: dict[str, Any] = {role: ceiling, "total": None, "on": ("reader",)}
+def test_a_role_that_is_off_with_a_null_ceiling_is_refused_in_a_named_window(role: str) -> None:
+    options: dict[str, Any] = {role: None, "total": None, "on": ("reader",)}
 
-    with pytest.raises(ValidationError, match=rf"role_limits\.{role} must be 0"):
+    with pytest.raises(ValidationError, match=rf"role_limits\.{role} must be a finite ceiling"):
         ClaudeSettings.model_validate(window_profile(**options))
+
+
+def test_the_reader_ceiling_is_finite_and_not_zero_in_a_named_window() -> None:
+    for reader in (None, 0):
+        with pytest.raises(ValidationError):
+            ClaudeSettings.model_validate(window_profile(reader=reader, total=None))
 
 
 @pytest.mark.parametrize("role", ["verification", "planner", "audit"])
@@ -393,3 +406,135 @@ def test_property_no_role_and_no_window_exceeds_its_limit(
             spent[role] += 1
         assert sum(spent.values()) <= WINDOW_TOTAL
         assert all(spent[name] <= ROLE_LIMITS[name] for name in ROLE_LIMITS)
+
+
+SHARED_LIMITS = {"planner": 0, "audit": 0, "verification": 5, "reader": 5000}
+SRC = Path(__file__).resolve().parents[2] / "src/image_correction"
+
+
+def shared_profile(*, on: tuple[str, ...], **limits: Any) -> dict[str, Any]:
+    """One sharer of the window: the committed ceilings, its own enabled roles."""
+
+    options: dict[str, Any] = {**SHARED_LIMITS, **limits}
+    return window_profile(**options, on=on)
+
+
+def _row_count(store: ClaudeCallLedger) -> int:
+    with closing(sqlite3.connect(store._path)) as connection:
+        return int(
+            connection.execute("SELECT COUNT(*) FROM claude_call_reservations").fetchone()[0]
+        )
+
+
+def test_profiles_with_different_enabled_roles_and_the_same_ceilings_share_one_window(
+    tmp_path: Path,
+) -> None:
+    reader_only = ClaudeSettings.model_validate(shared_profile(on=("reader",)))
+    verified = ClaudeSettings.model_validate(shared_profile(on=("reader", "verification")))
+    assert not reader_only.roles.verification.enabled and verified.roles.verification.enabled
+
+    first = ClaudeCallLedger(paths(tmp_path), reader_only.ledger)
+    second = ClaudeCallLedger(paths(tmp_path), verified.ledger)  # the same file, the same hash
+
+    spend(first, "reader-0", "reader")
+    spend(second, "verify-0", "verification")
+    assert first.counts()["successful"] == second.counts()["successful"] == 2
+    require_store_transfer_window(paths(tmp_path), reader_only.ledger, attempts=1)
+    require_store_transfer_window(paths(tmp_path), verified.ledger, attempts=1)
+
+
+async def test_each_sharer_admits_only_its_own_enabled_roles_through_the_client(
+    tmp_path: Path,
+) -> None:
+    reader_only = ClaudeSettings.model_validate(shared_profile(on=("reader",)))
+    verified = ClaudeSettings.model_validate(shared_profile(on=("reader", "verification")))
+    off_client, off_ledger, off_factory = client(tmp_path, configured=reader_only)
+    on_client, on_ledger, on_factory = client(tmp_path, configured=verified)
+
+    # The role that is off carries the shared finite ceiling 5, so only the client gate refuses it:
+    # before any reservation, so no ledger row and no SDK client.
+    with pytest.raises(ClaudeSetupError, match="not admitted by the profile"):
+        await off_client.complete(request(role="verification", call_id="off-role"), dict)
+    assert off_ledger.counts()["successful"] == 0 and not off_factory.calls
+    assert _row_count(off_ledger) == 0
+
+    await on_client.complete(request(role="verification", call_id="on-role"), dict)
+    assert on_ledger.counts()["successful"] == 1 and len(on_factory.client.calls) == 1
+    # Both sharers see the same window: the other profile's call is in the shared count.
+    assert off_ledger.counts()["successful"] == 1
+    assert _row_count(off_ledger) == 1
+
+
+@pytest.mark.parametrize("role", ["planner", "audit", "verification", "reader"])
+def test_a_sharer_with_another_ceiling_is_refused_by_the_window_hash(
+    tmp_path: Path, role: str
+) -> None:
+    # No finite window total, so a ceiling above 5000 still fits (the total is hashed as well).
+    base = ClaudeSettings.model_validate(shared_profile(on=("reader", "verification"), total=None))
+    other = ClaudeSettings.model_validate(
+        shared_profile(on=("reader", "verification"), total=None, **{role: SHARED_LIMITS[role] + 1})
+    )
+    ClaudeCallLedger(paths(tmp_path), base.ledger)
+
+    with pytest.raises(ClaudeLedgerError):
+        ClaudeCallLedger(paths(tmp_path), other.ledger)
+    with pytest.raises(StoreTransferWindowError) as unreadable:
+        require_store_transfer_window(paths(tmp_path), other.ledger, attempts=1)
+    assert unreadable.value.code == "store_transfer_window_unreadable"
+    require_store_transfer_window(paths(tmp_path), base.ledger, attempts=1)
+
+
+def test_the_window_total_bounds_the_sum_of_the_finite_ceilings() -> None:
+    claude = ClaudeSettings.model_validate(
+        shared_profile(on=("reader", "verification"), total=None)
+    )
+    limits = claude.ledger.role_limits
+
+    # An explicit null total stays allowed; the spend is then bounded by the sum of the ceilings.
+    assert claude.ledger.max_successful_calls is None
+    assert sum(getattr(limits, role) for role in SHARED_LIMITS) == 5005
+
+
+def test_the_client_is_the_only_reserve_path_of_the_claude_ledger() -> None:
+    callers = set()
+    for path in sorted(SRC.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if path.name == "claude_call_ledger.py" or "ClaudeCallLedger" not in text:
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr in {"reserve", "reserve_escalation"}
+                and "ledger" in ast.unparse(node.value)
+            ):
+                callers.add((path.name, node.attr))
+    # The ledger's own ceilings no longer refuse a role that is off with a finite ceiling, so the
+    # role gate of the client (``prepare``) must stay the only way to reserve a call.
+    assert callers == {("claude_client.py", "reserve"), ("claude_client.py", "reserve_escalation")}
+
+
+@given(
+    st.sampled_from(["verification", "planner", "audit"]),
+    st.sampled_from([None, 0, 1, 5, 5000]),
+    st.booleans(),
+    st.booleans(),
+)
+@hypothesis_settings(max_examples=60, derandomize=True)
+def test_property_a_named_window_needs_finite_ceilings_and_a_non_zero_enabled_one(
+    role: str, ceiling: int | None, enabled: bool, named: bool
+) -> None:
+    assume(named or enabled)  # a profile with no enabled role at all is a different refusal
+    on = ("reader", role) if enabled else ("reader",)
+    options: dict[str, Any] = {role: ceiling, "total": None, "on": on}
+    value = window_profile(**options)
+    if not named:
+        del value["ledger"]["reader_window"]
+        value["ledger"]["role_limits"]["reader"] = 0
+        value["roles"]["reader"]["enabled"] = False
+    valid = not (ceiling == 0 and enabled) and not (ceiling is None and named)
+
+    if valid:
+        ClaudeSettings.model_validate(value)
+    else:
+        with pytest.raises(ValidationError):
+            ClaudeSettings.model_validate(value)
