@@ -3392,6 +3392,22 @@ def test_b3_declared_null_correction_sam_startup_budget_composes(root: Path, set
 
 
 @pytest.mark.parametrize("service", driver.SERVICES)
+def test_b3_a_profile_without_its_paths_block_is_refused(
+    root: Path, settings: Any, service: str
+) -> None:
+    # The premise of the former "omitted paths use common defaults" test, inverted by cd343b60
+    # (decisions 628-633): the block is required, so an omission is refused, never defaulted.
+    path = root / settings.profile_paths[service]
+    assert driver.load_launcher_profiles(settings, root)[service]  # the control composes
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    del raw["paths"]
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    # The loader redacts the validation detail, so the control above pins the cause.
+    with pytest.raises(ValueError, match="did not pass validation"):
+        driver.load_launcher_profiles(settings, root)
+
+
+@pytest.mark.parametrize("service", driver.SERVICES)
 def test_b3_explicit_paths_use_the_owned_scratch_root(
     root: Path, settings: Any, service: str
 ) -> None:

@@ -97,9 +97,11 @@ from image_correction.concept_selection_schema import (
     parse_record,
 )
 from image_correction.config import (
+    REFERENCES_TRANSFER_READER_OFF,
     GenerationOutputSizeSettings,
     GenerationReferenceSendSettings,
     load_runtime_settings,
+    references_without_store_reader,
 )
 from image_correction.gemini_vlm_manifest import load_gemini_job_manifest
 from image_correction.gemini_vlm_settings import GeminiVlmError
@@ -877,16 +879,17 @@ def check_references(
         isinstance(item, Mapping) and item.get("outcome") == "dropped_unsafe_transfer_text"
         for item in detail.get("dropped", ())
     )
+    if unsafe_transfer and transfer_reader_mode != "judge":
+        # Without a judge reader no store receipt is current, so every store reference is
+        # dropped (usually `sent == 0`, so this runs before the count branch): a profile that
+        # cannot keep approved references is refused with its own code, not `references_zero`.
+        raise _CheckError(
+            REFERENCES_TRANSFER_READER_OFF,
+            transfer_reader_mode=transfer_reader_mode,
+            **detail,
+        )
     # Allowlist: only a positive integer count is "sent"; a missing or odd count is not.
     if type(sent) is int and sent > 0:
-        if unsafe_transfer and transfer_reader_mode != "judge":
-            # Without a judge reader no store receipt is current, so every store reference is
-            # dropped: a profile that cannot keep approved references is refused, not passed.
-            raise _CheckError(
-                "references_transfer_reader_off",
-                transfer_reader_mode=transfer_reader_mode,
-                **detail,
-            )
         return detail
     # No reason is looked up for a count that is not exactly 0, so an odd count can never pass.
     record = _need_type(job, dict, "record")
@@ -2181,6 +2184,10 @@ def load_profile(root: Path, profile: str) -> tuple[ProfileView, Any]:
         resolved = load_runtime_settings(path, root)
     except Exception as error:  # any load failure makes the gate unusable
         raise ToolError("profile_unreadable") from error
+    if references_without_store_reader(resolved.settings):
+        # Decision 653: a profile that cannot keep an approved reference is refused up front, on
+        # the edit and the generation path alike, before any job record is read.
+        raise ToolError(REFERENCES_TRANSFER_READER_OFF)
     verification = resolved.settings.verification
     digest = hashlib.sha256(read_bounded(path, PROFILE_READ_LIMIT)).hexdigest()
     view = ProfileView(

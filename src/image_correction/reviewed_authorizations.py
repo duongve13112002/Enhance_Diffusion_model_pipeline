@@ -106,6 +106,7 @@ from image_correction.placement_authority import (
     plan_edit_facts,
     plan_sha256_of,
 )
+from image_correction.model_text_contract import StoreTransferSetupError
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_bundles import _digest as reference_bundle_digest
 from image_correction.reference_pipeline import (
@@ -154,6 +155,11 @@ class DestinationDispatchAdmission:
 
 class ReviewedAuthorizationError(RuntimeError):
     """A trusted authorization is stale, mismatched, or cannot be reconstructed."""
+
+
+# Protocol-bound: the named refusal when a frozen bundle's store receipts do not match the
+# configured reader (reader off, or a re-stamped store); not a generic binding failure.
+STORE_TRANSFER_STALE = "store transfer reader policy is stale: explicit re-stamp required"
 
 
 @dataclass(frozen=True, slots=True)
@@ -2185,6 +2191,8 @@ class ReviewedExecutionRegistry:
                 if isinstance(request, CorrectionRequestV06)
                 else bind_schema_05_request(request)
             )
+        except StoreTransferSetupError as error:
+            raise ReviewedAuthorizationError(STORE_TRANSFER_STALE) from error
         except ValueError as error:
             raise ReviewedAuthorizationError(
                 "authorization request assets binding changed"
@@ -2342,6 +2350,8 @@ class ReviewedExecutionRegistry:
                     evaluated_at=self._now(),
                     transfer_reader_policy=_configured_transfer_policy(self._resolved),
                 )
+        except StoreTransferSetupError as error:
+            raise ReviewedAuthorizationError(STORE_TRANSFER_STALE) from error
         except (TypeError, ValueError) as error:
             raise ReviewedAuthorizationError("stored request/review binding changed") from error
         binding.update(
@@ -2545,6 +2555,8 @@ class ReviewedExecutionRegistry:
             # ledger and prompt; the route reads it only through ``edit_rewrite``.
             result["edit_rewrite"] = bundle.edit_rewrite
             return result
+        except StoreTransferSetupError as error:
+            raise ReviewedAuthorizationError(STORE_TRANSFER_STALE) from error
         except (KeyError, TypeError, ValueError, RecursionError) as error:
             raise ReviewedAuthorizationError("planning review evidence is invalid") from error
 

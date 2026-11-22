@@ -1410,7 +1410,9 @@ def require_store_transfer_window(
             ClaudeCallLedger._check_rows(connection)
             if not _evaluation_admits(connection, settings, "reader", attempts):
                 raise StoreTransferWindowError("store_transfer_window_spent")
-    except (OSError, ClaudeLedgerError, driver.Error) as error:
+    except (OSError, ClaudeLedgerError, driver.Error, ValueError, TypeError, KeyError) as error:
+        # A malformed stored row (a counter or metadata value that does not parse) is as
+        # unreadable as a driver error: callers catch only the named window error.
         raise StoreTransferWindowError("store_transfer_window_unreadable") from error
 
 

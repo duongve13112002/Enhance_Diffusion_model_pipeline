@@ -27,7 +27,13 @@ from image_correction.wait_limits import bounded_wait
 
 from . import model_artifacts
 from .claude_call_ledger import StoreTransferWindowError, store_transfer_window_check
-from .config import ConfigurationError, ResolvedRuntimeSettings, load_runtime_settings
+from .config import (
+    REFERENCES_TRANSFER_READER_OFF,
+    ConfigurationError,
+    ResolvedRuntimeSettings,
+    load_runtime_settings,
+    references_without_store_reader,
+)
 from .gpu_lease import (
     DEFAULT_LEASE_LABEL,
     GpuLeaseConflictError,
@@ -599,6 +605,17 @@ def _check_runtime_profiles(
             continue
         resolved_all.append(resolved)
         results.append(CheckResult(label, "pass", "loaded and validated"))
+        if references_without_store_reader(resolved.settings):
+            results.append(
+                _fail(
+                    label,
+                    REFERENCES_TRANSFER_READER_OFF,
+                    "automatic references with the consumer reader not judge drop every store "
+                    "reference (no receipt can be current); set "
+                    "requirement_planner.language_fields.model_text_reader to a judge or turn "
+                    "the automatic references off",
+                )
+            )
         window_check = store_transfer_window_check(resolved)
         if window_check is not None:
             try:

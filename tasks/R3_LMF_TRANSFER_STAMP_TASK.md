@@ -562,6 +562,65 @@ Runtime literal classification: keys, existing role/provider/mode identifiers, S
 - The 100 nodes of `.tmp/lmf649/delta-failures.md` were run on base `b729572c` (idle worktree, detached) and on the Turn-3 tree, each with `PYTHONPATH=<worktree>/src`, `-n 2`, through the root `test_slot.py`: base 90 failed / 10 passed, Turn 3 90 failed / 10 passed; head-only failures 0, base-only failures 0. The 10 base passes are exactly the 10 Turn 3 fixed (nine validation-message cases, one finite-cap scan). Result: Turn 3 adds no failure in this set; the 90 are base residuals of the r3-audit-int lineage (concept_qualification 25, fix282_count_reading 19, planner_v7_interactions 15 collection errors, wp8_evaluation 5, others <= 4 each), owned by their tracks (decision 648), not by LMF.
 - Turn 3 ended `TreeError` ("owned tree exit unverified; worktree lease retained for PM"): launcher 23540 and worker 75480 gone; `recover-tree` refuses native rows by design (README "Project admission"); a native recovery path is missing (tooling residual, separate task).
 
+## Fix round 1 2026-11-22
+
+Brief: fix round 1 (decisions 649, 653, 648, 651). R-261. Sources: `.tmp/lmf-review-gemini.md` (G), `.tmp/lmf-review-sonnet.md` (S). Base 584d3031. Git read-only.
+
+### Step 0
+
+Deduplicated findings: **A** (G-F1 P1) the reader-off check sat inside `sent > 0`, so the normal all-dropped case raised `references_zero`. **B** (G-F2 P1 = S-F1 P2) edit profiles never reach `check_references` (`load_profile` reads only `generation_pipeline.retrieval.mode`) and nothing refused them before jobs. **C** (G-F3 P2) `language_fields` None dereference. **D** (S-F2/F5 P3) frozen bundles under `off` and non-driver ledger exceptions surface as generic errors. **E** (S-F6 P3) one `cd343b60`-edited test lost its premise; no missing-`paths` refusal test. **F** (S-F3) zero USD credit, **G** per-job reader call, **H** (S-F4) ceiling per ledger file: investigate and report only.
+
+Root cause: the refusal was a property of one call site (generation retrieval, after `sent > 0`), not of the profile. Bug class: gate coverage by path. Siblings: every consumer of `configured_store_transfer_policy`.
+
+| Run path (consumer) | Gate that now refuses reader `off` |
+|---|---|
+| `auto_reference_execution` (edit allocation), `correction_production`, `correction_review_operator` | `references_without_store_reader` (profile predicate, `config.py`) in `gpu_preflight._check_runtime_profiles` and `preflight_check.load_profile` |
+| `generation_pipeline_runtime` (generation allocation) | same predicate (retrieval `auto`), plus the record-level `check_references` (now before the count branch) |
+| `reviewed_authorizations` (rebinding) | not a run start; a frozen bundle under `off` now raises the named `STORE_TRANSFER_STALE` (3 call sites) |
+| `knowledge_server` (`index=True`) | build refusal `store_transfer_reader_off_or_missing` (unchanged, tested) |
+
+Plan and finish line: one predicate `references_without_store_reader` and code `REFERENCES_TRANSFER_READER_OFF` in `config.py`; two callers; reorder A; D mappings; E test; F test and figure; G and H cited; one test per family (edit, generation, both) per caller; mutants killed; ruff and mypy once.
+
+Finding C is not reproducible: `RequirementPlannerSettings.language_fields` is required (`config.py:5394`, `language_fields: LanguageFieldsSettings`, no default), so a planner block without it fails validation and no `AttributeError` can occur. No dead None check added; `test_a_planner_profile_must_declare_its_language_fields` pins the premise.
+
+### Changes
+
+- `config.py`: `REFERENCES_TRANSFER_READER_OFF`, `references_without_store_reader(settings)` (automatic path = `generation_pipeline.retrieval.mode == auto` or `correction.references.mode == auto`; refused when the planner is absent or its `model_text_reader.mode != judge`). No bundle-server condition: a consumer profile without a local `knowledge` block still receives store entries.
+- `gpu_preflight._check_runtime_profiles`: fail row `references_transfer_reader_off` per profile. `preflight_check.load_profile`: `ToolError("references_transfer_reader_off")` before any job record is read (exit 2 path). `check_references`: the reader-off check runs before the `sent > 0` branch.
+- D: `require_store_transfer_window` also maps `ValueError/TypeError/KeyError` to `store_transfer_window_unreadable`; `reviewed_authorizations` maps `StoreTransferSetupError` to `STORE_TRANSFER_STALE` at the three bind sites. `requirement_runtime.py:395` (constructor call, unguarded) already raises the named `StoreTransferWindowError` with its code: no change.
+- E: `test_b3_a_profile_without_its_paths_block_is_refused` (6 rows; the control composes, then removal is refused; the loader redacts the detail, so the control pins the cause).
+
+### Answers (investigate and report)
+
+- **F:** yes, the 0.0 credit refuses every Haiku call. `evaluate_usd` (`claude_usd_budget.py:294-295`): `month_spend + worst_case > credit` with credit 0.0 gives `usd_hard_cap`; `reserve` reaches it through `_admit_usd`. Preflight `require_store_transfer_window` checks counters only, so it is green while the first reserve refuses (as S said). `test_the_committed_zero_credit_refuses_a_reader_call_and_names_the_window_figure` proves it with the real guard and a labelled call bound. Figure from the overlay's own table (`claude-haiku-5-5` input 0.1, output 0.5 USD/Mtok, `claude.max_output_tokens` 16384, 1 attempt, no US multiplier): worst case about **0.008192 USD per call, 40.96 USD for 5000 calls** (the test measured it with a 1-token input bound; input adds 0.0001 USD per 1000 input tokens per call; the real reader request limit was not verified, so this is an upper bound at the profile's output limit). `pacing: even_daily` also caps one day at `(credit - before) / days_left`, so 5000 calls in one day need about 9 times the figure on 22 Nov, or `pacing: off`. YAML left unchanged for the user (it also needs a `2026-12` key if the run crosses the month: an absent month refuses).
+- **G:** allocation makes no reader call. The allocators take a policy only: `auto_reference_execution.py:148` and `generation_pipeline_runtime.py:1884` pass `configured_store_transfer_policy(...)`, which builds `ModelTextReader(settings, identity, None, envelope)` with no judge (`requirement_runtime.py:867`); certification recomputes frozen receipts (`model_text_contract.py:417-440`, `knowledge_auto_bundles.py:1178-1200`). The Haiku call per job is the planner's own language-field read: `language_fields.model_text_reader` (`mode: required` in both Vast consumer overlays), composed by `configured_model_text_reader` (`requirement_runtime.py:819-840`) and counted per request at `config.py:12474-12480`. It sits inside the 30 s target: measure it on the L40S round (not measured here).
+- **H:** the ceiling is per ledger file. Decision 505 puts all three services of the single-L40S round under one project root, so the three overlays resolve one `runs/claude-provider/store-transfer-649.sqlite3` and share one 5000 ceiling. On separate hosts (CLAUDE.md section 8) each host owns its own ledger (up to 15000 in total); receipts do not name the window (`StoreReaderPolicy`). No change.
+
+### Checks (CPU, labelled doubles; Python 3.12.10, canonical `.venv`; root `test_slot.py`, `-n 2`, foreground)
+
+- Capped selection (reader_off, store_transfer_config, vast_flow_profile, the two B3 path tests, the 9 preflight-importer files, `test_gpu_preflight.py`, `test_tracked_config_sweep.py`): **1148 passed, 1 skipped, 3 failed**, run before the last test-only edits (F test added, `print` replaced by an assertion); the reader_off and config files were rerun after (see below). The 3 failures are in files this round did not edit: `test_tracked_config_sweep.py::test_no_test_reads_the_configs_directory_unregistered` (listed base residual; offenders `test_count_noun_quote_637.py`, `test_vllm_local_schema_guard.py`) and two in `test_vlm_diagnostic_config.py` (`test_every_tracked_runtime_profile_declares_the_key` on `lmf1-experiment.example.yaml`, which is not a runtime profile; `test_enabled_block_requires_the_vision_profile` hits `service_profile` required by `cd343b60`). The two `test_vlm_diagnostic_config` rows were not in the PM's 100-node set; a base run was not possible (`git archive` is blocked for workers), so they are unattributed: the PM runs them on base.
+- Mutants (scratch trees `.tmp/fixlmf/mut/*`; the kills prove the override was imported): M1 edit-family branch removed (3 rows failed), M2 reader-off check back inside `sent` (the all-dropped test failed with `references_zero`, the Gemini F1 symptom), M3 GPU caller disabled (3 rows failed), M4 loader refusal disabled (3 rows failed). 4 of 4 killed.
+- `ruff format --check` on the 7 changed files: `7 files already formatted`; `ruff check`: `All checks passed!`; mypy on the 4 changed `src` modules: no error in `src`; adding `scripts/r3_e2e/preflight_check.py` gives 4 import-resolution errors from the relative imports of a script file (lines 140, 141, 272, 530, unchanged code).
+
+### Configuration impact and audit (fix round)
+
+Impact: no new setting, no default, no model, device or resource change. The predicate reads existing profile values only (`generation_pipeline.retrieval.mode`, `correction.references.mode`, `requirement_planner.language_fields.model_text_reader.mode`).
+
+| Value | Config path | Validation / refusal | Example | Override and refusal test | Class |
+|---|---|---|---|---|---|
+| Consumer reader mode vs automatic references | `requirement_planner.language_fields.model_text_reader.mode`, `correction.references.mode`, `generation_pipeline.retrieval.mode` | `references_without_store_reader` refuses in gpu_preflight and `load_profile` | Vast overlays (judge) pass; dev profile with references auto and reader off is refused | `test_every_automatic_reference_family_is_refused_without_a_judge_reader`, `test_gpu_preflight_refuses_automatic_references_under_a_reader_off_profile`, `test_the_record_gate_loader_refuses_the_same_profile_before_any_job` (edit, generation, both; the judge override passes) | configurable |
+| Code `references_transfer_reader_off`, `STORE_TRANSFER_STALE` text | none (names) | n/a | n/a | `test_preflight_refuses_the_all_dropped_case_with_the_reader_off_code` | protocol-bound |
+| Window unreadable mapping | `claude.ledger.*` | parse errors become `store_transfer_window_unreadable` | n/a | `test_a_malformed_window_row_is_the_named_unreadable_error` (3 rows) | protocol-bound |
+
+Retained literals in the changed lines: `"auto"`, `"judge"`, `"off"` are existing mode identifiers (protocol-bound); the codes are protocol-bound; test paths and the dev-profile copies are test-only. No `defect` literal. No word list or per-language rule.
+
+### Handoff (fix round 1)
+
+- **Current status** — fix round 1 done in the worktree, uncommitted; Git untouched.
+- **What was already done** — A-E fixed with tests; F, G, H answered above; 4 mutants killed.
+- **What the next agent must do** — PM: set the Haiku USD credit (and `2026-12` if the round crosses the month) or leave it to the user; run the two `test_vlm_diagnostic_config` rows on base; review the delta; commit.
+- **What must not be repeated** — the 9,782-test importer sweep and the Turn 3 work; the 90 base residuals stay with their tracks.
+
 ## AUTO PROGRESS 2026-11-22T05:56:17+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-codex-worker):

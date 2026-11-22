@@ -14637,6 +14637,33 @@ def placement_host_contact_fraction(settings: RuntimeSettings) -> float | None:
     return placement.min_host_contact_fraction
 
 
+# Protocol-bound: the named preflight code of decision 653 (also the run record's refusal code).
+REFERENCES_TRANSFER_READER_OFF = "references_transfer_reader_off"
+
+
+def references_without_store_reader(settings: RuntimeSettings) -> bool:
+    """Whether an automatic reference path runs with no judge reader to certify store receipts.
+
+    Every validated store entry carries prohibited transfer phrases, and only a ``judge``
+    consumer reader yields the expected receipt policy, so with the reader ``off`` (or no
+    planner) every automatic reference is dropped as ``dropped_unsafe_transfer_text``. Such a
+    profile cannot keep an approved reference and is refused before any job runs (decision 653).
+    The predicate reads the profile only: generation retrieval and correction references are the
+    automatic paths, with no bundle-server or per-family special case."""
+
+    pipeline = settings.generation_pipeline
+    correction = settings.correction
+    automatic = (pipeline is not None and pipeline.retrieval.mode == "auto") or (
+        correction is not None
+        and correction.references is not None
+        and correction.references.mode == "auto"
+    )
+    if not automatic:
+        return False
+    planner = settings.requirement_planner
+    return planner is None or planner.language_fields.model_text_reader.mode != "judge"
+
+
 def correction_store_identity_payload(settings: CorrectionSettings) -> dict[str, Any]:
     """Project inert retry policy out of identity only; profile dumps stay complete."""
     payload = settings.store.model_dump(mode="json")
