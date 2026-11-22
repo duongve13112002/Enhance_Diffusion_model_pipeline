@@ -250,6 +250,32 @@ def test_a_prefixed_realpath_of_the_reference_directories_compares_equal(
     )
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the extended drive spelling is Windows-only")
+def test_a_prefixed_capture_directory_still_meets_its_configured_neighbours(
+    tmp_path: Path,
+) -> None:
+    # Only the capture directory carries the prefix here; the neighbours resolve plain, so the
+    # refusal depends on ``resolved_overlap`` comparing the directory without the prefix.
+    inside = Path(EXTENDED + str(tmp_path / "runs" / "cap"))
+    directory_neighbour = CaptureNeighbours(directories=(("owned_directory", "runs/cap/sub"),))
+    file_neighbour = CaptureNeighbours(files=(("owned_file", "runs/cap/ledger.json"),))
+    apart = CaptureNeighbours(
+        directories=(("other_directory", "runs/other"),),
+        files=(("other_file", "runs/other/ledger.json"),),
+    )
+    for neighbours, key in (
+        (directory_neighbour, "owned_directory"),
+        (file_neighbour, "owned_file"),
+    ):
+        assert (
+            write_site_refusal(tmp_path, inside, neighbours=neighbours, output_directory=None)
+            == key
+        )
+        assert neighbours.resolved_overlap(tmp_path, inside) == key
+    assert apart.resolved_overlap(tmp_path, inside) is None
+    assert write_site_refusal(tmp_path, inside, neighbours=apart, output_directory=None) is None
+
+
 def test_a_write_error_that_is_not_an_existing_record_stays_failed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

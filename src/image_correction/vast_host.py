@@ -214,6 +214,12 @@ def driver_at_least(driver: str, minimum: str) -> bool:
 # ---------------------------------------------------------------------------------------
 
 
+# Protocol-bound: the Win32 extended-length spelling of a drive path (``\\?\D:\``) only; the
+# module imports nothing from the project, so ``paths._without_extended_drive_prefix`` is not
+# available here.
+_EXTENDED_DRIVE_PREFIX = re.compile(r"^\\\\\?\\(?=[A-Za-z]:[\\/])")
+
+
 def resolve_in_root(root: Path, relative: str) -> Path:
     """Resolve a project-relative path; absolute, parent-escaping and link-escaping paths fail."""
 
@@ -224,7 +230,10 @@ def resolve_in_root(root: Path, relative: str) -> Path:
     if pure.is_absolute() or re.match(r"^[A-Za-z]:", normalized) or ".." in pure.parts:
         raise VastHostError("path must be relative to the project root without parent segments")
     resolved_root = root.resolve()
-    candidate = (resolved_root / pure).resolve()
+    # A non-strict resolve of a path whose parent another thread creates meanwhile can keep the
+    # ``\\?\D:\`` spelling (CPython 3.12 ``ntpath.realpath``); it names the same path, so compare
+    # without the drive prefix. A device or UNC ``\\?\`` form is left as it is and is refused.
+    candidate = Path(_EXTENDED_DRIVE_PREFIX.sub("", str((resolved_root / pure).resolve())))
     if candidate != resolved_root and not candidate.is_relative_to(resolved_root):
         raise VastHostError("path resolves outside the project root")
     return candidate
