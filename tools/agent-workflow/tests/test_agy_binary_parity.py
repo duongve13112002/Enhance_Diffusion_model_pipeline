@@ -199,6 +199,42 @@ def test_a_bare_name_is_searched_only_in_the_given_folders(world: dict[str, Path
     assert not missing["ok"] and "not found" in missing["error"]
 
 
+def test_a_bare_name_resolves_the_native_exe_never_the_extensionless_file_or_a_shim_in_both(
+    world: dict[str, Path],
+) -> None:
+    # F1 (647 fix round 1): the same candidate order in both twins. `agy` (no extension) and `agy.cmd` sit in the
+    # folder next to `agy.exe`; only the native exe may be picked.
+    (world["install"] / "agy").write_bytes(NATIVE)
+    (world["install"] / "agy.cmd").write_bytes(b"@echo off\r\n")
+    search = str(world["install"])
+    got = identity(world["tmp"], world, command="agy", search_dirs=[search])
+    assert got["ok"], got["error"]
+    python_found = cbin.resolve_command(["agy"], search)[0]
+    assert Path(got["value"]["path"]).resolve() == Path(python_found).resolve()
+    assert Path(python_found).name.lower() == "agy.exe"
+
+
+def test_a_folder_with_only_an_extensionless_file_and_shims_is_refused_by_both(
+    world: dict[str, Path],
+) -> None:
+    only = world["tmp"] / "only-shims"
+    only.mkdir()
+    (only / "agy").write_bytes(NATIVE)
+    (only / "agy.cmd").write_bytes(b"@echo off\r\n")
+    got = identity(world["tmp"], world, command="agy", search_dirs=[str(only)])
+    assert not got["ok"] and "not found" in got["error"]
+    with pytest.raises(cbin.BinaryError, match="not found on PATH"):
+        cbin.resolve_command(["agy"], str(only))
+
+
+def test_a_bare_shim_name_is_refused_as_a_shim_by_both(world: dict[str, Path]) -> None:
+    (world["install"] / "agy.cmd").write_bytes(b"@echo off\r\n")
+    got = identity(world["tmp"], world, command="agy.cmd", search_dirs=[str(world["install"])])
+    assert not got["ok"] and "shim" in got["error"]
+    with pytest.raises(cbin.BinaryError, match="shim"):
+        cbin.resolve_command(["agy.cmd"], str(world["install"]))
+
+
 def test_a_relative_path_command_is_refused(world: dict[str, Path]) -> None:
     got = identity(world["tmp"], world, command="bin/agy.exe")
     assert not got["ok"] and "absolute path or a bare" in got["error"]

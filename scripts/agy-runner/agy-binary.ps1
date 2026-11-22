@@ -6,6 +6,7 @@
 # nothing here starts agy (its version is read from the file, never by launching it), opens a CLI home or reads a secret.
 
 $script:AgyShimSuffixes = @('.cmd', '.bat', '.ps1', '.vbs', '.sh')
+$script:AgyNativeSuffixes = @('.exe', '.com')
 $script:AgyBlockKeys = @('command', 'install_dirs', 'account', 'version', 'home', 'binary_change')
 $script:AgyChangePolicies = @('refuse', 'reverify')
 $script:AgyVersionNumber = '^[0-9]+\.[0-9]+\.[0-9]+$'
@@ -133,7 +134,13 @@ function Resolve-AgyBinary {
         if (-not (Test-Path -LiteralPath $Command -PathType Leaf)) { throw "executable not found: $Command" }
         return [IO.Path]::GetFullPath($Command)
     }
-    $extensions = @('') + @($env:PATHEXT -split ';' | Where-Object { $_ })
+    # Same order as cli_binary.find_native_on_path: native suffixes only (never the empty extension or PATHEXT), so an
+    # extensionless script or a shim cannot stand in for the program.
+    $shimSuffix = [IO.Path]::GetExtension($Command).ToLowerInvariant()
+    if ($script:AgyShimSuffixes -contains $shimSuffix) {
+        throw "$Command is a shim, which breaks -c quoting; name the native executable by absolute path"
+    }
+    $extensions = if ($script:AgyNativeSuffixes -contains $shimSuffix) { @('') } else { $script:AgyNativeSuffixes }
     foreach ($folder in $SearchDirs) {
         if (-not $folder) { continue }
         foreach ($extension in $extensions) {

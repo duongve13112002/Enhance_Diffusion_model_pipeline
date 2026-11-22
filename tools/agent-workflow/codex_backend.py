@@ -1345,6 +1345,7 @@ def identify_installed(
         timeout=cx["check_timeout_seconds"],
         version_prefix=VERSION_PREFIX,
         runner=trusted_run,
+        cwd=Path(cx["project_root"]),
     )
     if len(trusted) != 1 or trusted[0]["sha256"] != current["sha256"]:
         raise ValueError("the executable changed between its native identity and the version read")

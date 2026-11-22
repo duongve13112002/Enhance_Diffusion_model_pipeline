@@ -32,6 +32,10 @@ from typing import Any
 # Platform mechanics, not deployment choices (protocol-bound): shims break the `-c` quoting of the command line and
 # run a second program that this module would not have identified.
 SHIM_SUFFIXES = (".cmd", ".bat", ".ps1", ".vbs", ".sh")
+NATIVE_SUFFIXES = (
+    ".exe",
+    ".com",
+)  # Windows executables a bare name may resolve to (protocol-bound)
 SCRIPT_MAGIC = b"#!"
 VERSION_ARGUMENT = "--version"
 VERSION_NUMBER = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
@@ -180,6 +184,43 @@ def expand_install_dirs(values: Sequence[str]) -> list[str]:
     return [str(Path(os.path.expanduser(value))) for value in values]
 
 
+def _search_dirs(search_path: str | None) -> list[str]:
+    return [folder for folder in (search_path or "").split(os.pathsep) if folder]
+
+
+def find_native_on_path(name: str, search_path: str | None) -> str | None:
+    """A bare name looked up in `search_path` among native executables only. On Windows the candidates are `name`
+    plus a native suffix (NATIVE_SUFFIXES), never the PATHEXT order, so a shim (`codex.cmd`) can never win over, or
+    stand in for, the program it wraps; elsewhere an executable file named exactly `name`. Folder order decides."""
+    if sys.platform != "win32":
+        return shutil.which(name, path=search_path)
+    suffix = Path(name).suffix.lower()
+    candidates = (
+        (name,) if suffix in NATIVE_SUFFIXES else tuple(name + ext for ext in NATIVE_SUFFIXES)
+    )
+    for folder in _search_dirs(search_path):
+        for candidate in candidates:
+            path = Path(folder) / candidate
+            if path.is_file():
+                return str(path)
+    return None
+
+
+def _shim_hint(name: str, search_path: str | None) -> str:
+    """When only shims of `name` exist on the search path, name the fix (the shim is never run)."""
+    if sys.platform != "win32":
+        return ""
+    for folder in _search_dirs(search_path):
+        for suffix in SHIM_SUFFIXES:
+            if (Path(folder) / (name + suffix)).is_file():
+                return (
+                    f"; only a shim ({name}{suffix}) was found, and a shim is never run: set the command to the "
+                    "absolute path of the native executable inside install_dirs in the local profile copy "
+                    "(npm installs keep it under node_modules/@openai/<platform package>/vendor/<triple>/bin)"
+                )
+    return ""
+
+
 def resolve_command(command: Sequence[str], search_path: str | None) -> list[str]:
     """`command` with its first word made absolute. A path is used as given (it must be a file); a bare name is
     looked up on `search_path` only. A miss is an error: no other binary is ever substituted."""
@@ -194,9 +235,15 @@ def resolve_command(command: Sequence[str], search_path: str | None) -> list[str
             raise BinaryError(f"executable not found: {first}")
         resolved = str(path)
     else:
-        found = shutil.which(first, path=search_path)
+        if Path(first).suffix.lower() in SHIM_SUFFIXES:
+            raise BinaryError(
+                f"{first} is a shim, which breaks -c quoting; name the native executable by absolute path"
+            )
+        found = find_native_on_path(first, search_path)
         if found is None:
-            raise BinaryError(f"executable {first!r} not found on PATH")
+            raise BinaryError(
+                f"executable {first!r} not found on PATH{_shim_hint(first, search_path)}"
+            )
         resolved = found
     if Path(resolved).suffix.lower() in SHIM_SUFFIXES:
         raise BinaryError(
@@ -232,8 +279,13 @@ def identify(
     version_prefix: str,
     version_suffixes: Sequence[str] = ("",),
     runner: Callable[..., Any] = subprocess.run,
+    cwd: str | os.PathLike[str] | None = None,
+    expected: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """{command, path, version, sha256} of the CLI that would run now, after every check of the module docstring."""
+    """{command, path, version, sha256} of the CLI that would run now, after every check of the module docstring.
+    `cwd` is the folder `--version` runs in (callers pass the project root, never the ambient directory); `expected`
+    is the recorded {path, sha256} when a changed binary is refused (`binary_change=refuse`): the bytes are compared
+    to it BEFORE anything is run, so a replaced binary never executes, not even for its version."""
     resolved = resolve_command(command, search_path)
     binary = Path(resolved[0])
     refuse_outside_install_dirs(binary, install_dirs)
@@ -241,9 +293,16 @@ def identify(
     refuse_shim(binary)
     refuse_protected_location(binary, protected)
     digest, signature = stable_sha256(binary)
+    if expected is not None and not same_binary(expected, {"path": resolved[0], "sha256": digest}):
+        raise BinaryError(
+            f"{resolved[0]} differs from the recorded binary "
+            f"({str(expected['sha256'])[:12]} -> {digest[:12]}); not run; retire and restart the worker "
+            "(binary_change=refuse)"
+        )
     try:
         done = runner(
             [*resolved, VERSION_ARGUMENT],
+            cwd=None if cwd is None else os.fspath(cwd),
             env=dict(env),
             stdin=subprocess.DEVNULL,
             capture_output=True,

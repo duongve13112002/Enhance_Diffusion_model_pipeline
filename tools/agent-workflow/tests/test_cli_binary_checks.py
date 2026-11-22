@@ -592,12 +592,52 @@ def test_a_changed_claude_binary_is_refused_under_refuse(
     monkeypatch.setattr(
         cw,
         "claude_identify",
-        lambda cli, cwd: identify_claude(claude_world, cli, "2.2.0 (Claude Code)"),
+        lambda cli, cwd, **kw: identify_claude(claude_world, cli, "2.2.0 (Claude Code)"),
     )
     before = cw.REGISTRY.read_bytes()
     with pytest.raises(SystemExit, match=r"changed since it started.*binary_change=refuse"):
         cw.claude_send_gate("w", row)
     assert cw.REGISTRY.read_bytes() == before
+
+
+def test_a_replaced_claude_binary_never_runs_under_refuse_not_even_for_its_version(
+    claude_world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # F3 (647 fix round 1): the hash is bound to the stored identity before `--version` runs.
+    row = start_row(claude_world, cli7(claude_world, binary_change="refuse"))
+    claude_world.tool.write_bytes(b"updated in place")
+
+    def never(*args: object, **kwargs: object) -> None:
+        raise AssertionError("a replaced binary must not run")
+
+    monkeypatch.setattr(
+        cw,
+        "claude_identify",
+        lambda cli, cwd, **kw: REAL_IDENTIFY(
+            cli, cwd, runner=never, search_path=str(claude_world.tool.parent), **kw
+        ),
+    )
+    before = cw.REGISTRY.read_bytes()
+    with pytest.raises(
+        SystemExit, match=r"differs from the recorded binary.*not run.*binary_change=refuse"
+    ):
+        cw.claude_send_gate("w", row)
+    assert cw.REGISTRY.read_bytes() == before
+
+
+def test_claude_version_read_runs_in_the_project_root_never_the_ambient_directory(
+    claude_world: SimpleNamespace,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def run(argv: list[str], **kwargs: Any) -> SimpleNamespace:
+        seen.update(kwargs)
+        return SimpleNamespace(stdout=CLAUDE_OUT, returncode=0)
+
+    REAL_IDENTIFY(
+        cli7(claude_world), claude_world.cwd, runner=run, search_path=str(claude_world.tool.parent)
+    )
+    assert Path(seen["cwd"]) == cw.ROOT
 
 
 def test_a_changed_claude_binary_is_reverified_and_recorded_under_reverify(

@@ -759,11 +759,18 @@ def test_version_policy_pin_match_mismatch_failure_and_timeout(world: World) -> 
 
     def run(argv: list, **kwargs: object) -> SimpleNamespace:
         assert argv[-1] == "--version" and kwargs["timeout"] == 20
+        assert Path(kwargs["cwd"]) == Path(cx["project_root"])  # F2: never the ambient directory
         return SimpleNamespace(stdout="codex-cli 0.168.1\n", returncode=0)
 
     assert cb.identify_installed(cx, {}, world.cwd, None, run)["version"] == "0.168.1"
-    for output in ("codex-cli 0.167.0", "0.168.1", "codex-cli 0.168.1\nwarning", ""):
-        with pytest.raises(ValueError):
+    cases = (
+        ("codex-cli 0.167.0", r"codex_version pins 0\.168\.1 but the installed codex is 0\.167\.0"),
+        ("0.168.1", r"unexpected version output '0\.168\.1' \(expected 'codex-cli ' \+ x\.y\.z\)"),
+        ("codex-cli 0.168.1\nwarning", r"printed 2 lines; one line expected"),
+        ("", r"printed 0 lines; one line expected"),
+    )
+    for output, message in cases:
+        with pytest.raises(ValueError, match=message):
             cb.identify_installed(
                 cx,
                 {},

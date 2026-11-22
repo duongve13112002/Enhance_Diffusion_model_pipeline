@@ -243,3 +243,54 @@ Written by the worker's PreCompact hook (mechanical); the sections above stay au
   - `?? tests/test_cli_binary_checks.py`
 - last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-lang-model/scripts/agy-runner/agy-binary.ps1`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-lang-model/tools/agent-workflow/tests/test_cli_binary_checks.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-lang-model/tools/agent-workflow/tests/test_cli_worker_identity.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-lang-model/tasks/R3_CLI_HOMES_647_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-lang-model/tools/agent-workflow/tests/test_codex_hooks.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-lang-model/tools/agent-workflow/tests/test_cli_worker_codex.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-lang-model/tools/agent-workflow/tests/test_cli_worker.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-lang-model/tools/agent-workflow/tests/test_cli_binary.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-lang-model/tools/agent-workflow/cli_worker.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-lang-model/tools/agent-workflow/cli_binary.py`
 - last assistant text: Python tests are close. Now the PowerShell side: a new 'agy-binary.ps1' that mirrors the Python checks.
+
+## Fix round 1 2026-11-22
+
+Brief: 647 fix round 1 (Sonnet review `tasks/R3_CLI_HOMES_647_REVIEW_SONNET.md` F1 P2, F6, F2, F3 P3; Gemini ACCEPT). R-ID R-261. Decisions 648, 650, 651. Step 0: read-only analysis in the brief, no stop (brief said continue). No Git write, no CLI launched, no network. Listing of `~/AppData/Roaming/npm` (names only): `codex`, `codex.cmd`, `codex.ps1`, `node_modules`, `npm*`, `npx*`; no `codex.exe` (F1 confirmed).
+
+Configuration impact: no new profile key. `NATIVE_SUFFIXES` (`.exe`, `.com`) is `protocol-bound` (Windows executable suffixes; same role as `SHIM_SUFFIXES`). The Codex `codex_command` value for the npm layout is a local-copy value (never committed); route: `cli_worker.py start --backend codex --codex-config <local copy>` (confirmed in `cli_worker.py` argparse, line 2441, and `load_codex_config(config_path)`); the committed profile holds placeholders that the loader refuses, so a local copy is needed anyway.
+
+### Fixes
+| ID | Change | Tests |
+|---|---|---|
+| F1 P2 | `cli_binary.find_native_on_path`: on Windows a bare name resolves only to `name.exe`/`name.com` (or `name` that already carries a native suffix), folder order kept; never the empty extension or PATHEXT. A bare name with a shim suffix is refused as a shim. With no native match the refusal appends the fix when a shim of the name exists (set the command to the absolute native exe inside `install_dirs` in the local profile copy; npm layout). `agy-binary.ps1` `Resolve-AgyBinary`: same candidate order (native suffixes only; bare shim name refused). Docs: `codex_profiles.json` `_comment`, `tools/agent-workflow/README.md` (new paragraph "Bare name or absolute path (Windows)"). | `test_cli_binary.py`: shim-only folder refused with the named fix; exe + shims folder picks the exe; bare shim names refused; absolute exe in a subfolder of `install_dirs` passes (native, link-free, disjoint; a writable area inside its folder and a stray exe outside `install_dirs` still refused). `test_agy_binary_parity.py`: exe next to extensionless `agy` + `agy.cmd` resolves the exe in both twins; only-shims folder refused by both; bare shim name refused by both. |
+| F2 P3 | `cli_binary.identify(..., cwd=)` passes `cwd` to the runner; `codex_backend.identify_installed` passes `cx["project_root"]`, `cli_worker.claude_identify` passes `ROOT`. | `test_cli_binary.py` (cwd recorded), `test_codex_hooks.py` version-policy test (Codex cwd == project_root), `test_cli_binary_checks.py` (Claude cwd == `cw.ROOT`). |
+| F3 P3 | `cli_binary.identify(..., expected=)` compares (path, sha256) to the recorded identity after hashing and BEFORE the runner (`BinaryError: ... differs from the recorded binary ... not run; ... (binary_change=refuse)`); `claude_identify(recorded=)`; `claude_send_gate` passes the stored identity under `refuse` only (reverify path unchanged: records the new identity after the full re-verification). | `test_cli_binary.py` (runner never called on a changed hash or path), `test_cli_binary_checks.py` (real `claude_identify` through `claude_send_gate`, runner raises if called, registry unchanged). The old refuse test keeps its `changed since it started` match (its double now takes `**kw`). |
+| F6 P3 | `test_codex_hooks.py::test_version_policy_pin_match_mismatch_failure_and_timeout` (the review named an older file): each of the four cases has its exact `match` (pin mismatch, missing prefix, two lines, zero lines). | same test |
+
+### Class sweep (every bare-name resolution and every child run before identity binding)
+| Site | Result |
+|---|---|
+| `cli_binary.resolve_command` bare name | fixed (F1): native suffixes only on Windows; POSIX `shutil.which` (no PATHEXT) unchanged. |
+| `cli_binary.identify` version run | fixed (F2, F3): cwd given, recorded identity bound before the run (Claude); Codex binds the native identity inside `trusted_run` before the run (already). |
+| `cli_worker.claude_identify` (start gate) | no record at start; `cwd=ROOT`; every check runs before `--version`. |
+| `cli_worker.claude_send_gate` | fixed (F3). |
+| `cli_worker.kill_tree` (`native.run`) | cwd is `ROOT`, helper identity checked by `native_authority`; no change. |
+| `codex_backend.identify_installed` | cwd passed (F2); native identity before run (already). |
+| `codex_backend.startup_check` `read()` | `executable_identity(cx)` before the run, `cwd=str(root)`; no change. |
+| `codex_hooks.py` | starts no child process in the changed path (grep: no `subprocess`/`run(`); no change. |
+| `codex_hook_probe.run` | `native.cli_identity`/`bootstrap_identity` before the run, `cwd=ROOT`; no change. |
+| `scripts/agy-runner/*.ps1` | `Resolve-AgyBinary` fixed (F1 sibling); no `Start-Process`, `&` call or `Get-Command` in the files (grep); agy is never launched for its version. |
+
+### Checks (decision 651: no full suite)
+- `pytest` through ROOT `test_slot.py`, `-n 2`, foreground, `-p no:cacheprovider`, basetemp under `.tmp/fix647/`: `test_cli_binary.py`, `test_cli_binary_checks.py`, `test_codex_hooks.py`, `test_agy_binary_parity.py` -> 577 passed, 2 skipped (no file symlinks; no 8.3 names). Callers and test sets: `test_cli_worker_codex.py`, `test_cli_worker_identity.py`, `test_cli_worker_live.py`, `test_agy_round2.py`, `test_codex_hook_probe.py`, `tests/unit/test_config_key_effect.py`, `test_evidence_hash_scopes.py`, `test_json_depth.py` -> 750 passed, 1 skipped (owned file symlinks). After `ruff format`, `test_cli_binary.py` rerun: 52 passed.
+- Not run: `config_profiles` / `digest_pins` / `changed_module_importers` have no separate tracked test file in this worktree beyond the files above (`git ls-files` search); the committed `codex_profiles.json` is loaded by `test_cli_worker_codex.py` (its pin test passed).
+- Mutants (scratch plugin `.tmp/fix647/mut/mutant_plugin647.py`, focused files, no xdist): m1 F1 lookup falls back to `shutil.which` -> killed (`test_a_folder_with_only_shims_never_resolves_and_the_refusal_names_the_fix`); m2 F3 compare skipped in `identify` -> killed (`test_a_replaced_binary_is_refused_before_it_runs_when_a_record_is_expected`); m3 F3 send gate never passes `recorded` -> killed (`test_a_replaced_claude_binary_never_runs_under_refuse_not_even_for_its_version`); m4 F2 `cwd=None` -> killed (`test_identify_runs_the_version_read_in_the_given_cwd_only`). Tracked files untouched by mutants.
+- `ruff check` (7 files): all checks passed. `ruff format --check`: `cli_binary.py` and `test_cli_binary.py` were reformatted by me (my lines); `test_codex_hooks.py:451` is reported by the check and is NOT my change (a pre-existing `for path in (...)` line, left alone). `mypy` on `cli_binary.py`, `cli_worker.py`, `codex_backend.py`: success, no issues.
+
+### Residuals (no code, listed per the brief)
+- F4: the probe record is keyed by (version, sha256), not by a digest of the rendered hooks/sandbox/permission/feature settings; an optional digest in the record key is a separate task.
+- F5: `codex_home: default` leaves unpinned `~/.codex/config.toml` keys (`approval_policy`, `mcp_servers`, `notify`, `shell_environment_policy`, extra user hooks) to the user's home; the first live turn's receipts are the evidence; optional `-c` pins later.
+- F7: the agy twin compares protected areas by text (no link resolution), Python by realpath; needs an operator-made junction on a protected area; fix = resolve or refuse reparse points on them in the PowerShell twin.
+- Gemini F-02 (P3): preflight needs the binary at the stored path under `reverify`.
+- `CREATE_NO_WINDOW` console popups: PM decision, stays out.
+- New, mine: a bare name that exists only as a native exe deeper than the search folder is not found by design; the npm layout needs the absolute path in the local profile copy (documented). The absolute exe path is version-dependent (platform optional package), so a Codex update changes it; the `codex_version` pin and the path then fail together, which is the intended fail-closed behaviour.
+
+### Cleanup
+Scratch `.tmp/fix647/` removed after this section (the mutant plugin source is described above; not kept). No process was started that is still running.
+
+### Handoff labels
+- Current status: F1, F2, F3, F6 fixed with tests; targeted set green; four mutants killed; ruff/mypy clean on the changed code.
+- What was already done: see Fixes, Class sweep and Checks above.
+- What the next agent must do: PM re-review of the delta (the cli_binary.py, cli_worker.py, codex_backend.py, agy-binary.ps1 hunks and the new tests) and integration; the operator creates the Git-ignored local `codex_profiles` copy with the absolute native exe for the first live start.
+- What must not be repeated: the full suite; re-probing the npm layout (listing recorded above); touching `r3-cli-homes`.

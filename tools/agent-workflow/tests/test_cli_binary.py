@@ -117,6 +117,104 @@ def test_identify_returns_command_path_version_and_hash(tmp_path: Path) -> None:
     }
 
 
+WINDOWS_ONLY = pytest.mark.skipif(sys.platform != "win32", reason="Windows suffix resolution")
+NPM_PACKAGE_BIN = Path(
+    "node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x/bin"
+)
+
+
+@WINDOWS_ONLY
+def test_a_folder_with_only_shims_never_resolves_and_the_refusal_names_the_fix(
+    tmp_path: Path,
+) -> None:
+    # F1 (647 fix round 1): the npm global folder holds `codex`, `codex.cmd`, `codex.ps1` and no native exe.
+    for name in ("codex", "codex.cmd", "codex.ps1"):
+        make_tool(tmp_path / "npm", name)
+    with pytest.raises(BareError, match=r"only a shim \(codex\.\w+\).*absolute path of the native"):
+        cbin.resolve_command(["codex"], str(tmp_path / "npm"))
+
+
+@WINDOWS_ONLY
+def test_a_folder_with_an_exe_and_a_shim_resolves_the_exe_in_either_pathext_order(
+    tmp_path: Path,
+) -> None:
+    exe = make_tool(tmp_path / "npm", "codex.exe")
+    for name in ("codex", "codex.cmd", "codex.ps1"):
+        make_tool(tmp_path / "npm", name)
+    found = cbin.resolve_command(["codex"], str(tmp_path / "npm"))
+    assert Path(found[0]).resolve() == exe.resolve() and Path(found[0]).suffix.lower() == ".exe"
+    # a bare name that already carries a native suffix is looked up as written
+    assert Path(cbin.resolve_command(["codex.exe"], str(tmp_path / "npm"))[0]).name == "codex.exe"
+
+
+@pytest.mark.parametrize("name", ["codex.cmd", "codex.PS1", "codex.bat"])
+def test_a_bare_shim_name_is_refused_as_a_shim_without_a_search(tmp_path: Path, name: str) -> None:
+    make_tool(tmp_path / "npm", name)
+    with pytest.raises(BareError, match="is a shim"):
+        cbin.resolve_command([name], str(tmp_path / "npm"))
+
+
+def test_an_absolute_native_exe_in_a_subfolder_of_install_dirs_passes_every_check(
+    tmp_path: Path,
+) -> None:
+    # The npm layout: shims at the top of install_dirs, the native exe deep inside the platform package.
+    top = tmp_path / "npm"
+    for name in ("codex", "codex.cmd", "codex.ps1"):
+        make_tool(top, name)
+    exe = make_tool(top / NPM_PACKAGE_BIN, BARE)
+    found = identify(
+        [str(exe)], tmp_path, version_runner("tool-cli 0.171.0\n"), install_dirs=[str(top)]
+    )
+    assert found["path"] == str(exe) and found["version"] == "0.171.0"
+    # disjointness still applies below install_dirs: a writable area inside the binary's folder is refused
+    with pytest.raises(BareError, match="worker can write"):
+        identify(
+            [str(exe)], tmp_path, version_runner("tool-cli 0.171.0\n"),
+            install_dirs=[str(top)], protected=[exe.parent / "scratch"],
+        )  # fmt: skip
+    # and so does an absolute path in a sibling folder outside install_dirs
+    stray = make_tool(tmp_path / "elsewhere", BARE)
+    with pytest.raises(BareError, match="outside install_dirs"):
+        identify(
+            [str(stray)], tmp_path, version_runner("tool-cli 1.0.0\n"), install_dirs=[str(top)]
+        )
+
+
+def test_identify_runs_the_version_read_in_the_given_cwd_only(tmp_path: Path) -> None:
+    # F2: the child never starts in the ambient directory.
+    tool = make_tool(tmp_path / "installed")
+    seen: dict[str, Any] = {}
+
+    def run(argv: list[str], **kwargs: Any) -> SimpleNamespace:
+        seen.update(kwargs)
+        return SimpleNamespace(stdout="tool-cli 1.2.3\n", returncode=0)
+
+    identify([str(tool)], tmp_path, run, cwd=tmp_path / "root")
+    assert seen["cwd"] == str(tmp_path / "root")
+
+
+def test_a_replaced_binary_is_refused_before_it_runs_when_a_record_is_expected(
+    tmp_path: Path,
+) -> None:
+    # F3: the hash is compared with the recorded identity BEFORE `--version` runs.
+    tool = make_tool(tmp_path / "installed")
+    recorded = {"path": str(tool), "sha256": hashlib.sha256(b"tool-bytes").hexdigest()}
+    assert identify([str(tool)], tmp_path, version_runner("tool-cli 1.2.3\n"), expected=recorded)
+    tool.write_bytes(b"replaced-bytes")
+
+    def never(*args: object, **kwargs: object) -> None:
+        raise AssertionError("a replaced binary must not run, not even for its version")
+
+    with pytest.raises(
+        BareError, match=r"differs from the recorded binary.*not run.*binary_change=refuse"
+    ):
+        identify([str(tool)], tmp_path, never, expected=recorded)
+    moved = {**recorded, "path": str(tmp_path / "installed" / "other")}
+    tool.write_bytes(b"tool-bytes")
+    with pytest.raises(BareError, match="differs from the recorded binary"):
+        identify([str(tool)], tmp_path, never, expected=moved)
+
+
 def test_identify_refuses_a_location_before_it_runs_anything(tmp_path: Path) -> None:
     inside = make_tool(tmp_path / "checkout")
 

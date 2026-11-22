@@ -1098,8 +1098,11 @@ def claude_identify(
     cwd: Path,
     runner: Callable[..., Any] = subprocess.run,
     search_path: str | None = None,
+    recorded: dict[str, Any] | None = None,
 ) -> dict[str, str]:
-    """The Claude Code that would run now ({path, version, sha256}), after every binary check; a refusal exits."""
+    """The Claude Code that would run now ({path, version, sha256}), after every binary check; a refusal exits.
+    `recorded` (the stored identity, passed under `binary_change=refuse`) is compared to the hashed bytes before
+    `--version` runs, so a replaced binary is never executed; `--version` runs in the project root."""
     module = sibling("cli_binary")
     env = claude_env(cli, "5m", None)
     try:
@@ -1113,6 +1116,8 @@ def claude_identify(
             version_prefix="",
             version_suffixes=CLAUDE_VERSION_SUFFIXES,
             runner=runner,
+            cwd=ROOT,
+            expected=recorded,
         )
     except module.BinaryError as exc:
         raise SystemExit(f"Claude binary refused: {exc}") from exc
@@ -1157,8 +1162,11 @@ def claude_send_gate(name: str, entry: dict[str, Any]) -> None:
     if problem:
         raise SystemExit(f"worker {name}: {problem}; retire and restart it")
     module = sibling("cli_binary")
-    current = claude_identify(entry["cli"], Path(entry["cwd"]))
     recorded = entry["binary"]
+    if entry["cli"]["binary_change"] == "refuse":
+        current = claude_identify(entry["cli"], Path(entry["cwd"]), recorded=recorded)
+    else:
+        current = claude_identify(entry["cli"], Path(entry["cwd"]))
     if module.same_binary(recorded, current):
         return
     if entry["cli"]["binary_change"] == "refuse":
