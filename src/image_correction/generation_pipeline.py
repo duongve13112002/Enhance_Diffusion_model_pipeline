@@ -2120,8 +2120,9 @@ class GenerationPipelineService:
         self._heavy = _PriorityGate(settings.admission.max_concurrent_heavy_stages)
         self._admit_lock = asyncio.Lock()
         self._tasks: dict[str, asyncio.Task[None]] = {}
-        # Every runner task until it has returned: a task leaves ``_tasks`` when its stage work
-        # ends, before its terminal write, so idling and closing wait on this set instead.
+        # Every runner task until it has returned (a done callback discards it). A runner also
+        # stays in ``_tasks`` until its terminal write is done (``_run``); idling and closing
+        # wait on this set, whose membership is the task's own completion.
         self._runners: set[asyncio.Task[None]] = set()
         self._runs: dict[str, _Run] = {}
         # Decision 567: the rewritten prompt texts of ended jobs, oldest first, memory only.

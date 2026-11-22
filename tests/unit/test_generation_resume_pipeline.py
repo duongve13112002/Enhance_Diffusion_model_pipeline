@@ -1512,8 +1512,9 @@ async def test_a2_1_a_stop_flush_does_not_cap_the_attempt_that_reruns_the_enhanc
 async def test_a2_wait_idle_and_aclose_cover_the_terminal_write_of_a_runner(
     tmp_path: Path, waiter: str
 ) -> None:
-    """A runner leaves ``_tasks`` before its terminal write; waiting on ``_tasks`` alone would
-    return one write early. ``wait_idle`` and ``aclose`` wait on the runner set instead."""
+    """A runner stays in ``_tasks`` and ``_finishing`` until its terminal write has finished
+    (1122c); ``wait_idle`` and ``aclose`` return only after that write and after the runner left
+    every registry."""
 
     settings = pipeline_settings()
     store = build_store(tmp_path, interruption_policy="resume")
@@ -1522,7 +1523,7 @@ async def test_a2_wait_idle_and_aclose_cover_the_terminal_write_of_a_runner(
     async def fail_planning(*_args: Any) -> None:
         raise RuntimeError("labelled stage failure")
 
-    # A failing run writes its terminal record after ``_run`` dropped the task from ``_tasks``.
+    # A failing run writes its terminal record while its runner is still registered in ``_tasks``.
     failing.on_plan = fail_planning
     service, _, _ = make_service(
         tmp_path, failing, settings=settings, store=store, config_sha256=CONFIG
@@ -1544,7 +1545,9 @@ async def test_a2_wait_idle_and_aclose_cover_the_terminal_write_of_a_runner(
     )
     try:
         assert await asyncio.to_thread(at_write.wait, 30)
-        assert job.job_id not in service._tasks  # the runner is past its stage work
+        # The runner is past its stage work and releasing: still registered, not cancellable.
+        assert job.job_id in service._tasks and job.job_id in service._finishing
+        runner = service._tasks[job.job_id]
         pending = asyncio.ensure_future(getattr(service, waiter)())
         await asyncio.sleep(0.05)
         assert not pending.done(), f"{waiter} returned before the terminal write"
@@ -1554,4 +1557,8 @@ async def test_a2_wait_idle_and_aclose_cover_the_terminal_write_of_a_runner(
     await asyncio.wait_for(pending, timeout=30)
     ended = store.get_job(job.job_id)
     assert ended is not None and ended.terminal
+    # Returned only after the terminal write AND the runner's removal from every registry.
+    assert runner.done()
+    assert job.job_id not in service._tasks and job.job_id not in service._finishing
+    assert not service._runners
     await service.aclose()
