@@ -544,6 +544,10 @@ DERIVATIONS: tuple[Derivation, ...] = (
         "gate: decides whether a role may escalate; called by claude_client and claude_escalation",
     ),
     Derivation(
+        "image_correction.claude_settings.ClaudeNamedEscalationRoleLimits.ceiling",
+        "selects the weighted ceiling used by the shared Claude ledger to admit an escalation",
+    ),
+    Derivation(
         "image_correction.claude_settings.ClaudeLedgerSettings.sqlite_policy",
         "builds the SQLite policy the Claude call ledger opens its database with",
     ),
@@ -825,16 +829,6 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
             "claude_settings.ClaudeRoleSettings.audit",
             "claude_settings.ClaudeRoleSettings.reader",
         ),
-    ),
-    *_mapping(
-        "concept_provider_clients.py",
-        "cloud_concept_client_factory",
-        (
-            "decision 555 (1B): the sam block is read through the untyped helper _sam_block; its "
-            "concept_max_calls_per_job is the JobCallCounter limit and the Gemini role cap of the "
-            "cloud concept client"
-        ),
-        ("config.SamCountRouteSettings.concept_max_calls_per_job",),
     ),
     *_mapping(
         "claude_call_ledger.py",

@@ -25,6 +25,8 @@ from image_correction.claude_call_ledger import (
     ClaudeBudgetExhaustedError,
     ClaudeCallLedger,
     ClaudeCallState,
+    ClaudeLedgerError,
+    ClaudeNamedSamAdmission,
     ClaudeReservation,
     ClaudeUsdBudgetExhaustedError,
 )
@@ -39,6 +41,7 @@ from image_correction.claude_capabilities import (
 from image_correction.claude_schema import project_claude_response_schema
 from image_correction.claude_settings import (
     CLAUDE_ESCALATION_TRIGGERS,
+    CLAUDE_NAMED_SAM_CONCEPT_TRIGGER,
     CLAUDE_PRIMARY_VLM_TRIGGER,
     CLAUDE_PROVIDER_ID,
     CLAUDE_ROLES,
@@ -389,6 +392,7 @@ class ClaudeEscalationTicket:
     role_cap: int | None = None
     # Decision 412: the arm window of a primary-arm call; present exactly for that role's label.
     arm: ClaudeArmAdmission | None = None
+    named_sam: ClaudeNamedSamAdmission | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -613,6 +617,12 @@ class ClaudeStageClient:
         failure_capture: PlannerFailureCapture | None = None,
     ) -> None:
         self._paths = paths
+        try:
+            ledger.require_matching_named_window(settings.ledger)
+        except ClaudeLedgerError:
+            raise ClaudeSetupError(
+                "Claude client and ledger bind different named windows"
+            ) from None
         # ``None`` is the switch off (``requirement_planner.schema_failure_capture.enabled``).
         self._failure_capture = failure_capture
         self.settings = ClaudeSettings.model_validate(settings.model_dump())
@@ -811,6 +821,16 @@ class ClaudeStageClient:
             request.role, escalation.trigger
         ):
             raise ClaudeSetupError("Claude escalation label does not admit the call role")
+        if escalation is not None and (
+            (escalation.trigger == CLAUDE_NAMED_SAM_CONCEPT_TRIGGER)
+            != (escalation.named_sam is not None)
+            or (escalation.named_sam is not None and request.images)
+        ):
+            raise ClaudeSetupError("named SAM concept requires its job grant and text-only input")
+        if escalation is not None and escalation.named_sam is not None:
+            grant = self.settings.escalation.named_sam_concept
+            if grant is None or escalation.named_sam.manifest_sha256 != grant.job_manifest_sha256:
+                raise ClaudeSetupError("named SAM concept requires the profile's manifest grant")
         kwargs, receipt = await run_non_abandonable_thread(
             lambda: self.prepare(request, escalation=escalation is not None)
         )
@@ -858,6 +878,7 @@ class ClaudeStageClient:
                 usd_call,
                 escalation.role_cap,
                 escalation.arm,
+                escalation.named_sam,
             )
             if escalation is not None
             else asyncio.to_thread(

@@ -57,7 +57,9 @@ CALL_LIMIT_KEYS: Final = frozenset(
 )
 # Keys whose mapping holds only limits: the lifetime role limits, the USD month credits and the
 # Gemini VLM per-stage day limits.
-CALL_LIMIT_MAPPING_KEYS: Final = frozenset({"role_limits", "monthly_credit_usd", "stage_limits"})
+CALL_LIMIT_MAPPING_KEYS: Final = frozenset(
+    {"role_limits", "monthly_credit_usd", "stage_limits", "named_escalation_role_limits"}
+)
 
 
 def limit_label(limit: int | None) -> str:

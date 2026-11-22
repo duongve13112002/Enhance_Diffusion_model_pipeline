@@ -1,6 +1,7 @@
 """Real index/persistence lifecycle with labelled text/embedding doubles (R-261, R-255)."""
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -53,6 +54,89 @@ def test_index_stamps_exact_source_record_without_changing_payload(project_root,
         record.payload_sha256 == knowledge_payload_sha256(record.payload) for record in corpus
     )
     assert len(configured.judge.calls) == 1
+
+
+def test_distinct_664_reader_can_use_store_stamped_in_649(project_root, project_tmp):
+    from image_correction.claude_call_ledger import ClaudeCallLedger, store_transfer_window_check
+    from image_correction.config import (
+        ImageReaderSettings,
+        ResolvedRuntimeSettings,
+        RuntimeSettings,
+    )
+    from image_correction.model_text_reader import ModelTextReader
+    from image_correction.reader_judges import configured_reader_identity
+    from image_correction.requirement_runtime import (
+        configured_store_transfer_policy,
+        configured_store_transfer_reader,
+    )
+    from tests.support.store_transfer import LabelledStoreReader
+    from tests.unit.claude_fixtures import paths, reserve_evaluation
+    from tests.unit.test_claude_window_escalation import WINDOW
+    from tests.unit.test_demo_overlay_655 import _composed
+
+    project_paths = paths(project_tmp)
+    raw = _composed("r3-gen-8gb")
+    old = RuntimeSettings.model_validate(raw)
+    assert old.claude is not None and old.knowledge is not None
+    assert old.claude.ledger.reader_window == "store-transfer-649"
+    old_resolved = ResolvedRuntimeSettings(old, project_paths, {}, {}, {})
+    old_ledger = ClaudeCallLedger(project_paths, old.claude.ledger)
+    transfer = old.knowledge.index.transfer_reader
+    reader_settings = ImageReaderSettings.model_validate(
+        transfer.model_dump(exclude={"max_envelope_bytes"})
+    )
+    identity = configured_reader_identity(old_resolved, reader_settings)
+    labelled = LabelledStoreReader()
+
+    def index_reader(**kwargs):
+        slot = reserve_evaluation(old_ledger, "index-reader", "reader")
+        old_ledger.dispatch(slot)
+        old_ledger.settle(slot, "succeeded")
+        return replace(
+            labelled(**kwargs), model=identity.model_id, model_identity=identity.model_id
+        )
+
+    store = _store(project_root, project_tmp)
+    _write(store, _corpus())
+    prepared = prepare_knowledge_index_build(
+        store, _settings(project_tmp), max_records=64, evaluated_at=NOW
+    )
+    stamped = stamp_prepared_knowledge_index(
+        prepared,
+        ModelTextReader(reader_settings, identity, index_reader, transfer.max_envelope_bytes),
+        allow_cloud=True,
+        owner_run_id="test-649-index",
+        remaining_seconds=lambda: 30.0,
+        cancelled=lambda: False,
+    )
+    raw["claude"]["ledger"].update(
+        path=f"runs/{WINDOW}.sqlite3",
+        reader_window=WINDOW,
+        max_successful_calls=13,
+        named_escalation_role_limits={"merged_vlm": 6, "sam_concept": 4},
+    )
+    raw["claude"]["ledger"]["role_limits"]["reader"] = 3
+    consumer = RuntimeSettings.model_validate(raw)
+    assert consumer.claude is not None
+    resolved = ResolvedRuntimeSettings(consumer, project_paths, {}, {}, {})
+    configured = configured_store_transfer_reader(resolved)
+    new_ledger = ClaudeCallLedger(project_paths, consumer.claude.ledger)
+    check = store_transfer_window_check(resolved)
+    assert check is not None
+    check()
+    expected = configured_store_transfer_policy(resolved, index=False)
+    assert expected is not None and expected == stamped.transfer_reader_policy
+    assert configured.store_policy(allow_cloud=True) == expected
+    for item in stamped.documents:
+        proof = item.candidate.store_transfer_proof
+        for phrase in item.candidate.transfer_policy.allowed_properties:
+            assert verify_store_transfer(proof, phrase, "allowed", expected)
+    slot = reserve_evaluation(new_ledger, "consumer-reader", "reader")
+    new_ledger.dispatch(slot)
+    new_ledger.settle(slot, "succeeded")
+    assert len(labelled.calls) == 1
+    assert old_ledger.counts() == new_ledger.counts()
+    assert old_ledger.call_limits("consumer-reader") is None
 
 
 @pytest.mark.asyncio
