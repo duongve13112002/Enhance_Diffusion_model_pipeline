@@ -75,6 +75,8 @@ def edit_window_raw(
         if concept:
             sam = raw["count_verification"]["sam"]
             sam.update(concept_provider_id="claude", concept_max_calls_per_job=1)
+            # Decision 659: a cloud concept provider and no vlm counter leave no local call.
+            raw["count_verification"]["local_vlm"] = None
         else:
             raw = relative_unverified(raw)
     return raw

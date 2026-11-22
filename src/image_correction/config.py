@@ -7860,8 +7860,8 @@ class SamCountRouteSettings(FrozenConfigModel):
     concept_timeout_seconds: StrictFloat | None = Field(
         default=None, gt=0.0, allow_inf_nan=False, exclude_if=lambda value: value is None
     )
-    # Decision 555 (1B): the provider of the English-concept call (``local`` converts with the
-    # verification VLM, ``claude`` books the arm role ``sam_concept``, ``gemini`` the stage
+    # Decision 555 (1B): the provider of the English-concept call (``local`` converts with
+    # ``count_verification.local_vlm``, ``claude`` books the arm role ``sam_concept``, ``gemini`` the stage
     # ``sam_concept``) and the calls one job may make to it (``null`` is unlimited, decision 457;
     # an explicit ``null`` is kept in the dump). Both are declared exactly with
     # ``concept_timeout_seconds``; neither is read by a block that makes no concept call.
@@ -7930,6 +7930,36 @@ class AgreementCountRouteSettings(FrozenConfigModel):
         return value
 
 
+class CountLocalVlmSettings(FrozenConfigModel):
+    """Decision 659: the local VLM that makes the count block's own calls.
+
+    It converts a SAM English concept (``sam.concept_provider_id: local``) and reads a ``vlm``
+    SOURCE counter. It is declared here, never derived from ``verification``: the post-edit
+    verdict may be a cloud verifier while counting and translating stay on the local VLM. Every
+    field is required. ``model_id`` is checked against the vision connection exactly like a local
+    ``verification.model_id``; ``timeout_seconds`` is the client's outer deadline for these calls
+    (a call's own deadline, ``sam.concept_timeout_seconds`` or the job's remaining time, only
+    shortens it).
+    """
+
+    # Registry id (``vlm_provider_ids.PROVIDER_IDS``); only the local deployment is a local VLM.
+    provider_id: str
+    # Same lowercase identity grammar as ``VerificationSettings.model_id`` (protocol-bound).
+    model_id: str = Field(pattern=r"^[a-z0-9][a-z0-9.-]{2,63}$")
+    timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
+
+    @field_validator("provider_id", mode="before")
+    @classmethod
+    def require_local_provider_id(cls, value: object) -> str:
+        provider = profile_provider_id(value, field="count_verification.local_vlm.provider_id")
+        if provider != PROVIDER_LOCAL:
+            raise ValueError(
+                "count_verification.local_vlm.provider_id must be local: only the local "
+                "deployment is a local VLM"
+            )
+        return provider
+
+
 class CountVerificationSettings(FrozenConfigModel):
     """R-256: the one count-verifier block of generation and correction (R3-COUNT-ROUTES).
 
@@ -7961,6 +7991,25 @@ class CountVerificationSettings(FrozenConfigModel):
     agreement: AgreementCountRouteSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Decision 659: present exactly when this block makes a local VLM call of its own
+    # (``uses_local_vlm``); an explicit ``null`` is how an overlay drops it.
+    local_vlm: CountLocalVlmSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    def uses_local_vlm(self) -> bool:
+        """A local SAM concept translation or a ``vlm`` SOURCE counter makes a local call.
+
+        A ``vlm`` ROUTE reads inside the verdict call and makes no call of its own.
+        """
+
+        sam = self.sam
+        translates = (
+            sam is not None
+            and sam.concept_provider_id is not None
+            and sam.concept_provider_id == PROVIDER_LOCAL
+        )
+        return translates or self.source_counter() == "vlm"
 
     def counters(self) -> tuple[CountCounterKind, ...]:
         """The counters that read the candidate count (empty for ``none``)."""
@@ -8017,6 +8066,12 @@ class CountVerificationSettings(FrozenConfigModel):
                 "count_verification.sam.concept_timeout_seconds belongs to every sam use: a "
                 "route, an agreement member or the source counter (the English-concept call, "
                 "decision 316(5))"
+            )
+        # Decision 659: the local VLM of the block's own calls is declared exactly when used.
+        if self.uses_local_vlm() != (self.local_vlm is not None):
+            raise ValueError(
+                "count_verification.local_vlm belongs exactly to a local sam concept provider "
+                "or a vlm source counter (set it null when neither is used)"
             )
         return self
 
@@ -12066,6 +12121,83 @@ class RuntimeSettings(FrozenConfigModel):
                     "which has no verifier adapter in this build"
                 )
 
+    def _require_local_vlm_identity(
+        self, *, subject: str, model_id: str, timeout_seconds: float, derived: bool
+    ) -> None:
+        """One local-VLM identity check, shared by ``verification`` and ``count_verification``.
+
+        ``subject`` names the block in every refusal. The id must be a registered VLM identity, or
+        the exact id the connection's ``served_model`` block pins (never inferred from a filename
+        or alias). A settings object derived for one role call carries that role's connection, not
+        the primary one, and its source profile was validated in full (``role_settings``), so only
+        the underived object checks the id against the registry.
+        """
+
+        primary = self.vision
+        expectation = None if primary is None else primary.served_model
+        if derived:
+            pass
+        elif expectation is not None:
+            if not served_text_matches(expectation.served_model_id, model_id):
+                raise ValueError(
+                    f"{IDENTITY_MISMATCH_CODE}: {subject}.model_id must equal "
+                    "vision.served_model.served_model_id exactly"
+                )
+        elif model_id not in APPROVED_VLM_GGUF_IDENTITIES:
+            raise ValueError(
+                f"{subject}.provider_id local requires {subject}.model_id to be an "
+                f"approved VLM id: {sorted(APPROVED_VLM_GGUF_IDENTITIES)}"
+            )
+        vision = self.vision
+        if vision is None:
+            return
+        # The local stage reuses the primary vision connection, so its deadline may not exceed
+        # the connection's own gateway deadline.
+        if timeout_seconds > vision.request_timeout_seconds:
+            raise ValueError(
+                f"{subject}.timeout_seconds cannot exceed vision.request_timeout_seconds"
+            )
+        # The wire alias only names the transport model; the canonical identity must equal what
+        # the descriptors bound to this connection resolve to.
+        bound = (
+            []
+            if self.vlm is None
+            else [
+                descriptor.model_id
+                for descriptor in self.vlm.providers.values()
+                if descriptor.connection == "vision"
+            ]
+        )
+        if any(model != model_id for model in bound):
+            raise ValueError(
+                f"{subject}.model_id differs from the model_id of a vlm descriptor "
+                "bound to the vision connection"
+            )
+        # Id strings prove nothing about the served weights: the connection must carry the
+        # registered artifact of the id, and every bound descriptor must pass the same support
+        # check the role stages run. The descriptors of a safetensors runtime (vLLM, SGLang) are
+        # structural only: no registry entry qualifies them, every role call refuses them, and the
+        # connection itself is pinned to the 2B repository revision. A settings object derived for
+        # one role call swaps in that role's connection (``role_settings``); the local VLM binds
+        # the primary connection, which the validated source profile already checked in full. A
+        # ``served_model`` block replaces the registry identity: the descriptors are then checked
+        # against the declared expectation (any weight format).
+        if not derived and expectation is None:
+            require_vision_registry_identity(vision, model_id)
+        if (
+            not derived
+            and self.vlm is not None
+            and (vision.required_weight_format == "gguf" or expectation is not None)
+        ):
+            for descriptor in self.vlm.providers.values():
+                if descriptor.connection == "vision":
+                    descriptor.require_supported(vision)
+        if vision.model_alias != model_id and not bound:
+            raise ValueError(
+                f"vision.model_alias differs from {subject}.model_id and does not "
+                "resolve to it through the vlm descriptors of the vision connection"
+            )
+
     @model_validator(mode="after")
     def validate_verification_selection(self, info: ValidationInfo) -> RuntimeSettings:
         """Refuse a verifier selection whose provider, model, policy or role disagree."""
@@ -12075,82 +12207,17 @@ class RuntimeSettings(FrozenConfigModel):
         claude_role = claude is not None and claude.roles.verification.enabled
         self._validate_attesting_providers(selection)
         if selection.provider_id == PROVIDER_LOCAL:
-            # The verifier is the host's selected VLM: its id must be a registered VLM
-            # identity, or the exact id the connection's ``served_model`` block pins (never
-            # inferred from a filename or alias). A settings object derived for one role call
-            # carries that role's connection, not the primary one, and its source profile was
-            # validated in full (``role_settings``), so only the underived object checks the id.
-            derived = (info.context or {}).get(DERIVED_ROLE_CONNECTION_CONTEXT) is True
-            primary = self.vision
-            expectation = None if primary is None else primary.served_model
-            if derived:
-                pass
-            elif expectation is not None:
-                if not served_text_matches(expectation.served_model_id, selection.model_id):
-                    raise ValueError(
-                        f"{IDENTITY_MISMATCH_CODE}: verification.model_id must equal "
-                        "vision.served_model.served_model_id exactly"
-                    )
-            elif selection.model_id not in APPROVED_VLM_GGUF_IDENTITIES:
-                raise ValueError(
-                    "verification.provider_id local requires verification.model_id to be an "
-                    f"approved VLM id: {sorted(APPROVED_VLM_GGUF_IDENTITIES)}"
-                )
             if claude_role:
                 raise ValueError(
                     "verification.provider_id local refuses claude.roles.verification.enabled; "
                     "select claude to switch the verifier"
                 )
-            vision = self.vision
-            if vision is not None:
-                # The verification stage reuses the primary vision connection, so its
-                # deadline may not exceed the connection's own gateway deadline.
-                if selection.timeout_seconds > vision.request_timeout_seconds:
-                    raise ValueError(
-                        "verification.timeout_seconds cannot exceed vision.request_timeout_seconds"
-                    )
-                # The wire alias only names the transport model; the verifier's canonical
-                # identity must equal what the descriptors bound to this connection resolve to.
-                bound = (
-                    []
-                    if self.vlm is None
-                    else [
-                        descriptor.model_id
-                        for descriptor in self.vlm.providers.values()
-                        if descriptor.connection == "vision"
-                    ]
-                )
-                if any(model != selection.model_id for model in bound):
-                    raise ValueError(
-                        "verification.model_id differs from the model_id of a vlm descriptor "
-                        "bound to the vision connection"
-                    )
-                # Id strings prove nothing about the served weights: the connection must
-                # carry the registered artifact of the verifier id, and every bound
-                # descriptor must pass the same support check the role stages run. The
-                # descriptors of a safetensors runtime (vLLM, SGLang) are structural only:
-                # no registry entry qualifies them, every role call refuses them, and the
-                # connection itself is pinned to the 2B repository revision.
-                # A settings object derived for one role call swaps in that role's
-                # connection (``role_settings``); the verifier binds the primary connection,
-                # which the validated source profile already checked in full.
-                # A ``served_model`` block replaces the registry identity: the descriptors
-                # are then checked against the declared expectation (any weight format).
-                if not derived and expectation is None:
-                    require_vision_registry_identity(vision, selection.model_id)
-                if (
-                    not derived
-                    and self.vlm is not None
-                    and (vision.required_weight_format == "gguf" or expectation is not None)
-                ):
-                    for descriptor in self.vlm.providers.values():
-                        if descriptor.connection == "vision":
-                            descriptor.require_supported(vision)
-                if vision.model_alias != selection.model_id and not bound:
-                    raise ValueError(
-                        "vision.model_alias differs from verification.model_id and does not "
-                        "resolve to it through the vlm descriptors of the vision connection"
-                    )
+            self._require_local_vlm_identity(
+                subject="verification",
+                model_id=selection.model_id,
+                timeout_seconds=selection.timeout_seconds,
+                derived=(info.context or {}).get(DERIVED_ROLE_CONNECTION_CONTEXT) is True,
+            )
             return self
         rule = configured_verifier_rule(selection.provider_id)
         if rule is None or not rule.cloud or selection.provider_id not in _CLOUD_VERIFIER_ADAPTERS:
@@ -12980,14 +13047,16 @@ class RuntimeSettings(FrozenConfigModel):
     # Defined after require_configured_qwen_profile so a missing vision profile is
     # reported by its general check first; this one names only count-route gaps.
     @model_validator(mode="after")
-    def validate_count_verification(self) -> RuntimeSettings:
+    def validate_count_verification(self, info: ValidationInfo) -> RuntimeSettings:
         """R-256: the count route block is explicit and its counters are configured.
 
         A ``vlm`` counter needs a vision profile and, under ``use: attest``, the local
         observation-first verifier (``verification`` with ``local``, observation_first_v1; a
         Claude verifier is route ``claude``); a ``claude`` counter is the enabled Claude
         client's own, priced model; a ``sam`` counter needs segmentation and the vision
-        profile of its English-concept call (decision 316(5)).
+        profile of its English-concept call (decision 316(5)). The local VLM of the block's own
+        calls (concept translation, a ``vlm`` source counter) is ``count_verification.local_vlm``
+        and never ``verification`` (decision 659), so the verdict may be a cloud verifier.
         """
 
         block = self.count_verification
@@ -13023,6 +13092,14 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "a vlm count counter is the local observation_first_v1 verifier "
                 "(a Claude verifier is count route claude)"
+            )
+        local_vlm = block.local_vlm
+        if local_vlm is not None:
+            self._require_local_vlm_identity(
+                subject="count_verification.local_vlm",
+                model_id=local_vlm.model_id,
+                timeout_seconds=local_vlm.timeout_seconds,
+                derived=(info.context or {}).get(DERIVED_ROLE_CONNECTION_CONTEXT) is True,
             )
         if "sam" in counters and self.segmentation is None:
             raise ValueError("a sam count counter needs the segmentation block")
@@ -13085,15 +13162,15 @@ class RuntimeSettings(FrozenConfigModel):
     def _validate_sam_concept_provider(self, block: CountVerificationSettings) -> None:
         """Decision 555 (1B): the provider of the sam route's English-concept call.
 
-        ``local`` converts with the local verification VLM (decision 316(5)): the verification
-        provider must be ``local``. ``claude`` books the arm role ``sam_concept`` and ``gemini``
-        the stage ``sam_concept``; both send the ENTITY text (never an image) to a third party, so
-        both need the cloud policy and a per-job limit the window can hold. A translation is not a
-        verdict, so a ``qualify_only`` run needs no ``attesting_providers`` entry. A route that
-        attests a count (``use: attest``) is bound to a qualification report that names its
-        translator (``verified_route`` compares the cloud translator identity field by field at
-        load) and, decision 564, lists the provider in ``verification.attesting_providers``.
-        The Gemini stage is granted exactly when used.
+        ``local`` converts with ``count_verification.local_vlm`` (decisions 316(5), 659), never
+        with the verifier, which may be a cloud provider. ``claude`` books the arm role
+        ``sam_concept`` and ``gemini`` the stage ``sam_concept``; both send the ENTITY text (never
+        an image) to a third party, so both need the cloud policy and a per-job limit the window
+        can hold. A translation is not a verdict, so a ``qualify_only`` run needs no
+        ``attesting_providers`` entry. A route that attests a count (``use: attest``) is bound
+        to a qualification report that names its translator (``verified_route`` compares the
+        cloud translator identity field by field at load) and, decision 564, lists the provider in
+        ``verification.attesting_providers``. The Gemini stage is granted exactly when used.
         """
 
         sam = block.sam
@@ -13104,10 +13181,10 @@ class RuntimeSettings(FrozenConfigModel):
             GEMINI_SAM_CONCEPT_STAGE, used=gemini_used, subject="the sam concept provider"
         )
         if provider == PROVIDER_LOCAL:
-            if self.verification.provider_id != PROVIDER_LOCAL:
+            if block.local_vlm is None:
                 raise ValueError(
-                    "a local sam concept provider converts its English concept with the local "
-                    "verification VLM"
+                    "a local sam concept provider converts its English concept with "
+                    "count_verification.local_vlm, which is required"
                 )
             return
         if provider not in {PROVIDER_CLAUDE, PROVIDER_GEMINI}:

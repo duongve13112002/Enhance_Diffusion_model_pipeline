@@ -1575,10 +1575,19 @@ def qwen_client_config_from_settings(
     *,
     stage: VlmStageRole,
     base_url: str | None = None,
+    timeout_seconds: float | None = None,
 ) -> QwenClientConfig:
-    """Build one stage's transport contract for managed and external deployments."""
+    """Build one stage's transport contract for managed and external deployments.
+
+    ``timeout_seconds`` is the explicit client deadline of the verification stage when the caller
+    is not the verdict (the count block's local VLM, decision 659); it replaces
+    ``verification.timeout_seconds`` and is refused for any other stage.
+    """
 
     from image_correction.config import project_service_secret_loader
+
+    if timeout_seconds is not None and stage != VERIFICATION_STAGE:
+        raise ValueError("an explicit client deadline belongs to the verification stage only")
 
     resolved = role_settings(resolved, stage)
     if resolved.settings.loopback_test_security is not None:
@@ -1628,7 +1637,11 @@ def qwen_client_config_from_settings(
         # Each stage owns its deadline: the verifier's comes from ``verification.*``, never
         # from the shared vision connection (R3-VERIFIER-SELECT).
         timeout_seconds=(
-            resolved.settings.verification.timeout_seconds
+            (
+                resolved.settings.verification.timeout_seconds
+                if timeout_seconds is None
+                else timeout_seconds
+            )
             if stage == VERIFICATION_STAGE
             else resolved.settings.vlm.enhancement.call_timeout_seconds
             if stage == "prompt_enhancer" and resolved.settings.vlm is not None
@@ -1666,8 +1679,12 @@ def qwen_client_from_settings(
     resolved: ResolvedRuntimeSettings,
     *,
     stage: VlmStageRole,
+    timeout_seconds: float | None = None,
 ) -> QwenClient:
-    """Create one client without reading an external credential before SDK use."""
+    """Create one client without reading an external credential before SDK use.
+
+    ``timeout_seconds``: see ``qwen_client_config_from_settings`` (verification stage only).
+    """
 
     from image_correction.config import project_service_secret_loader
 
@@ -1685,7 +1702,9 @@ def qwen_client_from_settings(
         )
     return QwenClient(
         project_root=resolved.project_paths.root,
-        config=qwen_client_config_from_settings(resolved, stage=stage),
+        config=qwen_client_config_from_settings(
+            resolved, stage=stage, timeout_seconds=timeout_seconds
+        ),
         credential_provider=credential_provider,
         evidence_sink=vlm_evidence_sink_from_settings(resolved),
     )
@@ -1722,6 +1741,7 @@ class ManagedQwenClientPool:
         *,
         pool: QwenSupervisorPool | None = None,
         client_context_builder: ManagedClientContextBuilder | None = None,
+        verification_timeout_seconds: float | None = None,
     ) -> None:
         if resolved.settings.require_vision().deployment_mode != "managed_local":
             raise ValueError("managed Qwen clients require managed-local deployment")
@@ -1729,6 +1749,9 @@ class ManagedQwenClientPool:
             from image_correction.qwen_service import managed_qwen_supervisor_pool
 
             pool = managed_qwen_supervisor_pool(resolved)
+        # The explicit deadline of every verification-stage lease of THIS pool (decision 659);
+        # config is rebuilt per lease, so no other pool or stage can inherit it.
+        self._verification_timeout = verification_timeout_seconds
         self._resolved = resolved
         self._pool = pool
         self._evidence_sink = vlm_evidence_sink_from_settings(resolved)
@@ -1763,6 +1786,7 @@ class ManagedQwenClientPool:
                 self._resolved,
                 stage=stage,
                 base_url=supervisor.base_url,
+                timeout_seconds=self._verification_timeout if stage == VERIFICATION_STAGE else None,
             )
             with self._client_context_builder(config) as client:
                 yield ManagedQwenClientSession(supervisor=supervisor, client=client)
@@ -1972,18 +1996,23 @@ def managed_qwen_client_pool_from_settings(
     pool: QwenSupervisorPool | None = None,
     client_context_builder: ManagedClientContextBuilder | None = None,
     stage: VlmStageRole = "planner",
+    verification_timeout_seconds: float | None = None,
 ) -> ManagedQwenClientPool:
     """Build a reusable managed client pool without starting a model process.
 
     The pool is bound to the connection that ``stage`` selects, so the verification
-    stage never leases a planner-only connection.
+    stage never leases a planner-only connection. ``verification_timeout_seconds`` is the
+    explicit deadline of its verification-stage leases (the count block's local VLM).
     """
 
+    if verification_timeout_seconds is not None and stage != VERIFICATION_STAGE:
+        raise ValueError("an explicit client deadline belongs to the verification stage only")
     resolved = role_settings(resolved, stage)
     return ManagedQwenClientPool(
         resolved,
         pool=pool,
         client_context_builder=client_context_builder,
+        verification_timeout_seconds=verification_timeout_seconds,
     )
 
 

@@ -289,6 +289,7 @@ def test_a_method_override_reaches_the_coordinator(value: str) -> None:
     if value == UNVERIFIED:
         payload["count_verification"]["relative_count"] = {"method": "unverified"}
         del payload["count_verification"]["sam"]
+        payload["count_verification"]["local_vlm"] = None  # decision 659: no local call remains
     resolved = replace(
         load_runtime_settings("configs/dev.yaml", ROOT),
         settings=RuntimeSettings.model_validate(payload),

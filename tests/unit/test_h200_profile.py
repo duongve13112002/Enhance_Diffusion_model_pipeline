@@ -958,6 +958,8 @@ def test_the_registered_2b_vlm_stays_selectable_by_configuration_only(project_ro
         artifact_manifest_path=f"./models/{two_b.model_id}/.artifact-manifest.json",
     )
     payload["verification"]["model_id"] = two_b.model_id
+    # Decision 659: the count block's own local VLM follows the vision identity too.
+    payload["count_verification"]["local_vlm"]["model_id"] = two_b.model_id
     for provider in payload["vlm"]["providers"].values():
         provider.update(
             family=two_b.family,

@@ -335,7 +335,7 @@ def _remaining(deadline_monotonic: float, monotonic: Callable[[], float]) -> flo
 
 
 class VlmSourceCounter:
-    """``source_counter: vlm``: the verification VLM, one context for all targets.
+    """``source_counter: vlm``: ``count_verification.local_vlm``, one context for all targets.
 
     The context owns the client (a managed-local VLM starts on entry and stops on exit).
     Each call is bounded by the job deadline and by the client's configured timeout; no
@@ -902,13 +902,16 @@ def run_counter_sources(
     return tuple(records[target[0]] for target in items)
 
 
-def verification_client_context(
+def counter_client_context(
     resolved: ResolvedRuntimeSettings,
 ) -> Callable[[], AbstractContextManager[QwenClient]]:
-    """The verification VLM as an owned context (sam concepts, the vlm source counter).
+    """The count block's local VLM as an owned context (sam concepts, the vlm source counter).
 
-    A managed-local VLM is started on entry and stopped on exit, so it never stays resident
-    beside SAM or an editor (one heavy model at a time).
+    Decision 659: the client is ``count_verification.local_vlm``'s, with its own deadline;
+    ``verification`` (which may be a cloud verifier) is never read, and an absent block raises
+    ``ValueError`` instead of falling back to it. A managed-local VLM is started on entry in a
+    pool this context builds and owns, and stopped on exit, so it never stays resident beside SAM
+    or an editor (one heavy model at a time) and never stops a pool another stage holds.
     """
 
     from image_correction.qwen_client import (
@@ -916,17 +919,27 @@ def verification_client_context(
         qwen_client_from_settings,
     )
 
+    block = resolved.settings.count_verification
+    local_vlm = None if block is None else block.local_vlm
+    if local_vlm is None:
+        raise ValueError("count_verification.local_vlm is required for a local count VLM call")
+    timeout = float(local_vlm.timeout_seconds)
+
     @contextmanager
     def owned() -> Iterator[QwenClient]:
         if resolved.settings.require_vision().deployment_mode == "managed_local":
-            pool = managed_qwen_client_pool_from_settings(resolved, stage="verification")
+            pool = managed_qwen_client_pool_from_settings(
+                resolved, stage="verification", verification_timeout_seconds=timeout
+            )
             try:
                 with pool.lease(stage="verification") as client:
                     yield client
             finally:
                 pool.stop()
         else:
-            with qwen_client_from_settings(resolved, stage="verification") as client:
+            with qwen_client_from_settings(
+                resolved, stage="verification", timeout_seconds=timeout
+            ) as client:
                 yield client
 
     return owned
@@ -937,9 +950,10 @@ def sam_concept_client(
 ) -> Callable[[], AbstractContextManager[Any]]:
     """The English-concept client of every SAM use (G2j): ``count_verification.sam``'s provider.
 
-    ``local`` is the owned verification VLM; ``claude`` and ``gemini`` are the counted cloud
-    translators (decision 555, 1B), never assumed. The one factory the ``sam`` route and method
-    B's source counter share. ``ValueError`` when no concept provider is configured.
+    ``local`` is the owned ``count_verification.local_vlm``; ``claude`` and ``gemini`` are the
+    counted cloud translators (decision 555, 1B), never assumed. The one factory the ``sam``
+    route and method B's source counter share. ``ValueError`` when no concept provider is
+    configured.
     """
 
     from image_correction.vlm_provider_ids import PROVIDER_LOCAL
@@ -949,7 +963,7 @@ def sam_concept_client(
     if sam is None or sam.concept_provider_id is None:
         raise ValueError("count_verification.sam with concept_provider_id is required")
     if sam.concept_provider_id == PROVIDER_LOCAL:
-        return verification_client_context(resolved)
+        return counter_client_context(resolved)
     from image_correction.concept_provider_clients import cloud_concept_client_factory
 
     return cloud_concept_client_factory(resolved)
@@ -970,7 +984,7 @@ def source_counter_from_settings(resolved: ResolvedRuntimeSettings) -> SourceCou
     if identity is None:
         return None
     if identity.kind == "vlm":
-        return VlmSourceCounter(identity, verification_client_context(resolved))
+        return VlmSourceCounter(identity, counter_client_context(resolved))
     if identity.kind == "gemini":
         # Lazy: the Gemini provider imports the SDK, so only a gemini counter pays for it.
         from image_correction.gemini_count_route import (
@@ -1016,6 +1030,7 @@ __all__ = [
     "SourceCounter",
     "SourceImage",
     "VlmSourceCounter",
+    "counter_client_context",
     "editor_count_source_references",
     "parse_source_count",
     "run_counter_sources",
@@ -1025,5 +1040,4 @@ __all__ = [
     "source_count_user_text",
     "source_counter_from_settings",
     "source_counter_identity",
-    "verification_client_context",
 ]

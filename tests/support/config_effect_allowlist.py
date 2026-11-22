@@ -1341,6 +1341,18 @@ EXEMPTIONS: tuple[Exemption, ...] = (
     ),
     *_exempt(
         "evidence-identity",
+        (
+            "decision 659: the local count VLM's provider and model enter the translator identity "
+            "digest (validated against the vision connection; the wire model is vision.model_alias)"
+        ),
+        "count_qualification.py|_translator_identity",
+        (
+            "config.CountLocalVlmSettings.provider_id",
+            "config.CountLocalVlmSettings.model_id",
+        ),
+    ),
+    *_exempt(
+        "evidence-identity",
         "route identity field bound into the count qualification fingerprint",
         "count_qualification.py|ROUTE_VISION_FIELDS",
         ("config.VisionSettings.required_quantization_bits",),

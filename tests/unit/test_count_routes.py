@@ -26,6 +26,7 @@ from count_qualification_doubles import (
     ROUTE_NONE,
     bound_block,
     bound_settings,
+    reconcile_local_vlm,
     with_block,
 )
 from hypothesis import given
@@ -99,6 +100,8 @@ SAM_READING = SAM | {
     "concept_max_calls_per_job": None,
 }
 CLAUDE = {"model_id": "claude-haiku-5-5", "max_calls_per_job": 1, "timeout_seconds": 60.0}
+# Decision 659: the local VLM of a local concept call or a vlm source counter (dev's values).
+LOCAL_VLM = {"provider_id": "local", "model_id": "qwen35-2b", "timeout_seconds": 120.0}
 NO_COUNT_BUDGET = r"needs claude\.escalation enabled with roles\.count"
 
 
@@ -121,7 +124,9 @@ def block(**changes: Any) -> dict[str, Any]:
         # G2j: the source counter names its English concept like a reading SAM does.
         "sam": dict(SAM_READING),
     } | changes
-    return {key: value for key, value in document.items() if value is not None}
+    document = {key: value for key, value in document.items() if value is not None}
+    # Decision 659: ``local_vlm`` follows the presence rule unless the caller spells it.
+    return reconcile_local_vlm(document, spelled="local_vlm" in changes)
 
 
 # --- the block (ATK-AUTH-01/06, ATK-QUANT-04/06, decision 315) ------------------------------
@@ -188,6 +193,7 @@ def claude_block(**claude: Any) -> dict[str, Any]:
         claude=CLAUDE | claude,
         relative_count={"method": "unverified"},
         sam=None,
+        local_vlm=None,
     )
 
 
@@ -250,6 +256,8 @@ def documents(draw: st.DrawFn) -> dict[str, Any]:
             document[name] = dict(value)
     if "sam" in document and draw(st.booleans()):
         document["sam"] = dict(SAM_READING)
+    if draw(st.booleans()):
+        document["local_vlm"] = dict(LOCAL_VLM)
     return document
 
 
@@ -286,6 +294,11 @@ def _oracle(document: dict[str, Any]) -> bool:
         return False
     needed = counters | ({source} if source is not None else set())
     if "sam" in document and "concept_timeout_seconds" not in document["sam"]:
+        return False
+    # Decision 659: the local VLM is declared exactly when a local concept call or a vlm source
+    # counter makes a call of its own.
+    translates = document.get("sam", {}).get("concept_provider_id") == "local"
+    if (translates or source == "vlm") != ("local_vlm" in document):
         return False
     return all((name in needed) == (name in document) for name in ("claude", "sam"))
 

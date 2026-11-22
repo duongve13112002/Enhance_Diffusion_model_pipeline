@@ -485,9 +485,10 @@ def test_the_pinned_overlays_still_spell_claude_api_and_the_loader_resolves_it()
 def _verifier_only_source_counter(raw: dict[str, Any]) -> None:
     """Provider-id fixtures make no SAM source count and authorize no new translator role.
 
-    The current base profile's SAM source reader is coupled to its local verifier. Historical
-    cloud-verifier compositions explicitly choose the unverified relative method instead.
-    Production still refuses an incompatible SAM reader; these fixtures do not relax that gate.
+    Historical cloud-verifier compositions chose the unverified relative method (the SAM reader
+    was then coupled to the local verifier; decision 659 removed that coupling, and these pinned
+    compositions keep their historical shape so their digests stay comparable). The block's own
+    local VLM exists only for a SAM or vlm reader, so it goes with the SAM block.
     """
 
     block = raw.get("count_verification")
@@ -498,6 +499,7 @@ def _verifier_only_source_counter(raw: dict[str, Any]) -> None:
     ):
         block["relative_count"] = {"method": "unverified", "source_counter": None}
         block["sam"] = None
+        block["local_vlm"] = None
 
 
 def stack_439(names: tuple[str, ...] | None = None, *, window: str | None = None) -> dict[str, Any]:

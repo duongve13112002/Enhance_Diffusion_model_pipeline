@@ -78,6 +78,7 @@ def member_document(count_set: CountVerifierSet | None, route: str, **block: Any
     if route == "vlm":
         counting.update(route="vlm")
         counting.pop("sam")
+        counting.pop("local_vlm", None)  # decision 659: no local call of its own remains
     elif route == "agreement":
         counting.update(route="agreement", agreement={"members": ["sam", "vlm"]})
     elif route == "claude":

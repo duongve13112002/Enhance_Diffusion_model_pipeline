@@ -20,10 +20,12 @@ from typing import Any
 
 
 def relative_unverified(raw: dict[str, Any]) -> dict[str, Any]:
-    """``raw`` with method B off and no SAM block (the tracked overlay's two keys)."""
+    """``raw`` with method B off, no SAM block and no local count VLM (the overlay's keys)."""
 
     result = copy.deepcopy(raw)
     block = result["count_verification"]
     block["relative_count"] = {"method": "unverified"}
     block.pop("sam", None)
+    # Decision 659: the block makes no local call without a sam concept or a vlm source counter.
+    block.pop("local_vlm", None)
     return result

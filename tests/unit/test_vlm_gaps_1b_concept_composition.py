@@ -10,6 +10,7 @@ profile is a real validated one and the resolved settings a labelled stand-in.
 
 from __future__ import annotations
 
+import copy
 from types import SimpleNamespace
 from typing import Any
 
@@ -142,12 +143,19 @@ def source_counter_raw(raw: dict[str, Any]) -> dict[str, Any]:
         "method": "cross_check",
         "source_counter": "vlm",
     }
+    # Decision 659: a vlm source counter reads with the count block's own local VLM (the value
+    # dev carries), whoever writes the sam route's English concept.
+    raw["count_verification"]["local_vlm"] = load_dev_local_vlm()
     return raw
+
+
+def load_dev_local_vlm() -> dict[str, Any]:
+    return copy.deepcopy(sam_raw(provider="local")["count_verification"]["local_vlm"])
 
 
 def test_the_vlm_source_counter_identity_does_not_follow_the_concept_provider() -> None:
     # Sibling form of the same shape assumption: the method-B vlm source counter reads with the
-    # local verification VLM whoever writes the sam route's English concept.
+    # local count VLM whoever writes the sam route's English concept.
     local = source_counter_identity(load(source_counter_raw(sam_raw(provider="local"))))
     cloud = source_counter_identity(load(source_counter_raw(sam_raw())))
 
@@ -155,10 +163,14 @@ def test_the_vlm_source_counter_identity_does_not_follow_the_concept_provider() 
     assert cloud.kind == "vlm" and cloud == local
 
 
-def test_the_local_translator_identity_is_the_verification_vlm_for_every_provider() -> None:
-    reader = _translator_identity(load(sam_raw()))
+def test_the_local_reader_identity_keeps_its_keys_whoever_writes_the_concept() -> None:
+    # Decision 659: the reader is the count block's local VLM; a cloud concept provider with a
+    # vlm source counter has one, a cloud concept provider alone has none (refused).
+    reader = _translator_identity(load(source_counter_raw(sam_raw())))
 
     assert set(reader) == {"verification", "vision", "request_parameters"}
+    with pytest.raises(CountQualificationError, match=r"count_verification\.local_vlm"):
+        _translator_identity(load(sam_raw()))
 
 
 def test_the_gemini_translator_identity_names_the_model_and_its_reply_settings() -> None:

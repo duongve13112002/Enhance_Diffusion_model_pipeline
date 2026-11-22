@@ -930,6 +930,7 @@ def test_a_run_of_another_route_is_refused(project_tmp: Path) -> None:
     document = sam_document(count_set)
     document["count_verification"]["route"] = "vlm"
     document["count_verification"].pop("sam")
+    document["count_verification"]["local_vlm"] = None  # decision 659: no sam, no local call
     with pytest.raises(CountQualificationError, match="not sam"):
         asyncio.run(
             run_sam_qualification(

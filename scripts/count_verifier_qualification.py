@@ -216,20 +216,21 @@ def _concept_client(
 ) -> Callable[[], AbstractContextManager[Any]]:
     """The English-concept client of the sam route; the context owns it.
 
-    ``local``: the verification VLM, started for the concept phase and stopped on exit, before
-    SAM takes the GPU (one heavy model at a time, design 4a; production jobs use the same
-    context, ``count_source_counter.verification_client_context``). ``claude`` or ``gemini``
+    ``local``: the count block's local VLM (``count_verification.local_vlm``, decision 659),
+    started for the concept phase and stopped on exit, before SAM takes the GPU (one heavy model
+    at a time, design 4a; production jobs use the same context,
+    ``count_source_counter.counter_client_context``). ``claude`` or ``gemini``
     (decision 564): the cloud client of ``concept_provider_clients``, which the library binds to
     the set's qualification job; ``call_ceiling`` (``--max-concept-calls``) is required and caps
     every call of the run. No credential is read until a call is made.
     """
 
-    from image_correction.count_source_counter import verification_client_context
+    from image_correction.count_source_counter import counter_client_context
 
     if _cloud_concept_provider(resolved) is None:
         if call_ceiling is not None:
             raise ValueError("--max-concept-calls applies to a cloud concept provider only")
-        return verification_client_context(resolved)
+        return counter_client_context(resolved)
     if call_ceiling is None:
         raise ValueError("a cloud concept provider needs --max-concept-calls (at least 1)")
     from image_correction.concept_provider_clients import cloud_concept_client_factory
