@@ -87,8 +87,8 @@ from image_correction.visual_verifier import (
     VerificationRequirementInput,
     VisualVerificationRequest,
 )
-from tests.support.count_model_context import (
-    explicit_count_models,  # noqa: F401
+from tests.support.count_model_context import (  # noqa: F401
+    explicit_count_models,
     model_readings,
 )
 from tests.support.field_readings import (

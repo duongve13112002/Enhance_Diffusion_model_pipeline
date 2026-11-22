@@ -7,9 +7,11 @@ the constant fails here instead of leaving a silent clamp or a stale default.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated, Any
 
 import pytest
+import yaml
 from annotated_types import Le, MaxLen
 from pydantic import StrictInt, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
@@ -29,8 +31,11 @@ from image_correction.visual_verifier import (
 )
 from image_correction.vlm_prompts import PromptBudget
 from image_correction.vlm_runtime import INT32_MAX, MAX_TOP_K
+from tests.support.tracked_configs import tracked_configs
 
+ROOT = Path(__file__).resolve().parents[2]
 SOURCE_AND_CANDIDATE = 2  # the verifier sees the source and the candidate besides the references
+MIN_VERIFICATION_PROFILES = 10  # coverage guard (57 tracked profiles carry the keys today)
 
 
 def _field(model: type, name: str) -> FieldInfo:
@@ -53,20 +58,51 @@ def _validate(info: FieldInfo, value: object) -> Any:
     return TypeAdapter(Annotated[StrictInt, *info.metadata]).validate_python(value)
 
 
-def test_verifier_prompt_bytes_default_is_the_prompt_budget() -> None:
-    default = _field(VisualVerifierSettings, "max_prompt_bytes").default
-    assert default == PromptBudget().max_total_bytes
+def _tracked_verification_blocks(key: str) -> list[tuple[str, dict[str, Any]]]:
+    """The top-level ``verification:`` block of every tracked profile that declares ``key``.
+
+    ``VisualVerifierSettings.max_prompt_bytes`` and ``max_images`` are required profile values
+    (no source default), so the tie to the prompt budget and the request wire is checked on the
+    value each committed profile carries. A partial overlay under ``configs/overlays`` that does
+    not declare the key inherits it from its base profile and cannot break the tie.
+    """
+
+    blocks: list[tuple[str, dict[str, Any]]] = []
+    for path in tracked_configs(ROOT):
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if not isinstance(document, dict):
+            continue
+        block = document.get("verification")
+        if isinstance(block, dict) and key in block:
+            blocks.append((path.relative_to(ROOT).as_posix(), block))
+    return blocks
+
+
+def test_the_verifier_fields_have_no_source_default() -> None:
+    for name in ("max_prompt_bytes", "max_images"):
+        assert _field(VisualVerifierSettings, name).is_required(), name
+
+
+def test_verifier_prompt_bytes_profile_value_is_the_prompt_budget() -> None:
+    blocks = _tracked_verification_blocks("max_prompt_bytes")
+    assert len(blocks) >= MIN_VERIFICATION_PROFILES
+    for name, block in blocks:
+        assert block["max_prompt_bytes"] == PromptBudget().max_total_bytes, name
 
 
 @pytest.mark.parametrize(
     "request_model", [VisualVerificationRequest, GenerationVerificationRequest]
 )
-def test_verifier_image_default_covers_the_request_references(request_model: type) -> None:
+def test_verifier_image_profile_value_covers_the_request_references(request_model: type) -> None:
     references = _max_length(_field(request_model, "references"))
-    default = _field(VisualVerifierSettings, "max_images").default
-    assert default >= references + (1 if request_model is GenerationVerificationRequest else 0)
-    if request_model is VisualVerificationRequest:
-        assert default == SOURCE_AND_CANDIDATE + references
+    blocks = _tracked_verification_blocks("max_images")
+    assert len(blocks) >= MIN_VERIFICATION_PROFILES
+    for name, block in blocks:
+        value = block["max_images"]
+        extra = 1 if request_model is GenerationVerificationRequest else 0
+        assert value >= references + extra, name
+        if request_model is VisualVerificationRequest:
+            assert value == SOURCE_AND_CANDIDATE + references, name
 
 
 def test_concept_pool_candidate_limit_is_the_wire_pool_size() -> None:

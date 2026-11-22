@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.support.count_model_context import (
-    explicit_count_models,  # noqa: F401
+from tests.support.count_model_context import (  # noqa: F401
+    explicit_count_models,
     model_readings,
     remember_model_ledger,
 )

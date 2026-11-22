@@ -55,8 +55,8 @@ from image_correction.sam3_contracts import PixelBox, SamCandidate
 from image_correction.vlm_prompts import ImageManifestEntry, VlmPromptRenderer
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 from tests.integration.test_qwen_audit_service import request_and_source
-from tests.support.count_model_context import (
-    explicit_count_models,  # noqa: F401
+from tests.support.count_model_context import (  # noqa: F401
+    explicit_count_models,
     remember_model_ledger,
     removal_task,
 )

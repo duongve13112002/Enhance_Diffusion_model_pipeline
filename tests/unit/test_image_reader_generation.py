@@ -123,12 +123,16 @@ class Judge:
 
 def built(mode: str, judge: Any, *, timeout: float = 6.0) -> ProductionGenerationStages:
     chosen = enabled_references(pipeline_settings())
+
+    def clients(_generator: object) -> GeneratorClients:
+        return GeneratorClients(FakeText(), FakeReference())  # type: ignore[arg-type]
+
     return ProductionGenerationStages(
         settings=chosen,
         planner_settings=planner_with(mode, timeout=timeout),
         planner=object(),
         enhancer=None,
-        clients=lambda _generator: GeneratorClients(FakeText(), FakeReference()),  # type: ignore[arg-type]
+        clients=clients,
         retrieval_client_factory=lambda: None,
         verifier=real_verifier(ScriptedTransport()),
         judge=None,

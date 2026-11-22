@@ -157,7 +157,11 @@ def _candidate(request: object) -> EditorResult:
 
 def test_two_independent_callers_enter_actual_managed_service_batch() -> None:
     base = _base()
-    capabilities = _qualification_capabilities(base, "a" * 64, reference_manifest_required=True)  # type: ignore[arg-type]
+    capabilities = _qualification_capabilities(
+        base,  # type: ignore[arg-type]
+        "a" * 64,
+        reference_manifest_required=True,
+    )
     backend = _Backend()
     observations: list[object] = []
     config = make_editor_service_config(
@@ -213,7 +217,11 @@ def test_two_independent_callers_enter_actual_managed_service_batch() -> None:
 
 
 def test_reference_enabled_profile_qualifies_only_no_reference_base_authority() -> None:
-    capabilities = _qualification_capabilities(_base(), "a" * 64, reference_manifest_required=True)  # type: ignore[arg-type]
+    capabilities = _qualification_capabilities(
+        _base(),  # type: ignore[arg-type]
+        "a" * 64,
+        reference_manifest_required=True,
+    )
     backend = _Backend()
     observations: list[object] = []
     config = make_editor_service_config(
@@ -279,7 +287,11 @@ def test_caller_failure_is_propagated_without_an_unhandled_thread() -> None:
             raise RuntimeError("fixture failure")
 
     base = _base()
-    capabilities = _qualification_capabilities(base, "a" * 64, reference_manifest_required=True)  # type: ignore[arg-type]
+    capabilities = _qualification_capabilities(
+        base,  # type: ignore[arg-type]
+        "a" * 64,
+        reference_manifest_required=True,
+    )
     source = _png((1, 2, 3))
     mask = _png((255, 255, 255))
     requests = tuple(

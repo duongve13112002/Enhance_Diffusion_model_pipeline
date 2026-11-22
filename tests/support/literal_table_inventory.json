@@ -12,112 +12,128 @@
       "class": "artifact-bound",
       "action": "keep",
       "owner": "",
-      "reason": "PINNED_LEGACY_WINDOWS names the windows whose byte-frozen run overlays still spell the retired provider id claude-api; it grants nothing and only resolves that spelling for those pinned artifacts."
+      "reason": "PINNED_LEGACY_WINDOWS names the windows whose byte-frozen run overlays still spell the retired provider id claude-api; it grants nothing and only resolves that spelling for those pinned artifacts.",
+      "source_sha256": "27e099417ab70b78cc0a4f6ac79ce2c8a2a7ff58b55868d798815c15a4c4579f"
     },
     {
       "key": "image_correction/wp8_contracts.py::AuthoritySettings::decision-set::125,131",
       "class": "artifact-bound",
       "action": "keep",
       "owner": "",
-      "reason": "The WP8 authority block records which user decision included or excluded Qwen in a sealed evaluation manifest; the literals validate stored manifests and do not choose a route."
+      "reason": "The WP8 authority block records which user decision included or excluded Qwen in a sealed evaluation manifest; the literals validate stored manifests and do not choose a route.",
+      "source_sha256": "86e1f8176cda206111a39d454171119f8982c9586459e83a46aa12814ca47ff9"
     },
     {
       "key": "image_correction/concept_selection_schema.py::<module>::name-table::claude-api",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
-      "reason": "Read-side map from the provider spellings stored in v1/v2 concept-selection records to the canonical provider ids; it only reads old records."
+      "reason": "Read-side map from the provider spellings stored in v1/v2 concept-selection records to the canonical provider ids; it only reads old records.",
+      "source_sha256": "d295b486808d119aa554c059f0fd0d1950f264c98d14637dab5ffd74cbb00254"
     },
     {
       "key": "image_correction/config.py::<module>::name-table::flux2-klein-9b",
       "class": "artifact-bound",
       "action": "keep",
       "owner": "",
-      "reason": "License identity of the approved FLUX.2 Klein 9B artifact (non-commercial license); the model choice itself stays a profile value."
+      "reason": "License identity of the approved FLUX.2 Klein 9B artifact (non-commercial license); the model choice itself stays a profile value.",
+      "source_sha256": "4116f9406bbdfebed2dfcbc7685ac5f257da73fb5e3f2a50d7c3dc4b05f4f547"
     },
     {
       "key": "image_correction/flux_prompt_tokens.py::<module>::name-table::flux2-klein-4b",
       "class": "artifact-bound",
       "action": "keep",
       "owner": "",
-      "reason": "The approved tokenizer manifest (path, digest, repository, revision) of the FLUX.2 Klein variant the managed listener loads, an immutable artifact identity; which variant runs is a profile value."
+      "reason": "The approved tokenizer manifest (path, digest, repository, revision) of the FLUX.2 Klein variant the managed listener loads, an immutable artifact identity; which variant runs is a profile value.",
+      "source_sha256": "dbf88e438670f62968e438c5d5e8d5a8c564a63116de4b737455e1d469cba7f2"
     },
     {
       "key": "image_correction/gemini_models.py::<module>::name-table::gemini-3.1-flash-lite-image,gemini-3.1-flash-lite",
       "class": "adapter-wiring",
       "action": "keep",
       "owner": "",
-      "reason": "Registry of the reviewed Gemini model ids inside the Gemini adapter module; a profile selects one, and an id outside the registry is refused."
+      "reason": "Registry of the reviewed Gemini model ids inside the Gemini adapter module; a profile selects one, and an id outside the registry is refused.",
+      "source_sha256": "dbd3447e951e7e92bc70a66d476aea2ba3df8ce5de6f49d76fb9d77ff4b518b0"
     },
     {
       "key": "image_correction/provider_windows.py::<module>::name-table::claude",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
-      "reason": "Closed map from a planner chain member kind to the provider behind it (a member not listed is refused); which members a deployment chains is a profile value and no grant or budget is in this table."
+      "reason": "Closed map from a planner chain member kind to the provider behind it (a member not listed is refused); which members a deployment chains is a profile value and no grant or budget is in this table.",
+      "source_sha256": "76dc73147d1e4da8fee3e1afee283c2fce49cd9b2e72a18cb4df1030100003e3"
     },
     {
       "key": "image_correction/verification_contracts.py::<module>::name-table::qwen,qwen-requirement-planner,anthropic,gemini,gemini-flash-lite-planner,gemini-",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
-      "reason": "Lineage allowlist for verifier independence: maps each provider id (and the retired spellings that stored records still carry) to its family; unknown ids are refused and no permission or budget is derived from it."
+      "reason": "Lineage allowlist for verifier independence: maps each provider id (and the retired spellings that stored records still carry) to its family; unknown ids are refused and no permission or budget is derived from it.",
+      "source_sha256": "2fdb697f716267de9d32a82eed0b6c71454b8bbb7320bae4be54e762c71e9852"
     },
     {
       "key": "image_correction/vlm_backend.py::<module>::name-table::vllm,sglang",
       "class": "adapter-wiring",
       "action": "keep",
       "owner": "",
-      "reason": "Per-kind protocol facts of the attached OpenAI-compatible VLM servers (adapter wiring); the profile chooses the kind and the endpoint."
+      "reason": "Per-kind protocol facts of the attached OpenAI-compatible VLM servers (adapter wiring); the profile chooses the kind and the endpoint.",
+      "source_sha256": "450dc9e0cd53812d9db9fde620c33ecf5315fa568f3a73654d4cc84612872a36"
     },
     {
       "key": "image_correction/vlm_identity.py::<module>::name-table::llama_cpp,vllm,sglang",
       "class": "adapter-wiring",
       "action": "keep",
       "owner": "",
-      "reason": "Weight format each VLM runtime serves, used to prove the served identity (adapter wiring); the runtime is a profile value."
+      "reason": "Weight format each VLM runtime serves, used to prove the served identity (adapter wiring); the runtime is a profile value.",
+      "source_sha256": "0b5e6bb9fe034c345d4cbd30cc823c4f1a6caa33205799cc63560ca554ccd10c"
     },
     {
       "key": "image_correction/vlm_prompts.py::<module>::name-table::flux2,gemini",
       "class": "artifact-bound",
       "action": "keep",
       "owner": "",
-      "reason": "Ids of the committed prompt-enhancer prompt files per target model family; the prompt files are digest-pinned artifacts."
+      "reason": "Ids of the committed prompt-enhancer prompt files per target model family; the prompt files are digest-pinned artifacts.",
+      "source_sha256": "bf203e912e0a028ff352271592cae1debd1582e1f0133b698a6ec192e8992142"
     },
     {
       "key": "image_correction/vlm_provider_ids.py::<module>::name-table::qwen,qwen-requirement-planner,claude-api",
       "class": "protocol-bound",
       "action": "keep",
       "owner": "",
-      "reason": "Read-side alias table: a retired provider spelling in a stored record resolves to the canonical id; writers never emit the old spellings."
+      "reason": "Read-side alias table: a retired provider spelling in a stored record resolves to the canonical id; writers never emit the old spellings.",
+      "source_sha256": "27e099417ab70b78cc0a4f6ac79ce2c8a2a7ff58b55868d798815c15a4c4579f"
     },
     {
       "key": "image_correction/vlm_runtime.py::<module>::name-table::llama_cpp,vllm,sglang",
       "class": "adapter-wiring",
       "action": "keep",
       "owner": "",
-      "reason": "Pinned runtime versions and revisions per VLM runtime kind (adapter wiring); which runtime a deployment uses is a profile value."
+      "reason": "Pinned runtime versions and revisions per VLM runtime kind (adapter wiring); which runtime a deployment uses is a profile value.",
+      "source_sha256": "9ba854a46c5eb11497f3c5207f74cdc68cfbd9146b344bb78fedf5c2985ed983"
     },
     {
       "key": "image_correction/vlm_runtime.py::<module>::name-table::llama_cpp,vllm,sglang#2",
       "class": "adapter-wiring",
       "action": "keep",
       "owner": "",
-      "reason": "The runtime adapter objects per VLM runtime kind (launch and health wiring); the adapter set is closed and the profile selects the kind."
+      "reason": "The runtime adapter objects per VLM runtime kind (launch and health wiring); the adapter set is closed and the profile selects the kind.",
+      "source_sha256": "9ba854a46c5eb11497f3c5207f74cdc68cfbd9146b344bb78fedf5c2985ed983"
     },
     {
       "key": "image_correction/vlm_served_identity.py::<module>::name-table::llama_cpp,vllm,sglang",
       "class": "adapter-wiring",
       "action": "keep",
       "owner": "",
-      "reason": "Which identity proofs each VLM runtime kind can give (adapter wiring); a runtime that cannot prove an identity reports it, never a silent default."
+      "reason": "Which identity proofs each VLM runtime kind can give (adapter wiring); a runtime that cannot prove an identity reports it, never a silent default.",
+      "source_sha256": "6e1849cceac37f39e6aa298e51a8280388a458c1891b10ce343c45b4b0f5168e"
     },
     {
       "key": "scripts/gguf_token_counter.py::<module>::name-table::qwen35,qwen2",
       "class": "artifact-bound",
       "action": "keep",
       "owner": "",
-      "reason": "Pinned GGUF tokenizer pre-tokenizer implementation ids select the corresponding published tokenizer regex; this mapping verifies that artifact and never chooses a deployment model."
+      "reason": "Pinned GGUF tokenizer pre-tokenizer implementation ids select the corresponding published tokenizer regex; this mapping verifies that artifact and never chooses a deployment model.",
+      "source_sha256": "b1f3f9d8cef8386709c82937414f3c03220773194e4137150549350a487df5b8"
     }
   ]
 }

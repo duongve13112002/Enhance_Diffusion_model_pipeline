@@ -300,7 +300,11 @@ def test_an_unplaced_negated_requirement_denies_the_segment_non_removal_authorit
     assert unlocated.id not in placed and len(placed) == len(reqs) - 1
     verdicts = {item.id: "affirmed" for item in reqs[:-1]} | {unlocated.id: "negated"}
     arguments = {"mode": "required", "listed": {("p", "a")}, "requirement_segments": placed}
-    denied = ledger_segment_decisions(marked, verdicts=verdicts, **arguments)  # type: ignore[arg-type]
+    denied = ledger_segment_decisions(
+        marked,
+        verdicts=verdicts,
+        **arguments,  # type: ignore[arg-type]
+    )
     assert denied[0].scope is not AuthorityScope.NON_REMOVAL
     # Placing every requirement restores the grant: the denial comes from the gap, nothing else.
     everyone = dict.fromkeys((item.id for item in reqs), 0)

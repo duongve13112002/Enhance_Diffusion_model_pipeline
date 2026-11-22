@@ -614,7 +614,7 @@ def _count_record(
     ):
         return None
     return LanguageCountRecord(
-        basis=reading.basis,  # type: ignore[arg-type]  # checked against the wire enum upstream
+        basis=reading.basis,  # type: ignore[arg-type]  # wire enum checked upstream
         value=reading.value,
         value_high=reading.value_high,
         unit=reading.unit,  # type: ignore[arg-type]
@@ -660,7 +660,7 @@ def _relation_record(
     if anchor.span is None or base is None:
         return None
     return LanguageRelationRecord(
-        relation=reading.relation,  # type: ignore[arg-type]  # checked against the wire enum upstream
+        relation=reading.relation,  # type: ignore[arg-type]  # wire enum checked upstream
         anchor_start=base + anchor.span[0],
         anchor_end=base + anchor.span[1],
     )
@@ -684,7 +684,7 @@ def _item_record(
         image_index=_image_record(verdict, segment_starts),
         plain_noun_phrase=verdict.plain_noun_phrase,
         relation=_relation_record(verdict, verdicts, segment_starts),
-        polarity=verdict.polarity,  # type: ignore[arg-type]  # checked against the wire enum upstream
+        polarity=verdict.polarity,  # type: ignore[arg-type]  # wire enum checked upstream
         start=None if bounds is None else bounds[0],
         end=None if bounds is None else bounds[1],
     )

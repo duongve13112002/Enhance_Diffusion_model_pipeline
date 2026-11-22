@@ -182,7 +182,8 @@ ROWS.update(
             "safety::test_a_subject_with_a_digit_punctuation_or_excess_length_is_not_safe",
         ),
         "A1-T4-R1-F3": (
-            "keywords::test_a_denial_form_without_a_typed_negative_excludes_only_its_keyword_neg_06",
+            "keywords::test_a_denial_form_without_a_typed_negative_excludes_only_its_keyword_"
+            "neg_06",
         ),
         "A1-T5-R2-F2": (
             "client::"

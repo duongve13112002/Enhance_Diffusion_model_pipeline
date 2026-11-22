@@ -308,7 +308,9 @@ def removal_plan(
     return validate_plan(payload, prompt)
 
 
-def task(plan: AuditPlan, readings: dict[str, CountReading], instances: int = 4):  # type: ignore[no-untyped-def]
+def task(  # type: ignore[no-untyped-def]
+    plan: AuditPlan, readings: dict[str, CountReading], instances: int = 4
+):
     return removal_task(
         plan,
         COUNT_REGION,
