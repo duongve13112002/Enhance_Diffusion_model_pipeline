@@ -62,12 +62,18 @@ def item(excerpt: str, kind: str, *, flag: bool | None = None, **extra: Any) -> 
     return body
 
 
-def reply(*items: dict[str, Any]) -> Callable[[RouteCall], str]:
+def reply(*items: dict[str, Any], authored: bool = True) -> Callable[[RouteCall], str]:
+    """A scripted merged reply; ``authored=False`` skips the quote check for a refusal test.
+
+    A test that sends a quote the prompt does not place once (translated, repeated) passes
+    ``authored=False`` and asserts the bound or unbound outcome it was written for.
+    """
+
     def step(call: RouteCall) -> str:
         body = json.loads(oracle_reply(call, GOLD))
         segment = call.request["segments"][0]["segment"]
         text = call.request["segments"][0]["text"]
-        for entry in items:
+        for entry in items if authored else ():
             require_authored(text, {"segment": 0, **entry})
         body["plan"] = {
             "coverage_complete": True,

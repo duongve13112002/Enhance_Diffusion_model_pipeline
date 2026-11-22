@@ -5,8 +5,11 @@
 Fail-closed invariants under test (pre-mortem ``.tmp/agy-work/pm-e2d/REVIEW.md`` items in names):
 
 * a planner item tagged ``text`` whose excerpt cannot be bound to the prompt (translated,
-  transliterated, hallucinated, NFD-versus-NFC, wrong segment) leaves a trace on the ledger,
-  ``unbound_text_items``, so the text result can never read as "no text was asked" (9, 10, 12, 1);
+  transliterated, hallucinated, wrong segment) refuses the whole reply: ``binding_unbound``, status
+  ``needs_review``, no requirement, so the text result can never read as "no text was asked"
+  (9, 10, 12). Since ``cbebd5be`` no ``text_unbound`` / ``unbound_text_items`` is emitted
+  (measured 2026-11-22, ``.tmp/c09b/measure_text_unbound.py``); an NFD prompt with an NFC excerpt
+  binds the same span (1, decision 631);
 * a text that occurs twice in its segment is not guessed: it is ``binding_ambiguous`` (8);
 * a plain negative never carries a text tag (15);
 * a repair may keep, but never add, move or drop, a text carrier of a readable first reply (23-25);
@@ -157,10 +160,9 @@ def trusted(value: RequirementLedger) -> bool:
         ("A vintage bakery shop", "NHÀ SÁCH"),
     ],
 )
-def test_pre_mortem_9_a_translated_or_invented_text_item_is_counted_as_unbound(
+def test_pre_mortem_9_a_translated_or_invented_text_item_refuses_the_reply(
     prompt: str, excerpt: str
 ) -> None:
-    items = [entry("shop", "entity"), entry(excerpt, "identity", TEXT, depends_on=NO_ENTITY)]
     value = ledger(
         prompt,
         [
@@ -168,26 +170,28 @@ def test_pre_mortem_9_a_translated_or_invented_text_item_is_counted_as_unbound(
             entry(excerpt, "identity", TEXT, depends_on=NO_ENTITY),
         ],
     )
-    assert value.unbound_text_items == 1
-    assert "text_unbound" in codes(prompt, [entry(excerpt, "identity", TEXT, depends_on=NO_ENTITY)])
-    assert "excerpt_not_found" in codes(
-        prompt, [entry(excerpt, "identity", TEXT, depends_on=NO_ENTITY)]
-    )
-    assert all(found.change_kind is not ChangeKind.TEXT for found in value.requirements)
-    assert items  # the entity of the control below
+    assert value.status is LedgerStatus.NEEDS_REVIEW and not trusted(value)
+    assert value.requirements == ()
+    assert [found.code for found in value.diagnostics] == ["planner_binding_unbound"]
+    assert value.unbound_text_items == 0
+    found_codes = codes(prompt, [entry(excerpt, "identity", TEXT, depends_on=NO_ENTITY)])
+    assert "excerpt_not_found" in found_codes and "binding_unbound" in found_codes
+    assert "text_unbound" not in found_codes
 
 
-def test_pre_mortem_1_an_nfd_prompt_with_an_nfc_excerpt_is_unbound_not_dropped_silently() -> None:
+def test_pre_mortem_1_an_nfd_prompt_with_an_nfc_excerpt_binds_the_same_span() -> None:
     prompt = unicodedata.normalize("NFD", 'Quán ghi "PHỞ BÒ"')
     excerpt = unicodedata.normalize("NFC", "PHỞ BÒ")
     assert prompt != unicodedata.normalize("NFC", prompt)
     value = ledger(
         prompt, [entry("Quán", "entity"), entry(excerpt, "identity", TEXT, depends_on=NO_ENTITY)]
     )
-    assert value.unbound_text_items == 1
+    # Measured: the A2 binder compares NFC text (decision 631), so the carrier binds and is kept.
+    assert trusted(value) and value.unbound_text_items == 0
+    assert [found.change_kind for found in value.requirements] == [None, ChangeKind.TEXT]
 
 
-def test_a_flagged_negative_text_item_that_cannot_be_bound_is_counted_too() -> None:
+def test_a_flagged_negative_text_item_that_cannot_be_bound_refuses_the_reply_too() -> None:
     value = ledger(
         'Đổi chữ "MỞ CỬA" thành "ĐÓNG CỬA"',
         [
@@ -196,7 +200,9 @@ def test_a_flagged_negative_text_item_that_cannot_be_bound_is_counted_too() -> N
             entry("ĐÓNG CỬA", "identity", TEXT, depends_on=NO_ENTITY),
         ],
     )
-    assert value.unbound_text_items == 1
+    assert value.status is LedgerStatus.NEEDS_REVIEW and value.requirements == ()
+    assert [found.code for found in value.diagnostics] == ["planner_binding_unbound"]
+    assert value.unbound_text_items == 0
 
 
 def test_an_unbound_item_that_is_not_text_is_not_counted() -> None:
@@ -229,14 +235,16 @@ def test_pre_mortem_15_a_plain_negative_never_carries_a_text_tag() -> None:
     assert unfound.unbound_text_items == 0
 
 
-def test_the_ledger_dump_is_unchanged_while_nothing_is_unbound() -> None:
+def test_the_ledger_dump_has_no_unbound_count_and_a_refused_reply_differs_by_hash() -> None:
     clean = ledger("A red cup", [entry("cup", "entity")])
     assert "unbound_text_items" not in clean.model_dump(mode="json")
     bad = ledger(
         "A red cup",
         [entry("cup", "entity"), stray("COFFEE", "identity", TEXT, depends_on=NO_ENTITY)],
     )
-    assert bad.model_dump(mode="json")["unbound_text_items"] == 1
+    # Measured: nothing counts an unbound text any more; the refusal shows in status and hash.
+    assert "unbound_text_items" not in bad.model_dump(mode="json")
+    assert bad.status is LedgerStatus.NEEDS_REVIEW and bad.requirements == ()
     assert bad.sha256 != clean.sha256
 
 
@@ -249,7 +257,9 @@ def test_pre_mortem_12_an_excerpt_is_looked_for_only_in_its_own_segment() -> Non
     wrong = ledger(
         prompt, [entry("WELCOME", "identity", TEXT, depends_on=NO_ENTITY)], segment=other
     )
-    assert wrong.unbound_text_items == 1
+    assert wrong.status is LedgerStatus.NEEDS_REVIEW and wrong.requirements == ()
+    assert "planner_binding_unbound" in {found.code for found in wrong.diagnostics}
+    assert wrong.unbound_text_items == 0
     assert "segment_invalid" not in codes(
         prompt, [entry("WELCOME", "identity", TEXT, depends_on=NO_ENTITY)], segment=holder
     )
@@ -326,9 +336,9 @@ HEAD = [
 ]
 DOOR = entry("the door", "entity")
 OPEN_NOW = entry("OPEN NOW", "identity", TEXT, depends_on=NO_ENTITY)
-# Two tags for one excerpt are a blocking conflict: the first reply is readable but untrusted,
-# so every provider repairs it (an uncovered word alone would not make a Qwen primary repair).
-DOOR_CONFLICT = [entry("the door", "entity", "attribute"), entry("the door", "entity", "style")]
+# A first reply that claims coverage_complete=false is readable but untrusted, so every provider
+# repairs it. A conflict is not used for this: since cbebd5be its items stay bound obligations
+# that a repair must keep (binding_duplicate_conflict), which would decide the repair hold.
 
 
 def carriers(items: list[Item]) -> frozenset[Any] | None:
@@ -352,12 +362,21 @@ def test_the_carrier_spans_of_a_reply_are_its_joined_text_spans() -> None:
     assert text_carrier_spans(env(SIGN), None) is None
 
 
-def reply_json(items: list[Item], prompt: str = SIGN) -> dict[str, Any]:
-    return {**body(items, prompt=prompt), "non_visual": []}
+def reply_json(items: list[Item], prompt: str = SIGN, *, complete: bool = True) -> dict[str, Any]:
+    """A reply; ``complete=False`` is the model's own claim that it left something uncovered."""
+
+    result = {**body(items, prompt=prompt), "non_visual": []}
+    if not complete:
+        result["coverage_complete"] = False
+    return result
 
 
 def planned(provider: str, first: list[Item], second: list[Item]) -> Any:
-    scripted = PROVIDERS[provider]([json.dumps(reply_json(first)), json.dumps(reply_json(second))])
+    """A planner run whose first reply says coverage_complete=false, so every provider repairs."""
+
+    scripted = PROVIDERS[provider](
+        [json.dumps(reply_json(first, complete=False)), json.dumps(reply_json(second))]
+    )
     work = invocation(raw=SIGN, allow_cloud=True).model_copy(update={"enhanced_prompt": None})
     # Only a Claude primary has a configured repair; a Qwen primary always repairs once.
     result = asyncio.run(
@@ -372,7 +391,7 @@ def diagnostic_codes(result: Any) -> set[str]:
 
 @pytest.mark.parametrize("provider", ["claude", "qwen"])
 def test_a_repair_that_keeps_the_carriers_is_trusted(provider: str) -> None:
-    result = planned(provider, [*HEAD, OPEN_NOW, *DOOR_CONFLICT], [*HEAD, OPEN_NOW, DOOR])
+    result = planned(provider, [*HEAD, OPEN_NOW], [*HEAD, OPEN_NOW, DOOR])
     assert trusted(result.ledger)
     assert REPAIR_CHANGED_TEXT_CODE not in diagnostic_codes(result)
 
@@ -380,7 +399,7 @@ def test_a_repair_that_keeps_the_carriers_is_trusted(provider: str) -> None:
 @pytest.mark.parametrize("provider", ["claude", "qwen"])
 def test_pre_mortem_23_a_repair_cannot_add_a_text_carrier(provider: str) -> None:
     added = entry("the door", "identity", TEXT, depends_on=NO_ENTITY)
-    result = planned(provider, [*HEAD, OPEN_NOW, *DOOR_CONFLICT], [*HEAD, OPEN_NOW, added])
+    result = planned(provider, [*HEAD, OPEN_NOW], [*HEAD, OPEN_NOW, added])
     assert not trusted(result.ledger)
     assert REPAIR_CHANGED_TEXT_CODE in diagnostic_codes(result)
 
@@ -389,7 +408,7 @@ def test_pre_mortem_23_a_repair_cannot_add_a_text_carrier(provider: str) -> None
 def test_pre_mortem_23_a_repair_cannot_add_a_carrier_to_a_first_reply_without_any(
     provider: str,
 ) -> None:
-    result = planned(provider, [*HEAD, *DOOR_CONFLICT], [*HEAD, OPEN_NOW, DOOR])
+    result = planned(provider, HEAD, [*HEAD, OPEN_NOW, DOOR])
     assert not trusted(result.ledger)
     assert REPAIR_CHANGED_TEXT_CODE in diagnostic_codes(result)
 
@@ -409,7 +428,7 @@ def test_pre_mortem_24_a_repair_cannot_move_or_widen_a_carrier(provider: str) ->
         DOOR,
     ]
     for repaired in (narrowed, moved):
-        result = planned(provider, [*HEAD, OPEN_NOW, *DOOR_CONFLICT], repaired)
+        result = planned(provider, [*HEAD, OPEN_NOW], repaired)
         assert not trusted(result.ledger)
         assert diagnostic_codes(result) & {
             REPAIR_CHANGED_TEXT_CODE,
@@ -423,7 +442,7 @@ def test_pre_mortem_25_a_repair_cannot_drop_a_carrier(provider: str) -> None:
         entry("OPEN NOW", "identity", depends_on=NO_ENTITY),
         entry("OPEN NOW", "identity", "style", depends_on=NO_ENTITY),
     ):
-        result = planned(provider, [*HEAD, OPEN_NOW, *DOOR_CONFLICT], [*HEAD, dropped, DOOR])
+        result = planned(provider, [*HEAD, OPEN_NOW], [*HEAD, dropped, DOOR])
         assert not trusted(result.ledger)
         assert diagnostic_codes(result) & {
             REPAIR_CHANGED_TEXT_CODE,

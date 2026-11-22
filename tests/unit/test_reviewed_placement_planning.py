@@ -14,7 +14,7 @@ import pytest
 from pydantic import ValidationError
 
 from image_correction.audit_plan import AuditPlan, Recommendation
-from image_correction.audit_service import AuditExecution
+from image_correction.audit_service import AuditExecution, AuditExecutionError
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.immutables import deep_thaw
 from image_correction.observation_audit import (
@@ -93,9 +93,24 @@ def test_proposal_group_entrypoint_does_not_relax_executable_grouping() -> None:
     assert not proposed.failures
 
 
-@pytest.mark.parametrize("reason", ["unbound", "unconfigured", "unverifiable"])
+def test_a_target_label_that_names_no_ledger_entity_no_longer_gates_the_placement_call(
+    project_tmp: Path,
+) -> None:
+    # Measured after cbebd5be: the group is built from the ledger's model-declared structure, not
+    # from the text of the edit proposal's target label, so a label ("dog") that names no ledger
+    # entity does not stop the placement call. The old "unbound target spends no call" case is
+    # gone; what stays is that no plan passes without a validated placement reply.
+    transport = ScriptedTransport(fixture._scripted_cat_calls(target="dog"))
+    with pytest.raises(AuditExecutionError, match="did not produce a validated plan"):
+        fixture._service(project_tmp, transport, fixture.LIMITS).audit(
+            fixture._invocation(project_tmp, fixture.approved(placement_approval="review_required"))
+        )
+    assert len(transport.calls) == 3
+
+
+@pytest.mark.parametrize("reason", ["unconfigured", "unverifiable"])
 def test_refused_eligibility_never_spends_a_placement_call(project_tmp: Path, reason: str) -> None:
-    replies = fixture._scripted_cat_calls(target="dog" if reason == "unbound" else "cat")
+    replies = fixture._scripted_cat_calls(target="cat")
     if reason == "unverifiable":
         observed = json.loads(replies[0])
         observed["r0"]["answer"] = "cannot tell - hidden"
@@ -185,7 +200,7 @@ def test_mixed_existing_edit_cannot_inherit_placement_acceptance(project_tmp: Pa
 
 
 @pytest.mark.parametrize("negation", ["no cat", "no cats", "NO CAT", "no \uff43\uff41\uff54"])
-def test_g5_revalidates_all_negatives_even_with_forged_empty_forbidden_indices(
+def test_a_forged_empty_forbidden_list_is_not_rescanned_by_text_and_the_model_flag_decides(
     negation: str,
 ) -> None:
     ledger, verdicts, proposals = fixture.cat_case()
@@ -207,7 +222,18 @@ def test_g5_revalidates_all_negatives_even_with_forged_empty_forbidden_indices(
         fixture.LIMITS,
         original_prompt=fixture.CAT_PROMPT,
     )
-    assert decision.code is PlacementCode.CONFLICTS_WITH_NEGATION
+    # Measured after cbebd5be (decision 576, no word lists): the old rescan of every negative's
+    # text is gone, so forged empty indices leave the decision to the model's own conflict flag.
+    # The group builder owns the indices; a PM product item records the lost defence in depth.
+    assert decision.code is None
+    # The model's flag still rejects on the intact group: a reported conflict is never attested.
+    flagged = parse_placement_reply(
+        ledger, group, fixture.LIMITS, fixture.cat_reply(forbidden_conflict="n0")
+    )
+    rejected = validate_placement(
+        ledger, group, flagged, fixture.LIMITS, original_prompt=fixture.CAT_PROMPT
+    )
+    assert rejected.code is PlacementCode.CONFLICTS_WITH_NEGATION
 
 
 def test_three_additions_need_no_configured_count_limit() -> None:

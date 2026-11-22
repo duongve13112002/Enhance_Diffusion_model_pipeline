@@ -34,22 +34,18 @@ from image_correction.observation_audit import (
     observation_schema,
     parse_edit_proposals,
     parse_observations,
+    remove_count_offered,
     render_edit_prompt,
     render_observation_prompt,
     violated_indices,
 )
-from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
-from image_correction.requirement_ledger import (
-    ExtractionMethod,
-    RequirementLedger,
-    RequirementPlannerPayload,
-    ledger_from_planner_payload,
-)
+from image_correction.requirement_ledger import RequirementLedger
 from image_correction.requirement_reconciliation import (
     ReconciliationOutcome,
     reconcile_audit_plan,
 )
 from image_correction.vlm_prompts import ImageManifestEntry
+from tests.support.planner_payload import model_item, model_ledger
 from tests.unit.test_observation_audit import ledger as fox_ledger
 from tests.unit.test_observation_audit import policy
 
@@ -65,41 +61,38 @@ def _replays() -> dict[str, Any]:
 
 
 def _job_ledger(job: dict[str, Any]) -> RequirementLedger:
-    original = build_prompt_envelope(
-        prompt_id="original_prompt",
-        role=PromptRole.ORIGINAL,
-        raw_content=job["prompt"],
-        declared_format=PromptFormat.NATURAL_LANGUAGE,
-    )
-    payload = RequirementPlannerPayload.model_validate(
-        {
-            "contract_version": "3",
-            "stage": "requirement_planning",
-            "requirements": [
-                {
-                    "segment": 0,
-                    "kind": row["kind"],
-                    "excerpt": row["excerpt"],
-                    "depends_on": row["depends_on"],
-                }
-                for row in job["requirements"]
-            ],
-        }
-    )
-    result = ledger_from_planner_payload(
-        edit_instruction=False,
-        original=original,
-        enhanced=None,
-        payload=payload,
-        extraction_method=ExtractionMethod.LOCAL,
-        provider_id="qwen-requirement-planner",
-        attempts=(),
-        order_verdicts=None,
+    """The ledger of a stored job as a model authors it (A2): atomic exact quotes, stated edges."""
+
+    prompt = job["prompt"]
+    result = model_ledger(
+        prompt,
+        [
+            model_item(
+                prompt,
+                row["excerpt"],
+                row["kind"],
+                depends_on=row["depends_on"],
+            )
+            for row in job["requirements"]
+        ],
     )
     assert [item.text for item in result.requirements] == [
         row["excerpt"] for row in job["requirements"]
     ]
     return result
+
+
+def _offered_keys(trusted: RequirementLedger, index: int, reply: dict[str, Any]) -> dict[str, Any]:
+    """A stored edit reply without ``remove_count`` where the current ledger does not offer it.
+
+    The replay predates the A2 rule (``observation_audit.remove_count_offered``, cbebd5be): a
+    count removal is asked only on a ledger that carries the model's language fields and a count
+    reading, which an atomic v3 fixture ledger does not. The stored model text is otherwise kept.
+    """
+
+    if "remove_count" in reply and not remove_count_offered(trusted, index, count_removal=True):
+        return {key: value for key, value in reply.items() if key != "remove_count"}
+    return reply
 
 
 def _plan(
@@ -118,7 +111,11 @@ def _plan(
     violated = violated_indices(tuple(verdicts))
     proposals = None
     if violated:
-        replies = {key: value for key, value in job["edits"].items() if int(key[1:]) in violated}
+        replies = {
+            key: _offered_keys(trusted, int(key[1:]), value)
+            for key, value in job["edits"].items()
+            if int(key[1:]) in violated
+        }
         proposals = parse_edit_proposals(trusted, replies, violated, policy(), count_removal=True)
     payload = assemble_audit_plan(ledger=trusted, verdicts=tuple(verdicts), proposals=proposals)
     plan = AuditPlan.validate_payload(
@@ -208,6 +205,24 @@ def test_a5_real_rows_keep_their_answers_and_produce_the_one_edit() -> None:
     assert plan.recommendation is Recommendation.EDIT
     assert len(plan.edits) == 1
     assert all(row.status is not RequirementStatus.NOT_APPLICABLE for row in plan.requirements)
+
+
+def test_a_replay_ledger_with_a_non_atomic_item_is_refused_by_the_observation_schema() -> None:
+    # A2 refusal for this family's builder: one item the model does not declare atomic leaves the
+    # ledger incomplete, so no observation is asked and no edit can follow.
+    job = _replays()["a5"]
+    prompt = job["prompt"]
+    refused = model_ledger(
+        prompt,
+        [
+            model_item(
+                prompt, row["excerpt"], row["kind"], depends_on=row["depends_on"], atomic=index > 0
+            )
+            for index, row in enumerate(job["requirements"])
+        ],
+    )
+    with pytest.raises(ObservationAuditError):
+        observation_schema(refused)
 
 
 def test_replayed_replies_never_carry_the_not_applicable_answer() -> None:

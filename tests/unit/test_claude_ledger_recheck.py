@@ -7,6 +7,7 @@ evidence.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -57,9 +58,19 @@ from tests.unit.test_prompt_enhancement_modes import (
     trusted_ledger,
 )
 
-# The local ledger leaves "twilight" uncovered, so its coverage is not trusted.
+# The local model leaves "twilight" out and says so: since A2 (cbebd5be) coverage is the model's own
+# ``coverage_complete`` claim, never inferred from uncovered words, so the incomplete reply is the
+# one that makes the candidate ledger untrusted. The same quotes under a complete claim would bind.
 UNCOVERED_ITEMS = (("entity", "fox"), ("attribute", "a red fox"), ("negative", "no hat"))
 JOB = "job-recheck"
+
+
+def incomplete_reply(items: tuple[tuple[str, str], ...]) -> str:
+    """A model reply that states ``coverage_complete: false`` (atomic items, bound quotes)."""
+
+    body = json.loads(reply(items))
+    body["coverage_complete"] = False
+    return json.dumps(body)
 
 
 def build_enhancer(
@@ -107,7 +118,7 @@ async def run(
 
 def untrusted_local() -> LocalEnhancerDouble:
     return LocalEnhancerDouble(
-        {REWRITE_STAGE: [rewrite(EQUIVALENT)], LEDGER_STAGE: [reply(UNCOVERED_ITEMS)]}
+        {REWRITE_STAGE: [rewrite(EQUIVALENT)], LEDGER_STAGE: [incomplete_reply(UNCOVERED_ITEMS)]}
     )
 
 
@@ -202,12 +213,31 @@ async def test_with_the_switch_off_an_untrusted_ledger_escalates_as_before(
 async def test_a_claude_ledger_that_is_also_untrusted_keeps_the_local_refusal(
     tmp_path: Path,
 ) -> None:
-    controller, store, factory = controller_for(tmp_path, message(reply(UNCOVERED_ITEMS)))
+    controller, store, factory = controller_for(
+        tmp_path, message(incomplete_reply(UNCOVERED_ITEMS))
+    )
     local = untrusted_local()
     result = await run(build_enhancer(controller, local))
     assert result.enhanced_prompt is None
     assert result.lineage["reason"] == "candidate_ledger_untrusted"
     assert result.lineage["verified"] is False
+    recheck = result.lineage["claude_ledger_recheck"]
+    assert (recheck["status"], recheck["reason"]) == ("rejected", "candidate_ledger_untrusted")
+    assert len(factory.client.calls) == 1 and outcomes(store) == []
+
+
+@pytest.mark.asyncio
+async def test_a_claude_ledger_with_a_non_atomic_item_keeps_the_local_refusal(
+    tmp_path: Path,
+) -> None:
+    # A2 refusal: an item the model does not declare atomic never yields a trusted ledger, so the
+    # Claude answer cannot lift the local refusal even when every quote binds.
+    body = json.loads(reply(FOX_ITEMS))
+    body["requirements"][1]["atomic"] = False
+    controller, store, factory = controller_for(tmp_path, message(json.dumps(body)))
+    result = await run(build_enhancer(controller, untrusted_local()))
+    assert result.enhanced_prompt is None
+    assert result.lineage["reason"] == "candidate_ledger_untrusted"
     recheck = result.lineage["claude_ledger_recheck"]
     assert (recheck["status"], recheck["reason"]) == ("rejected", "candidate_ledger_untrusted")
     assert len(factory.client.calls) == 1 and outcomes(store) == []

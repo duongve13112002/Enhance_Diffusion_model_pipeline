@@ -4,11 +4,14 @@ R-262, R-261, R-263, R-259, R-028.
 
 Invariants (the merge of the text carriers with the per-attempt planner detail):
 - a text the planner meant but the prompt does not place once (several places, a translation, a
-  conflicting duplicate) is skipped or unverified AND recorded: its attempt carries a detail with
-  a ``text_unbound`` issue naming the item, or a closed ``no_detail_reason`` when nothing parsed;
+  conflicting duplicate) refuses the reply AND is recorded: its attempt carries a detail with a
+  blocking ``binding_ambiguous`` / ``binding_unbound`` / ``binding_duplicate_conflict`` issue
+  naming the item, or a closed ``no_detail_reason`` when nothing parsed (since ``cbebd5be`` the
+  binder emits no ``text_unbound``; measured 2026-11-22, ``.tmp/c09b/measure_text_unbound.py``:
+  an unbound text item ends ``needs_review`` with requirements 0 and ``unbound_text_items`` 0);
 - a skipped item has no span (length and sha256 only); a bound item sits at its final span, also
   after a carrier relocation; the detail never holds prompt or excerpt text;
-- ``text_unbound`` is one value of the single closed code set, never blocking, and stored
+- ``text_unbound`` stays one value of the single closed code set, never blocking, and stored
   attempts that predate it still load;
 - the three resolver wrappers keep their parents' shapes over one core.
 
@@ -37,11 +40,13 @@ from image_correction.merged_vlm_repair import REPAIR_CHANGED_TEXT
 from image_correction.planner_attribution import LEDGER_CAUSE_TABLE, attribute_ledger
 from image_correction.requirement_ledger import (
     BLOCKING_PLANNER_ISSUES,
+    LedgerStatus,
     PlannerAttemptDetail,
     PlannerAttemptEvidence,
     PlannerAttemptOutcome,
     PlannerDetailIssue,
     PlannerIssueCode,
+    RequirementPlannerPayload,
     analyse_planner_reply,
     require_attempt_evidence,
     resolve_planner_credit,
@@ -49,22 +54,54 @@ from image_correction.requirement_ledger import (
     resolve_planner_payload_traced,
 )
 from image_correction.requirement_planner import REPAIR_CHANGED_TEXT_CODE
+from tests.support.planner_payload import require_stated_edges
 from tests.unit.test_merged_vlm_repair_edit_flag import RUNNERS, Runner, route_for, run
 from tests.unit.test_merged_vlm_repair_edit_flag import item as merged_item
 from tests.unit.test_merged_vlm_repair_edit_flag import reply as merged_reply
-from tests.unit.test_planner_attempt_detail import FIXTURES, envelope, reply, strings_of
+from tests.unit.test_planner_attempt_detail import FIXTURES, envelope, strings_of
 from tests.unit.test_planner_binding_invariants import PROVIDERS
 from tests.unit.test_planner_contract_v3 import invocation, planner_service
 from tests.unit.test_text_binding import NO_ENTITY, entry, ledger, reply_json, stray
 
-TEXT = {"change_kind": "text"}
-ABSENT = {"change_kind": "text", "requested_edit": True}
+# These fixtures test text paths, not entity references: a dependent item states an explicit
+# empty entity list (no participant) instead of a default the builder would invent.
+NO_EDGE: dict[str, Any] = {"depends_on": []}
+TEXT = {"change_kind": "text", **NO_EDGE}
+ABSENT = {"change_kind": "text", "requested_edit": True, **NO_EDGE}
 # "OPEN" stands at two quoted places: no exact-case or quote rule can choose one.
 TWICE = 'The left sign says "OPEN" and the right sign says "OPEN".'
 # The longer text contains the shorter one: the shorter one's single place is the second quote.
 NESTED = 'The sign says "OPEN NOW" and the old one says "OPEN".'
 REMOVE_TWICE = "Remove cafe from the sign beside a cafe wall"
 SRC = Path(__file__).resolve().parents[2] / "src" / "image_correction"
+
+
+def reply(*items: tuple[str, str] | tuple[str, str, dict[str, Any]]) -> Any:
+    """A v3 reply for segment 0 as a model authors it: every item atomic, edges stated.
+
+    The quotes are NOT checked: several tests here send a quote the prompt does not place once
+    and assert the refusal. ``coverage_complete`` is the model's claim, true.
+    """
+
+    rows: list[dict[str, Any]] = []
+    for item in items:
+        row: dict[str, Any] = {
+            "segment": 0,
+            "atomic": True,
+            "kind": item[0],
+            "excerpt": item[1],
+            **(item[2] if len(item) == 3 else {}),
+        }
+        require_stated_edges(row)
+        rows.append(row)
+    return RequirementPlannerPayload.model_validate(
+        {
+            "contract_version": "3",
+            "stage": "requirement_planning",
+            "coverage_complete": True,
+            "requirements": rows,
+        }
+    )
 
 
 def analysed(raw: str, *items: Any) -> Any:
@@ -108,17 +145,17 @@ def test_stored_attempts_that_predate_the_code_still_load_and_a_new_one_round_tr
 # --- path (a): a present text with several places ---------------------------------------------
 
 
-def test_a_skipped_ambiguous_text_is_an_unlocated_item_and_a_named_issue() -> None:
+def test_an_ambiguous_text_is_an_unlocated_item_and_a_blocking_named_issue() -> None:
     analysis = analysed(TWICE, ("identity", "OPEN", TEXT))
     found = analysis.detail.items[0]
     assert found.start is None and found.end is None
     assert found.excerpt_length == 4
     assert found.excerpt_sha256 == hashlib.sha256(b"OPEN").hexdigest()
-    (row,) = issue_rows(analysis, "text_unbound")
-    assert (row.item, row.blocking, row.start, row.end) == (0, False, None, None)
-    # Only the text result is in doubt: the attempt is not a failure.
-    assert analysis.outcome is not PlannerAttemptOutcome.DOMAIN_FAILURE
-    assert not any(code == "binding_ambiguous" for code in (r.code for r in analysis.detail.issues))
+    (row,) = issue_rows(analysis, "binding_ambiguous")
+    assert (row.item, row.blocking, row.start, row.end) == (0, True, None, None)
+    # Since cbebd5be the binder emits no text_unbound: the refusal is the generic binding code.
+    assert not issue_rows(analysis, "text_unbound")
+    assert analysis.outcome is PlannerAttemptOutcome.INCOMPLETE_COVERAGE
 
 
 def test_the_detail_of_a_skipped_text_holds_no_prompt_or_excerpt_text() -> None:
@@ -127,13 +164,17 @@ def test_the_detail_of_a_skipped_text_holds_no_prompt_or_excerpt_text() -> None:
     assert not any("OPEN" in value or "sign" in value for value in texts)
 
 
-def test_a_skipped_text_keeps_the_other_requirements_trusted_and_is_counted() -> None:
+def test_an_ambiguous_text_refuses_the_whole_reply_and_leaves_no_requirement() -> None:
+    # Measured (.tmp/c09b/measure_text_unbound.py): the old "other requirements stay trusted and
+    # the text is counted" outcome is gone; the whole reply is refused and nothing is bound.
     value = ledger(
         TWICE,
-        [stray("The left sign", "entity"), entry("OPEN", "identity", "text", depends_on=NO_ENTITY)],
+        [entry("The left sign", "entity"), entry("OPEN", "identity", "text", depends_on=NO_ENTITY)],
     )
-    assert value.unbound_text_items == 1
-    assert [found.kind.value for found in value.requirements] == ["entity"]
+    assert value.status is LedgerStatus.NEEDS_REVIEW
+    assert value.requirements == ()
+    assert value.unbound_text_items == 0
+    assert [found.code for found in value.diagnostics] == ["planner_binding_ambiguous"]
 
 
 def test_a_text_with_one_place_is_located_at_its_span() -> None:
@@ -144,12 +185,15 @@ def test_a_text_with_one_place_is_located_at_its_span() -> None:
     assert not issue_rows(analysis, "text_unbound")
 
 
-def test_a_relocated_carrier_is_recorded_at_its_final_span_not_its_first_hit() -> None:
+def test_a_text_inside_a_longer_text_is_ambiguous_and_never_relocated() -> None:
+    # Before cbebd5be the shorter text moved to its one free place (the second quote); the A2
+    # binder infers nothing from containment: both occurrences count and the quote is refused.
     analysis = analysed(NESTED, ("identity", "OPEN NOW", TEXT), ("identity", "OPEN", TEXT))
     longer, shorter = analysis.detail.items
     assert (longer.start, longer.end) == (NESTED.index("OPEN NOW"), NESTED.index("OPEN NOW") + 8)
-    last = NESTED.rindex("OPEN")
-    assert (shorter.start, shorter.end) == (last, last + 4)
+    assert (shorter.start, shorter.end) == (None, None)
+    (row,) = issue_rows(analysis, "binding_ambiguous")
+    assert (row.item, row.blocking) == (1, True)
     assert not issue_rows(analysis, "text_unbound")
 
 
@@ -160,22 +204,23 @@ def test_a_translated_text_gets_both_issues_and_stays_unlocated() -> None:
     raw = 'Biển hiệu ghi "CÀ PHÊ SỮA ĐÁ"'
     analysis = analysed(raw, ("identity", "ICED MILK COFFEE", TEXT))
     codes = {row.code for row in analysis.detail.issues}
-    assert {"excerpt_not_found", "text_unbound"} <= codes
+    assert {"excerpt_not_found", "binding_unbound"} <= codes
     assert analysis.detail.items[0].start is None
-    assert all(row.item == 0 for row in analysis.detail.issues if row.code == "text_unbound")
+    assert all(row.item == 0 for row in analysis.detail.issues if row.code == "binding_unbound")
+    assert all(row.blocking for row in analysis.detail.issues if row.code == "binding_unbound")
 
 
-def test_a_text_that_conflicts_with_a_duplicate_is_unbound_with_its_item() -> None:
+def test_a_text_that_conflicts_with_a_duplicate_is_a_blocking_conflict_with_its_item() -> None:
     raw = 'The sign says "OPEN NOW" above the door.'
     analysis = analysed(
         raw,
-        ("identity", "OPEN NOW", {"change_kind": "style"}),
+        ("identity", "OPEN NOW", {"change_kind": "style", **NO_EDGE}),
         ("identity", "OPEN NOW", TEXT),
     )
     codes = {row.code for row in analysis.detail.issues}
-    assert {"change_kind_conflict", "text_unbound"} <= codes
-    (row,) = issue_rows(analysis, "text_unbound")
-    assert row.item == 1
+    assert "binding_duplicate_conflict" in codes
+    assert not issue_rows(analysis, "text_unbound")
+    assert {row.item for row in issue_rows(analysis, "binding_duplicate_conflict")} <= {0, 1}
     assert analysis.outcome is PlannerAttemptOutcome.INCOMPLETE_COVERAGE
 
 
@@ -185,7 +230,8 @@ def test_a_text_that_conflicts_with_a_duplicate_is_unbound_with_its_item() -> No
 def test_an_ambiguous_text_to_remove_blocks_and_still_records_detail() -> None:
     analysis = analysed(REMOVE_TWICE, ("negative", "cafe", ABSENT))
     codes = {row.code for row in analysis.detail.issues}
-    assert {"binding_ambiguous", "text_unbound"} <= codes
+    assert "binding_ambiguous" in codes
+    assert "text_unbound" not in codes
     assert analysis.outcome is PlannerAttemptOutcome.INCOMPLETE_COVERAGE
     assert analysis.detail.blocking_issue_count >= 1
     assert not any(found.requested_edit for found in analysis.bound), (
@@ -205,7 +251,7 @@ def test_resolve_planner_payload_keeps_its_two_tuple() -> None:
     result = resolve_planner_payload(original, payload)
     assert len(result) == 2
     bound, issues = result
-    assert not bound and {found.code for found in issues} >= {"text_unbound"}
+    assert not bound and {found.code for found in issues} >= {"binding_ambiguous"}
 
 
 def test_resolve_planner_payload_traced_keeps_its_trace() -> None:
@@ -220,10 +266,9 @@ def test_resolve_planner_credit_keeps_its_credited_spans() -> None:
     original, payload = _wrapper_args()
     bound, issues, credited = resolve_planner_credit(original, payload)
     assert (bound, issues) == resolve_planner_payload(original, payload)
-    places = sorted((a, b) for _, a, b in credited)
-    first = TWICE.index("OPEN")
-    second = TWICE.rindex("OPEN")
-    assert places == [(first, first + 4), (second, second + 4)]
+    # Measured: since cbebd5be an ambiguous text credits no span (the old fold credited both
+    # places); a positive credit is covered by test_ledger_fold.py.
+    assert tuple(credited) == ()
 
 
 # --- planner route and merged route -----------------------------------------------------------
@@ -252,20 +297,22 @@ def _every_attempt_is_recorded(attempts: tuple[PlannerAttemptEvidence, ...]) -> 
 @pytest.mark.parametrize("provider", ["claude", "qwen"])
 def test_planner_route_ambiguous_text_reaches_the_record_with_detail(provider: str) -> None:
     items = [
-        stray("The left sign", "entity"),
+        entry("The left sign", "entity"),
         entry("OPEN", "identity", "text", depends_on=NO_ENTITY),
     ]
     result = _plan(provider, TWICE, items, items)
     attempts = result.ledger.planner_attempts
     _every_attempt_is_recorded(attempts)
     assert any(
-        row.code == "text_unbound" and row.item == 1
+        row.code == "binding_ambiguous" and row.item == 1 and row.blocking
         for attempt in attempts
         if attempt.detail is not None
         for row in attempt.detail.issues
     )
     assert planner_evidence(result.ledger)["attempts"]
-    assert result.ledger.unbound_text_items == 1
+    # Measured: the reply is refused as a whole, not counted (unbound_text_items has no emitter).
+    assert result.ledger.status is LedgerStatus.NEEDS_REVIEW
+    assert result.ledger.unbound_text_items == 0
 
 
 @pytest.mark.parametrize("provider", ["claude", "qwen"])
@@ -278,14 +325,10 @@ def test_planner_route_repair_that_changes_a_text_keeps_detail_and_attribution(
         entry("says", "event", depends_on=NO_ENTITY),
         entry("above", "relation", depends_on=NO_ENTITY),
     ]
-    conflict = [entry("the door", "entity", "attribute"), entry("the door", "entity", "style")]
-    # The first reply holds a translated text that cannot bind; the repair binds another text.
-    first = [
-        *head,
-        stray("ĐANG MỞ", "identity", "text", depends_on=NO_ENTITY),
-        entry("OPEN NOW", "entity"),
-        *conflict,
-    ]
+    # The first reply holds a translated text that cannot bind (binding_unbound refuses it); the
+    # repair binds another text, so the held carrier set grows: the repair changed a text. The
+    # first reply keeps nothing the repair then drops, so the text hold is the one that decides.
+    first = [*head, stray("ĐANG MỞ", "identity", "text", depends_on=NO_ENTITY)]
     second = [
         *head,
         entry("OPEN NOW", "identity", "text", depends_on=NO_ENTITY),
@@ -296,7 +339,7 @@ def test_planner_route_repair_that_changes_a_text_keeps_detail_and_attribution(
     _every_attempt_is_recorded(attempts)
     assert all(attempt.detail is not None for attempt in attempts)
     assert any(
-        row.code == "text_unbound"
+        row.code == "binding_unbound"
         for row in attempts[0].detail.issues  # type: ignore[union-attr]
     )
     assert REPAIR_CHANGED_TEXT_CODE in {found.code for found in result.ledger.diagnostics}
@@ -324,12 +367,13 @@ MERGED_TWICE = "hat OPEN and OPEN"
 
 @RUNNERS
 def test_merged_route_ambiguous_text_reaches_the_attempts_with_detail(runner: Runner) -> None:
-    text = merged_item("OPEN", "identity", change_kind="text")
-    route = route_for(runner, merged_reply(text, merged_item("hat", "entity")))
+    text = merged_item("OPEN", "identity", change_kind="text", depends_on=NO_ENTITY)
+    # The quote is repeated on purpose: the reply is not authored-checked, the ledger refuses it.
+    route = route_for(runner, merged_reply(text, merged_item("hat", "entity"), authored=False))
     outcome = run(runner(route, MERGED_TWICE))
     _every_attempt_is_recorded(outcome.attempts)
     assert any(
-        row.code == "text_unbound" and row.item == 0 and row.start is None
+        row.code == "binding_ambiguous" and row.item == 0 and row.start is None
         for attempt in outcome.attempts
         if attempt.detail is not None
         for row in attempt.detail.issues
@@ -340,7 +384,7 @@ def test_merged_route_ambiguous_text_reaches_the_attempts_with_detail(runner: Ru
 def test_merged_route_repair_that_changes_a_text_still_records_every_attempt(
     runner: Runner,
 ) -> None:
-    carrier = merged_item("OPEN", "identity", change_kind="text")
+    carrier = merged_item("OPEN", "identity", change_kind="text", depends_on=NO_ENTITY)
     conflict = (
         merged_item("hat", "entity", change_kind="attribute"),
         merged_item("hat", "entity", change_kind="text"),
@@ -391,10 +435,10 @@ PROMPT = 'Sign "OPEN" above the door, a cafe sign beside another cafe sign, "OPE
 EXCERPTS = ["OPEN", "cafe", "cafe sign", "Sign", "the door", "again", "not in the prompt"]
 KINDS = [
     ("entity", {}),
-    ("identity", {}),
+    ("identity", NO_EDGE),
     ("identity", TEXT),
     ("negative", ABSENT),
-    ("negative", {}),
+    ("negative", NO_EDGE),
 ]
 
 
@@ -428,8 +472,9 @@ def test_any_reply_over_repeated_texts_yields_a_valid_bounded_detail(
         else:
             assert found.excerpt_length == len(items[found.index][1])
     for row in detail.issues:
-        if row.code == "text_unbound":
-            assert row.item is not None and row.blocking is False
+        assert row.code != "text_unbound"  # no emitter since cbebd5be
+        if row.code in {"binding_unbound", "binding_ambiguous"}:
+            assert row.item is not None and row.blocking is True
     assert not any(
         value in strings_of(detail.model_dump(mode="json")) for value in ("OPEN", "cafe", "Sign")
     )
