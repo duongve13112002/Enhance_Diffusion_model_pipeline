@@ -1241,7 +1241,7 @@ def test_committed_profiles_declare_an_unqualified_vlm_route(path: str) -> None:
     [
         (
             {"route": "none", "use": None, "qualification": None, "sam": None,
-             "relative_count": {"method": "unverified"}},
+             "local_vlm": None, "relative_count": {"method": "unverified"}},
             ("none", "qualified_route", "unverified"),
         ),
         (
@@ -1250,7 +1250,7 @@ def test_committed_profiles_declare_an_unqualified_vlm_route(path: str) -> None:
             ("vlm", "verifier_status", "sam_cross_check"),
         ),
         (
-            {"relative_count": {"method": "unverified"}, "sam": None},
+            {"relative_count": {"method": "unverified"}, "sam": None, "local_vlm": None},
             ("vlm", "qualified_route", "unverified"),
         ),
     ],

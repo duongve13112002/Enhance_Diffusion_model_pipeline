@@ -1592,6 +1592,11 @@ def render_local_profile(
     text = _replace_block_values(
         text, "\nverification:\n", "\nservice_profile:", {"model_id": identity.model_id}, "  "
     )
+    # Decision 659: the count block's own local VLM is the same remote VLM, so its model id
+    # follows the rendered identity too.
+    text = _replace_block_values(
+        text, "\n  local_vlm:", "\n  sam:", {"model_id": identity.model_id}, "    "
+    )
     text = _replace_block_values(
         text,
         "      artifact_hashes:\n",

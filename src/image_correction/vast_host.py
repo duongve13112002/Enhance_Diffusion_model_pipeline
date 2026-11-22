@@ -1652,6 +1652,11 @@ def render_vast_profile(
     text = _replace_block_values(
         text, "\nverification:\n", "\nservice_profile:", {"model_id": identity.model_id}, "  "
     )
+    # Decision 659: the count block's own local VLM is the same host VLM (it was the verifier
+    # before the split), so its model id follows the host identity too.
+    text = _replace_block_values(
+        text, "\n  local_vlm:", "\n  sam:", {"model_id": identity.model_id}, "    "
+    )
     hashes_values = {
         "checkpoint": identity.model_sha256,
         "projector": identity.projector_sha256,

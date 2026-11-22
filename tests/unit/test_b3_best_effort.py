@@ -539,6 +539,8 @@ def test_caller_bound_nondefault_profile_override(
     if path == "vision.request_timeout_seconds":
         # The Qwen verifier deadline may not exceed the vision deadline it reuses.
         raw["verification"]["timeout_seconds"] = value
+        # Decision 659: the count block's local VLM reuses the same vision deadline ceiling.
+        raw["count_verification"]["local_vlm"]["timeout_seconds"] = value
     if path.startswith("requirement_planner"):
         # Placement planning otherwise requires the earlier 180 s planner budget.
         raw["placement_planning"]["enabled"] = False

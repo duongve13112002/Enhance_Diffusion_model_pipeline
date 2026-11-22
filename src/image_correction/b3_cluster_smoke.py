@@ -1148,6 +1148,10 @@ def server_lease_budgets(
     if correction.verification.provider_id == "local":
         # The local verifier's own call deadline is verification.timeout_seconds.
         vlm_callers.append(correction.verification.timeout_seconds)
+    counting = correction.count_verification
+    if counting is not None and counting.local_vlm is not None:
+        # Decision 659: the count block's local VLM calls carry their own deadline.
+        vlm_callers.append(counting.local_vlm.timeout_seconds)
     placement = correction.placement_planning
     if placement is not None and placement.enabled:
         vlm_callers.append(placement.request_timeout_seconds)

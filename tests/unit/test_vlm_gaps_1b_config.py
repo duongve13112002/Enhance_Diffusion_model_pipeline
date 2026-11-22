@@ -396,6 +396,9 @@ def sam_raw(provider: str = "claude", cap: int | None = 2, **sam: Any) -> dict[s
     # A new (non-legacy) window makes the arm model the placer: list the local verifier.
     add = raw["correction"]["review"]["automatic_add"]["post_edit_verification"]
     add["verifiers"] = [{"provider_id": "local", "model_id": "qwen35-2b"}]
+    # Decision 659: dev's local count VLM belongs to a local concept provider only.
+    if provider != "local":
+        raw["count_verification"]["local_vlm"] = None
     return raw
 
 

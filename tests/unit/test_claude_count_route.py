@@ -116,6 +116,7 @@ def claude_document(count_set: CountVerifierSet, **budget: int) -> dict[str, Any
         claude=dict(CLAUDE_COUNTER),
     )
     block.pop("sam", None)
+    block.pop("local_vlm", None)  # decision 659: a claude route makes no local call
     block["relative_count"] = {"method": "unverified"}
     document["verification"]["attesting_providers"] = ["local", "claude"]
     escalation = document["claude"]["escalation"]

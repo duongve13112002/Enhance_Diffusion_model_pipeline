@@ -1874,7 +1874,7 @@ def cloud_translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
 
 def sam_translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
     """Who writes the sam route's English concept: the cloud provider and model when
-    ``count_verification.sam.concept_provider_id`` names one, else the local verification VLM
+    ``count_verification.sam.concept_provider_id`` names one, else the count block's local VLM
     (``_translator_identity``). Only the sam route reads the concept provider; the local VLM
     SOURCE counter of method B keeps ``_translator_identity`` whatever the concept provider is."""
 
@@ -1886,15 +1886,18 @@ def sam_translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
 
 def _translator_identity(settings: RuntimeSettings) -> dict[str, Any]:
     """The local VLM that converts the sam route's English concept (316(5), 318): the
-    verification provider and model, every vision field that changes a reading and the
-    verification request parameters (the call leases the verification client). It is also the
-    reader identity of the method-B vlm source counter, which never uses a cloud concept
-    provider."""
+    ``count_verification.local_vlm`` provider and model (decision 659), every vision field that
+    changes a reading and the verification-stage request parameters (the call leases the
+    stage-``verification`` client). The ``"verification"`` key and its value shape are kept so a
+    stored qualification report still binds. It is also the reader identity of the method-B vlm
+    source counter, which never uses a cloud concept provider."""
 
-    selection = settings.verification
-    if selection.provider_id != PROVIDER_LOCAL:
+    block = settings.count_verification
+    selection = None if block is None else block.local_vlm
+    if selection is None:
         raise CountQualificationError(
-            "the sam route's English concept is converted by the local verifier only"
+            "the sam route's English concept is converted by count_verification.local_vlm, "
+            "which is not configured"
         )
     try:
         vision = settings.require_vision()

@@ -69,7 +69,7 @@ def test_the_production_sam_reader_of_a_cloud_provider_uses_the_cloud_client_and
 ) -> None:
     seen: list[Any] = []
     monkeypatch.setattr(clients_module, "cloud_concept_client_factory", recording_factory(seen))
-    monkeypatch.setattr(source_module, "verification_client_context", refuse_local_client)
+    monkeypatch.setattr(source_module, "counter_client_context", refuse_local_client)
     monkeypatch.setattr(
         production_module, "_support_preview_executor", lambda _resolved: SENTINEL_EXECUTOR
     )
@@ -100,7 +100,7 @@ def test_the_production_sam_reader_of_the_local_provider_uses_the_verification_v
         raise AssertionError("a local provider must not compose a cloud client")
 
     monkeypatch.setattr(clients_module, "cloud_concept_client_factory", refuse_cloud)
-    monkeypatch.setattr(source_module, "verification_client_context", local_context)
+    monkeypatch.setattr(source_module, "counter_client_context", local_context)
     monkeypatch.setattr(
         production_module, "_support_preview_executor", lambda _resolved: SENTINEL_EXECUTOR
     )
@@ -135,7 +135,7 @@ def test_the_qualification_cli_composes_the_cloud_client_only_with_a_call_ceilin
         return SENTINEL_CLIENT
 
     monkeypatch.setattr(clients_module, "cloud_concept_client_factory", factory)
-    monkeypatch.setattr(source_module, "verification_client_context", refuse_local_client)
+    monkeypatch.setattr(source_module, "counter_client_context", refuse_local_client)
     resolved = resolved_of(load(raw))
 
     with pytest.raises(ValueError, match="needs --max-concept-calls"):
@@ -154,7 +154,7 @@ def test_the_qualification_cli_composes_the_local_verification_vlm(
         composed.append(resolved)
         return SENTINEL_CLIENT
 
-    monkeypatch.setattr(source_module, "verification_client_context", local_context)
+    monkeypatch.setattr(source_module, "counter_client_context", local_context)
     resolved = resolved_of(load(sam_raw(provider="local")))
 
     assert script._concept_client(resolved) is SENTINEL_CLIENT

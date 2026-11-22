@@ -6,3 +6,4 @@ count_verification:
     method: unverified
     source_counter: null
   sam: null
+  local_vlm: null  # decision 659: no sam concept call and no vlm source counter, so no local VLM call

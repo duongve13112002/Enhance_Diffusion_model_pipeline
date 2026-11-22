@@ -432,7 +432,7 @@ class SamCountRouteReader:
     SOURCE when a relative row needs it. Every SAM answer is held to the qualified identity
     (``count_on_image``). A failed concept call or SAM call is ``count_route_call_failed``;
     a refused concept (the copy guard's included) or an unclean count is a measured reading
-    that never attests. The concept client is the local verification VLM or, by the profile's
+    that never attests. The concept client is the count block's local VLM or, by the profile's
     ``concept_provider_id`` (decision 555, 1B), a counted cloud translator bound to the job.
     """
 

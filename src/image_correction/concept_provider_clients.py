@@ -1,7 +1,7 @@
 """The SAM English-concept call on a cloud provider (decision 555, part 1B).
 
 ``count_verification.sam.concept_provider_id`` names who converts the ENTITY text of a claim into
-an English noun phrase for SAM: ``local`` (the verification VLM, ``count_source_counter``),
+an English noun phrase for SAM: ``local`` (``count_verification.local_vlm``, ``count_source_counter``),
 ``claude`` (the arm role ``sam_concept``) or ``gemini`` (the stage ``sam_concept``). This module
 is the cloud half. Its client has the exact ``request_validated`` shape ``english_concept``
 calls, so the concept record, its refusals and the copy guard are unchanged; only the call moves.

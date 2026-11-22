@@ -762,6 +762,10 @@ count_verification:
   relative_count:
     method: cross_check
     source_counter: sam
+  local_vlm:  # the local VLM of this block's own calls (decision 659); not the verdict verifier
+    provider_id: local
+    model_id: qwen35-2b
+    timeout_seconds: 120.0
   sam:
     max_count: 127
     timeout_seconds: 300.0

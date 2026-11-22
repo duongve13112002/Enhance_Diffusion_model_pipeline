@@ -286,19 +286,55 @@ ROUTE_NONE: dict[str, Any] = {
     "qualification": None,
     "relative_count": {"method": "unverified"},
     "sam": None,
+    # Decision 659: no sam concept call and no vlm source counter, so no local VLM block.
+    "local_vlm": None,
 }
+
+
+LOCAL_COUNT_VLM: dict[str, Any] = {
+    "provider_id": "local",
+    "model_id": "qwen35-2b",
+    "timeout_seconds": 120.0,
+}
+
+
+def block_needs_local_vlm(document: dict[str, Any]) -> bool:
+    """Decision 659 presence rule on a raw block: a local concept call or a vlm source counter."""
+
+    sam = document.get("sam")
+    relative = document.get("relative_count") or {}
+    translates = isinstance(sam, dict) and sam.get("concept_provider_id") == "local"
+    return bool(translates or relative.get("source_counter") == "vlm")
+
+
+def reconcile_local_vlm(document: dict[str, Any], *, spelled: bool) -> dict[str, Any]:
+    """Set ``local_vlm`` when the block needs it, drop it otherwise (test helper).
+
+    A test that spells ``local_vlm`` itself (``spelled``) keeps its value, so the refusal tests
+    still reach the validator with a wrong presence; every other builder follows the rule.
+    """
+
+    if spelled:
+        return document
+    if block_needs_local_vlm(document):
+        document.setdefault("local_vlm", dict(LOCAL_COUNT_VLM))
+    else:
+        document.pop("local_vlm", None)
+    return document
 
 
 def with_block(settings: RuntimeSettings, **block: Any) -> RuntimeSettings:
     """``settings`` with ``count_verification`` changes revalidated (test-only override).
 
-    Each key replaces the block's key; ``None`` removes it.
+    Each key replaces the block's key; ``None`` removes it. ``local_vlm`` follows the presence
+    rule unless the caller spells it.
     """
 
     current = settings.count_verification
     assert current is not None
     dumped = current.model_dump(mode="python") | block
     document = {key: value for key, value in dumped.items() if value is not None}
+    reconcile_local_vlm(document, spelled="local_vlm" in block)
     updated = type(current).model_validate(document)
     # ``model_copy`` skips the validator that lists a cloud counter's provider as an attester
     # (decision 537); resolve re-checks it, so the override lists what the block now needs.

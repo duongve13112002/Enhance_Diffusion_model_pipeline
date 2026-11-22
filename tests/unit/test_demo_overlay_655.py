@@ -22,9 +22,11 @@ OVERLAY = ROOT / "configs/overlays/demo-8gb-store-reader.yaml"
 VAST_OVERLAYS = tuple(
     ROOT / f"configs/overlays/vast-{name}.yaml" for name in ("edit", "generation")
 )
+# Decision 659 re-pin: each profile moved only by the four added `count_verification.local_vlm`
+# lines (old pins f5cf2075... and 702f4239... are the HEAD bytes; `git diff --numstat` is 4 / 0).
 BASES = {
-    "r3-gen-8gb": "f5cf2075c67ec9411ff08f07c0b86bcd50e04d47606102440029467d7fb3e136",
-    "r3-gen-8gb-correction": "702f423944345b3faf0b73d3be440d9e2cdee7d5a9ac209642a294ab192ce64a",
+    "r3-gen-8gb": "1461731ca95c4934035daea4f5f0401712d5d09ca2a8646f34ed059c376319ba",
+    "r3-gen-8gb-correction": "0f4331590427b08f8e659496b53c1c2f1bd2755f8ffbedfb3df31d3d59b26cde",
 }
 
 
