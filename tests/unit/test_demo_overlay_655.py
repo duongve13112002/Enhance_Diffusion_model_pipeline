@@ -89,7 +89,8 @@ def test_the_overlay_composes_on_each_8gb_profile_with_the_649_window(name: str)
     assert claude.ledger.max_successful_calls == 5000
     assert claude.ledger.role_limits.reader == 5000
     assert claude.roles.reader.enabled
-    assert not claude.escalation.enabled  # the named window is dedicated to the reader role
+    # The committed overlay grants the reader alone; a named window may host more roles (658).
+    assert not claude.escalation.enabled
     planner = settings.requirement_planner
     assert planner is not None and planner.language_fields.mode == "required"
     consumer = planner.language_fields.model_text_reader

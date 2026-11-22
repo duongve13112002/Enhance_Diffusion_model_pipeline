@@ -75,9 +75,9 @@ claude:
     max_api_errors: 20
     escalation_window_seconds: 86400
     role_limits:
-      planner: 60
-      audit: 60
-      verification: 60
+      planner: 0
+      audit: 0
+      verification: 0
       reader: 5000
   roles:
     planner_primary:
