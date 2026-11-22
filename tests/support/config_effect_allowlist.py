@@ -889,15 +889,6 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
         ("config.VisionSettings.allow_remote_endpoint",),
     ),
     *_mapping(
-        "verification_contracts.py",
-        "VerificationProvenance.is_independent_from_planner",
-        (
-            "settings -> VisualVerifierSettings -> VerificationProvenance.independence_scope (two "
-            "hops); trust is derived from it here"
-        ),
-        ("config.VerificationSettings.independence_scope",),
-    ),
-    *_mapping(
         "image_generation.py",
         "normalize_generation",
         "the profile default is read with getattr(settings, key) for the request defaults",

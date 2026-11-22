@@ -13,9 +13,8 @@
 # What the two stages do:
 # - edit_planner: the merged call goes to Gemini first and only (no local call before it, no
 #   fallback after it), like the Haiku primary arm (decision 412). merged_vlm.local_attempts is
-#   null, candidate_check is structured_only, no Claude merged_vlm route or planner role and no
-#   Gemini planner fallback may be enabled beside it. A repair is a separate call with its own
-#   reservation.
+#   null. Candidate checks use Gemini in the same window. A repair and each check call have
+#   separate reservations. The verifier and mandatory same-window work have budget priority.
 # - edit_verifier: one Gemini verification call per candidate, reserved in the same window before
 #   dispatch. A window, budget or job-list refusal leaves the result unverified (never a pass, never
 #   a fallback to local or Claude). Gemini attests an ordinary edit only when it is listed in
@@ -39,7 +38,8 @@ merged_vlm:
   mode: "on"
   local_attempts: null  # the Gemini route makes no local call
   local_timeout_seconds: null
-  candidate_check: structured_only
+  candidate_check: structured_then_vlm
+  edit_check_timeout_seconds: 15.0
 qualification:
   vram_return_tolerance_mib: 64
   empty_mask_max_mae: 12.0
@@ -109,7 +109,7 @@ gemini_vlm:
   thinking_level: minimal  # minimal | low | medium | high; null sends no thinking config
   thinking_tokens_upper: 1024  # the USD guard prices this many thinking tokens as output per call
   sampling_temperature: 0.0  # 0 to 2; null keeps the API default
-  max_calls_per_job: 4  # one planning call, its repair, the verification and one spare
+  max_calls_per_job: 5  # plan, possible repair, two check calls and verifier
   edit_planner:  # declared exactly when the stage edit_planner is listed
     repair_attempts: 0  # 0 or 1; a repair is a separate call counted in the window
   max_calls_per_day: 200

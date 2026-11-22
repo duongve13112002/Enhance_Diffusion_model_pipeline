@@ -67,6 +67,8 @@ from image_correction.gemini_vlm_ledger import (
 )
 from image_correction.gemini_vlm_manifest import GeminiJobManifest, load_gemini_job_manifest
 from image_correction.gemini_vlm_settings import (
+    GEMINI_COUNT_STAGE,
+    GEMINI_EDIT_VERIFIER_STAGE,
     GEMINI_VLM_RUNTIME_REVISION,
     GEMINI_VLM_SDK_VERSION,
     GEMINI_VLM_STAGE_MODE_SETS,
@@ -491,6 +493,50 @@ class GeminiVlmProvider:
 
         return self._ledger.batch_capacity(self._stage, calls)
 
+    async def rewrite_check_fits(
+        self,
+        job_id: str,
+        calls: int,
+        followup_stages: Mapping[str, int | None],
+        max_input_bytes: int,
+    ) -> bool:
+        binding = _JOB_BINDING.get()
+        if binding is None or None in followup_stages.values():
+            return False
+        settings = self._settings
+
+        def worst_case(images: int) -> GeminiUsdCall:
+            return GeminiUsdCall(
+                settings.model,
+                input_tokens_bound(settings, text_bytes=max_input_bytes, images=images),
+                settings.max_output_tokens,
+                settings.thinking_tokens_upper,
+            )
+
+        others = {
+            stage: (
+                worst_case(
+                    settings.images.max_images_per_call
+                    if settings.images is not None
+                    and stage in {GEMINI_EDIT_VERIFIER_STAGE, GEMINI_COUNT_STAGE}
+                    else 0
+                ),
+                needed,
+            )
+            for stage, needed in followup_stages.items()
+            if needed is not None
+        }
+        capacity = await run_non_abandonable_thread(
+            partial(
+                self._ledger.batch_capacity,
+                self._stage,
+                (worst_case(0),) * calls,
+                job=(job_id, *binding),
+                followups=others,
+            )
+        )
+        return capacity.refusal is None
+
     # -- one call -------------------------------------------------------------------------------
 
     async def complete(
@@ -506,6 +552,7 @@ class GeminiVlmProvider:
         settings = self._settings
         seen.code = seen.text = None
         seen.image_transfers = ()
+        seen.sent = False
         binding = _JOB_BINDING.get()
         if binding is None:
             # No admission of this job reached this task: nothing is read, reserved or sent.
@@ -586,10 +633,13 @@ class GeminiVlmProvider:
             seen.image_transfers = tuple(image.transfer for image in prepared.images)
             try:
                 async with asyncio.timeout(remaining):
+                    contents = self._contents(request, prepared)
+                    config = self._config(request, prepared, remaining)
+                    seen.sent = True
                     response = await client.aio.models.generate_content(
                         model=settings.model,
-                        contents=self._contents(request, prepared),
-                        config=self._config(request, prepared, remaining),
+                        contents=contents,
+                        config=config,
                     )
             except Exception as error:
                 failure = _transport_failure(error)

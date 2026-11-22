@@ -86,7 +86,7 @@ claude:
       verification:
         enabled: false
     budget:
-      max_calls_per_job: 4
+      max_calls_per_job: 5  # plan, repair, candidate extraction and two default verifications
     primary_vlm_arm:
       authorizing_decision: '439'
       arm_id: haiku-verify-8gb-20261021

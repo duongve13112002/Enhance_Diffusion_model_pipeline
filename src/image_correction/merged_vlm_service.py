@@ -101,7 +101,8 @@ from image_correction.requirement_planner import (
     merged_review_ledger,
     provider_failure_detail,
 )
-from image_correction.vlm_provider_ids import PRIMARY_VLM_ROUTE_TRIGGER
+from image_correction.verifier_attestation import verifier_may_attest
+from image_correction.vlm_provider_ids import PRIMARY_VLM_ROUTE_TRIGGER, PROVIDER_LOCAL
 
 if TYPE_CHECKING:
     from image_correction.config import MergedVlmSettings, RequirementPlannerSettings
@@ -295,6 +296,38 @@ class MergedPrimaryRoute(MergedEscalationRoute, Protocol):
     """The primary arm's route: it also names the jobs its manifest registered (decision 412)."""
 
     def admits(self, *, mode: str, original_sha256: str) -> bool: ...
+
+
+@dataclass(frozen=True, slots=True)
+class MergedCheckContext:
+    """In-process grant inherited from the accepted merged reply."""
+
+    descriptor: PlannerProviderDescriptor
+    job_id: str
+    escalation_job_id: str | None
+    mode: str
+    original_sha256: str
+    allow_cloud: bool
+    trigger: EscalationTrigger | None
+    generation_candidates: int | None = None
+
+
+class MergedCloudTextRoute(MergedEscalationRoute, Protocol):
+    async def complete_text(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        response_schema: Mapping[str, object],
+        prompt_revision: str,
+        job_id: str,
+        owner_run_id: str,
+        trigger: EscalationTrigger,
+        stage: str,
+        deadline: float,
+    ) -> MergedTransportReply: ...
+
+    async def check_capacity(self, context: MergedCheckContext, calls: int) -> bool: ...
 
 
 class MergedTextTransport(MergedVlmTransport, Protocol):
@@ -536,6 +569,7 @@ class MergedStepOutcome:
     failure: str | None
     attempts: tuple[PlannerAttemptEvidence, ...]
     seconds: float
+    check_context: MergedCheckContext | None = None
 
     @property
     def ledger(self) -> RequirementLedger:
@@ -561,7 +595,7 @@ class MergedStepOutcome:
 class MergedTextSession:
     """The leased slot of one rewrite check: text-only calls inside one absolute deadline."""
 
-    __slots__ = ("_deadline", "_job_id", "_transport", "_work_deadline")
+    __slots__ = ("_deadline", "_job_id", "_transport", "_work_deadline", "sent")
 
     def __init__(
         self,
@@ -575,6 +609,7 @@ class MergedTextSession:
         self._job_id = job_id
         self._deadline = deadline
         self._work_deadline = work_deadline
+        self.sent = 0
 
     @property
     def descriptor(self) -> PlannerProviderDescriptor:
@@ -587,19 +622,22 @@ class MergedTextSession:
         user_text: str,
         response_schema: Mapping[str, object],
         stage: str,
+        prompt_revision: str | None = None,
     ) -> MergedTransportReply:
         """One completion. Raises ``PlannerProviderError`` (a closed outcome) or cancellation."""
 
-        reply = await self._transport.complete_text(
-            system_text=system_text,
-            user_text=user_text,
-            response_schema=response_schema,
-            owner_run_id=self._job_id,
-            stage=stage,
-            deadline=self._deadline,
-            work_deadline=self._work_deadline,
-        )
-        if reply.model_id != self._transport.descriptor.model_id:
+        try:
+            reply = await self._complete(
+                system_text, user_text, response_schema, stage, prompt_revision or stage
+            )
+        except MergedEscalationError as error:
+            self.sent += int(error.sent)
+            raise
+        except PlannerProviderError:
+            self.sent += 1
+            raise
+        self.sent += 1
+        if reply.model_id != self.descriptor.model_id:
             # A reply from another model than the configured one is not evidence of this check.
             raise PlannerProviderError(
                 PlannerAttemptOutcome.RESPONSE_FAILURE,
@@ -607,6 +645,70 @@ class MergedTextSession:
                 qwen_failure_code=PlannerQwenFailureCode.MODEL_MISMATCH,
             )
         return reply
+
+    async def _complete(
+        self,
+        system_text: str,
+        user_text: str,
+        response_schema: Mapping[str, object],
+        stage: str,
+        prompt_revision: str,
+    ) -> MergedTransportReply:
+        try:
+            return await self._transport.complete_text(
+                system_text=system_text,
+                user_text=user_text,
+                response_schema=response_schema,
+                owner_run_id=self._job_id,
+                stage=stage,
+                deadline=self._deadline,
+                work_deadline=self._work_deadline,
+            )
+        except (MergedEscalationError, PlannerProviderError):
+            raise
+        except Exception:
+            # Local evidence counts the attempt even when the transport raises unexpectedly.
+            self.sent += 1
+            raise
+
+
+class MergedCloudTextSession(MergedTextSession):
+    def __init__(
+        self,
+        route: MergedCloudTextRoute,
+        context: MergedCheckContext,
+        work_deadline: float,
+    ) -> None:
+        self._route = route
+        self._context = context
+        self._work_deadline = work_deadline
+        self.sent = 0
+
+    @property
+    def descriptor(self) -> PlannerProviderDescriptor:
+        return self._route.descriptor
+
+    async def _complete(
+        self,
+        system_text: str,
+        user_text: str,
+        response_schema: Mapping[str, object],
+        stage: str,
+        prompt_revision: str,
+    ) -> MergedTransportReply:
+        context = self._context
+        assert context.escalation_job_id is not None and context.trigger is not None
+        return await self._route.complete_text(
+            system_text=system_text,
+            user_text=user_text,
+            response_schema=response_schema,
+            job_id=context.escalation_job_id,
+            owner_run_id=context.job_id,
+            trigger=context.trigger,
+            stage=stage,
+            prompt_revision=prompt_revision,
+            deadline=self._work_deadline,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -632,6 +734,8 @@ class MergedVlmService:
         escalation: MergedEscalationRoute | None = None,
         failure_capture: PlannerFailureCapture | None = None,
         order_check: MergedOrderCheck | None,
+        attesting_providers: Sequence[str] = (PROVIDER_LOCAL,),
+        independence_scope: Literal["trust_all", "model", "provider"] = "trust_all",
     ) -> None:
         if settings.mode != "on":
             raise ValueError("the merged VLM service is composed only for merged_vlm.mode on")
@@ -662,6 +766,10 @@ class MergedVlmService:
         self._extraction_method = extraction_method
         self._clock = clock
         self._semaphore = asyncio.Semaphore(planning.max_concurrent_requests)
+        self._cloud_text_slots = asyncio.Semaphore(planning.max_concurrent_requests)
+        self._cloud_text_inflight = 0
+        self._attesting_providers = tuple(attesting_providers)
+        self._independence_scope = independence_scope
         self._max_admitted = planning.max_concurrent_requests + planning.max_queue_depth
         self._state_lock = threading.Lock()
         self._admitted = self._completed = self._rejected = self._inflight = 0
@@ -739,6 +847,91 @@ class MergedVlmService:
         """``merged_vlm.edit_check_timeout_seconds``: the cap on one whole rewrite check."""
 
         return self._settings.edit_check_timeout_seconds
+
+    def require_text_route(self) -> None:
+        routes: tuple[object, ...]
+        if self._escalation is None:
+            routes = (self._transport,)
+        elif self._escalation.primary:
+            routes = (self._escalation,)
+        else:
+            routes = (self._transport, self._escalation)
+        if any(not callable(getattr(route, "complete_text", None)) for route in routes) or (
+            self._escalation is not None
+            and not callable(getattr(self._escalation, "check_capacity", None))
+        ):
+            raise ValueError("merged_vlm.candidate_check needs a text-only route")
+
+    def check_policy_refusal(self, descriptor: PlannerProviderDescriptor) -> str | None:
+        if not verifier_may_attest(descriptor.provider_id, self._attesting_providers):
+            return "candidate_check_provider_unlisted"
+        if self._independence_scope != "trust_all":
+            return "candidate_check_same_model"
+        return None
+
+    @asynccontextmanager
+    async def candidate_session(
+        self,
+        *,
+        job_id: str,
+        context: MergedCheckContext | None,
+        timeout_seconds: float,
+        calls: int,
+    ) -> AsyncIterator[MergedTextSession]:
+        if context is None or context.descriptor.provider_kind not in _CLOUD_ROUTE_KINDS:
+            if (
+                (self._escalation is not None and self._escalation.primary)
+                or (context is None and self._escalation is not None)
+                or (
+                    context is not None
+                    and (context.descriptor != self.descriptor or context.job_id != job_id)
+                )
+            ):
+                raise ValueError("the local check requires its accepted route and job")
+            async with self.text_session(job_id=job_id, timeout_seconds=timeout_seconds) as session:
+                yield session
+            return
+
+        route = self._escalation
+        if (
+            route is None
+            or route.descriptor != context.descriptor
+            or context.escalation_job_id is None
+            or context.trigger is None
+            or route.primary != (context.trigger == PRIMARY_VLM_ROUTE_TRIGGER)
+            or not context.allow_cloud
+            or context.job_id != job_id
+            or (
+                route.primary
+                and not cast("MergedPrimaryRoute", route).admits(
+                    mode=context.mode, original_sha256=context.original_sha256
+                )
+            )
+        ):
+            raise MergedEscalationError(
+                "candidate_check_setup_refused", PlannerAttemptOutcome.PROVIDER_FAILURE, sent=False
+            )
+        cloud = cast("MergedCloudTextRoute", route)
+        if self._cloud_text_inflight >= self._max_admitted:
+            raise PlannerBusyError("merged cloud check queue capacity is exhausted")
+        self._cloud_text_inflight += 1
+        work_end = asyncio.get_running_loop().time() + timeout_seconds
+        try:
+            async with asyncio.timeout_at(work_end + self._planning.cleanup_timeout_seconds):
+                async with asyncio.timeout_at(work_end):
+                    await self._cloud_text_slots.acquire()
+                try:
+                    if not await cloud.check_capacity(context, calls):
+                        raise MergedEscalationError(
+                            "candidate_check_budget_exhausted",
+                            PlannerAttemptOutcome.PROVIDER_FAILURE,
+                            sent=False,
+                        )
+                    yield MergedCloudTextSession(cloud, context, work_end)
+                finally:
+                    self._cloud_text_slots.release()
+        finally:
+            self._cloud_text_inflight -= 1
 
     @asynccontextmanager
     async def text_session(
@@ -1567,6 +1760,19 @@ class MergedVlmService:
             failure=failure,
             attempts=tuple(state.attempts),
             seconds=max(0.0, self._clock() - started),
+            check_context=(
+                MergedCheckContext(
+                    self.authoring_descriptor(call),
+                    step.job_id,
+                    step.escalation_job_id,
+                    step.mode,
+                    step.original.sha256,
+                    step.allow_cloud,
+                    state.trigger if call.route in CLOUD_MERGED_ROUTES else None,
+                )
+                if accepted
+                else None
+            ),
         )
 
 

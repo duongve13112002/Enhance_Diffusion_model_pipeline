@@ -140,7 +140,7 @@ def test_the_overlay_applies_to_each_committed_profile(name: str) -> None:
     merged_vlm = settings.merged_vlm
     assert merged_vlm is not None and merged_vlm.mode == "on"
     assert merged_vlm.local_attempts is None and merged_vlm.local_timeout_seconds is None
-    assert merged_vlm.local_calls == 0 and merged_vlm.candidate_check == "structured_only"
+    assert merged_vlm.local_calls == 0 and merged_vlm.candidate_check == "structured_then_vlm"
 
 
 def test_the_overlay_is_a_fragment_not_a_profile_and_names_its_decision() -> None:
@@ -191,8 +191,10 @@ def test_the_role_table_names_every_vlm_role_of_the_profile() -> None:
     assert [role for role, _, _ in on.roles] == ["merged_vlm", *VLM_ROLES]
     assert [role for role, _, _ in off.roles][1:] == list(VLM_ROLES)
     assert next(role for role, _, _ in off.roles) in {"merged_vlm", "planner"}
-    # Under the arm the candidate check is structured only: it makes no VLM call.
-    assert {role: provider for role, provider, _ in on.roles}["candidate_check"] == "none"
+    assert {role: (provider, model) for role, provider, model in on.roles}["candidate_check"] == (
+        "claude",
+        "claude-haiku-5-5",
+    )
     assert on.as_record()["roles"] and len(on.as_record()["roles"]) == len(VLM_ROLES) + 1
 
 
@@ -683,6 +685,19 @@ def test_the_arm_refuses_a_candidate_check_that_would_call_the_local_vlm(check: 
 
     with pytest.raises(ValidationError):
         RuntimeSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize("cap", [3, 4, 5])
+def test_primary_arm_job_cap_includes_the_two_edit_check_calls(cap: int) -> None:
+    raw = overlaid()
+    raw["claude"]["escalation"]["budget"]["max_calls_per_job"] = cap
+    if cap < 4:
+        with pytest.raises(ValidationError, match="rewrite check"):
+            RuntimeSettings.model_validate(raw)
+    else:
+        runtime = RuntimeSettings.model_validate(raw)
+        assert runtime.claude is not None
+        assert runtime.claude.escalation.budget.max_calls_per_job == cap
 
 
 def test_the_arm_refuses_a_cloud_planner_beside_it() -> None:

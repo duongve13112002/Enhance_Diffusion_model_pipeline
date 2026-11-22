@@ -1169,6 +1169,43 @@ class ClaudeCallLedger:
             usd_refusal=status.refusal,
         )
 
+    def rewrite_check_fits(
+        self,
+        budget: ClaudeEscalationBudget,
+        job_id: str,
+        arm: ClaudeArmAdmission | None,
+        calls: Sequence[ClaudeUsdCall],
+    ) -> bool:
+        """Advisory check of the same job, day, arm and USD limits each send will use."""
+        if not _IDENTIFIER.fullmatch(job_id):
+            raise ClaudeLedgerError()
+        capacity = self.escalation_batch_capacity(budget, calls)
+        if capacity.refusal is not None:
+            return False
+        spend = ",".join("?" for _ in _SPEND_STATES)
+        with self._transaction() as connection:
+            self._check_rows(connection, self._settings)
+            job_spent = connection.execute(
+                f"SELECT {_WEIGHT} " + _WEIGHTED_JOIN + "WHERE r.purpose='escalation' "
+                f"AND r.job_id=? AND r.state IN ({spend}) "
+                "AND r.call_id NOT IN (SELECT call_id FROM claude_escalation_resumed)",
+                (job_id, *_SPEND_STATES),
+            ).fetchone()[0]
+            day_spent = self._day_spent(
+                connection, self._now() - self._settings.escalation_window_seconds, spend
+            )
+            if not admits(job_spent + capacity.calls, budget.max_calls_per_job) or not admits(
+                day_spent + capacity.calls, budget.max_calls_per_key_per_day
+            ):
+                return False
+            if arm is None:
+                return True
+            status = self._windows.status(connection, arm.authorizing_decision)
+            ceiling = arm.ceiling if status is None else status[1]
+            return admits(
+                self._arm_used(connection, arm.authorizing_decision) + len(calls), ceiling
+            )
+
     def named_sam_remaining(self) -> int:
         """Read the combined weighted window and SAM role room without reserving it."""
 

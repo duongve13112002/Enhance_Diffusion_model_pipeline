@@ -27,13 +27,24 @@ class ClaudeMergedPrimary(ClaudeMergedEscalation):
     _PREFIX = _ARM_PREFIX
     primary = True
 
-    def __init__(self, controller: ClaudeEscalationController, manifest: ArmJobManifest) -> None:
+    def __init__(
+        self,
+        controller: ClaudeEscalationController,
+        manifest: ArmJobManifest,
+        *,
+        edit_verifier_calls: int = 0,
+        generation_verifier_calls: int = 0,
+    ) -> None:
         if not isinstance(manifest, ArmJobManifest):
             raise ClaudeSetupError("the primary VLM arm needs its job manifest")
         arm = controller.arm_admission()
         if manifest.authorizing_decision != arm.authorizing_decision:
             raise ClaudeSetupError("the arm job manifest names another authorizing decision")
-        super().__init__(controller)
+        super().__init__(
+            controller,
+            edit_verifier_calls=edit_verifier_calls,
+            generation_verifier_calls=generation_verifier_calls,
+        )
         self._manifest = manifest
 
     @property

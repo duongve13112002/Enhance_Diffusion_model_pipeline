@@ -656,6 +656,10 @@ class ClaudeStageClient:
             self.settings.attempts_per_call,
         )
 
+    def max_priced_call(self) -> ClaudeUsdCall:
+        capabilities = load_capabilities(self._paths, self.settings)
+        return self.usd_call(capabilities.max_input_tokens - self.settings.max_output_tokens)
+
     def prepare(
         self, request: ClaudeStageRequest, *, escalation: bool = False
     ) -> tuple[dict[str, Any], dict[str, object]]:
@@ -844,7 +848,7 @@ class ClaudeStageClient:
             )
         )
         if remaining <= 0:
-            raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)
+            raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=False)
         # Load directly into SDK memory; no reservation on missing credentials.
         loaded = await run_non_abandonable_thread(
             self._secret_loader.load,
@@ -900,7 +904,9 @@ class ClaudeStageClient:
                 else min(remaining, deadline - asyncio.get_running_loop().time())
             )
             if remaining <= 0:
-                raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED)
+                raise PlannerProviderError(
+                    PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=False
+                )
             try:
                 async with asyncio.timeout(remaining):
                     message = await client.messages.create(**kwargs)

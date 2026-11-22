@@ -25,15 +25,15 @@
 # Any paid run needs the user's per-run go (decision 365).
 policy:
   allow_cloud: true
-# No local call runs: the local attempt settings are null exactly under the primary arm, and the
-# merged step makes no local VLM check call.
+# The primary arm owns merged planning and any candidate check. The judge needs the Claude
+# attestation opt-in, and its calls share the existing grant.
 merged_vlm:
   mode: "on"
   local_attempts: null
   local_timeout_seconds: null
-  candidate_check: structured_only
-  # Evidence size of a refused equivalence reply (decisions 449, 452); inert while candidate_check
-  # is structured_only. Measurement value, decision 452; choose the cap from observed lengths.
+  candidate_check: structured_then_vlm
+  edit_check_timeout_seconds: 15.0
+  # Evidence size of a refused equivalence reply (decisions 449, 452).
   reply_excerpt_bytes: 16384
 claude:
   enabled: true
@@ -85,7 +85,7 @@ claude:
     # reading, pending user review): 30 calls per rolling 24 h per API key and per host for this
     # run (decision 296a had 25 per key, 15 for the 8 GB host).
     budget:
-      max_calls_per_job: 3
+      max_calls_per_job: 5  # plan, repair, two edit-check calls and one granted verifier
       max_calls_per_key_per_day: 30
       max_calls_per_day: 30
       max_api_errors: 20

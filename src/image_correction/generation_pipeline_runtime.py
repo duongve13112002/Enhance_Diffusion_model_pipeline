@@ -38,6 +38,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
@@ -1332,6 +1333,19 @@ class ProductionGenerationStages:
                             if merged_rewrite
                             else None
                         ),
+                        merged_check_session=(
+                            partial(
+                                self._merged.candidate_session,
+                                plan.merged,
+                                job_id=context.job_id,
+                                generation_candidates=context.submission.n,
+                            )
+                            if merged_rewrite
+                            and plan.merged is not None
+                            and self._merged is not None
+                            and not self._merged.structured_only
+                            else None
+                        ),
                     )
             finally:
                 ENHANCEMENT_TIMING_SINK.reset(token)
@@ -1714,12 +1728,12 @@ def merged_generation_step(
         raise ValueError(
             "merged_vlm.mode on needs the requirement runtime to compose the merged service"
         )
-    if merged.candidate_check == "structured_then_vlm" and (
-        enhancer is None or not enhancer.can_check_with_vlm
-    ):
-        raise ValueError(
-            "merged_vlm.candidate_check structured_then_vlm needs a configured prompt enhancer"
-        )
+    if merged.candidate_check == "structured_then_vlm":
+        if enhancer is None:
+            raise ValueError(
+                "merged_vlm.candidate_check structured_then_vlm needs a configured prompt enhancer"
+            )
+        service.require_text_route()
     return MergedGenerationStep(
         service=service,
         candidate_check=merged.candidate_check,

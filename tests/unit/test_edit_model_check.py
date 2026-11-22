@@ -30,6 +30,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 from image_correction.contracts import CorrectionPolicy
 from image_correction.correction_gate import (
@@ -55,7 +57,12 @@ from image_correction.merged_vlm_edit import (
     REWRITE_REFERENCES_PRESENT,
     MergedEditPlanner,
 )
-from image_correction.merged_vlm_equivalence import CANDIDATE_STAGE, EQUIVALENCE_STAGE
+from image_correction.merged_vlm_equivalence import (
+    CANDIDATE_STAGE,
+    EQUIVALENCE_STAGE,
+    EditModelCheck,
+    EquivalencePairRecord,
+)
 from image_correction.prompts import PromptFormat
 from image_correction.requirement_ledger import PlannerAttemptOutcome
 from image_correction.requirement_planner import PlannerProviderError
@@ -219,6 +226,88 @@ def refusal(outcome: PreEditorOutcome) -> tuple[str, int | None]:
     assert outcome.status is PreEditorStatus.AWAITING_REVIEW
     assert outcome.review_bundle is not None and outcome.review_bundle.edit_rewrite is None
     return evidence.reason, evidence.check_calls
+
+
+@given(st.text(max_size=12), st.text(max_size=12))
+@example("yes", "yes")
+@example("yes", "unclear")
+@example("no", "yes")
+def test_only_exact_yes_in_both_directions_admits(first: str, second: str) -> None:
+    fields = {
+        "original_id": "original",
+        "candidate_id": "candidate",
+        "kind": "entity",
+        "original_implies_candidate": first,
+        "candidate_implies_original": second,
+    }
+    if first == second == "yes":
+        assert EquivalencePairRecord.model_validate(fields).original_implies_candidate == "yes"
+    else:
+        with pytest.raises(ValueError):
+            EquivalencePairRecord.model_validate(fields)
+
+
+@given(
+    st.lists(st.sampled_from(("candidate-a", "candidate-b", "candidate-c")), min_size=3, max_size=3)
+)
+def test_review_record_requires_unique_candidates(candidates: list[str]) -> None:
+    digest = "0" * 64
+    call = {"prompt_revision": "judge", "prompt_sha256": digest, "reply_sha256": digest}
+    record = {
+        "provider_id": "claude",
+        "model_id": "model",
+        "extraction": call,
+        "equivalence": call,
+        "candidate_ledger_sha256": digest,
+        "pairs": tuple(
+            {
+                "original_id": f"original-{index}",
+                "candidate_id": candidate,
+                "kind": "entity",
+                "original_implies_candidate": "yes",
+                "candidate_implies_original": "yes",
+            }
+            for index, candidate in enumerate(candidates)
+        ),
+    }
+    if len(set(candidates)) == len(candidates):
+        assert len(EditModelCheck.model_validate(record).pairs) == len(candidates)
+    else:
+        with pytest.raises(ValueError, match="pair each requirement once"):
+            EditModelCheck.model_validate(record)
+
+
+@pytest.mark.parametrize("field", ["ledger_sha256", "original_prompt_sha256", "text_sha256"])
+def test_check_refuses_a_changed_pending_digest_before_sending(tmp_path: Path, field: str) -> None:
+    run = Run(tmp_path)
+
+    async def check() -> None:
+        planning = run.invocation.planning
+        plan = await run.step.plan(planning)
+        ledger = plan.outcome.ledger
+        rewrite = run.step.rewrite(
+            plan,
+            ledger,
+            original_text=run.case.original,
+            original_format=PromptFormat.NATURAL_LANGUAGE,
+            policy=run.invocation.request.policy,
+        )
+        assert rewrite.pending is not None
+        wrong_digest = "0" * 64
+        pending = {
+            "ledger_sha256": replace(rewrite.pending, ledger_sha256=wrong_digest),
+            "original_prompt_sha256": replace(rewrite.pending, original_prompt_sha256=wrong_digest),
+            "text_sha256": replace(rewrite.pending, text_sha256=wrong_digest),
+        }[field]
+        refused = await run.step.check_rewrite(
+            replace(rewrite, pending=pending), ledger, job_id=planning.request_id
+        )
+        assert refused.evidence.reason == "candidate_check_binding_mismatch"
+        assert refused.evidence.check_calls == 0
+        assert refused.binding is None
+
+    asyncio.run(check())
+    assert run.stages() == []
 
 
 # ----------------------------------------------------------------------------- admission
