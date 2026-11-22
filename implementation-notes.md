@@ -1,5 +1,9 @@
 # Implementation Notes
 
+## Vast store transfer (2026-11-22, R-261)
+
+Decision 649 uses the existing Claude reader role on a named ledger. Reuse the evaluation reservation counters for read-only admission and count dispatched API errors toward the grant. The matching receipt policy covers the index and allocation. Evidence and the configuration audit are in the [task record](tasks/R3_LMF_TRANSFER_STAMP_TASK.md#turn-3-2026-11-22).
+
 ## A1 model intent migration (2026-11-09; pending integration)
 
 R-261, decisions 628–631: reuse the configured merged VLM call, bind quotes by exact NFC, execute model fields and review missing evidence. Retire prose/spelling/shape/name gates and the pre-intent client. Round 3 migrates merged v4/templates v09-v10 to A2 V27/wire-v13, removes measurement plumbing, binds configured composite filters and retires the source-pinned FLUX token ceiling. The narrow rule repair was dropped because Unicode properties cannot establish intent. Source-contract/CPU evidence, per-key audit, required cross-branch integration and unchanged historical pins are in the [task](tasks/R3_AUDIT_FIX_A1_TASK.md) and [research note](docs/note/R3-audit-a1-model-intent.md). No live quality or acceptance claim.

@@ -3392,13 +3392,10 @@ def test_b3_declared_null_correction_sam_startup_budget_composes(root: Path, set
 
 
 @pytest.mark.parametrize("service", driver.SERVICES)
-def test_b3_omitted_optional_paths_use_validated_common_defaults(
+def test_b3_explicit_paths_use_the_owned_scratch_root(
     root: Path, settings: Any, service: str
 ) -> None:
-    path = root / settings.profile_paths[service]
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    del raw["paths"]
-    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    # cd343b60 (decisions 628-633) requires the launcher fixtures' explicit paths block.
     owned = driver.OwnedScratch.create(root)
     try:
         driver.generate_material(owned, settings.bind_host)

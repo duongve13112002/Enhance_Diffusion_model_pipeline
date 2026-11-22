@@ -522,6 +522,31 @@ def test_every_flow_renders_a_profile_the_real_loader_accepts(project: Path) -> 
         assert node[vfp.sha_key(leaf)] == digests[row.report]
 
 
+def test_vast_store_transfer_profiles_share_the_named_haiku_window(project: Path) -> None:
+    from image_correction.config import load_runtime_settings
+    from image_correction.requirement_runtime import configured_store_transfer_policy
+
+    spec = _spec()
+    _reports(project, spec)
+    vfp.render_all(
+        project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["edit", "generation"]
+    )
+    index = load_runtime_settings(spec.documents["knowledge-service"].output, project)
+    expected = configured_store_transfer_policy(index, index=True)
+    assert expected is not None
+    assert expected.provider_id == "claude"
+    assert expected.reader_model_id == "claude-haiku-5-5"
+    assert index.settings.claude is not None
+    ledger = index.settings.claude.ledger
+    assert ledger.reader_window == "store-transfer-649"
+    assert ledger.role_limits.reader == 5000
+    for name in ("edit-config", "generation-config"):
+        consumer = load_runtime_settings(spec.documents[name].output, project)
+        assert consumer.settings.claude is not None
+        assert consumer.settings.claude.ledger == ledger
+        assert configured_store_transfer_policy(consumer, index=False) == expected
+
+
 def test_a_missing_same_rental_report_makes_the_flow_not_run_and_writes_nothing(
     project: Path,
 ) -> None:

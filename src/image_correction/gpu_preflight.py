@@ -26,6 +26,7 @@ from typing import IO, Any, Final, Literal
 from image_correction.wait_limits import bounded_wait
 
 from . import model_artifacts
+from .claude_call_ledger import StoreTransferWindowError, store_transfer_window_check
 from .config import ConfigurationError, ResolvedRuntimeSettings, load_runtime_settings
 from .gpu_lease import (
     DEFAULT_LEASE_LABEL,
@@ -598,6 +599,12 @@ def _check_runtime_profiles(
             continue
         resolved_all.append(resolved)
         results.append(CheckResult(label, "pass", "loaded and validated"))
+        window_check = store_transfer_window_check(resolved)
+        if window_check is not None:
+            try:
+                window_check()
+            except StoreTransferWindowError as error:
+                results.append(_fail(label, error.code, str(error)))
     return results, resolved_all
 
 

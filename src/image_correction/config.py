@@ -9565,6 +9565,7 @@ STANDALONE_OPTIONAL_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
         ),
         # The editor service hosts the Gemini editor, whose model must be approved.
         "editor": frozenset({"gemini", "qualification"}),
+        "knowledge": frozenset({"claude", "policy"}),
     }
 )
 
@@ -12478,9 +12479,11 @@ class RuntimeSettings(FrozenConfigModel):
                 if reader.mode == "judge":
                     calls[reader.provider_id] = calls.get(reader.provider_id, 0) + per_request
         knowledge = self.knowledge
+        store_uses_claude = False
         if knowledge is not None:
             store_reader = knowledge.index.transfer_reader
             if store_reader.mode == "judge":
+                store_uses_claude = store_reader.provider_id == PROVIDER_CLAUDE
                 # A store build and a correction job are separate budget scopes, not one job.
                 calls[store_reader.provider_id] = max(
                     calls.get(store_reader.provider_id, 0), store_reader.max_calls
@@ -12498,6 +12501,18 @@ class RuntimeSettings(FrozenConfigModel):
                         "the active consumer reader policy"
                     )
         claude = self.claude
+        named_reader_window = claude is not None and claude.ledger.reader_window is not None
+        if store_uses_claude != named_reader_window:
+            raise ValueError(
+                "a Claude store transfer reader requires an explicit claude.ledger.reader_window"
+            )
+        if store_uses_claude and (
+            (fields is not None and fields.model_text_reader.mode != "judge")
+            or (fields is None and self.service_profile != "knowledge")
+        ):
+            raise ValueError(
+                "a Claude store transfer consumer requires its model_text_reader judge"
+            )
         claude_role = claude is not None and claude.roles.reader.enabled
         if claude_role != (PROVIDER_CLAUDE in calls):
             raise ValueError(

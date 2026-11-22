@@ -367,11 +367,20 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
     max_successful_calls: CallLimit
     max_api_errors: StrictInt = Field(ge=1)
     role_limits: ClaudeRoleLimits
+    # An explicit name binds the dedicated reader grant to its ledger filename and budget hash.
+    reader_window: StrictStr | None = Field(default=None, exclude_if=lambda value: value is None)
     # Length of the rolling "per day" escalation window (seconds); operational, so it is not
     # part of the ledger budget hash and an existing ledger keeps opening. The cutoff is the float
     # ``now - window`` compared with the REAL ``reserved_at`` column; the protocol-bound upper
     # bound keeps that float finite, not a policy ceiling.
     escalation_window_seconds: StrictInt = Field(ge=1, le=2**62)
+
+    @model_validator(mode="before")
+    @classmethod
+    def explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and (set(cls.model_fields) - {"reader_window"}) - set(value):
+            raise ValueError("Claude profile must declare every setting explicitly")
+        return value
 
     @model_validator(mode="after")
     def limits_fit(self) -> Self:
@@ -382,6 +391,14 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
         ):
             raise ValueError("Claude role limits must fit the global ceiling")
         _under(self.path, "runs")
+        if self.reader_window is not None:
+            if (
+                not CLAUDE_ARM_ID.fullmatch(self.reader_window)
+                or PurePosixPath(normalized_ledger_path(self.path)).stem != self.reader_window
+            ):
+                raise ValueError("claude.ledger.reader_window must name its ledger file")
+            if self.role_limits.reader is None or self.role_limits.reader == 0:
+                raise ValueError("claude.ledger.reader_window requires a finite reader ceiling")
         return self
 
     def sqlite_policy(self) -> SqlitePolicy:
@@ -1036,6 +1053,11 @@ class ClaudeSettings(ClaudeConfigModel):
                 "claude.roles.reader.enabled exactly when claude.ledger.role_limits.reader is not 0"
             )
         active = any(self.roles.allows(role) for role in CLAUDE_ROLES) or escalation.enabled
+        if self.ledger.reader_window is not None and (
+            escalation.enabled
+            or any(self.roles.allows(role) for role in CLAUDE_ROLES if role != "reader")
+        ):
+            raise ValueError("claude.ledger.reader_window is dedicated to the reader role")
         if active and not self.enabled:
             raise ValueError("Claude roles require claude.enabled")
         if self.enabled and not active:

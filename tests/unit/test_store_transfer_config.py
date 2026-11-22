@@ -5,15 +5,26 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
+from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.config import RuntimeSettings, load_runtime_settings
+from image_correction.gpu_preflight import _check_runtime_profiles
+from image_correction.paths import ProjectPaths
 from image_correction.requirement_runtime import (
     configured_store_transfer_policy,
     configured_store_transfer_reader,
 )
+from image_correction.vast_flow_profile import build_document, load_spec
+from tests.unit.claude_fixtures import reserve_evaluation
 from tests.unit.test_store_transfer_stamp import StoreReaderDouble, source, stamp
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def vast_knowledge_payload():
+    spec = load_spec(ROOT)
+    return build_document(ROOT, spec.documents["knowledge-service"], base_config="configs/dev.yaml")
 
 
 def active_settings():
@@ -65,6 +76,72 @@ def test_active_consumer_requires_matching_store_policy_and_off_stamping_is_refu
     assert configured_store_transfer_policy(resolved, index=True) is None
     with pytest.raises(ValueError, match="off"):
         configured_store_transfer_reader(resolved)
+
+
+def test_vast_haiku_refuses_missing_or_invalid_reader_window_and_ceiling():
+    from copy import deepcopy
+
+    payload = vast_knowledge_payload()
+    for path, invalid, message in (
+        (("knowledge", "index", "transfer_reader"), {"mode": "judge"}, "transfer_reader"),
+        (("knowledge", "index", "transfer_reader", "mode"), "off", "reader_window"),
+        (("knowledge", "index", "transfer_reader", "provider_id"), "invalid", "provider"),
+        (("claude", "ledger", "reader_window"), "", "reader_window"),
+        (("claude", "ledger", "path"), "runs/another.sqlite3", "reader_window"),
+        (("claude", "ledger", "max_successful_calls"), 0, "max_successful_calls"),
+        (("claude", "ledger", "role_limits", "reader"), None, "reader"),
+    ):
+        for remove in (False, True):
+            varied = deepcopy(payload)
+            target = varied
+            for key in path[:-1]:
+                target = target[key]
+            if remove:
+                del target[path[-1]]
+            else:
+                target[path[-1]] = invalid
+            with pytest.raises(ValidationError, match=message if not remove else None):
+                RuntimeSettings.model_validate(varied)
+
+
+def test_vast_haiku_preflight_uses_overridden_window_and_refuses_missing_or_spent(
+    tmp_path, monkeypatch
+):
+    import image_correction.gpu_preflight as preflight
+
+    payload = vast_knowledge_payload()
+    raw_ledger = payload["claude"]["ledger"]
+    raw_ledger.update(
+        path="runs/labelled-store-reader.sqlite3", reader_window="labelled-store-reader"
+    )
+    raw_ledger["role_limits"]["reader"] = 2
+    resolved = load_runtime_settings("configs/dev.yaml", ROOT)
+    paths = ProjectPaths(tmp_path)
+    selected = replace(
+        resolved, settings=RuntimeSettings.model_validate(payload), project_paths=paths
+    )
+    assert selected.settings.claude is not None
+    ledger = selected.settings.claude.ledger
+    runtime_path = tmp_path / "configs" / "labelled.yaml"
+    runtime_path.parent.mkdir()
+    runtime_path.touch()
+    # Labelled loader double. SQLite reservation and GPU preflight checks are real.
+    monkeypatch.setattr(preflight, "load_runtime_settings", lambda *_args: selected)
+
+    def reasons():
+        rows, _ = _check_runtime_profiles(paths, ("configs/labelled.yaml",))
+        return [row.detail.partition(":")[0] for row in rows if row.status == "fail"]
+
+    assert reasons() == ["store_transfer_window_missing"]
+    assert not (tmp_path / ledger.path).exists()
+    store = ClaudeCallLedger(paths, ledger)
+    assert reasons() == []
+    first = reserve_evaluation(store, "labelled-index-stamp", "reader")
+    store.dispatch(first)
+    store.settle(first, "api_error")
+    assert reasons() == []
+    reserve_evaluation(store, "labelled-in-flight-stamp", "reader")
+    assert reasons() == ["store_transfer_window_spent"]
 
 
 @pytest.mark.parametrize("failure", [False, True])

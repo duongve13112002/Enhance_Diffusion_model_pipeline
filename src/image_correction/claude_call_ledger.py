@@ -21,8 +21,9 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import tzinfo
 from fractions import Fraction
+from functools import partial
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from image_correction import claude_usd_budget as usd_budget
@@ -48,8 +49,11 @@ from image_correction.claude_usd_budget import ClaudeUsdCall, UsdRefusal, UsdSpe
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
 from image_correction.resources import run_non_abandonable_thread
-from image_correction.sqlite_driver import SqliteConnection, SqliteDriver
+from image_correction.sqlite_driver import SqliteConnection, SqliteDriver, SqliteSetupError
 from image_correction.wait_limits import bounded_wait, milliseconds_to_seconds
+
+if TYPE_CHECKING:
+    from image_correction.config import ResolvedRuntimeSettings
 
 ClaudeCallState = Literal[
     "reserved",
@@ -78,6 +82,11 @@ _WEIGHT = "COALESCE(SUM(COALESCE(s.attempts, 1)), 0)"
 _WEIGHTED_JOIN = (
     "FROM claude_call_reservations r LEFT JOIN claude_escalation_spend s ON s.call_id = r.call_id "
 )
+_EVALUATION_COUNTERS = (
+    "SELECT r.role, r.state, COALESCE(s.attempts, 1) "
+    + _WEIGHTED_JOIN
+    + "WHERE r.purpose='evaluation'"
+)
 # Protocol-bound ledger schema revision written by this module's own migration.
 _SCHEMA_VERSION = "2"
 _USAGE_KEYS = (
@@ -97,6 +106,12 @@ _V2_COLUMNS = (
 class ClaudeLedgerError(RuntimeError):
     def __init__(self) -> None:
         super().__init__("Claude call ledger refused the operation")
+
+
+class StoreTransferWindowError(RuntimeError):
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
 
 
 class ClaudeBudgetExhaustedError(ClaudeLedgerError):
@@ -427,25 +442,7 @@ class ClaudeCallLedger:
         return info.st_dev, info.st_ino
 
     def _budget_hash(self) -> str:
-        # Connection policy is operational, not a budget reset authority. Preserve
-        # the pre-driver-selection hash so changing drivers cannot reset history. The rolling
-        # window length was a source constant before it was configurable, so it stays out too.
-        value = self._settings.model_dump(
-            exclude={
-                "path",
-                "escalation_window_seconds",
-                "busy_timeout_ms",
-                "sqlite_driver",
-                "sqlite_minimum_version",
-                "sqlite_accepted_risk",
-            }
-        )
-        if value["role_limits"]["reader"] == 0:
-            # No reader window: the hash is the one a ledger opened before the reader role holds,
-            # so an existing window keeps opening. A reader window (any other value) is hashed, so
-            # such a profile refuses a ledger that never had it and needs a fresh path.
-            del value["role_limits"]["reader"]
-        return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+        return _evaluation_budget_hash(self._settings)
 
     @contextmanager
     def _transaction(self) -> Iterator[SqliteConnection]:
@@ -511,26 +508,9 @@ class ClaudeCallLedger:
                 raise ClaudeLedgerError()
             self._check_rows(connection)
             # Decision 321(2): each row weighs the attempts it was admitted for.
-            rows = connection.execute(
-                "SELECT r.role, r.state, COALESCE(s.attempts, 1) "
-                + _WEIGHTED_JOIN
-                + "WHERE r.purpose='evaluation'"
-            ).fetchall()
-            weight = usd_call.attempts
-            spent = sum(int(n) for _, state, n in rows if state in _SPEND_STATES)
-            errors_held = sum(state in _ERROR_HELD_STATES for _, state, _ in rows)
-            role_spent = sum(
-                int(n)
-                for stored_role, state, n in rows
-                if state in _SPEND_STATES and stored_role == role
-            )
             total_limit = self._settings.max_successful_calls
             role_limit = getattr(self._settings.role_limits, role)
-            if (
-                not admits(spent + weight, total_limit)
-                or errors_held >= self._settings.max_api_errors
-                or not admits(role_spent + weight, role_limit)
-            ):
+            if not _evaluation_admits(connection, self._settings, role, usd_call.attempts):
                 raise ClaudeBudgetExhaustedError()
             status = self._admit_usd(connection, usd, zone, now, worst_case)
             reservation = ClaudeReservation(call_id, request_sha256, role, uuid4().hex)
@@ -1361,6 +1341,89 @@ class ClaudeCallLedger:
         receipt: dict[str, object] | None = None,
     ) -> None:
         await run_non_abandonable_thread(self.settle, reservation, state, receipt)
+
+
+def _evaluation_budget_hash(settings: ClaudeLedgerSettings) -> str:
+    # Connection policy and the rolling period do not authorize a fresh evaluation budget.
+    value = settings.model_dump(
+        exclude={
+            "path",
+            "escalation_window_seconds",
+            "busy_timeout_ms",
+            "sqlite_driver",
+            "sqlite_minimum_version",
+            "sqlite_accepted_risk",
+        }
+    )
+    if value["role_limits"]["reader"] == 0:
+        del value["role_limits"]["reader"]
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def _evaluation_admits(
+    connection: SqliteConnection, settings: ClaudeLedgerSettings, role: ClaudeCallRole, weight: int
+) -> bool:
+    rows = connection.execute(_EVALUATION_COUNTERS).fetchall()
+    states = (*_SPEND_STATES, "api_error") if settings.reader_window is not None else _SPEND_STATES
+    spent = sum(int(n) for _, state, n in rows if state in states)
+    role_spent = sum(
+        int(n) for stored_role, state, n in rows if state in states and stored_role == role
+    )
+    errors_held = sum(state in _ERROR_HELD_STATES for _, state, _ in rows)
+    return (
+        admits(spent + weight, settings.max_successful_calls)
+        and admits(role_spent + weight, getattr(settings.role_limits, role))
+        and errors_held < settings.max_api_errors
+    )
+
+
+def require_store_transfer_window(
+    paths: ProjectPaths, settings: ClaudeLedgerSettings, *, attempts: int
+) -> None:
+    """Check the configured reader grant without creating a ledger or reserving a call."""
+    if settings.reader_window is None:
+        return
+    try:
+        path = paths.resolve(settings.path, approved_directories={"runs"})
+        if not path.is_file():
+            raise StoreTransferWindowError("store_transfer_window_missing")
+        driver = SqliteDriver(settings.sqlite_policy())
+    except (OSError, ValueError, SqliteSetupError) as error:
+        raise StoreTransferWindowError("store_transfer_window_unreadable") from error
+    try:
+        with closing(
+            driver.connect(
+                f"{path.as_uri()}?mode=ro",
+                uri=True,
+                timeout=bounded_wait(milliseconds_to_seconds(settings.busy_timeout_ms)),
+            )
+        ) as connection:
+            connection.execute("BEGIN")
+            meta = dict(connection.execute("SELECT key, value FROM claude_ledger_meta").fetchall())
+            if (
+                not meta.get("instance_id")
+                or meta.get("budget_sha256") != _evaluation_budget_hash(settings)
+                or meta.get("ledger_path") != normalized_ledger_path(settings.path)
+                or meta.get("schema_version") != _SCHEMA_VERSION
+            ):
+                raise ClaudeLedgerError()
+            ClaudeCallLedger._check_rows(connection)
+            if not _evaluation_admits(connection, settings, "reader", attempts):
+                raise StoreTransferWindowError("store_transfer_window_spent")
+    except (OSError, ClaudeLedgerError, driver.Error) as error:
+        raise StoreTransferWindowError("store_transfer_window_unreadable") from error
+
+
+def store_transfer_window_check(resolved: ResolvedRuntimeSettings) -> Callable[[], None] | None:
+    claude = getattr(resolved.settings, "claude", None)
+    if claude is None or claude.ledger.reader_window is None:
+        return None
+    return partial(
+        require_store_transfer_window,
+        resolved.project_paths,
+        claude.ledger,
+        attempts=claude.attempts_per_call,
+    )
 
 
 def read_ledger_state_counts(

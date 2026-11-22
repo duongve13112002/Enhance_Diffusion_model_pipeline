@@ -321,9 +321,10 @@ def test_a_missing_resources_or_lease_block_is_refused(section: str, key: str) -
         ("vision", {"ram_budget_bytes": 1.5}, "ram_budget_bytes"),
         ("vision", {"gpu_vram_budget_bytes": {0: 3.0 * GIB}}, "integer"),
         ("sdxl", {"gpu_vram_budget_bytes": {1: 7 * GIB}}, "keys must equal gpu_ids"),
-        ("flux2-klein", {"gpu_reserve_bytes": 0}, "WeeLLM"),
-        ("flux2-klein", {"gpu_vram_budget_bytes": {0: GIB - 1}}, "WeeLLM"),
-        ("flux2-klein", {"ram_budget_bytes": 4 * GIB - 1}, "WeeLLM"),
+        # cd343b60 (decisions 628-633) removed the WeeLLM deployment floors.
+        ("flux2-klein", {"gpu_reserve_bytes": -1}, "gpu_reserve_bytes"),
+        ("flux2-klein", {"gpu_vram_budget_bytes": {0: 0}}, "positive"),
+        ("flux2-klein", {"ram_budget_bytes": 0}, "positive"),
     ],
 )
 def test_an_invalid_byte_budget_is_refused(

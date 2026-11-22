@@ -370,6 +370,25 @@ def _coordinator(auditor: ScriptedAuditor) -> RequirementAuditCoordinator:
 
 
 @pytest.mark.asyncio
+async def test_spent_transfer_window_refuses_edit_before_planning(tmp_path, monkeypatch) -> None:
+    from image_correction.best_effort_edit import planning_trigger
+    from image_correction.claude_call_ledger import StoreTransferWindowError
+
+    def spent_window_double() -> None:
+        raise StoreTransferWindowError("store_transfer_window_spent")
+
+    auditor = ScriptedAuditor(mode="no_op")
+    coordinator = _coordinator(auditor)
+    monkeypatch.setattr(coordinator, "_transfer_window_check", spent_window_double)
+    outcome = await coordinator.run(_gate_invocation(tmp_path))
+    assert outcome.status is PreEditorStatus.NEEDS_REVIEW
+    assert outcome.reason_codes == ("store_transfer_window_spent",)
+    assert planning_trigger(outcome.reason_codes) is None
+    assert outcome.review_bundle is None
+    assert auditor.calls == 0
+
+
+@pytest.mark.asyncio
 async def test_no_op_is_terminal_before_sam_or_editor_construction(tmp_path: Path) -> None:
     auditor = ScriptedAuditor(mode="no_op")
 

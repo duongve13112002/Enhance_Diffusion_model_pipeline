@@ -22,6 +22,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 import image_correction.generation_pipeline_runtime as runtime_module
+from image_correction.claude_call_ledger import StoreTransferWindowError
 from image_correction.dino_identity_client import DinoIdentityClientError
 from image_correction.generation_acceptance import candidate_request_id
 from image_correction.generation_pipeline import (
@@ -151,6 +152,7 @@ def stages(
     transport: Any = None,
     planner: Any = None,
     verifier_source: Any = None,
+    transfer_window_check: Any = None,
 ) -> tuple[ProductionGenerationStages, FakeText, FakeReference]:
     text = text or FakeText()
     reference = reference or FakeReference()
@@ -167,6 +169,7 @@ def stages(
         judge=judge,
         dino_factory=dino,
         prompt_budgets=word_budget_factory(chosen),
+        transfer_window_check=transfer_window_check,
     )
     return built, text, reference
 
@@ -180,6 +183,20 @@ def context(
         deadline_monotonic=1e12,
         cancelled=lambda: False,
     )
+
+
+@pytest.mark.asyncio
+async def test_spent_transfer_window_refuses_generation_before_planning(monkeypatch) -> None:
+    def spent_window_double() -> None:
+        raise StoreTransferWindowError("store_transfer_window_spent")
+
+    async def unexpected_planner(*args, **kwargs):
+        pytest.fail("planning ran after the store transfer window was refused")
+
+    monkeypatch.setattr(runtime_module, "plan_generation_prompt", unexpected_planner)
+    built, _, _ = stages(transfer_window_check=spent_window_double)
+    with pytest.raises(StageFailureError, match="store_transfer_window_spent"):
+        await built.plan(context())
 
 
 def parsed_evidence(outcome: PlannerAttemptOutcome) -> dict[str, Any]:

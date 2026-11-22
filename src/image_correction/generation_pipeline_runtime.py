@@ -46,7 +46,11 @@ from image_correction.auto_reference_audit import JudgeCallable
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
 from image_correction.auto_reference_negation_judge import NegationJudgeCallable
 from image_correction.call_limits import admits
-from image_correction.claude_call_ledger import ClaudeCallLedger
+from image_correction.claude_call_ledger import (
+    ClaudeCallLedger,
+    StoreTransferWindowError,
+    store_transfer_window_check,
+)
 from image_correction.claude_settings import CLAUDE_MODEL_MEMORY_ROLE
 from image_correction.concept_pool_client import KnowledgeConceptPoolClient
 from image_correction.config import (
@@ -370,9 +374,11 @@ class ProductionGenerationStages:
         image_reader: NegationJudgeCallable | None = None,
         image_reader_identity: Mapping[str, Any] | None = None,
         transfer_reader_policy: StoreReaderPolicy | None = None,
+        transfer_window_check: Callable[[], None] | None = None,
     ) -> None:
         self._settings = settings
         self._transfer_reader_policy = transfer_reader_policy
+        self._transfer_window_check = transfer_window_check
         # Reader 2 of a model-stated image number (``language_fields.image_reader``, decision 589);
         # None unless its mode is ``judge``. A ``judge`` profile without it sends a request with
         # attached images to review. The identity (``reader_identity_record``) goes into the
@@ -538,6 +544,11 @@ class ProductionGenerationStages:
     # --- stages ----------------------------------------------------------------------
 
     async def plan(self, context: StageContext) -> PlanOutcome:
+        if self._transfer_window_check is not None:
+            try:
+                await run_non_abandonable_thread(self._transfer_window_check)
+            except StoreTransferWindowError as error:
+                raise StageFailureError(error.code) from error
         submission = context.submission
         merged: MergedGenerationPlan | None = None
         try:
@@ -1871,6 +1882,7 @@ def build_production_stages(
     return ProductionGenerationStages(
         settings=pipeline,
         transfer_reader_policy=configured_store_transfer_policy(resolved, index=False),
+        transfer_window_check=store_transfer_window_check(resolved),
         planner_settings=planner_settings,
         planner=requirement_runtime.planner,
         enhancer=enhancer,

@@ -22,7 +22,41 @@ correction:
       max_blob_bytes: 8388608
       max_total_blob_bytes: 33554432
       allowed_media_types: [image/png, image/jpeg, image/webp]
+# Decision 649. Consumer receipts bind the same judge policy as the knowledge index.
+policy:
+  allow_cloud: true
+requirement_planner:
+  language_fields:
+    mode: required
+    model_text_reader:
+      mode: judge
+      role: audit
+      provider_id: claude
+      require_different_model: false
+      timeout_seconds: 30.0
+      max_calls: 1
+claude:
+  enabled: true
+  model_id: claude-haiku-5-5
+  roles:
+    reader:
+      enabled: true
+  ledger:
+    reader_window: store-transfer-649
+    path: ./runs/claude-provider/store-transfer-649.sqlite3
+    max_successful_calls: 5000
+    role_limits:
+      reader: 5000
 knowledge:
+  index:
+    transfer_reader:
+      mode: judge
+      role: audit
+      provider_id: claude
+      require_different_model: false
+      timeout_seconds: 30.0
+      max_calls: 1
+      max_envelope_bytes: 1048576
   auto_bundle:
     enabled: true
     max_age_seconds: 8700

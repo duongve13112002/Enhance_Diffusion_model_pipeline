@@ -41,7 +41,11 @@ from image_correction.auto_reference_synthesis import qwen_placement_transport
 from image_correction.call_limits import ledger_ceiling
 from image_correction.claude_arm_manifest import load_arm_job_manifest
 from image_correction.claude_audit import claude_audit_context_factory
-from image_correction.claude_call_ledger import ClaudeCallLedger
+from image_correction.claude_call_ledger import (
+    ClaudeCallLedger,
+    StoreTransferWindowError,
+    store_transfer_window_check,
+)
 from image_correction.claude_client import ClaudeClientFactory, ClaudeStageClient
 from image_correction.claude_escalation import ClaudeEscalationController
 from image_correction.claude_merged_escalation import ClaudeMergedEscalation
@@ -84,7 +88,7 @@ from image_correction.merged_vlm_service import (
     MergedVlmTransport,
     QwenMergedTransport,
 )
-from image_correction.model_text_reader import ModelTextReader
+from image_correction.model_text_reader import ModelTextReader, ModelTextReadingError
 from image_correction.observation_audit import (
     PlacementLimits,
 )
@@ -386,7 +390,10 @@ def requirement_audit_runtime_from_settings(
         primary_repair_attempts = 0
         fallback = gemini_provider
     fallback_enabled = fallback is not None
+    transfer_window_check = store_transfer_window_check(resolved)
     if claude_settings is not None and claude_settings.enabled:
+        if transfer_window_check is not None:
+            transfer_window_check()
         claude_ledger = ClaudeCallLedger(resolved.project_paths, claude_settings.ledger)
         claude_client = claude_stage_client_from_settings(
             resolved,
@@ -632,6 +639,7 @@ def requirement_audit_runtime_from_settings(
         coordinator=RequirementAuditCoordinator(
             planner=planner,
             auditor=auditor,
+            transfer_window_check=transfer_window_check,
             pre_review_check=pre_review_check,
             region_replan=region_replan,
             rewrite_fit_check=rewrite_fit_check,
@@ -898,7 +906,11 @@ def configured_store_transfer_reader(resolved: ResolvedRuntimeSettings) -> Model
             block.max_envelope_bytes,
         )
     reader = _configured_text_reader(
-        resolved, settings, max_envelope_bytes=block.max_envelope_bytes, managed_clients=None
+        resolved,
+        settings,
+        max_envelope_bytes=block.max_envelope_bytes,
+        managed_clients=None,
+        initialize_transfer_window=True,
     )
     if reader is None:
         raise ValueError("store_transfer_reader_off")
@@ -914,6 +926,7 @@ def _configured_text_reader(
     claude_client_factory: Any = None,
     gemini_client_factory: Any = None,
     secret_loader: SecretLoader | None = None,
+    initialize_transfer_window: bool = False,
 ) -> ModelTextReader | None:
     if settings.mode == "off":
         return None
@@ -928,12 +941,21 @@ def _configured_text_reader(
         block = resolved.settings.claude
         if block is None or not block.enabled:
             raise ValueError("a model text Claude reader requires its enabled block")
+        window_check = store_transfer_window_check(resolved)
+        try:
+            if window_check is not None and not initialize_transfer_window:
+                window_check()
+            ledger = ClaudeCallLedger(resolved.project_paths, block.ledger)
+            if window_check is not None and initialize_transfer_window:
+                window_check()
+        except StoreTransferWindowError as error:
+            raise ModelTextReadingError(error.code) from error
         cloud[PROVIDER_CLAUDE] = ReaderStageClient(
             PROVIDER_CLAUDE,
             block.model_id,
             claude_audit_context_factory(
                 resolved,
-                ledger=ClaudeCallLedger(resolved.project_paths, block.ledger),
+                ledger=ledger,
                 client_factory=claude_client_factory,
                 secret_loader=secret_loader,
                 role="reader",

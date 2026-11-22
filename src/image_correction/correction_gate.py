@@ -54,6 +54,7 @@ from image_correction.auto_reference_stage import (
     FrozenBundleInput,
 )
 from image_correction.auto_reference_synthesis import verify_auto_plan
+from image_correction.claude_call_ledger import StoreTransferWindowError
 from image_correction.concept_retrieval_client import IDENTITY_UNBOUND, ConceptRetrievalClientError
 from image_correction.config import ImageReaderSettings
 from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
@@ -453,7 +454,9 @@ class RequirementAuditCoordinator:
         image_reader: NegationJudgeCallable | None = None,
         image_reader_settings: ImageReaderSettings | None = None,
         image_reader_identity: Mapping[str, Any] | None = None,
+        transfer_window_check: Callable[[], None] | None = None,
     ) -> None:
+        self._transfer_window_check = transfer_window_check
         # Reader 2 of a model-stated image number (decision 589): ``None`` settings is the off
         # state (``language_fields.image_reader.mode`` off or ``language_fields`` off); with
         # settings in mode ``judge`` a missing ``image_reader`` sends a request with attached
@@ -496,6 +499,11 @@ class RequirementAuditCoordinator:
 
         if not isinstance(invocation, CorrectionGateInvocation):
             raise TypeError("gate invocation is invalid")
+        if self._transfer_window_check is not None:
+            try:
+                await run_non_abandonable_thread(self._transfer_window_check)
+            except StoreTransferWindowError as error:
+                return _blocked(invocation.request.request_id, error.code)
         trace = _MergedTrace()
         cancellation = threading.Event()
         with bound_model_text_job(
