@@ -872,7 +872,11 @@ class EditorProcessAdapter:
                     remaining_seconds = limit - time.monotonic()
                     if remaining_seconds <= 0:
                         return False
-                    event.wait(min(self.config.memory_poll_seconds, remaining_seconds))
+                    # The polling cadence and the limit are profile values; the platform cap
+                    # keeps a huge finite one from overflowing the OS wait.
+                    event.wait(
+                        bounded_wait(min(self.config.memory_poll_seconds, remaining_seconds))
+                    )
                     if not event.is_set():
                         try:
                             self._enforce_process_memory()
