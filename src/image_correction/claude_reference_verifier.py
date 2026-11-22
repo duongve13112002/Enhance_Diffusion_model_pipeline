@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from image_correction.call_limits import remaining
 from image_correction.claude_arm_manifest import ARM_JOB_MODES, ArmJobManifest
+from image_correction.claude_call_ledger import ClaudeNamedSamAdmission, claude_window_budget_hash
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_client import (
     ClaudeClientFactory,
@@ -39,6 +40,7 @@ from image_correction.claude_client import (
 from image_correction.claude_escalation import ClaudeEscalationController, escalation_call_id
 from image_correction.claude_settings import (
     CLAUDE_MODEL_MEMORY_ROLE,
+    CLAUDE_NAMED_SAM_CONCEPT_TRIGGER,
     CLAUDE_PRIMARY_VLM_TRIGGER,
     CLAUDE_REFERENCE_VERIFY_ROLE,
     CLAUDE_SAM_CONCEPT_ROLE,
@@ -111,6 +113,7 @@ class ClaudeReferenceVerifier:
         candidate_image: bool = False,
         job_mode: str = _ARM_GENERATION_MODE,
         prompt_revision: str = _PROMPT_REVISION,
+        named_sam_role_cap: int | None = None,
     ) -> None:
         # ``role``, ``call_prefix`` and ``candidate_image`` let the model-memory confirmation
         # (T-E2f) reuse this one image-capable choke point under its own ledger role; the defaults
@@ -128,12 +131,22 @@ class ClaudeReferenceVerifier:
             raise ClaudeSetupError("the arm job mode is unknown")
         if not controller.allows(role):
             raise ClaudeSetupError(f"the Claude {role} role is not enabled")
-        # No arm binding, no verifier: the window, its limits and its granted roles come from here.
-        arm = controller.arm_admission()
-        if role not in arm.granted_roles:
-            raise ClaudeSetupError(f"the arm window does not grant the {role} role")
-        if manifest.authorizing_decision != arm.authorizing_decision:
-            raise ClaudeSetupError("the arm job manifest names another authorizing decision")
+        if named_sam_role_cap is None:
+            arm = controller.arm_admission()
+            if role not in arm.granted_roles:
+                raise ClaudeSetupError(f"the arm window does not grant the {role} role")
+            if manifest.authorizing_decision != arm.authorizing_decision:
+                raise ClaudeSetupError("the arm job manifest names another authorizing decision")
+        else:
+            grant = controller.client.settings.escalation.named_sam_concept
+            if (
+                role != CLAUDE_SAM_CONCEPT_ROLE
+                or job_mode != "edit"
+                or grant is None
+                or manifest.authorizing_decision != grant.authorizing_decision
+                or manifest.sha256 != grant.job_manifest_sha256
+            ):
+                raise ClaudeSetupError("the named SAM job manifest does not grant this route")
         self._controller = controller
         self._manifest = manifest
         self._role: ClaudeCallRole = role
@@ -141,6 +154,7 @@ class ClaudeReferenceVerifier:
         self._candidate_image = candidate_image
         self._job_mode = job_mode
         self._prompt_revision = prompt_revision
+        self._named_sam_role_cap = named_sam_role_cap
         self.model_id = controller.model_id
 
     def admission_refusal(self, *, allow_cloud: bool, original_prompt_sha256: str) -> str | None:
@@ -163,6 +177,11 @@ class ClaudeReferenceVerifier:
     def window_remaining(self) -> int | None:
         """Read-only: the calls the arm window still admits (``None``: no limit)."""
 
+        if self._named_sam_role_cap is not None:
+            return (
+                self._controller.ledger.named_sam_remaining()
+                // self._controller.client.settings.attempts_per_call
+            )
         arm = self._controller.arm_admission()
         status = self._controller.ledger.arm_window_status(arm.authorizing_decision)
         if status is None:  # before first use the window is the profile's own
@@ -178,7 +197,25 @@ class ClaudeReferenceVerifier:
         owner_run_id: str,
         response_schema: Mapping[str, Any],
         timeout_seconds: float,
+        original_prompt_sha256: str | None = None,
+        allow_cloud: bool = False,
     ) -> VerifierReply:
+        named_sam = None
+        if self._named_sam_role_cap is not None:
+            if (
+                images
+                or original_prompt_sha256 is None
+                or self.admission_refusal(
+                    allow_cloud=allow_cloud, original_prompt_sha256=original_prompt_sha256
+                )
+                is not None
+            ):
+                raise ReferenceVerifierError(CODE_SETUP_REFUSED)
+            named_sam = ClaudeNamedSamAdmission(
+                owner_run_id,
+                claude_window_budget_hash(self._controller.client.settings.ledger),
+                self._manifest.sha256,
+            )
         # The call id binds everything that tells two calls of one job apart: the texts, the wire
         # ids and bytes of the images and the schema (its reference-id enum), so a refill call can
         # never reuse the reservation of the first-round call.
@@ -204,6 +241,7 @@ class ClaudeReferenceVerifier:
                     schema=response_schema,
                     timeout_seconds=timeout_seconds,
                     digest=digest,
+                    named_sam=named_sam,
                 )
             )
         except ReferenceVerifierError:
@@ -223,6 +261,7 @@ class ClaudeReferenceVerifier:
         schema: Mapping[str, Any],
         timeout_seconds: float,
         digest: str,
+        named_sam: ClaudeNamedSamAdmission | None,
     ) -> VerifierReply:
         controller = self._controller
         call_id = await controller.resumed_call_id(
@@ -253,8 +292,14 @@ class ClaudeReferenceVerifier:
                 request,
                 dict,
                 job_id=job_id,
-                trigger=CLAUDE_PRIMARY_VLM_TRIGGER,
+                trigger=(
+                    CLAUDE_PRIMARY_VLM_TRIGGER
+                    if named_sam is None
+                    else CLAUDE_NAMED_SAM_CONCEPT_TRIGGER
+                ),
                 deadline=asyncio.get_running_loop().time() + timeout_seconds,
+                role_cap=self._named_sam_role_cap,
+                named_sam=named_sam,
             )
         except PlannerProviderError as error:
             raise ReferenceVerifierError(
@@ -317,7 +362,7 @@ def claude_reference_verifier_from_settings(
     and ``secret_loader`` are the seams of the Claude transport (tests inject labelled doubles).
     """
 
-    from image_correction.claude_arm_manifest import load_arm_job_manifest
+    from image_correction.claude_arm_manifest import load_arm_job_manifest, load_named_sam_manifest
     from image_correction.claude_escalation import escalation_controller_from_settings
 
     if role != CLAUDE_SAM_CONCEPT_ROLE and not verifier_may_attest(
@@ -341,9 +386,18 @@ def claude_reference_verifier_from_settings(
     )
     if controller is None:
         raise ClaudeSetupError(f"the Claude {role} role is not enabled")
-    manifest = load_arm_job_manifest(
-        resolved.project_paths, claude.escalation.primary_vlm_arm, ArmLimits.of(claude)
-    )
+    named_cap = None
+    if role == CLAUDE_SAM_CONCEPT_ROLE and claude.escalation.named_sam_concept is not None:
+        count = resolved.settings.count_verification
+        cap = None if count is None or count.sam is None else count.sam.concept_max_calls_per_job
+        if cap is None:
+            raise ClaudeSetupError("the named SAM concept job limit is missing")
+        named_cap = cap * claude.attempts_per_call
+        manifest = load_named_sam_manifest(resolved.project_paths, claude, named_cap)
+    else:
+        manifest = load_arm_job_manifest(
+            resolved.project_paths, claude.escalation.primary_vlm_arm, ArmLimits.of(claude)
+        )
     return ClaudeReferenceVerifier(
         controller=controller,
         manifest=manifest,
@@ -352,6 +406,7 @@ def claude_reference_verifier_from_settings(
         candidate_image=candidate_image,
         job_mode=job_mode,
         prompt_revision=prompt_revision,
+        named_sam_role_cap=named_cap,
     )
 
 

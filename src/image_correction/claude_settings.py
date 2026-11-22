@@ -116,7 +116,11 @@ CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "sam_concept",
 )
 ClaudeEscalationTrigger = Literal[
-    "per_request", "failure_rate_window", "primary_count_route", "primary_vlm_route"
+    "per_request",
+    "failure_rate_window",
+    "primary_count_route",
+    "primary_vlm_route",
+    "named_sam_concept",
 ]
 # The decision-236 fallback triggers: every escalation label except the count route's.
 ClaudeFallbackTrigger = Literal["per_request", "failure_rate_window"]
@@ -125,6 +129,7 @@ CLAUDE_ESCALATION_TRIGGERS: tuple[ClaudeEscalationTrigger, ...] = (
     "failure_rate_window",
     "primary_count_route",
     "primary_vlm_route",
+    "named_sam_concept",
 )
 # Safety-bound pairing (decision 316(3), CR6): the count role is admitted only under the
 # primary-count-route label, and that label only for the count role, so a count reading can
@@ -155,6 +160,7 @@ CLAUDE_MODEL_MEMORY_ROLE: Final = "model_memory_confirm"
 # count route's reading calls (role ``count``) and the concept translations are never mixed in one
 # ledger count; a window grants it by name and the legacy windows never did.
 CLAUDE_SAM_CONCEPT_ROLE: Final = "sam_concept"
+CLAUDE_NAMED_SAM_CONCEPT_TRIGGER: Final = "named_sam_concept"
 CLAUDE_ARM_ROLES: Final = (
     CLAUDE_PRIMARY_VLM_ROLE,
     CLAUDE_PRIMARY_VERIFY_ROLE,
@@ -277,6 +283,8 @@ def escalation_label_admitted(role: str, trigger: str) -> bool:
         return False
     if role == CLAUDE_COUNT_ROLE:
         return trigger == CLAUDE_COUNT_TRIGGER
+    if trigger == CLAUDE_NAMED_SAM_CONCEPT_TRIGGER:
+        return role == CLAUDE_SAM_CONCEPT_ROLE
     if role in CLAUDE_ARM_ROLES:
         return trigger == CLAUDE_PRIMARY_VLM_TRIGGER
     return trigger in {"per_request", "failure_rate_window"}
@@ -360,6 +368,20 @@ class ClaudeRoleLimits(ClaudeConfigModel):
     reader: CallLimitOrZero
 
 
+class ClaudeNamedEscalationRoleLimits(ClaudeConfigModel):
+    """Weighted lifetime grants for the escalation roles of a shared named window."""
+
+    merged_vlm: StrictInt = Field(ge=0, le=CALL_LIMIT_STORAGE_BOUND)
+    sam_concept: StrictInt = Field(ge=0, le=CALL_LIMIT_STORAGE_BOUND)
+
+    def ceiling(self, role: str) -> int | None:
+        if role == "merged_vlm":
+            return self.merged_vlm
+        if role == CLAUDE_SAM_CONCEPT_ROLE:
+            return self.sam_concept
+        return None
+
+
 class ClaudeLedgerSettings(ClaudeConfigModel):
     sqlite_driver: Literal["stdlib", "pysqlite3"]
     sqlite_minimum_version: str
@@ -374,6 +396,12 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
     # An explicit name binds the window (the store-transfer reader's grant and any other enabled
     # evaluation role, decision 658) to its ledger filename and budget hash.
     reader_window: StrictStr | None = Field(default=None, exclude_if=lambda value: value is None)
+    named_escalation_role_limits: ClaudeNamedEscalationRoleLimits | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    budget_binding_migration_from_sha256: StrictStr | None = Field(
+        default=None, pattern=r"^[0-9a-f]{64}$", exclude_if=lambda value: value is None
+    )
     # Length of the rolling "per day" escalation window (seconds); operational, so it is not
     # part of the ledger budget hash and an existing ledger keeps opening. The cutoff is the float
     # ``now - window`` compared with the REAL ``reserved_at`` column; the protocol-bound upper
@@ -383,8 +411,24 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
     @model_validator(mode="before")
     @classmethod
     def explicit_profile(cls, value: object) -> object:
-        if isinstance(value, Mapping) and (set(cls.model_fields) - {"reader_window"}) - set(value):
-            raise ValueError("Claude profile must declare every setting explicitly")
+        if isinstance(value, Mapping):
+            optional = {
+                "reader_window",
+                "named_escalation_role_limits",
+                "budget_binding_migration_from_sha256",
+            }
+            if (set(cls.model_fields) - optional) - set(value):
+                raise ValueError("Claude profile must declare every setting explicitly")
+            if (
+                "named_escalation_role_limits" in value
+                and value["named_escalation_role_limits"] is None
+            ):
+                raise ValueError("claude.ledger.named_escalation_role_limits must be a mapping")
+            if (
+                "budget_binding_migration_from_sha256" in value
+                and value["budget_binding_migration_from_sha256"] is None
+            ):
+                raise ValueError("claude.ledger.budget_binding_migration_from_sha256 must be a SHA")
         return value
 
     @model_validator(mode="after")
@@ -404,6 +448,22 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
                 raise ValueError("claude.ledger.reader_window must name its ledger file")
             if self.role_limits.reader is None or self.role_limits.reader == 0:
                 raise ValueError("claude.ledger.reader_window requires a finite reader ceiling")
+        limits = self.named_escalation_role_limits
+        if limits is not None and (
+            self.reader_window is None
+            or self.max_successful_calls is None
+            or not fits_within(limits.merged_vlm, self.max_successful_calls)
+            or not fits_within(limits.sam_concept, self.max_successful_calls)
+        ):
+            raise ValueError(
+                "claude.ledger.named_escalation_role_limits need a finite named window total "
+                "that holds each role ceiling"
+            )
+        if self.budget_binding_migration_from_sha256 is not None and limits is None:
+            raise ValueError(
+                "claude.ledger.budget_binding_migration_from_sha256 requires "
+                "named_escalation_role_limits"
+            )
         return self
 
     def sqlite_policy(self) -> SqlitePolicy:
@@ -565,6 +625,13 @@ class ClaudeEscalationBudget(ClaudeConfigModel):
     max_api_errors: StrictInt = Field(ge=1)
     usd: ClaudeUsdBudget
 
+    def has_finite_call_caps(self) -> bool:
+        return (
+            self.max_calls_per_job is not None
+            and self.max_calls_per_day is not None
+            and self.max_calls_per_key_per_day is not None
+        )
+
     @model_validator(mode="after")
     def job_fits_day(self) -> Self:
         # ``null`` is the largest limit: an unlimited share needs an unlimited key ceiling.
@@ -695,6 +762,20 @@ class ClaudePrimaryVlmArm(ClaudeConfigModel):
         return self
 
 
+class ClaudeNamedSamConcept(ClaudeConfigModel):
+    """Explicit job authorization for the text-only named-window SAM route."""
+
+    authorizing_decision: StrictStr = Field(pattern=r"^[1-9][0-9]*$")
+    job_manifest_path: StrictStr = Field(min_length=1, max_length=512)
+    job_manifest_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @field_validator("job_manifest_path")
+    @classmethod
+    def project_manifest(cls, value: str) -> str:
+        _under(value, "configs")
+        return value
+
+
 class ClaudeEscalationSettings(ClaudeConfigModel):
     """Explicit, labelled Claude calls: escalation when the local VLM fails (decision 236), the
     primary count route (R-256) and the primary Haiku VLM arm (decision 412), under one ledger
@@ -708,13 +789,28 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
     budget: ClaudeEscalationBudget
     # Decision 412: the arm window; declared exactly when ``roles.merged_vlm_primary`` is on.
     primary_vlm_arm: ClaudePrimaryVlmArm
+    named_sam_concept: ClaudeNamedSamConcept | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # Decision 242: one review record per local/Claude verification disagreement.
     disagreement_directory: str = Field(min_length=1, max_length=512)
+
+    @model_validator(mode="before")
+    @classmethod
+    def explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping):
+            if (set(cls.model_fields) - {"named_sam_concept"}) - set(value):
+                raise ValueError("Claude profile must declare every setting explicitly")
+            if "named_sam_concept" in value and value["named_sam_concept"] is None:
+                raise ValueError("claude.escalation.named_sam_concept must be a mapping")
+        return value
 
     @model_validator(mode="after")
     def explicit_route(self) -> Self:
         _under(self.disagreement_directory, "runs")
         primary = self.roles.merged_vlm_primary.enabled
+        if self.named_sam_concept is not None and (primary or not self.enabled):
+            raise ValueError("named SAM concept needs enabled escalation outside the primary arm")
         if primary != self.primary_vlm_arm.declared:
             raise ValueError(
                 "claude.escalation.roles.merged_vlm_primary is on exactly when "
@@ -735,7 +831,7 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
                     "prompt_enhancement escalation roles must be off"
                 )
         if self.enabled:
-            if not any(
+            if self.named_sam_concept is None and not any(
                 getattr(self.roles, role).enabled
                 for role in CLAUDE_ESCALATION_ROLES
                 if role != "audit"
@@ -759,6 +855,8 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
 
         if role not in CLAUDE_ESCALATION_CALL_ROLES:
             return False
+        if role == CLAUDE_SAM_CONCEPT_ROLE and self.named_sam_concept is not None:
+            return self.enabled
         # The arm's verification and concept-pick roles have no switch of their own: it is the
         # arm switch.
         # The window's profile grants each arm role by name (``primary_vlm_arm.granted_roles``).
@@ -1062,12 +1160,34 @@ class ClaudeSettings(ClaudeConfigModel):
         # finite ceiling (a call counts against that ceiling and the window total). Every role
         # ceiling is finite there, a role that is off included, so that profiles which enable
         # different roles declare identical ``role_limits`` and open the same window; the client's
-        # role gate, not the ceiling, keeps an off role from calling. The escalation budget (job,
-        # day and USD caps) is a different regime and stays out.
+        # role gate, not the ceiling, keeps an off role from calling. Decision 664 adds only
+        # the two separately granted escalation roles, still subject to their escalation caps.
+        named_limits = self.ledger.named_escalation_role_limits
         if self.ledger.reader_window is not None and escalation.enabled:
+            if named_limits is None:
+                raise ValueError(
+                    "claude.ledger.reader_window cannot host the escalation budget without "
+                    "named_escalation_role_limits"
+                )
+            budget = escalation.budget
+            if not budget.has_finite_call_caps() or any(
+                value is None for value in budget.usd.monthly_credit_usd.values()
+            ):
+                raise ValueError(
+                    "named Claude escalation requires finite job, day, key and USD caps"
+                )
+            for role in CLAUDE_ESCALATION_CALL_ROLES:
+                if escalation.allows(role):
+                    ceiling = named_limits.ceiling(role)
+                    needed = self.attempts_per_call * (1 + repairs if role == "merged_vlm" else 1)
+                    if ceiling is None or ceiling < needed:
+                        raise ValueError(
+                            f"claude.ledger.named_escalation_role_limits.{role} cannot hold "
+                            "the enabled role with its repairs and SDK retries"
+                        )
+        if escalation.named_sam_concept is not None and named_limits is None:
             raise ValueError(
-                "claude.ledger.reader_window cannot host the escalation budget "
-                "(claude.escalation.enabled)"
+                "named SAM concept requires claude.ledger.named_escalation_role_limits"
             )
         for role in CLAUDE_ROLES:
             ceiling = getattr(self.ledger.role_limits, role)

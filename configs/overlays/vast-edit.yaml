@@ -43,6 +43,10 @@ claude:
       enabled: true
   ledger:
     reader_window: store-transfer-649
+    budget_binding_migration_from_sha256: 75ba40e13e13f8f70ec558a898e9d2d5278f3c5aa16cea0c8da9acc0b87bcbf7
+    named_escalation_role_limits:
+      merged_vlm: 6
+      sam_concept: 4
     path: ./runs/claude-provider/store-transfer-649.sqlite3
     max_successful_calls: 5000
     role_limits:

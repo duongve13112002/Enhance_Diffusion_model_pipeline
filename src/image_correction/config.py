@@ -13061,6 +13061,17 @@ class RuntimeSettings(FrozenConfigModel):
         """
 
         block = self.count_verification
+        if (
+            self.claude is not None
+            and self.claude.escalation.named_sam_concept is not None
+            and (
+                block is None
+                or block.route not in {"sam", "agreement"}
+                or block.sam is None
+                or block.sam.concept_provider_id != PROVIDER_CLAUDE
+            )
+        ):
+            raise ValueError("the named SAM grant requires a Claude SAM concept route")
         if block is None:
             if self.generation_pipeline is not None or self.correction is not None:
                 raise ValueError(
@@ -13218,8 +13229,24 @@ class RuntimeSettings(FrozenConfigModel):
         ):
             raise ValueError(
                 "a claude sam concept provider needs claude.enabled and the primary Haiku VLM "
-                "arm window granting sam_concept"
+                "arm window granting sam_concept or a named SAM grant"
             )
+        if claude.escalation.named_sam_concept is not None:
+            limits = claude.ledger.named_escalation_role_limits
+            budget = claude.escalation.budget
+            needed = None if cap is None else cap * claude.attempts_per_call
+            if (
+                limits is None
+                or needed is None
+                or not fits_within(needed, limits.sam_concept)
+                or not fits_within(needed, budget.max_calls_per_job)
+                or not fits_within(needed, budget.max_calls_per_day)
+            ):
+                raise ValueError(
+                    "the named Claude SAM role and escalation caps must hold the finite "
+                    "count_verification.sam.concept_max_calls_per_job with SDK retries"
+                )
+            return
         if claude.sdk_max_retries != 0:
             raise ValueError(
                 "a claude sam concept provider books calls in the arm window, which counts calls "

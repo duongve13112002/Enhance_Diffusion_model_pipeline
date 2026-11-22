@@ -30,6 +30,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from threading import Lock
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
@@ -246,7 +247,18 @@ class CloudConceptClient:
         if self._ceiling is not None and not self._ceiling.reserve(RUN_CEILING_KEY):
             raise _error(CODE_CALL_CAP)
         try:
-            reply = self._verifier(
+            verifier = self._verifier
+            invoke: Callable[..., VerifierReply] = verifier
+            if self.provider_id == PROVIDER_CLAUDE:
+                from image_correction.claude_reference_verifier import ClaudeReferenceVerifier
+
+                if isinstance(verifier, ClaudeReferenceVerifier):
+                    invoke = partial(
+                        verifier,
+                        original_prompt_sha256=job.original_prompt_sha256,
+                        allow_cloud=job.allow_cloud,
+                    )
+            reply = invoke(
                 system_text=prompt.system_text,
                 user_text=prompt.user_text,
                 images=(),

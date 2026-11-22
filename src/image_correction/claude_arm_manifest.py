@@ -24,14 +24,16 @@ from dataclasses import dataclass
 from typing import Final
 
 from image_correction.call_limits import valid_limit
+from image_correction.claude_call_ledger import claude_window_budget_hash
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_settings import (
     LEGACY_ARM_GRANTS,
     ArmLimits,
     ClaudePrimaryVlmArm,
+    ClaudeSettings,
     normalized_ledger_path,
 )
-from image_correction.job_manifest import ManifestRules, parse_job_manifest
+from image_correction.job_manifest import MAX_MANIFEST_BYTES, ManifestRules, parse_job_manifest
 from image_correction.paths import ProjectPaths
 
 # Protocol-bound manifest schema revision and job modes (the merged step's ``MergedMode`` values).
@@ -59,6 +61,12 @@ ARM_MANIFEST_RULES: Final = ManifestRules(
     legacy_schema=ARM_MANIFEST_SCHEMA_V1,
     legacy_decisions=frozenset(LEGACY_ARM_GRANTS),
     modes=ARM_JOB_MODES,
+)
+NAMED_SAM_MANIFEST_RULES: Final = ManifestRules(
+    schema="claude-named-sam-manifest-v1",
+    legacy_schema=None,
+    legacy_decisions=frozenset(),
+    modes=("edit",),
 )
 
 
@@ -150,6 +158,55 @@ def load_arm_job_manifest(
     except OSError:
         raise ClaudeSetupError("the arm job manifest cannot be read") from None
     return parse_arm_job_manifest(data, arm, limits)
+
+
+def named_sam_manifest_limits(claude: ClaudeSettings, role_cap: int) -> dict[str, object]:
+    """Snapshot the window and weighted job policy the SAM manifest authorizes."""
+
+    budget = claude.escalation.budget
+    return {
+        "reader_window": claude.ledger.reader_window,
+        "ledger_path": normalized_ledger_path(claude.ledger.path),
+        "ledger_budget_sha256": claude_window_budget_hash(claude.ledger),
+        "calls_per_job": budget.max_calls_per_job,
+        "calls_per_day": budget.max_calls_per_day,
+        "calls_per_key_per_day": budget.max_calls_per_key_per_day,
+        "max_api_errors": budget.max_api_errors,
+        "day_window_seconds": claude.ledger.escalation_window_seconds,
+        "attempts_per_call": claude.attempts_per_call,
+        "sam_job_attempt_limit": role_cap,
+    }
+
+
+def load_named_sam_manifest(
+    paths: ProjectPaths, claude: ClaudeSettings, role_cap: int
+) -> ArmJobManifest:
+    grant = claude.escalation.named_sam_concept
+    ceilings = claude.ledger.named_escalation_role_limits
+    if grant is None or ceilings is None:
+        raise ClaudeSetupError("the named SAM concept grant is missing")
+    path = paths.resolve(
+        normalized_ledger_path(grant.job_manifest_path),
+        approved_directories={"configs"},
+        require_exists=True,
+    )
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(MAX_MANIFEST_BYTES + 1)
+    except OSError:
+        raise ClaudeSetupError("the named SAM job manifest cannot be read") from None
+    parsed = parse_job_manifest(
+        data,
+        rules=NAMED_SAM_MANIFEST_RULES,
+        pinned_sha256=grant.job_manifest_sha256,
+        decision=grant.authorizing_decision,
+        window_calls=ceilings.sam_concept // claude.attempts_per_call,
+        # Canonical JSON comparison distinguishes booleans from integers in the limit table.
+        parse_limits=lambda raw: json.dumps(raw, sort_keys=True),
+        expected_limits=json.dumps(named_sam_manifest_limits(claude, role_cap), sort_keys=True),
+        fail=ClaudeSetupError,
+    )
+    return ArmJobManifest(grant.authorizing_decision, parsed.sha256, parsed.jobs)
 
 
 def manifest_document(
