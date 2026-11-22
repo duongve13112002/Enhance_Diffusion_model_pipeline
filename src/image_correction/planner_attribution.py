@@ -22,7 +22,6 @@ from image_correction.requirement_ledger import (
 from image_correction.vlm_provider_ids import (
     PRIMARY_VLM_ROUTE_TRIGGER,
     PROVIDER_CLAUDE,
-    PROVIDER_GEMINI,
     PROVIDER_IDS,
     PROVIDER_LOCAL,
     same_provider,
@@ -117,15 +116,20 @@ _CLAUDE_DETAILS: Final[Mapping[str, LedgerCause]] = {
     "safety_blocked": _SYSTEM,
     "provider_failure": _SYSTEM,
 }
-# The scope -> detail table of each provider id and of the escalation scope. A Gemini attempt reads
-# the same classes the primary planner's outcomes had when it was filed under ``local``, so no
-# class moves with the label (PM decision pending user review: a Gemini ``schema_failure`` stays
-# ``model``). A provider id missing here would have no rows and read ``unclassified``; a test
-# requires every id of the vocabulary to be listed.
+# The scope -> detail table of each provider id and of the escalation scope, derived from
+# ``PROVIDER_IDS`` so no id can be listed one by one and miss rows. Every non-Claude id reads the
+# rows the primary planner had when it was filed under ``local`` (outcome and Qwen details: a
+# primary planner of any provider carries Qwen failure codes, see
+# ``requirement_planner._is_qwen_like``), so no class moves with the label (PM decision pending
+# user review: a Gemini ``schema_failure`` stays ``model``, a Gemini ``model_mismatch`` stays
+# ``prompt_or_system``). A test requires every id of the vocabulary to hold every local row with
+# the same class.
+_NON_CLAUDE_DETAILS: Final[Mapping[str, LedgerCause]] = {**_OUTCOME_DETAILS, **_QWEN_DETAILS}
 _SCOPE_DETAILS: Final[Mapping[str, Mapping[str, LedgerCause]]] = {
-    PROVIDER_LOCAL: {**_OUTCOME_DETAILS, **_QWEN_DETAILS},
-    PROVIDER_CLAUDE: _CLAUDE_DETAILS,
-    PROVIDER_GEMINI: _OUTCOME_DETAILS,
+    **{
+        provider: _CLAUDE_DETAILS if provider == PROVIDER_CLAUDE else _NON_CLAUDE_DETAILS
+        for provider in PROVIDER_IDS
+    },
     ESCALATION_SCOPE: {**_CLAUDE_DETAILS, "arm_window_exhausted": _SYSTEM},
 }
 

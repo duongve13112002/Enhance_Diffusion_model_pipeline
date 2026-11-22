@@ -36,6 +36,7 @@ from image_correction.requirement_ledger import (
     PlannerAttemptEvidence,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
+    PlannerEscalationFailureCode,
     PlannerQwenFailureCode,
 )
 from image_correction.vlm_arm import ARM_DEFAULT_ROUTE, ARM_HAIKU_PRIMARY, VlmArm, row_arm_label
@@ -69,6 +70,7 @@ def attempt(
     trigger: str | None = None,
     kind: PlannerAttemptKind = PlannerAttemptKind.NORMAL,
     qwen: PlannerQwenFailureCode | None = None,
+    escalation_failure: PlannerEscalationFailureCode | None = None,
 ) -> PlannerAttemptEvidence:
     """A labelled double: the real model, built unvalidated so any provider id value is possible."""
 
@@ -79,6 +81,7 @@ def attempt(
         outcome=outcome,
         escalation_trigger=trigger,
         qwen_failure_code=qwen,
+        escalation_failure_code=escalation_failure,
     )
 
 
@@ -334,15 +337,21 @@ MATRIX_OUTCOMES = (
     OUTCOMES.DEADLINE_EXCEEDED,
 )
 MATRIX_CODES = ((), ("merged_vlm_unavailable",))
+QWEN_CODES = tuple(PlannerQwenFailureCode)
+# Escalation failure codes with an outcome the ledger model accepts for each of them.
+ESCALATION_CODES = tuple(
+    (
+        code,
+        OUTCOMES.RESPONSE_FAILURE
+        if code is PlannerEscalationFailureCode.OUTPUT_TRUNCATED
+        else OUTCOMES.RATE_LIMITED,
+    )
+    for code in PlannerEscalationFailureCode
+)
 
 
-def test_deciding_attempt_standing_and_cause_are_unchanged_by_the_label_change() -> None:
-    """Exhaustive: every 1- and 2-attempt ledger over the matrix reads as under the old labels.
-
-    Gemini keeps its exact cause classes (PM decision pending user review); an id outside the
-    vocabulary keeps the decision and the standing ledger and may only turn its cause into the
-    fail-closed ``unclassified``.
-    """
+def _matrix_kinds() -> list[PlannerAttemptEvidence]:
+    """Every attempt of the matrix: outcome-only, every Qwen failure code, every escalation code."""
 
     kinds = [
         attempt(provider, outcome, trigger=trigger)
@@ -350,29 +359,97 @@ def test_deciding_attempt_standing_and_cause_are_unchanged_by_the_label_change()
             MATRIX_PROVIDERS, MATRIX_OUTCOMES, [None, "per_request"]
         )
     ]
+    # A primary planner of any provider carries a Qwen code (``requirement_planner._is_qwen_like``).
+    kinds += [
+        attempt(provider, OUTCOMES.RESPONSE_FAILURE, qwen=code)
+        for provider, code in itertools.product(MATRIX_PROVIDERS, QWEN_CODES)
+    ]
+    kinds += [
+        attempt(provider, outcome, trigger="per_request", escalation_failure=code)
+        for provider, (code, outcome) in itertools.product(
+            (PROVIDER_CLAUDE, PROVIDER_GEMINI), ESCALATION_CODES
+        )
+    ]
+    return kinds
+
+
+def _old_cause(reason: str | None, item: PlannerAttemptEvidence) -> str:
+    """The class the frozen old table gave the reason of this attempt (old scope names)."""
+
+    if reason is None:
+        return UNCLASSIFIED
+    prefix = f"{attempt_scope(item)}_"
+    if reason.startswith(prefix):
+        reason = f"{_old_scope(item)}_{reason[len(prefix) :]}"
+    return _OLD_TABLE.get(reason, UNCLASSIFIED)
+
+
+def _old_scope(item: PlannerAttemptEvidence) -> str:
+    if item.escalation_trigger is not None:
+        return "escalation"
+    return "claude" if stored_provider_id(item.provider_id) == PROVIDER_CLAUDE else "local"
+
+
+def _assert_cause(new: Any, expected: str, items: tuple[PlannerAttemptEvidence, ...]) -> None:
+    """A known id keeps the old class exactly; an id outside the vocabulary may only fail closed."""
+
+    if any(stored_provider_id(item.provider_id) is None for item in items):
+        assert new in (expected, UNCLASSIFIED), (new, expected, items)
+    else:
+        assert new == expected, (new, expected, items)
+
+
+def test_deciding_attempt_standing_and_cause_are_unchanged_by_the_label_change() -> None:
+    """Exhaustive: every 1- and 2-attempt ledger over the matrix reads as under the old labels.
+
+    Control flow (deciding attempt, reason, standing present) is compared with the same ledger
+    rewritten to the old labels (every untriggered non-Claude id as ``local``); the cause class is
+    compared with the frozen old table and old scope function (``_OLD_TABLE``, ``_old_scope``), so
+    the classes do not depend on the code under test. Gemini keeps its exact cause classes (PM
+    decision pending user review); an id outside the vocabulary keeps the decision and the
+    standing ledger and may only turn its cause into the fail-closed ``unclassified``.
+    """
+
+    kinds = _matrix_kinds()
     sequences = [(first,) for first in kinds] + list(itertools.product(kinds, repeat=2))
     compared = 0
     for sequence, codes in itertools.product(sequences, MATRIX_CODES):
-        new_ledger = _with(_structured_ledger(), codes=codes, attempts=tuple(sequence))
+        sequence = tuple(sequence)
+        new_ledger = _with(_structured_ledger(), codes=codes, attempts=sequence)
         old_ledger = _with(
             _structured_ledger(), codes=codes, attempts=tuple(_as_old(item) for item in sequence)
         )
-        new = _normal(
-            attribute_ledger(new_ledger, trusted=False).as_record(), {"gemini", UNCLASSIFIED}
-        )
+        record = attribute_ledger(new_ledger, trusted=False).as_record()
+        new = _normal(record, {"gemini", UNCLASSIFIED})
         old = _normal(attribute_ledger(old_ledger, trusted=False).as_record(), set())
-        unknown = any(stored_provider_id(item.provider_id) is None for item in sequence)
-        if unknown:
-            for key in ("cause",):
-                assert new[key] in (old[key], UNCLASSIFIED), (sequence, new, old)
-            assert {k: v for k, v in new.items() if k not in ("cause", "standing")} == {
-                k: v for k, v in old.items() if k not in ("cause", "standing")
-            }, (sequence, new, old)
-            assert (new["standing"] is None) == (old["standing"] is None)
-        else:
-            assert new == old, (sequence, codes, new, old)
+        assert {k: v for k, v in new.items() if k not in ("cause", "standing")} == {
+            k: v for k, v in old.items() if k not in ("cause", "standing")
+        }, (sequence, new, old)
+        assert (new["standing"] is None) == (old["standing"] is None)
+        decided = sequence[record["deciding_attempt"]]
+        _assert_cause(
+            record["untrusted_cause"], _old_cause(record["untrusted_reason"], decided), (decided,)
+        )
+        standing = record["standing_ledger"]
+        if standing is not None:
+            holder = [item for item in sequence if _old_scope(item) == "local"][-1]
+            _assert_cause(standing["cause"], _old_cause(standing["reason"], holder), (holder,))
         compared += 1
     assert compared == (len(kinds) + len(kinds) ** 2) * len(MATRIX_CODES)
+    # 83 attempts (40 outcome-only, 35 Qwen-coded, 8 escalation-coded): 83 + 83**2 sequences, 2
+    # code states.
+    assert (len(kinds), compared) == (83, 13944)
+
+
+@pytest.mark.parametrize("code", QWEN_CODES, ids=lambda code: code.value)
+def test_a_primary_gemini_attempt_with_a_qwen_code_keeps_the_class_it_had_as_local(
+    code: PlannerQwenFailureCode,
+) -> None:
+    """The reviewed defect: a Gemini primary names Qwen codes and they moved to ``unclassified``."""
+
+    record = record_of(attempt(PROVIDER_GEMINI, OUTCOMES.RESPONSE_FAILURE, qwen=code))
+    assert record["untrusted_reason"] == f"gemini_{code.value}"
+    assert record["untrusted_cause"] == _OLD_TABLE[f"local_{code.value}"]
 
 
 # ----------------------------------------------------------------------------- the cause table
@@ -398,13 +475,28 @@ def test_no_gemini_outcome_code_falls_out_of_the_table(outcome: PlannerAttemptOu
         assert LEDGER_CAUSE_TABLE[code] != UNCLASSIFIED
 
 
-def test_gemini_has_no_qwen_only_rows_and_local_keeps_all_of_its_rows() -> None:
-    assert not any(
-        code.startswith("gemini_") and code.removeprefix("gemini_") in module._QWEN_DETAILS
-        for code in LEDGER_CAUSE_TABLE
-    )
-    for detail in (*module._OUTCOME_DETAILS, *module._QWEN_DETAILS):
-        assert f"local_{detail}" in LEDGER_CAUSE_TABLE
+@pytest.mark.parametrize(
+    "provider", [item for item in PROVIDER_IDS if item != PROVIDER_CLAUDE], ids=str
+)
+def test_every_non_claude_provider_has_every_local_detail_row_with_the_same_cause(
+    provider: str,
+) -> None:
+    """Class guard: a provider id of the vocabulary cannot lack a row ``local`` has."""
+
+    local_rows = {
+        code.removeprefix("local_"): cause
+        for code, cause in LEDGER_CAUSE_TABLE.items()
+        if code.startswith("local_")
+    }
+    assert set(local_rows) == {*module._OUTCOME_DETAILS, *module._QWEN_DETAILS}
+    assert {
+        code.removeprefix(f"{provider}_"): cause
+        for code, cause in LEDGER_CAUSE_TABLE.items()
+        if code.startswith(f"{provider}_")
+    } == local_rows
+    # Every value of the two code enums a planner attempt can carry is a row of this provider.
+    for code in QWEN_CODES:
+        assert f"{provider}_{code.value}" in LEDGER_CAUSE_TABLE
 
 
 # Frozen copy (labelled) of the table rows of the three old scopes, written before this change.
@@ -448,6 +540,26 @@ _OLD_SCOPE_ROWS: dict[str, str] = {
     "escalation_safety_blocked": "prompt_or_system",
     "escalation_provider_failure": "prompt_or_system",
 }
+
+
+# Frozen copy (labelled) of the diagnostic rows of the old table (``git show eaaece0d``).
+_OLD_DIAGNOSTIC_ROWS: dict[str, str] = {
+    "planner_segment_uncovered": "model",
+    "planner_segment_not_atomic": "model",
+    "planner_binding_unbound": "model",
+    "planner_binding_ambiguous": "model",
+    "planner_binding_duplicate_conflict": "model",
+    "planner_change_kind_conflict": "model",
+    "planner_binding_inference_conflict": "model",
+    "planner_binding_fan_out": "model",
+    "planner_binding_entity_in_identity": "model",
+    "planner_repair_dropped_requirement": "model",
+    "planner_repair_changed_text": "model",
+    "coverage_not_trusted": "model",
+    "planner_deadline_exceeded": "prompt_or_system",
+    "merged_vlm_unavailable": "prompt_or_system",
+}
+_OLD_TABLE: dict[str, str] = {**_OLD_DIAGNOSTIC_ROWS, **_OLD_SCOPE_ROWS}
 
 
 def test_the_generated_table_keeps_every_row_of_the_old_scopes_unchanged() -> None:
