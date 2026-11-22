@@ -30,6 +30,12 @@ from image_correction.audit_reply_failure import (
     capture_file_name,
     classify_audit_reply_error,
 )
+from image_correction.capture_directory_guard import (
+    NO_NEIGHBOURS,
+    CaptureNeighbours,
+    _path_parts,
+    write_site_refusal,
+)
 from image_correction.observation_audit import ObservationAuditError
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.planner_failure_capture import reply_sha256
@@ -144,6 +150,142 @@ def test_concurrent_writers_of_one_identity_write_exactly_once(tmp_path: Path) -
     assert sorted(labels) == ["exists"] * 7 + ["written"]
     (path,) = saved(tmp_path)
     assert json.loads(path.read_bytes())["response_text"] == reply.content
+
+
+EXTENDED = "\\\\?\\"
+
+
+def test_an_extended_drive_spelling_of_a_directory_compares_equal_to_the_plain_one() -> None:
+    # CPython 3.12 ``ntpath.realpath(strict=False)`` returns the prefixed spelling of a directory
+    # that another thread creates between its two probes (measured: Win32 errors 3 then 2).
+    plain = r"D:\proj\runs\audit-failure-capture"
+    assert _path_parts(EXTENDED + plain) == _path_parts(plain)
+    assert _path_parts(Path(EXTENDED + plain)) == _path_parts(plain)
+    # Device and UNC forms are not drive paths: they stay distinct (fail closed).
+    assert _path_parts(EXTENDED + "UNC" + "\\srv\\share\\runs\\x") != _path_parts(
+        r"\\srv\share\runs\x"
+    )
+    assert _path_parts(EXTENDED + "GLOBALROOT" + r"\Device\runs\x") != _path_parts(
+        r"GLOBALROOT\Device\runs\x"
+    )
+
+
+class _ExtendedFirstResolve:
+    """The measured Windows race made deterministic: the first resolve of the not yet created
+    capture directory comes back with the extended drive prefix, as in the CI failure."""
+
+    def __init__(self, inner: ProjectPaths) -> None:
+        self._inner = inner
+        self.root = inner.root
+        self.prefixed = 0
+
+    def resolve(self, candidate: str | Path, **kwargs: Any) -> Path:
+        resolved = self._inner.resolve(candidate, **kwargs)
+        if self.prefixed == 0 and isinstance(candidate, str) and not resolved.exists():
+            self.prefixed += 1
+            return Path(EXTENDED + str(resolved))
+        return resolved
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the extended drive spelling is Windows-only")
+def test_a_prefixed_resolve_of_a_new_directory_still_writes_once(tmp_path: Path) -> None:
+    writer = capture(tmp_path)
+    paths = _ExtendedFirstResolve(ProjectPaths(tmp_path))
+    writer._paths = paths  # type: ignore[assignment]
+    reply = failed()
+    assert writer.save(reply) == "written"
+    assert paths.prefixed == 1
+    assert writer.save(reply) == "exists"
+    (path,) = saved(tmp_path)
+    assert json.loads(path.read_bytes())["response_text"] == reply.content
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the extended drive spelling is Windows-only")
+@pytest.mark.parametrize("target", ["runs", "outside"])
+def test_a_prefixed_spelling_does_not_loosen_the_write_site_refusal(
+    tmp_path: Path, target: str
+) -> None:
+    # The refusal is on the resolved parts: the runs root itself, or a directory outside runs,
+    # is refused with or without the prefix.
+    directory = tmp_path / target
+    for spelling in (directory, Path(EXTENDED + str(directory))):
+        assert (
+            write_site_refusal(tmp_path, spelling, neighbours=NO_NEIGHBOURS, output_directory=None)
+            == "runs"
+        )
+    inside = tmp_path / "runs" / "cap"
+    assert (
+        write_site_refusal(
+            tmp_path,
+            Path(EXTENDED + str(inside)),
+            neighbours=NO_NEIGHBOURS,
+            output_directory="runs/cap",
+        )
+        == "request.output_dir"
+    )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the extended drive spelling is Windows-only")
+def test_a_prefixed_realpath_of_the_reference_directories_compares_equal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The racing ``realpath`` also feeds the runs root, the request directory and the neighbours.
+    monkeypatch.setattr(
+        "image_correction.capture_directory_guard.os.path.realpath",
+        lambda path: EXTENDED + str(path),
+    )
+    inside = tmp_path / "runs" / "cap"
+    neighbours = CaptureNeighbours(directories=(("neighbour", "runs/cap"),))
+    assert (
+        write_site_refusal(tmp_path, inside, neighbours=NO_NEIGHBOURS, output_directory=None)
+        is None
+    )
+    assert (
+        write_site_refusal(tmp_path, inside, neighbours=NO_NEIGHBOURS, output_directory="runs/cap")
+        == "request.output_dir"
+    )
+    assert (
+        write_site_refusal(tmp_path, inside, neighbours=neighbours, output_directory=None)
+        == "neighbour"
+    )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the extended drive spelling is Windows-only")
+def test_a_prefixed_capture_directory_still_meets_its_configured_neighbours(
+    tmp_path: Path,
+) -> None:
+    # Only the capture directory carries the prefix here; the neighbours resolve plain, so the
+    # refusal depends on ``resolved_overlap`` comparing the directory without the prefix.
+    inside = Path(EXTENDED + str(tmp_path / "runs" / "cap"))
+    directory_neighbour = CaptureNeighbours(directories=(("owned_directory", "runs/cap/sub"),))
+    file_neighbour = CaptureNeighbours(files=(("owned_file", "runs/cap/ledger.json"),))
+    apart = CaptureNeighbours(
+        directories=(("other_directory", "runs/other"),),
+        files=(("other_file", "runs/other/ledger.json"),),
+    )
+    for neighbours, key in (
+        (directory_neighbour, "owned_directory"),
+        (file_neighbour, "owned_file"),
+    ):
+        assert (
+            write_site_refusal(tmp_path, inside, neighbours=neighbours, output_directory=None)
+            == key
+        )
+        assert neighbours.resolved_overlap(tmp_path, inside) == key
+    assert apart.resolved_overlap(tmp_path, inside) is None
+    assert write_site_refusal(tmp_path, inside, neighbours=apart, output_directory=None) is None
+
+
+def test_a_write_error_that_is_not_an_existing_record_stays_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(self: Path, *args: Any, **kwargs: Any) -> Any:
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(Path, "open", refuse)
+    assert capture(tmp_path).save(failed()) == "failed"
+    monkeypatch.undo()
+    assert saved(tmp_path) == []
 
 
 @pytest.mark.parametrize(

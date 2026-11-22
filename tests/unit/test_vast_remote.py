@@ -832,6 +832,39 @@ def test_sec_02_write_local_key_is_exclusive_private_and_confined_to_secrets(
     assert sorted(p.name for p in (tmp_path / ".secrets").iterdir()) == ["qwen-service.api-key"]
 
 
+@pytest.mark.skipif(os.name != "nt", reason="the extended drive spelling is Windows-only")
+def test_a_prefixed_resolve_of_a_parent_created_meanwhile_is_the_same_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # CPython 3.12 ``ntpath.realpath(strict=False)`` keeps ``\\?\D:\`` when another thread creates
+    # a missing parent between its two probes; the injected resolve reproduces that spelling.
+    from image_correction.vast_host import resolve_in_root
+
+    original = Path.resolve
+    outside = original(tmp_path.parent) / "k"
+
+    def prefixed(self: Path, strict: bool = False) -> Path:
+        resolved = original(self, strict=strict)
+        if resolved.name == "k":
+            return Path("\\\\?\\" + str(resolved))
+        return resolved
+
+    monkeypatch.setattr(Path, "resolve", prefixed)
+    assert resolve_in_root(tmp_path, ".secrets/k") == original(tmp_path) / ".secrets" / "k"
+    vr.write_local_key(tmp_path, ".secrets/k", "dummy-key-value")
+    assert (tmp_path / ".secrets" / "k").read_bytes() == b"dummy-key-value\n"
+    # A prefixed spelling of a path outside the project root is still refused.
+    monkeypatch.setattr(
+        Path,
+        "resolve",
+        lambda self, strict=False: (
+            Path("\\\\?\\" + str(outside)) if self.name == "k" else original(self, strict=strict)
+        ),
+    )
+    with pytest.raises(VastHostError):
+        resolve_in_root(tmp_path, ".secrets/k")
+
+
 # ---------------------------------------------------------------------------------------
 # Ready record and endpoint identity (EVI-02, NET-05, ART-03)
 # ---------------------------------------------------------------------------------------
