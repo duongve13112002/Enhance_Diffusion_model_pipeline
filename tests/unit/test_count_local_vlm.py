@@ -320,7 +320,9 @@ def test_the_translator_identity_follows_the_local_vlm_not_the_verifier() -> Non
 
 def test_a_missing_local_vlm_has_no_translator_identity() -> None:
     settings_ = load(dev_raw())
-    stripped = settings_.count_verification.model_copy(update={"local_vlm": None})  # type: ignore[union-attr]
+    counting = settings_.count_verification
+    assert counting is not None
+    stripped = counting.model_copy(update={"local_vlm": None})
     # Test-only: model_copy runs no validators.
     forged = settings_.model_copy(update={"count_verification": stripped})
     with pytest.raises(Exception, match="local_vlm"):
@@ -437,7 +439,9 @@ def test_an_absent_local_vlm_raises_and_never_falls_back_to_the_verifier(
     pools: list[FakePool],
 ) -> None:
     settings_ = load(verified_raw())
-    stripped = settings_.count_verification.model_copy(update={"local_vlm": None})  # type: ignore[union-attr]
+    counting = settings_.count_verification
+    assert counting is not None
+    stripped = counting.model_copy(update={"local_vlm": None})
     resolved = stand_in(settings_.model_copy(update={"count_verification": stripped}))
     with pytest.raises(ValueError, match=r"count_verification\.local_vlm is required"):
         counter_client_context(resolved)
@@ -463,8 +467,10 @@ def test_a_cloud_verifier_reaches_neither_the_counter_nor_the_translator(
     resolved = stand_in(settings_)
 
     concept = sam_concept_client(resolved)  # type: ignore[arg-type]
+    counting = settings_.count_verification
+    assert counting is not None and counting.local_vlm is not None
     with concept() as client:
-        assert client.timeout == settings_.count_verification.local_vlm.timeout_seconds  # type: ignore[union-attr,attr-defined]
+        assert client.timeout == counting.local_vlm.timeout_seconds  # type: ignore[attr-defined]
     assert calls == []
     assert len(pools) == 1 and pools[0].stops == 1
 
