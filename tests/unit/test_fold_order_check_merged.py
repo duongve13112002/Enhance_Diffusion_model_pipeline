@@ -17,6 +17,7 @@ from image_correction.merged_vlm_service import MergedVlmService
 from image_correction.requirement_ledger import PlannerAttemptKind, RequirementPlannerPayload
 from image_correction.requirement_planner import PlannerImage
 from tests.support.merged_vlm_double import MergedVlmDouble
+from tests.support.model_ledger_fixtures import declare_all_visual_carriers
 from tests.unit.merged_vlm_service_doubles import (
     FAST,
     TransportDouble,
@@ -48,12 +49,35 @@ RM = "Remove the hat."
 def plan() -> dict[str, Any]:
     flagged: dict[str, Any] = {"requested_edit": True, "change_kind": "object_remove"}
     return {
-        "requirements": [
-            {"segment": 0, "kind": "entity", "excerpt": "the hat", "change_kind": "object_remove"},
-            {"segment": 0, "kind": "event", "excerpt": "Remove", "depends_on": [0], **flagged},
-            {"segment": 0, "kind": "negative", "excerpt": "the hat", "depends_on": [0], **flagged},
-        ],
+        "requirements": declare_all_visual_carriers(
+            [
+                {
+                    "segment": 0,
+                    "kind": "entity",
+                    "excerpt": "the hat",
+                    "change_kind": "object_remove",
+                    "atomic": True,
+                },
+                {
+                    "segment": 0,
+                    "kind": "event",
+                    "excerpt": "Remove",
+                    "depends_on": [0],
+                    "atomic": True,
+                    **flagged,
+                },
+                {
+                    "segment": 0,
+                    "kind": "negative",
+                    "excerpt": "the hat",
+                    "depends_on": [0],
+                    "atomic": True,
+                    **flagged,
+                },
+            ]
+        ),
         "non_visual": [],
+        "coverage_complete": True,
     }
 
 

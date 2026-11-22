@@ -1149,7 +1149,8 @@ class InterProcessArtifactLock:
     def __exit__(self, _type: object, _value: object, _traceback: object) -> None:
         self._stop.set()
         if self._heartbeat is not None:
-            self._heartbeat.join(timeout=self._stale_after)
+            # The stale age is a profile value; the platform cap keeps a huge finite one valid.
+            self._heartbeat.join(timeout=bounded_wait(self._stale_after))
         try:
             payload = loads_bounded(
                 self._path.read_text(encoding="utf-8"), max_depth=MAX_STORED_JSON_DEPTH

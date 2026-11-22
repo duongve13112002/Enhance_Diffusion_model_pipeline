@@ -16,8 +16,8 @@ import pytest
 ROWS: dict[str, tuple[str, ...]] = {
     "ATK-NEG-01": (
         "keywords::test_a_denied_entity_without_a_typed_negative_never_yields_a_keyword_neg_01",
-        "keywords::test_negative_requirement_taints_its_target_and_segment_neg_01",
-        "keywords::test_negation_never_yields_a_keyword_property",
+        "keywords::test_declared_negative_entity_is_excluded_in_any_language",
+        # Two cue-word entries are retired (see RETIRED_ENTRIES).
     ),
     "ATK-NEG-02": (
         "keywords::test_a_removed_entity_never_yields_a_keyword_neg_02",
@@ -27,9 +27,9 @@ ROWS: dict[str, tuple[str, ...]] = {
     ),
     "ATK-NEG-03": (
         "keywords::test_a_trusted_count_of_at_least_one_keeps_the_keyword_neg_03",
-        # Decision 538: an unreadable count no longer excludes by itself; only zero or the
-        # clause proof (negation) does, and this test pins both outcomes with their reasons.
-        "keywords::test_a_zero_or_unclausable_count_yields_no_keyword_and_says_why",
+        # Decision 538: an unreadable count no longer excludes by itself; only a carried zero
+        # does (``test_a_zero_count_yields_no_keyword``), a non-zero or missing count keeps it.
+        "keywords::test_a_nonzero_or_missing_carried_count_never_excludes",
         "keywords::test_a_zero_count_yields_no_keyword",
     ),
     "ATK-NEG-04": (
@@ -127,8 +127,7 @@ ROWS: dict[str, tuple[str, ...]] = {
     ),
     # Prompt safety (criterion 11; A1 residuals F1 and F1b).
     "A1-F1": (
-        "safety::test_a_form_with_a_digit_or_an_index_is_refused_in_every_position",
-        "safety::test_a_numeric_character_refuses_wherever_it_sits_and_whatever_the_language",
+        # Two digit/index-refusal entries are retired (see RETIRED_ENTRIES).
         "synthesis::test_plan_text_naming_an_image_refuses_every_reference_edit_i3",
     ),
     "A1-F1b": (
@@ -152,9 +151,7 @@ ROWS: dict[str, tuple[str, ...]] = {
     "L3-negation-lexicon": (
         "keywords::test_a_denial_form_without_a_typed_negative_excludes_only_its_keyword_neg_06",
     ),
-    "L4-english-image-nouns": (
-        "safety::test_a_words_only_pointer_is_the_named_limit_l4_not_refused_here",
-    ),
+    "L4-english-image-nouns": ("safety::test_word_pointers_also_require_a_model_reading",),
     # L5: the FLUX/Qwen prompt budget is checked at edit time with the final prompt and
     # the sent references; the existing route tests pin that refusal.
     "L5-edit-time-budget": (
@@ -455,3 +452,61 @@ def test_every_attack_row_names_existing_tests(row: str) -> None:
     assert entries, row
     for entry in entries:
         assert _resolve(entry).__name__.startswith("test_"), entry
+
+
+# Entries whose rule-based attack form was retired by the language-model-first decisions (629 to
+# 632: model reading, no rule-based checker). A retired entry names the row it left, the commit
+# that removed its test, the decisions, the tests that protect what remains (empty = no current
+# test) and what is no longer protected. It is not a pass: the old test is gone and must stay gone.
+RETIRED_ENTRIES: dict[str, tuple[str, str, str, tuple[str, ...], str]] = {
+    "safety::test_a_form_with_a_digit_or_an_index_is_refused_in_every_position": (
+        "A1-F1",
+        "bf4872d4",
+        "629, 630",
+        ("synthesis::test_plan_text_naming_an_image_refuses_every_reference_edit_i3",),
+        "digit or index text is data now (free_text_is_safe is True); only a model-labelled "
+        "unsafe path refuses; the digit form itself has no refusing test",
+    ),
+    "safety::test_a_numeric_character_refuses_wherever_it_sits_and_whatever_the_language": (
+        "A1-F1",
+        "bf4872d4",
+        "629, 630",
+        ("synthesis::test_plan_text_naming_an_image_refuses_every_reference_edit_i3",),
+        "a numeric character is data in any script; no code refuses it, no refusing test",
+    ),
+    "keywords::test_negative_requirement_taints_its_target_and_segment_neg_01": (
+        "ATK-NEG-01",
+        "cbebd5be",
+        "629, 630",
+        (
+            "keywords::test_a_denied_entity_without_a_typed_negative_never_yields_a_keyword_neg_01",
+            "keywords::test_declared_negative_entity_is_excluded_in_any_language",
+        ),
+        "code no longer taints a target from a negative dependency (the successor asserts the "
+        "target is kept); exclusion comes only from the model-declared negative entity",
+    ),
+    "keywords::test_negation_never_yields_a_keyword_property": (
+        "ATK-NEG-01",
+        "cbebd5be",
+        "629, 630",
+        (
+            "keywords::test_a_denied_entity_without_a_typed_negative_never_yields_a_keyword_neg_01",
+            "keywords::test_declared_negative_entity_is_excluded_in_any_language",
+        ),
+        "the property generated cue-word denials and checked cue words in the text (a word "
+        "list); no property test remains, the two examples pin 5 languages plus 10 denial forms",
+    ),
+}
+
+
+@pytest.mark.parametrize("entry", sorted(RETIRED_ENTRIES))
+def test_a_retired_entry_is_named_gone_and_its_protection_is_real(entry: str) -> None:
+    row, commit, decisions, protectors, note = RETIRED_ENTRIES[entry]
+    assert row in ROWS and entry not in ROWS[row]
+    assert not any(entry in entries for entries in ROWS.values())
+    assert commit and decisions and note
+    with pytest.raises(AssertionError):
+        _resolve(entry)  # a returning test must move back into its row, not stay "retired"
+    for protector in protectors:
+        assert protector in ROWS[row], protector
+        assert _resolve(protector).__name__.startswith("test_")

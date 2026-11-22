@@ -1517,3 +1517,15 @@ def test_manifest_loader_rejects_unknown_fields_and_non_config_paths(
         load_artifact_manifest(ProjectPaths(root), "configs/invalid.json")
     with pytest.raises(ArtifactManifestError):
         load_artifact_manifest(ProjectPaths(root), ".tmp/invalid.json")
+
+
+def test_a_huge_finite_stale_age_does_not_overflow_the_heartbeat_join(project_tmp: Path) -> None:
+    """``Thread.join`` raises OverflowError past the platform limit: the stale age is capped."""
+
+    lock_path = _test_root(project_tmp) / ".tmp" / "locks" / "huge-stale.lock"
+
+    with InterProcessArtifactLock(
+        lock_path, timeout_seconds=5.0, stale_after_seconds=1e300, poll_interval_seconds=0.001
+    ):
+        assert lock_path.is_file()
+    assert not lock_path.exists()

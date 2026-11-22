@@ -819,3 +819,22 @@ def test_flux_adapter_admission_uses_the_backend_validator_without_loading(
     assert capability.value.code == "unsupported"
     assert not adapter.loaded
     assert adapter.snapshot().generation == 0
+
+
+@pytest.mark.usefixtures("requires_project_venv")
+def test_huge_finite_poll_and_deadlines_reach_the_platform_wait_capped(project_root: Path) -> None:
+    """``Event.wait`` raises OverflowError past the platform limit: the watchdog wait is capped."""
+
+    adapter = FixtureProcess(project_root)
+    adapter.config = replace(
+        adapter.config,
+        memory_poll_seconds=1e300,
+        startup_timeout_seconds=1e300,
+        request_timeout_seconds=1e300,
+    )
+    try:
+        results = adapter.edit_batch((work(deadline=time.monotonic() + 1e300),))
+        assert results[0].reason_codes == ("fixture_result",)
+        assert_reaped(adapter)
+    finally:
+        adapter.unload()
