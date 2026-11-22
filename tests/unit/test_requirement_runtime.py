@@ -698,7 +698,8 @@ def test_non_default_language_neutral_planner_settings_reach_runtime(project_tmp
     )
 
     assert runtime.planner._include_source_image is True
-    assert runtime.planner._max_atomic_excerpt_units == 9
+    # cbebd5be removed the planner's atomic-excerpt cap; the profile key is refused at load
+    # (test_config.py "obsolete planner setting" refusal), so no runtime attribute is read here.
     assert runtime.auditor.protocol == "full_audit_plan_v06"
     runtime.close()
 
@@ -712,7 +713,6 @@ def test_default_profile_runtime_uses_observation_first_audit(project_tmp: Path)
 
     assert runtime.auditor.protocol == "observation_first_v1"
     assert runtime.planner._include_source_image is False
-    assert runtime.planner._max_atomic_excerpt_units == 4
     runtime.close()
 
 

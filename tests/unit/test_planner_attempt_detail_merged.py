@@ -21,9 +21,10 @@ from image_correction.requirement_ledger import (
     require_attempt_evidence,
 )
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.planner_payload import require_authored
 from tests.unit.merged_vlm_escalation_doubles import RouteCall, RouteDouble, oracle_reply
 from tests.unit.test_merged_vlm_escalation_service import GOLD, execute, outage, run
-from tests.unit.test_merged_vlm_repair_edit_flag import CONFLICT, item, reply
+from tests.unit.test_merged_vlm_repair_edit_flag import CONFLICT, NO_ENTITY, item, reply
 
 pytestmark = pytest.mark.usefixtures("no_network")
 
@@ -31,8 +32,12 @@ pytestmark = pytest.mark.usefixtures("no_network")
 def with_verdicts(verdicts: dict[str, str], *items: dict[str, Any]) -> Callable[[RouteCall], str]:
     def step(call: RouteCall) -> str:
         body = json.loads(oracle_reply(call, GOLD, verdicts=verdicts))
-        segment = call.request["segments"][0]["segment"]
+        (shown,) = call.request["segments"]  # one segment, so one atomic item covers it
+        segment = shown["segment"]
+        for entry in items:
+            require_authored(shown["text"], {"segment": 0, **entry})
         body["plan"] = {
+            "coverage_complete": True,
             "requirements": [{"segment": segment, **entry} for entry in items],
             "non_visual": [],
         }
@@ -44,8 +49,8 @@ def with_verdicts(verdicts: dict[str, str], *items: dict[str, Any]) -> Callable[
 def test_the_edit_flag_refusal_seam_keeps_the_refused_repairs_detail() -> None:
     route = RouteDouble(
         steps=(
-            reply(item("no hat", "negative", flag=False), *CONFLICT),
-            reply(item("no hat", "negative", flag=True)),
+            reply(item("no hat", "negative", flag=False, depends_on=NO_ENTITY), *CONFLICT),
+            reply(item("no hat", "negative", flag=True, depends_on=NO_ENTITY)),
         )
     )
     outcome = run(execute(outage(), route, "no hat"))
@@ -58,11 +63,19 @@ def test_the_edit_flag_refusal_seam_keeps_the_refused_repairs_detail() -> None:
         require_attempt_evidence(attempt)
 
 
+# The default prompt of ``execute`` is "a red cat": a quote must be in it, so the two conflicting
+# tags sit on "cat" (two atomic items, one span, two change kinds: binding_duplicate_conflict).
+CAT_CONFLICT = (
+    item("cat", "entity", change_kind="attribute"),
+    item("cat", "entity", change_kind="text"),
+)
+
+
 def test_the_verdict_refusal_seam_keeps_the_refused_repairs_detail() -> None:
     route = RouteDouble(
         steps=(
-            with_verdicts({"hat_c": "excluded"}, *CONFLICT),
-            with_verdicts({"hat_c": "wanted"}, item("hat", "entity")),
+            with_verdicts({"hat_c": "excluded"}, *CAT_CONFLICT),
+            with_verdicts({"hat_c": "wanted"}, item("cat", "entity")),
         )
     )
     outcome = run(execute(outage(), route))

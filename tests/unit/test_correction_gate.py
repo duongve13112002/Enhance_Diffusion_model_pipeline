@@ -62,12 +62,33 @@ from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.support_assembly import SupportAssemblyRequest
 from image_correction.vlm_prompts import ImageManifestEntry, RenderedVlmPrompt
 from tests.config_factories import make_requirement_planner_service
+from tests.support.planner_payload import model_item, model_ledger, model_payload
 
 SOURCE = b"gate-source-bytes"
 SOURCE_SHA = hashlib.sha256(SOURCE).hexdigest()
 PROMPT = "entity:cat"
 PROMPT_SHA = hashlib.sha256(PROMPT.encode()).hexdigest()
 CONFIG_SHA = "c" * 64
+
+
+def _tag_prompt(raw: str) -> Any:
+    return build_prompt_envelope(
+        prompt_id="original-prompt",
+        role=PromptRole.ORIGINAL,
+        raw_content=raw,
+        declared_format=PromptFormat.TAGS,
+    )
+
+
+def _model_read_ledger(prompt: Any, quote: str) -> RequirementLedger:
+    """The ledger the application binds from a model reply with one independent entity item.
+
+    A tag-format prompt is no longer read structurally (cbebd5be), so every ledger of this module
+    comes from a model-authored reply; ``depends_on`` is stated empty because an entity depends
+    on nothing. A labelled double, not live evidence.
+    """
+
+    return model_ledger(prompt, [model_item(prompt, quote, "entity", depends_on=[])])
 
 
 class UnusedQwenProvider:
@@ -85,14 +106,9 @@ class UnusedQwenProvider:
     )
 
     async def complete(self, **_kwargs: object) -> PlannerProviderCompletion:
+        prompt = _tag_prompt(PROMPT)
         content = json.dumps(
-            {
-                "contract_version": "3",
-                "coverage_complete": True,
-                "requirements": [
-                    {"segment": 0, "kind": "entity", "excerpt": "cat", "atomic": True}
-                ],
-            }
+            model_payload(prompt, [model_item(prompt, "cat", "entity", depends_on=[])])
         )
         return PlannerProviderCompletion(
             provider_id=self.descriptor.provider_id,
@@ -258,14 +274,7 @@ class IncompletePlanner(RequirementPlannerService):
 
 class MismatchedLedgerPlanner(RequirementPlannerService):
     async def plan(self, invocation: RequirementPlanningInvocation) -> RequirementPlanningResult:
-        ledger = build_structured_requirement_ledger(
-            build_prompt_envelope(
-                prompt_id=invocation.original_prompt.prompt_id,
-                role=PromptRole.ORIGINAL,
-                raw_content="entity:dog",
-                declared_format=PromptFormat.TAGS,
-            ),
-        )
+        ledger = _model_read_ledger(_tag_prompt("entity:dog"), "dog")
         return RequirementPlanningResult(
             ledger=ledger,
             decision=PlannerServiceDecision.COMPLETE,
@@ -275,7 +284,7 @@ class MismatchedLedgerPlanner(RequirementPlannerService):
 
 class UntrustedCoveragePlanner(RequirementPlannerService):
     async def plan(self, invocation: RequirementPlanningInvocation) -> RequirementPlanningResult:
-        ledger = build_structured_requirement_ledger(invocation.original_prompt).model_copy(
+        ledger = _model_read_ledger(invocation.original_prompt, "cat").model_copy(
             update={"coverage_verdict": CoverageVerdict.NEEDS_REVIEW}
         )
         return RequirementPlanningResult(
@@ -415,6 +424,47 @@ async def test_structurally_complete_untrusted_coverage_blocks_no_op(tmp_path: P
     result = await coordinator.run(_gate_invocation(tmp_path))
     assert result.status is PreEditorStatus.NEEDS_REVIEW
     assert result.reason_codes == ("planner_incomplete",)
+    assert auditor.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_a_model_reply_that_does_not_claim_complete_coverage_blocks_the_audit(
+    tmp_path: Path,
+) -> None:
+    """Refusal test: the model's own ``coverage_complete`` false stops the gate before the audit."""
+
+    class IncompleteCoverageProvider(UnusedQwenProvider):
+        async def complete(self, **_kwargs: object) -> PlannerProviderCompletion:
+            prompt = _tag_prompt(PROMPT)
+            content = json.dumps(
+                model_payload(
+                    prompt,
+                    [model_item(prompt, "cat", "entity", depends_on=[])],
+                    coverage_complete=False,
+                )
+            )
+            return PlannerProviderCompletion(
+                provider_id=self.descriptor.provider_id,
+                model_id=self.descriptor.model_id,
+                content=content,
+                sha256=hashlib.sha256(content.encode()).hexdigest(),
+            )
+
+    auditor = ScriptedAuditor(mode="edit")
+    coordinator = RequirementAuditCoordinator(
+        planner=make_requirement_planner_service(
+            qwen=IncompleteCoverageProvider(),
+            include_source_image=False,
+            primary_repair_attempts=0,
+            max_attempts=4,
+        ),
+        auditor=auditor,
+    )
+
+    result = await coordinator.run(_gate_invocation(tmp_path))
+
+    assert result.status is PreEditorStatus.NEEDS_REVIEW
+    assert result.review_bundle is None
     assert auditor.calls == 0
 
 
@@ -647,14 +697,7 @@ async def test_forged_bundle_ledger_reconciliation_or_policy_cannot_reach_compos
     composer = RecordingComposer()
     gate = GatedReviewedCorrectionComposer(composer)
 
-    forged_ledger = build_structured_requirement_ledger(
-        build_prompt_envelope(
-            prompt_id=bundle.original_prompt_id,
-            role=PromptRole.ORIGINAL,
-            raw_content="entity:dog",
-            declared_format=PromptFormat.TAGS,
-        ),
-    )
+    forged_ledger = _model_read_ledger(_tag_prompt("entity:dog"), "dog")
     with pytest.raises(ValueError, match="ledger hash"):
         gate.compose(
             "execution-1",
@@ -907,7 +950,7 @@ def test_gate_invocation_rejects_invalid_types_and_audit_ownership(tmp_path: Pat
             audit=replace(invocation.audit, request=other_request),
         )
 
-    ledger = build_structured_requirement_ledger(invocation.planning.original_prompt)
+    ledger = _model_read_ledger(invocation.planning.original_prompt, "cat")
     with pytest.raises(ValueError, match="owns the audit requirement ledger"):
         CorrectionGateInvocation(
             request=invocation.request,
