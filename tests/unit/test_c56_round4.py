@@ -5,15 +5,22 @@ import importlib.util
 import os
 import shlex
 import subprocess
+import sys
 from contextvars import Context
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from tests.fixture_cleanup import OwnedFixtureDirectory, fixture_root_for, fixture_root_scope
+from tests.fixture_cleanup import (
+    OwnedFixtureDirectory,
+    fixture_root_for,
+    fixture_root_scope,
+    resolve_configured_basetemp,
+)
 from tests.support import config_effect_allowlist as allow
 from tests.support import config_effect_scan as scan
 
@@ -150,6 +157,125 @@ def test_invalid_fixture_root_refuses_before_creation(tmp_path, which):
     with pytest.raises(ValueError):
         OwnedFixtureDirectory.create(tmp_path, "owned", fixture_root=selected)
     assert not selected.exists() if which not in {"dotdot", "relative"} else True
+
+
+def test_a_relative_basetemp_resolves_against_the_invocation_directory(tmp_path: Path) -> None:
+    start = tmp_path / "start"
+    resolved = resolve_configured_basetemp(".tmp/pytest", start)
+
+    assert resolved == start / ".tmp" / "pytest" and resolved.is_absolute()
+    with fixture_root_scope(tmp_path, fixture_root=resolved):
+        assert fixture_root_for(tmp_path) == resolved
+
+
+def test_an_absolute_basetemp_is_unchanged_whatever_the_invocation_directory(
+    tmp_path: Path,
+) -> None:
+    given = tmp_path / "chosen" / "bt"
+
+    assert resolve_configured_basetemp(given, tmp_path / "elsewhere") == given
+    assert resolve_configured_basetemp(str(given), tmp_path / "elsewhere") == given
+
+
+@pytest.mark.parametrize("given", ["../x", "a/../b", "a/b/..", "..", "./../x"])
+def test_a_dotdot_basetemp_is_refused_before_joining(tmp_path: Path, given: str) -> None:
+    with pytest.raises(ValueError, match=r"no '\.\.'"):
+        resolve_configured_basetemp(given, tmp_path)
+    with pytest.raises(ValueError, match=r"no '\.\.'"):
+        resolve_configured_basetemp(str(tmp_path / given), tmp_path)
+
+
+def test_a_relative_invocation_directory_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="must be absolute"):
+        resolve_configured_basetemp(".tmp/pytest", Path("relative/start"))
+
+
+def test_a_resolved_relative_basetemp_outside_the_project_root_is_still_refused(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    outside = resolve_configured_basetemp("task/bt", tmp_path)  # tmp_path is above ``project``
+
+    with pytest.raises(ValueError, match="inside the project root"):
+        fixture_root_scope(project, fixture_root=outside).__enter__()
+
+
+@settings(max_examples=40, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(
+    parts=st.lists(st.sampled_from(["a", "b", "..", ".", "node_1", "bt"]), min_size=1, max_size=4),
+    absolute=st.booleans(),
+)
+def test_property_a_resolved_basetemp_is_absolute_and_never_contains_dotdot(
+    tmp_path: Path, parts: list[str], absolute: bool
+) -> None:
+    given = (tmp_path if absolute else Path()).joinpath(*parts)
+    if ".." in parts:
+        with pytest.raises(ValueError):
+            resolve_configured_basetemp(given, tmp_path)
+        return
+    resolved = resolve_configured_basetemp(given, tmp_path)
+    assert resolved.is_absolute() and ".." not in resolved.parts
+    assert resolved == given if absolute else resolved.is_relative_to(tmp_path)
+
+
+def test_a_fixture_root_that_differs_from_pytests_basetemp_is_refused(tmp_path: Path) -> None:
+    from tests import conftest as hooks
+
+    class Factory:
+        def getbasetemp(self) -> Path:
+            return tmp_path / "somewhere-else"
+
+    configuration = SimpleNamespace(
+        option=SimpleNamespace(basetemp=str(tmp_path / "chosen")),
+        invocation_params=SimpleNamespace(dir=tmp_path),
+        _tmp_path_factory=Factory(),
+    )
+    before = (len(hooks._FIXTURE_ROOT_SCOPES), fixture_root_for(ROOT))
+
+    with pytest.raises(pytest.UsageError, match="differs from pytest's resolved"):
+        # A labelled test double: the hook reads only these three attributes of the session.
+        hooks.pytest_sessionstart(cast(pytest.Session, SimpleNamespace(config=configuration)))
+
+    # The refused root is released again: no scope stays registered and the binding is restored.
+    assert (len(hooks._FIXTURE_ROOT_SCOPES), fixture_root_for(ROOT)) == before
+
+
+def _child_pytest(tmp_path: Path, basetemp: str) -> subprocess.CompletedProcess[str]:
+    source_root = (ROOT / "src").as_posix()
+    environment = os.environ.copy()
+    environment.update(PYTHONPATH=source_root, PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
+    command = [
+        sys.executable, "-s", "-B", "-X", "faulthandler", "-m", "pytest", "-q",
+        "-p", "no:cacheprovider", "-o", f"pythonpath={source_root}", f"--basetemp={basetemp}",
+        f"{Path(__file__).resolve()}::test_fixture_context_without_a_root_refuses",
+    ]  # fmt: skip
+    return subprocess.run(
+        command, cwd=ROOT, env=environment, capture_output=True, text=True, timeout=120
+    )
+
+
+def test_pytest_started_with_a_relative_basetemp_reaches_collection_and_passes(
+    tmp_path: Path,
+) -> None:
+    relative = os.path.relpath(tmp_path / "child-temp", ROOT)
+    assert not Path(relative).is_absolute() and ".." not in Path(relative).parts
+
+    child = _child_pytest(tmp_path, relative)
+
+    assert child.returncode == 0, child.stdout + child.stderr
+    assert "1 passed" in child.stdout and "INTERNALERROR" not in child.stdout + child.stderr
+
+
+@pytest.mark.parametrize("given", ["../outside-basetemp", "child-temp/../escape"])
+def test_pytest_started_with_a_dotdot_basetemp_stops_before_collecting(
+    tmp_path: Path, given: str
+) -> None:
+    child = _child_pytest(tmp_path, given)
+
+    assert child.returncode != 0
+    assert "no '..'" in child.stdout + child.stderr and "passed" not in child.stdout
+    assert not (ROOT.parent / "outside-basetemp").exists()
 
 
 def test_configured_root_intersection_keeps_nested_fixture_projects_in_task(tmp_path):

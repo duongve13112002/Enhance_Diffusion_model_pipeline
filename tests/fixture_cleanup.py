@@ -51,6 +51,22 @@ def _ancestors(path: Path) -> tuple[Path, ...]:
     return (*reversed(path.parents), path)
 
 
+def resolve_configured_basetemp(given: str | os.PathLike[str], invocation_dir: Path) -> Path:
+    """The absolute basetemp for a ``--basetemp`` value, resolved the way pytest does.
+
+    pytest joins a relative value to the directory it was started in. A ``..`` component is
+    refused before joining, relative or absolute (one fail-closed rule, no normalisation that
+    could hide an escape); containment in the project root is still checked by
+    ``fixture_root_scope``.
+    """
+    path, start = Path(given), Path(invocation_dir)
+    if not start.is_absolute():
+        raise ValueError("The invocation directory must be absolute")
+    if ".." in path.parts:
+        raise ValueError("Fixture paths must be absolute and contain no '..'")
+    return path if path.is_absolute() else start / path
+
+
 def _prepare_fixture_root(project_root: Path, fixture_root: Path) -> Path:
     root, base = Path(project_root), Path(fixture_root)
     _ancestors(base)

@@ -21,7 +21,12 @@ import hypothesis.configuration
 import pytest
 from hypothesis import settings
 
-from tests.fixture_cleanup import OwnedFixtureDirectory, fixture_root_for, fixture_root_scope
+from tests.fixture_cleanup import (
+    OwnedFixtureDirectory,
+    fixture_root_for,
+    fixture_root_scope,
+    resolve_configured_basetemp,
+)
 from tests.support.ci_heartbeat import INTERVAL_VARIABLE, Heartbeat, parse_interval
 from tests.support.precision import rebind_loaded_module_attributes
 from tests.support.pytest_safety import faulthandler_timeout_refusal, rearm_stall_timer
@@ -83,12 +88,19 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     if session.config.option.basetemp is None:
         raise pytest.UsageError("an explicit project-local --basetemp is required")
     factory = session.config._tmp_path_factory
-    scope = fixture_root_scope(
-        Path(__file__).resolve().parents[1], fixture_root=Path(session.config.option.basetemp)
-    )
+    # The pyproject default is relative; pytest joins it to its start directory, so do the same.
+    try:
+        fixture_root = resolve_configured_basetemp(
+            session.config.option.basetemp, session.config.invocation_params.dir
+        )
+    except ValueError as error:
+        raise pytest.UsageError(str(error)) from None
+    scope = fixture_root_scope(Path(__file__).resolve().parents[1], fixture_root=fixture_root)
     scope.__enter__()
     try:
-        factory.getbasetemp()
+        # The bound root must be the directory pytest allocates in, or the two would diverge.
+        if factory.getbasetemp() != fixture_root:
+            raise pytest.UsageError("the fixture root differs from pytest's resolved --basetemp")
     except BaseException:
         scope.__exit__(*sys.exc_info())
         raise
