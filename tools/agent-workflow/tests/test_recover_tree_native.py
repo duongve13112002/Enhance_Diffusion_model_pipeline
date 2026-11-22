@@ -427,20 +427,22 @@ def test_worktree_only_refuses_an_unbound_recovery(acl_world, tmp_path, monkeypa
     assert w.lease.exists() and row["worktree_quarantined"] is True
 
 
-def test_worktree_only_clears_a_stale_flag_when_the_lease_is_already_gone(
+def test_worktree_only_refuses_when_the_lease_is_gone_and_changes_nothing(
     acl_world, tmp_path, monkeypatch
 ):
-    # A crash between the lease unlink and the save leaves the flag with no lease behind it.
+    # A lease removed by hand after a failed ACL check looks like one unlinked after success.
     w = native_world(acl_world, tmp_path, monkeypatch)
     monkeypatch.setattr(acl, "check", lambda *a, **k: (_ for _ in ()).throw(ValueError("denied")))
     assert cw.recover_tree("w") == 1
     w.lease.unlink()
-    monkeypatch.setattr(
-        acl, "check", lambda *a, **k: pytest.fail("no ACL or scratch work without a lease")
-    )
-    assert cw.recover_tree("w", worktree_only=True) == 0
-    assert "worktree_quarantined" not in w.entry
-    assert "lease_already_gone_at" in w.entry["tree_recovered"]
+    row, saves = copy.deepcopy(w.entry), len(w.saved)
+    monkeypatch.setattr(acl, "check", lambda *a, **k: pytest.fail("no ACL work without a lease"))
+    monkeypatch.setattr(cw, "clean_scratch", lambda *a, **k: pytest.fail("no scratch work"))
+    with pytest.raises(SystemExit, match=r"^recover-tree refused: .*no tool path.*PM inspects"):
+        cw.recover_tree("w", worktree_only=True)
+    assert w.entry == row and len(w.saved) == saves and not w.lease.exists()
+    assert w.entry["worktree_quarantined"] is True
+    assert "lease_already_gone_at" not in w.entry["tree_recovered"]
 
 
 def test_a_gone_lease_clears_nothing_when_the_recovery_does_not_bind(

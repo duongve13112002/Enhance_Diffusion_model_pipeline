@@ -1397,6 +1397,13 @@ NATIVE_UNFINISHED = (
 )
 
 
+NO_LEASE_REASON = (
+    "no retained worktree lease exists, so the unfinished turn-end work cannot be shown done; "
+    "there is no tool path: the PM inspects the worktree permissions and scratch by hand and "
+    "the user decides the registry fix"
+)
+
+
 def native_refusal(reason: str) -> str:
     return f"recover-tree refused: {NATIVE_UNFINISHED}; {reason}"
 
@@ -1536,13 +1543,7 @@ def recover_tree(name: str, worktree_only: bool = False) -> int:
                 holder = acl.retained_lease_owner(target)
             except FileNotFoundError as exc:
                 # No lease, so no record that the post-turn ACL check and scratch cleanup ever ran.
-                raise SystemExit(
-                    native_refusal(
-                        "no retained worktree lease exists, so the unfinished turn-end work cannot "
-                        "be shown done; there is no tool path: the PM inspects the worktree "
-                        "permissions and scratch by hand and the user decides the registry fix"
-                    )
-                ) from exc
+                raise SystemExit(native_refusal(NO_LEASE_REASON)) from exc
             except (OSError, ValueError) as exc:
                 raise SystemExit(
                     native_refusal(f"retained worktree lease unusable ({exc})")
@@ -1643,15 +1644,10 @@ def release_worktree(name: str) -> int:
             raise SystemExit(native_refusal("the recorded worktree lease is not this worktree's"))
         try:
             holder = acl.retained_lease_owner(target)
-        except FileNotFoundError:
-            # The lease was unlinked (a crash after the unlink, before the save, or by hand) and
-            # the recorded recovery binds this row: nothing is left to hold, so only the stale
-            # flag is cleared. No ACL or scratch work runs without a lease protecting the folder.
-            recovered["lease_already_gone_at"] = now()
-            entry.pop("worktree_quarantined")
-            save(data)
-            print(f"worker {name}: its worktree lease was already released; quarantine cleared")
-            return 0
+        except FileNotFoundError as exc:
+            # A lease removed by hand after a failed ACL check or scratch cleanup looks the same as
+            # one unlinked after both passed: absence proves nothing, so nothing is cleared.
+            raise SystemExit(native_refusal(NO_LEASE_REASON)) from exc
         except (OSError, ValueError) as exc:
             raise SystemExit(native_refusal(f"retained worktree lease unusable ({exc})")) from exc
         if holder != str(owner):
@@ -2799,8 +2795,8 @@ def main() -> int:
         "--worktree-only",
         action="store_true",
         help="rerun only the worktree release (post-turn ACL check, scratch cleanup, lease "
-        "unlink) of a native row this command already recovered and left quarantined; also "
-        "clears the flag of a quarantine whose lease is already gone",
+        "unlink) of a native row this command already recovered and left quarantined; "
+        "refused when the lease file is gone",
     )
     a = ap.parse_args()
     if a.cmd == "recover-tree":
