@@ -116,6 +116,21 @@ def test_leak_matches_fold_diacritics_case_and_normal_form() -> None:
         word_ngrams("a b", 0)
 
 
+def test_leak_matches_greek_across_normal_forms() -> None:
+    reference = ["Ώρα ΜΑΪΟΥ"]
+    generated = unicodedata.normalize("NFD", "ωρα Μαΐου")
+    assert not unicodedata.is_normalized("NFC", generated)
+    assert leak_matches(reference, {"greek": [generated]}, 2) == [
+        {"source": "greek", "ngram": "ωρα μαιου"},
+    ]
+
+
+def test_leak_matches_recompose_hangul_and_preserve_distinct_bases() -> None:
+    reference = ["한글 \N{FULLWIDTH LATIN CAPITAL LETTER A}"]
+    generated = {"same": [unicodedata.normalize("NFD", "한글 a")], "different": ["한결 A"]}
+    assert leak_matches(reference, generated, 2) == [{"source": "same", "ngram": "한글 a"}]
+
+
 def test_jaccard_of_empty_sets_is_zero() -> None:
     assert jaccard([], []) == 0.0
     assert jaccard(["a", "b"], ["b", "c"]) == pytest.approx(1 / 3)

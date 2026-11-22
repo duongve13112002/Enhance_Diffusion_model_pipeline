@@ -428,6 +428,34 @@ def test_edit_rewrite_with_shown_concept_description_refused_with_reference_text
     assert outcome.review_bundle is not None and outcome.review_bundle.edit_rewrite is None
 
 
+@pytest.mark.parametrize(
+    "copy",
+    [
+        pytest.param("Meo long vang đang nam ben canh cua so", id="accent-dropped"),
+        pytest.param(
+            "Meo long vang dang nam ben canh cua so",
+            marks=pytest.mark.xfail(
+                strict=True,
+                raises=AssertionError,
+                reason=(
+                    "U+0111 has no Unicode decomposition. S27 forbids per-language letter maps. "
+                    "A model-based leak check is an open option."
+                ),
+            ),
+            id="stroke-letter-replaced",
+        ),
+    ],
+)
+def test_edit_rewrite_refuses_an_accent_dropped_reference_copy(tmp_path: Path, copy: str) -> None:
+    concept = RetrievedConcept("cat_c", "Cat", "Mèo lông vàng đang nằm bên cạnh cửa sổ")
+    outcome = run_gate(tmp_path, f"entity:cat {copy}", concepts=(concept,))
+
+    evidence = outcome.merged_edit_rewrite
+    assert evidence is not None and evidence.status == NOT_ADMITTED
+    assert evidence.reason == REFERENCE_TEXT_LEAK
+    assert outcome.review_bundle is not None and outcome.review_bundle.edit_rewrite is None
+
+
 def test_leak_check_runs_before_admission(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Even a candidate the structured check would admit is refused when it leaks the text."""
 

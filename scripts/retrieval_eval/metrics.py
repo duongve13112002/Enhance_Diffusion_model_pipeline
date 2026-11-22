@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 import random
 import re
+import unicodedata
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
@@ -153,7 +154,9 @@ def jaccard(left: Iterable[str], right: Iterable[str]) -> float:
 def word_ngrams(text: str, size: int) -> set[tuple[str, ...]]:
     if isinstance(size, bool) or not isinstance(size, int) or size < 1:
         raise ValueError("the n-gram size must be a positive integer")
-    words = folded_words(text)
+    decomposed = unicodedata.normalize("NFKD", text)
+    unmarked = "".join(char for char in decomposed if not unicodedata.combining(char))
+    words = _WORD.findall(unicodedata.normalize("NFC", unmarked.casefold()))
     return {tuple(words[index : index + size]) for index in range(len(words) - size + 1)}
 
 
