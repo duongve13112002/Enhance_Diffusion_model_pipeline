@@ -141,3 +141,114 @@ def test_the_store_policy_must_match_the_consumer_reader(name: str) -> None:
 
     with pytest.raises(ValueError, match="transfer_reader must match"):
         RuntimeSettings.model_validate(_composed(name, overlay=overlay))
+
+
+FLOWS = {
+    "r3-gen-8gb": ROOT / "configs/overlays/demo-8gb-generation-flow.yaml",
+    "r3-gen-8gb-correction": ROOT / "configs/overlays/demo-8gb-edit-flow.yaml",
+}
+
+
+def _flow(name: str, *, flow_overlay: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Base 8 GB profile, then the reader overlay, then the flow companion (the recipe order)."""
+
+    document = _composed(name)
+    merge_overlay(document, copy.deepcopy(flow_overlay or _load(FLOWS[name])))
+    return document
+
+
+@pytest.mark.parametrize("name", sorted(FLOWS))
+def test_the_flow_companions_are_labelled_registered_fragments(name: str) -> None:
+    raw = _load(FLOWS[name])
+    text = FLOWS[name].read_text(encoding="utf-8")
+
+    assert "schema_version" not in raw and "profile" not in raw
+    assert "decision 655" in text and "R-261" in text
+    assert is_partial_overlay(f"configs/overlays/{FLOWS[name].name}")
+    # No new paid role, window, budget or model: the companions never touch these blocks.
+    assert not {"claude", "vlm", "policy", "requirement_planner", "verification"} & set(raw)
+
+
+def test_the_generation_flow_turns_generation_enhancement_references_and_merged_vlm_on() -> None:
+    bare = RuntimeSettings.model_validate(_base("r3-gen-8gb"))
+    settings = RuntimeSettings.model_validate(_flow("r3-gen-8gb"))
+
+    assert bare.generation_pipeline is not None and not bare.generation_pipeline.enabled
+    assert bare.merged_vlm is not None and bare.merged_vlm.mode == "off"
+    pipeline = settings.generation_pipeline
+    assert pipeline is not None and pipeline.enabled
+    assert pipeline.enhancement.mode == "vlm"
+    assert pipeline.retrieval.mode == "auto"
+    assert pipeline.retrieval.knowledge is not None
+    assert pipeline.retrieval.knowledge.base_url == "http://127.0.0.1:8092"
+    assert settings.merged_vlm is not None and settings.merged_vlm.mode == "on"
+    assert settings.knowledge is not None and settings.knowledge.auto_bundle.enabled
+    # The reader stays the only paid role and the 8 GB VLM stays the managed local Qwen3.5 2B.
+    assert settings.claude is not None and not settings.claude.escalation.enabled
+    assert settings.verification.provider_id == "local"
+    assert list(settings.verification.attesting_providers) == ["local"]
+    assert references_without_store_reader(settings) is False
+
+
+def test_the_edit_flow_turns_references_and_merged_vlm_on_and_keeps_generation_off() -> None:
+    settings = RuntimeSettings.model_validate(_flow("r3-gen-8gb-correction"))
+
+    assert settings.generation_pipeline is not None and not settings.generation_pipeline.enabled
+    correction = settings.correction
+    assert correction is not None and correction.service.enabled
+    assert correction.review.mode == "automatic"
+    assert correction.references.mode == "auto"
+    assert correction.references.knowledge is not None
+    assert correction.references.knowledge.base_url == "http://127.0.0.1:8092"
+    assert settings.merged_vlm is not None and settings.merged_vlm.mode == "on"
+    assert settings.claude is not None and not settings.claude.escalation.enabled
+    assert references_without_store_reader(settings) is False
+
+
+@pytest.mark.parametrize(
+    ("name", "drop"),
+    [
+        ("r3-gen-8gb", ("generation_pipeline", "retrieval", "knowledge")),
+        ("r3-gen-8gb-correction", ("correction", "references", "knowledge")),
+    ],
+)
+def test_a_flow_without_its_knowledge_client_is_refused(name: str, drop: tuple[str, ...]) -> None:
+    overlay = _load(FLOWS[name])
+    node = overlay
+    for key in drop[:-1]:
+        node = node[key]
+    del node[drop[-1]]
+
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate(_flow(name, flow_overlay=overlay))
+
+
+@pytest.mark.parametrize("name", sorted(FLOWS))
+def test_a_flow_without_the_service_key_files_is_refused(name: str) -> None:
+    overlay = _load(FLOWS[name])
+    del overlay["knowledge"]["auto_bundle"]["principals"]
+
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate(_flow(name, flow_overlay=overlay))
+
+
+@pytest.mark.parametrize("name", sorted(FLOWS))
+def test_the_flow_without_the_reader_overlay_is_refused(name: str) -> None:
+    # The merged VLM replaces the planner chain, which must be exactly local_vlm: only the reader
+    # overlay's chain (the base minus its claude_escalation member) satisfies it, so the companion
+    # alone over a base profile is refused.
+    document = _base(name)
+    merge_overlay(document, copy.deepcopy(_load(FLOWS[name])))
+
+    with pytest.raises(ValueError, match="replaces the planner chain"):
+        RuntimeSettings.model_validate(document)
+
+
+@pytest.mark.parametrize("name", sorted(FLOWS))
+def test_a_flow_value_override_is_carried_through(name: str) -> None:
+    overlay = _load(FLOWS[name])
+    overlay["merged_vlm"]["mode"] = "off"
+
+    settings = RuntimeSettings.model_validate(_flow(name, flow_overlay=overlay))
+
+    assert settings.merged_vlm is not None and settings.merged_vlm.mode == "off"
