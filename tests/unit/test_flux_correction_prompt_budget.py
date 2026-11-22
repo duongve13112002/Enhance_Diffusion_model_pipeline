@@ -843,8 +843,15 @@ def test_non_default_budget_and_route_listener_identity_mismatch() -> None:
     above_model_limit["editor"]["local_services"]["flux2-klein"]["flux_prompt_contract"][
         "max_tokens"
     ] = 513
-    with pytest.raises(ValidationError, match="currently qualified project ceiling"):
+    # cd343b60 removed the source ceiling on purpose (decision 315): a listener-only change is
+    # refused as an identity mismatch, and a budget above 512 on listener and routes validates.
+    with pytest.raises(ValidationError, match="prompt identity differs"):
         RuntimeSettings.model_validate(above_model_limit)
+    for route in above_model_limit["editor"]["openai_images_routes"].values():
+        if route["base_url"] == listener["base_url"]:
+            route["flux_prompt_contract"]["max_tokens"] = 513
+    accepted = RuntimeSettings.model_validate(above_model_limit)
+    assert accepted.editor.local_services["flux2-klein"].flux_prompt_contract.max_tokens == 513
 
 
 def test_declared_tokenizer_files_equal_the_approved_component_manifest() -> None:

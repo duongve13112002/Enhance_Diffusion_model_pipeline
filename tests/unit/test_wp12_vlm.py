@@ -58,7 +58,6 @@ from image_correction.service_cold_start import LoadReading
 from image_correction.service_drain import DrainController
 from image_correction.service_signal_front import SignalContext, SignalPolicy
 from image_correction.service_signals import Replication
-from image_correction.visual_verifier import VisualVerifierSettings
 from image_correction.vlm_gateway import (
     GatewayRequestPolicy,
     VlmGatewayError,
@@ -78,6 +77,7 @@ from tests.config_factories import (
     verification_settings,
 )
 from tests.support.drain_checks import assert_draining_refusal, drain_finished
+from tests.support.runtime_settings_dicts import required_service_keys
 
 DUMMY_KEY = "test-owned-dummy-key-" + "k" * 24
 ALIAS = "qwen35-2b"
@@ -175,6 +175,7 @@ def test_managed_pool_binds_each_replica_to_its_device_group(
     root.mkdir()
     settings = RuntimeSettings.model_validate(
         {
+            **required_service_keys(),
             "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
             "policy": {
                 "allow_cloud": False,
@@ -851,6 +852,7 @@ def test_serve_gateway_passes_every_listener_value_and_stops_the_pool(
     }
     settings = RuntimeSettings.model_validate(
         {
+            **required_service_keys(),
             "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
             "policy": {
                 "allow_cloud": False,
@@ -937,6 +939,7 @@ def _never_called(*_args: object, **_kwargs: object) -> Any:
 def test_serve_gateway_requires_a_managed_gateway_profile(project_root: Path) -> None:
     settings = RuntimeSettings.model_validate(
         {
+            **required_service_keys(),
             "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
             "policy": {
                 "allow_cloud": False,
@@ -1287,10 +1290,10 @@ def test_gateway_example_caps_admit_the_real_client_worst_case(project_root: Pat
         (project_root / "configs" / "services" / "vlm.example.yaml").read_text(encoding="utf-8")
     )
     service = VisionServiceSettings.model_validate(example["vision"]["service"])
-    # The verifier's image count is a profile value (default 66) with no source ceiling.
-    assert (
-        service.max_images_per_request >= VisualVerifierSettings.model_fields["max_images"].default
-    )
+    # The verifier's image count is a required profile value (66 in dev.yaml, no source default
+    # since cd343b60) with no source ceiling.
+    dev = yaml.safe_load((project_root / "configs" / "dev.yaml").read_text(encoding="utf-8"))
+    assert service.max_images_per_request >= dev["verification"]["max_images"]
     requirements = [
         SimpleNamespace(kind=RequirementKind.NEGATIVE, text="\U0001f600" * MAX_LEDGER_TEXT)
         for _ in range(MAX_LEDGER_REQUIREMENTS)
@@ -1337,6 +1340,7 @@ def test_gateway_policy_comes_from_the_vision_profile(project_root: Path) -> Non
     }
     settings = RuntimeSettings.model_validate(
         {
+            **required_service_keys(),
             "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
             "policy": {
                 "allow_cloud": False,

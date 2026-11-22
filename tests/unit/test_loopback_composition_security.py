@@ -1557,6 +1557,9 @@ _EXTERNAL_EDITOR_FIELDS = frozenset(
         "reference_overflow_mode",
         "max_total_reference_pixels",
         "reference_max_aspect_error",
+        # Required keys with no source default (cd343b60, 8302df56): the binding states them.
+        "reference_manifest_required",
+        "concurrency_mode",
     }
 )
 # Every outbound binding kind that a standalone test profile can carry. The retrieval

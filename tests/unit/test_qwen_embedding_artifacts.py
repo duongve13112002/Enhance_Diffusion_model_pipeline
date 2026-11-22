@@ -27,6 +27,7 @@ from image_correction.qwen_embedding_artifacts import (
     bootstrap_qwen3_embedding_snapshot,
     verify_qwen3_embedding_snapshot,
 )
+from tests.support.bootstrap_budgets import bootstrap_budgets
 from tests.support.resource_profiles import embedding_resource_block
 
 
@@ -187,8 +188,7 @@ def test_bootstrap_requires_explicit_policy_then_acquires_exact_fixture(
         settings,
         policy=DownloadPolicy(enabled=True),
         downloader=_Downloader(payloads),
-        stale_lock_seconds=3600.0,
-        lock_timeout_seconds=30.0,
+        **bootstrap_budgets(),
     )
     assert verified.downloaded is True
     assert verified.directory == settings.snapshot_path.resolve()

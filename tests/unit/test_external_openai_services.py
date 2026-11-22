@@ -139,6 +139,8 @@ def image_settings(**overrides: Any) -> OpenAIImagesEditorSettings:
         "reference_max_pixels": None,
         "max_raw_reference_pixels": None,
         "reference_size_policy": None,
+        # Required key (cd343b60); null like dev.yaml's routes without a reference pixel cap.
+        "reference_long_side": None,
         "reference_max_aspect_error": 0.02,
     }
     values.update(overrides)
@@ -435,6 +437,9 @@ def test_openai_images_route_fields_are_required_without_defaults() -> None:
         "model_license_acknowledgement",
         "source_size_multiple",
         "production_qualification",
+        # Required since cd343b60: an omitted key is refused, never defaulted.
+        "reference_manifest_required",
+        "reference_long_side",
     ):
         values = image_settings().model_dump(mode="python")
         del values[name]
@@ -536,9 +541,11 @@ def test_weellm_evidence_records_the_listener_budget() -> None:
             {"data_boundary": "third_party", "model_variant": "operator-declared"},
             "another backend or data boundary",
         ),
-        ({"managed_listener_budget": {**BUDGET, "vram_budget_bytes": (1 << 30) - 1}}, "range"),
-        ({"managed_listener_budget": {**BUDGET, "vram_reserve_bytes": 0}}, "range"),
-        ({"managed_listener_budget": {**BUDGET, "ram_budget_bytes": (4 << 30) - 1}}, "range"),
+        # cd343b60 (decisions 315, 628-633) replaced the 1 GiB / 1 byte / 4 GiB floors with
+        # positive budgets and a nonnegative reserve; the refused values are the new bounds.
+        ({"managed_listener_budget": {**BUDGET, "vram_budget_bytes": 0}}, "range"),
+        ({"managed_listener_budget": {**BUDGET, "vram_reserve_bytes": -1}}, "range"),
+        ({"managed_listener_budget": {**BUDGET, "ram_budget_bytes": 0}}, "range"),
         ({"managed_listener_budget": {**BUDGET, "ram_budget_bytes": 16.0}}, "ram_budget_bytes"),
         # A pre-B3 GB record is refused, not reinterpreted.
         (
@@ -627,7 +634,9 @@ def test_managed_route_refuses_evidence_recorded_with_other_listener_budgets(
         return SimpleNamespace(
             project_paths=SimpleNamespace(root=project_root),
             settings=SimpleNamespace(
-                editor=editor.model_copy(update={"openai_images_routes": routes})
+                editor=editor.model_copy(update={"openai_images_routes": routes}),
+                # The qualification block is a required profile value: take dev.yaml's.
+                qualification=dev.settings.qualification,
             ),
             component_paths={f"openai_images_route:{route}:capability_evidence": path},
         )

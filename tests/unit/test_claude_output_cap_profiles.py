@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 import yaml
 
-from image_correction.claude_settings import ClaudeUsdBudget
+from image_correction.claude_settings import CLAUDE_CALL_ROLES, ClaudeUsdBudget
 from image_correction.claude_usd_budget import ClaudeUsdCall, attempt_worst_case, price_for
 from tests.support.tracked_configs import tracked_configs
 
@@ -66,7 +66,9 @@ def test_a_full_profile_names_every_role_row_explicitly() -> None:
     for name, block in claude_blocks().items():
         if name.startswith("configs/overlays/"):
             continue  # overlays are partial; the merged profile is validated where they are used
-        assert len(block["role_inference"]) == 13, name  # decision 555 (1B) added sam_concept
+        # One row per call role (decision 540); the set follows the settings model, so a role
+        # added there (sam_concept, reader) fails here until the profile names its row.
+        assert set(block["role_inference"]) == set(CLAUDE_CALL_ROLES), name
         for row in block["role_inference"].values():
             assert set(row) == {
                 "thinking_mode",

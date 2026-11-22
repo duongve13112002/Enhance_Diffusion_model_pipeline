@@ -381,9 +381,14 @@ def test_capability_loader_refuses_each_changed_profile_criterion(
     original_loader = load_sdxl_editor_capabilities
     resolved, output, identity = _successful_run(project_tmp, monkeypatch)
     settings = cast(Any, resolved).settings
-    settings.qualification = TEST_QUALIFICATION.model_copy(
-        update={key: getattr(TEST_QUALIFICATION, key) + 1}
+    # A numeric criterion moves by one; the structured fixture plan changes one of its own fields.
+    plan = TEST_QUALIFICATION.fixture_plan
+    changed = (
+        plan.model_copy(update={"max_concurrent_rounds": plan.max_concurrent_rounds + 1})
+        if key == "fixture_plan"
+        else getattr(TEST_QUALIFICATION, key) + 1
     )
+    settings.qualification = TEST_QUALIFICATION.model_copy(update={key: changed})
     with pytest.raises(EditorLiveSmokeError, match="criteria differ"):
         original_loader(
             resolved,

@@ -19,6 +19,7 @@ from image_correction.config import (
 from image_correction.gemini_call_ledger import GEMINI_CALL_LIMIT_STORAGE_BOUND
 from tests.config_factories import make_execution_settings, verification_settings
 from tests.support.partial_off import without_partial_results
+from tests.support.runtime_settings_dicts import required_service_keys
 from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import is_non_runtime
 
@@ -90,6 +91,8 @@ def test_every_tracked_runtime_profile_declares_the_key() -> None:
         "r3-gen-8gb-correction-client.example.yaml",
         # Edit-jobs HTTP client settings of the R-267 test UI (correction-edit-jobs/1).
         "r3-edit-8gb-correction-client.example.yaml",
+        # The same client settings aimed at the second edit-jobs port (8071).
+        "r3-edit-8gb-correction-8071-client.example.yaml",
         # Settings of the R-267 test UI itself (r3-test-ui/1), not a runtime profile.
         "r3-test-ui.example.yaml",
         # R3-CONCEPT-RETRIEVAL tool settings, none a runtime profile: the card runner block, the
@@ -121,6 +124,10 @@ def test_every_tracked_runtime_profile_declares_the_key() -> None:
         "gpu-preflight-profile/1",
         "negation-vlm-spike-profile/1",
         "r3-judging-report-profile-v1",
+        # The LMF experiment profiles name a base runtime profile; they are not one themselves.
+        "lmf1-experiment-profile/1",
+        "lmf1-experiment-profile/2",
+        "lmf1-experiment-profile/3",
     }
     profiles = [
         path
@@ -244,7 +251,7 @@ def test_enabled_block_requires_the_vision_profile() -> None:
         },
         "vlm_diagnostic": enabled_payload()["vlm_diagnostic"],
         "gemini": {"approved_models": ["gemini-3.1-flash-lite"]},
-    }
+    } | required_service_keys()
     assert "requires the Qwen vision profile" in validation_message(payload)
 
 

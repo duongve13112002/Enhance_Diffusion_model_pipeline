@@ -41,6 +41,7 @@ from image_correction.model_artifacts import (
     load_artifact_manifest,
 )
 from image_correction.paths import ProjectPaths
+from tests.support.bootstrap_budgets import bootstrap_budgets
 from tests.support.resource_profiles import embedding_resource_block
 
 _REVISION = "914f7f89142e33e77833254d9c9b90c3cef7303b"
@@ -349,8 +350,7 @@ def test_bootstrap_downloads_only_under_an_enabled_policy(
         settings,
         policy=DownloadPolicy(enabled=True),
         downloader=downloader,
-        stale_lock_seconds=3600.0,
-        lock_timeout_seconds=30.0,
+        **bootstrap_budgets(),
     )
 
     assert verified.downloaded is True

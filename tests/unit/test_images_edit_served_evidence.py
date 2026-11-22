@@ -838,7 +838,11 @@ def _composed(
     routes = {**editor.openai_images_routes, FLUX_ROUTE: bound}
     return SimpleNamespace(
         project_paths=ProjectPaths(project_root),
-        settings=SimpleNamespace(editor=editor.model_copy(update={"openai_images_routes": routes})),
+        settings=SimpleNamespace(
+            editor=editor.model_copy(update={"openai_images_routes": routes}),
+            # The same criteria the test-owned report is built with (line ~241).
+            qualification=TEST_QUALIFICATION,
+        ),
         component_paths={f"openai_images_route:{FLUX_ROUTE}:capability_evidence": evidence_path},
     )
 

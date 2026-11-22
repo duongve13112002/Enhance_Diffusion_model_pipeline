@@ -35,6 +35,7 @@ from image_correction.model_artifacts import (
 )
 from image_correction.paths import ProjectPaths
 from image_correction.secrets import LoadedSecret
+from tests.support.bootstrap_budgets import bootstrap_budgets
 
 
 class RecordingDownloader:
@@ -153,8 +154,7 @@ def test_public_bootstrap_uses_default_huggingface_downloader_without_token(
     result = bootstrap_sdxl_inpaint_snapshot(
         ProjectPaths(root),
         allow_download=True,
-        stale_lock_seconds=3600.0,
-        lock_timeout_seconds=30.0,
+        **bootstrap_budgets(),
     )
 
     assert result.downloaded
@@ -189,14 +189,32 @@ def test_authenticated_bootstrap_requires_explicit_loader_and_path(
         downloader=downloader,
         secret_loader=loader,  # type: ignore[arg-type]
         token_path=".secrets/test.token",
-        stale_lock_seconds=3600.0,
-        lock_timeout_seconds=30.0,
+        **bootstrap_budgets(),
     )
 
     assert result.downloaded
     assert loader.loaded == [".secrets/test.token"]
     assert all(request.token is not None for request in downloader.requests)
     assert "test-token" not in repr(downloader.requests[0])
+
+
+@pytest.mark.parametrize("missing", ["lock_poll_seconds", "max_extracted_bytes"])
+def test_acquisition_without_a_configured_poll_or_extraction_budget_is_refused(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    missing: str,
+) -> None:
+    root = _root(project_tmp, "sdxl-no-budget")
+    manifest, payloads = _fixture_manifest()
+    _patch_manifest(monkeypatch, manifest)
+    downloader = RecordingDownloader(payloads)
+    budgets = {key: value for key, value in bootstrap_budgets().items() if key != missing}
+
+    with pytest.raises(ArtifactBootstrapError, match="configured poll and extraction budgets"):
+        bootstrap_sdxl_inpaint_snapshot(
+            ProjectPaths(root), allow_download=True, downloader=downloader, **budgets
+        )
+    assert not downloader.requests
 
 
 def test_download_disabled_does_not_invoke_downloader(
@@ -381,8 +399,7 @@ def test_atomic_promotion_failure_restores_previous_destination(
             ProjectPaths(root),
             allow_download=True,
             downloader=RecordingDownloader(payloads),
-            stale_lock_seconds=3600.0,
-            lock_timeout_seconds=30.0,
+            **bootstrap_budgets(),
         )
 
     assert failed

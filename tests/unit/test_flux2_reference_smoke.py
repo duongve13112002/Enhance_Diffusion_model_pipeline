@@ -29,6 +29,7 @@ from image_correction.flux2_reference_smoke import (
 )
 from tests.config_factories import make_flux2_backend_config
 from tests.support.module_view import ModuleView
+from tests.support.qualification import TEST_QUALIFICATION
 
 
 def _png(size: tuple[int, int] = (64, 64), mode: str = "RGB") -> bytes:
@@ -482,7 +483,10 @@ def _probe_setup(
         evaluation_only=True,
     )
     editor = _EditorSettings(selected_local=local, local=None, services={"flux2": route})
-    resolved = _ProbeResolved(project_paths=_Copyable(root=root), settings=_Copyable(editor=editor))
+    resolved = _ProbeResolved(
+        project_paths=_Copyable(root=root),
+        settings=_Copyable(editor=editor, qualification=TEST_QUALIFICATION),
+    )
     monkeypatch.setattr(probe.sys, "platform", "win32")
     monkeypatch.setattr(probe.sys, "prefix", str(root / ".venv"))
     monkeypatch.setattr(probe.sys, "base_prefix", str(root / "base"))
@@ -513,7 +517,7 @@ def _probe_setup(
             memory_used_mib=0, model_dump=lambda **_kw: {"memory_used_mib": 0}
         ),
     )
-    monkeypatch.setattr(probe, "_resources_returned", lambda _before, _after: True)
+    monkeypatch.setattr(probe, "_resources_returned", lambda _before, _after, **_kw: True)
     args = argparse.Namespace(
         confirm_live=True,
         project_root=root,

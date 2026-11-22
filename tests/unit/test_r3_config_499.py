@@ -91,6 +91,11 @@ CLOUD_OPT_IN_FILES = frozenset(
         "configs/overlays/haiku-planner-lmf2.example.yaml",
         "configs/overlays/haiku-planner-lmf3.example.yaml",
         "configs/overlays/planner-effort-ab.example.yaml",
+        # Decision 649 (584d3031): the store-transfer overlays state the judge policy the
+        # knowledge index binds; the inventory grants no runtime cloud access.
+        "configs/overlays/vast-edit.yaml",
+        "configs/overlays/vast-generation.yaml",
+        "configs/overlays/vast-knowledge-service.yaml",
         "configs/r1-c06-three-route-evaluation.example.yaml",
         "configs/r1-gemini-planner-e2e.example.yaml",
     }

@@ -511,6 +511,8 @@ def _load_with_binding(tmp_path: Path, binding: Any, evidence: Any) -> OpenAIIma
         max_reference_images=binding.max_reference_images,
         reference_max_pixels=binding.reference_max_pixels,
         reference_max_aspect_error=binding.reference_max_aspect_error,
+        reference_manifest_required=binding.reference_manifest_required,
+        reference_long_side=binding.reference_long_side,
         max_raw_reference_pixels=binding.max_raw_reference_pixels,
         reference_size_policy=binding.reference_size_policy,
         max_concurrent_requests=binding.max_concurrent_requests,

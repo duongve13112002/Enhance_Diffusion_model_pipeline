@@ -1132,6 +1132,8 @@ async def test_external_flux_prompt_token_guard_refuses_before_transport() -> No
             model_variant="flux2-klein-4b",
             manifest_sha256=settings.flux_prompt_contract.manifest_sha256,
             tokenizer=BrokenTokenizer(),
+            # The counter's limit is required (no source default): the contract's own budget.
+            limit=settings.flux_prompt_contract.max_tokens,
         ),
     )
     failed = await broken.edit(request, prompt)

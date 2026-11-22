@@ -17,6 +17,7 @@ import image_correction.editor_smoke as editor_smoke
 import image_correction.flux2_smoke as flux_smoke
 from image_correction.resources import precision_owner_in_tree
 from tests.support.precision import labelled_owner_marker
+from tests.support.qualification import TEST_QUALIFICATION
 
 POPEN_PID = 100
 LAUNCHED_INTERPRETER_PID = 200
@@ -70,7 +71,7 @@ def _install_platform(module: Any, monkeypatch: pytest.MonkeyPatch, platform: st
     monkeypatch.setattr(module, "_write_new_json", lambda *_a: None)
     monkeypatch.setattr(module, "_launch_payload", lambda *_a: {})
 
-    def reached(*_args: object) -> bool:
+    def reached(*_args: object, **_kwargs: object) -> bool:
         raise _ReachedAfterOwnershipError
 
     monkeypatch.setattr(module, "_resources_returned", reached)
@@ -91,6 +92,7 @@ def _run_flux(
         output_directory=project_tmp,
         timeout_seconds=5.0,
         backend=SimpleNamespace(allow_tf32=False, ram_budget_bytes=1 << 30),
+        qualification=TEST_QUALIFICATION,
     )
     runner = flux_smoke.SubprocessFlux2QualificationRunner(
         plan,  # type: ignore[arg-type]
@@ -119,6 +121,7 @@ def _run_editor(
         output_directory=project_tmp,
         timeout_seconds=5.0,
         backend=SimpleNamespace(allow_tf32=False),
+        qualification=TEST_QUALIFICATION,
     )
     runner = editor_smoke.SubprocessQualificationRunner(
         plan,  # type: ignore[arg-type]
