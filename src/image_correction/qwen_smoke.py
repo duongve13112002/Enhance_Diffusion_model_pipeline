@@ -793,17 +793,43 @@ def _resource_sample(
     }
 
 
+# Protocol-bound Windows access rights and wait result (winnt.h / synchapi.h).
+_PROCESS_QUERY_INFORMATION = 0x0400
+_PROCESS_VM_READ = 0x0010
+_SYNCHRONIZE = 0x00100000
+_WAIT_OBJECT_0 = 0x00000000
+# Protocol-bound Linux task states (proc_pid_status(5)) of a process that has already ended:
+# a zombie (exited, not yet reaped) and a dead task.
+_ENDED_PROCESS_STATES = frozenset({"Z", "X"})
+
+
+def _rss_from_proc_status(status_text: str) -> int | None:
+    """Resident bytes from ``/proc/<pid>/status`` text; None once the process has ended."""
+    rss: int | None = None
+    for line in status_text.splitlines():
+        if line.startswith("State:"):
+            fields = line.split()
+            if len(fields) > 1 and fields[1] in _ENDED_PROCESS_STATES:
+                return None
+        elif line.startswith("VmRSS:"):
+            rss = int(line.split()[1]) * 1_024
+    return rss
+
+
 def _process_rss_bytes(pid: int | None) -> int | None:
+    """Resident bytes of a running process, or None when it is gone, ended or unreadable.
+
+    A process that has already exited still reads as present while any handle to its object
+    is open (zombie on POSIX, a held process object on Windows), so its exit state is checked
+    before its memory is read. Reap checks treat None as "gone".
+    """
     if pid is None or pid <= 0:
         return None
     if os.name == "posix":
         try:
-            for line in Path(f"/proc/{pid}/status").read_text(encoding="utf-8").splitlines():
-                if line.startswith("VmRSS:"):
-                    return int(line.split()[1]) * 1_024
+            return _rss_from_proc_status(Path(f"/proc/{pid}/status").read_text(encoding="utf-8"))
         except (OSError, ValueError, IndexError):
             return None
-        return None
     if os.name != "nt":
         return None
 
@@ -816,8 +842,11 @@ def _process_rss_bytes(pid: int | None) -> int | None:
         open_process = kernel32.OpenProcess
         get_process_memory_info = psapi.GetProcessMemoryInfo
         close_handle = kernel32.CloseHandle
+        wait_for_single_object = kernel32.WaitForSingleObject
         open_process.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
         open_process.restype = wintypes.HANDLE
+        wait_for_single_object.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        wait_for_single_object.restype = wintypes.DWORD
         get_process_memory_info.argtypes = (
             wintypes.HANDLE,
             ctypes.POINTER(_WindowsProcessMemoryCounters),
@@ -828,12 +857,20 @@ def _process_rss_bytes(pid: int | None) -> int | None:
         close_handle.restype = wintypes.BOOL
     except (AttributeError, TypeError):
         return None
-    handle = open_process(0x0400 | 0x0010, False, pid)
+    handle = open_process(
+        _PROCESS_QUERY_INFORMATION | _PROCESS_VM_READ | _SYNCHRONIZE,
+        False,
+        pid,
+    )
     if not handle:
         return None
     counters = _WindowsProcessMemoryCounters()
     counters.cb = ctypes.sizeof(counters)
     try:
+        # Only a signalled process object means "exited"; a failed or any other wait result
+        # falls through to the memory read so an unknown state never reads as gone.
+        if wait_for_single_object(handle, 0) == _WAIT_OBJECT_0:
+            return None
         if not get_process_memory_info(
             handle,
             ctypes.byref(counters),
