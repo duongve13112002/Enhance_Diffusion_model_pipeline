@@ -448,7 +448,10 @@ def test_root_changes_rehash_worker_copy_changes_do_not(world: World, tmp_path: 
 
 def test_worktree_tooling_copy_is_writable_but_root_copy_stays_protected(admitted: tuple) -> None:
     worker = admitted[0]
-    for path in ("tools/agent-workflow/hooks/codex_guard.py", "tools/agent-workflow/guard_config.json"):
+    for path in (
+        "tools/agent-workflow/hooks/codex_guard.py",
+        "tools/agent-workflow/guard_config.json",
+    ):
         patch = f"*** Begin Patch\n*** Add File: {path}\n+ok\n*** End Patch"
         invoke(admitted, event(worker, args={"command": patch}))
     root = Path(admitted[2]["root"])
@@ -897,7 +900,9 @@ def test_custody_validates_every_receipt_before_the_first_move(admitted: tuple) 
     with pytest.raises(ValueError, match="no successful custody receipt: call_2"):
         host.read_receipts(worker, path, THREAD_A)
     assert first.read_bytes() == b"call_1"  # nothing moved
-    with (path.parent / (json.loads(path.read_text(encoding="utf-8"))["launch_id"] + ".jsonl")).open("a") as log:
+    with (
+        path.parent / (json.loads(path.read_text(encoding="utf-8"))["launch_id"] + ".jsonl")
+    ).open("a") as log:
         log.write(json.dumps({"type": "hook_failure", "event": "Stop", "reason": "x"}) + "\n")
     with pytest.raises(ValueError, match="host hook failed"):
         host.read_receipts(worker, path, THREAD_A)

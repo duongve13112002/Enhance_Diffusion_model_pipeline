@@ -316,7 +316,11 @@ def execute(
     support_override: Any = None,
     references_override: Any = None,
     registry_override: Any = None,
-    deadline_seconds: float = 30.0,
+    # Test-controlled budget: the pipeline compares each pass window with the real monotonic
+    # clock, so a short window makes the outcome depend on runner speed. The defaults leave
+    # every window effectively unbounded; timeout tests pass their own values.
+    deadline_seconds: float = 3600.0,
+    pass_timeout_seconds: float = 60.0,
     allow_single: bool = False,
     automatic_add: Any = None,
     edit_rounds: int = 1,
@@ -376,7 +380,7 @@ def execute(
             "enabled": True,
             "max_passes": 2,
             "object_overflow_policy": "refuse",
-            "pass_timeout_seconds": 1.0,
+            "pass_timeout_seconds": pass_timeout_seconds,
         },
     )
     resolved: Any = SimpleNamespace(
@@ -1141,8 +1145,26 @@ def test_an_unresolved_policy_is_refused_by_the_stage_and_never_audits(tmp_path:
     assert evidence.execution_extra_vlm_calls_unlimited is False
 
 
+def test_a_spent_pass_window_never_yields_a_whole_verification(monkeypatch: Any) -> None:
+    # The pass window is a real-clock bound: an editor that outlasts it (a lower bound, so a
+    # slower runner only widens the margin) stops the chain before any whole verification.
+    # This is why the other tests set a window no runner can exhaust instead of a short one.
+    class SlowEditor(EditorDouble):
+        def __call__(self, request: Any, instruction: Any) -> Any:
+            time.sleep(0.4)
+            return super().__call__(request, instruction)
+
+    result, *_ = execute(
+        monkeypatch, editor=SlowEditor(), pass_timeout_seconds=0.1, allow_single=True
+    )
+    assert result is not None
+    assert result.status is not PipelineStatus.PASSED_AUTOMATED_CHECKS
+    assert not result.multipass_final_verifications and not result.multipass_whole_verified
+
+
 def test_whole_reference_hash_tamper_fails_closed(monkeypatch: Any) -> None:
     result, *_ = execute(monkeypatch)
+    assert result.multipass_final_verifications, result.reason_codes
     checked = result.multipass_final_verifications[0]
     manifest = checked.multipass_verification_reference_inputs
     tampered = checked.model_copy(
