@@ -88,7 +88,9 @@ Quote the batch's actual counts, all 15 node results below and the class-sweep r
 - Step 3 — Started the single foreground baseline with `& '.tmp/t93fx/run.ps1' -Phase Baseline`. It confirmed Python 3.12.10, pip 25.0.1 and the worktree `src/image_correction/__init__.py` import.
   Two workers completed after the slot wait. The baseline summary and separate failures are recorded below.
 - Step 4 — Ruff, Ruff format and flake8 passed on nine changed files.
-  Mutants are `not_run`. Removed .tmp/t93fx. After the first cleanup hit a read-only test-owned Git object, the scoped retry removed the remaining 943 files and 4962062 bytes (0.0050 GB). The original total footprint is unmeasured.
+  Mutation testing was deferred in the build turn. Removed `.tmp/t93fx` after a scoped retry for a read-only test-owned Git object. The retry removed 943 files and 4,962,062 bytes (0.0050 GB). The original total footprint is unmeasured.
+- Step 5 — Ran the C04, C09 and C33 scratch mutants against the fixture commit `083044f3` identified by the PM.
+  All eight selected nodes failed in the three expected-failure runs. Two mutants matched the predicted failure site. C33 failed at the earlier completeness assertion.
 
 ### Configuration audit
 
@@ -110,7 +112,7 @@ The delta is test-only. No new service, backend, profile setting or operational 
 - **Work completed** — Repaired eight fixture clusters across nine test files. All 15 named target nodes passed on Windows.
 - **Result and evidence** — One foreground CPU unit/mock-contract baseline, exit 1. Pytest reported `4 failed, 2601 passed, 3 skipped, 1 xfailed, 1 warning in 5175.19s (1:26:15)`. The four failures match the separately triaged C11, C12 and C34 nodes.
 - **Important changes and reasons** — C06 explicitly separates complete model extraction from coverage trust. C28 adds newer coverage evidence to the forged input so it reaches the existing upgrade-marker refusal.
-- **Problems, risks and remaining work** — The step-budget stop was reached before mutant execution. A pending continuation could not see the foreground run's completion signal and was stopped before launching any tests. Ubuntu CI, GPU, model/provider calls and live quality/performance are `not_run`.
+- **Problems, risks and remaining work** — The build-turn step budget deferred mutants to the follow-up recorded below. Ubuntu CI, GPU, model/provider calls and live quality/performance are `not_run`.
 
 #### Commands and selection
 
@@ -154,18 +156,27 @@ The delta is test-only. No new service, backend, profile setting or operational 
 
 #### Mutation status
 
-- C04 required-argument omission, C09 managed-cadence retention and C33 structural-ledger reversion are `not_run`. The baseline consumed the step budget.
+- Ran `& '.tmp/t93fx-mut/run.ps1' -Mode Run` once in the foreground. It invoked the root `test_slot.py` for each cluster using canonical Python 3.12.10 with `-B -X faulthandler`, `-n 0 -p no:cacheprovider`, worktree `pythonpath`, and separate absolute scratch basetemps. Each run loaded the mutated scratch file and selected only the cluster's named nodes above. The Windows baseline and lint evidence were reused.
+
+| Mutant | Pytest result | Killing assertion or error | Predicted witness |
+|---|---|---|---|
+| C04 removed all three fixture occurrences of `--gpu-probe-timeout-seconds` and its value | 5 failed in 4.53 s, exit 1 | `SystemExit: 2` after `the following arguments are required: --gpu-probe-timeout-seconds` | Matched in all five nodes. |
+| C09 retained `worker_memory_poll_seconds` in the external listener fixture | 2 failed in 8.10 s, exit 1 | `validate_json_bounded` raised `ValidationError` with `external editor cannot claim local artifacts or execution` | Matched on both routes. |
+| C33 restored `build_structured_requirement_ledger` in the audit-failure fixture | 1 failed in 10.08 s, exit 1 | `assert restored.status is LedgerStatus.COMPLETE` in `plan_unit`, line 458 | Earlier than predicted. It stopped before `assert restored.coverage_verdict is CoverageVerdict.TRUSTED`, so the runner's exact-witness check marked C33 false. The target still killed the mutant. |
+
+- SHA-256 fingerprints matched before and after for all nine fixture files and `test_zz_measure_659.py` (10/10). `git status` was `not_run` under the assignment's Git restriction. The only edited worktree file this turn was this report.
+- `& '.tmp/t93fx-mut/run.ps1' -Mode Clean` exited 0 and confirmed scratch removal after the runs exited. The measured scratch footprint was 116 files and 470,370 bytes (0.000470 GB).
 
 ## Handoff
 
-- **Current status** — `TESTING`. Windows baseline and lint are complete. Mutation verification is pending.
-- **What was already done** — All 15 targets passed. Four separately triaged nodes remained red. Removed .tmp/t93fx. After the first cleanup hit a read-only test-owned Git object, the scoped retry removed the remaining 943 files and 4962062 bytes (0.0050 GB). The original total footprint is unmeasured.
-- **What the next agent must do** — Run the three planned scratch mutants through the root limiter and document their failing assertions before PM review.
-- **What must not be repeated** — Reuse the baseline evidence for these bytes. Preserve the refusal assertions and the C12 pin.
+- **Current status** — `REVIEWING`. Windows baseline, lint and the three mutant runs are complete.
+- **What was already done** — Baseline 15/15 target passes. C04 killed 5/5 with the required CLI argument error. C09 killed 2/2 with external listener validation. C33 killed 1/1 at `assert restored.status is LedgerStatus.COMPLETE`, ahead of the predicted coverage assertion. Scratch was removed.
+- **What the next agent must do** — Review the C33 witness and record the four separately triaged baseline failures in the PM integration decision.
+- **What must not be repeated** — Reuse the baseline and mutant evidence for these bytes. Preserve the refusal assertions and the C12 pin.
 
 ## Worker completion
 
-- Changes: Eight fixture repairs across nine test files. Worktree changes are uncommitted.
-- Checks: 15/15 targets passed. The baseline reported 2,601 passed, four separate failures, three skipped and one xfailed. Ruff and flake8 passed.
-- Cleanup: Removed `.tmp/t93fx`. The scoped retry handled a read-only test-owned Git object and removed the remaining 943 files and 4,962,062 bytes (0.0050 GB). The original total footprint is unmeasured.
-- Remaining: Three focused mutants are `not_run` under the step-budget stop. PM review follows mutant verification.
+- Changes: Added mutation evidence to this task file. The PM identified `083044f3` as the fixture commit.
+- Checks: Three mutants killed in eight selected node failures. C04 and C09 matched the predicted errors. C33 failed at the earlier completeness assertion. All 10 test-file fingerprints matched.
+- Cleanup: Removed `.tmp/t93fx-mut` after the runs exited. The scratch footprint was 116 files and 470,370 bytes.
+- Remaining: PM review of the C33 witness and separately triaged baseline failures.
