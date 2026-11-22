@@ -1,19 +1,19 @@
 # User standing rules (injected whole at every session start)
 
-Decisions: `tasks/DECISIONS_INDEX.md` (+ `tasks/archive/DECISIONS_INDEX-*`). Only rules the user stated, one per line: `Sxx | rule | source | check`. Check `remembered only` = no gate yet (the audit starts there). Rules in CLAUDE.md are not repeated.
+Decisions: `tasks/DECISIONS_INDEX.md` (+ archive). Only rules the user stated, one per line: `Sxx | rule | source | check`. `remembered only` = no gate yet (audit starts there). Rules in CLAUDE.md are not repeated.
 
 S01 | Never assume; unclear means ask. Ask only what is the user's: new product meaning, overriding a decision, paid calls beyond budget | 2026-10-22 (verbatim: archive) | remembered only
 S02 | Do every decidable next step yourself; the user must not chase | 2026-10-11 "đừng để tui giục" | remembered only
-S03 | Never re-ask a settled point: grep memory, DECISIONS_INDEX + archive row, `recall.py search` first | decision 299e | `question_guard.py` G4 (503)
+S03 | Never re-ask a settled point: memory, DECISIONS_INDEX + archive, `recall.py search` first | decision 299e | `question_guard.py` G4 (503)
 S04 | Outcome-deciding defaults (route, verifier, deadline, fail-closed) go to the user with an example BEFORE an expensive run; smoke one job, read its record | 2026-10-18 (verbatim: archive) | `run_approval_gate.py check`, `preflight_check.py`
 S05 | Paid run = per-run go; budgets are ceilings: Haiku 439 gen rerun 500 total, Gemini check after 439 max 10, no Vast spend without go | decisions 365, 478, 491, 480, 417 | run-profile ledger
 S06 | Questions: board + Vietnamese `cau-hoi-cho-ban.md`, recommendation and example, end "Việc bạn cần làm:"; read the board every wake | agreement 2026-10-11, decision 503 | `question_guard.py` G4 (503)
-S07 | GPU: `nvidia-smi` first, tell the peer "starting GPU job"/"GPU free", busy = recheck every 30 min, never kill, one heavy model | memory gpu-shared-wait-30, gpu-peer-agent; `docs/shared/AGENT_PEER_RULES.md` | `gpu_preflight.py` (memory, lease)
-S08 | Each GPU test: one job, STOP, PM verdict per image after opening the ORIGINAL input | decision 439, memory gpu-per-image-review | G2 `previous_job_gate.py` + `pm_verdict.py` (`--verdict-gate`)
+S07 | GPU: `nvidia-smi` first, tell the peer "starting GPU job"/"GPU free", busy = recheck every 30 min, never kill, one heavy model | `docs/shared/AGENT_PEER_RULES.md` | `gpu_preflight.py` (memory, lease)
+S08 | Each GPU test: one job, STOP, PM verdict per image after opening the ORIGINAL input | decision 439 | G2 `previous_job_gate.py` + `pm_verdict.py` (`--verdict-gate`)
 S09 | Build every approved feature before the GPU round; requalify once | 298d (verbatim: archive) | remembered only
 S10 | Round: laptop gen 10 + edit 10 (list shown first); Vast ONE L40S <= 480 min, all GGUF, is the R-261 gate | decisions 504-509 | remembered only
 S11 | L40S VLM Qwen3.8-27B GGUF UD-Q2_K_XL + mmproj-F16; the 8 GB laptop's 2B is a VRAM stopgap (2B not OK = Haiku) | decisions 218, 408, 222, 236 | remembered only
-S12 | Push freely to `r3-batch-20261011`; repo public only during an Actions run; never push during a run; main per batch after its green CI, never one big round; "merge" = into the batch | decisions 259, 260, 270, 277, 652 | `push_guard`, `ci_wait_private.ps1`
+S12 | Push freely to `r3-batch-20261011`; repo public only during an Actions run; never push during a run; main per batch after its green CI; "merge" = into the batch | decisions 259, 260, 270, 277, 652 | `push_guard`, `ci_wait_private.ps1`
 S13 | Every user decision enters DECISIONS_INDEX in the same session with an `applied:` marker | memory stay-on-flow | `decisions_applied.py check`
 S14 | Follow `.agents/ORCHESTRATION.md` (read before assigning); max 3 agents (peer split 11-21; 613: 5); workers only via `cli_worker.py` | decisions 500, 501, 613 | `cli_worker.py`
 S15 | Reuse warm agents; LARGE build = fresh worker if warm one > ~120K; retire > ~250K or area change | 2026-10-28, 10-29 (verbatim: archive) | remembered only
@@ -21,16 +21,17 @@ S16 | Every brief: Step 0 then STOP, footer, `Kind:`, R-IDs (feature), class tes
 S17 | Effort per task: high for builds, P2+ and high-risk reviews; medium for lint, merge, pins, P3 | decision 513 | remembered only
 S18 | Reviews: Gemini first, else Sonnet; Haiku gate-reviews only Haiku work (Gemini out: Haiku notes, extra passes); high-risk = pre-mortem + 2 reviewers | decisions 377, 130, 583 | remembered only
 S19 | Relay every worker finding in full, conflicts with decisions first; check a cited decision verbatim before relaying a question | memory relay-all-findings | remembered only
-S20 | Each own mistake gets a line with its prevention rule or gate | 2026-10-17 (verbatim: archive) | memory pm-mistake-log
+S20 | Each own mistake: one line + its prevention rule or gate | 2026-10-17 (verbatim: archive) | memory pm-mistake-log
 S21 | Scout audit for forgotten plan items once per wave and before a long away | 2026-10-28, 10-30 "thường xuyên kiểm tra plan" | `audit_brief.md`
 S22 | Audit: Haiku 5.5 high `scout`, one-shot, read-only; daily while active, before GPU rounds; met/not met/cannot tell + evidence; PM verifies "not met" | 2026-10-29 (verbatim: archive) | `audit_brief.md`, `audit_extract.py`
 S23 | Config everything: no source constant for a limit, window, provider or model; an absent key is refused | decisions 315, 457 | config sweep tests; G3 `test_src_no_literal_tables.py`
-S24 | Lean live files within their character budgets; repo text English, replies to the user in Vietnamese | decisions 165, 263 | `doc_budgets.json` via `session_context.py`
+S24 | Live files within their char budgets; repo text English, user replies Vietnamese | decisions 165, 263 | `doc_budgets.json` via `session_context.py`
 S25 | Facts from the store or the run record, never from memory; references 0 = pipeline bug | 2026-10-18 (verbatim: archive) | G1 `preflight_check.py` `references_zero`
 S26 | Supervisor every 45 min while work is active, never 120 | memory supervisor-cadence-45 | `pm_invariants.py`
 S27 | No hardcode to pass, nor as checker: anything that may vary = config or model; no per-language rules | decision 589, 2026-11-07 | language table ratchet
 S28 | A status-update request also refreshes tracked `tasks/STATUS.md` | memory stay-on-flow | remembered only
 S29 | Wait for the user only on a truly important decision, else keep working | 2026-10-28 (verbatim: archive) | remembered only
 S30 | Prefer the ambitious, experiment-proven option over the safest; budgets, gates, S01 unchanged | decision 567 | remembered only
-S31 | No fix loops: root cause + full audit of the bug class BEFORE any fix; one complete fix; goal = both flows complete end to end | decision 568 | `brief_lint.py` (RCA section in fix briefs)
-S32 | MANDATORY disk economy (SSD wear): read data, models, worktrees in place, never copy them; scratch copies hold only changed files, over ~1 GB state size first; no repeated rewrites/re-reads of large files; delete `.tmp` after use; few workers; report GB written | 2026-11-16 "Tui muốn nó trở thành quy tắc bắt buộc luôn nha" | footer item 17
+S31 | No fix loops: root cause + full audit of the bug class BEFORE any fix; one complete fix; goal = both flows complete end to end | decision 568 | `brief_lint.py` RCA
+S32 | MANDATORY disk economy (SSD wear): data, models, worktrees in place (no copies); scratch = changed files only; > ~1 GB: state size first; no repeated rewrites/re-reads of large files; delete `.tmp` after use; few workers; report GB written | 2026-11-16 "Tui muốn nó trở thành quy tắc bắt buộc luôn nha" | footer item 17
+S33 | Numbers, not assumptions: each claim/report cites a measured value + source; unmeasured = "unmeasured" + planned measurement | 2026-11-22 "mọi thứ bạn làm cần có số liệu cụ thể nha ko dc assumption hay j cả" | footer item 3
