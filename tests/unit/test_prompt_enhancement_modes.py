@@ -9,7 +9,7 @@ import asyncio
 import hashlib
 import json
 import unicodedata
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -81,34 +81,59 @@ class GeneratorTokenizerDouble:
         return self._count
 
 
-def reply(items: tuple[tuple[str, str], ...]) -> str:
-    # Explicit labelled model answers. Participant IDs derive only from the supplied gold kinds.
-    entities = [index for index, (kind, _) in enumerate(items) if kind == "entity"]
+def _fixture_payload(
+    items: Sequence[tuple[int, str, str]],
+    *,
+    bindings: Mapping[int, tuple[int, ...]] | None,
+    coverage_complete: bool,
+    stage: str | None = None,
+) -> dict[str, Any]:
+    legacy_entities = tuple(index for index, (_, kind, _) in enumerate(items) if kind == "entity")
+    return {
+        "contract_version": "3",
+        **({"stage": stage} if stage is not None else {}),
+        "coverage_complete": coverage_complete,
+        "non_visual": [],
+        "requirements": [
+            {
+                "segment": segment,
+                "kind": kind,
+                "excerpt": excerpt,
+                "atomic": True,
+                **(
+                    {"depends_on": legacy_entities if bindings is None else bindings[index]}
+                    if RequirementKind(kind) in _DEPENDENT_KINDS
+                    else {}
+                ),
+            }
+            for index, (segment, kind, excerpt) in enumerate(items)
+        ],
+    }
+
+
+def reply(
+    items: tuple[tuple[str, str], ...],
+    *,
+    bindings: Mapping[int, tuple[int, ...]] | None = None,
+    coverage_complete: bool = True,
+) -> str:
+    """Labelled planner reply with optional gold bindings by requirement position."""
     return json.dumps(
-        {
-            "contract_version": "3",
-            "stage": "requirement_planning",
-            "coverage_complete": True,
-            "non_visual": [],
-            "requirements": [
-                {
-                    "segment": 0,
-                    "kind": kind,
-                    "excerpt": excerpt,
-                    "atomic": True,
-                    **(
-                        {"depends_on": entities}
-                        if RequirementKind(kind) in _DEPENDENT_KINDS
-                        else {}
-                    ),
-                }
-                for kind, excerpt in items
-            ],
-        }
+        _fixture_payload(
+            [(0, kind, excerpt) for kind, excerpt in items],
+            bindings=bindings,
+            coverage_complete=coverage_complete,
+            stage="requirement_planning",
+        )
     )
 
 
-def trusted_ledger(text: str, items: tuple[tuple[str, str], ...] = FOX_ITEMS) -> RequirementLedger:
+def trusted_ledger(
+    text: str,
+    items: tuple[tuple[str, str], ...] = FOX_ITEMS,
+    *,
+    bindings: Mapping[int, tuple[int, ...]] | None = None,
+) -> RequirementLedger:
     envelope = build_prompt_envelope(
         prompt_id="original-prompt",
         role=PromptRole.ORIGINAL,
@@ -120,35 +145,37 @@ def trusted_ledger(text: str, items: tuple[tuple[str, str], ...] = FOX_ITEMS) ->
         order_verdicts=None,
         original=envelope,
         enhanced=None,
-        payload=RequirementPlannerPayload.model_validate(json.loads(reply(items))),
+        payload=RequirementPlannerPayload.model_validate(
+            json.loads(reply(items, bindings=bindings))
+        ),
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
     )
 
 
-def tags_ledger(text: str) -> RequirementLedger:
-    """Labelled all-entity model answers by structural segment ID, never by tag vocabulary.
-
-    These identity/comparison fixtures supply their model declarations explicitly. Tests needing
-    particular obligation kinds use trusted_ledger with their structured gold items instead.
-    """
+def tags_ledger(
+    text: str,
+    *,
+    kinds: Sequence[str] | None = None,
+    bindings: Mapping[int, tuple[int, ...]] | None = None,
+) -> RequirementLedger:
+    """Labelled model answers by segment position, with entity-only answers by default."""
     envelope = build_prompt_envelope(
         prompt_id="original-prompt",
         role=PromptRole.ORIGINAL,
         raw_content=text,
         declared_format=PromptFormat.TAGS,
     )
+    segments = segment_prompt(envelope)
+    if kinds is None:
+        kinds = ("entity",) * len(segments)
     payload = RequirementPlannerPayload.model_validate(
-        {
-            "contract_version": "3",
-            "coverage_complete": True,
-            "non_visual": [],
-            "requirements": [
-                {"segment": item.index, "kind": "entity", "excerpt": item.text, "atomic": True}
-                for item in segment_prompt(envelope)
-            ],
-        }
+        _fixture_payload(
+            [(item.index, kind, item.text) for item, kind in zip(segments, kinds, strict=True)],
+            bindings=bindings,
+            coverage_complete=True,
+        )
     )
     return ledger_from_planner_payload(
         original=envelope,
