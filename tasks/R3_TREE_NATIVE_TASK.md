@@ -31,7 +31,7 @@ Gemini `tree-native-pm`, verbatim at `.tmp/pm-state/archive/gemini-tree-native-p
 
 - Phase A (one `RegistryLock`): backend allowlist, `native_binding` (row's own validated config, UNC and project-root checks), exclusive worktree, `tree_evidence` (the unchanged Claude checks, extracted), lease owner == launcher pid, then save `tree_recovered` (+ session, platform, lease path) and `worktree_quarantined: true`, then receipt unlink. Registry save precedes any lease unlink.
 - Phase B (`release_worktree`): re-verifies the recorded recovery and lease under the lock, releases it, runs `acl.check(after=True)` then the owned scratch cleanup outside the lock, re-locks, requires the row equal to its snapshot, unlinks the exact lease, clears the flag. Any failure keeps the lease, prints which folder and the user-only fix, returns 1, retries nothing. `lease()` is never called.
-- **Phase B rerun alone: yes**, `recover-tree --name N --worktree-only` on a row Phase A recovered (flag set); same checks, no row release step. A missing lease on rerun refuses (obligations cannot be proven); the flag does not gate retire, so that case does not wedge.
+- **Phase B rerun alone: yes**, `recover-tree --name N --worktree-only` on a row Phase A recovered (flag set); same checks, no row release step. A missing lease on rerun first refused; fix round 1 now clears the stale flag only (see below).
 - `send` on a native row holding `tree_recovered` is refused; `retire` of a quarantined row hits the held lease and names `--worktree-only`. The slot is freed at Phase A (`tree_unverified` and process keys are gone).
 - Claude path: `tree_evidence` carries the old checks and messages in the old order; `test_owned_process_tree_v9.py` unchanged and green.
 - Dropped pre-mortem tests: #16 "unsupported platform" (no `win32` literal added: the receipt platform must equal the host platform, covered by the platform parametrization and the Phase B platform case); #8 `execute_leased_command` (covered by real `lease()` raising "held" while the lease exists); #6 as a Phase B row-edit test (Phase A holds one lock, so no gap exists there).
@@ -59,6 +59,25 @@ Impact: no new user or deployment value. Every path, policy and threshold comes 
 | Messages and the user-only fix text | none | none | none | test-only/none (text) |
 
 No `defect` literals; no name, pid or path literal in source (23540, 75480 appear only in the dry-run report).
+
+## Fix round 1 2026-11-22
+
+Sources: Sonnet `sonnet-tree-native-rev-1.md` (7 P3, ACCEPT), Gemini `review.md` section 7 (1 P3, ACCEPT).
+
+| # | Finding | Disposition |
+|---|---|---|
+| S1 | no test for the recorded-lease-path equality in `release_worktree` | Fixed: own check (`the recorded worktree lease is not this worktree's`) and case `recovered_lease`; mutant m1 killed |
+| S2 | no test for the `tree_unverified` gate in phase B | Fixed: case `also_unverified`; mutant m2 killed |
+| S3 | stale `worktree_quarantined` after a crash between lease unlink and save | Fixed: `--worktree-only` with the lease file already gone, the lease path and recovery (platform, session, launcher pid) still binding, no other row on the worktree, clears the flag and records `lease_already_gone_at`. It runs no ACL or scratch work (no lease protects the folder then, so a new turn could be starting) and adds no trust: the lease is unlinked only after both obligations passed. An unbound recovery still refuses. Mutant m3 killed |
+| S4 | plain `recover-tree` on a quarantined row gave no hint | Fixed: the message names `--worktree-only`; m4 killed |
+| S5 | `native_binding`/`native_scratch_leftovers` treated every other backend as Agy | Fixed: explicit allowlist check plus `codex` / `agy` branches, an unknown backend refused (`no native binding`, `no native scratch cleanup`); m5 killed. The `codex` / `agy` literals are `protocol-bound` (registry discriminators, as in `leased_worker_command`) |
+| S6 | native row still `tree_unverified` whose lease is gone | Kept refused by design: no lease means no record that the post-turn ACL check and scratch cleanup ran, and any tool path would trust an unrecorded fact. The message says so: no tool path, the PM inspects the worktree permissions and scratch by hand and the user decides the registry fix. Tested; documented |
+| S7 | stale docs | Fixed: `.agents/ORCHESTRATION.md` (Edit tool) and `tools/agent-workflow/README.md` describe both paths, the two phases, `--worktree-only` and the refused gone-lease case; `--help` updated. Neither file has an entry in `doc_budgets.json`. A grep of `*.md` for `recover-tree` found no other Claude-only statement (older task files are history) |
+| G P3-1 | informational: unlink-then-save order | Kept: unlink and save stay in one `RegistryLock`, and S3 covers the crash window |
+
+Checks: `test_recover_tree_native.py` (60 tests) + `test_owned_process_tree_v9.py` + `test_worktree_acl.py`: 125 passed. Ruff format, Ruff check and mypy clean on `cli_worker.py` and the test file. Mutants m1-m5 (scratch copy) all killed. `not_run`: importer files (the change adds branches only; no signature changed), full suite, real registry.
+
+Audit rows added: `codex` / `agy` backend branches in `native_binding` and `native_scratch_leftovers`: protocol-bound, refusal test `test_native_helpers_refuse_a_backend_outside_the_native_set`; `lease_already_gone_at` row field: protocol-bound, tests `test_worktree_only_clears_a_stale_flag...` and `test_a_gone_lease_clears_nothing_when_the_recovery_does_not_bind`.
 
 ## Handoff labels
 

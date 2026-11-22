@@ -1409,15 +1409,20 @@ def native_binding(entry: dict[str, Any]) -> tuple[Path, Path, Any]:
     """
     backend = entry.get("backend")
     try:
+        # Protocol-bound: the registry backend discriminators, selected explicitly.
+        if backend not in NATIVE_TREE_BACKENDS:
+            raise ValueError("backend has no native binding")
         if backend == "codex":
             cx: Any = entry.get("codex")
             problem = sibling("codex_backend").stored_codex_problem(cx)
             if problem:
                 raise ValueError(problem)
             root, policy = Path(cx["project_root"]), cx["acl"]
-        else:
+        elif backend == "agy":
             ax = sibling("agy_backend").require_worker(entry)
             root, policy = Path(ax["root"]), ax["config"]["runtime"]["acl"]
+        else:
+            raise ValueError("native backend not handled")
         cwd = entry["cwd"]
         if not isinstance(cwd, str) or not cwd:
             raise ValueError("no worktree recorded")
@@ -1509,7 +1514,12 @@ def recover_tree(name: str, worktree_only: bool = False) -> int:
         data = load()
         entry = data.get(name)
         if not isinstance(entry, dict) or entry.get("tree_unverified") is not True:
-            raise SystemExit(f"recover-tree: worker {name} has no unverified owned tree")
+            hint = (
+                f"; its worktree is quarantined, run `recover-tree --name {name} --worktree-only`"
+                if isinstance(entry, dict) and entry.get("worktree_quarantined") is True
+                else ""
+            )
+            raise SystemExit(f"recover-tree: worker {name} has no unverified owned tree{hint}")
         backend = entry.get("backend")
         native = backend in NATIVE_TREE_BACKENDS
         if backend != TREE_ONLY_BACKEND and not native:
@@ -1524,6 +1534,15 @@ def recover_tree(name: str, worktree_only: bool = False) -> int:
             try:
                 target = acl.lease_target(ROOT, cwd, policy)
                 holder = acl.retained_lease_owner(target)
+            except FileNotFoundError as exc:
+                # No lease, so no record that the post-turn ACL check and scratch cleanup ever ran.
+                raise SystemExit(
+                    native_refusal(
+                        "no retained worktree lease exists, so the unfinished turn-end work cannot "
+                        "be shown done; there is no tool path: the PM inspects the worktree "
+                        "permissions and scratch by hand and the user decides the registry fix"
+                    )
+                ) from exc
             except (OSError, ValueError) as exc:
                 raise SystemExit(
                     native_refusal(f"retained worktree lease unusable ({exc})")
@@ -1566,6 +1585,8 @@ def native_scratch_leftovers(entry: dict[str, Any]) -> list[str]:
     """Entries the owned, marked scratch cleanup could not remove; empty only when none remain."""
     if entry["backend"] == "codex":
         return clean_scratch(entry["codex"], str(entry["cwd"]))
+    if entry["backend"] != "agy":
+        raise ValueError("backend has no native scratch cleanup")
     backend = sibling("agy_backend")
     backend.clean_scratch(entry)
     scratch = Path(backend.require_worker(entry)["scratch"])
@@ -1616,10 +1637,24 @@ def release_worktree(name: str) -> int:
         require_exclusive_worktree(data, name, cwd)
         try:
             target = acl.lease_target(ROOT, cwd, policy)
-            holder = acl.retained_lease_owner(target)
         except (OSError, ValueError) as exc:
             raise SystemExit(native_refusal(f"retained worktree lease unusable ({exc})")) from exc
-        if holder != str(owner) or recovered.get("lease") != str(target):
+        if recovered.get("lease") != str(target):
+            raise SystemExit(native_refusal("the recorded worktree lease is not this worktree's"))
+        try:
+            holder = acl.retained_lease_owner(target)
+        except FileNotFoundError:
+            # The lease was unlinked (a crash after the unlink, before the save, or by hand) and
+            # the recorded recovery binds this row: nothing is left to hold, so only the stale
+            # flag is cleared. No ACL or scratch work runs without a lease protecting the folder.
+            recovered["lease_already_gone_at"] = now()
+            entry.pop("worktree_quarantined")
+            save(data)
+            print(f"worker {name}: its worktree lease was already released; quarantine cleared")
+            return 0
+        except (OSError, ValueError) as exc:
+            raise SystemExit(native_refusal(f"retained worktree lease unusable ({exc})")) from exc
+        if holder != str(owner):
             raise SystemExit(native_refusal("the retained worktree lease names another launcher"))
         snapshot = copy.deepcopy(entry)
     try:
@@ -2764,7 +2799,8 @@ def main() -> int:
         "--worktree-only",
         action="store_true",
         help="rerun only the worktree release (post-turn ACL check, scratch cleanup, lease "
-        "unlink) of a native row this command already recovered and left quarantined",
+        "unlink) of a native row this command already recovered and left quarantined; also "
+        "clears the flag of a quarantine whose lease is already gone",
     )
     a = ap.parse_args()
     if a.cmd == "recover-tree":

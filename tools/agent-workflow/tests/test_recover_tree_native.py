@@ -394,7 +394,8 @@ def test_failed_lease_unlink_keeps_the_quarantine(acl_world, tmp_path, monkeypat
         {"recovered_platform": "other-os"},
         {"recovered_session": "other"},
         {"token_pid": "999"},
-        {"no_lease": True},
+        {"recovered_lease": "elsewhere.lock"},
+        {"also_unverified": True},
         {"shared": True},
         {"launcher": "bad"},
     ],
@@ -410,8 +411,10 @@ def test_worktree_only_refuses_an_unbound_recovery(acl_world, tmp_path, monkeypa
         row["tree_recovered"]["session"] = change["recovered_session"]
     if "token_pid" in change:
         w.lease.write_text(change["token_pid"] + " " + "a" * 32, encoding="ascii")
-    if change.get("no_lease"):
-        w.lease.unlink()
+    if "recovered_lease" in change:
+        row["tree_recovered"]["lease"] = str(w.lease.with_name(change["recovered_lease"]))
+    if change.get("also_unverified"):
+        row["tree_unverified"] = True
     if change.get("shared"):
         w.data["x"] = {"backend": "agy", "status": "idle", "cwd": str(w.wt)}
     if "launcher" in change:
@@ -419,10 +422,69 @@ def test_worktree_only_refuses_an_unbound_recovery(acl_world, tmp_path, monkeypa
     monkeypatch.setattr(
         acl, "check", lambda *a, **k: pytest.fail("ACL check must not run on an unbound recovery")
     )
-    with pytest.raises(SystemExit, match=r"^recover-tree refused: "):
+    with pytest.raises(SystemExit, match=r"^recover-tree(?: refused)?: "):
         cw.recover_tree("w", worktree_only=True)
-    assert w.lease.exists() or change.get("no_lease")
-    assert row["worktree_quarantined"] is True
+    assert w.lease.exists() and row["worktree_quarantined"] is True
+
+
+def test_worktree_only_clears_a_stale_flag_when_the_lease_is_already_gone(
+    acl_world, tmp_path, monkeypatch
+):
+    # A crash between the lease unlink and the save leaves the flag with no lease behind it.
+    w = native_world(acl_world, tmp_path, monkeypatch)
+    monkeypatch.setattr(acl, "check", lambda *a, **k: (_ for _ in ()).throw(ValueError("denied")))
+    assert cw.recover_tree("w") == 1
+    w.lease.unlink()
+    monkeypatch.setattr(
+        acl, "check", lambda *a, **k: pytest.fail("no ACL or scratch work without a lease")
+    )
+    assert cw.recover_tree("w", worktree_only=True) == 0
+    assert "worktree_quarantined" not in w.entry
+    assert "lease_already_gone_at" in w.entry["tree_recovered"]
+
+
+def test_a_gone_lease_clears_nothing_when_the_recovery_does_not_bind(
+    acl_world, tmp_path, monkeypatch
+):
+    w = native_world(acl_world, tmp_path, monkeypatch)
+    monkeypatch.setattr(acl, "check", lambda *a, **k: (_ for _ in ()).throw(ValueError("denied")))
+    assert cw.recover_tree("w") == 1
+    w.lease.unlink()
+    w.entry["tree_recovered"]["session"] = "other"
+    with pytest.raises(SystemExit, match="does not bind"):
+        cw.recover_tree("w", worktree_only=True)
+    assert w.entry["worktree_quarantined"] is True
+
+
+def test_native_row_still_unverified_with_its_lease_gone_stays_refused(
+    acl_world, tmp_path, monkeypatch
+):
+    w = native_world(acl_world, tmp_path, monkeypatch)
+    w.lease.unlink()
+    with pytest.raises(SystemExit, match=r"^recover-tree refused: .*no tool path.*PM inspects"):
+        cw.recover_tree("w")
+    assert not w.saved and w.entry == w.original and w.receipt.exists()
+
+
+def test_plain_recover_tree_on_a_quarantined_row_names_the_worktree_only_run(
+    acl_world, tmp_path, monkeypatch
+):
+    w = native_world(acl_world, tmp_path, monkeypatch)
+    monkeypatch.setattr(acl, "check", lambda *a, **k: (_ for _ in ()).throw(ValueError("denied")))
+    assert cw.recover_tree("w") == 1
+    with pytest.raises(SystemExit, match=r"has no unverified owned tree.*--worktree-only"):
+        cw.recover_tree("w")
+    assert w.lease.exists()
+
+
+@pytest.mark.parametrize("backend", [None, "claude", "other"])
+def test_native_helpers_refuse_a_backend_outside_the_native_set(backend):
+    row = {"backend": backend, "cwd": "c", "codex": {}, "agy": {}}
+    with pytest.raises(SystemExit, match=r"^recover-tree refused: .*no native binding"):
+        REAL_BINDING(row)
+    if backend is not None:
+        with pytest.raises(ValueError, match="no native scratch cleanup"):
+            cw.native_scratch_leftovers(row)
 
 
 def test_lease_identity_matches_the_lease_context_and_folds_case(acl_world):
