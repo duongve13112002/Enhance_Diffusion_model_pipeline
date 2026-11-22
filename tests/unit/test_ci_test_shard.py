@@ -57,11 +57,19 @@ def test_non_default_shard_count_selects_every_file_once(tmp_path: Path) -> None
     assert sorted(picked) == sorted(f"test_{i}.py" for i in range(7))
 
 
-@pytest.mark.parametrize(("index", "total"), [(0, 2), (3, 2), (1, 0), (1, 65), (-1, 2)])
+@pytest.mark.parametrize(("index", "total"), [(0, 2), (3, 2), (1, 0), (-1, 2)])
 def test_invalid_index_or_total_fails(tmp_path: Path, index: int, total: int) -> None:
     _tree(tmp_path, {"test_a.py": 1})
     with pytest.raises(ValueError):
         shard.select_shard(tmp_path, index, total)
+
+
+def test_the_shard_total_has_no_source_ceiling(tmp_path: Path) -> None:
+    # Decisions 315/628, ``9e16a22d`` (removed ``MAX_SHARDS = 64``, the former refusal at 65):
+    # the count is a CI choice; only a total below 1 or an index outside 1..total is refused.
+    _tree(tmp_path, {"test_a.py": 1})
+    assert [p.name for p in shard.select_shard(tmp_path, 1, 65)] == ["test_a.py"]
+    assert shard.select_shard(tmp_path, 65, 65) == []
 
 
 def test_missing_root_and_empty_root_fail(tmp_path: Path) -> None:

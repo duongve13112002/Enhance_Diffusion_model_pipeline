@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from pydantic import ValidationError
 
 from image_correction.add_counts import COUNT_VALUE_MAX
 from image_correction.observation_audit import (
@@ -189,11 +190,40 @@ def test_a_first_reply_with_fewer_boxes_than_one_chunk_is_refused() -> None:
 def test_a_cited_count_above_the_parser_bound_is_refused_by_name() -> None:
     prompt, ledger, plan = plan_for([("entity", "add 1000 cups")], "cups")
     session = PlacementSession(ledger=ledger, plan=plan, limits=READING, original_prompt=prompt)
+    # The bound is on the model's cited value (``count_above_bound``). ``cbebd5be`` / decisions
+    # 630-631 stopped reading the span's numerals, so the value itself must exceed it: the wire
+    # parse refuses it first (next test); a reply that reaches ``record`` with such a value is
+    # refused by name here.
     reply = reading_reply("delta", COUNT_VALUE_MAX, "1000 cups", target="cups", new=1)
-    _run(session, [reply])
+    call = session.next_call()
+    assert call is not None
+    (parsed,) = session.parse(call, reply)
+    above = replace(parsed, reading=replace(parsed.reading, value=COUNT_VALUE_MAX + 1))
+    session.record(call, (above,))
     (decision,) = session.outcome().decisions
     assert decision.code is PlacementCode.REPLY_BOUNDS
     assert str(COUNT_VALUE_MAX) in decision.detail
+
+
+def test_the_wire_parse_refuses_a_cited_count_above_the_parser_bound() -> None:
+    prompt, ledger, plan = plan_for([("entity", "add 1000 cups")], "cups")
+    session = PlacementSession(ledger=ledger, plan=plan, limits=READING, original_prompt=prompt)
+    call = session.next_call()
+    assert call is not None
+    reply = reading_reply("delta", COUNT_VALUE_MAX + 1, "1000 cups", target="cups", new=1)
+    with pytest.raises(ValidationError, match="less than or equal to 999"):
+        session.parse(call, reply)
+
+
+def test_a_cited_count_at_the_parser_bound_is_checked_against_the_boxes() -> None:
+    # Same prompt and span, value 999: inside the bound, so it is not a bound refusal; the box
+    # count decides (1 box for 999 is inconsistent), the job ends in a named refusal.
+    prompt, ledger, plan = plan_for([("entity", "add 1000 cups")], "cups")
+    session = PlacementSession(ledger=ledger, plan=plan, limits=READING, original_prompt=prompt)
+    reply = reading_reply("delta", COUNT_VALUE_MAX, "1000 cups", target="cups", new=1)
+    _run(session, [reply])
+    (decision,) = session.outcome().decisions
+    assert decision.code is PlacementCode.COUNT_INCONSISTENT
 
 
 def test_the_call_bounds_follow_from_the_parser_and_reply_bounds() -> None:

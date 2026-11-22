@@ -68,7 +68,8 @@ def test_an_invalid_language_list_is_refused(value: Any) -> None:
 def test_the_language_list_is_required() -> None:
     raw = guard()
     del raw["supported_languages"]
-    with pytest.raises(ValidationError, match="explicitly"):
+    # ``cbebd5be`` reworded the refusal ("must declare supported_languages"); it still raises.
+    with pytest.raises(ValidationError, match="must declare supported_languages"):
         PlacementSemanticGuardSettings.model_validate(raw)
 
 

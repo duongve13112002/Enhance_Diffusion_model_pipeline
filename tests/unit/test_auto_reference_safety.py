@@ -93,10 +93,20 @@ def test_numeric_characters_are_data_in_every_script(digit: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["", "   ", "\n", "red​hat", "red‮hat", "red\x00hat", "red⠀hat"],
+    ["", "   ", "\n", "red​hat", "red‮hat", "red\x00hat"],
 )
 def test_a_blank_or_invisible_text_is_refused(text: str) -> None:
     assert not free_text_is_safe(text)
+
+
+@pytest.mark.parametrize("text", ["red⠀hat", "⠀", "redㅤhat", "ﾠ"])
+def test_a_blank_glyph_symbol_is_data_for_the_structural_gate(text: str) -> None:
+    # ``eba0ce82`` (audit fix A1, Step 10 "remove the remaining assignment/glyph veto",
+    # ``tasks/R3_AUDIT_FIX_A1_TASK.md:326-331``; decisions 628-630, 589): the gate refuses only
+    # controls, format characters, surrogates and empty text; the braille blank and the Hangul
+    # fillers (category So and Lo) are no longer vetoed by a hardcoded glyph set. What such text
+    # means is Reader 2's reading, covered by the model-text receipt tests.
+    assert free_text_is_safe(text)
 
 
 def test_mixed_scripts_and_compatibility_glyphs_use_the_same_reader_contract() -> None:

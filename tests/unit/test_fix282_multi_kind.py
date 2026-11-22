@@ -164,9 +164,14 @@ def test_a_reading_plan_has_no_kind_cap_below_the_evidence_bound() -> None:
 
 
 def test_one_unbound_kind_places_no_kind() -> None:
-    _, _, _, plan, _ = plan_for(targets={0: "cups", 1: "plate"})
+    # ``cbebd5be`` / decisions 630-631: a label binds by the model's proposal, not by prompt
+    # prose, so "plate" binds; a label that is not a valid label (a control character) is the
+    # unbound kind and the other kind is not placed either.
+    _, _, _, plan, _ = plan_for(targets={0: "cups", 1: "plate\u0000"})
     assert not plan.groups
     assert plan.failures == {0: PlacementCode.NOT_ATTEMPTED, 1: PlacementCode.TARGET_UNBOUND}
+    _, _, _, bound, _ = plan_for(targets={0: "cups", 1: "plate"})
+    assert len(bound.groups) == 2 and not bound.failures
 
 
 def test_kinds_share_one_call_while_their_context_fits() -> None:
@@ -283,14 +288,19 @@ def test_disjoint_kinds_with_their_own_count_phrases_are_accepted_together() -> 
     assert [edit["operation"] for edit in candidate["edits"]] == ["add", "add"]
 
 
-# F1: a digit-free reading stands only when the plan's numeral-bearing spans cover every
-# numeral of the prompt; otherwise every kind is refused.
-def test_a_digit_free_reading_next_to_an_uncovered_numeral_refuses_every_kind() -> None:
+# ``cbebd5be`` / decision 630: ``prompt_numerals_covered`` no longer reads numerals; it checks
+# that every reading has a structurally valid exact-NFC quote. A digit-free quote whose value (2)
+# agrees with the prompt's numeral is accepted for both kinds; a reading without a valid quote is
+# still refused for every kind.
+def test_a_digit_free_reading_next_to_an_uncovered_numeral_is_structurally_accepted() -> None:
     prompt, _, _, plan, _, decisions = decisions_for()
     unquantified = replace(decisions[0], reading=CountReading(CountForm.UNQUANTIFIED, 2, "cups"))
     forged = (unquantified, decisions[1])
     outcome = finalize_placements(plan, forged, MULTI, original_prompt=prompt)
-    assert {item.code for item in outcome.decisions} == {PlacementCode.COUNT_UNESTABLISHED}
+    assert {item.code for item in outcome.decisions} == {None}
+    unquoted = replace(decisions[0], reading=CountReading(CountForm.UNQUANTIFIED, 2, "mugs"))
+    refused = finalize_placements(plan, (unquoted, decisions[1]), MULTI, original_prompt=prompt)
+    assert {item.code for item in refused.decisions} == {PlacementCode.COUNT_UNESTABLISHED}
 
 
 @pytest.mark.parametrize(
@@ -298,27 +308,32 @@ def test_a_digit_free_reading_next_to_an_uncovered_numeral_refuses_every_kind() 
     [
         # The bowl footprint overlaps a cup footprint.
         ({"new_boxes": [[150, 420, 300, 560]]}, PlacementCode.BOXES_OVERLAP),
-        # Both kinds cite one count phrase, so one count would be applied twice.
-        (
-            {
-                "count_form": "delta",
-                "count_value": 2,
-                "count_span": "add 2 cups",
-                "new_boxes": [[600, 600, 700, 700], [800, 800, 900, 900]],
-            },
-            PlacementCode.TARGET_AMBIGUOUS,
-        ),
     ],
 )
 def test_cross_kind_refusal_refuses_every_kind(bowl: dict[str, Any], code: PlacementCode) -> None:
     prompt, _, _, plan, _, decisions = decisions_for((CUPS, {**BOWL, **bowl}))
-    if code is PlacementCode.TARGET_AMBIGUOUS:
-        # The reading binder never checks that the span names the bowl; the cross-kind
-        # check is what catches two kinds reading one phrase.
-        assert decisions[1].code is None
     outcome = finalize_placements(plan, decisions, MULTI, original_prompt=prompt)
     assert not outcome.accepted()
     assert {item.code for item in outcome.decisions} == {code}
+
+
+def test_two_kinds_citing_one_count_phrase_are_no_longer_refused_for_the_span() -> None:
+    # ``cbebd5be`` (audit fix A2; ``tasks/R3_AUDIT_FIX_A2_TASK.md:180``: "numeral parsers and
+    # overlapping-phrase heuristic removed"; decisions 630-631) dropped ``spans_overlap`` from
+    # ``_cross_kind_refusal``: the count is the model's reading of each kind, and the checks that
+    # remain are distinct groups, a bound reading and box overlap. Both kinds are accepted here
+    # (accepted risk under decision 630: the value is the model's reading).
+    bowl = {
+        "count_form": "delta",
+        "count_value": 2,
+        "count_span": "add 2 cups",
+        "new_boxes": [[600, 600, 700, 700], [800, 800, 900, 900]],
+    }
+    prompt, _, _, plan, _, decisions = decisions_for((CUPS, {**BOWL, **bowl}))
+    assert decisions[1].code is None
+    outcome = finalize_placements(plan, decisions, MULTI, original_prompt=prompt)
+    assert len(outcome.accepted()) == 2
+    # The box-overlap refusal of the same plan is unchanged (row above).
 
 
 def test_a_hand_built_duplicate_or_human_multi_kind_plan_is_refused() -> None:
