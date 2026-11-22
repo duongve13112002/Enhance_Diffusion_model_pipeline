@@ -21,8 +21,10 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from image_correction.audit_plan import RequirementKind
 from image_correction.change_kinds import ChangeScope
 from image_correction.requirement_ledger import (
+    _DEPENDENT_KINDS,
     CoverageVerdict,
     ExtractionMethod,
     RequirementLedger,
@@ -35,7 +37,7 @@ from image_correction.text_expectations import (
     TextExpectationPlan,
     plan_text_expectations,
 )
-from tests.unit.test_text_binding import TEXT, body, entry, env
+from tests.unit.test_text_binding import NO_ENTITY, TEXT, body, entry, env
 from tests.unit.test_text_binding import ledger as trusted_ledger
 
 LIMITS: dict[str, Any] = {"max_expected_texts": 8, "max_expected_text_characters": 200}
@@ -60,11 +62,11 @@ def kinds(result: TextExpectationPlan) -> list[tuple[str, str | None]]:
 
 
 def removal(excerpt: str, **extra: Any) -> Any:
-    return entry(excerpt, "negative", TEXT, requested_edit=True, **extra)
+    return entry(excerpt, "negative", TEXT, requested_edit=True, **extra, depends_on=NO_ENTITY)
 
 
 def written(excerpt: str, **extra: Any) -> Any:
-    return entry(excerpt, "identity", TEXT, **extra)
+    return entry(excerpt, "identity", TEXT, **extra, depends_on=NO_ENTITY)
 
 
 # --- derivation per language (decision 515: the old text is absent, the new one present) -------
@@ -131,11 +133,15 @@ def test_the_pieces_of_a_long_text_become_one_expectation(
     assert kinds(result) == [("present", whole)]
 
 
-def test_the_expectation_is_the_prompt_slice_whatever_the_model_wrote() -> None:
+def test_the_expectation_is_the_prompt_slice_and_a_case_folded_quote_binds_nothing() -> None:
     prompt = "Sign says open sesame"
-    result = plan(prompt, [written("OPEN SESAME")])
-    # The excerpt matched case-insensitively; the expected text is the prompt's own spelling.
+    result = plan(prompt, [written("open sesame")])
     assert kinds(result) == [("present", "open sesame")]
+    # Decision 631: the quote is exact NFC text. The old case-insensitive match is gone, so a
+    # differently cased quote is refused (the plan is unavailable, never none and never a pass).
+    folded = plan(prompt, [written("OPEN SESAME")])
+    assert folded.status == "planner_unavailable" and folded.planner == "untrusted"
+    assert folded.expectations == ()
 
 
 def test_inner_quotes_are_recorded_and_kept_literal() -> None:
@@ -172,7 +178,11 @@ def test_an_untrusted_ledger_is_never_none_and_its_text_items_are_not_read() -> 
         original=env(prompt),
         enhanced=None,
         payload=RequirementPlannerPayload.model_validate(
-            body([entry("The sign", "entity"), written("OPEN NOW")])
+            # The model declares its reading incomplete, so the ledger is untrusted (A2).
+            {
+                **body([entry("The sign", "entity"), written("OPEN NOW")], prompt=prompt),
+                "coverage_complete": False,
+            }
         ),
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
@@ -194,37 +204,37 @@ def test_an_untrusted_ledger_is_never_none_and_its_text_items_are_not_read() -> 
         ("A vintage bakery shop", "NHÀ SÁCH"),
     ],
 )
-def test_pre_mortem_9_an_unbound_text_item_is_a_problem_not_none(prompt: str, excerpt: str) -> None:
+def test_pre_mortem_9_an_unbound_text_item_is_unavailable_never_none(
+    prompt: str, excerpt: str
+) -> None:
+    # Measured (.tmp/c09b/measure_text_unbound.py): the reply is refused as a whole (needs_review,
+    # binding_unbound), so the plan is unavailable instead of the old text_planner_unbound problem.
     result = plan(prompt, [entry(prompt.split()[0], "entity"), written(excerpt)])
-    assert result.status == "problems" and result.problems == ("text_planner_unbound",)
-    assert result.expectations == ()
+    assert result.status == "planner_unavailable" and result.planner == "untrusted"
+    assert result.expectations == () and result.problems == ()
 
 
 @pytest.mark.parametrize("kind", ["entity", "attribute", "count", "relation", "event", "global"])
 def test_pre_mortem_11_a_text_tag_on_another_kind_is_invalid(kind: str) -> None:
     prompt = "A blue wooden sign with text SALE"
-    result = plan(prompt, [entry("A blue wooden sign", kind, TEXT), written("SALE")])
+    edges = {"depends_on": NO_ENTITY} if RequirementKind(kind) in _DEPENDENT_KINDS else {}
+    result = plan(prompt, [entry("A blue wooden sign", kind, TEXT, **edges), written("SALE")])
     assert result.status == "problems" and "text_carrier_kind_invalid" in result.problems
 
 
-def test_pre_mortem_6_a_span_that_cuts_a_word_is_a_problem() -> None:
+def test_pre_mortem_6_a_quote_inside_a_longer_word_is_the_models_exact_quote() -> None:
     prompt = "A store with a REOPENED banner"
     value = trusted_ledger(prompt, [written("OPEN")])
-    # The ledger itself already refuses to trust a mid-word cut; the plan stays closed ...
-    assert plan_text_expectations(ledger=value, prompt=prompt, **LIMITS).status == (
-        "planner_unavailable"
-    )
-    # ... and, should a ledger be trusted anyway, the carrier stays closed: since decision 533
-    # the ledger never binds the carrier inside the longer word (the same whole-word rule as
-    # ``on_unit_boundary``, tested in test_text_carriers.py), so the text is counted as unbound.
+    # R3_AUDIT_FIX_A2_TASK.md:46,165-167, decision 631: a unique exact model quote can cut a word.
+    result = plan_text_expectations(ledger=value, prompt=prompt, **LIMITS)
+    assert result.status == "expectations" and result.problems == ()
+    assert kinds(result) == [("present", "OPEN")]
     forced = value.model_copy(update={"coverage_verdict": CoverageVerdict.TRUSTED})
-    result = plan_text_expectations(ledger=forced, prompt=prompt, **LIMITS)
-    assert result.status == "planner_unavailable"
+    assert plan_text_expectations(ledger=forced, prompt=prompt, **LIMITS).status == "expectations"
 
 
-def test_a_trusted_ledger_with_a_carrier_cut_inside_a_word_is_a_span_problem() -> None:
-    # Defence in depth (decision 535, review F1): the resolver never binds such a span any more,
-    # so a hand-built trusted ledger is the only way to reach the ``on_unit_boundary`` check.
+def test_a_trusted_ledger_rejects_a_carrier_that_disagrees_with_its_excerpt() -> None:
+    # The edited raw span matches its source excerpt while the carrier still says "REOPENED".
     prompt = "A store with a REOPENED banner"
     value = trusted_ledger(prompt, [written("REOPENED")])
     (carrier,) = value.requirements
@@ -238,7 +248,7 @@ def test_a_trusted_ledger_with_a_carrier_cut_inside_a_word_is_a_span_problem() -
     result = plan_text_expectations(ledger=forged, prompt=prompt, **LIMITS)
     assert result.status == "problems" and result.problems == ("text_carrier_span_invalid",)
     assert result.expectations == ()
-    # the unmoved ledger is accepted, so the refusal is the cut and nothing else
+    # The original carrier and its source agree and produce an expectation.
     unmoved = plan(prompt, [written("REOPENED")])
     assert unmoved.status == "expectations" and unmoved.problems == ()
 
@@ -279,10 +289,12 @@ def test_a_ledger_of_another_prompt_is_refused() -> None:
 
 
 def test_the_first_problem_is_stable_and_all_are_listed_sorted() -> None:
-    prompt = "A blue sign with text SALE"
-    result = plan(prompt, [entry("A blue sign", "entity", TEXT), written("ZZZ")])
+    prompt = "A blue sign with text OPEN NOW"
+    items = [entry("A blue sign", "entity", TEXT), written("OPEN NOW")]
+    # A request text that is no prompt excerpt adds a second problem next to the kind problem.
+    result = plan(prompt, items, request=("ZZZ",))
     assert result.problems == tuple(sorted(set(result.problems)))
-    assert {"text_carrier_kind_invalid", "text_planner_unbound"} <= set(result.problems)
+    assert "text_carrier_kind_invalid" in result.problems and len(result.problems) == 2
 
 
 # --- pre-mortem 13: replacement where the new text contains the old text ------------------------
@@ -299,21 +311,25 @@ def test_the_first_problem_is_stable_and_all_are_listed_sorted() -> None:
 def test_pre_mortem_13_the_new_text_may_contain_the_old_one(
     prompt: str, old: str, new: str
 ) -> None:
-    result = plan(prompt, [removal(old), written(new)])
-    assert result.status == "expectations" and kinds(result) == [("absent", old), ("present", new)]
+    # R3_AUDIT_FIX_A2_TASK.md:169,187, decision 631: repeated exact quotes need unique evidence.
+    refused = plan(prompt, [removal(old), written(new)])
+    assert refused.status == "planner_unavailable" and refused.planner == "untrusted"
+    assert refused.expectations == ()
+    # The judge itself still tells the two apart, so a request-side plan keeps the guarantee.
+    texts = (TextExpectation("absent", old), TextExpectation("present", new))
     for mode in ("lenient", "strict"):
-        shown = judge_text(result.texts, [reading(new)], mode=mode, min_agreeing_readers=1)
-        left = judge_text(result.texts, [reading(new, old)], mode=mode, min_agreeing_readers=1)
+        shown = judge_text(texts, [reading(new)], mode=mode, min_agreeing_readers=1)
+        left = judge_text(texts, [reading(new, old)], mode=mode, min_agreeing_readers=1)
         assert shown.status == "matched" and left.status == "mismatch"
 
 
 def test_pre_mortem_13_the_old_text_may_contain_the_new_one_too() -> None:
+    # R3_AUDIT_FIX_A2_TASK.md:169,187, decision 631: the shorter quote has two exact locations.
     prompt = 'Change the sign from "OPEN NOW" to "OPEN"'
-    result = plan(prompt, [removal("OPEN NOW"), written("OPEN")])
-    assert result.status == "expectations"
-    assert judge_text(
-        result.texts, [reading("OPEN")], mode="lenient", min_agreeing_readers=1
-    ).verified
+    refused = plan(prompt, [removal("OPEN NOW"), written("OPEN")])
+    assert refused.status == "planner_unavailable" and refused.planner == "untrusted"
+    texts = (TextExpectation("absent", "OPEN NOW"), TextExpectation("present", "OPEN"))
+    assert judge_text(texts, [reading("OPEN")], mode="lenient", min_agreeing_readers=1).verified
 
 
 def reading(*lines: str) -> ReaderReading:
@@ -344,7 +360,10 @@ def test_a_request_text_on_an_untrusted_ledger_is_checked_and_the_planner_is_nam
         order_verdicts=None,
         original=env(prompt),
         enhanced=None,
-        payload=RequirementPlannerPayload.model_validate(body([entry("The sign", "entity")])),
+        payload=RequirementPlannerPayload.model_validate(
+            # The model declares its reading incomplete, so the ledger is untrusted (A2).
+            {**body([entry("The sign", "entity")], prompt=prompt), "coverage_complete": False}
+        ),
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),

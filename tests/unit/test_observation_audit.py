@@ -44,6 +44,7 @@ from image_correction.prompts import PromptFormat, PromptRole, build_prompt_enve
 from image_correction.qwen_client import QwenClient
 from image_correction.requirement_ledger import (
     ExtractionMethod,
+    LedgerStatus,
     RequirementLedger,
     RequirementPlannerPayload,
     ledger_from_planner_payload,
@@ -55,11 +56,12 @@ from image_correction.requirement_reconciliation import (
 from image_correction.vlm_prompts import VlmPromptRenderer
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 from tests.integration.test_qwen_audit_service import request_and_source, response
+from tests.support.planner_payload import model_item, model_ledger
 
 PROMPT = "a red fox, no hat, twilight"
 
 
-def ledger(raw: str = PROMPT) -> RequirementLedger:
+def ledger(raw: str = PROMPT, *, coverage_complete: bool = True) -> RequirementLedger:
     original = build_prompt_envelope(
         prompt_id="original_prompt",
         role=PromptRole.ORIGINAL,
@@ -69,7 +71,7 @@ def ledger(raw: str = PROMPT) -> RequirementLedger:
     payload = RequirementPlannerPayload.model_validate(
         {
             "contract_version": "3",
-            "coverage_complete": True,
+            "coverage_complete": coverage_complete,
             "stage": "requirement_planning",
             "requirements": [
                 {"segment": 0, "kind": "entity", "excerpt": "fox", "atomic": True},
@@ -151,32 +153,16 @@ def test_observation_schema_restates_each_requirement_and_enumerates_legal_answe
 
 
 def test_action_kinds_keep_the_inferred_relation_answers() -> None:
-    original = build_prompt_envelope(
-        prompt_id="original_prompt",
-        role=PromptRole.ORIGINAL,
-        raw_content="a fox jumping",
-        declared_format=PromptFormat.NATURAL_LANGUAGE,
+    prompt = "a fox jumping"
+    # Model-authored v3 items: atomic exact quotes; the event states its one entity participant.
+    trusted = model_ledger(
+        prompt,
+        [
+            model_item(prompt, "a fox", "entity"),
+            model_item(prompt, "fox jumping", "event", depends_on=[0]),
+        ],
     )
-    payload = RequirementPlannerPayload.model_validate(
-        {
-            "contract_version": "2",
-            "stage": "requirement_planning",
-            "requirements": [
-                {"segment": 0, "kind": "entity", "excerpt": "a fox"},
-                {"segment": 0, "kind": "event", "excerpt": "fox jumping"},
-            ],
-        }
-    )
-    trusted = ledger_from_planner_payload(
-        edit_instruction=False,
-        order_verdicts=None,
-        original=original,
-        enhanced=None,
-        payload=payload,
-        extraction_method=ExtractionMethod.LOCAL,
-        provider_id="qwen-requirement-planner",
-        attempts=(),
-    )
+    assert trusted.status is LedgerStatus.COMPLETE
     kinds = {item.text: index for index, item in enumerate(trusted.requirements)}
     schema = observation_schema(trusted)["properties"]
     event_answers = schema[f"r{kinds['fox jumping']}"]["properties"]["answer"]["enum"]
@@ -503,12 +489,31 @@ def test_observation_protocol_requires_a_trusted_ledger_and_known_protocol(
         _service(project_tmp, transport, "free_form")
 
 
+def test_an_item_the_model_does_not_declare_atomic_is_refused_by_the_schema() -> None:
+    prompt = "a fox jumping"
+    # R3_AUDIT_FIX_A2_TASK.md:163-167, decision 630: the model declares atomicity.
+    items = [
+        model_item(prompt, "a fox", "entity"),
+        model_item(prompt, "fox jumping", "event", depends_on=[0]),
+    ]
+    assert observation_schema(model_ledger(prompt, items))["required"] == ["r0", "r1"]
+    items[1]["atomic"] = False
+    refused = model_ledger(prompt, items)
+    assert refused.status is not LedgerStatus.COMPLETE
+    assert [item.code for item in refused.diagnostics] == ["planner_segment_not_atomic"]
+    with pytest.raises(ObservationAuditError, match="requires a complete ledger"):
+        observation_schema(refused)
+
+
 def test_deployed_threshold_refuses_uncovered_prompt_unit() -> None:
     from image_correction.requirement_ledger import CoverageVerdict
 
     complete = ledger()
     assert complete.coverage_verdict is CoverageVerdict.TRUSTED
-    omitted = ledger(PROMPT + ", spoon")
+    # A2: coverage is the model's own claim, never inferred from uncovered words. The model that
+    # leaves "spoon" out says so (coverage_complete false), and only then is the ledger refused.
+    omitted = ledger(PROMPT + ", spoon", coverage_complete=False)
     assert omitted.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
-    with pytest.raises(ObservationAuditError):
+    assert [item.code for item in omitted.diagnostics] == ["planner_segment_uncovered"]
+    with pytest.raises(ObservationAuditError, match="requires a complete ledger"):
         observation_schema(omitted)

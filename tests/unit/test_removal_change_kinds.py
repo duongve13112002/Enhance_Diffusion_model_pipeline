@@ -35,14 +35,8 @@ from image_correction.observation_audit import (
     ObservationVerdict,
     assemble_audit_plan,
 )
-from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
-from image_correction.requirement_ledger import (
-    ExtractionMethod,
-    LedgerStatus,
-    RequirementLedger,
-    RequirementPlannerPayload,
-    ledger_from_planner_payload,
-)
+from image_correction.requirement_ledger import LedgerStatus, RequirementLedger
+from tests.support.planner_payload import model_item, model_ledger
 
 T = ChangeScope.TARGET
 EVERYTHING = frozenset((kind, scope) for kind in ChangeKind for scope in SCOPES_BY_KIND[kind])
@@ -50,44 +44,29 @@ SAT = (RequirementStatus.SATISFIED, ObservationType.VISIBLE)
 WRONG = (RequirementStatus.VIOLATED, ObservationType.VISIBLE)
 ABSENT = (RequirementStatus.SATISFIED, ObservationType.NOT_OBSERVED)
 
-Item = tuple[str, str, str]
+# (excerpt, kind, change_kind) plus, for a dependent kind, the reply positions of its entities.
+Item = tuple[str, str, str] | tuple[str, str, str, tuple[int, ...]]
 
 
 def build(prompt: str, items: list[Item], flagged: tuple[str, ...] = ()) -> RequirementLedger:
-    """A trusted ledger: (excerpt, kind, change_kind) per item, in reply order.
+    """A trusted ledger: one model-authored atomic item per row, in reply order.
 
-    ``flagged`` names the excerpts whose item carries the planner's ``requested_edit`` flag.
+    ``flagged`` names the excerpts whose item carries the planner's ``requested_edit`` flag. A
+    dependent row states its entity positions itself; the builder refuses a row that does not.
     """
 
-    body = {
-        "contract_version": "2",
-        "stage": "requirement_planning",
-        "requirements": [
-            {
-                "segment": 0,
-                "kind": kind,
-                "excerpt": excerpt,
-                "change_kind": change,
-                **({"requested_edit": True} if excerpt in flagged else {}),
-            }
-            for excerpt, kind, change in items
-        ],
-    }
-    result = ledger_from_planner_payload(
-        edit_instruction=False,
-        original=build_prompt_envelope(
-            prompt_id="original_prompt",
-            role=PromptRole.ORIGINAL,
-            raw_content=prompt,
-            declared_format=PromptFormat.NATURAL_LANGUAGE,
-        ),
-        enhanced=None,
-        payload=RequirementPlannerPayload.model_validate(body),
-        extraction_method=ExtractionMethod.LOCAL,
-        provider_id="qwen-requirement-planner",
-        attempts=(),
-        order_verdicts=None,
-    )
+    rows = [
+        model_item(
+            prompt,
+            row[0],
+            row[1],
+            change_kind=row[2],
+            requested_edit=row[0] in flagged,
+            **({"depends_on": row[3]} if len(row) == 4 else {}),
+        )
+        for row in items
+    ]
+    result = model_ledger(prompt, rows)
     assert result.status is LedgerStatus.COMPLETE
     return result
 
@@ -147,7 +126,7 @@ def test_an_affirmative_removal_item_is_authorised_under_its_own_kind(
 ) -> None:
     # The removal request is its own affirmative item; the edit is stamped with its kind and the
     # gate allows it when the ceiling and the request hold that kind at target scope.
-    trusted = build(prompt, [(entity, "entity", "object_add"), (ask, "event", change)])
+    trusted = build(prompt, [(entity, "entity", "object_add"), (ask, "event", change, (0,))])
     allowed = {(ChangeKind(change), T)}
     validated = plan(
         trusted, prompt, {1: remove(target, ask)}, (SAT, WRONG), gate(trusted, allowed, allowed)
@@ -160,7 +139,9 @@ def test_an_affirmative_removal_item_is_authorised_under_its_own_kind(
 def test_a_removal_is_refused_when_the_ceiling_does_not_hold_its_kind(
     prompt: str, entity: str, ask: str, target: str
 ) -> None:
-    trusted = build(prompt, [(entity, "entity", "object_add"), (ask, "event", "object_remove")])
+    trusted = build(
+        prompt, [(entity, "entity", "object_add"), (ask, "event", "object_remove", (0,))]
+    )
     ceiling = EVERYTHING - {(ChangeKind.OBJECT_REMOVE, T)}
     with pytest.raises(ValidationError, match="change_kind_above_ceiling"):
         plan(trusted, prompt, {1: remove(target, ask)}, (SAT, WRONG), gate(trusted, ceiling))
@@ -178,7 +159,9 @@ def test_a_no_x_constraint_bound_to_an_edit_is_still_refused(
     prompt: str, entity: str, constraint: str, target: str, change: str
 ) -> None:
     # Decision 514: a negative item authorises nothing, whatever tag the planner gave it.
-    trusted = build(prompt, [(entity, "entity", "object_add"), (constraint, "negative", change)])
+    trusted = build(
+        prompt, [(entity, "entity", "object_add"), (constraint, "negative", change, (0,))]
+    )
     with pytest.raises(ValidationError, match="change_kind_not_permitted"):
         plan(trusted, prompt, {1: remove(target, "Remove it.")}, (SAT, WRONG), gate(trusted))
 
@@ -198,8 +181,8 @@ def test_an_unrelated_no_x_beside_a_removal_does_not_block_it(
         prompt,
         [
             (entity, "entity", "object_add"),
-            (ask, "event", "object_remove"),
-            (constraint, "negative", "object_remove"),
+            (ask, "event", "object_remove", (0,)),
+            (constraint, "negative", "object_remove", (0,)),
         ],
     )
     validated = plan(trusted, prompt, {1: remove(target, ask)}, (SAT, WRONG, ABSENT), gate(trusted))
@@ -213,8 +196,8 @@ def test_a_removal_and_a_no_x_bound_to_one_edit_are_refused() -> None:
         prompt,
         [
             ("A cat", "entity", "object_add"),
-            ("remove the hat", "event", "object_remove"),
-            ("no hat", "negative", "object_remove"),
+            ("remove the hat", "event", "object_remove", (0,)),
+            ("no hat", "negative", "object_remove", (0,)),
         ],
     )
     pairs = [item.id for item in trusted.requirements[1:]]
@@ -237,7 +220,7 @@ def test_a_counted_removal_binds_the_affirmative_count_requirement(count_kind: s
         prompt,
         [
             ("cups", "entity", "object_add"),
-            ("Two", "count", count_kind),
+            ("Two", "count", count_kind, (0,)),
             ("on a table", "global", "layout"),
         ],
     )

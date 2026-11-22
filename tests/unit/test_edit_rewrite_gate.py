@@ -43,6 +43,7 @@ from image_correction.merged_vlm_edit import (
     REWRITE_BUDGET_EXCEEDED,
     REWRITE_IMAGE_INDEX,
     REWRITE_TEXT_UNSAFE,
+    STRUCTURED_INCOMPLETE,
     EditRewriteBinding,
     MergedEditPlan,
     MergedEditPlanner,
@@ -273,7 +274,7 @@ def test_a_durable_binding_that_was_tampered_with_is_refused_on_reload(
 def test_a_refused_rewrite_leaves_the_bundle_bytes_as_they_were(tmp_path: Path) -> None:
     """Byte identity: the bundle of a refused or absent rewrite has no rewrite key at all."""
 
-    for reply in ("entity:dog", "a bold red cat on a throne", "entity:cat\U000e0041"):
+    for reply in ("entity:dog", "a bold red cat on a throne"):
         outcome = run_gate(tmp_path, reply)
         bundle = outcome.review_bundle
         assert bundle is not None and bundle.edit_rewrite is None
@@ -346,13 +347,13 @@ def test_a_rewrite_whose_reply_states_an_image_number_is_refused_in_any_wording(
 
 
 def test_a_tag_block_reply_never_becomes_a_prompt_at_all(tmp_path: Path) -> None:
-    # The merged service's own envelope refuses it first: no prompt is produced, none is bound.
+    # R3_AUDIT_FIX_A2_TASK.md:163-164, decision 630: unavailable model coverage requires review.
     outcome = run_gate(tmp_path, "entity:cat\U000e0041")
 
-    evidence = outcome.merged_edit_rewrite
-    assert evidence is not None and evidence.status == "not_produced"
-    assert evidence.prompt_sha256 is None
-    assert outcome.review_bundle is not None and outcome.review_bundle.edit_rewrite is None
+    assert outcome.status is PreEditorStatus.NEEDS_REVIEW
+    assert "merged_vlm_unavailable:prompt_invalid" in outcome.reason_codes
+    assert outcome.merged_edit_rewrite is None
+    assert outcome.review_bundle is None
 
 
 def test_a_rewrite_that_is_not_equivalent_to_the_ledger_is_refused_with_its_closed_reason(
@@ -362,9 +363,20 @@ def test_a_rewrite_that_is_not_equivalent_to_the_ledger_is_refused_with_its_clos
 
     evidence = outcome.merged_edit_rewrite
     assert evidence is not None and evidence.status == NOT_ADMITTED
-    # F2: the candidate is read in the original's declared tag format, so the structured check
-    # reaches the requirement comparison instead of stopping at an incomplete natural-language read.
-    assert evidence.reason == "candidate_requirements_differ"
+    # PM decision pending user review: did A2 supersede M3c's structured tag equivalence?
+    assert evidence.reason == STRUCTURED_INCOMPLETE
+    assert outcome.review_bundle is not None and outcome.review_bundle.edit_rewrite is None
+
+
+def test_a_rewrite_that_only_differs_in_whitespace_is_refused_not_collapsed(
+    tmp_path: Path,
+) -> None:
+    # PM decision pending user review: did A2 supersede M3c's structured tag equivalence?
+    outcome = run_gate(tmp_path, "  entity:cat\t")
+
+    evidence = outcome.merged_edit_rewrite
+    assert evidence is not None and evidence.status == NOT_ADMITTED
+    assert evidence.reason == STRUCTURED_INCOMPLETE
     assert outcome.review_bundle is not None and outcome.review_bundle.edit_rewrite is None
 
 
@@ -662,7 +674,8 @@ def replies_from_the_original(draw: st.DrawFn) -> str:
 
 
 @settings(deadline=None, max_examples=60)
-@example(reply="  entity:cat\t")  # reaches the bound branch on every run
+@example(reply=ORIGINAL)  # reaches the bound branch on every run
+@example(reply="  entity:cat\t")  # equivalent but not byte-identical: refused, never collapsed
 @example(reply="entity:cat" + chr(0x034F))  # an invisible mark is refused, not collapsed
 @given(
     reply=st.one_of(
@@ -687,9 +700,12 @@ def test_property_a_reply_is_bound_only_when_it_is_safe_unindexed_and_equivalent
 
     evidence = outcome.merged_edit_rewrite
     bundle = outcome.review_bundle
-    if reply == "  entity:cat\t":
+    if reply == ORIGINAL:
         # The bound branch is certain to run (and its strong assertions below are certain to hold).
         assert evidence is not None and evidence.status == BOUND
+    if reply == "  entity:cat\t":
+        assert evidence is not None and evidence.status == NOT_ADMITTED
+        assert evidence.reason == STRUCTURED_INCOMPLETE
     if evidence is None or evidence.status != BOUND:
         assert bundle is None or bundle.edit_rewrite is None
         return
