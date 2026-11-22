@@ -23,6 +23,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from PIL import Image, PngImagePlugin
 
+from tests.support.c56_policy_fixtures import metric_targets
 from tests.support.tracked_configs import copy_tracked_tree
 
 # Dynamically load script modules from path via importlib.util without modifying sys.path
@@ -101,8 +102,6 @@ def _create_synthetic_environment(tmp_path: Path) -> dict[str, Any]:
             ref_list.append(
                 {
                     "path": str(ref_img_path.relative_to(root_dir)),
-                    "license": "CC0 1.0",
-                    "attribution": "Wikimedia Commons test contributor",
                 }
             )
 
@@ -136,6 +135,7 @@ def _create_synthetic_environment(tmp_path: Path) -> dict[str, Any]:
                 "prompt": f"Test prompt description for {case_id}",
                 "checkable_requirements": reqs,
                 "needs_reference": is_ref,
+                "classes": [],
                 "reference_queries": ["synthetic concept"] if is_ref else [],
                 "preferred_edit_scope": scope,
             }
@@ -284,7 +284,7 @@ def test_generator_offline_assets(tmp_path: Path) -> None:
 def test_generator_reference_cases(tmp_path: Path) -> None:
     """Acceptance test 4: Exactly cases e2e-041..050 contain reference drawers with
 
-    license and attribution.
+    local image paths without credit metadata.
     """
     env = _create_synthetic_environment(tmp_path)
     output_dir = env["root_dir"] / "label_page_refs"
@@ -321,10 +321,9 @@ def test_generator_reference_cases(tmp_path: Path) -> None:
     for c in cases_in_html:
         if c.get("needs_reference") and len(c.get("references", [])) > 0:
             ref_cases_found.add(c["case_id"])
-            # Assert license and attribution exist
+            # The page exposes only the local image reference.
             for r in c["references"]:
-                assert r["license"] == "CC0 1.0"
-                assert "Wikimedia Commons" in r["attribution"]
+                assert set(r) == {"path"}
 
     key = json.loads(
         (output_dir.parent / (output_dir.name + "_keys") / "blinding_key.json").read_text(
@@ -370,6 +369,8 @@ def test_unblind_seed_mismatch_fails(tmp_path: Path) -> None:
             blinding_key_path=key_path,
             prompts_path=env["prompts_file"],
             root_dir=env["root_dir"],
+            confidence_alpha=0.05,
+            metric_targets=metric_targets(),
         )
 
 
@@ -436,6 +437,8 @@ def test_unblind_missing_case_fails(tmp_path: Path) -> None:
             blinding_key_path=key_path,
             prompts_path=env["prompts_file"],
             root_dir=env["root_dir"],
+            confidence_alpha=0.05,
+            metric_targets=metric_targets(),
         )
 
 
@@ -558,13 +561,15 @@ def test_unblind_metric_calculation(tmp_path: Path) -> None:
         output_json_path=out_json,
         output_report_path=out_rep,
         root_dir=env["root_dir"],
+        confidence_alpha=0.05,
+        metric_targets=metric_targets(),
     )
 
     metrics = unblinded_data["metrics"]
     assert metrics["r_usable_e2e"]["k"] == 40
     assert metrics["r_usable_e2e"]["n"] == 50
     assert math.isclose(metrics["r_usable_e2e"]["observed_rate"], 0.80, abs_tol=1e-5)
-    assert math.isclose(metrics["r_usable_e2e"]["cp_lower_bound_95"], 0.684404, abs_tol=1e-4)
+    assert math.isclose(metrics["r_usable_e2e"]["cp_lower_bound"], 0.684404, abs_tol=1e-4)
     assert metrics["r_usable_e2e"]["passed"] is True
     assert "End-to-End Usable Rate" in report_md
 
@@ -658,6 +663,8 @@ def test_unblind_invalid_enum_fails(tmp_path: Path) -> None:
             blinding_key_path=key_path,
             prompts_path=env["prompts_file"],
             root_dir=env["root_dir"],
+            confidence_alpha=0.05,
+            metric_targets=metric_targets(),
         )
 
 
@@ -730,6 +737,8 @@ def test_unblind_csv_export_format(tmp_path: Path) -> None:
         blinding_key_path=key_path,
         prompts_path=env["prompts_file"],
         root_dir=env["root_dir"],
+        confidence_alpha=0.05,
+        metric_targets=metric_targets(),
     )
 
     assert len(unblinded_data["cases"]) == 50
@@ -824,6 +833,8 @@ def test_unblind_requirement_count_mismatch_fails(tmp_path: Path) -> None:
             blinding_key_path=key_path,
             prompts_path=env["prompts_file"],
             root_dir=env["root_dir"],
+            confidence_alpha=0.05,
+            metric_targets=metric_targets(),
         )
 
     # Also test compute_protocol_metrics directly with mismatched unblinded cases
@@ -851,35 +862,37 @@ def test_unblind_requirement_count_mismatch_fails(tmp_path: Path) -> None:
         IncompleteEvaluationError,
         match=re.escape("Case 'e2e-001' generation requirement count mismatch: expected 3, got 2."),
     ):
-        compute_protocol_metrics(unblinded_cases, prompts_data)
+        compute_protocol_metrics(
+            unblinded_cases, prompts_data, confidence_alpha=0.05, metric_targets=metric_targets()
+        )
 
 
 def test_clopper_pearson_validation() -> None:
     """Test parameter validation in clopper_pearson_lower_bound."""
     # n <= 0 raises ValueError
     with pytest.raises(ValueError, match="Sample size n must be positive"):
-        clopper_pearson_lower_bound(k=5, n=0)
+        clopper_pearson_lower_bound(k=5, n=0, alpha=0.05)
 
     with pytest.raises(ValueError, match="Sample size n must be positive"):
-        clopper_pearson_lower_bound(k=5, n=-10)
+        clopper_pearson_lower_bound(k=5, n=-10, alpha=0.05)
 
     # k < 0 raises ValueError
     with pytest.raises(ValueError, match="Successes k must be in range"):
-        clopper_pearson_lower_bound(k=-1, n=50)
+        clopper_pearson_lower_bound(k=-1, n=50, alpha=0.05)
 
     with pytest.raises(ValueError, match="Successes k must be in range"):
-        clopper_pearson_lower_bound(k=-0.25, n=50)
+        clopper_pearson_lower_bound(k=-0.25, n=50, alpha=0.05)
 
     # k > n raises ValueError
     with pytest.raises(ValueError, match="Successes k must be in range"):
-        clopper_pearson_lower_bound(k=51, n=50)
+        clopper_pearson_lower_bound(k=51, n=50, alpha=0.05)
 
     with pytest.raises(ValueError, match="Successes k must be in range"):
-        clopper_pearson_lower_bound(k=50.1, n=50)
+        clopper_pearson_lower_bound(k=50.1, n=50, alpha=0.05)
 
     # k == 0 boundary
-    assert clopper_pearson_lower_bound(k=0, n=50) == 0.0
-    assert clopper_pearson_lower_bound(k=0.0, n=50) == 0.0
+    assert clopper_pearson_lower_bound(k=0, n=50, alpha=0.05) == 0.0
+    assert clopper_pearson_lower_bound(k=0.0, n=50, alpha=0.05) == 0.0
 
     # k == n boundary
     assert math.isclose(
@@ -952,7 +965,9 @@ def _mixed_cases() -> tuple[list[dict], list[dict]]:
 
 def test_mixed_protocol_metrics() -> None:
     cases, prompts = _mixed_cases()
-    metrics = compute_protocol_metrics(cases, prompts)
+    metrics = compute_protocol_metrics(
+        cases, prompts, confidence_alpha=0.05, metric_targets=metric_targets()
+    )
     expected = {
         "m_req_sat": (9.5, 12),
         "r_repair": (2, 3),
@@ -967,12 +982,14 @@ def test_mixed_protocol_metrics() -> None:
         row = metrics[name]
         assert (row["k"], row["n"]) == (k, n)
         assert row["observed_rate"] == pytest.approx(k / n)
-        assert row["cp_lower_bound_95"] == pytest.approx(clopper_pearson_lower_bound(k, n))
+        assert row["cp_lower_bound"] == pytest.approx(clopper_pearson_lower_bound(k, n, alpha=0.05))
         assert "target_cp" not in row
     assert metrics["delta_y"]["observed_rate"] == 0
     assert metrics["delta_y"]["target"] is None
     cases[0]["ratings_corr"]["usable"] = "unusable"
-    metrics = compute_protocol_metrics(cases, prompts)
+    metrics = compute_protocol_metrics(
+        cases, prompts, confidence_alpha=0.05, metric_targets=metric_targets()
+    )
     assert metrics["delta_y"]["observed_rate"] == -0.25
     assert metrics["delta_y"]["passed"] is None
     assert metrics["delta_y"]["status"] == "info"
@@ -990,12 +1007,14 @@ def test_empty_denominators_not_evaluable(population: str) -> None:
     else:
         for c in cases:
             c["ratings_gen"] = _rating(["violated"] * 3)
-    metrics = compute_protocol_metrics(cases, prompts)
+    metrics = compute_protocol_metrics(
+        cases, prompts, confidence_alpha=0.05, metric_targets=metric_targets()
+    )
     zeros = [row for row in metrics.values() if row["n"] == 0]
     assert zeros
     for row in zeros:
         assert row["observed_rate"] is None
-        assert row["cp_lower_bound_95"] is None
+        assert row["cp_lower_bound"] is None
         assert row["passed"] is None
         assert row["status"] == "not_evaluable"
     report = _unblind_mod.generate_markdown_report(metrics, "test", 5, "v2", "now")
@@ -1111,7 +1130,12 @@ def test_page_version_from_key(join_bundle: tuple) -> None:
     path = env["root_dir"] / "ratings.json"
     path.write_text(json.dumps(export), encoding="utf-8")
     data, _ = unblind_and_evaluate(
-        path, env["key_path"], env["prompts_file"], root_dir=env["root_dir"]
+        path,
+        env["key_path"],
+        env["prompts_file"],
+        root_dir=env["root_dir"],
+        confidence_alpha=0.05,
+        metric_targets=metric_targets(),
     )
     assert data["metadata"]["page_version"] == "2.3"
     for version in ("1.0.0", "", None):
@@ -1130,8 +1154,6 @@ def test_page_version_from_key(join_bundle: tuple) -> None:
         "missing_image",
         "empty_ref",
         "missing_ref_flag",
-        "bad_license",
-        "empty_credit",
         "bad_ref_path",
     ],
 )
@@ -1152,10 +1174,6 @@ def test_manifest_refusals(tmp_path: Path, fault: str) -> None:
         cases[40]["reference_images"] = []
         if fault == "empty_ref":
             cases[40]["needs_reference"] = True
-    elif fault == "bad_license":
-        cases[40]["reference_images"][0]["license"] = "unlicensed"
-    elif fault == "empty_credit":
-        cases[40]["reference_images"][0]["attribution"] = " "
     else:
         cases[40]["reference_images"][0]["path"] = ""
     env["manifest_file"].write_text(json.dumps(cases), encoding="utf-8")
@@ -1204,7 +1222,7 @@ def test_html_data_is_safe_literal_text() -> None:
         {
             "prompt": evil,
             "checkable_requirements": [evil],
-            "references": [{"path": "assets/ref.png", "license": "CC0 1.0", "attribution": evil}],
+            "references": [{"path": "assets/ref.png"}],
         }
     ]
     page = _gen_mod.build_html_page(evil, 12, cases)
@@ -1217,7 +1235,7 @@ def test_html_data_is_safe_literal_text() -> None:
     assert "<img src=x" not in page
     assert "innerHTML" not in page
     assert "text.textContent" in page
-    assert "credit.textContent" in page
+    assert "credit.textContent" not in page
 
 
 def test_hotkey_guards_and_focused_row_source() -> None:
@@ -1424,7 +1442,7 @@ def test_unblind_path_overrides_and_refusals(join_bundle: tuple, argument: str) 
     }
     kwargs[argument] = "" if argument == "root_dir" else root.parent / "outside"
     with pytest.raises(_unblind_mod.PathContainmentError):
-        unblind_and_evaluate(**kwargs)
+        unblind_and_evaluate(**kwargs, confidence_alpha=0.05, metric_targets=metric_targets())
     assert not (root / "custom.json").exists()
     assert not (root / "custom.md").exists()
 
@@ -1440,7 +1458,16 @@ def test_unblind_all_path_overrides(join_bundle: tuple) -> None:
     prompts.write_text(env["prompts_file"].read_text(encoding="utf-8"), encoding="utf-8")
     output = root / "override-results.json"
     report = root / "override-report.md"
-    data, text = unblind_and_evaluate(ratings, key, prompts, output, report, root)
+    data, text = unblind_and_evaluate(
+        ratings,
+        key,
+        prompts,
+        output,
+        report,
+        root,
+        confidence_alpha=0.05,
+        metric_targets=metric_targets(),
+    )
     assert json.loads(output.read_text(encoding="utf-8")) == data
     assert report.read_text(encoding="utf-8") == text
 
@@ -1468,7 +1495,9 @@ def test_direct_metrics_validate_all_rows(field: str) -> None:
     cases.append(dict(cases[0]))
     cases[0][field] = _rating(["bad"])
     with pytest.raises(ValidationError, match="Duplicate"):
-        compute_protocol_metrics(cases, prompts)
+        compute_protocol_metrics(
+            cases, prompts, confidence_alpha=0.05, metric_targets=metric_targets()
+        )
 
 
 def test_generator_cli_overrides_and_refusals(tmp_path: Path) -> None:
@@ -1524,6 +1553,7 @@ def test_generator_cli_overrides_and_refusals(tmp_path: Path) -> None:
     }
     # The fresh CLI process names this root as its language data root (tool_config.load_config).
     copy_tracked_tree(_SCRIPTS_DIR.parents[1], root, "configs/languages")
+    (root / "configs").mkdir(parents=True, exist_ok=True)
     (root / "configs/evaluation.yaml").write_text(yaml.safe_dump(raw), encoding="utf-8")
     args += ["--config", "configs/evaluation.yaml"]
     command = [sys.executable, "-X", "faulthandler", "-c", runner, str(_GEN_SCRIPT_PATH)]
@@ -1555,62 +1585,13 @@ def test_generator_cli_overrides_and_refusals(tmp_path: Path) -> None:
         assert "Traceback" not in result.stderr
 
 
-def test_load_config_names_the_language_root_of_a_fresh_process(tmp_path: Path) -> None:
-    """A tool process starts without a language data root; ``load_config`` names its project's."""
-
-    import os
-    import subprocess
-
-    repository = _SCRIPTS_DIR.parents[1]
-    root = tmp_path / "project"
-    copy_tracked_tree(repository, root, "configs/languages")
-    (root / "configs/empty.yaml").write_text("{}\n", encoding="utf-8")
-    probe = (
-        "import pathlib, sys\n"
-        "from image_correction.language_tables import (\n"
-        "    language_data_root, language_data_root_configured)\n"
-        "from scripts.r3_e2e.tool_config import load_config\n"
-        "root = pathlib.Path(sys.argv[1])\n"
-        "assert not language_data_root_configured()\n"
-        "try:\n"
-        "    load_config(root, 'configs/empty.yaml')\n"
-        "except ValueError:\n"
-        "    pass\n"
-        "else:\n"
-        "    raise SystemExit('an empty evaluation config must be refused')\n"
-        "assert language_data_root() == root.resolve(), language_data_root()\n"
-    )
-    process_env = {
-        **os.environ,
-        "PYTHONNOUSERSITE": "1",
-        "PYTHONDONTWRITEBYTECODE": "1",
-        "PYTHONPATH": os.pathsep.join((str(repository / "src"), str(repository))),
-        "TEMP": str(tmp_path),
-        "TMP": str(tmp_path),
-    }
-    result = subprocess.run(
-        [sys.executable, "-c", probe, str(root)],
-        cwd=repository,
-        env=process_env,
-        text=True,
-        capture_output=True,
-        timeout=60,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-
-
-def test_load_config_never_replaces_a_configured_language_root(tmp_path: Path) -> None:
-    from image_correction.language_tables import language_data_root
+def test_an_empty_evaluation_config_is_refused(tmp_path: Path) -> None:
     from scripts.r3_e2e.tool_config import load_config
 
-    configured = language_data_root()
-    bare = tmp_path / "bare"
-    (bare / "configs").mkdir(parents=True)
-    (bare / "configs/empty.yaml").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs/empty.yaml").write_text("{}\n", encoding="utf-8")
     with pytest.raises(ValueError):
-        load_config(bare, "configs/empty.yaml")
-    assert language_data_root() == configured
+        load_config(tmp_path, "configs/empty.yaml")
 
 
 def test_output_targets_are_create_only(join_bundle: tuple) -> None:
@@ -1622,12 +1603,26 @@ def test_output_targets_are_create_only(join_bundle: tuple) -> None:
     target.write_text("keep", encoding="utf-8")
     with pytest.raises(ValidationError, match="overwrite"):
         unblind_and_evaluate(
-            ratings, env["key_path"], env["prompts_file"], target, root / "report.md", root
+            ratings,
+            env["key_path"],
+            env["prompts_file"],
+            target,
+            root / "report.md",
+            root,
+            confidence_alpha=0.05,
+            metric_targets=metric_targets(),
         )
     assert target.read_text(encoding="utf-8") == "keep"
     with pytest.raises(ValidationError, match="overwrite"):
         unblind_and_evaluate(
-            ratings, env["key_path"], env["prompts_file"], root / "same", root / "same", root
+            ratings,
+            env["key_path"],
+            env["prompts_file"],
+            root / "same",
+            root / "same",
+            root,
+            confidence_alpha=0.05,
+            metric_targets=metric_targets(),
         )
 
 

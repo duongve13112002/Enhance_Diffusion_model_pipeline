@@ -7,7 +7,6 @@ real code. Nothing here is live inference or a measured latency.
 
 from __future__ import annotations
 
-import json
 import math
 import time
 from dataclasses import replace
@@ -20,7 +19,6 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 import image_correction.generation_pipeline as pipeline_module
-import tests.unit.generation_acceptance_doubles as acceptance_doubles
 from image_correction.audit_plan import RequirementKind
 from image_correction.config import GenerationCountReseedSettings, GenerationPipelineSettings
 from image_correction.count_observation import CountDirection
@@ -37,6 +35,7 @@ from image_correction.generation_pipeline import (
     PlanOutcome,
 )
 from image_correction.image_generation import MAX_CANDIDATES_PER_JOB
+from image_correction.language_fields import CountReading
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.visual_verifier import VisualVerifierCall
 from tests.support.tracked_configs import tracked_configs
@@ -60,7 +59,7 @@ from tests.unit.generation_pipeline_doubles import (
 ACTOR = "actor-1"
 # The count job runs on a planner ledger that binds its COUNT to the ENTITY (invariant I3); a
 # structured-tags count is never bound, so its reading is untyped (``UNBOUND_TAGS``).
-FUR = "horses with black fur"
+FUR = "r1"
 UNBOUND_TAGS = "entity:horse, count:2 horses"
 RESEED = {
     "enabled": True,
@@ -111,7 +110,15 @@ def count_miss(below: int) -> ScriptedTransport:
             if key != "other" and "counted" in prop["properties"]
         ]
         answers = dict.fromkeys(counted, MISSING) if _index(call) < below else {}
-        return observation_reply(call, answers)
+        shown = 3 if _index(call) < below else 2
+        return observation_reply(
+            call,
+            answers,
+            counts={
+                key: {"requested_form": "exactly", "requested_number": 2, "counted": shown}
+                for key in counted
+            },
+        )
 
     return ScriptedTransport(per_call=per_call)
 
@@ -128,7 +135,9 @@ async def run(
     # The reseed loop is under test: a satisfied count stands on the verifier's status
     # (enforcement verifier_status, decision 317(1)) unless the caller passes a gate.
     stages.count_gate = kw.pop("count_gate", VERIFIER_STATUS_GATE)
-    prompt, ledger = kw.pop("source", None) or count_ledger()
+    prompt, ledger = kw.pop("source", None) or count_ledger(
+        readings={1: CountReading("total", 2, None, "single", False, "horses")}, tags=("en",)
+    )
     stages.plan_override = PlanOutcome(ledger, None, "qwen", "qwen-planner")
     service, _, _ = make_service(tmp_path, stages, settings=settings, **kw.pop("service", {}))
     job, created = await service.submit(
@@ -193,7 +202,10 @@ async def test_count_only_shortfall_reseeds_and_passes_on_its_own_verdict(
 
 @pytest.mark.asyncio
 async def test_a_non_count_miss_never_reseeds(tmp_path: Path) -> None:
-    transport = ScriptedTransport({FUR: MISSING})
+    transport = ScriptedTransport(
+        {FUR: MISSING},
+        counts={"r0": {"requested_form": "exactly", "requested_number": 2, "counted": 2}},
+    )
     job, stages = await run(tmp_path, reseed_settings(), transport)
     assert len(_accepted(stages)) == 1
     assert job.state is not GenerationJobState.COMPLETED
@@ -260,11 +272,21 @@ def count_miss_or_doubt() -> ScriptedTransport:
             if key != "other" and "counted" in prop["properties"]
         ]
         if _index(call) % 2 == 0:
-            return observation_reply(call, dict.fromkeys(counted, MISSING))
-        reply = json.loads(observation_reply(call))
-        for key in counted:
-            reply[key]["counted"] += 1
-        return json.dumps(reply)
+            return observation_reply(
+                call,
+                dict.fromkeys(counted, MISSING),
+                counts={
+                    key: {"requested_form": "exactly", "requested_number": 2, "counted": 3}
+                    for key in counted
+                },
+            )
+        return observation_reply(
+            call,
+            counts={
+                key: {"requested_form": "exactly", "requested_number": 2, "counted": 3}
+                for key in counted
+            },
+        )
 
     return ScriptedTransport(per_call=per_call)
 
@@ -468,7 +490,7 @@ def test_a_planned_round_is_inside_the_range_and_disjoint(
 
 
 Source = tuple[str, RequirementLedger]
-# A bound count outside the total-count grammar (a location tail): its reading is untyped.
+# A deliberately absent model reading remains untyped regardless of its wording.
 LOCATED = ("Two horses on grass.", (("entity", "horses"), ("count", "Two horses on grass")))
 
 
@@ -476,12 +498,21 @@ def _verdict(
     source: Source,
     statuses: dict[str, str],
     *,
+    observed: int,
     caps: tuple[str, ...] = (),
     gate: GenerationCountGate = VERIFIER_STATUS_GATE,
 ) -> Any:
     prompt, ledger = source
     candidate = generation_candidate(0, "red")
-    report = make_report(ledger, candidate, original_prompt=prompt, statuses=statuses)
+    report = make_report(
+        ledger,
+        candidate,
+        original_prompt=prompt,
+        statuses=statuses,
+        counts={
+            _key(source): {"requested_form": "exactly", "requested_number": 2, "counted": observed}
+        },
+    )
     return judge_candidate(
         job_id=JOB_ID,
         candidate=candidate,
@@ -497,48 +528,45 @@ def _key(source: Source, kind: RequirementKind = RequirementKind.COUNT) -> str:
     return f"r{index}"
 
 
-def _shortfall(source: Source, statuses: dict[str, str], **kw: Any) -> bool:
-    verdict = _verdict(source, statuses, **kw)
+def _shortfall(source: Source, statuses: dict[str, str], *, observed: int, **kw: Any) -> bool:
+    verdict = _verdict(source, statuses, observed=observed, **kw)
     return count_shortfall_only(rank_candidates([verdict], identity_metric="off"))
 
 
 def _untyped() -> list[Source]:
-    return [tags_ledger(UNBOUND_TAGS), count_ledger(LOCATED[0], LOCATED[1])]
+    return [
+        tags_ledger(UNBOUND_TAGS),
+        count_ledger(LOCATED[0], LOCATED[1], readings=None, tags=("en",)),
+    ]
 
 
 def test_a_typed_count_miss_alone_is_a_count_shortfall() -> None:
-    source = count_ledger()
-    assert _shortfall(source, {_key(source): MISSING})
+    source = count_ledger(
+        readings={1: CountReading("total", 2, None, "single", False, "horses")}, tags=("en",)
+    )
+    assert _shortfall(source, {_key(source): MISSING}, observed=3)
 
 
 def test_a_pass_or_another_miss_is_not_a_count_shortfall() -> None:
-    source = count_ledger()
-    assert not _shortfall(source, {})
+    source = count_ledger(
+        readings={1: CountReading("total", 2, None, "single", False, "horses")}, tags=("en",)
+    )
+    assert not _shortfall(source, {}, observed=2)
     fur = {_key(source): MISSING, _key(source, RequirementKind.ATTRIBUTE): MISSING}
-    assert not _shortfall(source, fur)
+    assert not _shortfall(source, fur, observed=3)
 
 
 def test_an_untyped_count_miss_is_not_a_count_shortfall() -> None:
-    # A tags count is never bound to its entity, and a bound count with a location tail is
-    # outside the total-count grammar: neither reading is typed (I3), so neither reseeds.
+    # Neither fixture supplies model count fields, so neither may reseed.
     for source in _untyped():
-        assert not _shortfall(source, {_key(source): MISSING})
+        assert not _shortfall(source, {_key(source): MISSING}, observed=3)
 
 
-def test_an_untyped_surplus_is_not_a_count_shortfall(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_untyped_surplus_is_not_a_count_shortfall() -> None:
     # Labelled double: the reader states "exactly 2, counted 3" for an untyped item, so the
     # application records a surplus that no application reading of the requirement backs.
-    monkeypatch.setattr(
-        acceptance_doubles,
-        "count_reading",
-        lambda _text, _answer: {
-            "requested_form": "exactly",
-            "requested_number": 2,
-            "counted": 3,
-        },
-    )
     for source in _untyped():
-        verdict = _verdict(source, {_key(source): MISSING})
+        verdict = _verdict(source, {_key(source): MISSING}, observed=3)
         assert verdict.verification is not None
         counts = [item.count for item in verdict.verification.payload.checks if item.count]
         assert [(c.typed, c.direction) for c in counts] == [(False, CountDirection.SURPLUS)]
@@ -547,18 +575,22 @@ def test_an_untyped_surplus_is_not_a_count_shortfall(monkeypatch: pytest.MonkeyP
 
 def test_a_count_miss_of_an_unlisted_verifier_is_not_a_count_shortfall() -> None:
     # Decision 537: a reseed is decided on a trusted, listed report only.
-    source = count_ledger()
+    source = count_ledger(
+        readings={1: CountReading("total", 2, None, "single", False, "horses")}, tags=("en",)
+    )
     unlisted = GenerationCountGate(
         enforcement="verifier_status", route="vlm", attesting_providers=("claude",)
     )
-    verdict = _verdict(source, {_key(source): MISSING}, gate=unlisted)
+    verdict = _verdict(source, {_key(source): MISSING}, observed=3, gate=unlisted)
     assert verdict.verifier_listed is False
     assert not count_shortfall_only(rank_candidates([verdict], identity_metric="off"))
 
 
 def test_a_capped_count_miss_is_not_a_count_shortfall() -> None:
-    source = count_ledger()
-    assert not _shortfall(source, {_key(source): MISSING}, caps=("n_incomplete",))
+    source = count_ledger(
+        readings={1: CountReading("total", 2, None, "single", False, "horses")}, tags=("en",)
+    )
+    assert not _shortfall(source, {_key(source): MISSING}, observed=3, caps=("n_incomplete",))
 
 
 def test_count_shortfall_only_refuses_another_type() -> None:

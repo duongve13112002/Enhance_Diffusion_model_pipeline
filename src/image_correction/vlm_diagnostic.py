@@ -46,7 +46,7 @@ from image_correction.config import (
     VLM_DIAGNOSTIC_STAGES,
     VlmDiagnosticSettings,
 )
-from image_correction.count_observation import application_change
+from image_correction.count_observation import change_of
 from image_correction.gemini_call_ledger import (
     GeminiBudgetExhaustedError,
     GeminiCallLedger,
@@ -58,6 +58,7 @@ from image_correction.gemini_client_pin import pinned_gemini_client_from_options
 from image_correction.gemini_flash_lite_planner import GEMINI_PLANNER_RUNTIME_REVISION
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
+from image_correction.language_fields import ledger_count_readings
 from image_correction.observation_audit import (
     OBSERVATION_AUDIT_OBSERVE_REVISION,
     parse_observations,
@@ -1568,9 +1569,6 @@ def planner_stage(
     invocation: RequirementPlanningInvocation,
     *,
     include_source_image: bool,
-    max_atomic_excerpt_units: int,
-    min_blocking_uncovered_run_units: int,
-    max_uncovered_unit_fraction: float,
 ) -> tuple[VlmStageRequest, Callable[[DiagnosticArm], StageValidator]]:
     """Render the production planner prompt (normal attempt) and its shared validator."""
 
@@ -1579,7 +1577,7 @@ def planner_stage(
         attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
         include_source_image=include_source_image,
-        max_atomic_excerpt_units=max_atomic_excerpt_units,
+        language_fields=False,
     )
     source = require_prompt_source_image(invocation, prompt)
     images = (
@@ -1615,7 +1613,6 @@ def planner_stage(
             _bound, issues = resolve_planner_payload(
                 invocation.original_prompt,
                 parsed,
-                max_atomic_excerpt_units=max_atomic_excerpt_units,
             )
             ledger = ledger_from_planner_payload(
                 original=invocation.original_prompt,
@@ -1624,11 +1621,9 @@ def planner_stage(
                 extraction_method=method,
                 provider_id=provider_id,
                 attempts=(),
-                max_atomic_excerpt_units=max_atomic_excerpt_units,
-                min_blocking_uncovered_run_units=min_blocking_uncovered_run_units,
-                max_uncovered_unit_fraction=max_uncovered_unit_fraction,
                 # T-LEDGER-FOLD: a diagnostic case carries no job kind; the fold stays off.
                 edit_instruction=False,
+                order_verdicts=None,
             )
             return PlannerStageValue(
                 ledger=ledger,
@@ -1707,7 +1702,7 @@ def verification_stage(
         item.id: item.text for item in ledger.requirements if item.kind is RequirementKind.ENTITY
     }
     # A COUNT item is bound by id to the ENTITY items it depends on (I3), never by its text,
-    # and also reads the SOURCE count when its text names a change against SOURCE (302c).
+    # and reads SOURCE only when a checked model field states a relative change (302c).
     count_entities = {
         item.id: tuple(entity_texts[target] for target in item.depends_on)
         for item in ledger.requirements
@@ -1715,11 +1710,18 @@ def verification_stage(
         and item.depends_on
         and all(target in entity_texts for target in item.depends_on)
     }
+    readings = ledger_count_readings(ledger)
     count_sources = frozenset(
         item.id
         for item in ledger.requirements
         if item.id in count_entities
-        and application_change(item.text, count_entities[item.id]) is not None
+        and change_of(
+            item.text,
+            count_entities[item.id],
+            fields=item.id in readings,
+            reading=readings.get(item.id),
+        )
+        is not None
     )
     goals = tuple(preservation_goals)
     rows = tuple((text, True, kinds[identifier]) for identifier, text in requirements)
@@ -1779,6 +1781,7 @@ def verification_stage(
             ),
             preservation_goals=tuple((identifier, text, True) for identifier, text in preservation),
             count_entities=count_entities,
+            count_readings=readings,
             count_sources=count_sources,
         )
         return VerificationPayload.validate_payload(assembled, context=context)
@@ -1903,15 +1906,12 @@ def case_planning_invocation(
     )
 
 
-def structured_case_ledger(
-    invocation: RequirementPlanningInvocation, *, max_atomic_excerpt_units: int
-) -> RequirementLedger:
-    """Return the application-only ledger; a complete one needs no planner call."""
+def structured_case_ledger(invocation: RequirementPlanningInvocation) -> RequirementLedger:
+    """Retain application structure without granting model-reading authority."""
 
     return build_structured_requirement_ledger(
         invocation.original_prompt,
         invocation.enhanced_prompt,
-        max_atomic_excerpt_units=max_atomic_excerpt_units,
     )
 
 

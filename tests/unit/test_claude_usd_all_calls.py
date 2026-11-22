@@ -214,7 +214,7 @@ def test_the_call_caps_are_checked_before_the_credit_and_stay_distinct(
         tmp_path,
         Clock(at(10)),
         max_successful_calls=1,
-        role_limits={"planner": 1, "audit": 1, "verification": 1},
+        role_limits={"planner": 1, "audit": 1, "verification": 1, "reader": 0},
     )
     slot = evaluate(store, budget, "only")
     settle_evaluation(store, slot, input_tokens=500_000, output_tokens=500_000)

@@ -27,7 +27,6 @@ from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import ROOT, DummySecretLoader, FakeClient, FakeFactory, paths
 from tests.unit.merged_vlm_service_doubles import (
     TARGET,
-    ConceptSourceDouble,
     TransportDouble,
     oracle,
 )
@@ -41,6 +40,12 @@ OVERLAY = ROOT / "configs/overlays/claude-merged-escalation.example.yaml"
 CONCEPTS_OVERLAY = ROOT / "configs/overlays/merged-concepts.example.yaml"
 ROUTE_A_OVERLAY = ROOT / "configs/overlays/route-a-generation.example.yaml"
 PLANNER_EFFORT_OVERLAY = ROOT / "configs/overlays/planner-effort-ab.example.yaml"
+FOLD_CHECK_OVERLAY = ROOT / "configs/overlays/haiku-planner-fold-check.example.yaml"
+LMF_OVERLAYS = (
+    ROOT / "configs/overlays/haiku-planner-lmf1.example.yaml",
+    ROOT / "configs/overlays/haiku-planner-lmf2.example.yaml",
+    ROOT / "configs/overlays/haiku-planner-lmf3.example.yaml",
+)
 H200_RETRIEVAL_SECONDS = 20.0
 
 
@@ -48,10 +53,6 @@ def overlaid(profile_name: str, *, with_concepts: bool = True) -> dict[str, Any]
     base = yaml.safe_load((ROOT / f"configs/{profile_name}.yaml").read_text(encoding="utf-8"))
     if with_concepts:
         base = merged(base, yaml.safe_load(CONCEPTS_OVERLAY.read_text(encoding="utf-8")))
-        if profile_name == "linux-h200":
-            # The overlay carries the 8 GB retrieval deadline (150 s); the H200 profile's planning
-            # deadline is tighter, so its operator applies the H200 proposal named in the overlay.
-            base["merged_vlm"]["concepts"]["retrieval_seconds"] = H200_RETRIEVAL_SECONDS
     return merged(base, yaml.safe_load(OVERLAY.read_text(encoding="utf-8")))
 
 
@@ -97,8 +98,10 @@ def test_every_committed_profile_with_a_claude_block_declares_the_role_off() -> 
             # so it carries no role switch at all (and therefore never turns this role on).
             assert set(block["escalation"]) == {"budget"}
             continue
-        if path == PLANNER_EFFORT_OVERLAY:
-            # A fragment applied onto the evaluation profile (T-PLANNER-EFFORT, decision 540): it
+        if path in {PLANNER_EFFORT_OVERLAY, FOLD_CHECK_OVERLAY, *LMF_OVERLAYS}:
+            # A fragment applied onto the evaluation profile (T-PLANNER-EFFORT, decision 540;
+            # the T-FOLD-ADOPT Haiku-planner overlay, decision 570, and the T-LANG-MODEL-FIRST
+            # experiment overlays, decision 563, are the same shape): it
             # switches the whole escalation off and declares no escalation roles, so the merged
             # role can neither be on nor be silently inherited as on from it.
             assert block["escalation"] == {"enabled": False}
@@ -112,18 +115,14 @@ def test_the_overlay_is_a_fragment_not_a_profile() -> None:
     raw = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))
 
     assert "schema_version" not in raw and "profile" not in raw
-    assert set(raw) == {"policy", "verification", "merged_vlm", "claude"}
+    assert set(raw) == {"policy", "verification", "merged_vlm", "claude", "qualification"}
 
 
 @pytest.mark.parametrize("name", ["dev", "linux-h200"])
-def test_the_overlay_alone_is_refused_without_the_concepts_block(name: str) -> None:
-    # The overlay turns the merged step on but owns no concept endpoint: it is applied together
-    # with merged-concepts.example.yaml, and the concept-side rule pins that pairing.
+def test_the_overlay_enables_model_first_planning_without_a_concept_client(name: str) -> None:
     raw = overlaid(name, with_concepts=False)
-    assert raw["merged_vlm"]["mode"] == "on" and raw["merged_vlm"]["concepts"] is None
-
-    with pytest.raises(ValidationError, match=r"merged_vlm\.concepts is required when mode is on"):
-        RuntimeSettings.model_validate(raw)
+    assert raw["merged_vlm"]["mode"] == "on" and "concepts" not in raw["merged_vlm"]
+    assert RuntimeSettings.model_validate(raw).merged_vlm.mode == "on"
 
 
 # ----------------------------------------------------------------------------- refusals
@@ -134,7 +133,6 @@ def test_the_role_without_the_merged_step_is_refused_at_load() -> None:
     raw = overlaid("dev")
     raw["merged_vlm"]["mode"] = "off"
     # The concept rule demands a null block when the step is off; it must not mask this refusal.
-    raw["merged_vlm"]["concepts"] = None
 
     with pytest.raises(ValidationError, match=r"merged_vlm requires merged_vlm\.mode on"):
         RuntimeSettings.model_validate(raw)
@@ -262,7 +260,6 @@ def compose(root: Path, raw: dict[str, Any]) -> Any:
         resolved,
         qwen_client_context=_unused_qwen_context,
         qwen_planner_client_context=_unused_async_qwen_context,
-        merged_concept_source=ConceptSourceDouble(),
         merged_target=TARGET,
         merged_transport=TransportDouble(default=oracle({})),
         claude_client_factory=factory,
@@ -295,9 +292,6 @@ def test_the_role_switch_decides_whether_the_merged_service_has_a_route(
 def test_a_committed_profile_with_the_merged_step_on_composes_no_route(project_tmp: Path) -> None:
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     raw["merged_vlm"]["mode"] = "on"
-    raw["merged_vlm"]["concepts"] = yaml.safe_load(CONCEPTS_OVERLAY.read_text(encoding="utf-8"))[
-        "merged_vlm"
-    ]["concepts"]
     runtime = compose(project_tmp / "committed", raw)
     try:
         assert runtime.merged_service is not None and runtime.merged_service.escalation is None

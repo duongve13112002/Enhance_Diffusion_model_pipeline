@@ -17,7 +17,6 @@ from image_correction.audit_service import QwenAuditExecutionReceipt
 from image_correction.config import (
     PlacementPlanningSettings,
     PlacementSemanticGuardSettings,
-    SemanticHypernymRelation,
 )
 from image_correction.contracts import CorrectionRequest, ImageSize
 from image_correction.correction_gate import PreEditorOutcome, PreEditorStatus
@@ -57,11 +56,9 @@ from tests.unit.number_forms import ordinal_words
 
 CPU_RESPONSE = b'{"label":"CPU synthetic Qwen response"}'
 CPU_RESPONSE_SHA = hashlib.sha256(CPU_RESPONSE).hexdigest()
-# Test-only guard: a small veto table that relates neither fixture target.
+# Test-only qualification tags; semantic conflict is stated by the model double.
 TEST_GUARD = PlacementSemanticGuardSettings(
     supported_languages=("en",),
-    veto_hypernyms=(SemanticHypernymRelation(term="animal", covers=("dog", "cat")),),
-    veto_synonyms=(("sofa", "couch"),),
 )
 
 
@@ -78,9 +75,6 @@ def placement_fixture(
     ordinal: int = 2,
     text: str | None = None,
     target: str | None = None,
-    schema_version: Literal["placement-proposal-v1", "placement-proposal-v2"] = (
-        "placement-proposal-v2"
-    ),
 ) -> PlacementFixture:
     """Use C02/C05 requirement texts or a synthetic A3 hat; all evidence is CPU doubles.
 
@@ -128,9 +122,17 @@ def placement_fixture(
         edits = {0: fixture.add(target), 1: fixture.add(target)}
         boxes = [[100, 100, 200, 200], [400, 100, 500, 200], [700, 100, 800, 200]]
     visible = ordinal - 1 if case == "ORD" else 0
+    count_form, count_value, count_span = {
+        "A3": ("unquantified", 1, items[0][1]),
+        "ORD": ("ordinal", ordinal, items[0][1]),
+        "C02": ("unquantified", 1, "a coherent balcony"),
+        "C05": ("unquantified", 3, "three children"),
+    }[case]
     reply_payload = {
         "object": target,
-        "required_total": len(boxes) + visible,
+        "count_form": count_form,
+        "count_value": count_value,
+        "count_span": count_span,
         "visible_count": visible,
         "existing_boxes": [[i * 80, 0, i * 80 + 70, 70] for i in range(visible)],
         "scene_objects": [],
@@ -150,13 +152,13 @@ def placement_fixture(
     )
     (group,) = groups.groups
     parsed = parse_placement_reply(ledger, group, limits, reply_payload)
-    decision = validate_placement(ledger, group, parsed, limits)
+    decision = validate_placement(ledger, group, parsed, limits, original_prompt=prompt)
     assert decision.code is None
     candidate = assemble_audit_plan(
         ledger=ledger,
         verdicts=verdicts,
         proposals=edits,
-        placements=finalize_placements(groups, (decision,), limits),
+        placements=finalize_placements(groups, (decision,), limits, original_prompt=prompt),
     )
     evidence = PendingPlacementEvidence.from_execution(
         PlacementProposalEvidence(verdicts, edits, (reply_payload,), candidate)
@@ -218,7 +220,7 @@ def placement_fixture(
     # on revalidation; the automatic path reads only the stored evidence, hence the double.
     build = PlacementProposal.model_construct if case == "ORD" else PlacementProposal
     proposal = build(
-        schema_version=schema_version,
+        schema_version="placement-proposal-v3",
         proposal_id="placement-proposal",
         parent_job_id=request.request_id,
         parent_actor_id="placement-actor",
@@ -245,13 +247,12 @@ def placement_fixture(
                 not in {
                     "semantic_vetoes",
                     "ordinal_requests",
-                    "count_reading",
-                    "max_context_bytes",
+                    "automatic",
                     "planning_budget_seconds",
                 }
             },
         ),
-        semantic_guard=TEST_GUARD if schema_version == "placement-proposal-v2" else None,
+        semantic_guard=TEST_GUARD,
         config_sha256="a" * 64,
         implementation_sha256=placement_implementation_sha256(),
         service_id="sdxl",
@@ -308,6 +309,8 @@ def persist_placement_fixture(
         tmp_path / "artifacts",
         CorrectionStoreLimits(
             busy_timeout_ms=1000,
+            handoff_max_attempts=3,
+            handoff_retry_backoff_seconds=0.05,
             max_transaction_records=3,
             max_recovery_jobs=10,
             retention_seconds=0,
@@ -392,15 +395,15 @@ def valid_attestation(proposal: PlacementProposal, **changes: object) -> dict[st
     It stands in for a reviewer's judgment in CPU tests only; it is not quality evidence.
     """
     reply = proposal.evidence.reply_payload
-    visible = reply["visible_count"]
-    assert isinstance(visible, int)
+    visible, new_boxes = reply["visible_count"], reply["new_boxes"]
+    assert isinstance(visible, int) and isinstance(new_boxes, list)
     attestation: dict[str, object] = {
         "schema_version": SOURCE_ATTESTATION_SCHEMA,
         "proposal_id": proposal.proposal_id,
         "proposal_sha256": proposal_sha256(proposal),
         "prompt_language": "en",
         "count_policy": COUNT_POLICY_ID,
-        "required_total": reply["required_total"],
+        "required_total": visible + len(new_boxes),
         "clause_verdicts": [
             {
                 "clause_id": clause.clause_id,

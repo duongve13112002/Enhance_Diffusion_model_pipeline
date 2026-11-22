@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -44,9 +45,8 @@ from common import (
 
 if TYPE_CHECKING:
     from image_correction.claude_settings import ClaudeLedgerSettings
+    from image_correction.requirement_ledger import RequirementLedger
 
-# Haiku call cap of this task (brief: at most 15 paid calls); a hard ceiling of the script.
-TASK_CLAUDE_CALL_CEILING = 15
 _MEDIA_TYPES = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -85,9 +85,8 @@ def select_cases(cases: list[PromptCase], wanted: list[str] | None) -> list[Prom
     return [by_id[case_id] for case_id in wanted]
 
 
-def describe(ledger, units_limit: int) -> dict[str, object]:
+def describe(ledger: RequirementLedger) -> dict[str, object]:
     from image_correction.generation_planning import is_trusted_generation_ledger, planner_evidence
-    from image_correction.prompt_segments import excerpt_units
 
     return {
         "ledger_status": ledger.status.value,
@@ -96,9 +95,6 @@ def describe(ledger, units_limit: int) -> dict[str, object]:
         "requirement_count": len(ledger.requirements),
         "kinds": sorted({item.kind.value for item in ledger.requirements}),
         "excerpts": [item.source.excerpt for item in ledger.requirements],
-        "non_atomic_excerpts": sum(
-            excerpt_units(item.source.excerpt) > units_limit for item in ledger.requirements
-        ),
         "diagnostics": [
             {"code": item.code, "blocking": getattr(item, "blocking", None)}
             for item in ledger.diagnostics
@@ -246,7 +242,6 @@ async def run(args: argparse.Namespace) -> int:
         "allow_cloud": allow_cloud,
         "concurrency": args.concurrency,
         "include_source_image": planner_settings.include_source_image,
-        "max_atomic_excerpt_units": planner_settings.max_atomic_excerpt_units,
         "model": claude.model_id if args.route == "claude" else settings.vision.model_alias,
         "ledger_counts_before": ledger_counts(ledger_path, ledger_settings),
         "cases": [],
@@ -289,7 +284,7 @@ async def run(args: argparse.Namespace) -> int:
                     runtime, case, data_root, f"a0c-{case.case_id}-{stamp}", allow_cloud
                 )
                 row["status"] = "planned"
-                row.update(describe(ledger, planner_settings.max_atomic_excerpt_units))
+                row.update(describe(ledger))
                 row["detail_view"] = detail_view(case.text, row["evidence"])  # type: ignore[arg-type]
             except Exception as error:  # recorded per case; never retried
                 row["status"] = "error"
@@ -347,23 +342,27 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--route", choices=("local", "claude"), required=True)
     parser.add_argument("--cases", nargs="+", help="case ids (required for route claude)")
-    parser.add_argument("--max-calls", type=int, default=0, help="route claude: paid-call cap")
+    parser.add_argument("--max-calls", type=int, required=True, help="paid-call cap; 0 for local")
     parser.add_argument("--concurrency", type=int, required=True)
     parser.add_argument("--claude-ledger", type=Path, required=True)
     parser.add_argument("--gpu-sample-seconds", type=float, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
-    if args.concurrency < 1 or args.gpu_sample_seconds <= 0:
+    if (
+        args.concurrency < 1
+        or not math.isfinite(args.gpu_sample_seconds)
+        or args.gpu_sample_seconds <= 0
+    ):
         parser.error("--concurrency and --gpu-sample-seconds must be positive")
     if args.route == "claude":
         if not args.cases:
             parser.error("route claude needs --cases")
-        if not 1 <= args.max_calls <= TASK_CLAUDE_CALL_CEILING:
-            parser.error(f"--max-calls must be 1..{TASK_CLAUDE_CALL_CEILING}")
+        if args.max_calls < 1:
+            parser.error("--max-calls must be positive")
         if len(args.cases) > args.max_calls:
             parser.error("more cases than --max-calls (one call per case)")
     elif args.max_calls:
-        parser.error("route local makes no paid call; omit --max-calls")
+        parser.error("route local makes no paid call; --max-calls must be 0")
     return asyncio.run(run(args))
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import platform
 import sys
@@ -70,11 +71,17 @@ class _ResourceMonitor:
         pid: int,
         gpu_ids: tuple[int, ...],
         *,
-        cadence_seconds: float = 0.2,
+        cadence_seconds: float,
         owned_process_ids: Callable[[], tuple[int, ...]] = lambda: (),
     ) -> None:
-        if not 0.1 <= cadence_seconds <= 0.25:
-            raise ValueError("resource monitor cadence must be in [0.1, 0.25] seconds")
+        # The cadence is a caller value (command argument): finite and positive, no source cap.
+        if (
+            isinstance(cadence_seconds, bool)
+            or not isinstance(cadence_seconds, (int, float))
+            or not math.isfinite(cadence_seconds)
+            or cadence_seconds <= 0
+        ):
+            raise ValueError("resource monitor cadence must be a finite positive number")
         self._pid = pid
         self._gpu_ids = gpu_ids
         self._cadence_seconds = cadence_seconds
@@ -111,6 +118,10 @@ class _ResourceMonitor:
             return tuple(self._samples)
 
     @property
+    def cadence_seconds(self) -> float:
+        return self._cadence_seconds
+
+    @property
     def stopped(self) -> bool:
         return self._started and not self._thread.is_alive()
 
@@ -132,7 +143,11 @@ def sam3_smoke_cases() -> tuple[Sam3SmokeCase, ...]:
         Sam3SmokeCase(
             "red_ceramic_mug_text",
             "mugs-edge-multi.png",
-            SamQuery(query_id="red-mug-text", text="red ceramic mug"),
+            SamQuery(
+                query_id="red-mug-text",
+                text="red ceramic mug",
+                max_candidates=32,
+            ),
             "detected",
         ),
         Sam3SmokeCase(
@@ -142,6 +157,7 @@ def sam3_smoke_cases() -> tuple[Sam3SmokeCase, ...]:
                 query_id="left-saucepan-positive-box",
                 boxes=(left_saucepan_box,),
                 box_labels=(1,),
+                max_candidates=32,
             ),
             "detected",
         ),
@@ -153,25 +169,39 @@ def sam3_smoke_cases() -> tuple[Sam3SmokeCase, ...]:
                 text="cooking pot",
                 boxes=(oven_handle_negative_box,),
                 box_labels=(0,),
+                max_candidates=32,
             ),
             "detected",
         ),
         Sam3SmokeCase(
             "red_ceramic_mug_multi_instance",
             "mugs-edge-multi.png",
-            SamQuery(query_id="red-mug-multi", text="red ceramic mug", selection="all"),
+            SamQuery(
+                query_id="red-mug-multi",
+                text="red ceramic mug",
+                selection="all",
+                max_candidates=32,
+            ),
             "multiple_detected",
         ),
         Sam3SmokeCase(
             "car_absent_meadow",
             "meadow-negative.png",
-            SamQuery(query_id="car-absent", text="car"),
+            SamQuery(
+                query_id="car-absent",
+                text="car",
+                max_candidates=32,
+            ),
             "not_detected",
         ),
         Sam3SmokeCase(
             "orange_cat_occlusion",
             "cat-occlusion.png",
-            SamQuery(query_id="orange-cat-occlusion", text="orange cat"),
+            SamQuery(
+                query_id="orange-cat-occlusion",
+                text="orange cat",
+                max_candidates=32,
+            ),
             "detected",
         ),
     )
@@ -182,6 +212,7 @@ def run_sam3_live_smoke(
     *,
     fixture_directory: str | Path,
     output_directory: str | Path,
+    resource_cadence_seconds: float,
     service_factory: Callable[[object], Sam3SmokeService] = sam3_service_from_settings,
 ) -> Sam3LiveSmokeResult:
     """Run declared fixture cases, then prove compatible concurrent service work."""
@@ -227,6 +258,7 @@ def run_sam3_live_smoke(
     monitor = _ResourceMonitor(
         os.getpid(),
         _gpu_ids(segmentation),
+        cadence_seconds=resource_cadence_seconds,
         owned_process_ids=owned_process_ids,
     )
     summaries: list[dict[str, object]] = []
@@ -363,7 +395,7 @@ def run_sam3_live_smoke(
         "compute_lifecycle": lifecycle,
         "service_stopped": service_stopped,
         "resource_monitor": {
-            "cadence_seconds": 0.2,
+            "cadence_seconds": monitor.cadence_seconds,
             "sample_count": len(monitor.samples),
             "thread_exited": monitor.stopped,
         },
@@ -571,7 +603,7 @@ def _failure_payload(
         "total_wall_seconds": round(time.monotonic() - total_started, 6),
         "concurrent_pair_seconds": concurrent_pair_seconds,
         "resource_monitor": {
-            "cadence_seconds": 0.2,
+            "cadence_seconds": monitor.cadence_seconds,
             "sample_count": len(monitor.samples),
             "thread_exited": monitor.stopped,
         },

@@ -6,9 +6,41 @@ import pytest
 
 from image_correction.wp8_evaluation import WP8EvaluationError, debit_for_row, record_phase
 from image_correction.wp8_live import run_support_preview_phase
+from image_correction.wp8_live_io import InfrastructureStopError
+from image_correction.wp8_residency import RESIDENCY_CAP_EXCEEDED
+from tests.support.residency import unit_free_reservation
 from tests.unit.test_wp8_evaluation import wp8_root  # noqa: F401
-from tests.unit.test_wp8_live import C03, fork_row, live, phase_names
+from tests.unit.test_wp8_live import C03, fork_row, hold_residue, live, phase_names
 from tests.unit.test_wp8_live_runtime import Child, Launcher, Readiness
+
+
+def test_support_preview_at_the_residency_cap_stops_before_the_job(
+    wp8_root,  # noqa: F811
+    monkeypatch,
+):
+    import image_correction.wp8_live as module
+
+    env = live(wp8_root)
+    fork_row(env, C03)
+    # fork_row already froze a preview; drop it so the phase reaches its heavy section.
+    env.run.store.path(f"support-previews/{C03}.json").unlink()
+    # Labelled test double: the fixture plan has no `existing` region, so force the owned SAM
+    # listener the preview starts for such a plan.
+    real_specs = module._support_preview_specs
+    monkeypatch.setattr(
+        module,
+        "_support_preview_specs",
+        lambda run, profile, *, existing: real_specs(run, profile, existing=True),
+    )
+    hold_residue(env)
+    env.log.clear()
+    begun = phase_names(env.run).count("job-begin")
+    with pytest.raises(InfrastructureStopError) as refused:
+        run_support_preview_phase(env.run, env.ctx, env.inputs)
+    assert refused.value.reason_code == RESIDENCY_CAP_EXCEEDED
+    assert env.log == [] and phase_names(env.run).count("job-begin") == begun
+    assert debit_for_row(env.run, C03) is None
+    assert env.ctx.residency.reservation_count() == 1
 
 
 def test_preview_rerun_is_integrity_checked_idempotent_and_pre_debit(wp8_root):  # noqa: F811
@@ -62,7 +94,13 @@ def test_owned_sam_preview_lifecycle_closes_five_sessions_and_failure(wp8_root):
     ready = Readiness({specs[0].readiness_base_url + "/health": [200] * 6})
     for _ in range(5):
         with owned_services(
-            env.ctx.launcher, env.ctx.ports, env.run.settings.resources, env.ctx.clock, specs, ready
+            env.ctx.launcher,
+            env.ctx.ports,
+            env.run.settings.resources,
+            env.ctx.clock,
+            specs,
+            ready,
+            reservation=unit_free_reservation(specs),
         ):
             pass
     assert len([line for line in env.log if line.startswith("stop:sam3-serve:")]) == 5
@@ -78,6 +116,7 @@ def test_owned_sam_preview_lifecycle_closes_five_sessions_and_failure(wp8_root):
             env.ctx.clock,
             specs,
             ready,
+            reservation=unit_free_reservation(specs),
         ),
     ):
         pass

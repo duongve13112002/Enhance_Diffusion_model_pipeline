@@ -1,5 +1,41 @@
 schema_version: "0.5"
 profile: r1_flux_reference_evaluation_example
+qualification:
+  vram_return_tolerance_mib: 64
+  empty_mask_max_mae: 12.0
+  outside_mask_max_mae: 12.0
+  edit_region_min_mae: 0.5
+  fixture_plan:
+    max_concurrent_rounds: 8
+    minimum_fraction_floor: 0.5
+    minimum_ab_margin_floor: 0.2
+    partial_margin_divisor: 4
+    overflow_reference_side: 16
+    geometry_probe_multiples: [[1, 1], [1, 2]]
+    non_multiple_probe_shortfall_pixels: 1
+    uniform_probe_fill: [128, 128, 128]
+    cap_probe_fill: [96, 128, 160]
+    invalid_geometry_divisor: 2
+    reference_case_id: images-edit-reference-case
+    allowed_transfers: [color, lighting, material]
+    do_not_transfer: [identity, new objects, source layout]
+    preservation_text: Keep every part of the source outside the edited area unchanged.
+    subject: reference object
+    role_description: An operator reference image that supplies appearance cues.
+    region_description: The area the operator prompt edits.
+    reference_variants:
+      - label: mirror
+        transpose: FLIP_LEFT_RIGHT
+        role_description: Test-owned mirror derivation of the source supplies cues.
+        subject: mirror source derivation
+      - label: flip
+        transpose: FLIP_TOP_BOTTOM
+        role_description: Test-owned flip derivation of the source supplies cues.
+        subject: flip source derivation
+      - label: rotate
+        transpose: ROTATE_180
+        role_description: Test-owned rotate derivation of the source supplies cues.
+        subject: rotate source derivation
 verification:
   provider_id: local
   attesting_providers: [local]
@@ -7,6 +43,9 @@ verification:
   protocol: observation_first_v1
   timeout_seconds: 120.0
   independence_scope: trust_all
+  max_response_bytes: 1048576
+  max_prompt_bytes: 294912
+  max_images: 66
 service_profile: null
 scaling:
   max_replicas: 1
@@ -32,6 +71,9 @@ model_setup:
   hf_token_file: ./.secrets/huggingface.token
   bootstrap_stale_lock_seconds: 3600.0
   bootstrap_lock_timeout_seconds: 30.0
+  bootstrap_lock_poll_seconds: 0.1
+  bootstrap_max_extracted_bytes: 4294967296
+  release_download_timeout_seconds: 600.0
 vision:
   provider: openai_compatible
   protocol: openai_chat_completions
@@ -240,6 +282,7 @@ editor:
   # references downscaled to 1248x832 (1,048,576-pixel cap), 5,988 MiB board peak.
   openai_images_routes:
     flux2-klein-images-edit:
+      reference_manifest_required: false
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
       endpoint_route: /images/edits
@@ -314,6 +357,7 @@ editor:
       capability_evidence_path: ./runs/r2-d76-g1/20260928-093818/flux-images-edit-reference/images-edit-capability.json
       capability_evidence_sha256: "32a2aaabf514ee343c84a19cf5af459d5404ee09e7ec7710514744ef04d5ffeb"
   gemini:
+    reference_manifest_required: false
     enabled: true
     trust_env: false
     model: gemini-3.1-flash-lite-image
@@ -330,6 +374,7 @@ editor:
     request_timeout_seconds: 180.0
     transport_retries: 0
   local: &sdxl_editor
+    reference_manifest_required: false
     backend: sdxl_inpainting
     model_package_id: null
     model_family: null
@@ -396,12 +441,14 @@ editor:
     # none, so the pipeline keeps zero negative embeddings; off in every profile.
     negative_prompt: null
     max_queue_depth: 16
+    concurrency_mode: micro_batch
     max_batch_size: 2
     max_concurrent_requests: 2
     # R2 WP12-B1: served HTTP arrival gaps measured 0-46 ms (15.6 ms Windows clock tick); 10 ms batched 1 of 6 rounds.
     batch_window_milliseconds: 100
     request_deadline_seconds: 300.0
     worker_startup_timeout_seconds: 180.0
+    worker_memory_poll_seconds: 0.2
     worker_shutdown_seconds: 5.0
     worker_kill_seconds: 5.0
     worker_max_frame_bytes: 134217728
@@ -451,6 +498,8 @@ editor:
   local_services:
     sdxl: *sdxl_editor
     flux2-klein:
+      negative_prompt: null
+      reference_manifest_required: true
       backend: flux2_klein_native_mask
       flux_global_edit:
         guidance_scale: 1.0
@@ -594,6 +643,7 @@ editor:
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       max_queue_depth: 16
+      concurrency_mode: micro_batch
       max_batch_size: 2
       max_concurrent_requests: 2
       # R2 WP12-B2b: 100 ms, from the B2 dev FLUX served arrival gaps (31, 16 and 15 ms
@@ -603,6 +653,7 @@ editor:
       batch_window_milliseconds: 100
       request_deadline_seconds: 300.0
       worker_startup_timeout_seconds: 180.0
+      worker_memory_poll_seconds: 0.2
       worker_shutdown_seconds: 5.0
       worker_kill_seconds: 5.0
       worker_max_frame_bytes: 268435456
@@ -650,6 +701,7 @@ editor:
         concurrency_evidence_sha256: 5e566fbfd6770b8c3b030822f70f844c4a285bafe75e40bcac1a2a51a7338735
   services:
     sdxl:
+      verify_with_diagnostic_support: false
       protocol: project_editor_v1
       backend: sdxl_inpainting
       model_id: sdxl-inpaint-0.1
@@ -662,6 +714,7 @@ editor:
       evaluation_only: false
       resource_domain: gpu-0-editors
     flux2-klein:
+      verify_with_diagnostic_support: false
       protocol: project_editor_v1
       backend: flux2_klein_native_mask
       model_id: flux2-klein-4b-distilled-native-mask-gguf-v1
@@ -682,6 +735,7 @@ editor:
         teardown_timeout_seconds: 30.0
       resource_domain: gpu-0-editors
     flux2-klein-images-edit:
+      verify_with_diagnostic_support: true
       protocol: openai_images_edit
       backend: external
       model_id: flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m
@@ -706,6 +760,36 @@ requirement_planner:
     enabled: false
     directory: ./runs/audit-failure-capture
     max_bytes: 262144
+  # Second key of the edit-fragment fold (T-FOLD-RISKS, decision 562); see configs/dev.yaml.
+  edit_fold_check:
+    mode: "off"
+    timeout_seconds: 60.0
+  # T-LANG-MODEL-FIRST (decisions 576/577): model-structured language fields of the planner
+  # reply; off = wire-v7 / prompt V22. required needs a listed, reported identity for authority.
+  language_fields:
+    mode: "off"  # off | required; quote off (YAML reads bare off as false)
+    max_quote_characters: 64
+    authority: []
+    reviewed_second_reader:
+      mode: "off"  # off | judge
+      role: audit  # VLM stage whose configured provider and model are the second reader
+      provider_id: local  # local | claude | gemini: the provider that answers
+      require_different_model: false  # true refuses a reader that is a planner model
+      timeout_seconds: 30.0
+    image_reader:
+      mode: "off"  # off | judge
+      role: audit  # VLM stage whose configured model and provider read the image number
+      provider_id: local  # local | claude | gemini: the provider that answers
+      require_different_model: false  # true refuses a reader that is a planner model
+      timeout_seconds: 30.0
+      max_calls: 1
+    model_text_reader:
+      mode: "off"
+      role: audit
+      provider_id: local
+      require_different_model: false
+      timeout_seconds: 30.0
+      max_calls: 1
   sqlite_driver: pysqlite3
   sqlite_minimum_version: 3.51.3
   sqlite_accepted_risk: null
@@ -717,9 +801,6 @@ requirement_planner:
   cleanup_timeout_seconds: 25.0
   max_response_bytes: 1048576
   include_source_image: false
-  max_atomic_excerpt_units: 4
-  min_blocking_uncovered_run_units: 1
-  max_uncovered_unit_fraction: 0.34
   audit_protocol: observation_first_v1
   gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
   gemini_ledger_busy_timeout_ms: 5000
@@ -861,12 +942,20 @@ knowledge:
     server_header_enabled: false
   index:
     snapshot_path: ./data/knowledge/index/current.sqlite3
+    transfer_reader:
+      mode: 'off'
+      role: audit
+      provider_id: local
+      require_different_model: false
+      timeout_seconds: 30.0
+      max_calls: 1
+      max_envelope_bytes: 1048576
     build_timeout_seconds: 1800.0
     lexical_backend: sqlite_fts5
     # Indexed text form (N076): canonical_json_v1 is the current whole-payload JSON; semantic_text_v2
     # is the allowlist projection. Changing it needs an index rebuild; a mismatched index is refused.
     text_projection: canonical_json_v1
-    # Lexical form (R3-KB-IMPORT): unicode61_v1 is the legacy single FTS5 column; exact_folded_vi_v1
+    # Lexical form (R3-KB-IMPORT): unicode61_v1 is the legacy single FTS5 column; exact_folded_unicode_v2
     # adds a diacritic-folded column. The BM25 weights name exactly the form's columns.
     lexical_form: unicode61_v1
     lexical_column_weights: {exact: 1.0}
@@ -1023,6 +1112,10 @@ count_verification:
   sam:
     max_count: 127
     timeout_seconds: 300.0
+    verbatim_languages: [en]  # claims wholly in these tags are sent as written (SAM takes English)
+    concept_timeout_seconds: 30.0  # the English-concept call: SAM takes English only (G2j)
+    concept_provider_id: local  # local | claude | gemini
+    concept_max_calls_per_job: null  # null = unlimited (decision 457)
 correction:
   # Decision 378: a job with no trusted plan may still try one best-effort editor call.
   # Declared in every profile; takes effect with R3-ALWAYS-IMAGE B3b-2.
@@ -1111,6 +1204,8 @@ correction:
     planning_timeout_seconds: 240.0
     reference_timeout_seconds: 120.0
     support_timeout_seconds: 300.0
+    auto_reference_retention_interval_seconds: null
+    sam_max_candidates: 32
     # Decision 282c: covers support + max_edit_rounds x editor deadline + cleanup.
     candidate_timeout_seconds: 1400.0
     cleanup_timeout_seconds: 20.0
@@ -1141,6 +1236,7 @@ correction:
     fallback_service_ids: []
   technical_verification:
     flux2-klein-images-edit:
+      preservation_metric: null
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
       # R-172 (decision 203a): the native_only FLUX.2 Klein route records its
@@ -1163,6 +1259,7 @@ correction:
       max_feather_pixel_passes: null
       candidate_color_metadata: null
       restore_resample: null
+      source_resample: null
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite. WP12-B2b QA
       # P3-5: a route with reference_max_pixels refuses a composite max_resolution.
@@ -1194,6 +1291,9 @@ correction:
     max_identity_reference_images: 2
     judge_provider_id: local
     judge_max_calls_per_job: null  # gemini reference_judge calls per job; null = unlimited (window ledger still caps)
+    negation_judgement:  # clause proof: ledger = planner item polarity, vlm = one VLM call
+      mode: ledger
+      timeout_seconds: null
     # Plan synthesis (attempt 2, T1): a present-but-wrong keyword without a planned
     # edit gets one system-composed edit of this operation. Absent-object ADD
     # synthesis stays off until the A5 evaluation compares it on and off (user
@@ -1270,4 +1370,3 @@ merged_vlm:
   # Cap on the whole edit rewrite check (two VLM calls) under structured_then_vlm; unmeasured, M5 sets it.
   edit_check_timeout_seconds: 15.0
   reply_excerpt_bytes: 512  # redacted reply excerpt kept with the code of a refused equivalence reply; 0 keeps the code only
-  concepts: null

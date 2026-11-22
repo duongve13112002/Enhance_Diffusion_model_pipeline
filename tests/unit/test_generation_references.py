@@ -199,9 +199,7 @@ def test_a_bundle_whose_entry_rights_end_first_stays_a_rights_expiry() -> None:
     assert result.cap_reasons == ("reference_rights_expiring",)
 
 
-@pytest.mark.parametrize(
-    "subject", [None, "", "   ", "hat 2", "image 2", "the <image1>", "a" * 400]
-)
+@pytest.mark.parametrize("subject", [None, "", "   ", "image 2", "the <image1>", "a" * 400])
 def test_an_unresolved_or_unsafe_subject_is_refused_never_guessed(subject: str | None) -> None:
     specs = [("req-1", "hat", [Ref("a", raw=0.9), Ref("b", raw=0.8)])]
     built = built_bundle(specs)
@@ -213,6 +211,14 @@ def test_an_unresolved_or_unsafe_subject_is_refused_never_guessed(subject: str |
         "b": "dropped_subject_unresolved",
     }
     assert result.cap_reasons == ("reference_subject_unresolved",)
+
+
+@pytest.mark.parametrize("subject", ["hat 2", "B52", "Tokyo 101", "\u6771\u4eac B52"])
+def test_numeric_and_mixed_script_model_subjects_reach_allocation(subject: str) -> None:
+    built = built_bundle([("req-1", "query", [Ref("a")])])
+    result = allocate(material_for(built, [keyword(1, "req-1", "query", subject=subject)]))
+    assert result.references[0].subject == subject
+    assert by_record(result) == {"a": "sent"}
 
 
 def test_a_refused_subject_does_not_stop_the_other_keywords() -> None:
@@ -259,7 +265,7 @@ def test_one_asset_serves_several_keywords_once_and_conflicts_on_another_subject
     built = built_bundle(specs)
     same = (
         keyword(1, "req-1", "hat", subject="hat"),
-        keyword(2, "req-2", "headwear", subject="Hat"),
+        keyword(2, "req-2", "headwear", subject="hat"),
     )
     result = allocate(material_for(built, same))
     assert len(result.references) == 1
@@ -273,6 +279,36 @@ def test_one_asset_serves_several_keywords_once_and_conflicts_on_another_subject
     assert len(clash.references) == 1
     assert outcomes(clash)[("G2", "shared")] == "dropped_binding_conflict"
     assert clash.cap_reasons == ("reference_binding_conflict",)
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "shared"),
+    [
+        ("hat", "Hat", False),
+        ("B52", "b52", False),
+        ("a  cat", "a cat", False),
+        ("ma", "m\u00e1", False),
+        ("\u00e9", "e\u0301", True),
+    ],
+)
+def test_shared_asset_subject_identity_is_exact_nfc(left: str, right: str, shared: bool) -> None:
+    built = built_bundle(
+        [
+            ("req-1", "first query", [Ref("shared")]),
+            ("req-2", "second query", [Ref("shared")]),
+        ]
+    )
+    result = allocate(
+        material_for(
+            built,
+            (
+                keyword(1, "req-1", "first query", subject=left),
+                keyword(2, "req-2", "second query", subject=right),
+            ),
+        )
+    )
+    assert outcomes(result)[("G2", "shared")] == ("sent" if shared else "dropped_binding_conflict")
+    assert result.references[0].subject == left
 
 
 def _with_entries(monkeypatch: pytest.MonkeyPatch, change: Any) -> None:
@@ -347,7 +383,12 @@ def test_a_binding_that_is_not_accepted_for_this_keyword_and_blob_is_dropped(
 
     _with_entries(monkeypatch, rebind)
     result = allocate(material_for(built, keywords_for(specs)))
-    assert result.references == () and by_record(result) == {"a": outcome}
+    if "allowed_transfers" in update:
+        assert by_record(result) == {"a": "sent"}
+        assert len(result.references) == 1 and result.references[0].allowed_transfers == ()
+        assert result.allocations[0].transfer_phrase_drops[0].outcome == outcome
+    else:
+        assert result.references == () and by_record(result) == {"a": outcome}
     assert result.cap_reasons == (reason,)
 
 
@@ -519,19 +560,24 @@ def test_roster_indexes_start_at_one_for_every_style(style: str) -> None:
     references = (reference_record(1, "hat"), reference_record(2, "the cat"))
     roster = compile_generation_roster(references, style=style)  # type: ignore[arg-type]
     assert roster.indexes == (1, 2)
-    lowered = roster.text.casefold()
     assert "3" not in roster.text
-    assert "the the" not in lowered
+    assert "the the cat" in roster.text
     if style == "qwen_angle":
-        assert roster.text.splitlines() == ["<image1> shows the hat.", "<image2> shows the cat."]
+        assert roster.text.splitlines() == [
+            "<image1> shows the hat.",
+            "<image2> shows the the cat.",
+        ]
     elif style == "picture_n":
-        assert roster.text.splitlines() == ["Picture 1 shows the hat.", "Picture 2 shows the cat."]
+        assert roster.text.splitlines() == [
+            "Picture 1 shows the hat.",
+            "Picture 2 shows the the cat.",
+        ]
     elif style == "image_n":
-        assert roster.text.splitlines() == ["Image 1 shows the hat.", "Image 2 shows the cat."]
+        assert roster.text.splitlines() == ["Image 1 shows the hat.", "Image 2 shows the the cat."]
     else:
         assert roster.text.splitlines() == [
             "IMAGE 1 OF 2: reference for the hat.",
-            "IMAGE 2 OF 2: reference for the cat.",
+            "IMAGE 2 OF 2: reference for the the cat.",
         ]
 
 

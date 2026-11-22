@@ -35,6 +35,7 @@ from image_correction.knowledge_index import (
     build_and_activate_knowledge_index,
     finalize_knowledge_index_build,
     prepare_knowledge_index_build,
+    stamp_prepared_knowledge_index,
 )
 from image_correction.knowledge_production import (
     ConcreteKnowledgeProductionService,
@@ -86,6 +87,7 @@ from tests.unit.test_knowledge_index import (
     _wait_until_ready,
     _write,
 )
+from tests.unit.test_model_text_reader import ScriptedReader, reader
 
 
 def _facts(
@@ -388,6 +390,8 @@ def test_real_corpus_text_excludes_rights_source_asset_and_provenance_fields(
             max_records=32,
             evaluated_at=NOW,
             requirement_context_resolver=None,
+            transfer_reader=reader(ScriptedReader()),
+            transfer_allow_cloud=False,
         )
         assert len(embedding.requests[0].texts) == 1
         texts[form] = embedding.requests[0].texts[0]
@@ -453,7 +457,12 @@ async def test_production_build_embeds_the_configured_form_and_restart_restores_
     _write(store, _corpus())
     embedding = _ProductionEmbedding()
     service = ConcreteKnowledgeProductionService(
-        store=store, runtime=runtime, embeddings=embedding, now=lambda: NOW
+        store=store,
+        runtime=runtime,
+        embeddings=embedding,
+        now=lambda: NOW,
+        transfer_reader_policy=reader(ScriptedReader()).store_policy(allow_cloud=False),
+        transfer_reader_factory=lambda: reader(ScriptedReader()),
     )
     await service.start_index_build(actor_id="curator-1", idempotency_key="build-form")
     ready = await _wait_until_ready(service)
@@ -466,7 +475,12 @@ async def test_production_build_embeds_the_configured_form_and_restart_restores_
     assert service._active.snapshot.descriptor.text_projection == form
     await service.close()
     restored = ConcreteKnowledgeProductionService(
-        store=store, runtime=runtime, embeddings=_ProductionEmbedding(), now=lambda: NOW
+        store=store,
+        runtime=runtime,
+        embeddings=_ProductionEmbedding(),
+        now=lambda: NOW,
+        transfer_reader_policy=reader(ScriptedReader()).store_policy(allow_cloud=False),
+        transfer_reader_factory=lambda: reader(ScriptedReader()),
     )
     assert restored._active is not None
     assert restored._active.snapshot.descriptor.text_projection == form
@@ -491,7 +505,12 @@ async def test_build_refuses_an_evidence_document_over_the_embedding_input_bound
     _write(store, _corpus())
     embedding = _ProductionEmbedding()
     service = ConcreteKnowledgeProductionService(
-        store=store, runtime=runtime, embeddings=embedding, now=lambda: NOW
+        store=store,
+        runtime=runtime,
+        embeddings=embedding,
+        now=lambda: NOW,
+        transfer_reader_policy=reader(ScriptedReader()).store_policy(allow_cloud=False),
+        transfer_reader_factory=lambda: reader(ScriptedReader()),
     )
     await service.start_index_build(actor_id="curator-1", idempotency_key="build-oversize")
     status = await _wait_until_ready(service)
@@ -517,7 +536,12 @@ async def test_restart_refuses_an_index_built_under_another_projection(
     )
     _write(store, _corpus())
     service = ConcreteKnowledgeProductionService(
-        store=store, runtime=runtime, embeddings=_ProductionEmbedding(), now=lambda: NOW
+        store=store,
+        runtime=runtime,
+        embeddings=_ProductionEmbedding(),
+        now=lambda: NOW,
+        transfer_reader_policy=reader(ScriptedReader()).store_policy(allow_cloud=False),
+        transfer_reader_factory=lambda: reader(ScriptedReader()),
     )
     await service.start_index_build(actor_id="curator-1", idempotency_key="build-mismatch")
     ready = await _wait_until_ready(service)
@@ -531,6 +555,8 @@ async def test_restart_refuses_an_index_built_under_another_projection(
             runtime=_runtime_with(project_root, project_tmp, configured),
             embeddings=_ProductionEmbedding(),
             now=lambda: NOW,
+            transfer_reader_policy=reader(ScriptedReader()).store_policy(allow_cloud=False),
+            transfer_reader_factory=lambda: reader(ScriptedReader()),
         )
     message = str(refusal.value)
     assert f"built as {built}" in message
@@ -549,7 +575,12 @@ async def test_a_v1_persisted_manifest_is_refused_not_migrated(
     )
     _write(store, _corpus())
     service = ConcreteKnowledgeProductionService(
-        store=store, runtime=runtime, embeddings=_ProductionEmbedding(), now=lambda: NOW
+        store=store,
+        runtime=runtime,
+        embeddings=_ProductionEmbedding(),
+        now=lambda: NOW,
+        transfer_reader_policy=reader(ScriptedReader()).store_policy(allow_cloud=False),
+        transfer_reader_factory=lambda: reader(ScriptedReader()),
     )
     await service.start_index_build(actor_id="curator-1", idempotency_key="build-v1")
     ready = await _wait_until_ready(service)
@@ -596,7 +627,12 @@ async def _persist_active_snapshot(
     )
     _write(store, _corpus())
     service = ConcreteKnowledgeProductionService(
-        store=store, runtime=runtime, embeddings=_ProductionEmbedding(), now=lambda: NOW
+        store=store,
+        runtime=runtime,
+        embeddings=_ProductionEmbedding(),
+        now=lambda: NOW,
+        transfer_reader_policy=reader(ScriptedReader()).store_policy(allow_cloud=False),
+        transfer_reader_factory=lambda: reader(ScriptedReader()),
     )
     await service.start_index_build(actor_id="curator-1", idempotency_key=f"persist-{form}")
     ready = await _wait_until_ready(service)
@@ -638,7 +674,12 @@ async def test_an_unrecognised_persisted_projection_is_reported_as_invalid_not_v
     _rewrite_manifest(pointer_path, corrupt)
     with pytest.raises(KnowledgeRuntimeConfigurationError) as refusal:
         ConcreteKnowledgeProductionService(
-            store=store, runtime=runtime, embeddings=_ProductionEmbedding(), now=lambda: NOW
+            store=store,
+            runtime=runtime,
+            embeddings=_ProductionEmbedding(),
+            now=lambda: NOW,
+            transfer_reader_policy=reader(ScriptedReader()).store_policy(allow_cloud=False),
+            transfer_reader_factory=lambda: reader(ScriptedReader()),
         )
     message = str(refusal.value)
     assert "unrecognised text_projection value" in message
@@ -661,7 +702,12 @@ async def test_a_persisted_v1_manifest_stops_startup_with_the_rebuild_step(
     _rewrite_manifest(pointer_path, downgrade)
     with pytest.raises(KnowledgeRuntimeConfigurationError) as refusal:
         ConcreteKnowledgeProductionService(
-            store=store, runtime=runtime, embeddings=_ProductionEmbedding(), now=lambda: NOW
+            store=store,
+            runtime=runtime,
+            embeddings=_ProductionEmbedding(),
+            now=lambda: NOW,
+            transfer_reader_policy=reader(ScriptedReader()).store_policy(allow_cloud=False),
+            transfer_reader_factory=lambda: reader(ScriptedReader()),
         )
     message = str(refusal.value)
     assert "an older manifest version" in message
@@ -686,7 +732,12 @@ async def test_a_persisted_v2_manifest_stops_startup_with_the_rebuild_step(
     _rewrite_manifest(pointer_path, downgrade)
     with pytest.raises(KnowledgeRuntimeConfigurationError) as refusal:
         ConcreteKnowledgeProductionService(
-            store=store, runtime=runtime, embeddings=_ProductionEmbedding(), now=lambda: NOW
+            store=store,
+            runtime=runtime,
+            embeddings=_ProductionEmbedding(),
+            now=lambda: NOW,
+            transfer_reader_policy=reader(ScriptedReader()).store_policy(allow_cloud=False),
+            transfer_reader_factory=lambda: reader(ScriptedReader()),
         )
     message = str(refusal.value)
     assert "an older manifest version" in message
@@ -700,10 +751,10 @@ async def test_a_persisted_v2_manifest_stops_startup_with_the_rebuild_step(
     [
         (
             {
-                "lexical_form": "exact_folded_vi_v1",
+                "lexical_form": "exact_folded_unicode_v2",
                 "lexical_column_weights": {"exact": 2.0, "folded": 1.0},
             },
-            "knowledge.index.lexical_form is exact_folded_vi_v1",
+            "knowledge.index.lexical_form is exact_folded_unicode_v2",
         ),
         (
             {"rights_class_uses": {"rnd_noncommercial": frozenset()}},
@@ -720,7 +771,12 @@ async def test_a_changed_lexical_form_or_class_map_refuses_the_persisted_index(
     changed = replace(runtime, retrieval=runtime.retrieval.model_copy(update=update))
     with pytest.raises(KnowledgeRuntimeConfigurationError) as refusal:
         ConcreteKnowledgeProductionService(
-            store=store, runtime=changed, embeddings=_ProductionEmbedding(), now=lambda: NOW
+            store=store,
+            runtime=changed,
+            embeddings=_ProductionEmbedding(),
+            now=lambda: NOW,
+            transfer_reader_policy=reader(ScriptedReader()).store_policy(allow_cloud=False),
+            transfer_reader_factory=lambda: reader(ScriptedReader()),
         )
     message = str(refusal.value)
     assert expected in message
@@ -741,7 +797,12 @@ async def test_a_corrupt_manifest_keeps_the_generic_restore_error(
     _rewrite_manifest(pointer_path, corrupt)
     with pytest.raises(KnowledgeRuntimeConfigurationError, match="could not be restored"):
         ConcreteKnowledgeProductionService(
-            store=store, runtime=runtime, embeddings=_ProductionEmbedding(), now=lambda: NOW
+            store=store,
+            runtime=runtime,
+            embeddings=_ProductionEmbedding(),
+            now=lambda: NOW,
+            transfer_reader_policy=reader(ScriptedReader()).store_policy(allow_cloud=False),
+            transfer_reader_factory=lambda: reader(ScriptedReader()),
         )
 
 
@@ -760,7 +821,12 @@ async def test_documented_rebuild_under_a_new_snapshot_path_starts_and_activates
     )
     embedding = _ProductionEmbedding()
     service = ConcreteKnowledgeProductionService(
-        store=store, runtime=new_runtime, embeddings=embedding, now=lambda: NOW
+        store=store,
+        runtime=new_runtime,
+        embeddings=embedding,
+        now=lambda: NOW,
+        transfer_reader_policy=reader(ScriptedReader()).store_policy(allow_cloud=False),
+        transfer_reader_factory=lambda: reader(ScriptedReader()),
     )
     assert service._active is None
     await service.start_index_build(actor_id="curator-1", idempotency_key="rebuild-semantic")
@@ -785,7 +851,12 @@ async def test_curator_bundle_freezes_under_both_text_forms(
     )
     _write(store, _corpus())
     service = ConcreteKnowledgeProductionService(
-        store=store, runtime=runtime, embeddings=_ProductionEmbedding(), now=lambda: NOW
+        store=store,
+        runtime=runtime,
+        embeddings=_ProductionEmbedding(),
+        now=lambda: NOW,
+        transfer_reader_policy=reader(ScriptedReader()).store_policy(allow_cloud=False),
+        transfer_reader_factory=lambda: reader(ScriptedReader()),
     )
     await service.start_index_build(actor_id="curator-1", idempotency_key=f"build-{form}")
     ready = await _wait_until_ready(service)
@@ -850,6 +921,8 @@ def _hash_seed_probe(project_root: str, work: str) -> None:
         max_records=32,
         evaluated_at=NOW,
         requirement_context_resolver=None,
+        transfer_reader=reader(ScriptedReader()),
+        transfer_allow_cloud=False,
     )
     descriptor = built.snapshot.descriptor
     print(
@@ -922,6 +995,8 @@ def test_records_sha256_and_snapshot_id_bind_the_evidence_document(
         max_records=32,
         evaluated_at=NOW,
         requirement_context_resolver=None,
+        transfer_reader=reader(ScriptedReader()),
+        transfer_allow_cloud=False,
     )
     original = built.snapshot
     record = original.records[0]
@@ -958,6 +1033,14 @@ def test_finalize_refuses_settings_of_another_projection_than_the_prepared_index
         base.model_copy(update={"text_projection": prepared_as}),
         max_records=32,
         evaluated_at=NOW,
+    )
+    prepared = stamp_prepared_knowledge_index(
+        prepared,
+        reader(ScriptedReader()),
+        allow_cloud=False,
+        owner_run_id="projection-fixture",
+        remaining_seconds=lambda: 10.0,
+        cancelled=lambda: False,
     )
     assert prepared.text_projection == prepared_as
     vectors = tuple((1.0, 0.0, 0.0) for _ in prepared.documents)
@@ -1061,14 +1144,14 @@ def test_lexical_and_rights_class_overrides_reach_the_retrieval_settings(
 ) -> None:
     payload = _dev_payload(project_root)
     _index_payload(payload).update(
-        lexical_form="exact_folded_vi_v1",
+        lexical_form="exact_folded_unicode_v2",
         lexical_column_weights={"exact": 3.0, "folded": 0.5},
         rights_class_uses={"lab_only": ["text_index", "local_vlm"], "rnd_noncommercial": []},
     )
     runtime = assemble_knowledge_runtime_settings(
         resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
     )
-    assert runtime.retrieval.lexical_form == "exact_folded_vi_v1"
+    assert runtime.retrieval.lexical_form == "exact_folded_unicode_v2"
     assert runtime.retrieval.lexical_column_weights == {"exact": 3.0, "folded": 0.5}
     assert runtime.retrieval.rights_class_uses == {
         "lab_only": frozenset({RightsClassUse.TEXT_INDEX, RightsClassUse.LOCAL_VLM}),
@@ -1095,7 +1178,7 @@ def test_config_refuses_a_missing_lexical_or_rights_class_field(
         {"lexical_column_weights": {"exact": 0.0}},
         {"lexical_column_weights": {"exact": float("inf")}},
         {"lexical_column_weights": {}},
-        {"lexical_form": "exact_folded_vi_v1", "lexical_column_weights": {"exact": 1.0}},
+        {"lexical_form": "exact_folded_unicode_v2", "lexical_column_weights": {"exact": 1.0}},
         {"rights_class_uses": None},
         {"rights_class_uses": {"rnd_noncommercial": ["gemini"]}},
         {"rights_class_uses": {"rnd_noncommercial": ["publish", "publish"]}},

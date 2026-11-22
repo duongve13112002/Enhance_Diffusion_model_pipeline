@@ -76,6 +76,7 @@ from image_correction.requirement_runtime import RequirementAuditRuntime
 from image_correction.vlm_prompts import ImageManifestEntry
 from tests.config_factories import make_requirement_planner_service
 from tests.sqlite_support import TEST_SQLITE_POLICY
+from tests.support.store_transfer import fixture_store_policy
 
 
 def png_bytes() -> bytes:
@@ -165,11 +166,13 @@ def gate_invocation(project_tmp: Path, correction_request: CorrectionRequest, so
 
 def durable_store(project_tmp: Path) -> CorrectionJobStore:
     return CorrectionJobStore(
-        project_tmp.parents[2],
+        Path(__file__).resolve().parents[2],
         project_tmp / "runtime.sqlite3",
         project_tmp / "runtime-artifacts",
         CorrectionStoreLimits(
             busy_timeout_ms=500,
+            handoff_max_attempts=3,
+            handoff_retry_backoff_seconds=0.05,
             max_transaction_records=3,
             max_recovery_jobs=10,
             retention_seconds=60,
@@ -194,6 +197,8 @@ def candidate_settings() -> CandidateCoordinatorSettings:
         max_gpu_workers=1,
         placement_fallback="primary_only",
         relative_count_method="unverified",
+        count_route="none",
+        editor_placed_count="qualified_route",
     )
 
 
@@ -251,13 +256,13 @@ def composed_runtime(
     allow_partial_result: bool = False,
     max_extra_vlm_calls: int | None = 1,
     change_kind_ceiling: tuple[ChangeKindGrant, ...] = (),
+    transfer_reader_policy: Any = None,
 ) -> DurableCorrectionRuntime:
+    """``transfer_reader_policy`` is the runtime's expected store reader (``None``: every reader
+    ``off``, as in the committed profiles); a harness passes its profile's resolved policy."""
     store = durable_store(project_tmp)
     planner = make_requirement_planner_service(
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
         qwen=UnusedQwenProvider(),
         primary_repair_attempts=0,
         max_attempts=4,
@@ -268,11 +273,12 @@ def composed_runtime(
         planner=planner,
         auditor=active_auditor,  # type: ignore[arg-type]
         gemini_call_ledger=GeminiCallLedger(
-            project_tmp.parents[2],
+            Path(__file__).resolve().parents[2],
             project_tmp / "gemini.sqlite3",
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         ),
     )
 
@@ -307,6 +313,7 @@ def composed_runtime(
             max_extra_vlm_calls=max_extra_vlm_calls,
             change_kind_ceiling=change_kind_ceiling,
         ),
+        transfer_reader_policy=transfer_reader_policy,
     )
 
 
@@ -1030,12 +1037,14 @@ def test_schema_06_binding_is_destination_specific_and_policy_is_not_defaulted()
         frozen,
         cloud_editor=False,
         evaluated_at=NOW,
+        transfer_reader_policy=fixture_store_policy(),
     )
     cloud = DurableCorrectionRuntime.bind_references(
         schema_06,
         frozen,
         cloud_editor=True,
         evaluated_at=NOW,
+        transfer_reader_policy=fixture_store_policy(),
     )
     assert len(local.editor_references) == 1
     assert cloud.editor_references == ()

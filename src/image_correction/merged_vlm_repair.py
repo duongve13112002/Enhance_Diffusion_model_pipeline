@@ -151,8 +151,6 @@ def repair_flag_refusal(
     original: PromptEnvelope,
     first: MergedReply | None,
     repaired: RequirementLedger,
-    *,
-    max_atomic_excerpt_units: int,
 ) -> str | None:
     """``repair_raised_edit_flag`` when the repaired plan flags a span the first reply did not.
 
@@ -164,14 +162,12 @@ def repair_flag_refusal(
     spans = flagged_negative_spans(
         original,
         None if first is None else first.plan,
-        max_atomic_excerpt_units=max_atomic_excerpt_units,
     )
     if repair_raises_edit_flag(spans, repaired.requirements):
         return REPAIR_RAISED_EDIT_FLAG
     events = flagged_event_spans(
         original,
         None if first is None else first.plan,
-        max_atomic_excerpt_units=max_atomic_excerpt_units,
     )
     if repair_raises_edit_command(events, repaired.folded_fragments):
         return REPAIR_RAISED_EDIT_FLAG
@@ -182,8 +178,6 @@ def repair_text_refusal(
     original: PromptEnvelope,
     first: MergedReply | None,
     repaired: RequirementLedger,
-    *,
-    max_atomic_excerpt_units: int,
 ) -> str | None:
     """``repair_changed_text`` when the repaired plan names other texts than the first reply.
 
@@ -195,7 +189,6 @@ def repair_text_refusal(
     baseline = text_baseline(
         original,
         None if first is None else first.plan,
-        max_atomic_excerpt_units=max_atomic_excerpt_units,
     )
     if repair_changes_text(baseline, original, repaired.requirements):
         return REPAIR_CHANGED_TEXT
@@ -206,8 +199,6 @@ def repair_text_carry(
     original: PromptEnvelope,
     first: MergedReply | None,
     repaired: RequirementLedger,
-    *,
-    max_atomic_excerpt_units: int,
 ) -> RequirementLedger:
     """The repaired plan with at least the first reply's unbound text count.
 
@@ -220,7 +211,6 @@ def repair_text_carry(
         text_baseline(
             original,
             None if first is None else first.plan,
-            max_atomic_excerpt_units=max_atomic_excerpt_units,
         ),
     )
 

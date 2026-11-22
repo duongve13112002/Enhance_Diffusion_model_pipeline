@@ -68,6 +68,8 @@ OVERRIDES: dict[str, tuple[Any, Any]] = {
     "ledger.role_limits.planner": (10, 0),
     "ledger.role_limits.audit": (11, 0),
     "ledger.role_limits.verification": (12, -1),
+    # Decision 589: the reader window; any value but 0 needs the reader role on (set below).
+    "ledger.role_limits.reader": (13, -1),
     "thinking_evidence.max_bytes_per_call": (1234, 0),
 }
 # Decision 540: effort and thinking are one row per call role; every row has its own override
@@ -111,7 +113,14 @@ def test_every_config_leaf_has_override_and_refusal(key: str) -> None:
         # A row asking for summarized thinking needs the store (and the store needs such a row).
         raw["thinking_evidence"]["enabled"] = True
     if key == "ledger.max_successful_calls":
-        raw["ledger"]["role_limits"] = {"planner": 90, "audit": 90, "verification": 90}
+        raw["ledger"]["role_limits"] = {
+            "planner": 90,
+            "audit": 90,
+            "verification": 90,
+            "reader": 0,
+        }
+    if key == "ledger.role_limits.reader":
+        raw["roles"]["reader"]["enabled"] = True
     if key == "model_id":
         # A priced model, so the refusal below is the id pattern, not the price row.
         with_price_row(raw, override)
@@ -163,11 +172,21 @@ def test_sdk_retries_are_a_profile_value_reserved_per_call(retries: int) -> None
         "roles.planner_fallback.enabled",
         "roles.audit.enabled",
         "roles.verification.enabled",
+        "roles.reader.enabled",
         "thinking_evidence.enabled",
     ],
 )
 def test_boolean_switch_override_and_refusal(key: str) -> None:
     raw = profile()
+    if key == "roles.reader.enabled":
+        # Decision 589: the switch follows its window; the strict-bool refusal is the same.
+        raw["ledger"]["role_limits"]["reader"] = 5
+        set_leaf(raw, key, True)
+        assert ClaudeSettings.model_validate(raw).roles.reader.enabled is True
+        set_leaf(raw, key, "true")
+        with pytest.raises(ValidationError):
+            ClaudeSettings.model_validate(raw)
+        return
     if key == "thinking_evidence.enabled":
         # On exactly when a row asks for summarized thinking.
         raw["role_inference"]["planner"]["thinking_display"] = "summarized"
@@ -191,6 +210,40 @@ def test_boolean_switch_override_and_refusal(key: str) -> None:
         set_leaf(raw, key, False)
     ClaudeSettings.model_validate(raw)
     set_leaf(raw, key, "true")
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(raw)
+
+
+def test_the_reader_switch_and_its_window_are_on_together_or_off_together() -> None:
+    # Decision 589: ``role_limits.reader`` 0 is the only value of a role that is off.
+    raw = profile()
+    raw["roles"]["reader"]["enabled"] = True
+    with pytest.raises(ValidationError, match=r"roles\.reader\.enabled exactly when"):
+        ClaudeSettings.model_validate(raw)
+    raw["ledger"]["role_limits"]["reader"] = 5
+    configured = ClaudeSettings.model_validate(raw)
+    assert configured.roles.allows("reader") and configured.ledger.role_limits.reader == 5
+    raw["roles"]["reader"]["enabled"] = False
+    with pytest.raises(ValidationError, match=r"roles\.reader\.enabled exactly when"):
+        ClaudeSettings.model_validate(raw)
+    # An unlimited reader window is a window, never read as "off": it needs the switch on, and
+    # under a finite global ceiling it does not fit, like every other role window.
+    raw["roles"]["reader"]["enabled"] = True
+    raw["ledger"]["role_limits"]["reader"] = None
+    with pytest.raises(ValidationError, match="role limits must fit"):
+        ClaudeSettings.model_validate(raw)
+    raw["ledger"]["role_limits"]["reader"] = raw["ledger"]["max_successful_calls"] + 1
+    with pytest.raises(ValidationError, match="role limits must fit"):
+        ClaudeSettings.model_validate(raw)
+
+
+def test_the_reader_role_has_its_own_inference_row_and_switch() -> None:
+    raw = profile()
+    del raw["role_inference"]["reader"]
+    with pytest.raises(ValidationError):
+        ClaudeSettings.model_validate(raw)
+    raw = profile()
+    del raw["roles"]["reader"]
     with pytest.raises(ValidationError):
         ClaudeSettings.model_validate(raw)
 
@@ -252,7 +305,7 @@ def test_every_declared_leaf_has_a_tracked_override_row() -> None:
         | {"roles.planner_primary.repair_attempts"}
         | {
             f"roles.{role}.enabled"
-            for role in ("planner_primary", "planner_fallback", "audit", "verification")
+            for role in ("planner_primary", "planner_fallback", "audit", "verification", "reader")
         }
         # Decision 236 leaves have their rows in test_claude_escalation.
         | {f"escalation.{leaf}" for leaf in ESCALATION_LEAVES}

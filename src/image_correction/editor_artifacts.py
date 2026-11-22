@@ -133,6 +133,8 @@ def bootstrap_sdxl_inpaint_snapshot(
     token_path: str | Path | None = None,
     stale_lock_seconds: float | None = None,
     lock_timeout_seconds: float | None = None,
+    lock_poll_seconds: float | None = None,
+    max_extracted_bytes: int | None = None,
 ) -> VerifiedArtifactSet:
     """Explicitly acquire or verify SDXL; public downloads are anonymous by default.
 
@@ -168,6 +170,8 @@ def bootstrap_sdxl_inpaint_snapshot(
         secret_loader=secret_loader,
         stale_lock_seconds=stale_lock_seconds,
         lock_timeout_seconds=lock_timeout_seconds,
+        lock_poll_seconds=lock_poll_seconds,
+        max_extracted_bytes=max_extracted_bytes,
     )
     return bootstrapper.ensure(manifest)
 

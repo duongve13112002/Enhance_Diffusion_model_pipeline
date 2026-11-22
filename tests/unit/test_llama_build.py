@@ -44,11 +44,19 @@ def _root(project_tmp: Path) -> Path:
     return root
 
 
+def test_build_config_has_no_source_ceiling_on_jobs_or_deadline() -> None:
+    # Decision 315: the former 64-job and two-hour ceilings are the profile's to choose.
+    config = make_llama_build_config(WINDOWS_CUDA, parallel_jobs=128, timeout_seconds=14_400)
+    assert (config.parallel_jobs, config.timeout_seconds) == (128, 14_400)
+
+
 def test_build_config_rejects_invalid_cuda_and_resource_values() -> None:
     with pytest.raises(ValueError):
         make_llama_build_config(WINDOWS_CUDA, parallel_jobs=0)
     with pytest.raises(ValueError):
-        make_llama_build_config(WINDOWS_CUDA, timeout_seconds=10)
+        make_llama_build_config(WINDOWS_CUDA, timeout_seconds=0)
+    with pytest.raises(ValueError):
+        make_llama_build_config(WINDOWS_CUDA, timeout_seconds=float("inf"))
     with pytest.raises(ValueError):
         make_llama_build_config(WINDOWS_CUDA, cuda_architectures=("sm_90",))
     with pytest.raises(ValueError):

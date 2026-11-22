@@ -270,15 +270,23 @@ def test_the_load_time_validator_refuses_an_unnamed_or_retired_provider(provider
 
 
 def _count_case() -> tuple[Any, Any, Any, Any, Any, str]:
+    from image_correction.language_fields import CountReading
     from tests.unit.generation_acceptance_doubles import (
         count_ledger,
         generation_candidate,
         make_report,
     )
 
-    prompt, ledger = count_ledger()
+    prompt, ledger = count_ledger(
+        readings={1: CountReading("total", 2, None, "single", False, "horses")}, tags=("en",)
+    )
     candidate = generation_candidate()
-    report = make_report(ledger, candidate, original_prompt=prompt)
+    report = make_report(
+        ledger,
+        candidate,
+        original_prompt=prompt,
+        counts={"r0": {"requested_form": "exactly", "requested_number": 2, "counted": 2}},
+    )
     count_ids = [item.id for item in ledger.requirements if item.kind is RequirementKind.COUNT]
     assert count_ids
     row = next(item for item in report.payload.checks if item.requirement_id == count_ids[0])

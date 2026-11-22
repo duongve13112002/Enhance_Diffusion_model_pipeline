@@ -87,7 +87,6 @@ from image_correction.evaluation_cases import (
     load_evaluation_suite,
 )
 from image_correction.image_headers import read_encoded_image_header
-from image_correction.language_tables import KEYWORD_GATE_RELATIVE_PATH, NUMERALS_RELATIVE_PATH
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.prompts import PromptEnvelope, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus
@@ -856,7 +855,7 @@ def validate_route_profile(
 
     The warm pool is already schema-bound to false by the runtime configuration. Images
     Edit transport retries are a profile value since Batch 5, so the binding must match
-    ``generation.images_edit_retries`` (no Images Edit retry, ever).
+    ``generation.images_edit_retries``.
     """
 
     runtime = resolved.settings
@@ -887,7 +886,7 @@ def validate_route_profile(
     assert binding is not None
     _require(
         binding.transport_retries == settings.generation.images_edit_retries,
-        f"{route_id} Images Edit binding must not retry (generation.images_edit_retries)",
+        f"{route_id} Images Edit binding retries disagree with generation.images_edit_retries",
     )
     if reference:
         _require(
@@ -1011,6 +1010,13 @@ def validate_route_profile(
     planner = runtime.requirement_planner
     _require(planner is not None and planner.enabled, "WP8 requires the enabled Qwen planner")
     validate_loopback_dependencies(resolved, route)
+    # Decision 636: every heavy phase's owned services must fit the residency cap.
+    from image_correction.wp8_residency import ResidencyError, require_route_residency
+
+    try:
+        require_route_residency(resolved, route, settings.resources.max_resident_heavy_models)
+    except (ResidencyError, ProjectPathError) as error:
+        raise WP8EvaluationError(f"{route.route_id} residency: {error}") from error
 
 
 def planning_identity(resolved: ResolvedRuntimeSettings, *, include_store: bool) -> str:
@@ -1212,9 +1218,8 @@ def implementation_closure(root: Path, *, package_dir: Path | None = None) -> di
 
     Every ``image_correction`` module is hashed where it is actually imported from (the
     harness drives the correction, planning, placement and editor code, not only its own
-    files); the harness script, the two language data files (they change what the guards
-    and readers accept) and every prompt file are hashed under the project root. An absent
-    script or table is recorded as null, never invented. The entry point asserts that
+    files); the harness script and every prompt file are hashed under the project root. An
+    absent script is recorded as null, never invented. The entry point asserts that
     the package is imported from this project's ``src``.
     """
 
@@ -1226,11 +1231,6 @@ def implementation_closure(root: Path, *, package_dir: Path | None = None) -> di
         result[f"image_correction/{path.name}"] = _sha256_bytes(path.read_bytes())
     script = root / HARNESS_SCRIPT
     result[HARNESS_SCRIPT] = _sha256_bytes(script.read_bytes()) if script.is_file() else None
-    for relative in (KEYWORD_GATE_RELATIVE_PATH, NUMERALS_RELATIVE_PATH):
-        table = root / relative
-        if _is_link(table):
-            raise WP8EvaluationError("the language data files must not be links")
-        result[relative.as_posix()] = _sha256_bytes(table.read_bytes()) if table.is_file() else None
     prompts = root / PROMPTS_DIRECTORY
     if _is_link(prompts):
         raise WP8EvaluationError("the prompts directory must not be a link")
@@ -1608,7 +1608,7 @@ def prepare_run(
         code_revision != settings.c2.accepted_revision
     ):
         # An accepted C2 is artifact-bound to the code that implements it; a profile that
-        # claims V08 on code without it is refused, never silently treated as BLOCKED.
+        # claims V09 on code without it is refused, never silently treated as BLOCKED.
         raise WP8EvaluationError("the accepted C2 revision is not the running code's revision")
     suite_bytes = read_project_file(
         root, settings.suite.suite_path, directories={"configs"}, max_bytes=MAX_SUITE_BYTES

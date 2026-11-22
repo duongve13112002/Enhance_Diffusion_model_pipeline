@@ -1,25 +1,15 @@
-"""Qwen3-VL-Embedding-2B retrieval evaluation (T-VL-EMBED, decision 558; R-261, R-236, R-262).
+"""Explicit-plan retrieval evaluation (R-261, R-255, R-236, R-262).
 
-Three phases, one run directory ``runs/retrieval-eval/vl-embed/<run_id>/``:
+``freeze`` exports the production store read-only and binds the supplied query corpus,
+seeded split, declared coverage, metric policy and source hashes before any vector exists.
+``embed`` measures one declared arm/device with a configured backend and no CPU fallback.
+``evaluate`` scores A0/A1 with the production hybrid scorer, A2 as the image component
+alone and A3 through the production image channel. The frozen plan controls all compared
+widths, slices, fit objectives, fusion choices and acceptance policy. Labels are supplied
+metadata; no language semantics are inferred by code. No profile is automatically changed.
 
-``freeze``    reads the production knowledge store read-only, writes the corpus, the pre-registered
-              query set, the seeded concept split and the protocol (grid, adopt rule), and hashes
-              them into ``freeze.json``. No vector exists at this point; the files become read-only.
-``embed``     one arm on one device: ``a0`` (Qwen3-Embedding-0.6B) or ``a1``
-              (Qwen3-VL-Embedding-2B), through the family backend factory, never a CPU fallback
-              for a GPU profile. It refuses to run when a frozen file changed.
-``evaluate``  CPU only. Arms A0/A1 are scored by the production hybrid scorer (an FTS5 snapshot of
-              the corpus documents and ``HybridReferenceRetriever.score_records_async`` with the
-              profile's lexical and fusion settings); A2 is the VL text-to-image component alone;
-              A3 applies the production ``apply_image_channel`` to A1. Reported overall, per
-              language, per mixed-language family (pairs and triples), per pooled slice and for
-              Vietnamese, with Clopper-Pearson bounds and the query count beside every rate, plus
-              the frozen adopt-rule verdict and the N059 gate section. It flips no profile.
-
-Freeze v2 (fix round 1, reviews A F-1 and B B-1/B-3): the extension query set and the N059
-negatives are part of the frozen files, and the hash of every code file of this evaluation is
-frozen with them; ``embed`` and ``evaluate`` refuse a changed code file as well as a changed data
-file, so a scoring edit after the freeze needs a new run.
+V3 requires a complete plan. Old freezes and spend/evidence history are never rewritten;
+changed source or input bytes require a new freeze.
 """
 
 from __future__ import annotations
@@ -42,14 +32,12 @@ from typing import Any
 
 from .metrics import latency_summary, leak_matches, rate_with_bounds
 from .vl_embed_extension import (
-    CELL_QUERIES,
-    SPEC_TEXT_V2,
     build_extension_rows,
     build_negative_rows,
-    required_slices,
     slice_names,
     validate_extension,
 )
+from .vl_embed_plan import EvaluationPlan, frozen_plan, load_plan, load_queries
 from .vl_embed_queries import QuerySetError, build_rows, validate_rows
 from .vl_embed_scoring import (
     channel_digest,
@@ -70,42 +58,18 @@ VECTORS_DIR = "vectors"
 REPORT_NAME = "report.json"
 SUMMARY_NAME = "report.md"
 _FROZEN = (CORPUS_NAME, QUERIES_NAME, SPLIT_NAME, PROTOCOL_NAME, SPEC_NAME)
-# Protocol-bound artifact facts: the model's native width and the widths the run compares.
-NATIVE_DIMENSIONS = 2048
-SLICE_DIMENSIONS = (2048, 1024)
+# Protocol-bound arm identifiers of the comparison/report format.
 ARMS = ("a0", "a1")
-# Pre-registered fusion grid (fitted on the fit concepts only); frozen in protocol.json.
-FUSION_GRID: dict[str, list[Any]] = {
-    "rrf_k": [10, 30, 60],
-    "image_weight": [0.5, 1.0, 2.0],
-    "top_k": [3, 5, 10],
-}
-PROTOCOL_PARAMETERS: dict[str, Any] = {
-    "ks": [1, 5],
-    "confidence": 0.95,
-    "language_margin": 0.02,
-    "language_min_queries": 10,
-    "query_leak_ngram": 5,
-    "native_dimensions": NATIVE_DIMENSIONS,
-    "slice_dimensions": list(SLICE_DIMENSIONS),
-    "fusion_grid": FUSION_GRID,
-    "scorer": "production_hybrid_v1",
-    "extension_cell_queries": CELL_QUERIES,
-    "required_slices": required_slices(),
-    # N059 (pre-registered user-decided numbers): the false-accept bound and the minimum
-    # independent negatives; the gate itself is derived at evaluation time, never set here.
-    "n059": {"false_accept_bound": 0.10, "min_no_match": 60, "min_near_miss": 20},
-}
-FREEZE_KIND = "vl-embed-freeze-v2"
-REPORT_KIND = "vl-embed-report-v2"
+FREEZE_KIND = "vl-embed-freeze-v3"
+REPORT_KIND = "vl-embed-report-v3"
 _CODE_FILES = (
     "vl_embed_eval.py",
     "vl_embed_queries.py",
     "vl_embed_extension.py",
     "vl_embed_scoring.py",
+    "vl_embed_plan.py",
     "metrics.py",
 )
-_STATIC_FORBIDDEN = ("concept-", "asset-", ".jpg", ".jpeg", ".png", ".webp", "sha256")
 
 
 class EvaluationError(RuntimeError):
@@ -132,9 +96,9 @@ def _code_hashes() -> dict[str, str]:
     return {name: _sha256((here / name).read_bytes()) for name in _CODE_FILES}
 
 
-def spec_document() -> str:
-    protocol = json.dumps(PROTOCOL_PARAMETERS, indent=2, sort_keys=True)
-    return f"{SPEC_TEXT_V2}\nProtocol parameters (frozen):\n\n```json\n{protocol}\n```\n"
+def spec_document(plan: EvaluationPlan) -> str:
+    protocol = json.dumps(plan.model_dump(mode="json"), indent=2, sort_keys=True)
+    return f"{plan.spec_text}\nProtocol parameters (frozen):\n\n```json\n{protocol}\n```\n"
 
 
 # ---------------------------------------------------------------- freeze
@@ -241,19 +205,24 @@ def export_corpus(data_root: Path, rights_path: Path, policy: Any) -> dict[str, 
 
 
 def command_freeze(arguments: argparse.Namespace) -> dict[str, Any]:
-    out = Path(arguments.out_dir)
+    root = Path(arguments.root).resolve()
+    out = (root / arguments.out_dir).resolve()
+    data_root = (root / arguments.data_root).resolve()
+    rights_path = (root / arguments.rights_class_uses).resolve()
+    if any(not path.is_relative_to(root) for path in (out, data_root, rights_path)):
+        raise EvaluationError("all experiment paths must stay inside the project root")
     if out.exists():
         raise EvaluationError("the run directory exists; freeze writes a new directory only")
+    plan = load_plan(root, arguments.plan)
+    query_data = load_queries(root, plan)
     from image_correction.config import load_runtime_settings
 
-    knowledge = load_runtime_settings(arguments.profile, Path(arguments.root)).settings.knowledge
+    knowledge = load_runtime_settings(arguments.profile, root).settings.knowledge
     if knowledge is None:
         raise EvaluationError("the profile has no knowledge section")
-    corpus = export_corpus(
-        Path(arguments.data_root), Path(arguments.rights_class_uses), knowledge.store.sqlite_policy
-    )
+    corpus = export_corpus(data_root, rights_path, knowledge.store.sqlite_policy)
     concepts = corpus["concepts"]
-    rows, split = plan_queries(corpus, seed=arguments.seed, fit_concepts=arguments.fit_concepts)
+    rows, split = plan_queries(corpus, plan=plan, data=query_data)
     out.mkdir(parents=True)
     payloads = {
         CORPUS_NAME: _json_bytes(corpus),
@@ -261,11 +230,11 @@ def command_freeze(arguments: argparse.Namespace) -> dict[str, Any]:
             json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in rows
         ).encode("utf-8"),
         SPLIT_NAME: _json_bytes(split),
-        PROTOCOL_NAME: _json_bytes(PROTOCOL_PARAMETERS),
-        SPEC_NAME: spec_document().encode("utf-8"),
+        PROTOCOL_NAME: _json_bytes(plan.model_dump(mode="json")),
+        SPEC_NAME: spec_document(plan).encode("utf-8"),
     }
-    for name, data in payloads.items():
-        _write_readonly(out / name, data)
+    for name, payload in payloads.items():
+        _write_readonly(out / name, payload)
     counts: dict[str, int] = defaultdict(int)
     for row in rows:
         counts[str(row["language"])] += 1
@@ -282,21 +251,22 @@ def command_freeze(arguments: argparse.Namespace) -> dict[str, Any]:
             "by_block": dict(sorted(Counter(str(row["block"]) for row in rows).items())),
             "by_kind": dict(sorted(Counter(str(row["kind"]) for row in rows).items())),
         },
-        "labels": "agent-authored; Vietnamese and other languages not native-reviewed",
+        "labels": plan.labels,
     }
     _write_readonly(out / FREEZE_NAME, _json_bytes(manifest))
     return manifest
 
 
 def plan_queries(
-    corpus: Mapping[str, Any], *, seed: int, fit_concepts: int
+    corpus: Mapping[str, Any], *, plan: EvaluationPlan, data: Sequence[Mapping[str, object]]
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """The v2 query rows and the seeded split (concepts, and clusters of the N059 negatives)."""
 
     concepts = corpus["concepts"]
+    seed, fit_concepts = plan.seed, plan.fit_concepts
     labels = {item["concept_id"]: [item["preferred_label"], *item["labels"]] for item in concepts}
     forbidden = [
-        *_STATIC_FORBIDDEN,
+        *plan.forbidden_fragments,
         *(item["concept_id"] for item in concepts),
         *(item["asset_id"] for item in corpus["assets"]),
     ]
@@ -309,36 +279,33 @@ def plan_queries(
         "fit": sorted(ids[:fit_concepts]),
         "confirm": sorted(ids[fit_concepts:]),
     }
-    base: list[dict[str, Any]] = build_rows()
-    for row in base:
-        row.update(block="base", kind="positive", cluster=None)
+    base: list[dict[str, Any]] = build_rows(data)
     try:
-        extension = build_extension_rows(split["confirm"], len(base) + 1)
+        extension = build_extension_rows(split["confirm"], len(base) + 1, data=data)
         positives = [*base, *extension]
-        negatives = build_negative_rows(len(positives) + 1)
+        negatives = build_negative_rows(len(positives) + 1, data=data)
         rows = [*positives, *negatives]
-        validate_rows(positives, labels, forbidden)
-        for row in negatives:
-            lowered = str(row["text"]).casefold()
-            if any(fragment.casefold() in lowered for fragment in forbidden if fragment):
-                raise QuerySetError(f"query names an id, hash or file name: {row['text']!r}")
+        validate_rows(rows, labels, forbidden, plan=plan)
         validate_extension(
             rows,
             confirm=split["confirm"],
-            minimum=int(PROTOCOL_PARAMETERS["language_min_queries"]),
+            minimum=plan.language_min_queries,
+            plan=plan,
         )
     except QuerySetError as error:
         raise EvaluationError(f"query set refused: {error}") from None
     leaks = leak_matches(
         [str(item["description"]) for item in concepts if item["description"]],
         {str(row["query_id"]): [str(row["text"])] for row in rows},
-        int(PROTOCOL_PARAMETERS["query_leak_ngram"]),
+        plan.query_leak_ngram,
     )
     if leaks:
         raise EvaluationError(f"queries copy description text: {leaks}")
     clusters = sorted(str(row["cluster"]) for row in negatives)
     random.Random(f"{seed}:n059").shuffle(clusters)
-    fit_clusters = max(1, round(len(clusters) * fit_concepts / len(ids)))
+    fit_clusters = plan.negative_fit_clusters
+    if not 0 < fit_clusters < len(clusters):
+        raise EvaluationError("negative split must leave both sides nonempty")
     split["negative_clusters"] = {
         "fit": sorted(clusters[:fit_clusters]),
         "confirm": sorted(clusters[fit_clusters:]),
@@ -359,7 +326,7 @@ def verify_freeze(run: Path) -> dict[str, Any]:
 
     manifest = json.loads((run / FREEZE_NAME).read_text(encoding="utf-8"))
     if not isinstance(manifest, dict) or manifest.get("kind") != FREEZE_KIND:
-        raise EvaluationError("freeze manifest is malformed or not a v2 freeze")
+        raise EvaluationError("freeze manifest is malformed or not a v3 freeze")
     for name in _FROZEN:
         if _sha256((run / name).read_bytes()) != manifest["files"][name]:
             raise EvaluationError(f"{name} changed after the freeze")
@@ -419,18 +386,19 @@ async def _embed(arguments: argparse.Namespace) -> dict[str, Any]:
     run = Path(arguments.run_dir)
     verify_freeze(run)
     corpus, queries, _ = load_run(run)
+    plan = frozen_plan(run / PROTOCOL_NAME)
     root = Path(arguments.root)
     resolved = load_runtime_settings(Path(arguments.profile), root)
     settings, _api = assemble_embedding_service_settings(resolved)
     family = settings.family
-    expected = QWEN3_EMBEDDING_FAMILY if arguments.arm == "a0" else QWEN3_VL_EMBEDDING_FAMILY
+    expected = plan.arm_families[arguments.arm]
     if family != expected:
         raise EvaluationError(f"arm {arguments.arm} needs family {expected}, profile has {family}")
-    if arguments.arm == "a1" and settings.dimensions != NATIVE_DIMENSIONS:
+    if arguments.arm == "a1" and settings.dimensions != plan.native_dimensions:
         raise EvaluationError("arm a1 embeds at the native width; smaller widths are sliced")
-    if len(settings.device_ids) != 1:
-        raise EvaluationError("the evaluation embeds on exactly one configured device")
-    device_id = settings.device_ids[0]
+    if plan.device_id not in settings.device_ids:
+        raise EvaluationError("the evaluation device is absent from the selected profile")
+    device_id = plan.device_id
     index = _device_index(device_id)
     gpu_sharing = (
         resolved.settings.embedding.engine.gpu_sharing if resolved.settings.embedding else None
@@ -443,12 +411,14 @@ async def _embed(arguments: argparse.Namespace) -> dict[str, Any]:
         from image_correction.qwen_embedding_backend import TransformersQwenEmbeddingBackendFactory
 
         factory = TransformersQwenEmbeddingBackendFactory()
-    else:
+    elif family == QWEN3_VL_EMBEDDING_FAMILY:
         from image_correction.qwen3_vl_embedding_backend import (
             TransformersQwen3VLEmbeddingBackendFactory,
         )
 
         factory = TransformersQwen3VLEmbeddingBackendFactory()
+    else:
+        raise EvaluationError("the selected family has no evaluation adapter")
     if index is not None:
         manager = gpu_lease_manager_from_settings(
             ProjectPaths(root), gpu_sharing, label=EMBEDDING_LEASE_LABEL
@@ -570,7 +540,10 @@ def command_embed(arguments: argparse.Namespace) -> dict[str, Any]:
 def _normalised(matrix: Any, width: int) -> Any:
     import numpy as np
 
-    sliced = np.asarray(matrix, dtype=np.float64)[:, :width]
+    values = np.asarray(matrix, dtype=np.float64)
+    if values.ndim != 2 or not 0 < width <= values.shape[1]:
+        raise EvaluationError("embedding matrix cannot supply the selected width")
+    sliced = values[:, :width]
     norms = np.linalg.norm(sliced, axis=1, keepdims=True)
     if not np.all(np.isfinite(norms)) or np.any(norms == 0.0):
         raise EvaluationError("an embedding vector is zero or not finite")
@@ -622,12 +595,14 @@ def _summarise(
     outcomes: Sequence[Mapping[str, Any]],
     side: Sequence[str],
     confidence: float,
+    *,
+    plan: EvaluationPlan,
 ) -> dict[str, dict[str, Any]]:
     """slice -> counts, Recall@1/@5 with bounds and MRR (asset and concept level)."""
 
     grouped: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for row, outcome, where in zip(queries, outcomes, side, strict=True):
-        for name in slice_names(row):
+        for name in slice_names(row, plan=plan):
             grouped[f"{where}|{name}"].append(outcome)
             grouped[f"all|{name}"].append(outcome)
     table: dict[str, dict[str, Any]] = {}
@@ -637,10 +612,12 @@ def _summarise(
         for level in ("asset", "concept"):
             ranks = [item[f"{level}_rank"] for item in items]
             entry[level] = {
-                "recall_at_1": rate_with_bounds(sum(r == 1 for r in ranks), len(ranks), confidence),
-                "recall_at_5": rate_with_bounds(
-                    sum(r is not None and r <= 5 for r in ranks), len(ranks), confidence
-                ),
+                **{
+                    f"recall_at_{k}": rate_with_bounds(
+                        sum(r is not None and r <= k for r in ranks), len(ranks), confidence
+                    )
+                    for k in plan.ks
+                },
                 "mrr": sum(0.0 if r is None else 1.0 / r for r in ranks) / len(ranks),
             }
         entry["wrong_top1"] = rate_with_bounds(
@@ -655,27 +632,32 @@ def _recall(table: Mapping[str, Any], key: str, measure: str) -> float | None:
     return None if entry is None else entry["asset"][measure]["rate"]
 
 
-def _score_key(outcomes: Sequence[Mapping[str, Any]]) -> tuple[float, float, float]:
+def _score_key(outcomes: Sequence[Mapping[str, Any]], *, plan: EvaluationPlan) -> tuple[float, ...]:
     count = len(outcomes)
     ranks = [item["asset_rank"] for item in outcomes]
-    return (
-        sum(r == 1 for r in ranks) / count,
-        sum(r is not None and r <= 5 for r in ranks) / count,
-        sum(0.0 if r is None else 1.0 / r for r in ranks) / count,
-    )
+    metrics = {
+        f"recall_at_{k}": sum(r is not None and r <= k for r in ranks) / count for k in plan.ks
+    }
+    metrics["mrr"] = sum(0.0 if r is None else 1.0 / r for r in ranks) / count
+    return tuple(metrics[name] for name in plan.fit_objectives)
 
 
-def _grid() -> list[dict[str, Any]]:
+def _grid(plan: EvaluationPlan) -> list[dict[str, Any]]:
     return [
         {"rrf_k": k, "image_weight": w, "top_k": t}
-        for k in FUSION_GRID["rrf_k"]
-        for w in FUSION_GRID["image_weight"]
-        for t in FUSION_GRID["top_k"]
+        for k in plan.fusion_grid.rrf_k
+        for w in plan.fusion_grid.image_weight
+        for t in plan.fusion_grid.top_k
     ]
 
 
 def _verdict(
-    tables: Mapping[str, Any], margin: float, minimum: int, required: Sequence[str]
+    tables: Mapping[str, Any],
+    margin: float,
+    minimum: int,
+    required: Sequence[str],
+    *,
+    plan: EvaluationPlan,
 ) -> dict[str, Any]:
     """The frozen adopt rule on the confirm split; it only reports and flips nothing.
 
@@ -698,7 +680,7 @@ def _verdict(
         return None if found is None else found["asset"][name][field]
 
     def at_least(candidate: str, baselines: Sequence[str], key: str) -> bool:
-        for name in ("recall_at_1", "recall_at_5"):
+        for name in (f"recall_at_{k}" for k in plan.ks):
             ours = measure(candidate, key, name)
             if ours is None:
                 return False
@@ -725,9 +707,10 @@ def _verdict(
         for name in names:
             if not (sized(candidate, name) and sized(baseline, name)):
                 continue
-            ours = measure(candidate, name, "recall_at_5")
-            theirs = measure(baseline, name, "recall_at_5")
-            top = measure(candidate, name, "recall_at_5", "upper")
+            metric = f"recall_at_{plan.gate_k}"
+            ours = measure(candidate, name, metric)
+            theirs = measure(baseline, name, metric)
+            top = measure(candidate, name, metric, "upper")
             if ours is None or theirs is None or top is None:
                 continue
             item = {
@@ -751,10 +734,10 @@ def _verdict(
         gaps = missing(arm, "a0")
         written, blocking = slices(arm, "a0")
         checks = {
-            "overall": at_least(arm, ["a0"], "overall"),
-            "vietnamese": at_least(arm, ["a0"], "vietnamese"),
-            "vi_accented": at_least(arm, ["a0"], "lang:vi"),
-            "vi_unaccented": at_least(arm, ["a0"], "lang:vi_plain"),
+            **{
+                f"point:{label}": at_least(arm, ["a0"], key)
+                for label, key in plan.text_point_checks.items()
+            },
             "required_slices_present": not gaps,
             "no_significant_regression_in_a_required_slice": not blocking,
         }
@@ -774,7 +757,7 @@ def _verdict(
         _, blocking = slices(arm, f"a1_{width}")
         verdict[arm] = {
             "image_channel_default_on_candidate": all(
-                at_least(arm, peers, key) for key in ("overall", "vietnamese")
+                at_least(arm, peers, key) for key in plan.image_point_slices
             )
             and len(rates) == len(values)
             and rates[0] <= min(rates[1:])
@@ -788,8 +771,9 @@ def _verdict(
 
 
 def _markdown(report: Mapping[str, Any]) -> str:
+    ks = report["protocol"]["ks"]
     lines = [
-        "# T-VL-EMBED evaluation report (v2, production hybrid scorer)",
+        "# T-VL-EMBED evaluation report (v3, production hybrid scorer)",
         "",
         f"Queries {report['counts']['queries']} (by block {report['counts']['by_block']}), "
         f"concepts {report['counts']['concepts']}, assets {report['counts']['assets']} "
@@ -801,17 +785,15 @@ def _markdown(report: Mapping[str, Any]) -> str:
         lines += [
             f"## {arm}",
             "",
-            "| split | slice | n | R@1 | R@5 | MRR | concept R@1 |",
-            "|---|---|---|---|---|---|---|",
+            "| split | slice | n | " + " | ".join(f"R@{k}" for k in ks) + " | MRR |",
+            "|---|---|---|" + "---|" * (len(ks) + 1),
         ]
         for key, entry in table.items():
             where, _, name = key.partition("|")
-            first = entry["asset"]["recall_at_1"]["rate"]
-            fifth = entry["asset"]["recall_at_5"]["rate"]
-            concept = entry["concept"]["recall_at_1"]["rate"]
+            recalls = " | ".join(f"{entry['asset'][f'recall_at_{k}']['rate']:.3f}" for k in ks)
             lines.append(
-                f"| {where} | {name} | {entry['queries']} | {first:.3f} | {fifth:.3f} | "
-                f"{entry['asset']['mrr']:.3f} | {concept:.3f} |"
+                f"| {where} | {name} | {entry['queries']} | {recalls} | "
+                f"{entry['asset']['mrr']:.3f} |"
             )
         lines.append("")
     lines += [
@@ -866,6 +848,8 @@ async def _score_arms(
     queries: Sequence[Mapping[str, Any]],
     data: Mapping[str, Any],
     meta: Mapping[str, Any],
+    *,
+    plan: EvaluationPlan,
 ) -> dict[str, Any]:
     """Score every query on every hybrid arm with the production scorer (CPU, one snapshot each)."""
 
@@ -906,7 +890,7 @@ async def _score_arms(
         query_texts=texts,
         query_vectors=query_vectors["a0"],
     )
-    for width in SLICE_DIMENSIONS:
+    for width in plan.slice_dimensions:
         name = f"a1_{width}"
         query_vectors[name] = _normalised(data["a1"]["query"], width)
         scored[name] = await score_hybrid(
@@ -930,7 +914,8 @@ def command_evaluate(arguments: argparse.Namespace) -> dict[str, Any]:
     run = Path(arguments.run_dir)
     manifest = verify_freeze(run)
     corpus, queries, split = load_run(run)
-    parameters = json.loads((run / PROTOCOL_NAME).read_text(encoding="utf-8"))
+    plan = frozen_plan(run / PROTOCOL_NAME)
+    parameters = plan.model_dump(mode="json")
     confidence = float(parameters["confidence"])
     retrieval, provisional, profile_sha = _production_settings(arguments)
     assets = corpus["assets"]
@@ -951,7 +936,7 @@ def command_evaluate(arguments: argparse.Namespace) -> dict[str, Any]:
         data[arm] = {name: loaded[name] for name in loaded.files}
         meta[arm] = json.loads((run / VECTORS_DIR / f"{arm}.json").read_text(encoding="utf-8"))
     try:
-        scoring = asyncio.run(_score_arms(run, retrieval, assets, queries, data, meta))
+        scoring = asyncio.run(_score_arms(run, retrieval, assets, queries, data, meta, plan=plan))
     finally:
         shutil.rmtree(run / "snapshots", ignore_errors=True)
     asset_concepts = dict(zip(asset_ids, concept_of, strict=True))
@@ -961,15 +946,15 @@ def command_evaluate(arguments: argparse.Namespace) -> dict[str, Any]:
     for name, results in scoring["scored"].items():
         fused, raw, top[name] = matrices(results, asset_ids)
         arms[name] = (fused[positive], raw[positive])
-    for width in SLICE_DIMENSIONS:
+    for width in plan.slice_dimensions:
         name = f"a1_{width}"
         query = scoring["queries"][name][positive]
         image_vectors = scoring["images"](width)
         arms[f"a2_{width}"] = (query @ image_vectors.T, None)
         digest = channel_digest(name, assets)
         results = [scoring["scored"][name][i] for i in positive]
-        best: tuple[tuple[float, float, float], dict[str, Any]] | None = None
-        for candidate in _grid():
+        best: tuple[tuple[float, ...], dict[str, Any]] | None = None
+        for candidate in _grid(plan):
             merged = with_image_channel(
                 [results[k] for k in fit_rows], query[fit_rows], digest=digest, **candidate
             )
@@ -977,7 +962,7 @@ def command_evaluate(arguments: argparse.Namespace) -> dict[str, Any]:
             outcomes = _query_outcomes(
                 fused, raw, concept_of, [gold[k] for k in fit_rows], everyone
             )
-            score = _score_key(outcomes)
+            score = _score_key(outcomes, plan=plan)
             if best is None or score > best[0]:
                 best = (score, candidate)
         if best is None:
@@ -990,7 +975,7 @@ def command_evaluate(arguments: argparse.Namespace) -> dict[str, Any]:
     for name, (scores, tie) in arms.items():
         eligible = has_image if name.startswith("a2_") else everyone
         outcomes = _query_outcomes(scores, tie, concept_of, gold, eligible)
-        tables[name] = _summarise(positives, outcomes, positive_sides, confidence)
+        tables[name] = _summarise(positives, outcomes, positive_sides, confidence, plan=plan)
     n059 = {
         name: n059_section(
             queries,
@@ -1003,7 +988,7 @@ def command_evaluate(arguments: argparse.Namespace) -> dict[str, Any]:
             min_near_miss=int(parameters["n059"]["min_near_miss"]),
             provisional=provisional,
         )
-        for name in ("a0", "a1_2048", "a1_1024")
+        for name in ("a0", *(f"a1_{width}" for width in plan.slice_dimensions))
     }
     report = {
         "kind": REPORT_KIND,
@@ -1011,6 +996,7 @@ def command_evaluate(arguments: argparse.Namespace) -> dict[str, Any]:
         "counts": manifest["counts"],
         "labels": manifest["labels"],
         "fusion": fusion,
+        "protocol": parameters,
         "embedding": {
             arm: {k: v for k, v in meta[arm].items() if not k.endswith("_keys")} for arm in ARMS
         },
@@ -1020,6 +1006,7 @@ def command_evaluate(arguments: argparse.Namespace) -> dict[str, Any]:
             float(parameters["language_margin"]),
             int(parameters["language_min_queries"]),
             parameters["required_slices"],
+            plan=plan,
         ),
         "n059": n059,
         "scorer": {
@@ -1052,8 +1039,7 @@ def build_parser() -> argparse.ArgumentParser:
     freeze.add_argument("--root", required=True, help="project root of that profile")
     freeze.add_argument("--out-dir", required=True)
     freeze.add_argument("--rights-class-uses", required=True, help="local JSON class -> uses")
-    freeze.add_argument("--seed", type=int, required=True)
-    freeze.add_argument("--fit-concepts", type=int, required=True)
+    freeze.add_argument("--plan", required=True, help="explicit evaluation plan inside configs")
     embed = commands.add_parser("embed", help="embed one arm on one device")
     embed.add_argument("--run-dir", required=True)
     embed.add_argument("--arm", choices=ARMS, required=True)

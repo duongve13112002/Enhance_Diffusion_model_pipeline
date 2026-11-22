@@ -49,7 +49,6 @@ from image_correction.qwen_client import (
     qwen_client_config_from_settings,
 )
 from image_correction.references import BindingDecision
-from image_correction.requirement_ledger import build_structured_requirement_ledger
 from image_correction.reviewed_authorizations import (
     ReviewedAuthorizationError,
     ReviewedExecutionRegistry,
@@ -65,6 +64,7 @@ from image_correction.support_assembly import (
 )
 from image_correction.vlm_prompts import VlmPromptRenderer
 from tests.conftest import _project_tmp_scope, _remove_project_tmp
+from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import copy_tracked_tree
 
@@ -92,7 +92,7 @@ def test_project_tmp_scope_removes_its_directory_on_success_and_failure(tmp_path
     ):
         raise RuntimeError("test body failed")
     assert not failed.exists()
-    assert list((tmp_path / ".tmp" / "tests").iterdir()) == []
+    assert list(tmp_path.iterdir()) == []
 
 
 def _remove_test_run(run_dir: Path, expected_parent: Path) -> None:
@@ -133,10 +133,14 @@ def test_run_cleanup_preserves_the_primary_failure(
         assert primary.__notes__ == ["Test run cleanup failed: OSError"]
 
 
-def _resolved(project_root: Path):
+def _resolved(project_root: Path, *, language_fields: dict[str, Any] | None = None):
     payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
         mode="python"
     )
+    if language_fields is not None:
+        # T-LANG-MODEL-FIRST: a labelled override of the planner's language-field profile (the
+        # committed profiles keep ``off``); see ``tests/support/reviewed_fork_profile.py``.
+        payload["requirement_planner"]["language_fields"] = language_fields
     payload["correction"]["service"]["support_timeout_seconds"] = 320.0
     # Decision 301d: the 20 s longer support stage comes out of the batched chain's passes
     # (2 passes x 2 windows x 5 s), so the dev candidate deadline still fits.
@@ -165,9 +169,7 @@ def _test_qwen_auditor(
     invocation: CorrectionGateInvocation,
     mutate: Callable[[dict[str, Any]], None] | None = None,
 ) -> QwenAuditService:
-    ledger = build_structured_requirement_ledger(
-        invocation.planning.original_prompt, max_atomic_excerpt_units=4
-    )
+    ledger = annotated_model_ledger(invocation.planning.original_prompt)
     reviewed_fixture = ScriptedAuditor().audit(
         replace(invocation.audit, trusted_requirement_ledger=ledger)
     )

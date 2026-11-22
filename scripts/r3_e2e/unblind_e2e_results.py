@@ -175,7 +175,7 @@ def regularized_incomplete_beta(a: float, b: float, x: float) -> float:
         return 1.0 - factor * _betacf(b, a, 1.0 - x)
 
 
-def clopper_pearson_lower_bound(k: float, n: int, alpha: float = 0.05) -> float:
+def clopper_pearson_lower_bound(k: float, n: int, alpha: float) -> float:
     """Calculate the exact Clopper-Pearson 1-sided (1 - alpha) confidence lower bound.
 
     Formula:
@@ -188,7 +188,7 @@ def clopper_pearson_lower_bound(k: float, n: int, alpha: float = 0.05) -> float:
     Args:
         k: Number of successes / weight of positive outcomes.
         n: Total sample size.
-        alpha: Significance level (default 0.05 for 95% one-sided confidence).
+        alpha: Explicit significance level, strictly between zero and one.
 
     Returns:
         Exact lower bound in range [0.0, 1.0].
@@ -196,6 +196,8 @@ def clopper_pearson_lower_bound(k: float, n: int, alpha: float = 0.05) -> float:
     Raises:
         ValueError: If n <= 0 or k is not in range [0, n].
     """
+    if not math.isfinite(alpha) or not 0 < alpha < 1:
+        raise ValueError("alpha must be finite and between zero and one")
     if n <= 0:
         raise ValueError(f"Sample size n must be positive, got {n}")
     if k < 0.0 or k > n:
@@ -549,9 +551,33 @@ def unblind_responses(
     return unblinded_list
 
 
+def validate_metric_targets(value: Any) -> dict[str, float]:
+    """Require every observed-rate policy; metric identifiers are schema, rates are input."""
+    keys = {
+        "m_req_sat",
+        "r_usable_gen",
+        "r_repair",
+        "r_preserve",
+        "r_usable_e2e",
+        "r_noop",
+        "partial_credit",
+    }
+    if not isinstance(value, dict) or value.keys() != keys:
+        raise ValidationError("metric_targets_missing_or_unknown")
+    if any(
+        type(rate) not in {int, float} or not 0 <= rate <= 1 or not math.isfinite(rate)
+        for rate in value.values()
+    ):
+        raise ValidationError("metric_target_invalid")
+    return {key: float(rate) for key, rate in value.items()}
+
+
 def compute_protocol_metrics(
     unblinded_cases: list[dict[str, Any]],
     prompts_data: list[dict[str, Any]],
+    *,
+    confidence_alpha: float,
+    metric_targets: dict[str, float],
 ) -> dict[str, dict[str, Any]]:
     """Apply protocol populations; empty samples are never evidence of acceptance.
 
@@ -559,6 +585,7 @@ def compute_protocol_metrics(
     registered global scope, where exterior judgement is not applicable.
     Fractional requirement scores use the protocol's continuous beta extension.
     """
+    metric_targets = validate_metric_targets(metric_targets)
     cases = unique_rows(unblinded_cases, "case_id")
     prompts = unique_rows(prompts_data, "id")
     if cases.keys() != prompts.keys():
@@ -585,7 +612,7 @@ def compute_protocol_metrics(
             if g_r == "satisfied":
                 satisfied_score += 1.0
             elif g_r == "partly":
-                satisfied_score += 0.5
+                satisfied_score += metric_targets["partial_credit"]
             if g_r != "satisfied":
                 defect_count += 1
                 if c_r == "satisfied":
@@ -609,7 +636,10 @@ def compute_protocol_metrics(
             "k": k,
             "n": n,
             "observed_rate": rate,
-            "cp_lower_bound_95": clopper_pearson_lower_bound(k, n) if n else None,
+            "confidence_level": 1 - confidence_alpha,
+            "cp_lower_bound": clopper_pearson_lower_bound(k, n, alpha=confidence_alpha)
+            if n
+            else None,
             "target": target,
             "passed": passed,
             "status": "not_evaluable"
@@ -617,24 +647,31 @@ def compute_protocol_metrics(
             else ("info" if target is None else ("pass" if passed else "shortfall")),
         }
 
-    # These observed thresholds are fixed by the approved protocol, not CLI settings.
+    # The run supplies and records its pre-registered policy; source never pins thresholds.
     metrics = {
         "m_req_sat": metric(
-            "Generation Requirement Satisfaction", satisfied_score, total_req_count, 0.85
+            "Generation Requirement Satisfaction",
+            satisfied_score,
+            total_req_count,
+            metric_targets["m_req_sat"],
         ),
-        "r_usable_gen": metric("Usable Generation Rate", usable_gen, total_cases, 0.70),
+        "r_usable_gen": metric(
+            "Usable Generation Rate", usable_gen, total_cases, metric_targets["r_usable_gen"]
+        ),
         "r_clean_gen": metric(
             "Clean Artefact Rate",
             sum(c["ratings_gen"]["artefact"] == "none" for c in cases.values()),
             total_cases,
             None,
         ),
-        "r_repair": metric("Defect Repair Rate", repaired_count, defect_count, 0.70),
+        "r_repair": metric(
+            "Defect Repair Rate", repaired_count, defect_count, metric_targets["r_repair"]
+        ),
         "r_preserve": metric(
             "Exterior Preservation Rate",
             sum(c["exterior_preservation"] == "preserved" for c in local_edited),
             len(local_edited),
-            0.85,
+            metric_targets["r_preserve"],
         ),
         "r_usable_corr": metric(
             "Usable Correction Rate",
@@ -642,16 +679,22 @@ def compute_protocol_metrics(
             len(edited),
             None,
         ),
-        "r_usable_e2e": metric("End-to-End Usable Rate", usable_final, total_cases, 0.80),
+        "r_usable_e2e": metric(
+            "End-to-End Usable Rate", usable_final, total_cases, metric_targets["r_usable_e2e"]
+        ),
         "r_noop": metric(
-            "Validated No-Op Accuracy", sum(c["no_op"]["is_noop"] for c in clean), len(clean), 0.90
+            "Validated No-Op Accuracy",
+            sum(c["no_op"]["is_noop"] for c in clean),
+            len(clean),
+            metric_targets["r_noop"],
         ),
         "delta_y": {
             "name": "Net Usability Yield",
             "k": None,
             "n": total_cases,
             "observed_rate": (usable_final - usable_gen) / total_cases if total_cases else None,
-            "cp_lower_bound_95": None,
+            "confidence_level": 1 - confidence_alpha,
+            "cp_lower_bound": None,
             "target": None,
             "passed": None,
             "status": "info" if total_cases else "not_evaluable",
@@ -818,7 +861,7 @@ def generate_markdown_report(
     """Format evaluation metrics into an audit-ready Markdown report.
 
     Per Decision 186: R3 is judged on observed rates over the configured prompt set,
-    with exact 1-sided 95% Clopper-Pearson lower bounds reported beside them.
+    with one-sided Clopper-Pearson lower bounds at the recorded confidence level.
 
     Args:
         metrics: Metric dictionary from compute_protocol_metrics.
@@ -847,7 +890,7 @@ def generate_markdown_report(
         "",
         (
             "| Metric Plane & Name | Sample Size ($n$) | Successes ($k$) | "
-            "Observed Rate | 95% CP Lower Bound | Target Threshold | Gate Status |"
+            "Observed Rate | CP Lower Bound | Target Threshold | Gate Status |"
         ),
         "|---|---|---|---|---|---|---|",
     ]
@@ -869,8 +912,10 @@ def generate_markdown_report(
                 else f"{data['observed_rate'] * 100:+.1f}%"
             )
 
-        if data["cp_lower_bound_95"] is not None:
-            cp_str = f"{data['cp_lower_bound_95'] * 100:.1f}%"
+        if data["cp_lower_bound"] is not None:
+            cp_str = (
+                f"{data['cp_lower_bound'] * 100:.1f}% ({data['confidence_level']:.1%} confidence)"
+            )
         else:
             cp_str = "-"
 
@@ -918,6 +963,9 @@ def unblind_and_evaluate(
     root_dir: Path | str | None = None,
     evaluation_config: Any = None,
     include_add_review: bool = False,
+    *,
+    confidence_alpha: float,
+    metric_targets: dict[str, float],
 ) -> tuple[dict[str, Any], str]:
     """Execute complete un-blinding join and protocol evaluation pipeline.
 
@@ -932,6 +980,7 @@ def unblind_and_evaluate(
     Returns:
         Tuple of (unblinded_dataset_dict, markdown_report_str).
     """
+    metric_targets = validate_metric_targets(metric_targets)
     effective_root = validate_path_containment(
         Path.cwd() if root_dir is None else root_dir, Path.cwd() if root_dir is None else root_dir
     )
@@ -1006,6 +1055,7 @@ def unblind_and_evaluate(
     # Stage 5: Metric Computations, one VLM arm at a time (decision 412): never pooled.
     partitions = partition_cases_by_arm(unblinded_cases)
     metadata = {
+        "confidence_level": 1 - confidence_alpha,
         "page_version": blinding_key["page_version"],
         "seed": blinding_key.get("seed"),
         "timestamp": rater_data.get("timestamp"),
@@ -1013,7 +1063,12 @@ def unblind_and_evaluate(
     }
     unblinded_payload: dict[str, Any]
     if set(partitions) <= {ARM_UNLABELLED}:
-        metrics = compute_protocol_metrics(unblinded_cases, prompts_data)
+        metrics = compute_protocol_metrics(
+            unblinded_cases,
+            prompts_data,
+            confidence_alpha=confidence_alpha,
+            metric_targets=metric_targets,
+        )
         report_markdown = generate_markdown_report(
             metrics=metrics,
             rater_id=rater_data.get("rater_id", "user"),
@@ -1031,7 +1086,10 @@ def unblind_and_evaluate(
                 "exploratory": arm == ARM_HAIKU_PRIMARY,
                 "roles": arm_role_table(arm_cases),
                 "metrics": compute_protocol_metrics(
-                    arm_cases, [item for item in prompts_data if item.get("id") in case_ids]
+                    arm_cases,
+                    [item for item in prompts_data if item.get("id") in case_ids],
+                    confidence_alpha=confidence_alpha,
+                    metric_targets=metric_targets,
                 ),
             }
         report_markdown = generate_arm_report(
@@ -1056,6 +1114,8 @@ def unblind_and_evaluate(
             evaluation_config.add_review.manifest_file,
             evaluation_config.add_review.export_file,
             binding_dir=effective_root / evaluation_config.add_review.binding_directory,
+            confidence_alpha=confidence_alpha,
+            false_pass_target_rate=evaluation_config.add_review.false_pass_target_rate,
         )
         unblinded_payload["add_audit"] = audit
         report_markdown += (
@@ -1063,7 +1123,8 @@ def unblind_and_evaluate(
             f"Judged: {audit['human_judged']}; cannot_judge: {audit['cannot_judge']}; "
             f"completed_unverified: {audit['completed_unverified']}. "
             f"False passes k/n: {audit['false_pass']['k']}/{audit['false_pass']['n']}; "
-            f"95% CP upper bound: {audit['false_pass']['cp_upper_bound_95']}. "
+            f"{audit['false_pass']['confidence_level']:.1%} CP upper bound: "
+            f"{audit['false_pass']['cp_upper_bound']}. "
             "Human verdicts never change pipeline status.\n"
         )
 
@@ -1120,21 +1181,29 @@ def main() -> None:
     parser.add_argument(
         "--root-dir",
         type=str,
-        default=".",
+        required=True,
         help="Configured root boundary directory for path containment check.",
     )
 
     parser.add_argument("--config", required=True, help="Hash-bound evaluation YAML.")
+    parser.add_argument(
+        "--metric-targets", required=True, help="Required pre-registered JSON rates."
+    )
     parser.add_argument("--include-add-review", action="store_true")
     args = parser.parse_args()
 
     try:
         if TYPE_CHECKING or __package__:
-            from .tool_config import load_config
+            from .tool_config import CONFIG_BYTES, load_config, read_bounded, strict_json
         else:
-            from tool_config import load_config
+            from tool_config import CONFIG_BYTES, load_config, read_bounded, strict_json
         root = Path(args.root_dir).absolute()
         evaluation = load_config(root, args.config)
+        metric_targets = validate_metric_targets(
+            strict_json(
+                read_bounded(validate_path_containment(args.metric_targets, root), CONFIG_BYTES)
+            )
+        )
         _, report_md = unblind_and_evaluate(
             ratings_path=args.ratings,
             blinding_key_path=args.blinding_key,
@@ -1143,6 +1212,8 @@ def main() -> None:
             output_report_path=args.output_report,
             root_dir=args.root_dir,
             evaluation_config=evaluation,
+            confidence_alpha=evaluation.confidence_alpha,
+            metric_targets=metric_targets,
             include_add_review=args.include_add_review,
         )
         print("Un-blinding evaluation completed successfully.")

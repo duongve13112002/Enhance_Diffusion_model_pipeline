@@ -1,0 +1,64 @@
+# Laptop demo overlay (decision 655, Demo A; decision 649): the early demo of the new flow on the 8 GB
+# laptop, one job at a time, with the 649 Haiku 5.5 store transfer reader. Merged over
+# configs/evaluation/r3-gen-8gb.example.yaml (generation) or r3-gen-8gb-correction.example.yaml
+# (edit) into one profile file; not a runtime profile and never loaded alone. It adds only the
+# reader: the planner's model-text reader judge, the same judge on the store index (a validated
+# parity), the Claude `reader` role and its named window. Models, editors, the VLM, references mode
+# (still `off` in both bases), retrieval and every other paid role stay as the committed profile.
+# The window is the same name, ledger file and ceiling as the vast-* overlays (decision 649:
+# `store-transfer-649`, 5000 calls, shared with the GPU round); this laptop keeps its own ledger file
+# under its own project root.
+# The USD credit below is a USER value that is not given yet. 0.0 is the committed refusing value:
+# every Haiku call on this ledger is refused (`usd_hard_cap`) until the PM sets the figure after the
+# user's answer. The guard is one block per ledger, so it also covers the base's planner
+# escalation while this overlay is applied. A run that crosses into December needs a '2026-12' key.
+requirement_planner:
+  # Lists are replaced by the merge: the base chain minus its claude_escalation member, which
+  # must agree with the escalation switch turned off below.
+  chain:
+    - member: local_vlm
+      attempts: 2
+  language_fields:
+    mode: required
+    model_text_reader:
+      mode: judge
+      role: audit
+      provider_id: claude
+      require_different_model: false
+      timeout_seconds: 30.0
+      max_calls: 1
+claude:
+  roles:
+    reader:
+      enabled: true
+  ledger:
+    reader_window: store-transfer-649
+    path: ./runs/claude-provider/store-transfer-649.sqlite3
+    max_successful_calls: 5000
+    role_limits:
+      reader: 5000
+  # The named reader window is dedicated to the reader role (claude_settings validator), so the
+  # base's planner escalation (decision 236) is off while this overlay is applied.
+  escalation:
+    enabled: false
+    roles:
+      planner:
+        enabled: false
+    triggers:
+      per_request:
+        enabled: false
+        repair_attempts: 0
+    budget:
+      usd:
+        monthly_credit_usd:
+          '2026-11': 0.0
+knowledge:
+  index:
+    transfer_reader:
+      mode: judge
+      role: audit
+      provider_id: claude
+      require_different_model: false
+      timeout_seconds: 30.0
+      max_calls: 1
+      max_envelope_bytes: 1048576

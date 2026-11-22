@@ -1,28 +1,9 @@
-"""Vietnamese diacritics restoration for unaccented prompts (R3-CONCEPT-RETRIEVAL lever (c)).
+"""Configured model restoration as untrusted candidate text.
 
-A prompt written without any Latin mark cannot tell a Vietnamese negator from another
-syllable (``concept_mentions`` rule 6). The restorer, the pinned seq2seq model
-``nrl-ai/vn-diacritic-vit5-base``, writes the marks back; the restored text then only
-*adds* candidates, and never changes the plain reading of the original prompt.
-
-Fail-closed rules:
-
-1. Eligibility: only a prompt with a Latin letter and no Latin mark (no ``đ``) is restored
-   (``restoration_eligible``); every other prompt is ``not_eligible``.
-2. Over-limit input is refused (``over_limit``), never truncated: the model card says longer
-   inputs are cut at its 256-token training length.
-3. Integrity: the restored text is kept only when its trigram fold equals the original's
-   character for character (``restoration_integrity``). The model may add marks or turn
-   ``d`` into ``đ``; any other change (a letter, a space, a delimiter, a dropped or added
-   word) discards it (``integrity_failed``), because an inserted delimiter or a changed
-   word could move a negation scope.
-4. A generation that stops at its token budget without the end token is ``incomplete``.
-
-Only ``restored`` yields a restored text; ``unchanged`` means the model added nothing.
-
-The profile (block ``diacritics_restorer``) is validated here; every key is required. The
-snapshot is verified offline against the committed manifest (repository, revision,
-manifest digest, safetensors-only file set, sizes, sha256) and never downloaded at run time.
+Every nonblank prompt is eligible without a script/language guess. Output checks enforce
+transport shape and configured budgets, never spelling-based semantic preservation. Original
+quote binding and model intent checks remain required downstream; restoration never attests.
+The pinned model snapshot is verified offline and never downloaded at runtime.
 """
 
 from __future__ import annotations
@@ -45,7 +26,7 @@ from pydantic import (
     model_validator,
 )
 
-from .concept_mentions import normalize_query, trigram_fold, unaccented_prompt
+from .concept_mentions import normalize_query
 from .config import (
     GpuLeaseSettings,
     GpuSharingSettings,
@@ -78,6 +59,9 @@ from .resource_settings import ResourceSettings
 
 # Artifact-bound: the approved immutable snapshot identity (PM go, 2026-10-16); the family names
 # the restoration implementation (the ViT5 text-to-text pipeline) that this snapshot belongs to.
+# ``RESTORER_MODEL`` is the repository of that snapshot, classified with its manifest
+# (``RESTORER_MANIFEST_PATH``): the profile states the same value and ``verify_restorer_snapshot``
+# refuses any other, so a model is never inferred from a name.
 RESTORER_FAMILY: Final = "vit5_diacritics"
 RESTORER_MODEL: Final = "nrl-ai/vn-diacritic-vit5-base"
 RESTORER_REVISION: Final = "30ea5a9e4a0b9436e18915fd4dbb5876eaee7325"
@@ -124,7 +108,9 @@ _SHA256: Final = re.compile(r"[0-9a-f]{64}")
 _MAX_PROFILE_BYTES: Final = 65_536
 PROFILE_KEY: Final = "diacritics_restorer"
 
-RestorerFamily = Literal["vit5_diacritics"]
+# Protocol-bound: the shape of a restoration family name. Which family is allowed is the
+# artifact-bound pin ``RESTORER_FAMILY``, checked against the snapshot at load, not here.
+_FAMILY_ID: Final = r"^[a-z][a-z0-9_]{0,63}$"
 RestorerDtype = Literal["float32", "float16", "bfloat16"]
 RestorerAttention = Literal["eager", "sdpa"]
 
@@ -137,25 +123,27 @@ class RestorerArtifactError(RuntimeError):
 
 
 def restoration_eligible(text: str) -> bool:
-    """Rule 1: the normalised prompt has an ASCII letter and no Latin mark (no ``đ``)."""
+    """Structural input eligibility only; the configured model decides how to read text."""
 
     normalized = normalize_query(text).text
-    return any(c.isascii() and c.isalpha() for c in normalized) and unaccented_prompt(normalized)
+    return bool(normalized.strip())
 
 
 def restoration_integrity(original: str, restored: str) -> bool:
-    """Rule 3: the restored text differs from the original only by Latin marks and ``đ``.
+    """Validate candidate text transport, without attesting preservation of meaning.
 
-    Character by character on the normalised (NFC) texts, so both have the same length and
-    an offset of one is the same character of the other: a fold that changes the length
-    ("ß"/"ss", "ﬁ"/"fi") or a letter is refused.
+    Restored text is model output, never a replacement quote from the original prompt.
+    A downstream model must read it before it can carry intent authority.
     """
 
-    before, after = normalize_query(original).text, normalize_query(restored).text
-    return len(before) == len(after) and all(
-        old == new or trigram_fold(old) == trigram_fold(new)
-        for old, new in zip(before, after, strict=True)
-    )
+    if not isinstance(original, str) or not isinstance(restored, str):
+        return False
+    try:
+        original.encode("utf-8")
+        restored.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return bool(original.strip() and restored.strip()) and "\x00" not in original + restored
 
 
 class _Model(BaseModel):
@@ -181,7 +169,7 @@ def _relative_under(value: str, first: str, label: str) -> str:
 class RestorerIdentity(_Model):
     """Everything a restoration depends on."""
 
-    family: RestorerFamily
+    family: StrictStr = Field(pattern=_FAMILY_ID)
     model: StrictStr = Field(pattern=_REPOSITORY, max_length=256)
     revision: StrictStr = Field(pattern=_REVISION)
     dtype: RestorerDtype

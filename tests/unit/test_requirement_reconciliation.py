@@ -10,12 +10,12 @@ from image_correction.prompts import PromptFormat, PromptRole, build_prompt_enve
 from image_correction.requirement_ledger import (
     CoverageVerdict,
     RequirementLedger,
-    build_structured_requirement_ledger,
 )
 from image_correction.requirement_reconciliation import (
     ReconciliationOutcome,
     reconcile_qwen_observations,
 )
+from tests.support.model_ledger_fixtures import annotated_model_ledger
 
 
 def ledger():  # type: ignore[no-untyped-def]
@@ -25,7 +25,7 @@ def ledger():  # type: ignore[no-untyped-def]
         raw_content="entity:cat, negative:no hat",
         declared_format=PromptFormat.TAGS,
     )
-    return build_structured_requirement_ledger(prompt, max_atomic_excerpt_units=4)
+    return annotated_model_ledger(prompt)
 
 
 def payload(

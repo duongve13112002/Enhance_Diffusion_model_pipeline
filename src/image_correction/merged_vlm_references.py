@@ -44,14 +44,13 @@ from image_correction.merged_concept_evidence import (
     target_outcome,
 )
 from image_correction.merged_vlm_contract import (
-    MERGED_VLM_TEMPLATE_ID,
-    MERGED_VLM_TEMPLATE_SHA256,
     MergedReply,
     MergedReplyError,
     MergedRequest,
     RenderedMergedRequest,
     apply_merged_verdicts,
     parse_merged_reply,
+    template_identity,
 )
 from image_correction.route_a_evidence import (
     RouteAPick,
@@ -176,6 +175,7 @@ class MergedCallResult:
             parsed.plan != reply.plan
             or parsed.judgements != reply.judgements
             or parsed.prompt != reply.prompt
+            or parsed.image_references != reply.image_references
             or parsed.sha256 != reply.sha256
         ):
             raise ValueError("the accepted reply differs from its stored text")
@@ -295,10 +295,13 @@ def build_merged_evidence(
                 )
             )
     route: Any = result.route
+    # The template the request actually rendered (v01, or v02 under language fields), never a
+    # constant: a v02 call must not be recorded as v01 (Gemini review F1).
+    template_id, template_sha256 = template_identity(result.rendered.prompt_revision)
     record = MergedConceptEvidence(
         contract_version=MERGED_CONCEPT_CONTRACT_VERSION,
-        template_id=MERGED_VLM_TEMPLATE_ID,
-        template_sha256=MERGED_VLM_TEMPLATE_SHA256,
+        template_id=template_id,
+        template_sha256=template_sha256,
         request_sha256=request.original.sha256,
         ledger_sha256=ledger_sha256,
         render_sha256=result.rendered.sha256,

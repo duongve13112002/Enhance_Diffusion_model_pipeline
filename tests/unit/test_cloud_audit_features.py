@@ -32,6 +32,7 @@ from image_correction.audit_service import (
 from image_correction.observation_audit import EditProposal
 from image_correction.paths import ProjectPaths
 from image_correction.region_replan import RegionHint
+from tests.support.count_model_context import explicit_count_models  # noqa: F401
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.audit_provider_rig import (
     PROVIDERS,
@@ -62,7 +63,10 @@ from tests.unit.test_missing_object_placement import (
 )
 from tests.unit.test_missing_object_placement import LIMITS as PLACEMENT_LIMITS
 
-pytestmark = pytest.mark.usefixtures("no_network")
+pytestmark = [
+    pytest.mark.usefixtures("no_network"),
+    pytest.mark.usefixtures("explicit_count_models"),
+]
 
 
 def _with(
@@ -411,6 +415,7 @@ def _auto_reference_placement(
         original_prompt=CAT_PROMPT,
         owner_run_id=f"{invoked.request.request_id}.auto-reference-placement",
         max_extra_calls=max_extra_calls,
+        writer_provider_id=provider,
     )
     token = PLACEMENT_ORIGINAL_PROMPT_SHA256.set(prompt_digest(invoked))
     cloud_token = PLACEMENT_ALLOW_CLOUD.set(allow_cloud) if allow_cloud is not None else None
@@ -434,7 +439,7 @@ def test_auto_reference_placement_is_one_counted_provider_call_with_a_v2_receipt
     from image_correction.auto_reference_stage import _cloud_placement_receipt
 
     invoked = cat_invocation(tmp_path, reviewed(max_extra_vlm_calls=0))
-    audit = build(provider, tmp_path, invoked, [json.dumps(cat_reply())])
+    audit = build(provider, tmp_path, invoked, [json.dumps(cat_reply(object="a cat"))])
 
     result = _auto_reference_placement(audit, invoked, provider)
 

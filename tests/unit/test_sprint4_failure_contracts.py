@@ -138,6 +138,7 @@ def process_config(root: Path, **updates: object) -> EditorProcessConfig:
         "max_batch_size": 2,
         "startup_timeout_seconds": 1.0,
         "request_timeout_seconds": 1.0,
+        "memory_poll_seconds": 0.2,
         "shutdown_seconds": 1.0,
         "kill_seconds": 1.0,
         "cpu_threads": 1,
@@ -170,6 +171,12 @@ def process_config(root: Path, **updates: object) -> EditorProcessConfig:
 )
 def test_technical_profile_rejects_unsafe_limits(updates: dict[str, object], message: str) -> None:
     values: dict[str, object] = {
+        "preservation_metric": None,
+        "fixed_canvas_width": None,
+        "fixed_canvas_height": None,
+        "max_outside_support_change_ratio": 0.0,
+        "max_protected_change_ratio": 0.0,
+        "pixel_change_threshold": 0,
         "outside_support_mode": "gate",
         "max_candidate_bytes": 1_000,
         "max_image_pixels": 1_000,
@@ -200,7 +207,13 @@ def test_composition_adapters_preserve_identity_and_deadline() -> None:
         image_sha256=hashlib.sha256(b"image").hexdigest(),
         image_width=1,
         image_height=1,
-        queries=(SamQuery(query_id="query", text="object"),),
+        queries=(
+            SamQuery(
+                query_id="query",
+                text="object",
+                max_candidates=32,
+            ),
+        ),
         timeout_seconds=20.0,
     )
     seen: list[SamWorkItem] = []
@@ -216,6 +229,12 @@ def test_composition_adapters_preserve_identity_and_deadline() -> None:
 def test_composition_route_and_canvas_fail_closed() -> None:
     request = make_request()
     profile = TechnicalVerificationProfile(
+        preservation_metric=None,
+        fixed_canvas_width=None,
+        fixed_canvas_height=None,
+        max_outside_support_change_ratio=0.0,
+        max_protected_change_ratio=0.0,
+        pixel_change_threshold=0,
         outside_support_mode="gate",
         max_candidate_bytes=1_000,
         max_image_pixels=1_000,
@@ -229,6 +248,7 @@ def test_composition_route_and_canvas_fail_closed() -> None:
 
     valid = {
         "capabilities": capabilities(),
+        "verify_with_diagnostic_support": False,
         "editor": lambda *_: failed_result(request),
         "technical_profile": profile,
         "visual_verifier": lambda *_: None,
@@ -647,7 +667,6 @@ def test_sdxl_config_has_no_source_ceiling_on_steps_or_guidance(project_tmp: Pat
         ({"request_timeout_seconds": True}, "time limits"),
         ({"shutdown_seconds": math.inf}, "time limits"),
         ({"kill_seconds": 0}, "time limits"),
-        ({"cpu_threads": 257}, "CPU thread"),
     ],
 )
 def test_process_config_rejects_incoherent_limits(
@@ -655,6 +674,10 @@ def test_process_config_rejects_incoherent_limits(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         process_config(project_tmp, **updates)
+
+
+def test_process_config_cpu_threads_have_no_source_ceiling(project_tmp: Path) -> None:
+    assert process_config(project_tmp, cpu_threads=257).cpu_threads == 257
 
 
 def test_process_config_rejects_backend_from_another_root(project_tmp: Path) -> None:
@@ -899,6 +922,7 @@ def test_worker_generation_success_and_oom_are_framed_and_cleanup_bound(
         "max_batch_size": 2,
         "startup_timeout_seconds": 1.0,
         "request_timeout_seconds": 1.0,
+        "memory_poll_seconds": 0.2,
         "shutdown_seconds": 1.0,
         "kill_seconds": 1.0,
         "cpu_threads": 1,

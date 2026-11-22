@@ -20,29 +20,18 @@
 knowledge:
   concept_retrieval:
     windows:
-      max_words: 4
-      max_unspaced_characters: 6
       max_windows: 256
-      include_whole_prompt: true
-      negation_scope: phrase_v1
-      unaccented_cue_spans: keep_flagged
-      uncovered_script_negation: keep_flagged
     channels:
-      lexical_input: prompt_and_segments
       per_channel_limit: 50
       rrf_k: 60
       dense_weight: 1.0
       lexical_weight: 0.5
     pool:
       fused_pool_size: 50
-      flagged_pool_size: 10
       whole_prompt_pool_size: 5
       restored_pool_size: 10
       restored_prompt_scoring: max_of_original_and_restored
-      flagged_check: restored_check_v1
-      whole_check: structural_check_v1
-      restored_check: restored_check_v1
-    # How many concepts one call hands to the merged VLM (rank order; failed checks count).
+    # How many concepts one call hands to the merged VLM (rank order).
     sent_concepts: 5
     # The reranker and the diacritics restorer are members of this pool profile.
     model_pool_profile: configs/services/concept-models.h200.example.yaml

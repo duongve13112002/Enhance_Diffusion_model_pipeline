@@ -28,6 +28,14 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast
 
 from image_correction.auto_reference_artifacts import StoredReply
+from image_correction.fold_order_check import (
+    MergedOrderCheck,
+    OrderCheckRun,
+    run_order_check,
+    unsupported_order_check,
+)
+from image_correction.image_references import EnhancerImageReference
+from image_correction.language_fields import attach_language_record
 from image_correction.merged_concept_evidence import (
     CLOUD_MERGED_ROUTES,
     EscalationTrigger,
@@ -73,8 +81,10 @@ from image_correction.requirement_ledger import (
     PlannerEscalationFailureCode,
     PlannerQwenFailureCode,
     RequirementLedger,
+    RequirementPlannerPayload,
     analyse_planner_reply,
     build_structured_requirement_ledger,
+    planner_order_candidates,
     require_attempt_evidence,
     unparsed_domain_reason,
 )
@@ -89,6 +99,7 @@ from image_correction.requirement_planner import (
     RequirementPlanningResult,
     bind_merged_plan,
     merged_review_ledger,
+    provider_failure_detail,
 )
 from image_correction.vlm_provider_ids import PRIMARY_VLM_ROUTE_TRIGGER
 
@@ -178,7 +189,11 @@ class MergedConceptSource(Protocol):
     ) -> ConceptInputs: ...
 
     def generation_inputs(
-        self, *, bundle: GenerationReferenceBundle, concepts: Sequence[RetrievedConcept]
+        self,
+        *,
+        bundle: GenerationReferenceBundle,
+        concepts: Sequence[RetrievedConcept],
+        ledger: RequirementLedger,
     ) -> ConceptInputs: ...
 
 
@@ -423,16 +438,23 @@ class MergedPlanningLimits:
     max_queue_depth: int
     cleanup_timeout_seconds: float
     max_response_bytes: int
-    max_atomic_excerpt_units: int
-    min_blocking_uncovered_run_units: int
-    max_uncovered_unit_fraction: float
+    # Both modes use V27/wire-v13; ``from_settings`` is the production mode source.
+    language_fields: bool = False
+    # ``requirement_planner.language_fields.max_quote_characters`` under ``required``; the bound the
+    # carried ledger record was checked with. Set exactly when ``language_fields`` is true.
+    language_fields_max_quote_characters: int | None = None
 
     def __post_init__(self) -> None:
+        if type(self.language_fields) is not bool:
+            raise ValueError("merged planning language_fields must be a boolean")
+        bound = self.language_fields_max_quote_characters
+        if self.language_fields != (bound is not None):
+            raise ValueError("merged planning quote bound belongs to language_fields required only")
+        if bound is not None and (type(bound) is not int or bound < 1):
+            raise ValueError("merged planning quote bound must be a positive integer")
         for value in (
             self.max_concurrent_requests,
             self.max_response_bytes,
-            self.max_atomic_excerpt_units,
-            self.min_blocking_uncovered_run_units,
         ):
             if type(value) is not int or value < 1:
                 raise ValueError("merged planning limits must be positive integers")
@@ -445,11 +467,6 @@ class MergedPlanningLimits:
             or self.cleanup_timeout_seconds <= 0
         ):
             raise ValueError("merged cleanup reserve must be a positive finite number")
-        if (
-            type(self.max_uncovered_unit_fraction) is not float
-            or not 0 <= self.max_uncovered_unit_fraction < 1
-        ):
-            raise ValueError("merged uncovered fraction must be a float in [0, 1)")
 
     @classmethod
     def from_settings(cls, planner: RequirementPlannerSettings) -> MergedPlanningLimits:
@@ -458,9 +475,12 @@ class MergedPlanningLimits:
             max_queue_depth=planner.max_queue_depth,
             cleanup_timeout_seconds=planner.cleanup_timeout_seconds,
             max_response_bytes=planner.max_response_bytes,
-            max_atomic_excerpt_units=planner.max_atomic_excerpt_units,
-            min_blocking_uncovered_run_units=planner.min_blocking_uncovered_run_units,
-            max_uncovered_unit_fraction=planner.max_uncovered_unit_fraction,
+            language_fields=planner.language_fields.mode == "required",
+            language_fields_max_quote_characters=(
+                planner.language_fields.max_quote_characters
+                if planner.language_fields.mode == "required"
+                else None
+            ),
         )
 
 
@@ -530,6 +550,12 @@ class MergedStepOutcome:
         """The model-written prompt, or None when the call produced no accepted reply."""
 
         return None if self.call.reply is None else self.call.reply.prompt
+
+    @property
+    def image_references(self) -> tuple[EnhancerImageReference, ...]:
+        """The image numbers the model states its ``prompt`` names (empty without a reply)."""
+
+        return () if self.call.reply is None else self.call.reply.image_references
 
 
 class MergedTextSession:
@@ -605,6 +631,7 @@ class MergedVlmService:
         clock: Callable[[], float] = time.monotonic,
         escalation: MergedEscalationRoute | None = None,
         failure_capture: PlannerFailureCapture | None = None,
+        order_check: MergedOrderCheck | None,
     ) -> None:
         if settings.mode != "on":
             raise ValueError("the merged VLM service is composed only for merged_vlm.mode on")
@@ -628,6 +655,10 @@ class MergedVlmService:
         self._planning = planning
         # ``None`` is ``requirement_planner.schema_failure_capture.enabled: false`` (decision 551).
         self._failure_capture = failure_capture
+        # ``None`` is ``requirement_planner.edit_fold_check.mode: off`` (flag-only fold). The
+        # check is answered by the local provider only; a cloud route's reply is recorded as
+        # ``provider_unsupported`` and keeps every flagged event.
+        self._order_check = order_check
         self._extraction_method = extraction_method
         self._clock = clock
         self._semaphore = asyncio.Semaphore(planning.max_concurrent_requests)
@@ -784,7 +815,6 @@ class MergedVlmService:
         structured = build_structured_requirement_ledger(
             step.original,
             step.enhanced,
-            max_atomic_excerpt_units=planning.max_atomic_excerpt_units,
         )
         plan_required = structured.status is not LedgerStatus.COMPLETE
         request = build_merged_request(
@@ -795,8 +825,8 @@ class MergedVlmService:
             max_prompt_tokens=step.target.max_prompt_tokens,
             plan_required=plan_required,
             limits=self._limits,
-            max_atomic_excerpt_units=planning.max_atomic_excerpt_units,
             source_image=step.source_image if step.mode == "edit" else None,
+            language_fields=planning.language_fields,
         )
         rendered = render_merged_request(request)
         # Decision 236: escalation only under the request's own cloud permission. A service with
@@ -1018,7 +1048,10 @@ class MergedVlmService:
                         error = (
                             raised
                             if isinstance(raised, PlannerProviderError)
-                            else PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
+                            else PlannerProviderError(
+                                PlannerAttemptOutcome.PROVIDER_FAILURE,
+                                provider_detail=provider_failure_detail(raised),
+                            )
                         )
                         _record_attempt(
                             state.attempts,
@@ -1031,6 +1064,7 @@ class MergedVlmService:
                                 response_sha256=error.response_sha256,
                                 no_detail_reason=unparsed_domain_reason(error.outcome),
                                 qwen_failure_code=error.qwen_failure_code,
+                                provider_failure_detail=error.provider_detail,
                             ),
                         )
                         state.failure = error.outcome.value
@@ -1056,7 +1090,7 @@ class MergedVlmService:
                         )
                         state.failure = MODEL_MISMATCH
                         continue
-                    code = self._accept(
+                    code = await self._accept(
                         step,
                         rendered,
                         plan_required,
@@ -1065,6 +1099,7 @@ class MergedVlmService:
                         state,
                         descriptor=descriptor,
                         method=self._extraction_method,
+                        work_end=stage_end,
                     )
                     if code is None:
                         state.model = completion.model_id
@@ -1226,7 +1261,7 @@ class MergedVlmService:
                 )
                 state.claude_failure = state.failure = MODEL_MISMATCH
                 return
-            code = self._accept(
+            code = await self._accept(
                 step,
                 rendered,
                 plan_required,
@@ -1235,6 +1270,7 @@ class MergedVlmService:
                 state,
                 descriptor=descriptor,
                 method=method,
+                work_end=deadline,
                 trigger=trigger,
                 hold=repair,
                 first=first,
@@ -1247,7 +1283,39 @@ class MergedVlmService:
             state.claude_failure = state.failure = code
             previous = (completion.content, state.parsed)
 
-    def _accept(
+    async def _order_check_run(
+        self,
+        step: MergedStep,
+        plan: RequirementPlannerPayload,
+        kind: PlannerAttemptKind,
+        local: bool,
+        work_end: float,
+    ) -> OrderCheckRun | None:
+        """The fold's second key for one merged plan; ``None`` when it is off or not an edit."""
+
+        if self._order_check is None or not step.edit_instruction:
+            return None
+        planning = self._planning
+        candidates = planner_order_candidates(step.original, plan)
+        if not candidates:
+            return None
+        if not local:
+            return unsupported_order_check(candidates)
+        loop = asyncio.get_running_loop()
+        work_deadline = min(work_end, loop.time() + self._order_check.timeout_seconds)
+        return await run_order_check(
+            self._order_check.provider,
+            request_id=step.job_id,
+            allow_cloud=step.allow_cloud,
+            attempt="repair" if kind is PlannerAttemptKind.REPAIR else "normal",
+            candidates=candidates,
+            timeout_seconds=self._order_check.timeout_seconds,
+            deadline=work_deadline + planning.cleanup_timeout_seconds,
+            work_deadline=work_deadline,
+            max_response_bytes=planning.max_response_bytes,
+        )
+
+    async def _accept(
         self,
         step: MergedStep,
         rendered: RenderedMergedRequest,
@@ -1258,6 +1326,7 @@ class MergedVlmService:
         *,
         descriptor: PlannerProviderDescriptor,
         method: ExtractionMethod,
+        work_end: float,
         trigger: EscalationTrigger | None = None,
         hold: bool = False,
         first: MergedReply | None = None,
@@ -1328,7 +1397,6 @@ class MergedVlmService:
                     detail_fields: dict[str, Any] = analyse_planner_reply(
                         step.original,
                         reply.plan,
-                        max_atomic_excerpt_units=planning.max_atomic_excerpt_units,
                     ).evidence_fields()
                 else:
                     detail_fields = {"no_detail_reason": "no_plan_requested"}
@@ -1348,6 +1416,7 @@ class MergedVlmService:
                 return refusal
         if plan_required:
             assert reply.plan is not None
+            order_run = await self._order_check_run(step, reply.plan, kind, local, work_end)
             binding = bind_merged_plan(
                 original=step.original,
                 enhanced=step.enhanced,
@@ -1357,10 +1426,8 @@ class MergedVlmService:
                 attempt=kind,
                 response_sha256=completion.sha256,
                 previous_attempts=tuple(state.attempts),
-                max_atomic_excerpt_units=planning.max_atomic_excerpt_units,
-                min_blocking_uncovered_run_units=planning.min_blocking_uncovered_run_units,
-                max_uncovered_unit_fraction=planning.max_uncovered_unit_fraction,
                 edit_instruction=step.edit_instruction,
+                order_check=order_run,
                 escalation_trigger=trigger,
             )
             if hold and binding.trusted and binding.ledger is not None:
@@ -1370,12 +1437,10 @@ class MergedVlmService:
                     step.original,
                     first,
                     binding.ledger,
-                    max_atomic_excerpt_units=planning.max_atomic_excerpt_units,
                 ) or repair_text_refusal(
                     step.original,
                     first,
                     binding.ledger,
-                    max_atomic_excerpt_units=planning.max_atomic_excerpt_units,
                 )
                 if refusal is not None:
                     # The binding already holds the refused repair's detail.
@@ -1394,11 +1459,19 @@ class MergedVlmService:
                     step.original,
                     first,
                     binding.ledger,
-                    max_atomic_excerpt_units=planning.max_atomic_excerpt_units,
                 )
                 if hold
                 else binding.ledger
             )
+            if planning.language_fields_max_quote_characters is not None:
+                # The merged plan is a ``required`` reply: it carries the same record the
+                # planner's own ledger does, from the reply that was accepted.
+                state.ledger = attach_language_record(
+                    state.ledger,
+                    reply.plan,
+                    step.original,
+                    max_quote_characters=planning.language_fields_max_quote_characters,
+                )
         else:
             _record_attempt(
                 state.attempts,
@@ -1437,7 +1510,6 @@ class MergedVlmService:
                 step.enhanced,
                 attempts=tuple(state.attempts),
                 code=MERGED_VLM_UNAVAILABLE,
-                max_atomic_excerpt_units=self._planning.max_atomic_excerpt_units,
             )
             failure = state.failure or STAGE_DEADLINE
         else:

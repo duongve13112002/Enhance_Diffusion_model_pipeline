@@ -226,6 +226,9 @@ def _render_references(request: EditRequest) -> str:
         return "No REFERENCE images are supplied."
     blocks = []
     for reference in request.references:
+        from image_correction.model_text_contract import require_certified_editor_transfers
+
+        require_certified_editor_transfers(reference)
         allowed = ", ".join(reference.allowed_transfers) or "none"
         regions = ", ".join(reference.region_ids) or "none"
         blocks.append(

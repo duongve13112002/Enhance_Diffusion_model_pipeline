@@ -351,6 +351,8 @@ def test_external_capability_evidence_is_hash_and_identity_bound(
         close_timeout_seconds=5.0,
         max_queue_requests=4,
         max_total_characters=200,
+        family="qwen3_embedding",
+        prompt_owner="client",
     )
 
     assert load_external_embedding_capability_evidence(runtime) == evidence
@@ -366,6 +368,8 @@ def test_external_capability_evidence_is_hash_and_identity_bound(
         close_timeout_seconds=runtime.close_timeout_seconds,
         max_queue_requests=runtime.max_queue_requests,
         max_total_characters=runtime.max_total_characters,
+        family=runtime.family,
+        prompt_owner=runtime.prompt_owner,
     )
     with pytest.raises(KnowledgeRuntimeConfigurationError, match="hash"):
         load_external_embedding_capability_evidence(wrong_hash)
@@ -519,5 +523,7 @@ def _external_evidence_runtime(
         close_timeout_seconds=5.0,
         max_queue_requests=4,
         max_total_characters=200,
+        family="qwen3_embedding",
+        prompt_owner="client",
     )
     return runtime, encoded

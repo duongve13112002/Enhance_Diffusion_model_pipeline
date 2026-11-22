@@ -63,6 +63,7 @@ def make_settings(**override: Any) -> RunSettings:
         "drain_timeout_seconds": 20.0,
         "kill_timeout_seconds": 10.0,
         "gpu_tolerance_mib": 64,
+        "clock_slack_seconds": 0.1,
         "after_reboot": False,
     }
     values.update(override)
@@ -540,6 +541,7 @@ ALL_FLAGS = {
     "--drain-timeout-seconds": "60",
     "--kill-timeout-seconds": "10",
     "--gpu-tolerance-mib": "64",
+    "--clock-slack-seconds": "0.1",
     "--output": "runs/r.json",
 }
 
@@ -550,6 +552,7 @@ ALL_FLAGS = {
         "--pause-seconds",
         "--cycles",
         "--gpu-tolerance-mib",
+        "--clock-slack-seconds",
         "--startup-timeout-seconds",
         "--request-timeout-seconds",
         "--drain-timeout-seconds",
@@ -1113,9 +1116,10 @@ def test_a_multi_cycle_run_closes_each_childs_handles_once_and_holds_none_afterw
     assert [child.closed for child in runtime.children] == [1, 1, 1]
 
 
-def test_a_handle_that_refuses_to_close_does_not_change_a_measured_cycle() -> None:
+def test_a_handle_that_refuses_to_close_refuses_the_cycle() -> None:
     runtime = FakeRuntime(close_error=True)
-    assert cycle(runtime)["status"] == "measured"
+    with pytest.raises(HarnessError, match="child_cleanup_failed"):
+        cycle(runtime)
     assert runtime.children[0].closed == 1
 
 

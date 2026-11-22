@@ -35,7 +35,7 @@ Item = tuple[str, str] | tuple[str, str, tuple[int, ...]]
 def segment_of(text: str, excerpt: str) -> int:
     """The index of the segment of ``text`` that holds ``excerpt`` (code-owned segmentation)."""
 
-    for segment in planner_segments(natural(text), max_atomic_excerpt_units=4):
+    for segment in planner_segments(natural(text)):
         if excerpt in segment.text:
             return segment.index
     raise AssertionError(f"{excerpt!r} lies in no segment of {text!r}")
@@ -53,16 +53,23 @@ def planner_reply(
     def locate(excerpt: str) -> int:
         return segment if text is None else segment_of(text, excerpt)
 
-    version = "3" if any(len(item) == 3 for item in requirements) else "2"
     entries: list[dict[str, Any]] = []
     for item in requirements:
-        entry: dict[str, Any] = {"segment": locate(item[0]), "kind": item[1], "excerpt": item[0]}
+        entry: dict[str, Any] = {
+            "segment": locate(item[0]),
+            "kind": item[1],
+            "excerpt": item[0],
+            "atomic": True,
+        }
         if len(item) == 3:
             entry["depends_on"] = list(item[2])  # type: ignore[misc]
+        elif item[1] not in {"entity", "global"}:
+            entry["depends_on"] = []
         entries.append(entry)
     return json.dumps(
         {
-            "contract_version": version,
+            "contract_version": "3",
+            "coverage_complete": True,
             "stage": "requirement_planning",
             "requirements": entries,
             "non_visual": [{"segment": locate(hidden), "excerpt": hidden} for hidden in non_visual],
@@ -92,9 +99,6 @@ def ledger_for(
         planner_reply(requirements, non_visual, text=text),
         response_sha256="0" * 64,
         max_response_bytes=65_536,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.0,
         provider_id=DESCRIPTOR.provider_id,
         model_id=DESCRIPTOR.model_id,
         runtime_revision=None,

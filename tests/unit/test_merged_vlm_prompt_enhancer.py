@@ -13,35 +13,37 @@ tokenizer are labelled doubles.
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from image_correction.image_references import EnhancerImageReference
 from image_correction.merged_vlm_contract import RetrievedConcept
 from image_correction.merged_vlm_generation import (
     REFERENCE_TEXT_LEAK,
     MergedGenerationPlan,
     MergedGenerationStep,
 )
-from image_correction.merged_vlm_service import MERGED_VLM_UNAVAILABLE
+from image_correction.merged_vlm_service import MERGED_VLM_UNAVAILABLE, MergedStep
 from image_correction.prompt_enhancement import (
     LEDGER_STAGE,
     check_structured_edit_candidate,
 )
 from image_correction.prompts import PromptFormat
+from tests.support.model_text import FIXTURE_WRITER, reading_job
 from tests.unit.merged_vlm_service_doubles import (
     FAST,
     TARGET,
-    ConceptSourceDouble,
     TransportDouble,
     fast_planning,
     natural,
     oracle,
     service_for,
 )
-from tests.unit.test_generation_enhancement import GenHarness
+from tests.unit.test_generation_enhancement import GenHarness, attachment
 from tests.unit.test_prompt_enhancement_modes import (
     GENERATOR_LIMIT,
     GeneratorTokenizerDouble,
@@ -70,6 +72,7 @@ def merged(
     budget: Any = None,
     references: tuple[Any, ...] = (),
     ledger: Any = "default",
+    stated: tuple[EnhancerImageReference, ...] = (),
     **settings_updates: Any,
 ) -> tuple[Any, GenHarness]:
     """One merged-candidate check; returns the enhancement result and the scripted harness."""
@@ -81,37 +84,39 @@ def merged(
             if fmt is PromptFormat.TAGS
             else trusted_ledger(original, NATURAL_ITEMS)
         )
-    result = _run(
-        harness.enhancer.enhance(
-            original,
-            ledger=ledger,
-            budget=GeneratorTokenizerDouble() if budget is None else budget,
-            generator_identity=GeneratorTokenizerDouble.identity,
-            generator_limit=GENERATOR_LIMIT,
-            request_id="test",
-            original_format=fmt,
-            references=references,
-            generator_family="flux2",
-            merged_candidate=candidate,
-            merged_structured_only=structured_only,
+    with reading_job(original):
+        result = _run(
+            harness.enhancer.enhance(
+                original,
+                ledger=ledger,
+                budget=GeneratorTokenizerDouble() if budget is None else budget,
+                generator_identity=GeneratorTokenizerDouble.identity,
+                generator_limit=GENERATOR_LIMIT,
+                request_id="test",
+                original_format=fmt,
+                references=references,
+                generator_family="flux2",
+                merged_candidate=candidate,
+                merged_structured_only=structured_only,
+                merged_image_references=None if candidate is None else stated,
+                merged_writer_identity=FIXTURE_WRITER,
+            )
         )
-    )
     return result, harness
 
 
 # ----------------------------------------------------------------------------- acceptance
 
 
-def test_a_candidate_that_keeps_every_original_requirement_is_accepted_without_a_model_call() -> (
-    None
-):
+def test_a_reordered_candidate_needs_model_evidence_even_with_explicit_tags() -> None:
     candidate = "global:twilight, entity:fox, attribute:red fox"
 
     result, harness = merged(ORIGINAL_TAGS, candidate, ledger_check="strict")
 
-    assert result.enhanced_prompt == candidate
+    assert result.enhanced_prompt is None
     lineage = result.lineage
-    assert lineage["origin"] == "merged_vlm" and lineage["verified"] is True
+    assert lineage["verified"] is False
+    assert lineage["reason"] == "candidate_ledger_structured_incomplete"
     assert lineage["merged_candidate_check"] == "structured_only"
     assert lineage["calls"] == 0 and lineage["verification_calls"] == 0
     assert harness.entered == 0 and harness.calls == []
@@ -135,21 +140,17 @@ def test_candidate_check_structured_only_rejects_hallucinated_entity() -> None:
 
     assert result.enhanced_prompt is None
     assert result.lineage["enhancement_status"] == "fallback"
-    assert result.lineage["reason"] == "candidate_requirements_differ"
+    assert result.lineage["reason"] == "candidate_ledger_structured_incomplete"
     assert result.lineage["verified"] is False and harness.calls == []
 
 
-def test_an_additive_check_labels_a_harmless_addition_and_never_hides_it() -> None:
-    # By design (R-226) the additive check admits a non-mandatory detail and records it.
+def test_an_additive_policy_cannot_supply_missing_model_readings() -> None:
     candidate = "entity:fox, attribute:red fox, global:twilight, entity:collar"
 
     result, _harness = merged(ORIGINAL_TAGS, candidate, ledger_check="additive")
 
-    assert result.enhanced_prompt == candidate
-    assert result.lineage["reason"] == "ledger_additive_verified"
-    assert result.lineage["added_details"] == [
-        {"kind": "entity", "value": "collar", "mandatory": False}
-    ]
+    assert result.enhanced_prompt is None
+    assert result.lineage["reason"] == "candidate_ledger_structured_incomplete"
 
 
 @pytest.mark.parametrize("check", ["strict", "additive"])
@@ -186,7 +187,11 @@ def test_a_natural_language_rewrite_cannot_be_covered_by_the_structured_ledger()
 def test_the_vlm_check_may_use_one_planner_call_on_the_enhancer_lease() -> None:
     candidate = "a red fox, twilight, a silver collar"
     items = (*NATURAL_ITEMS, ("entity", "collar"), ("attribute", "a silver collar"))
-    harness = GenHarness({LEDGER_STAGE: [reply(items)]})
+    payload = json.loads(reply(items))
+    # Explicit gold participants: the retained attribute still binds fox; the addition binds collar.
+    payload["requirements"][1]["depends_on"] = [0]
+    payload["requirements"][4]["depends_on"] = [3]
+    harness = GenHarness({LEDGER_STAGE: [json.dumps(payload)]})
 
     result, harness = merged(
         NATURAL,
@@ -245,9 +250,7 @@ def test_candidate_check_rejects_a_candidate_the_budget_cannot_measure() -> None
     assert result.lineage["reason"] == "generator_token_budget_invalid"
 
 
-@pytest.mark.parametrize(
-    "token", ["<image_1>", "[IMAGE_1]", "image 2", "Picture 3", "the first image", "<image0>"]
-)
+@pytest.mark.parametrize("token", ["<image2>", "image 2", "Picture 3"])
 def test_candidate_check_rejects_image_index_tokens(token: str) -> None:
     candidate = f"entity:fox, attribute:red fox, global:twilight, global:{token}"
 
@@ -257,6 +260,60 @@ def test_candidate_check_rejects_image_index_tokens(token: str) -> None:
     assert result.lineage["reason"].startswith("candidate_")
     assert "image_index" in result.lineage["reason"]
     assert harness.calls == []
+
+
+@pytest.mark.parametrize(
+    ("stated", "count", "reason"),
+    [
+        (
+            EnhancerImageReference(index=1, quote="ảnh thứ nhất"),
+            2,
+            "candidate_contains_image_index",
+        ),
+        (
+            EnhancerImageReference(index=3, quote="ảnh thứ nhất"),
+            2,
+            "candidate_image_index_unbound",
+        ),
+        (
+            EnhancerImageReference(index=1, quote="Bild eins"),
+            2,
+            "candidate_image_reference_invalid",
+        ),
+    ],
+)
+def test_candidate_check_reads_the_numbers_the_merged_reply_stated(
+    stated: EnhancerImageReference, count: int, reason: str
+) -> None:
+    candidate = "entity:fox, attribute:red fox, global:twilight, global:như ảnh thứ nhất"
+    references = tuple(attachment(n) for n in range(1, count + 1))
+
+    result, harness = merged(ORIGINAL_TAGS, candidate, references=references, stated=(stated,))
+
+    assert result.enhanced_prompt is None and result.lineage["reason"] == reason
+    assert harness.calls == []
+
+
+def test_a_merged_candidate_and_its_stated_references_go_together() -> None:
+    harness = GenHarness()
+
+    async def call(**extra: Any) -> Any:
+        return await harness.enhancer.enhance(
+            ORIGINAL_TAGS,
+            ledger=tags_ledger(ORIGINAL_TAGS),
+            budget=GeneratorTokenizerDouble(),
+            generator_identity=GeneratorTokenizerDouble.identity,
+            generator_limit=GENERATOR_LIMIT,
+            request_id="test",
+            generator_family="flux2",
+            original_format=PromptFormat.TAGS,
+            **extra,
+        )
+
+    with pytest.raises(ValueError, match="merged_image_references go with a merged candidate"):
+        _run(call(merged_candidate=ORIGINAL_TAGS))
+    with pytest.raises(ValueError, match="merged_image_references go with a merged candidate"):
+        _run(call(merged_image_references=()))
 
 
 def test_an_original_that_names_an_image_index_never_reaches_the_candidate_check() -> None:
@@ -314,6 +371,7 @@ def test_a_merged_candidate_needs_generation_settings_and_no_caller_prompt() -> 
             generator_family="flux2",
             original_format=PromptFormat.TAGS,
             merged_candidate=ORIGINAL_TAGS,
+            merged_image_references=(),
             **extra,
         )
 
@@ -338,20 +396,25 @@ def _plan_with(
     gold = {item.concept_id: "wanted" for item in concepts}
     transport = TransportDouble(default=oracle(gold, prompt=prompt))
     service = service_for(transport, planning=fast_planning(), **{**FAST, **settings_updates})
-    step = MergedGenerationStep(
-        service=service,
-        concepts=ConceptSourceDouble(concepts),
-        candidate_check="structured_only",
-        leak_min_span_bytes=leak_bytes,
-    )
-    return _run(
-        step.plan(
-            job_id="job-1",
-            original=natural(original),
-            target=TARGET,
-            allow_cloud=False,
-            escalation_job_id=None,
+    # Labelled explicit catalogue fixture. Production never retrieves from raw prose.
+    outcome = _run(
+        service.run(
+            MergedStep(
+                mode="generate",
+                job_id="job-1",
+                original=natural(original),
+                enhanced=None,
+                source_image=None,
+                concepts=tuple(concepts),
+                target=TARGET,
+                allow_cloud=False,
+                escalation_job_id=None,
+                edit_instruction=False,
+            )
         )
+    )
+    return MergedGenerationPlan(
+        outcome, tuple(concepts), service.authoring_descriptor(outcome.call), leak_bytes
     )
 
 
@@ -431,7 +494,11 @@ def test_the_leak_span_is_the_profile_value() -> None:
     assert _plan_with(copy, "a bowl of soup", [PHO], leak_bytes=24).candidate_prompt is None
     assert _plan_with(copy, "a bowl of soup", [PHO], leak_bytes=500).candidate_prompt == copy
     with pytest.raises(ValueError, match="leak_min_span_bytes"):
-        _plan_with(copy, "a bowl of soup", [PHO], leak_bytes=0)
+        MergedGenerationStep(
+            service=service_for(TransportDouble(), planning=fast_planning(), **FAST),
+            candidate_check="structured_only",
+            leak_min_span_bytes=0,
+        )
 
 
 def test_naming_a_concept_in_any_script_is_not_a_leak() -> None:
@@ -464,7 +531,6 @@ def test_a_failed_call_has_no_candidate_and_the_unavailable_reason() -> None:
     service = service_for(transport, planning=fast_planning(), **FAST)
     step = MergedGenerationStep(
         service=service,
-        concepts=ConceptSourceDouble([PHO]),
         candidate_check="structured_only",
         leak_min_span_bytes=24,
     )
@@ -485,40 +551,32 @@ def test_a_failed_call_has_no_candidate_and_the_unavailable_reason() -> None:
 # ----------------------------------------------------------------------------- edit candidate
 
 
-def test_the_edit_candidate_check_accepts_only_the_original_or_an_equivalent_ledger() -> None:
+def test_the_edit_candidate_check_requires_model_evidence_for_a_changed_prompt() -> None:
     ledger = tags_ledger(ORIGINAL_TAGS)
 
-    same = check_structured_edit_candidate(
-        ORIGINAL_TAGS, original=ORIGINAL_TAGS, ledger=ledger, max_atomic_excerpt_units=4
-    )
+    same = check_structured_edit_candidate(ORIGINAL_TAGS, original=ORIGINAL_TAGS, ledger=ledger)
     reordered = check_structured_edit_candidate(
         "global:twilight, entity:fox, attribute:red fox",
         original=ORIGINAL_TAGS,
         ledger=ledger,
-        max_atomic_excerpt_units=4,
         original_format=PromptFormat.TAGS,
     )
     gained = check_structured_edit_candidate(
         ORIGINAL_TAGS + ", entity:collar",
         original=ORIGINAL_TAGS,
         ledger=ledger,
-        max_atomic_excerpt_units=4,
         original_format=PromptFormat.TAGS,
     )
-    free_text = check_structured_edit_candidate(
-        "a fox", original=ORIGINAL_TAGS, ledger=ledger, max_atomic_excerpt_units=4
-    )
+    free_text = check_structured_edit_candidate("a fox", original=ORIGINAL_TAGS, ledger=ledger)
 
     assert same == (True, "preservation_proven")
-    assert reordered == (True, "ledger_equivalence_verified")
+    assert reordered == (False, "candidate_ledger_structured_incomplete")
     assert gained[0] is False and free_text[0] is False
 
 
 def test_the_edit_candidate_check_refuses_an_untrusted_original_ledger() -> None:
     ledger = trusted_ledger(NATURAL, NATURAL_ITEMS)
-    bad = check_structured_edit_candidate(
-        NATURAL, original="another prompt", ledger=ledger, max_atomic_excerpt_units=4
-    )
+    bad = check_structured_edit_candidate(NATURAL, original="another prompt", ledger=ledger)
 
     assert bad == (False, "ledger_prompt_mismatch")
 
@@ -560,7 +618,8 @@ def test_candidate_check_is_strictly_subsumed_by_the_ledger(
     )
 
     nothing_lost = set(ORIGINAL_ITEMS) <= set(kept)
-    has_index = any("image_1" in item or "picture 2" in item for item in extra)
+    # Only exact emitted wire tags are recognized by code; prose readings come from the model.
+    has_index = "global:<image1>" in extra or "global:Picture 2" in extra
     accepted = result.enhanced_prompt is not None
     if accepted:
         # Independent oracle: nothing the user asked for is lost, no roster token, in budget.

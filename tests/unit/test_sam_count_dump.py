@@ -35,10 +35,11 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from test_automatic_config import ROOT
 from test_sam3_adapter import FakeVision
-from test_sam_count_route import (
+from test_sam_count_route import (  # noqa: F401  (english_only_reports is a fixture)
     TASSES,
     ScriptedConcepts,
     ScriptedSam,
+    english_only_reports,
     foreign_case,
     registered,
     run_sam,
@@ -196,6 +197,9 @@ def adapter_config(
     cuda = device != "cpu"
     return Sam3AdapterConfig(
         allow_tf32=False,
+        instance_threshold=0.5,
+        mask_threshold=0.5,
+        max_response_bytes=128 * 1024 * 1024,
         snapshot_path=snapshot,
         device=device,
         dtype=dtype,
@@ -584,7 +588,7 @@ def variants(**changes: Any) -> VariantSettings:
     values: dict[str, Any] = {
         "singular": True,
         "plural": True,
-        "irregular_plurals": {},
+        "irregular_plurals": {"cup": "cups"},
         "oracle_nouns": {},
     }
     return VariantSettings(**{**values, **changes})
@@ -610,6 +614,7 @@ def test_the_plan_asks_each_variant_on_the_images_the_claims_read(project_tmp: P
     assert "VLM" in plan.not_run[0].reason
 
 
+@pytest.mark.usefixtures("english_only_reports")
 def test_a_variant_that_is_off_or_unlabelled_is_recorded_not_run(project_tmp: Path) -> None:
     count_set, report = sam_report(project_tmp, [words_case(0)])
     plan = build_plan(count_set, report, variants(singular=False, plural=False))
@@ -630,7 +635,9 @@ def test_the_plan_refuses_another_set_unknown_oracle_entities_and_bad_nouns(
     with pytest.raises(DumpRunError, match="entity texts the set does not use"):
         build_plan(count_set, report, variants(oracle_nouns={"ghosts": "ghosts"}))
     with pytest.raises(DumpRunError, match="not an accepted phrase"):
-        build_plan(count_set, report, variants(oracle_nouns={"cups": "3 cups"}))
+        build_plan(count_set, report, variants(oracle_nouns={"cups": "cups\x00"}))
+    numeric = build_plan(count_set, report, variants(oracle_nouns={"cups": "3 cups"}))
+    assert numeric.trials[0].phrases["oracle"] == "3 cups"
     foreign = report.model_copy(update={"route": {**report.route, "kind": "vlm"}})
     with pytest.raises(DumpRunError, match="not a sam route report"):
         build_plan(count_set, foreign, variants())
@@ -651,6 +658,8 @@ def loaded_profile(root: Path, **sections: dict[str, Any]) -> LoadedProfile:
         output="runs/sweep/dump.jsonl",
     )
     document["dump"]["variants"]["oracle_nouns"] = {}
+    # Test-only noun table: no suffix rule decides a form (decisions 576, 577).
+    document["dump"]["variants"]["irregular_plurals"]["cup"] = "cups"
     document["sweep"]["dump"] = "runs/sweep/dump.jsonl"
     document["sweep"]["phrase_policies"] = [
         item for item in document["sweep"]["phrase_policies"] if item["name"] != "oracle"

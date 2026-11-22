@@ -632,7 +632,7 @@ def _lexical_hits(built: ActivatedKnowledgeIndex, owners: dict[str, str], query:
 
 FOLDED = {
     "text_projection": "semantic_text_v3",
-    "lexical_form": "exact_folded_vi_v1",
+    "lexical_form": "exact_folded_unicode_v2",
     "lexical_column_weights": {"exact": 2.0, "folded": 1.0},
 }
 

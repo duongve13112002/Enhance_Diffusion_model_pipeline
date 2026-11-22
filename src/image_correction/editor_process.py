@@ -103,6 +103,7 @@ class EditorProcessConfig:
     # Spawn-to-ready budget; ``request_timeout_seconds`` then bounds ready-to-result.
     startup_timeout_seconds: float
     request_timeout_seconds: float
+    memory_poll_seconds: float
     shutdown_seconds: float
     kill_seconds: float
     cpu_threads: int
@@ -156,6 +157,7 @@ class EditorProcessConfig:
         for time_value in (
             self.startup_timeout_seconds,
             self.request_timeout_seconds,
+            self.memory_poll_seconds,
             self.shutdown_seconds,
             self.kill_seconds,
         ):
@@ -163,14 +165,12 @@ class EditorProcessConfig:
                 isinstance(time_value, bool)
                 or not isinstance(time_value, (int, float))
                 or not math.isfinite(time_value)
-                or not 0 < time_value <= 3_600
+                or time_value <= 0
             ):
                 raise ValueError("editor process time limits are invalid")
-        if self.cpu_threads > 256:
-            raise ValueError("editor process CPU thread count is invalid")
+        # No source ceiling on a deadline or a thread count (decision 315): the profile chooses.
         if self.max_process_rss_bytes is not None and (
-            type(self.max_process_rss_bytes) is not int
-            or not 1 << 30 <= self.max_process_rss_bytes <= 512 << 30
+            type(self.max_process_rss_bytes) is not int or self.max_process_rss_bytes < 1 << 30
         ):
             raise ValueError("editor process RAM budget is invalid")
 
@@ -872,7 +872,7 @@ class EditorProcessAdapter:
                     remaining_seconds = limit - time.monotonic()
                     if remaining_seconds <= 0:
                         return False
-                    event.wait(min(0.2, remaining_seconds))
+                    event.wait(min(self.config.memory_poll_seconds, remaining_seconds))
                     if not event.is_set():
                         try:
                             self._enforce_process_memory()
@@ -1018,6 +1018,7 @@ class EditorProcessAdapter:
             "max_batch_size": self.config.max_batch_size,
             "startup_timeout_seconds": self.config.startup_timeout_seconds,
             "request_timeout_seconds": self.config.request_timeout_seconds,
+            "memory_poll_seconds": self.config.memory_poll_seconds,
             "shutdown_seconds": self.config.shutdown_seconds,
             "kill_seconds": self.config.kill_seconds,
             "cpu_threads": self.config.cpu_threads,

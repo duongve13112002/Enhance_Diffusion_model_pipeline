@@ -83,6 +83,12 @@ EXTRA_ROOTS: tuple[tuple[str, str, str], ...] = (
     ("wp8_evaluation", "image_correction.wp8_contracts", "WP8Settings"),
     ("reranker", "image_correction.reranker", "RerankerProfile"),
     ("diacritics_restorer", "image_correction.diacritics_restoration", "RestorerSettings"),
+    ("sam3_parity", "image_correction.sam3_parity", "ParityFixturePlan"),
+    (
+        "gemini_reference_options",
+        "image_correction.gemini_reference_smoke",
+        "GeminiReferenceOptions",
+    ),
 )
 
 # Roots that were evaluated and are not scanned (F3). ``discover_validated_classes`` finds every
@@ -149,15 +155,19 @@ _RECORD_CLASSES = (
     "image_generation.GenerationRequest",
     "knowledge_api.IndexStatus",
     "knowledge_auto_bundles.AutoReferenceBundle",
+    "knowledge_auto_bundles.AutoBundleEntry",
     "knowledge_auto_bundles.AutoThresholdSet",
     "knowledge_contracts.ConflictPayload",
     "knowledge_contracts.KnowledgeRecord",
+    "knowledge_contracts.TransferPolicyPayload",
     "openai_embeddings.EmbeddingRoleObservation",
     "openai_images_editor.OpenAIImagesEditCapabilityEvidence",
     "references.ReferenceAssertion",
     "references.ReferenceAsset",
+    "references.ReferenceBinding",
     "references.ReferenceBindingCandidate",
     "references.ReferenceConcept",
+    "requirement_ledger.PlannerRequirementItem",
     "requirement_ledger.RequirementLedger",
     "requirement_ledger.RequirementPlannerPayload",
     "requirement_reconciliation.ObservationReconciliation",
@@ -193,6 +203,47 @@ _RECORD = (
     "settings keys"
 )
 SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
+    (
+        "merged_vlm_contract.IntentReading",
+        "model reply evidence, not deployment configuration; required complete typed identity "
+        "and variant fields with exact NFC source binding, exercised by "
+        "test_audit_a1_model_consumers.py "
+        "and missing/incomplete-root failures in test_merged_vlm_contract.py",
+    ),
+    (
+        "model_text_contract.ReadingReceipt",
+        "durable wire evidence, not deployment configuration; validated against current "
+        "reader policy, writer, request, field texts and image roster before promotion; "
+        "test_model_text_enhancement.py exercises exact replay and corrupt bindings",
+    ),
+    (
+        "model_text_contract.ReadingReply",
+        "versioned model response, not deployment configuration: the configured envelope cap, "
+        "stored JSON depth/duplicate/non-finite guards and complete field/index/binding checks "
+        "bound parse_reply; tested by test_model_text_reader.py and test_model_text_plan.py",
+    ),
+    (
+        "image_references.EnhancerImageReference",
+        "model-authored image-index evidence parsed from an enhancer response and bound to "
+        "its exact quote and prompt span; a wire record, not deployment configuration",
+    ),
+    (
+        "correction_http_client.CorrectionHttpClientSettings",
+        "the R-267 test UI's edit client configuration (decision 542), read only by "
+        "scripts/r3_e2e/test_ui_serve.py, not a runtime or served profile; every key is required "
+        "and has an override and a refusal test in tests/unit/test_correction_http_client.py",
+    ),
+    (
+        "test_ui.settings.UiSettings",
+        "the R-267 test UI's own profile (decision 542), read only by "
+        "scripts/r3_e2e/test_ui_serve.py, not a runtime or served profile; every key is required "
+        "and has an override and a refusal test in tests/unit/test_test_ui_core.py",
+    ),
+    (
+        "fold_order_check._Reply",
+        "the wire reply of the fold order check (T-FOLD-RISKS) parsed from a model response, not "
+        "profile settings; its limits are the protocol-bound MAX_ORDER_* constants",
+    ),
     (
         "reference_bundles.FrozenReferenceBundle",
         "a stored caller bundle read back by the licence provenance check (evidence data frozen "
@@ -329,23 +380,19 @@ SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
     ),
     (
         "concept_retrieval_contracts.ConceptRetrievalRequest",
-        "per-request wire record of the concept-retrieval-v1 route, not profile settings",
+        "per-request wire record of the concept-retrieval-v3 route, not profile settings",
     ),
     (
         "concept_retrieval_contracts.ConceptRetrievalResponse",
-        "per-request wire record of the concept-retrieval-v1 answer, not profile settings",
+        "per-request wire record of the concept-retrieval-v3 answer, not profile settings",
     ),
     (
         "concept_retrieval_contracts.ConceptEvidenceWire",
-        "wire record of one retrieved concept inside the concept-retrieval-v1 answer",
+        "wire record of one retrieved concept inside the concept-retrieval-v3 answer",
     ),
     (
         "concept_retrieval_contracts.ConceptRetrievalIdentity",
-        "wire record of the snapshot and model identity inside the concept-retrieval-v1 answer",
-    ),
-    (
-        "concept_retrieval_contracts.WithheldWire",
-        "wire record of one withheld candidate inside the concept-retrieval-v1 answer",
+        "wire record of the snapshot and model identity inside the concept-retrieval-v3 answer",
     ),
     (
         "evaluation case manifests (tests/evaluation, runs/)",
@@ -373,8 +420,24 @@ _PREFLIGHT = (
 )
 _WP8 = "WP8 evaluation driver (offline suite scoring and live runs); no served path imports it"
 _RETRIEVAL = "R3-CONCEPT-RETRIEVAL evaluation, driven by scripts/retrieval_eval; no served path"
+_TEST_UI = (
+    "R-267 test UI (decision 542), driven by scripts/r3_e2e/test_ui_serve.py; an evaluation tool "
+    "for services that already run, so no served path imports it"
+)
 REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("api", "Sprint 1 unconfigured discovery app; no serve command or entry point imports it"),
+    ("correction_http_client", _TEST_UI + " (its edit client)"),
+    ("test_ui", _TEST_UI),
+    ("test_ui.app", _TEST_UI),
+    ("test_ui.documents", _TEST_UI + " (lossless ASCII JSON for service text)"),
+    ("test_ui.ids", _TEST_UI),
+    ("test_ui.labels", _TEST_UI),
+    ("test_ui.paid_gate", _TEST_UI),
+    ("test_ui.paid_surfaces", _TEST_UI + " (paid providers derived from a loaded profile)"),
+    ("test_ui.prompt_texts", _TEST_UI),
+    ("test_ui.runs", _TEST_UI),
+    ("test_ui.settings", _TEST_UI),
+    ("test_ui.views", _TEST_UI + " (generation details projected from a stored job record)"),
     ("concept_cards", _RETRIEVAL),
     (
         "planner_failure_replay",
@@ -461,6 +524,7 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("wp8_live_process", _WP8),
     ("wp8_live_runtime", _WP8),
     ("wp8_report", _WP8),
+    ("wp8_residency", _WP8),
 )
 
 
@@ -565,10 +629,6 @@ DERIVATIONS: tuple[Derivation, ...] = (
         ),
     ),
     Derivation(
-        "image_correction.vlm_selection.VlmSelectionSettings.descriptor",
-        "resolves the VLM provider descriptor used by prompt_enhancement and requirement_runtime",
-    ),
-    Derivation(
         "image_correction.config.gpu_sharing_view",
         "the lease placement (dedicated, host_lease or the budgeted gpu-lease/3 ledger) every "
         "resources-based service reads through its derived gpu_sharing view",
@@ -624,6 +684,57 @@ def _mapping(
 
 
 CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
+    *_mapping(
+        "correction_composition.py",
+        "ReviewedCorrectionComposer.compose",
+        "The selected Gemini/OpenAI editor route carries this setting into the composer; "
+        "it selects whether the technical verifier receives the diagnostic support mask.",
+        ("config.EditorServiceSelectionSettings.verify_with_diagnostic_support",),
+    ),
+    *_mapping(
+        "generation_jobs.py",
+        "GenerationStoreLimits.__post_init__",
+        "Runtime construction transfers the configured bound to store limits; the store "
+        "refuses a resume count above that selected bound before accepting work.",
+        ("config.GenerationStoreSettings.max_resumes_bound",),
+    ),
+    *_mapping(
+        "sam3_adapter.py",
+        "Sam3Adapter._prepare_prompts",
+        "Parity plan queries travel in SamRequest; the adapter forwards box prompts and labels "
+        "to the processor. The scanner does not connect this nested request handoff.",
+        ("sam3_contracts.SamQuery.boxes", "sam3_contracts.SamQuery.box_labels"),
+    ),
+    *_mapping(
+        "external_openai_services.py",
+        "openai_images_config_from_settings",
+        "The served adapter passes the entire configured qualification record to its bound "
+        "report validator; changing any member refuses old evidence before composing the client.",
+        (
+            "config.RuntimeSettings.qualification",
+            "qualification_settings.QualificationCriteria.vram_return_tolerance_mib",
+            "qualification_settings.QualificationCriteria.empty_mask_max_mae",
+            "qualification_settings.QualificationCriteria.outside_mask_max_mae",
+            "qualification_settings.QualificationCriteria.edit_region_min_mae",
+            "qualification_settings.QualificationFixturePlan.partial_margin_divisor",
+            "qualification_settings.QualificationFixturePlan.max_concurrent_rounds",
+            "qualification_settings.QualificationFixturePlan.minimum_fraction_floor",
+            "qualification_settings.QualificationFixturePlan.minimum_ab_margin_floor",
+            "qualification_settings.QualificationFixturePlan.overflow_reference_side",
+            "qualification_settings.QualificationFixturePlan.geometry_probe_multiples",
+            "qualification_settings.QualificationFixturePlan.non_multiple_probe_shortfall_pixels",
+            "qualification_settings.QualificationFixturePlan.uniform_probe_fill",
+            "qualification_settings.QualificationFixturePlan.invalid_geometry_divisor",
+            "qualification_settings.QualificationFixturePlan.reference_case_id",
+            "qualification_settings.QualificationFixturePlan.subject",
+            "qualification_settings.QualificationFixturePlan.role_description",
+            "qualification_settings.ReferenceVariant.label",
+            "qualification_settings.ReferenceVariant.transpose",
+            "qualification_settings.ReferenceVariant.role_description",
+            "qualification_settings.ReferenceVariant.subject",
+        ),
+        token="qualification_from_runtime",
+    ),
     *_mapping(
         "vlm_backend.py",
         "attached_pool",
@@ -698,7 +809,21 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
                 "reference_verify_primary",
                 "model_memory_confirm",
                 "sam_concept",
+                "reader",
             )
+        ),
+    ),
+    *_mapping(
+        "claude_settings.py",
+        "ClaudeRoleSettings.allows",
+        (
+            "decision 589: the role switch is read by role name (getattr(self, role)) by "
+            "ClaudeStageClient before any reservation and by the audit and reader context "
+            "factories; the audit and the reader roles have no other runtime read"
+        ),
+        (
+            "claude_settings.ClaudeRoleSettings.audit",
+            "claude_settings.ClaudeRoleSettings.reader",
         ),
     ),
     *_mapping(
@@ -721,6 +846,7 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
         (
             "claude_settings.ClaudeRoleLimits.audit",
             "claude_settings.ClaudeRoleLimits.planner",
+            "claude_settings.ClaudeRoleLimits.reader",
             "claude_settings.ClaudeRoleLimits.verification",
         ),
     ),
@@ -1119,6 +1245,45 @@ _ROOT_MARKER_REASON = MARKER_REASON + "; the cited loader model_validates the ro
 
 
 EXEMPTIONS: tuple[Exemption, ...] = (
+    Exemption(
+        "gemini_reference_smoke.GeminiReferenceOptions.experiment",
+        EVIDENCE_IDENTITY,
+        "Selects the existing v4 or diagonal-two-v1 immutable pre-registration namespace; "
+        "arbitrary identities cannot open a renewed ledger. Fixture/metric bytes and the "
+        "one-use binding are checked independently of output/run-plan selection.",
+        "gemini_reference_smoke.py|_binding_directory",
+    ),
+    *_exempt(
+        TOOL_PREFIX + "src/image_correction/gemini_reference_smoke.py",
+        "The standalone qualification tool reads this required run plan; options are retained "
+        "in the bound report and the loader checks the authoritative profile's floors.",
+        "",
+        (
+            "gemini_reference_smoke.GeminiReferenceOptions.max_calls",
+            "gemini_reference_smoke.GeminiReferenceOptions.allow_cloud",
+            "gemini_reference_smoke.GeminiReferenceOptions.output_directory",
+            "gemini_reference_smoke.GeminiReferenceOptions.color_distance",
+            "gemini_reference_smoke.GeminiReferenceOptions.minimum_fraction",
+            "gemini_reference_smoke.GeminiReferenceOptions.minimum_ab_margin",
+            "gemini_reference_smoke.GeminiReferenceOptions.diagnostic_only",
+            "gemini_reference_smoke.GeminiReferenceOptions.diagnostics",
+        ),
+    ),
+    *_exempt(
+        TOOL_PREFIX + "src/image_correction/sam3_parity.py",
+        "The parity tool consumes the selected fixture identity, queries, decode budget and "
+        "comparison thresholds; test_sam3_parity covers alternative choices and refusals.",
+        "",
+        (
+            "sam3_parity.ParityFixturePlan.case_id",
+            "sam3_parity.ParityFixturePlan.image_path",
+            "sam3_parity.ParityFixturePlan.image_sha256",
+            "sam3_parity.ParityFixturePlan.queries",
+            "sam3_parity.ParityFixturePlan.max_image_pixels",
+            "sam3_parity.ParityFixturePlan.score_absolute_tolerance",
+            "sam3_parity.ParityFixturePlan.mask_iou_minimum",
+        ),
+    ),
     *_exempt(
         DEFECT_PREFIX + "R3-FEATURES-E2E",
         (
@@ -1426,6 +1591,7 @@ EXEMPTIONS: tuple[Exemption, ...] = (
                 "sam_count_sweep_profile.py|load_sweep_profile",
             ),
             ("wp8_contracts.WP8Settings.schema_version", "wp8_contracts.py|parse_wp8_settings"),
+            ("sam3_parity.ParityFixturePlan.schema_version", "sam3_parity.py|_load_plan"),
         )
     ),
     *_exempt(
@@ -1579,12 +1745,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "allow_remote_endpoint",
         "config.py|CorrectionReferenceKnowledgeSettings.validate_client",
         _OWNER_GATES + "test_the_knowledge_client_gates_remote_endpoints",
-    ),
-    *_gates(
-        "config.MergedConceptClientSettings",
-        "allow_remote_endpoint",
-        "config.py|MergedConceptClientSettings.validate_client",
-        _OWNER_GATES + "test_the_concept_client_gates_remote_endpoints",
     ),
     *_gates(
         "config.GenerationDinoClientSettings",
@@ -1766,6 +1926,7 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "b3_cluster_smoke.LauncherSettings.startup_seconds",
             "b3_cluster_smoke.LauncherSettings.vlm_private_port_base",
             "b3_cluster_smoke.ProbeSettings.deadline_seconds",
+            "b3_cluster_smoke.ProbeSettings.fill",
             "b3_cluster_smoke.ProbeSettings.height",
             "b3_cluster_smoke.ProbeSettings.prompt",
             "b3_cluster_smoke.ProbeSettings.request_count",
@@ -1926,6 +2087,8 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "wp8_contracts.LimitSettings.max_review_text_characters",
             "wp8_contracts.ResourceSettings.cancel_release_timeout_seconds",
             "wp8_contracts.ResourceSettings.cooldown_seconds",
+            # Decision 636: read by wp8_live._reserve and the freeze's validate_route_profile.
+            "wp8_contracts.ResourceSettings.max_resident_heavy_models",
             "wp8_contracts.ResourceSettings.operator_command_timeout_seconds",
             "wp8_contracts.ResourceSettings.progress_poll_interval_seconds",
             "wp8_contracts.ResourceSettings.release_poll_interval_seconds",
@@ -1981,11 +2144,7 @@ EXEMPTIONS: tuple[Exemption, ...] = (
             "(wp8_evaluation.py:2043), and wiring is tool work"
         ),
         "",
-        (
-            "wp8_contracts.GenerationSettings.images_edit_retries",
-            "wp8_contracts.GenerationSettings.quality_generations_per_row",
-            "wp8_contracts.ResourceSettings.max_resident_heavy_models",
-        ),
+        ("wp8_contracts.GenerationSettings.images_edit_retries",),
     ),
     *(
         Exemption(key, "evidence-identity", reason, evidence)
@@ -2222,16 +2381,6 @@ PINS: tuple[Exemption, ...] = (
         ),
         "315|qwen_reranker_artifacts.py|verify_qwen3_reranker_snapshot",
         ("reranker.RerankerIdentity.family",),
-    ),
-    *_exempt(
-        SCHEMA_PINNED,
-        (
-            "model family of a pinned snapshot (artifact-bound, like its model and revision): the "
-            "family names the restoration implementation that the verified snapshot belongs to, "
-            "and the snapshot check refuses a profile written for another family"
-        ),
-        "315|diacritics_restoration.py|verify_restorer_snapshot",
-        ("diacritics_restoration.RestorerIdentity.family",),
     ),
 )
 

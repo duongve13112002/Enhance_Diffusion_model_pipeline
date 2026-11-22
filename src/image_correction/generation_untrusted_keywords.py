@@ -1,58 +1,24 @@
-"""Reference keywords of a generation job whose planner ledger is untrusted (decisions 531, 532).
+"""Reference retrieval from explicit model ENTITY quotations of an untrusted ledger.
 
-User flow: the planner (2B or Haiku) failed to give a COMPLETE, TRUSTED ledger, but the approved
-references of the prompt's concepts are still wanted ("references 0 = pipeline bug", S25). The
-job stays ``unverified``: this module only decides WHICH prompt text is searched, never a pass.
-
-1. Segments: the ``word_windows_v1`` plan of the raw prompt (``concept_mentions``) removes the
-   scopes the denial-cue tables prove negated and refuses a prompt over ``windows.max_windows``.
-   Each kept segment (a maximal span between those scopes) is one keyword whose query is the
-   segment text, so the hybrid retriever (BM25 and dense) reads the user's own words.
-2. Surface rules: ``generation_keyword_gate.surface_refusal`` (denial cue, control character,
-   compatibility form, length, one admitted script). No numeral, image-noun or deixis rule: those
-   are proven from a trusted ledger, which is absent here.
-3. Roster subject: the segment's words minus any number word or digit, so the roster never
-   states a count nobody proved; the result must pass ``generation_subject_is_safe``, else the
-   keyword is ``query_unsupported`` (capped, never sent).
-4. Negation judge: one VLM call reads the WHOLE request and answers ``affirmed``, ``negated`` or
-   ``unknown`` per segment. Only ``affirmed`` is requested; ``negated`` always excludes; an
-   ``unknown`` verdict, a failed call or an invalid reply follows ``unknown_policy`` (``exclude``
-   retrieves nothing and caps ``negation_scope_unproven``). This is the model-based line for
-   every script the cue tables do not cover (S27); it adds no language rule. A segment in a
-   sentence that holds a cue-excluded span is negation-exposed (it may continue the negated
-   list: "no scallions, onions, or lime"): the judge is told so, and for it ``unknown`` or a
-   failed call excludes under every policy.
-
-Fail-closed invariant (an allowlist): a segment is requested only when ALL hold: the untrusted
-path is ``on``; the prompt is within the window limit; the segment lies outside every cue-proven
-negated scope; it passes the surface rules and the subject cleaning; and, under ``exclude``, one
-strictly valid, digest-bound judge reply affirmed it. The module is never imported by
-``config.py`` (evidence hash scopes).
+No prompt window is invented by code. Missing or unbound model quotes refuse retrieval.
+The existing configured judge reads the full request and supplies polarity for each quoted
+candidate. Only an affirmative bound reply permits a query; the job remains unverified.
+Numeric names and mixed scripts are preserved. Code checks wire shape, sizes and evidence,
+and executes the model's fields; it never infers meaning from words, digits or script.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
-from image_correction.concept_mentions import (
-    NEGATION_UNVERIFIABLE_SCRIPT,
-    WINDOW_LIMIT_EXCEEDED,
-    MentionPlan,
-    normalize_query,
-    word_windows,
-)
+from image_correction.concept_mentions import WINDOW_LIMIT_EXCEEDED, normalize_query, word_windows
 from image_correction.concept_selection_prompts import read_strict_reply
 from image_correction.config import GenerationRetrievalSettings
-from image_correction.generation_keyword_gate import (
-    generation_subject_is_safe,
-    number_tokens,
-    surface_refusal,
-)
+from image_correction.generation_keyword_gate import generation_subject_is_safe, surface_refusal
 from image_correction.generation_reference_verification import (
     ReferenceVerifierError,
     ReferenceVerifyCallable,
@@ -70,8 +36,10 @@ from image_correction.requirement_ledger import RequirementLedger
 
 # Protocol-bound: the record value naming this retrieval mode (job.json ``retrieval.ledger_mode``).
 LEDGER_MODE: Final = "untrusted_prompt_segments"
+# Protocol-bound: the record value naming the second-reader call of a trusted job's keywords
+# (job.json ``retrieval.keyword_judge.ledger_mode``).
+TRUSTED_JUDGE_MODE: Final = "trusted_keyword_judge"
 # Protocol-bound reason codes of the excluded and refusal records.
-NEGATED_SCOPE_EXCLUDED_REASON: Final = "negated_scope_excluded"
 NEGATED_BY_JUDGE: Final = "negated_by_judge"
 NEGATION_SCOPE_UNPROVEN: Final = "negation_scope_unproven"
 DUPLICATE_SEGMENT: Final = "duplicate_segment"
@@ -84,17 +52,23 @@ JUDGE_TIMEOUT_EXHAUSTED: Final = "judge_stage_deadline"
 JUDGE_CANCELLED: Final = "judge_cancelled"
 
 # Artifact-bound: the code-owned judge template; its digest is recorded in the job record.
-JUDGE_TEMPLATE_ID: Final = "generation_untrusted_negation_judge_v01"
+JUDGE_TEMPLATE_ID: Final = "generation_untrusted_negation_judge_v02"
 _JUDGE_SYSTEM: Final = (
     "You decide, for one image-generation request, whether the user wants what each listed "
     "segment names to appear in the picture. The JSON payload holds request_text, the user's "
-    "request exactly as written, in any language; request_sha256, its digest; and segments, "
-    "each with an id, a text taken from request_text (letter case may differ) and "
-    "negation_exposed. Read the whole request, not only the "
-    "segment. Answer 'negated' when the request excludes, negates, forbids or removes any "
-    "object the segment names, anywhere in the request, in any language or phrasing, or names "
+    "request exactly as written, in any language; request_sha256, its digest; optionally "
+    "caller_prompt_text, a second text the caller supplied for the same request; and segments, "
+    "each with an id, a source ('request' or 'caller_prompt'), a text taken from the text its "
+    "source names by an exact NFC quote and negation_exposed. Read the whole text the "
+    "segment's source names, not only the segment, and for a 'caller_prompt' segment also "
+    "request_text. Answer 'negated' when the request excludes, negates, forbids or removes any "
+    "object the segment names, anywhere in either text, in any language or phrasing, or names "
     "it only as something to avoid. Answer 'affirmed' only when the request asks for the "
-    "objects the segment names to be in the picture. When negation_exposed is true the "
+    "objects the segment names to be in the picture. Answer 'not_plain' instead of 'affirmed' "
+    "when the segment states how many or how much of a thing, a position or order, or points at "
+    "an input image or picture, in any language, so its text alone cannot name a reference "
+    "picture. Numeric proper names such as F-16 and iPhone 15 are valid thing names; do not "
+    "mistake their identity for a quantity instruction. When negation_exposed is true the "
     "segment sits in a sentence with a negation: it may be a further item of the negated "
     "list (a comma or a conjunction continues a negation), so answer 'affirmed' only when "
     "the request clearly asks for it despite that negation. Answer 'unknown' when you cannot "
@@ -105,18 +79,14 @@ _JUDGE_SYSTEM: Final = (
 JUDGE_TEMPLATE_SHA256: Final = hashlib.sha256(
     f"{JUDGE_TEMPLATE_ID}\0{_JUDGE_SYSTEM}".encode()
 ).hexdigest()
-JudgeVerdict = Literal["affirmed", "negated", "unknown"]
+JudgeVerdict = Literal["affirmed", "negated", "not_plain", "unknown"]
 UnknownPolicy = Literal["exclude", "retrieve_unverified"]
 # Protocol-bound: the reply vocabulary of the judge template.
-JUDGE_VERDICTS: Final = ("affirmed", "negated", "unknown")
+JUDGE_VERDICTS: Final = ("affirmed", "negated", "not_plain", "unknown")
+# Protocol-bound status of a segment the judge called not plain: never requested, capped.
+NOT_PLAIN_STATUS: Final[KeywordStatus] = "query_unsupported"
 # Protocol-bound: the marks a roster-subject word may hold besides letters (hyphen, apostrophe,
 # right single quotation mark).
-_WORD_JOINERS: Final = "-'" + chr(0x2019)
-# Protocol-bound: the punctuation that ends a sentence (not a word list); every segment of a
-# sentence holding a negation cue shares that cue's list, so it is negation-exposed.
-_SENTENCE_ENDS: Final = frozenset(".!?\n") | frozenset(
-    chr(code) for code in (0x2028, 0x2029, 0x3002, 0xFF01, 0xFF1F, 0x2026)
-)
 # Safety-bound: a judge reply larger than this is invalid, never parsed.
 _MAX_REPLY_BYTES: Final = 262_144
 
@@ -132,7 +102,7 @@ class UntrustedRetrievalPlan:
 
     keyword_set: GenerationKeywordSet
     refusal: str | None = None
-    # Keyword ids of segments in a sentence that holds a negation cue (module rule 4).
+    # Keyword ids the judge must affirm under every unknown policy: every segment (rule 4).
     exposed: frozenset[str] = frozenset()
 
 
@@ -152,6 +122,7 @@ def build_untrusted_plan(
     *,
     original: PromptEnvelope,
     settings: GenerationRetrievalSettings,
+    model_quotes: Sequence[str] | None = None,
 ) -> UntrustedRetrievalPlan:
     """The candidate keywords of an untrusted job, one per prompt segment (module rules 1-3)."""
 
@@ -161,23 +132,17 @@ def build_untrusted_plan(
     windows = block.windows
     plan = word_windows(
         normalize_query(original.raw_content),
-        max_words=windows.max_words,
-        max_unspaced_characters=windows.max_unspaced_characters,
         max_windows=windows.max_windows,
-        include_whole_prompt=windows.include_whole_prompt,
-        uncovered_script_negation=windows.uncovered_script_negation,
-        negation_scope=windows.negation_scope,
-        unaccented_cue_spans=windows.unaccented_cue_spans,
+        model_quotes=model_quotes,
     )
-    excluded = _excluded_spans(plan)
-    exposed_sentences = {_sentence(plan.query.text, span.start) for span in plan.excluded}
+    excluded: list[GenerationExcludedRecord] = []
     gate = keyword_gate(settings)
     keywords: list[GenerationKeyword] = []
     exposed: set[str] = set()
     seen: set[str] = set()
     requested = 0
     for number, (start, end) in enumerate(plan.segments, start=1):
-        text = plan.query.text[start:end].strip()
+        text = plan.query.text[start:end]
         identifier = f"segment-{number}"
         # The query is the service's own normal form (as a trusted keyword's is), so the request
         # digest both sides compute is the same; the roster subject keeps the user's casing.
@@ -186,7 +151,8 @@ def build_untrusted_plan(
         except AutoBundleError:
             query = None
         # A segment that failed ingress is deduplicated by its raw text (it has no query).
-        key = text if query is None else query
+        # Deduplication is source identity, never the search API's lossy normal form.
+        key = text
         if key in seen:
             excluded.append(
                 GenerationExcludedRecord(
@@ -204,8 +170,9 @@ def build_untrusted_plan(
         seen.add(key)
         if status == "request":
             requested += 1
-        if _sentence(plan.query.text, start) in exposed_sentences:
-            exposed.add(f"G{len(keywords) + 1}")
+        # No word list reads a negation (decisions 576, 577): every segment is exposed to the
+        # judge, which must affirm it under every unknown policy.
+        exposed.add(f"G{len(keywords) + 1}")
         keywords.append(
             GenerationKeyword(
                 keyword_id=f"G{len(keywords) + 1}",
@@ -229,72 +196,38 @@ def build_untrusted_plan(
         original_prompt_sha256=original.sha256,
         enhanced_prompt_sha256=None,
     )
-    refusal = PROMPT_WINDOW_LIMIT if plan.refusal == WINDOW_LIMIT_EXCEEDED else None
+    refusal = PROMPT_WINDOW_LIMIT if plan.refusal == WINDOW_LIMIT_EXCEEDED else plan.refusal
     return UntrustedRetrievalPlan(keyword_set, refusal, frozenset(exposed))
 
 
-def _sentence(text: str, position: int) -> int:
-    """The index of the sentence holding ``position``: the sentence ends before it, counted."""
-
-    return sum(1 for character in text[:position] if character in _SENTENCE_ENDS)
-
-
-def _excluded_spans(plan: MentionPlan) -> list[GenerationExcludedRecord]:
-    """One record per cue-proven negated scope or unverifiable clause the plan left out."""
-
-    records: list[GenerationExcludedRecord] = []
-    for span in plan.excluded:
-        # A clause in a script the cue tables cannot read is unproven (capped), not negated.
-        reason = (
-            NEGATION_SCOPE_UNPROVEN
-            if span.reason == NEGATION_UNVERIFIABLE_SCRIPT
-            else NEGATED_SCOPE_EXCLUDED_REASON
-        )
-        records.append(
-            GenerationExcludedRecord(
-                source="original",
-                ledger_requirement_id=f"span-{span.start}-{span.end}",
-                reason=reason,
-            )
-        )
-    return records
-
-
 def _subject(query: str) -> str | None:
-    """The roster subject of a segment: its words without number words, digits or symbols."""
+    """Preserve the proposed subject; the model decides whether it names a thing."""
 
-    words = [word for word in query.split() if _plain_word(word)]
-    for size in range(len(words), 0, -1):
-        candidate = " ".join(words[:size])
-        if generation_subject_is_safe(candidate):
-            return candidate
-    return None
-
-
-def _plain_word(word: str) -> bool:
-    if not all(unicodedata.category(c)[0] in {"L", "M"} or c in _WORD_JOINERS for c in word):
-        return False
-    return not number_tokens(word)
+    return query if generation_subject_is_safe(query) else None
 
 
 def _payload(
-    prompt: str, keywords: tuple[GenerationKeyword, ...], exposed: frozenset[str]
+    prompt: str,
+    keywords: tuple[GenerationKeyword, ...],
+    exposed: frozenset[str],
+    caller_prompt: str | None = None,
 ) -> tuple[str, dict[str, str]]:
     ids = {f"N{number}": item.keyword_id for number, item in enumerate(keywords, start=1)}
     segments = [
         {
             "id": f"N{number}",
+            "source": "caller_prompt" if item.source == "caller_enhanced" else "request",
             "text": item.query,
             "negation_exposed": item.keyword_id in exposed,
         }
         for number, item in enumerate(keywords, start=1)
     ]
     digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
-    text = json.dumps(
-        {"request_text": prompt, "request_sha256": digest, "segments": segments},
-        ensure_ascii=False,
-    )
-    return text, ids
+    document: dict[str, Any] = {"request_text": prompt, "request_sha256": digest}
+    if caller_prompt is not None:
+        document["caller_prompt_text"] = caller_prompt
+    document["segments"] = segments
+    return json.dumps(document, ensure_ascii=False), ids
 
 
 def judge_response_schema(wire_ids: list[str]) -> dict[str, Any]:
@@ -331,16 +264,19 @@ def judge_segments(
     exposed: frozenset[str],
     verifier: ReferenceVerifyCallable | None,
     owner_run_id: str,
-    timeout_seconds: int,
+    timeout_seconds: float,
     remaining_seconds: Callable[[], float],
     cancelled: Callable[[], bool],
+    caller_prompt: str | None = None,
 ) -> JudgeOutcome:
     """Ask the VLM once for a verdict per requested segment; any defect is one closed failure.
 
     Nothing is asked when no segment is requested. ``exposed`` (the plan's negation-exposed
     keyword ids) is flagged on each segment. The prompt must be the one the keyword set binds.
-    A reply counts only when its digest is the SHA-256 of its text, it names the request
-    digest and answers every listed id exactly once with a listed verdict.
+    A requested caller-enhanced keyword needs ``caller_prompt``, the text whose digest the set
+    binds (``enhanced_prompt_sha256``); it rides in the same single call. A reply counts only
+    when its digest is the SHA-256 of its text, it names the request digest and answers every
+    listed id exactly once with a listed verdict.
     """
 
     requested = keyword_set.requested
@@ -349,6 +285,12 @@ def judge_segments(
     digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
     if digest != keyword_set.original_prompt_sha256:
         return JudgeOutcome(None, JUDGE_FAILED)
+    if any(item.source == "caller_enhanced" for item in requested) and (
+        caller_prompt is None
+        or hashlib.sha256(caller_prompt.encode("utf-8")).hexdigest()
+        != keyword_set.enhanced_prompt_sha256
+    ):
+        return JudgeOutcome(None, JUDGE_FAILED)
     if verifier is None:
         return JudgeOutcome(None, JUDGE_UNAVAILABLE)
     if cancelled():
@@ -356,7 +298,8 @@ def judge_segments(
     remaining = remaining_seconds()
     if remaining <= 0:
         return JudgeOutcome(None, JUDGE_TIMEOUT_EXHAUSTED)
-    user_text, ids = _payload(prompt, requested, exposed)
+    carried = caller_prompt if any(item.source == "caller_enhanced" for item in requested) else None
+    user_text, ids = _payload(prompt, requested, exposed, carried)
     try:
         reply = verifier(
             system_text=_JUDGE_SYSTEM,
@@ -424,7 +367,8 @@ def apply_judgement(
 ) -> GenerationKeywordSet:
     """The keyword set the retrieval request is built from (module rule 4).
 
-    ``affirmed`` keeps the segment requested; ``negated`` excludes it (no cap); ``unknown`` and a
+    ``affirmed`` keeps the segment requested; ``negated`` excludes it (no cap); ``not_plain``
+    keeps it as ``query_unsupported`` (never requested, the job is capped); ``unknown`` and a
     failed call follow ``unknown_policy``: ``exclude`` drops the segment with the reason
     ``negation_scope_unproven`` (capped), ``retrieve_unverified`` keeps it and caps the job. A
     negation-exposed segment (``exposed``) is never kept without an ``affirmed`` verdict, under
@@ -449,6 +393,8 @@ def apply_judgement(
             keywords.append(item)
         elif verdict == "negated":
             excluded.append(_excluded(item, NEGATED_BY_JUDGE))
+        elif verdict == "not_plain":
+            keywords.append(replace(item, status=NOT_PLAIN_STATUS))
         elif unknown_policy == "retrieve_unverified" and item.keyword_id not in exposed:
             unproven = True
             keywords.append(item)
@@ -474,13 +420,14 @@ def judgement_record(
     outcome: JudgeOutcome,
     *,
     policy: UnknownPolicy,
+    ledger_mode: str = LEDGER_MODE,
 ) -> dict[str, Any]:
-    """Payload-free job-record evidence of the untrusted path: ids, counts, closed codes."""
+    """Payload-free job-record evidence of a judged path: ids, counts, closed codes."""
 
     asked = [item.keyword_id for item in before.requested]
     kept = {item.keyword_id for item in after.requested}
     return {
-        "ledger_mode": LEDGER_MODE,
+        "ledger_mode": ledger_mode,
         "segments": len(before.keywords),
         "asked": len(asked),
         "requested": len(kept),
@@ -505,8 +452,10 @@ def judgement_record(
 __all__ = [
     "JUDGE_TEMPLATE_ID",
     "JUDGE_TEMPLATE_SHA256",
+    "JUDGE_UNAVAILABLE",
     "LEDGER_MODE",
     "PROMPT_WINDOW_LIMIT",
+    "TRUSTED_JUDGE_MODE",
     "JudgeOutcome",
     "UntrustedRetrievalPlan",
     "apply_judgement",

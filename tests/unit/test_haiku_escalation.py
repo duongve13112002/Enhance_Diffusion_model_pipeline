@@ -99,15 +99,23 @@ def repair_controller(root: Path, *steps: Any, repair_attempts: int = 1, **budge
     )
 
 
-def payload_with(*items: tuple[str, str]) -> str:
+def payload_with(*items: tuple[str, str], coverage_complete: bool) -> str:
     """A planner reply for the default prompt with exactly these (kind, excerpt) items."""
 
     return json.dumps(
         {
-            "contract_version": "2",
+            "contract_version": "3",
+            "coverage_complete": coverage_complete,
             "stage": "requirement_planning",
             "requirements": [
-                {"segment": 0, "kind": kind, "excerpt": excerpt} for kind, excerpt in items
+                {
+                    "segment": 0,
+                    "kind": kind,
+                    "excerpt": excerpt,
+                    "atomic": True,
+                    **({"depends_on": []} if kind not in {"entity", "global"} else {}),
+                }
+                for kind, excerpt in items
             ],
             "non_visual": [{"segment": 0, "excerpt": "A"}, {"segment": 0, "excerpt": "with"}],
         }
@@ -119,12 +127,16 @@ RED_FOX = ("attribute", "red fox")
 TWO_TAILS = ("count", "exactly two tails")
 NO_HAT = ("negative", "no hat")
 # Untrusted first reply: the count is left uncovered, the negative is kept (an obligation).
-MISSING_COUNT = payload_with(FOX, RED_FOX, NO_HAT)
+MISSING_COUNT = payload_with(FOX, RED_FOX, NO_HAT, coverage_complete=False)
 # A repair that re-types the kept negative as an attribute: covers every word, trusted by
 # coverage, but it dropped the first reply's negative obligation.
-RETYPED_NEGATIVE = payload_with(FOX, RED_FOX, TWO_TAILS, ("attribute", "no hat"))
+RETYPED_NEGATIVE = payload_with(
+    FOX, RED_FOX, TWO_TAILS, ("attribute", "no hat"), coverage_complete=True
+)
 # A repair that re-types the count of the first reply (dropped_negation_payload keeps it).
-RETYPED_COUNT = payload_with(FOX, RED_FOX, ("attribute", "exactly two tails"), NO_HAT)
+RETYPED_COUNT = payload_with(
+    FOX, RED_FOX, ("attribute", "exactly two tails"), NO_HAT, coverage_complete=True
+)
 
 
 def reservations(store: ClaudeCallLedger) -> list[tuple[str, str]]:
@@ -330,9 +342,9 @@ async def test_exhausted_budget_after_an_untrusted_local_ledger_fails_closed(
     controller, store, factory = repair_controller(tmp_path, message(valid_payload()))
     for index in range(3):
         reserve(store, f"spent-{index}", job=PLAN_JOB)
-    # An untrusted but complete local ledger stands; the exhausted budget is the reason.
+    # The local model declares incomplete coverage; an exhausted budget cannot make it complete.
     result, _ = await plan(controller, [dropped_negation_payload(), dropped_negation_payload()])
-    assert result.decision is PlannerServiceDecision.COMPLETE
+    assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
     assert not is_trusted_generation_ledger(result.ledger)
     assert factory.calls == [] or factory.client.calls == []
     record = planner_evidence(result.ledger)["attribution"]

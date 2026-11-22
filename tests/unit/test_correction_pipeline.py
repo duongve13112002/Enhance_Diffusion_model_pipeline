@@ -238,6 +238,7 @@ def image_payload(image_id: str, role: ImageRole, data: bytes) -> ImagePayload:
 
 def capabilities() -> EditorCapabilities:
     return EditorCapabilities(
+        reference_manifest_required=False,
         capability_id="capability-1",
         backend_id="backend-1",
         provider_id="provider-1",

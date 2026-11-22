@@ -23,11 +23,10 @@ from test_count_qualification import ROOT, bind, pinned, qualify
 
 from image_correction.audit_plan import RequirementStatus
 from image_correction.config import resolve_runtime_settings
-from image_correction.count_observation import CountBound, application_change, observe_count
+from image_correction.count_observation import CountBound, change_of, observe_count
 from image_correction.count_qualification import (
     KIND_REVISIONS,
-    SET_SCHEMA,
-    SET_SCHEMA_ALTERNATIVES,
+    SET_SCHEMA_LABELLED,
     CountQualificationError,
     CountQualificationReport,
     CountVerifierSet,
@@ -59,7 +58,7 @@ LIES = {"case-000.2": 4, "case-000.4": 4}
 
 def _live(root: Path, **alternatives: Any) -> tuple[CountVerifierSet, CountQualificationReport]:
     cases, truth = documents(root, **alternatives)
-    registered = count_set(cases, SET_SCHEMA_ALTERNATIVES if alternatives else SET_SCHEMA)
+    registered = count_set(cases, SET_SCHEMA_LABELLED)
     report = qualify(root, pinned(registered), registered, ScriptedVerifier(truth, lies=LIES))
     return registered, report
 
@@ -161,7 +160,7 @@ def _set_document(registered: CountVerifierSet) -> dict[str, Any]:
     ("change", "message"),
     [
         # The new set has no alternatives: nothing to rescore.
-        (None, "writes a report on a count-verifier-set/2"),
+        (None, "writes a report on a count-verifier-set/3"),
         # Another image path, set id, case list or claim than the report measured.
         (
             lambda doc: doc["cases"][1].update(source_image="data/count-set/001/other.png"),
@@ -170,7 +169,10 @@ def _set_document(registered: CountVerifierSet) -> dict[str, Any]:
         (lambda doc: doc.update(set_id="other-set"), "not built from the report's set"),
         (lambda doc: doc["cases"].pop(), "not built from the report's set"),
         (
-            lambda doc: doc["cases"][1]["claims"].__setitem__(1, "three cups"),
+            lambda doc: doc["cases"][1]["claims"].__setitem__(
+                1,
+                {"text": "three cups", "kind": "total", "expected_total": 3, "noun_quote": "cups"},
+            ),
             "not built from the report's set",
         ),
     ],
@@ -182,7 +184,6 @@ def test_rescoring_refuses_a_set_not_built_from_the_reports_set(
     document = _set_document(plain_set)
     if change is not None:
         change(document)
-        document["schema_version"] = SET_SCHEMA_ALTERNATIVES
         document["cases"][0]["candidate_alternatives"] = [4]
     new_set = CountVerifierSet.model_validate(document)
     with pytest.raises(CountQualificationError, match=message):
@@ -191,7 +192,9 @@ def test_rescoring_refuses_a_set_not_built_from_the_reports_set(
         )
 
 
-def test_rescoring_refuses_a_wrong_digest_a_rescored_or_a_v2_source(project_tmp: Path) -> None:
+def test_rescoring_refuses_a_wrong_digest_a_rescored_or_an_alternatives_source(
+    project_tmp: Path,
+) -> None:
     plain, rescored, live = _rescored(project_tmp, candidate_alternatives=[4])
     new_set = rescored.count_set
     with pytest.raises(CountQualificationError, match="differs from its digest"):
@@ -203,7 +206,8 @@ def test_rescoring_refuses_a_wrong_digest_a_rescored_or_a_v2_source(project_tmp:
             source_sha256=report_digest(rescored),
             count_set=new_set,
         )
-    with pytest.raises(CountQualificationError, match="/1 -> /2 only"):
+    # A live report on the set that already carries the alternatives has nothing to rescore.
+    with pytest.raises(CountQualificationError, match="writes a report on a count-verifier-set/3"):
         rescore_report(
             live, source_path=SOURCE_PATH, source_sha256=report_digest(live), count_set=new_set
         )
@@ -228,7 +232,9 @@ def test_an_altered_source_binding_is_refused_at_load(project_tmp: Path, edit: A
         load_report(path, expected_sha256=identity_digest(document))
 
 
-def test_a_live_report_on_a_v1_set_cannot_claim_a_source(project_tmp: Path) -> None:
+def test_a_live_report_on_a_set_without_alternatives_cannot_claim_a_source(
+    project_tmp: Path,
+) -> None:
     _plain_set, plain = _live(project_tmp)
     document = plain.model_dump(mode="json")
     document["rescored_from"] = {
@@ -242,10 +248,10 @@ def test_a_live_report_on_a_v1_set_cannot_claim_a_source(project_tmp: Path) -> N
 
 def test_the_source_set_is_the_set_without_alternatives(project_tmp: Path) -> None:
     cases, _truth = documents(project_tmp)
-    plain = count_set(cases, SET_SCHEMA)
+    plain = count_set(cases, SET_SCHEMA_LABELLED)
     with_alternatives, _ = documents(project_tmp, source_alternatives=[1])
-    built = count_set(with_alternatives, SET_SCHEMA_ALTERNATIVES)
-    assert source_set(plain) is plain
+    built = count_set(with_alternatives, SET_SCHEMA_LABELLED)
+    assert source_set(plain) == plain
     assert set_digest(source_set(built)) == set_digest(plain)
 
 
@@ -324,10 +330,16 @@ def _built_rows(trials: tuple[Trial, ...], readings: list[tuple[Any, int, int]])
             continue
         if trial.kind == "total":
             count = observe_count(
-                trial.claim, CountBound.EXACT, trial.expected_total, observed, ENTITIES
+                trial.claim,
+                CountBound.EXACT,
+                trial.expected_total,
+                observed,
+                ENTITIES,
+                fields=True,
+                reading=trial.reading,
             )
         else:
-            change = application_change(trial.claim, ENTITIES)
+            change = change_of(trial.claim, ENTITIES, fields=True, reading=trial.reading)
             count = observe_count(
                 trial.claim,
                 CountBound.RELATIVE,
@@ -335,6 +347,8 @@ def _built_rows(trials: tuple[Trial, ...], readings: list[tuple[Any, int, int]])
                 observed,
                 ENTITIES,
                 source=source,
+                fields=True,
+                reading=trial.reading,
             )
         rows.append(_row(trial, "answered", None, "a" * 64, status, count, 0.5))
     return rows
@@ -353,7 +367,7 @@ def test_rescoring_with_no_alternatives_reproduces_the_rows_and_summary(
 ) -> None:
     root = tmp_path_factory.mktemp("rescore-none")
     cases, _truth = documents(root)
-    trials = count_set(cases, SET_SCHEMA).trials()
+    trials = count_set(cases, SET_SCHEMA_LABELLED).trials()
     rows = _built_rows(trials, data.draw(_readings(len(trials))))
     bound = Thresholds(min_cases=1, max_false_attestations=0, confidence=0.95)
     assert list(rescore_rows(trials, rows)) == rows
@@ -376,7 +390,7 @@ def test_rescored_flags_are_the_new_sets_judgement_of_the_same_reading(
 ) -> None:
     root = tmp_path_factory.mktemp("rescore-alternatives")
     cases, _truth = documents(root)
-    trials = count_set(cases, SET_SCHEMA).trials()
+    trials = count_set(cases, SET_SCHEMA_LABELLED).trials()
     rows = _built_rows(trials, data.draw(_readings(len(trials))))
     alternatives: dict[str, Any] = {}
     if candidate:
@@ -384,8 +398,7 @@ def test_rescored_flags_are_the_new_sets_judgement_of_the_same_reading(
     if source:
         alternatives["source_alternatives"] = sorted(source)
     new_cases, _ = documents(root, **alternatives)
-    schema = SET_SCHEMA_ALTERNATIVES if alternatives else SET_SCHEMA
-    new_trials = count_set(new_cases, schema).trials()
+    new_trials = count_set(new_cases, SET_SCHEMA_LABELLED).trials()
     rescored = rescore_rows(new_trials, rows)
     for trial, old, new in zip(new_trials, rows, rescored, strict=True):
         assert _reading(new) == _reading(old)

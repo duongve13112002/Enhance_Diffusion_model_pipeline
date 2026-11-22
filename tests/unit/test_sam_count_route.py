@@ -27,14 +27,13 @@ from typing import Any
 
 import pytest
 import yaml
-from count_qualification_doubles import write_case_images
-from hypothesis import given
-from hypothesis import strategies as st
+from count_qualification_doubles import label, write_case_images
 from PIL import Image
 from pydantic import ValidationError
 from test_automatic_config import ROOT
 
 import image_correction.correction_production as production_module
+import image_correction.count_qualification as qualification_module
 from image_correction.audit_plan import RequirementStatus
 from image_correction.config import RuntimeSettings
 from image_correction.count_qualification import (
@@ -42,6 +41,7 @@ from image_correction.count_qualification import (
     CountQualificationError,
     CountQualificationReport,
     CountVerifierSet,
+    concept_verbatim_languages,
     reader_identity,
     route_differences,
     route_identity,
@@ -50,6 +50,7 @@ from image_correction.count_qualification import (
     set_digest,
     write_report,
 )
+from image_correction.language_fields import CountReading
 from image_correction.masking import encode_binary_mask, validate_mask_png
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import QwenClientError, QwenValidatedResult
@@ -66,7 +67,6 @@ from image_correction.sam_count_route import (
     CONCEPT_REFUSALS,
     SamConceptRecord,
     SamCountIdentity,
-    concept_phrase,
     concept_source,
     count_on_image,
     english_concept,
@@ -86,8 +86,8 @@ LENIENT = {"min_cases": 1, "max_false_attestations": 0, "confidence": 0.95}
 SAM_BLOCK = {
     "max_count": 32,
     "timeout_seconds": 60.0,
+    "verbatim_languages": ["en"],
     "concept_timeout_seconds": 30.0,
-    "concept_copy_max_distance": 1,
     "concept_provider_id": "local",
     "concept_max_calls_per_job": None,
 }
@@ -95,7 +95,8 @@ REPORT = "runs/count/sam.json"
 SIDE = 4
 COC = "cốc"  # Vietnamese "cup", kept verbatim as multilingual fixture text
 TASSES = "tasses"  # French "cups", multilingual fixture text
-SPACED = ("de", "en", "es", "fr", "id", "it", "pt", "ru", "vi")
+# Test-only language tags a claim may be read in (``en`` among them: it may be English).
+TAGS = ("de", "en", "es", "fr", "it", "vi")
 
 
 def sam_document(count_set: CountVerifierSet | None = None, **sam: Any) -> dict[str, Any]:
@@ -232,7 +233,7 @@ def test_contract_0_2_reports_thresholds_and_0_1_stays_byte_identical() -> None:
         image_sha256="a" * 64,
         image_width=4,
         image_height=4,
-        queries=(SamQuery(query_id="q", text="cups"),),
+        queries=(SamQuery(query_id="q", text="cups", max_candidates=1),),
         timeout_seconds=30.0,
     )
     # An old server answering a 0.2 request with a 0.1 response is refused by the client.
@@ -243,49 +244,32 @@ def test_contract_0_2_reports_thresholds_and_0_1_stays_byte_identical() -> None:
 # --- the English concept (316(5)) -------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("text", "phrase"),
-    [
-        ("cups", "cups"),
-        ("  Red   Cups ", "red cups"),
-        ("coffee-mugs", "coffee-mugs"),
-        ("ﬁsh", "fish"),  # NFKC folds the ligature to ASCII
-        ("3 cups", None),
-        ("three cups", None),
-        ("dozen eggs", None),
-        ("pair of shoes", None),
-        ("the", None),
-        ("a red small wooden toy car", None),
-        ("tách", None),
-        ("cups!", None),
-        ("-cups", None),
-        ("", None),
-        ("x" * 65, None),
-        (None, None),
-    ],
-)
-def test_the_concept_phrase_is_short_ascii_and_numeral_free(text: Any, phrase: str | None) -> None:
-    assert concept_phrase(text) == phrase
+EN_ONLY = frozenset({"en"})
 
 
-@given(st.text(max_size=80))
-def test_an_accepted_phrase_is_folded_ascii_and_stable(text: str) -> None:
-    phrase = concept_phrase(text)
-    if phrase is not None:
-        assert phrase.isascii() and phrase == phrase.casefold()
-        assert 1 <= len(phrase.split()) <= 5 and len(phrase) <= 64
-        assert not any(character.isdigit() for character in phrase)
-        assert concept_phrase(phrase) == phrase
-
-
-def test_only_a_claim_read_in_exactly_english_is_verbatim() -> None:
-    assert concept_source(frozenset({"en"})) == "verbatim_en"
+def test_only_a_claim_wholly_in_the_profiles_verbatim_languages_is_verbatim() -> None:
+    assert concept_source(frozenset({"en"}), EN_ONLY) == "verbatim_en"
     for languages in (frozenset(), frozenset({"vi"}), frozenset({"en", "fr"})):
-        assert concept_source(languages) == "vlm_english_v1"
+        assert concept_source(languages, EN_ONLY) == "vlm_english_v1"
+
+
+def test_the_verbatim_languages_are_the_profiles_not_a_constant() -> None:
+    # A non-default override: a profile that lets SAM read en and fr as written.
+    both = frozenset({"en", "fr"})
+    assert concept_source(frozenset({"fr"}), both) == "verbatim_en"
+    assert concept_source(frozenset({"en", "fr"}), both) == "verbatim_en"
+    assert concept_source(frozenset({"en", "vi"}), both) == "vlm_english_v1"
+    # The English tag is not special: a set that omits it converts an English claim.
+    assert concept_source(frozenset({"en"}), frozenset({"fr"})) == "vlm_english_v1"
+    assert concept_source(frozenset({"en"}), frozenset()) == "vlm_english_v1"
 
 
 def concept(
-    client: Any, entity: str, languages: frozenset[str], copy_max_distance: int | None = 1
+    client: Any,
+    entity: str,
+    languages: frozenset[str],
+    copy_max_distance: int | None = 1,
+    verbatim_languages: frozenset[str] = EN_ONLY,
 ) -> SamConceptRecord:
     return english_concept(
         job_id="job-1",
@@ -295,7 +279,7 @@ def concept(
         vlm_identity_sha256="d" * 64,
         owner_run_id="run-1",
         timeout_seconds=30.0,
-        copy_max_distance=copy_max_distance,
+        verbatim_languages=verbatim_languages,
     )
 
 
@@ -313,10 +297,10 @@ def test_an_english_claim_makes_no_call_and_another_converts() -> None:
         None,
         "e" * 64,
     )
-    assert converted.prompt_revision == "SAM_CONCEPT_EN_V01"
+    assert converted.prompt_revision == "SAM_CONCEPT_EN_V02"
     assert client.calls == [(COC, ("vi",))]
-    refused = concept(client, "3 cups", frozenset({"en"}))
-    assert (refused.phrase, refused.refusal) == (None, "sam_concept_phrase_refused")
+    accepted = concept(client, "3 cups", frozenset({"en"}))
+    assert (accepted.phrase, accepted.refusal) == ("3 cups", None)
     assert len(client.calls) == 1
 
 
@@ -324,8 +308,8 @@ def test_an_english_claim_makes_no_call_and_another_converts() -> None:
     ("client", "refusal"),
     [
         (ScriptedConcepts({COC: None}), "sam_concept_unavailable"),
-        (ScriptedConcepts({COC: "three cups"}), "sam_concept_phrase_refused"),
-        (ScriptedConcepts({COC: "tách"}), "sam_concept_phrase_refused"),
+        (ScriptedConcepts({COC: "\u0000cups"}), "sam_concept_phrase_refused"),
+        (ScriptedConcepts({COC: "cup\u200b"}), "sam_concept_phrase_refused"),
         (
             ScriptedConcepts(
                 {},
@@ -362,7 +346,7 @@ def test_the_concept_prompt_is_text_only_and_the_reply_strict() -> None:
 @pytest.mark.parametrize(
     "change",
     [
-        {"phrase": "Cups"},
+        {"phrase": "Cups\u0000"},
         {"refusal": "sam_concept_unavailable"},
         {"prompt_revision": None},
         {"languages": ("vi", "en")},
@@ -473,29 +457,99 @@ def test_no_executor_or_no_time_left_is_unavailable() -> None:
     late = _count(sam, identity, deadline_monotonic=0.0, monotonic=lambda: 5.0)
     assert {item.status for item in late} == {"sam_unavailable"} and sam.requests == []
     with pytest.raises(ValueError, match="accepted concept"):
-        _count(sam, identity, phrases=("3 cups",))
+        _count(sam, identity, phrases=("cups\u0000",))
 
 
 # --- the reading: the application's observation -----------------------------------------------
 
 
 @pytest.mark.parametrize(
-    ("text", "candidate", "source", "relative", "status"),
+    ("text", "candidate", "source", "relative", "reading", "status"),
     [
-        ("3 cups", 3, None, False, RequirementStatus.SATISFIED),
-        ("three cups", 3, None, False, RequirementStatus.SATISFIED),
-        ("3 cups", 4, None, False, RequirementStatus.VIOLATED),
-        ("3 cups", 0, None, False, RequirementStatus.VIOLATED),
-        ("3 cups", None, None, False, RequirementStatus.UNVERIFIABLE),
-        ("add 1 more cups", 3, 2, True, RequirementStatus.SATISFIED),
-        ("add 1 more cups", 4, 2, True, RequirementStatus.VIOLATED),
-        ("add 1 more cups", 3, None, True, RequirementStatus.UNVERIFIABLE),
+        (
+            "3 cups",
+            3,
+            None,
+            False,
+            CountReading("total", 3, None, "single", True, "cups"),
+            RequirementStatus.SATISFIED,
+        ),
+        (
+            "three cups",
+            3,
+            None,
+            False,
+            CountReading("total", 3, None, "single", False, "cups"),
+            RequirementStatus.SATISFIED,
+        ),
+        (
+            "3 cups",
+            4,
+            None,
+            False,
+            CountReading("total", 3, None, "single", True, "cups"),
+            RequirementStatus.VIOLATED,
+        ),
+        (
+            "3 cups",
+            0,
+            None,
+            False,
+            CountReading("total", 3, None, "single", True, "cups"),
+            RequirementStatus.VIOLATED,
+        ),
+        (
+            "3 cups",
+            None,
+            None,
+            False,
+            CountReading("total", 3, None, "single", True, "cups"),
+            RequirementStatus.UNVERIFIABLE,
+        ),
+        (
+            "add 1 more cups",
+            3,
+            2,
+            True,
+            CountReading("added", 1, None, "single", True, "cups"),
+            RequirementStatus.SATISFIED,
+        ),
+        (
+            "add 1 more cups",
+            4,
+            2,
+            True,
+            CountReading("added", 1, None, "single", True, "cups"),
+            RequirementStatus.VIOLATED,
+        ),
+        (
+            "add 1 more cups",
+            3,
+            None,
+            True,
+            CountReading("added", 1, None, "single", True, "cups"),
+            RequirementStatus.UNVERIFIABLE,
+        ),
     ],
 )
 def test_the_reading_is_the_applications(
-    text: str, candidate: int | None, source: int | None, relative: bool, status: Any
+    text: str,
+    candidate: int | None,
+    source: int | None,
+    relative: bool,
+    reading: CountReading,
+    status: Any,
 ) -> None:
-    found, observation = sam_reading(text, "cups", candidate, relative=relative, source=source)
+    # The number is the planner's checked reading (a test-only oracle here), never a word of text.
+    found, observation = sam_reading(
+        text,
+        "cups",
+        candidate,
+        relative=relative,
+        source=source,
+        fields=True,
+        reading=reading,
+    )
     assert found is status
     if status is not RequirementStatus.UNVERIFIABLE:
         assert observation is not None and observation.observed == candidate
@@ -504,44 +558,103 @@ def test_the_reading_is_the_applications(
 # --- configuration and identity ---------------------------------------------------------------
 
 
-def test_the_concept_timeout_belongs_exactly_to_a_reading_sam_route() -> None:
+def test_the_concept_settings_belong_to_every_sam_use() -> None:
     document = sam_document()
     runtime(document)
-    for field in ("concept_timeout_seconds", "concept_copy_max_distance"):
+    for field in ("concept_timeout_seconds", "concept_provider_id", "concept_max_calls_per_job"):
         missing = copy.deepcopy(document)
         missing["count_verification"]["sam"].pop(field)
-        with pytest.raises(ValidationError, match="concept_copy_max_distance belongs exactly"):
+        with pytest.raises(ValidationError, match=field):
             runtime(missing)
-    document["count_verification"]["sam"].pop("concept_copy_max_distance")
-    document["count_verification"]["sam"].pop("concept_timeout_seconds")
-    with pytest.raises(ValidationError, match="concept_timeout_seconds"):
+    document["count_verification"]["sam"]["concept_copy_max_distance"] = 0
+    with pytest.raises(ValidationError, match="concept_copy_max_distance is retired"):
         runtime(document)
-    # Method B's SAM SOURCE counter makes no concept call: the fields are refused there.
-    source_only = yaml.safe_load((ROOT / PROFILE).read_text(encoding="utf-8"))
-    source_only["count_verification"]["sam"]["concept_timeout_seconds"] = 30.0
-    source_only["count_verification"]["sam"]["concept_copy_max_distance"] = 1
-    source_only["count_verification"]["sam"]["concept_provider_id"] = "local"
-    source_only["count_verification"]["sam"]["concept_max_calls_per_job"] = None
-    with pytest.raises(ValidationError, match="concept_timeout_seconds"):
-        runtime(source_only)
 
 
-@pytest.mark.parametrize("distance", [0, 2])
-def test_the_production_reader_guards_copies_at_the_configured_distance(
-    monkeypatch: pytest.MonkeyPatch, distance: int
-) -> None:
-    from types import SimpleNamespace
+def source_counter_document() -> dict[str, Any]:
+    # A profile whose SAM block serves only method B's source counter (G2j).
+    document = yaml.safe_load((ROOT / PROFILE).read_text(encoding="utf-8"))
+    sam = document["count_verification"]["sam"]
+    sam.update(
+        concept_timeout_seconds=30.0,
+        concept_provider_id="local",
+        concept_max_calls_per_job=None,
+    )
+    return document
 
-    from image_correction import count_source_counter
 
-    # Labelled doubles: the SAM executor and the VLM client stand in for the services.
-    monkeypatch.setattr(production_module, "_support_preview_executor", lambda _resolved: None)
-    monkeypatch.setattr(count_source_counter, "verification_client_context", lambda _r: None)
-    settings = runtime(sam_document(concept_copy_max_distance=distance))
-    reader = production_module._member_reader(SimpleNamespace(settings=settings), "sam")
-    assert reader._copy_max_distance == distance  # type: ignore[attr-defined]
-    guard = route_identity(settings)["sam"]["concept"]["copy_guard"]
-    assert guard["max_distance"] == distance
+def test_the_source_counter_sam_loads_with_its_concept_settings_and_honours_an_override() -> None:
+    document = source_counter_document()
+    sam = runtime(document).count_verification.sam
+    assert sam is not None and sam.concept_timeout_seconds == 30.0
+    document["count_verification"]["sam"].update(
+        concept_timeout_seconds=12.5, concept_max_calls_per_job=3
+    )
+    sam = runtime(document).count_verification.sam
+    assert sam is not None
+    assert sam.concept_timeout_seconds == 12.5
+    assert sam.concept_max_calls_per_job == 3
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "concept_timeout_seconds",
+        "concept_provider_id",
+        "concept_max_calls_per_job",
+    ],
+)
+def test_a_source_counter_sam_without_a_concept_setting_is_refused(field: str) -> None:
+    document = source_counter_document()
+    document["count_verification"]["sam"].pop(field)
+    with pytest.raises(ValidationError, match=r"concept_"):
+        runtime(document)
+
+
+def test_verbatim_languages_is_a_required_profile_value_with_no_default() -> None:
+    document = sam_document()
+    assert document["count_verification"]["sam"]["verbatim_languages"] == ["en"]
+    document["count_verification"]["sam"].pop("verbatim_languages")
+    with pytest.raises(ValidationError, match="verbatim_languages"):
+        runtime(document)
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ([], "at least 1"),
+        (["en-GB"], "primary language subtags"),
+        (["en", "en"], "distinct"),
+        (["en", "EN"], "distinct"),
+        (["e"], "RFC 5646"),
+        ([""], "RFC 5646"),
+        ("en", "valid tuple|valid list|tuple"),
+        ([1], "RFC 5646|string"),
+    ],
+)
+def test_verbatim_languages_refuses_a_malformed_value(value: Any, message: str) -> None:
+    document = sam_document()
+    document["count_verification"]["sam"]["verbatim_languages"] = value
+    with pytest.raises(ValidationError, match=message):
+        runtime(document)
+
+
+def test_verbatim_languages_override_reaches_the_reader_and_the_route_identity() -> None:
+    document = sam_document()
+    document["count_verification"]["sam"]["verbatim_languages"] = ["fr", "en"]
+    settings = runtime(document)
+    sam = settings.count_verification.sam
+    assert sam is not None and sam.verbatim_languages == ("en", "fr")
+    concept = route_identity(settings)["sam"]["concept"]
+    assert list(concept["verbatim_languages"]) == ["en", "fr"]
+    assert concept_verbatim_languages(route_identity(settings)["sam"]) == frozenset({"en", "fr"})
+
+
+@pytest.mark.parametrize("value", [None, [], [""], ["fr", "en"], "en"])
+def test_a_route_identity_without_a_sorted_tag_list_is_refused(value: Any) -> None:
+    identity = {"concept": {} if value is None else {"verbatim_languages": value}}
+    with pytest.raises(ValueError, match="verbatim_languages"):
+        concept_verbatim_languages(identity)
 
 
 @pytest.mark.parametrize("missing", ["instance_threshold", "mask_threshold"])
@@ -579,9 +692,9 @@ def test_a_sam_route_converts_with_the_local_qwen_verifier_only() -> None:
         ),
         (("segmentation", "attention_backend"), "eager", "sam.attention_backend"),
         (
-            ("count_verification", "sam", "concept_copy_max_distance"),
-            2,
-            "sam.concept.copy_guard.max_distance",
+            ("count_verification", "sam", "verbatim_languages"),
+            ["en", "fr"],
+            "sam.concept.verbatim_languages",
         ),
     ],
 )
@@ -604,9 +717,9 @@ def test_a_sam_route_names_its_rule_concept_and_no_single_reader() -> None:
     sam = route["sam"]
     assert route["kind"] == "sam" and sam["rule"] == "sam_count_v1"
     assert sam["max_count"] == 32 and sam["attention_backend"]
-    assert sam["concept"]["prompt_revision"] == "SAM_CONCEPT_EN_V01"
+    assert sam["concept"]["prompt_revision"] == "SAM_CONCEPT_EN_V02"
     assert sam["concept"]["translator"]["verification"]["provider_id"] == "local"
-    assert sam["concept"]["copy_guard"] == {"rule": "entity_copy_v2", "max_distance": 1}
+    assert "copy_guard" not in sam["concept"]
     # No single verifier reader: F4 holds a sam reading to the route's SAM identity instead.
     with pytest.raises(CountQualificationError, match="no single reader"):
         reader_identity(route)
@@ -626,22 +739,32 @@ def words_case(index: int) -> dict[str, Any]:
         "source_count": 2,
         "candidate_image": f"data/count-set/{index:03d}/candidate.png",
         "candidate_count": 3,
-        "claims": ["two cups", "three cups", "four cups", "add one more cups", "add two more cups"],
+        "claims": [
+            label("two cups", "total", 2, "cups"),
+            label("three cups", "total", 3, "cups"),
+            label("four cups", "total", 4, "cups"),
+            label("add one more cups", "relative", 3, "cups"),
+            label("add two more cups", "relative", 4, "cups"),
+        ],
     }
 
 
 def foreign_case(index: int) -> dict[str, Any]:
-    """A French case of totals: a digit claim reads in every spaced grammar (it converts)."""
+    """A French case of totals: a digit claim of a non-English entity (it converts)."""
 
     case = words_case(index)
-    case.update(language="fr", entity=TASSES, claims=[f"{n} {TASSES}" for n in (2, 3, 4)])
+    case.update(
+        language="fr",
+        entity=TASSES,
+        claims=[label(f"{n} {TASSES}", "total", n, TASSES) for n in (2, 3, 4)],
+    )
     return case
 
 
 def registered(root: Path, cases: list[dict[str, Any]]) -> CountVerifierSet:
     write_case_images(root, cases)
     return CountVerifierSet.model_validate(
-        {"schema_version": "count-verifier-set/1", "set_id": "sam-set", "cases": cases}
+        {"schema_version": "count-verifier-set/3", "set_id": "sam-set", "cases": cases}
     )
 
 
@@ -651,6 +774,17 @@ def sam_truth(count_set: CountVerifierSet) -> dict[str, dict[str, int]]:
         truth[case.candidate_sha256] = {"cups": case.candidate_count}
         truth[case.source_sha256] = {"cups": case.source_count}
     return truth
+
+
+@pytest.fixture
+def english_only_reports(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let a test run the SAM route on an exactly-English set (the pre-guard report shape).
+
+    A run whose translator would read nothing is refused (decision 564, T-CONCEPT-QUAL); the
+    tests that use this fixture exercise the report, combination and dump mechanics on such a
+    report and not the translator, which the T-CONCEPT-QUAL tests cover. Test-only switch."""
+
+    monkeypatch.setattr(qualification_module, "require_translator_reading", lambda _calls: None)
 
 
 def run_sam(
@@ -698,8 +832,9 @@ def test_the_runner_converts_first_then_counts_once_per_image(project_tmp: Path)
     report = run_sam(project_tmp, count_set, sam, concepts, order)
     # The VLM phase ends before SAM starts (one heavy model at a time).
     assert order[:2] == ["vlm_start", "vlm_stop"] and set(order[2:]) == {"sam"}
-    # English words are verbatim; each distinct (entity, language set) converts once.
-    assert concepts.calls == [(TASSES, SPACED)]
+    # English words are verbatim; each distinct (entity, language set) converts once. The set is
+    # the case's registered tag (``fr``), not a reading of the claim.
+    assert concepts.calls == [(TASSES, ("fr",))]
     # One request per image: both candidates and the SOURCE the English changes need.
     assert len(sam.requests) == 3 and {len(item.queries) for item in sam.requests} == {1}
     assert report.passed and report.route["kind"] == "sam"
@@ -721,6 +856,7 @@ def test_the_runner_converts_first_then_counts_once_per_image(project_tmp: Path)
     assert loaded.passed and loaded.rows == report.rows
 
 
+@pytest.mark.usefixtures("english_only_reports")
 def test_a_wrong_sam_count_is_a_false_attestation_that_fails_the_run(project_tmp: Path) -> None:
     count_set = registered(project_tmp, [words_case(0)])
     identity = sam_count_identity(runtime(sam_document(count_set)))
@@ -770,6 +906,7 @@ def test_a_failed_call_is_a_failed_row_and_the_run_cannot_pass(
     CountQualificationReport.model_validate_json(report.model_dump_json())
 
 
+@pytest.mark.usefixtures("english_only_reports")
 def test_a_tampered_sam_row_does_not_load(project_tmp: Path) -> None:
     count_set = registered(project_tmp, [words_case(0)])
     identity = sam_count_identity(runtime(sam_document(count_set)))
@@ -820,17 +957,19 @@ def _script_project(root: Path, document: dict[str, Any], count_set: CountVerifi
 def test_the_script_runs_the_sam_route_with_its_concurrency(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    count_set = registered(project_tmp, [words_case(0)])
+    # One English case (verbatim concept) and one French case (one conversion): a set that
+    # converts nothing is refused before the run, so the translator is always exercised here.
+    count_set = registered(project_tmp, [words_case(0), foreign_case(1)])
     document = sam_document(count_set)
     _script_project(project_tmp, document, count_set)
     sam = ScriptedSam(sam_count_identity(runtime(document)), sam_truth(count_set))
     opened: list[str] = []
 
-    def no_concepts(_resolved: Any) -> Any:
+    def no_concepts(_resolved: Any, _call_ceiling: int | None = None) -> Any:
         @contextmanager
         def owned() -> Iterator[Any]:
             opened.append("vlm")
-            yield ScriptedConcepts({})
+            yield ScriptedConcepts({TASSES: "cups"})
 
         return owned
 
@@ -841,11 +980,13 @@ def test_the_script_runs_the_sam_route_with_its_concurrency(
     argv = ["--project-root", str(project_tmp), "run", "--config", "configs/sam-qual.yaml"]
     argv += ["--route", "sam", "--set", "data/set.json", "--output", REPORT, "--confirm-live"]
     argv += ["--preflight-profile", DOUBLE_PROFILE]
-    assert script.main(argv) == 2
+    with pytest.raises(SystemExit) as missing:
+        script.main(argv)
+    assert missing.value.code == 2
     assert "--concurrency" in capsys.readouterr().err and sam.requests == []
     assert script.main([*argv, "--concurrency", "2"]) == 0
     capsys.readouterr()
-    # An English-only set needs no conversion: the VLM is never started.
-    assert len(sam.requests) == 2 and opened == []
+    # The English case is copied verbatim; the French case is converted by the one VLM start.
+    assert len(sam.requests) == 3 and opened == ["vlm"]
     stored = json.loads((project_tmp / REPORT).read_text(encoding="utf-8"))
     assert stored["route"]["kind"] == "sam" and stored["passed"] is True

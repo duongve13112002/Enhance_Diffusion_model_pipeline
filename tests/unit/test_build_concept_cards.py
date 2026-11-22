@@ -359,7 +359,7 @@ def accept_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ConceptCard
     )
     base = [concept("a", "Phở bò"), concept("b", "Cầu Vàng"), concept("c", "Nón lá", "generic")]
     rows = [
-        card_row(settings, "a", {"vi": ["Pho bo"], "en": ["Beef pho", "Golden bridge", "Hat"]}),
+        card_row(settings, "a", {"vi": ["Pho bo"], "en": ["Beef pho", "Golden Bridge", "Hat"]}),
         card_row(settings, "b", {"vi": ["Cầu Vàng"], "en": ["Golden Bridge"]}),
         card_row(settings, "c", None),
     ]
@@ -434,7 +434,7 @@ def test_accept_applies_collision_then_self_retrieval_and_records_neighbours(
     assert a["status"] == "accepted"
     assert a["names"] == {"vi": ["Pho bo"], "en": ["Beef pho"]}
     assert a["rejections"] == [
-        {"field": "names.en", "value": "Golden bridge", "reason": REJECT_FOLDED_COLLISION},
+        {"field": "names.en", "value": "Golden Bridge", "reason": REJECT_FOLDED_COLLISION},
         {"field": "names.en", "value": "Hat", "reason": REJECT_SELF_RETRIEVAL},
     ]
     assert a["neighbours"] == ["c"] and by_id["b"]["neighbours"] == ["c"]
@@ -464,16 +464,16 @@ def test_accept_with_only_self_retrieval_skips_the_collision_rule(
     records, _ = read_bound(tmp_path / "runs/cards/set1/accepted/acc2", cards.CARDS_NAME)
     by_id = {record["concept_id"]: record for record in records}
     # Without the collision rule, b keeps "Golden Bridge" (rank 1 for b) and a loses its
-    # "Golden bridge" and "Hat" only to self-retrieval.
+    # "Golden Bridge" and "Hat" only to self-retrieval.
     assert by_id["a"]["names"]["en"] == ["Beef pho"]
-    assert [item["value"] for item in by_id["a"]["rejections"]] == ["Golden bridge", "Hat"]
+    assert [item["value"] for item in by_id["a"]["rejections"]] == ["Golden Bridge", "Hat"]
     assert {item["reason"] for item in by_id["a"]["rejections"]} == {REJECT_SELF_RETRIEVAL}
     assert by_id["b"]["status"] == "accepted"
     assert by_id["b"]["names"] == {"vi": ["Cầu Vàng"], "en": ["Golden Bridge"]}
     assert by_id["a"]["neighbours"] == []
 
 
-@pytest.mark.parametrize(("max_rank", "rejected"), [(2, ["Golden bridge", "Hat"]), (3, [])])
+@pytest.mark.parametrize(("max_rank", "rejected"), [(2, ["Golden Bridge", "Hat"]), (3, [])])
 def test_accept_applies_the_configured_self_retrieval_rank(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, max_rank: int, rejected: list[str]
 ) -> None:
@@ -820,10 +820,10 @@ def test_run_escalation_settles_each_planned_card_and_merges_the_rest(
     settings = card_settings(max_captions_per_concept=1)
     steps = [card_message(settings), card_message(settings, stop="refusal")]
     run = EscalationRun(tmp_path, monkeypatch, steps, settings=settings)
-    summary = cards.command_run_escalation(run.arguments())
-    assert summary["calls"] == 2 and summary["parsed"] == 1
-    assert summary["failed"] == {"m1": "claude:safety_blocked"}
-    assert float(summary["settled_usd"]) > 0
+    with pytest.raises(cards.CardRunError) as error:
+        cards.command_run_escalation(run.arguments())
+    assert isinstance(error.value.__cause__, cards.CardRunError)
+    assert str(error.value.__cause__) == "settled_cost_missing"
     records, manifest = run.merged()
     assert [record["concept_id"] for record in records] == ["r1", "m1", "m2"]
     r1, m1, m2 = records
@@ -843,8 +843,9 @@ def test_run_escalation_settles_each_planned_card_and_merges_the_rest(
     assert m1["status"] == "failed" and m1["failure_reason"] == FAIL_NO_VALID_RESPONSE
     assert m1["names"] == {} and "settled_usd" not in m1["attempts"][0]
     assert m2 == run.rows[2] | {"route": "local_vlm"}
-    assert manifest["route"] == "merged" and manifest["aborted"] is None
-    assert manifest["planned_calls"] == manifest["settled_calls"] == 2
+    assert manifest["route"] == "merged" and manifest["aborted"] == "CardRunError"
+    assert manifest["planned_calls"] == 2 and manifest["settled_calls"] == 1
+    assert manifest["settled_usd"] is None
     assert manifest["user_permission"] == "decision-372"
     assert manifest["plan_sha256"] == hashlib.sha256(run.plan_path.read_bytes()).hexdigest()
     assert manifest["claude_call_role"] == "concept_card"

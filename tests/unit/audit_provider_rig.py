@@ -17,7 +17,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from image_correction.audit_provider_clients import (
     GEMINI_AUDIT_CALL_PREFIX,
@@ -41,6 +41,7 @@ from tests.unit.claude_fixtures import (
     image,
     message,
     paths,
+    profile,
     settings,
 )
 from tests.unit.gemini_edit_rig import EditRig, Responder, make_edit_rig
@@ -109,6 +110,15 @@ class CloudAudit:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
+def reader_settings(limit: int = 5) -> ClaudeSettings:
+    """The test Claude profile with the reader role on and a reader window of ``limit`` calls."""
+
+    raw = profile()
+    raw["ledger"]["role_limits"]["reader"] = limit
+    raw["roles"]["reader"]["enabled"] = True
+    return ClaudeSettings.model_validate(raw)
+
+
 def claude_audit(
     root: Path,
     replies: list[str],
@@ -117,6 +127,7 @@ def claude_audit(
     configured: ClaudeSettings | None = None,
     capture: AuditReplyCapture | None = None,
     model: str = "claude-haiku-5-5",
+    role: Literal["audit", "reader"] = "audit",
     **service_kwargs: Any,
 ) -> CloudAudit:
     from image_correction.claude_call_ledger import ClaudeCallLedger
@@ -136,7 +147,7 @@ def claude_audit(
     )  # type: ignore[arg-type]
 
     def context() -> Any:
-        return claude_audit_client_context(project_paths, stage)
+        return claude_audit_client_context(project_paths, stage, role)
 
     service = QwenAuditService(
         paths=project_paths,

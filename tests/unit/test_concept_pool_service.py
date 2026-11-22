@@ -382,14 +382,15 @@ async def test_a_restorer_that_changes_nothing_leaves_the_query_unrestored(
     assert answer.pool == ()
 
 
-async def test_an_accented_query_is_not_eligible_and_never_loads_the_restorer(
+async def test_an_accented_query_reaches_the_configured_restorer_without_a_script_gate(
     project_tmp: Path,
 ) -> None:
     async with harness(project_tmp) as env:
         answer = await env.pool("phở bò")
         events = list(env.lender.events)
-    assert answer.restoration == "not_eligible" and answer.pool
-    assert events == []
+        calls = list(env.restorer.calls)
+    assert answer.restoration == "restored" and answer.pool
+    assert calls == ["phở bò"] and events == ["enter", "exit"]
 
 
 async def test_restoration_off_scores_the_normalized_text_and_runs_no_restorer(

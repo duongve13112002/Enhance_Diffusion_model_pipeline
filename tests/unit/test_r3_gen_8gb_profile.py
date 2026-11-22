@@ -192,7 +192,7 @@ def test_example_differs_from_dev_only_in_the_documented_fields() -> None:
     # Fix round 1 (PM choice): semantic_text_v3, the only projection indexing descriptions.
     expected["knowledge"]["index"].update(
         text_projection="semantic_text_v3",
-        lexical_form="exact_folded_vi_v1",
+        lexical_form="exact_folded_unicode_v2",
         lexical_column_weights={"exact": 2.0, "folded": 1.0},
         rights_class_uses={
             "rnd_noncommercial": ["text_index", "editor_reference", "local_vlm", "cloud_vlm"]

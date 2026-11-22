@@ -15,7 +15,6 @@ from pathlib import Path
 
 # Pytest's default ``python_files`` patterns; pyproject.toml does not override them.
 TEST_FILE_PATTERNS = ("test_*.py", "*_test.py")
-MAX_SHARDS = 64  # Bounded argument limit: a matrix larger than this is a configuration error.
 
 
 def discover_test_files(test_root: Path) -> list[Path]:
@@ -46,8 +45,8 @@ def assign_shards(files: Sequence[Path], total: int, weights: Sequence[int]) -> 
 
 def select_shard(test_root: Path, index: int, total: int) -> list[Path]:
     """Return the files of 1-based shard ``index`` out of ``total``."""
-    if not 1 <= total <= MAX_SHARDS:
-        raise ValueError(f"total must be between 1 and {MAX_SHARDS}")
+    if total < 1:
+        raise ValueError("total must be positive")
     if not 1 <= index <= total:
         raise ValueError("index must be between 1 and total")
     files = discover_test_files(test_root)

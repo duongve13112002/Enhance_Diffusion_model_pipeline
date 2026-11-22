@@ -38,6 +38,7 @@ from image_correction.generation_http_client import (
     bearer_authorization,
     load_generation_http_client_settings,
     loopback_endpoint,
+    parse_prompt_view,
     parse_receipt,
     parse_service_identity,
 )
@@ -47,6 +48,7 @@ from image_correction.generation_pipeline import (
     GenerationPipelineError,
     GenerationPipelineService,
     GenerationSubmission,
+    PromptOutcome,
 )
 from image_correction.paths import ProjectPaths
 from image_correction.secrets import LoadedSecret
@@ -1290,3 +1292,144 @@ async def test_a_slow_error_body_is_bounded_by_the_request_deadline() -> None:
         assert len(produced) <= 3  # stopped at the deadline, not after all 50 chunks
     finally:
         await http.aclose()
+
+
+def details_body(**changes: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "schema": "generation-job-details/1",
+        "job_id": JOB,
+        "state": "completed",
+        "rewritten_prompt": {
+            "available": True,
+            "generator_prompt": "a red fox",
+            "enhanced_prompt": "a red fox, sharp",
+        },
+    }
+    body.update(changes)
+    return body
+
+
+def parse_details(body: Any, job_id: str = JOB) -> Any:
+    data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
+    return parse_prompt_view(data, expected_job_id=job_id)
+
+
+def test_a_details_reply_with_text_parses_to_exactly_those_fields() -> None:
+    view = parse_details(details_body())
+    assert view.available and view.state == "completed" and view.job_id == JOB
+    assert (view.generator_prompt, view.enhanced_prompt) == ("a red fox", "a red fox, sharp")
+    plain = parse_details(
+        details_body(
+            rewritten_prompt={
+                "available": True,
+                "generator_prompt": "café \U0001f600",
+                "enhanced_prompt": None,
+            }
+        )
+    )
+    assert plain.generator_prompt == "café \U0001f600" and plain.enhanced_prompt is None
+
+
+def test_a_details_reply_without_text_is_not_available_and_carries_none() -> None:
+    view = parse_details(details_body(rewritten_prompt={"available": False}))
+    assert not view.available
+    assert view.generator_prompt is None and view.enhanced_prompt is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        details_body(schema="generation-job-details/2"),
+        details_body(job_id="gen-" + "b" * 24),
+        details_body(state=3),
+        details_body(extra=1),
+        details_body(rewritten_prompt="text"),
+        details_body(rewritten_prompt={}),
+        details_body(rewritten_prompt={"available": False, "generator_prompt": "x"}),
+        details_body(rewritten_prompt={"available": True}),
+        details_body(
+            rewritten_prompt={"available": 1, "generator_prompt": "x", "enhanced_prompt": None}
+        ),
+        details_body(
+            rewritten_prompt={"available": True, "generator_prompt": "", "enhanced_prompt": None}
+        ),
+        details_body(
+            rewritten_prompt={"available": True, "generator_prompt": None, "enhanced_prompt": None}
+        ),
+        details_body(
+            rewritten_prompt={"available": True, "generator_prompt": "x", "enhanced_prompt": ""}
+        ),
+        details_body(
+            rewritten_prompt={"available": True, "generator_prompt": "x", "enhanced_prompt": 5}
+        ),
+        details_body(
+            rewritten_prompt={
+                "available": True,
+                "generator_prompt": "a\x00b",
+                "enhanced_prompt": None,
+            }
+        ),
+        details_body(
+            rewritten_prompt={
+                "available": True,
+                "generator_prompt": "x",
+                "enhanced_prompt": "a\x00",
+            }
+        ),
+        {"schema": "generation-job-details/1", "job_id": JOB, "state": "completed"},
+    ],
+)
+def test_a_malformed_details_reply_is_refused_with_the_fixed_code(body: Any) -> None:
+    with pytest.raises(GenerationPipelineError) as caught:
+        parse_details(body)
+    assert caught.value.code == "generation_reply_malformed" and caught.value.status == 502
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [b"", b"[]", b"null", b"{", b'{"a":1,"a":2}', b"\xff\xfe", b'{"schema": NaN}'],
+)
+def test_a_details_reply_that_is_not_one_json_object_is_refused(raw: bytes) -> None:
+    with pytest.raises(GenerationPipelineError) as caught:
+        parse_details(raw)
+    assert caught.value.code == "generation_reply_malformed"
+
+
+@pytest.mark.asyncio
+async def test_details_travel_through_the_real_route_to_the_client(tmp_path: Path) -> None:
+    service, stages, store = make_service(tmp_path)
+    stages.prompt_override = PromptOutcome(
+        generator_prompt="rewritten over http",
+        enhanced_prompt="enhanced over http",
+        send_references=False,
+        cap_reasons=(),
+        enhancer_saw=(),
+        lineage={"double": True},
+    )
+    http = adapter(httpx.ASGITransport(app=real_app(service)))
+    await http.start()
+    try:
+        job = await finish(http, service)
+        view = await http.details("ignored", job.job_id)
+        assert view.available and view.state == "completed"
+        assert (view.generator_prompt, view.enhanced_prompt) == (
+            "rewritten over http",
+            "enhanced over http",
+        )
+        with pytest.raises(GenerationPipelineError) as unknown:
+            await http.details("ignored", "gen-" + "0" * 24)
+        assert unknown.value.status == 404
+        with pytest.raises(GenerationPipelineError):
+            await http.details("ignored", "not-a-job-id")
+    finally:
+        await http.aclose()
+        await service.aclose()
+    restarted, _, _ = make_service(tmp_path, store=store)
+    again = adapter(httpx.ASGITransport(app=real_app(restarted)))
+    await again.start()
+    try:
+        view = await again.details("ignored", job.job_id)
+        assert not view.available and view.state == "completed"
+    finally:
+        await again.aclose()
+        await restarted.aclose()

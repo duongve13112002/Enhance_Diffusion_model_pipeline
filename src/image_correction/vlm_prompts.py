@@ -19,9 +19,9 @@ PROMPT_REVISION = "V06"
 # family has its own versioned template; a configured ID must be listed here, so a new
 # version is added to the tuple together with its file and never inferred from a name.
 GENERATION_ENHANCER_PROMPT_IDS: Mapping[str, tuple[str, ...]] = {
-    "flux2": ("PROMPT_ENHANCER_GEN_FLUX2_V01",),
-    "qwen_image": ("PROMPT_ENHANCER_GEN_QWEN_IMAGE_V01",),
-    "gemini": ("PROMPT_ENHANCER_GEN_GEMINI_V01",),
+    "flux2": ("PROMPT_ENHANCER_GEN_FLUX2_V02",),
+    "qwen_image": ("PROMPT_ENHANCER_GEN_QWEN_IMAGE_V02",),
+    "gemini": ("PROMPT_ENHANCER_GEN_GEMINI_V02",),
 }
 _VARIABLE_PATTERN = re.compile(r"{{([A-Z][A-Z0-9_]*)}}")
 _PROMPT_VERSION_SUFFIX = re.compile(r"_(V\d{2})$")
@@ -135,19 +135,19 @@ class VlmPromptRenderer:
         "base": ("VLM_BASE_V06", Path("prompts/vlm/base.md"), 1),
         "audit_plan": ("AUDIT_PLAN_V06", Path("prompts/vlm/audit-plan.md"), 2),
         "schema_repair": ("SCHEMA_REPAIR_V06", Path("prompts/vlm/schema-repair.md"), 1),
-        "prompt_enhancer": ("PROMPT_ENHANCER_V06", Path("prompts/vlm/prompt-enhancer.md"), 1),
+        "prompt_enhancer": ("PROMPT_ENHANCER_V07", Path("prompts/vlm/prompt-enhancer.md"), 1),
         "prompt_enhancer_flux2": (
-            "PROMPT_ENHANCER_GEN_FLUX2_V01",
+            "PROMPT_ENHANCER_GEN_FLUX2_V02",
             Path("prompts/vlm/prompt-enhancer-flux2.md"),
             1,
         ),
         "prompt_enhancer_qwen_image": (
-            "PROMPT_ENHANCER_GEN_QWEN_IMAGE_V01",
+            "PROMPT_ENHANCER_GEN_QWEN_IMAGE_V02",
             Path("prompts/vlm/prompt-enhancer-qwen-image.md"),
             1,
         ),
         "prompt_enhancer_gemini": (
-            "PROMPT_ENHANCER_GEN_GEMINI_V01",
+            "PROMPT_ENHANCER_GEN_GEMINI_V02",
             Path("prompts/vlm/prompt-enhancer-gemini.md"),
             1,
         ),

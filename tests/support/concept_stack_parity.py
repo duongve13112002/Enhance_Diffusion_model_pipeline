@@ -2,9 +2,11 @@
 
 ``compute(api)`` runs one fixed set of inputs through the functions an ``Api`` names and
 returns a JSON-ready record. The golden file ``tests/fixtures/concept_stack/parity_golden.json``
-was generated from the evaluation scripts **before** their orchestration moved to ``src``; the
-scripts layer and the ``src`` layer must both reproduce it byte for byte. The backends are
-labelled test doubles: scores come from a CRC of the pair, never from a model.
+was generated from the evaluation scripts **before** their orchestration moved to ``src`` and
+regenerated once for the negation-blind ``concept-retrieval-v3`` route (G5g: no cue-flagged
+windows, no per-origin check); the scripts layer and the ``src`` layer must both reproduce it
+byte for byte. The backends are labelled test doubles: scores come from a CRC of the pair,
+never from a model.
 """
 
 from __future__ import annotations
@@ -35,37 +37,15 @@ PROMPTS = (
     "",
     " ".join(f"từ{index}" for index in range(40)),
 )
-# (restoration status, restored text) per prompt index, for the check inputs.
-RESTORATIONS: dict[int, tuple[str, str | None]] = {
-    2: ("restored", "Một người đàn ông mặc áo ngũ thân nhưng không đội khăn đóng"),
-    3: ("restored", "phở chang phở"),
-    8: ("restored", "Phở bò, chua hành"),
-    5: ("unchanged", None),
-    6: ("incomplete", None),
-    7: ("integrity_failed", None),
-}
-ASSIGNMENTS = (
-    {
-        "flagged_only": "restored_check_v1",
-        "whole_only": "structural_check_v1",
-        "restored_only": "restored_check_v1",
-    },
-    {"flagged_only": "none", "whole_only": "none", "restored_only": "none"},
-    {
-        "flagged_only": "restored_check_v1",
-        "whole_only": "none",
-        "restored_only": "none",
-    },
-)
 WEIGHTS = (
     {"dense": 1.0, "lexical": 1.0},
     {"dense": 1.0, "lexical": 0.0},
     {"dense": 0.4, "lexical": 2},
 )
 SIZES = (
-    {"flagged_only": 10, "whole_only": 5, "restored_only": 10},
-    {"flagged_only": 0, "whole_only": 0, "restored_only": 0},
-    {"flagged_only": 2, "whole_only": 0, "restored_only": 3},
+    {"whole_only": 5, "restored_only": 10},
+    {"whole_only": 0, "restored_only": 0},
+    {"whole_only": 0, "restored_only": 3},
 )
 
 
@@ -76,21 +56,17 @@ class Api:
     window_settings: Callable[..., Any]
     plan_windows: Callable[..., Any]
     lexical_texts: Callable[..., Any]
-    flagged_lexical_texts: Callable[..., Any]
     window_texts: Callable[..., Any]
     best_empty: Callable[[], Any]
     best_of: Callable[..., Any]
     stage_rankings: Callable[..., Any]
     whole_prompt_ranking: Callable[..., Any]
     accept: Callable[..., Any]
-    checks: Callable[[str, str | None, str | None, Any, Any, Mapping[str, str]], dict[str, str]]
     assemble: Callable[
         [Mapping[str, Any], Mapping[str, int], int], tuple[list[str], dict[str, str]]
     ]
     order: Callable[..., Any]
-    eligible: Callable[..., Any]
     scores: Callable[..., Any]
-    admitted: Callable[..., Any]
     rerank: Callable[[Any, Sequence[Mapping[str, Any]]], list[dict[str, Any]]]
 
 
@@ -99,38 +75,34 @@ def _plan_json(plan: Any) -> Any:
 
 
 def _settings(api: Api) -> list[tuple[str, Any]]:
-    flagged = api.window_settings(3, 3, 64, True, "phrase_v1", "keep_flagged")
-    plain = api.window_settings(3, 3, 64, True, "phrase_v1", "exclude")
-    tight = api.window_settings(2, 2, 3, False, "phrase_v1", "exclude")
-    return [("flagged", flagged), ("plain", plain), ("tight", tight)]
+    plain = api.window_settings(max_windows=64)
+    tight = api.window_settings(max_windows=3)
+    return [("plain", plain), ("tight", tight)]
 
 
 def _plans(api: Api) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for name, settings in _settings(api):
-        for policy in ("exclude", "keep_flagged"):
-            for text in PROMPTS:
-                plan = api.plan_windows(text, settings, policy)
-                rows.append(
-                    {
-                        "settings": name,
-                        "policy": policy,
-                        "text": text,
-                        "plan": _plan_json(plan),
-                        "lexical": {
-                            kind: api.lexical_texts(plan, kind)
-                            for kind in ("windows", "prompt_and_segments")
-                        },
-                        "flagged_lexical": {
-                            kind: api.flagged_lexical_texts(plan, kind)
-                            for kind in ("windows", "prompt_and_segments")
-                        },
-                    }
-                )
+        for text in PROMPTS:
+            plan = api.plan_windows(text, settings, model_quotes=(text,) if text else ())
+            rows.append(
+                {
+                    "settings": name,
+                    "text": text,
+                    "plan": _plan_json(plan),
+                    "lexical": api.lexical_texts(plan),
+                }
+            )
         rows.append(
             {
                 "settings": name,
-                "window_texts": sorted(api.window_texts(PROMPTS, settings)),
+                "window_texts": sorted(
+                    api.window_texts(
+                        (text for text in PROMPTS if text),
+                        settings,
+                        model_quotes={text: (text,) for text in PROMPTS if text},
+                    )
+                ),
             }
         )
     return rows
@@ -185,29 +157,9 @@ def _rankings(api: Api) -> list[dict[str, Any]]:
     return rows
 
 
-def _checks(api: Api) -> list[dict[str, Any]]:
-    windows = api.window_settings(3, 3, 64, True, "phrase_v1", "keep_flagged")
-    rows: list[dict[str, Any]] = []
-    for index, text in enumerate(PROMPTS):
-        status, restored = RESTORATIONS.get(index, (None, None))
-        for policy in ("exclude", "keep_flagged"):
-            for assignment in ASSIGNMENTS:
-                rows.append(
-                    {
-                        "index": index,
-                        "status": status,
-                        "policy": policy,
-                        "assignment": assignment,
-                        "checks": api.checks(text, status, restored, windows, policy, assignment),
-                    }
-                )
-    return rows
-
-
 def _pools(api: Api) -> list[dict[str, Any]]:
     pool_row = {
         "top": [{"concept_id": c} for c in ("p1", "p2", "p3", "p4", "p5", "p6")],
-        "flagged_top": [{"concept_id": c} for c in ("f1", "p2", "f2", "f3")],
         "whole_top": [{"concept_id": c} for c in ("w1", "p1", "w2", "f1")],
         "restored_top": [{"concept_id": c} for c in ("r1", "w1", "r2", "r3", "p6")],
     }
@@ -215,7 +167,6 @@ def _pools(api: Api) -> list[dict[str, Any]]:
     for sizes in SIZES:
         for pool_size in (1, 3, 6, 9):
             pool, origins = api.assemble(pool_row, sizes, pool_size)
-            checks = {"flagged_only": "passed", "whole_only": "failed", "restored_only": "not_run"}
             scores = {concept: (zlib.crc32(concept.encode()) % 7) / 7 for concept in pool}
             ordered = api.order(pool, scores)
             rows.append(
@@ -225,8 +176,6 @@ def _pools(api: Api) -> list[dict[str, Any]]:
                     "pool": pool,
                     "origins": origins,
                     "order": ordered,
-                    "eligible": api.eligible(ordered, origins, ["p2", "w2"], checks),
-                    "admitted": {c: api.admitted(c, origins, checks) for c in pool},
                 }
             )
     result = RerankBackendResult((0.4, 0.9), (3, 4), (False, True))
@@ -260,8 +209,6 @@ class Reranker:
 
 
 def _works() -> list[dict[str, Any]]:
-    passed = {"flagged_only": "passed", "whole_only": "passed", "restored_only": "passed"}
-    mixed = {"flagged_only": "failed", "whole_only": "not_run", "restored_only": "passed"}
     base = {
         "side": "fit",
         "slice": "s",
@@ -282,7 +229,6 @@ def _works() -> list[dict[str, Any]]:
             "pool": ["a", "b", "c"],
             "origins": {"a": "plain", "b": "plain", "c": "whole_only"},
             "documents": ["card a", "card b", "card c"],
-            "checks": passed,
             "gold": ["c"],
         },
         {
@@ -291,9 +237,8 @@ def _works() -> list[dict[str, Any]]:
             "text": "pho bo",
             "restored_text": "phở bò",
             "pool": ["a", "b", "c", "d"],
-            "origins": {"a": "plain", "b": "flagged_only", "c": "restored_only", "d": "whole_only"},
+            "origins": {"a": "plain", "b": "plain", "c": "restored_only", "d": "whole_only"},
             "documents": ["card a", "card b", "card c", "card d"],
-            "checks": mixed,
             "gold": ["b", "d"],
             "optional": ["a"],
             "forbid": ["c"],
@@ -306,7 +251,6 @@ def _works() -> list[dict[str, Any]]:
             "pool": [],
             "origins": {},
             "documents": [],
-            "checks": passed,
             "gold": [],
         },
         {
@@ -317,7 +261,6 @@ def _works() -> list[dict[str, Any]]:
             "pool": ["a", "b"],
             "origins": {"a": "plain", "b": "plain"},
             "documents": ["card a", "card b"],
-            "checks": passed,
             "gold": ["a"],
         },
     ]
@@ -333,10 +276,10 @@ def digest(value: Any) -> str:
 
 
 def compact(record: Mapping[str, Any]) -> dict[str, Any]:
-    """The golden form: the bulky sections (window plans, negation checks, pools) are kept as
-    one digest per entry, so a mismatch names its entry; the rest is kept in full."""
+    """The golden form: the bulky sections (window plans, pools) are kept as one digest per
+    entry, so a mismatch names its entry; the rest is kept in full."""
 
-    bulky = ("plans", "checks", "pools")
+    bulky = ("plans", "pools")
     return {
         key: [digest(entry) for entry in value] if key in bulky else value
         for key, value in record.items()
@@ -359,7 +302,6 @@ def compute(api: Api) -> dict[str, Any]:
     record = {
         "plans": _plans(api),
         "rankings": _rankings(api),
-        "checks": _checks(api),
         "pools": _pools(api),
         "rerank": _rerank(api),
     }

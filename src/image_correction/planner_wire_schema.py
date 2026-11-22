@@ -12,14 +12,22 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, get_args
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.change_kinds import ChangeKind
 from image_correction.requirement_ledger import (
     _DEPENDENT_KINDS,
+    LANGUAGE_TAG_PATTERN,
+    MAX_FIELD_COUNT_VALUE,
+    MAX_FIELD_IMAGE_INDEX,
     MAX_LEDGER_REQUIREMENTS,
+    MAX_PAYLOAD_LANGUAGES,
     PLANNER_PAYLOAD_CONTRACT_VERSION,
+    CountBasisName,
+    CountUnitName,
+    PolarityName,
+    RelationTypeName,
 )
 
 # v5 (R-259) adds the required closed ``change_kind`` enum to every requirement item.
@@ -27,7 +35,42 @@ from image_correction.requirement_ledger import (
 # the dependent branch, which is the only one that admits a negative item (a reply that omits it
 # means false), and (R-260) the optional root ``clarification`` object (absent = the prompt is
 # clear).
-PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v7"
+PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v13"
+# Historical language-field revisions: v8 added optional flat scalars
+# (LMF-1 run 1: the hosted provider accepted it, but its structured-output projection drops
+# ``minLength``/``minimum``, so a model could fill an optional quote with ``""`` or the image index
+# with ``0``). v9 tried to make that unrepresentable with 24 item branches; the provider refused it
+# twice (50 optional parameters against a limit of 24, then "compiled grammar is too large": parts
+# 5c and 5d), so v9 never ran. v10 is the flat item again with the additions that cost the provider
+# nothing: ``polarity`` required, ``image_index`` an integer ``enum`` (0 cannot be written),
+# ``requested_edit`` required on the dependent branch, ``plain_noun_phrase`` only on the
+# independent one, and a root ``language`` with ``minItems: 1``. An empty quote can still be
+# written; the local validator refuses it at its exact path and the field repair (part 5) asks
+# again once. A count of 0 is a valid reading that never attests equality (``count_status``).
+PLANNER_WIRE_SCHEMA_REVISION_V10 = "requirement-planner-wire-v10"
+# v11 (T-LANG-MODEL-FIRST G2h) is v10 plus the optional ``count_noun_quote``: the thing a number
+# counts, as the item's own verbatim quote. The planner call projects it; the merged call stays on
+# v10 until its own revision (a v10 reading has no noun quote and keeps the ENTITY-text binding).
+PLANNER_WIRE_SCHEMA_REVISION_V11 = "requirement-planner-wire-v11"
+# v12 (T-LANG-MODEL-FIRST G7b) is v11 plus, on the dependent branch only (a RELATION is a dependent
+# kind), the optional ``relation_type`` (closed enum) and ``relation_anchor`` (the entity item the
+# relation hangs on, an index inside ``depends_on``): 12 optional parameters on that branch, 24 in
+# all (v10 counts 20, v11 22), which is the provider's limit itself (N069); the counter is
+# ``scripts/claude_schema_complexity.py`` and a test pins the number.
+PLANNER_WIRE_SCHEMA_REVISION_V12 = "requirement-planner-wire-v12"
+
+
+PLANNER_WIRE_SCHEMA_REVISION_V13 = "requirement-planner-wire-v13"
+# All current projections require model completeness and per-obligation atomicity.
+# Legacy revisions remain historical identifiers, never evidence of the current contract.
+
+
+def planner_wire_schema_revision(
+    language_fields: bool, *, count_noun: bool = False, relation: bool = False
+) -> str:
+    """The wire revision a request with (or without) the language fields is projected under."""
+
+    return PLANNER_WIRE_SCHEMA_REVISION_V13
 
 
 def _canonical_bytes(value: object) -> bytes:
@@ -42,44 +85,85 @@ def _canonical_bytes(value: object) -> bytes:
 # Characters that must be escaped inside a regular-expression character class.
 _CLASS_SPECIAL = frozenset("\\]^-[")
 _JSON_UNSAFE = frozenset('"\\')
+EXCERPT_CHARACTER_PATTERN = r"^[\s\S]+$"
 
 
 def excerpt_character_pattern(texts: Sequence[str]) -> str:
-    """Return a regex that admits only characters occurring in the given segment texts.
+    """No lexical alphabet gate: JSON syntax and exact NFC binding validate model quotes."""
 
-    Both cases of each cased character and a plain space are admitted, so tag words
-    joined by separators may be quoted with spaces. A grammar-constrained model can
-    then quote in any script but cannot translate or invent unrelated text; exact
-    substring binding is still verified by the application.
+    return EXCERPT_CHARACTER_PATTERN
+
+
+def _language_field_properties(
+    excerpt: dict[str, Any],
+    *,
+    dependent: bool,
+    count_noun: bool = False,
+    relation: bool = False,
+) -> dict[str, Any]:
+    """The flat scalar language properties of wire-v10 (no nested union, no new construct).
+
+    Quotes reuse the excerpt character pattern (a quote is verbatim segment text); the local
+    ``language_fields`` check stays the authority on every relation a grammar cannot express.
+    ``image_index`` is an integer ``enum``, not a ``minimum``: an enum survives the provider
+    projection, so 0 cannot be written. ``plain_noun_phrase`` is asked "on an entity", so only the
+    independent kinds carry it (absent means not stated; locally ``None`` and ``false`` read the
+    same).
     """
 
-    characters: set[str] = set()
-    for text in texts:
-        for character in text:
-            if character.isspace() and character != " ":
-                continue
-            characters.update({character, character.lower(), character.upper()})
-    # Grammar converters splice the pattern into the JSON string body, where a quote or
-    # backslash would let the model end or corrupt the string. Excerpt binding treats
-    # punctuation as a separator, so omitting them cannot hide a requirement.
-    admitted = {item for item in characters if len(item) == 1 and item not in _JSON_UNSAFE}
-    if not any(item.isalnum() for item in admitted):
-        raise ValueError("planner excerpt pattern requires segment text")
-    admitted.add(" ")
-    escaped = "".join("\\" + item if item in _CLASS_SPECIAL else item for item in sorted(admitted))
-    return f"^[{escaped}]+$"
+    properties: dict[str, Any] = {
+        "polarity": {"type": "string", "enum": list(get_args(PolarityName))},
+        "negation_quote": dict(excerpt),
+        "count_basis": {"type": "string", "enum": list(get_args(CountBasisName))},
+        "count_value": {"type": "integer", "minimum": 0, "maximum": MAX_FIELD_COUNT_VALUE},
+        "count_value_high": {"type": "integer", "minimum": 0, "maximum": MAX_FIELD_COUNT_VALUE},
+        "count_unit": {"type": "string", "enum": list(get_args(CountUnitName))},
+        "count_quote": dict(excerpt),
+        "image_index": {"type": "integer", "enum": list(range(1, MAX_FIELD_IMAGE_INDEX + 1))},
+        "image_index_quote": dict(excerpt),
+    }
+    if count_noun:
+        properties["count_noun_quote"] = dict(excerpt)
+    if not dependent:
+        properties["plain_noun_phrase"] = {"type": "boolean"}
+    elif relation:
+        # Bounds like ``depends_on`` items; the local check stays the authority on the position.
+        properties["relation_type"] = {"type": "string", "enum": list(get_args(RelationTypeName))}
+        properties["relation_anchor"] = {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": MAX_LEDGER_REQUIREMENTS - 1,
+        }
+    return properties
 
 
 def project_planner_requirement_item_schema(
-    segment: dict[str, Any], excerpt: dict[str, Any]
+    segment: dict[str, Any],
+    excerpt: dict[str, Any],
+    *,
+    language_fields: bool = False,
+    count_noun: bool = False,
+    relation: bool = False,
 ) -> dict[str, Any]:
-    """Project the existing binding-kind invariant into disjoint grammar branches."""
+    """Project the existing binding-kind invariant into disjoint grammar branches.
+
+    ``language_fields`` adds the wire-v10 properties and makes ``polarity`` required (and, on the
+    dependent branch, ``requested_edit``); ``False`` is the v7 item exactly (the default is the
+    protocol-compatible "no fields" value, every production caller passes the profile mode). Each
+    branch holds 9 optional properties (20 with the two root ones); the provider refuses a schema
+    with more than 24 optional parameters counted once per branch (part 5c) and a compiled grammar
+    that is too large (part 5d), which is why the item is not split further. ``count_noun`` adds
+    the wire-v11 ``count_noun_quote`` (10 per branch, 21 in all); ``relation`` adds the wire-v12
+    ``relation_type`` and ``relation_anchor`` to the dependent branch only (12 there, 24 in all,
+    the provider's limit).
+    """
 
     branches = []
     for dependent in (False, True):
         # Keep excerpt before kind in each branch for the small-model grammar.
         properties = {
             "segment": segment,
+            "atomic": {"type": "boolean"},
             "excerpt": excerpt,
             "kind": {
                 "type": "string",
@@ -93,10 +177,13 @@ def project_planner_requirement_item_schema(
             # model cannot invent a kind; the local ledger stays the authority on its use.
             "change_kind": {"type": "string", "enum": [kind.value for kind in ChangeKind]},
         }
+        required = ["segment", "excerpt", "kind", "change_kind", "atomic"]
         if dependent:
-            # Optional on purpose: omitted means false, so a model that never removes anything
+            # v7: optional on purpose, omitted means false, so a model that never removes anything
             # cannot be forced to emit it; the local ledger refuses it on any kind but negative or
-            # event (decision 561: on an event it is the edit command).
+            # event (decision 561: on an event it is the edit command). v10 requires it: the
+            # provider counts every optional property. Wire v13 now requires explicit
+            # ``depends_on`` (including []); missing participants are never inferred.
             properties["requested_edit"] = {"type": "boolean"}
             properties["depends_on"] = {
                 "type": "array",
@@ -107,11 +194,27 @@ def project_planner_requirement_item_schema(
                     "maximum": MAX_LEDGER_REQUIREMENTS - 1,
                 },
             }
+            properties["covered_by"] = {
+                "type": "array",
+                "maxItems": MAX_LEDGER_REQUIREMENTS,
+                "items": {"type": "integer", "minimum": 0, "maximum": MAX_LEDGER_REQUIREMENTS - 1},
+            }
+            required.append("depends_on")
+            if language_fields:
+                required.append("requested_edit")
+        if language_fields:
+            properties.update(
+                _language_field_properties(
+                    excerpt, dependent=dependent, count_noun=count_noun, relation=relation
+                )
+            )
+            # The polarity is the one field every item owes; the rest follow the item's kind.
+            required.append("polarity")
         branches.append(
             {
                 "type": "object",
                 "additionalProperties": False,
-                "required": ["segment", "excerpt", "kind", "change_kind"],
+                "required": required,
                 "properties": properties,
             }
         )
@@ -123,11 +226,21 @@ def project_planner_requirement_item_schema(
 def project_requirement_planner_wire_schema(
     segment_indices: Sequence[int],
     excerpt_pattern: str,
+    *,
+    language_fields: bool = False,
+    count_noun: bool = False,
+    relation: bool = False,
 ) -> dict[str, Any]:
-    """Return the reply schema that admits only the given untyped segment indices."""
+    """Return the reply schema that admits only the given untyped segment indices.
+
+    Every projection uses wire-v13 model coverage and atomicity declarations. The configured
+    language-field mode controls its additional semantic fields.
+    """
 
     if not isinstance(excerpt_pattern, str) or not excerpt_pattern:
         raise ValueError("planner wire schema requires an excerpt character pattern")
+    if excerpt_pattern != EXCERPT_CHARACTER_PATTERN:
+        raise ValueError("planner quote patterns may not filter source characters")
     indices = list(segment_indices)
     if (
         not indices
@@ -142,15 +255,28 @@ def project_requirement_planner_wire_schema(
     schema: dict[str, Any] = {
         "type": "object",
         "additionalProperties": False,
-        "required": ["contract_version", "stage", "requirements", "non_visual"],
+        "required": [
+            "contract_version",
+            "stage",
+            "requirements",
+            "non_visual",
+            "coverage_complete",
+        ],
         "properties": {
+            "coverage_complete": {"type": "boolean"},
             "contract_version": {"type": "string", "const": PLANNER_PAYLOAD_CONTRACT_VERSION},
             "stage": {"type": "string", "const": "requirement_planning"},
             "requirements": {
                 "type": "array",
                 "minItems": 1,
                 "maxItems": MAX_LEDGER_REQUIREMENTS,
-                "items": project_planner_requirement_item_schema(segment, excerpt),
+                "items": project_planner_requirement_item_schema(
+                    segment,
+                    excerpt,
+                    language_fields=language_fields,
+                    count_noun=count_noun,
+                    relation=relation,
+                ),
             },
             "non_visual": {
                 "type": "array",
@@ -174,12 +300,21 @@ def project_requirement_planner_wire_schema(
             },
         },
     }
+    if language_fields:
+        # ``minItems: 1`` survives the provider projection (0 or 1 only), so ``[]`` cannot be
+        # written; the tag shape and the count stay enforced locally.
+        schema["properties"]["language"] = {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": MAX_PAYLOAD_LANGUAGES,
+            "items": {"type": "string", "pattern": LANGUAGE_TAG_PATTERN},
+        }
     return schema
 
 
-def requirement_planner_wire_schema_sha256(schema: dict[str, Any]) -> str:
+def requirement_planner_wire_schema_sha256(
+    schema: dict[str, Any], *, revision: str = PLANNER_WIRE_SCHEMA_REVISION
+) -> str:
     """Bind the protocol revision and exact canonical schema, without request data."""
 
-    return hashlib.sha256(
-        PLANNER_WIRE_SCHEMA_REVISION.encode("ascii") + b"\n" + _canonical_bytes(schema)
-    ).hexdigest()
+    return hashlib.sha256(revision.encode("ascii") + b"\n" + _canonical_bytes(schema)).hexdigest()

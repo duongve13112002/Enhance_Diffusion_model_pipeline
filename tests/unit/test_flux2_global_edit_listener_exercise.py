@@ -41,6 +41,7 @@ from image_correction.images_edit_qualification import (
     ImagesEditQualificationError,
     fetch_service_info,
 )
+from tests.support.qualification import TEST_QUALIFICATION
 
 POLL_SECONDS = 0.2
 SIDE = 16
@@ -119,6 +120,7 @@ def _exercise(
         tmp_path,
         fetch=lambda: fetch_service_info(f"{base}/v1", 5.0),
         result=result,
+        qualification=TEST_QUALIFICATION,
     )
 
 

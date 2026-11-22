@@ -1,0 +1,95 @@
+# LMF-1 run 3 experiment profile (T-LANG-MODEL-FIRST part 6, decisions 563, 576, 579, 580, 585), read
+# by scripts/lmf1_experiment.py. Labelled arm: Claude Haiku 5.5 as the requirement planner with
+# language_fields.mode "required" (prompt V24, wire-v10). It says nothing about a 2B or 27B planner
+# (decision 344). Runs 1 and 2 (configs/evaluation/lmf1-/lmf2-experiment.example.yaml, runs/lmf1,
+# runs/lmf2) are untouched.
+#
+# The one rerun of decision 585 after the run-2 root-cause fixes (part 6). Same frozen set, same pins,
+# same thresholds and same gated list as run 2; the only differences are the run's own window (cap,
+# ledger, directories), the repair budget, and no effort-low arm (`effort_arm: null`, so the report
+# has no effort section and nothing in it is gated). A paid run needs the user's per-run go
+# (decision 365) and --live --max-calls on the command line.
+schema_version: "lmf1-experiment-profile/3"
+base_profile: configs/evaluation/r3-gen-8gb.example.yaml
+overlays:
+  - configs/overlays/haiku-planner-lmf3.example.yaml
+# Written for the run, deleted afterwards (gitignored: configs/evaluation/*.local.yaml).
+runtime_profile_path: configs/evaluation/zz-lmf3-runtime.local.yaml
+output_directory: runs/lmf3
+manifest_path: tests/fixtures/lmf1/manifest.json
+# Decision 637: explicit nouns and four widened excerpts; values/verdicts unchanged.
+manifest_sha256: f010ee988bfd9bbd59b7b25381ad598f51694fd89fb22d8c3821f2ec74d5d7d6
+baseline_path: tests/fixtures/lmf1/baseline_c0a6e701.json
+# Regenerated historical baseline: four widened excerpts; stale duplicate construction results removed.
+baseline_sha256: 5ec1c364d9bd017a639634433f46975a750324181e2456f56580d6f525c5c035
+enhancer_path: tests/fixtures/lmf1/enhancer_arm.jsonl
+enhancer_sha256: 1fbb89d71e6327367565e7273512f201c377ee317e5372c3a99f2b38fdc2184e
+merged_path: tests/fixtures/lmf1/merged_arm.jsonl
+merged_sha256: 6fc1bdb532e71806f8f9e63d6952de71338961f56a544e1e82396511086bfe3f
+batch_prompt_path: tests/fixtures/lmf1/h_batch_prompt.md
+batch_prompt_sha256: 3ba66da099b189a2d619b27c3a627380d61fdff42b1e8c65270277d4b04a0b7d
+
+# The identity the report names; it must equal the provider and model the authority list will name.
+provider_id: claude
+model_id: claude-haiku-5-5
+# false = a passing report may back an authority entry (language_fields.verify_authority_entries).
+report_only: false
+
+# The run-3 ledger window (overlay): hard stop, and the stop after repeated failures.
+max_billed_calls: 150
+max_consecutive_failures: 3
+repair_attempts: 1
+# Per planner stage (H-real, T8): at most this many repair calls beyond one call per unit. Base
+# calls: H-real 80 + H-batch 14 + H-merged 8 + T8 15 = 117, plus the 1-2 call compile-only probe
+# counted in the same ledger; the 150 cap is the hard stop and leaves 31-32 calls for repairs across
+# the whole run, and no stage may exceed its own units plus this budget.
+h_real_repair_budget: 25
+max_quote_characters: 64
+call_deadline_seconds: 180.0
+
+h_real_rows: 68
+h_real_seed: 563
+h_batch_rows_per_call: 6
+h_batch_seed: 577
+h_stab_rows: 15
+# Adversarial subset of T8 (first h_stab_rows ids by sorted id among the rows that carry any of
+# these tags AND are H-real units, so each has the first reading T8 compares).
+stability_tags: [trap, lookalike, exception, messy, mixed]
+
+merged:
+  target_family: haiku
+  max_prompt_tokens: 6000
+  max_concepts_per_call: 4
+  description_max_characters: 160
+  max_reason_characters: 200
+  max_response_bytes: 8192
+
+thresholds:
+  t1_max_false_authority: 0
+  t3_agreement: 0.95
+  t3_messy_agreement: 0.90
+  t4_digit_exact: 0.95
+  t4_word_exact: 0.90
+  t4_unit: 0.95
+  t4_injected_cases: 10
+  t5_precision: 0.90
+  t6_cases: 40
+  t7_primary: 0.95
+  t8_identical: 0.95
+
+# Gated by the report's "passed". T7 stays report-only (the restorer trigger is a profile value).
+gated: [T1, T2, T3, T4, T5, T6, T8]
+
+# No effort-low arm in run 3: the key is stated and null (a /3 profile must say which it is).
+effort_arm: null
+
+# Decision 579 verdict rule, fixed before the run: narrow miss = zero false authority and every
+# missed gated threshold within this many percentage points of its registered rate.
+verdict:
+  narrow_miss_points: 5.0
+  narrow_miss_max_false_authority: 0
+
+# Decision 563 pool: 1000 calls; 534 used before this run (357 before run 2 plus the 177 run 2
+# charged, "pool_563_used_after" of runs/lmf2/lmf1-report-as-run.json).
+pool_563_used_before: 534
+pool_563_total: 1000

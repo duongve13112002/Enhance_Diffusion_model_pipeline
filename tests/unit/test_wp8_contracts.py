@@ -110,8 +110,11 @@ def test_tool_thresholds_are_profile_values() -> None:
             _set("thinking.max_regressions", 2)(raw),
             _set("dilation.baseline_mask_dilation_px", 3)(raw),
             _set("dilation.inner_feather_px", 1)(raw),
+            # Decision 315: 2.5 was above the former source ceiling of 2.0.
+            _set("thinking.max_time_ratio", 2.5)(raw),
         )
     )
+    assert settings.thinking.max_time_ratio == 2.5
     assert settings.thinking.max_regressions == 2
     assert settings.dilation.baseline_mask_dilation_px == 3
     assert settings.dilation.inner_feather_px == 1
@@ -128,7 +131,7 @@ def test_example_profile_binds_the_tracked_fixture_rubric_and_supplement() -> No
     assert settings.qwen_mode.value == "defer_stale"
     assert settings.authority.qwen_selection_decision == "125"
     assert settings.c2.disposition is C2Disposition.ACCEPTED
-    assert settings.c2.accepted_revision == "PLACEMENT_REFINE_V08"
+    assert settings.c2.accepted_revision == "PLACEMENT_REFINE_V09"
     assert settings.c2.initial_placement_policy == "review_required"
     assert settings.resources.local_http_timeout_seconds == 5.0
     assert settings.scoring.rubric_sha256 == hashlib.sha256(RUBRIC.read_bytes()).hexdigest()
@@ -266,7 +269,7 @@ def test_accepted_c2_reserves_continuation_generations(suite: EvaluationSuite) -
     def accept(raw: dict[str, Any]) -> None:
         raw["c2"] = {
             "disposition": "accepted",
-            "accepted_revision": "PLACEMENT_REFINE_V08",
+            "accepted_revision": "PLACEMENT_REFINE_V09",
             "initial_placement_policy": "review_required",
         }
 
@@ -398,6 +401,28 @@ def test_local_http_timeout_is_consumed_and_bounded() -> None:
             settings_with(_set("resources.local_http_timeout_seconds", refused))
 
 
+@pytest.mark.parametrize("value", [1, 3, 10**9])
+def test_residency_cap_is_a_consumed_profile_value_without_a_ceiling(value: int) -> None:
+    """Decision 636: the example's 1 and non-default caps parse; no source ceiling."""
+
+    assert raw_example()["resources"]["max_resident_heavy_models"] == 1
+    settings = settings_with(_set("resources.max_resident_heavy_models", value))
+    assert settings.resources.max_resident_heavy_models == value
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 1.0, "1", None])
+def test_residency_cap_refuses_a_missing_or_invalid_value(value: object) -> None:
+    with pytest.raises(WP8ContractError, match="settings are invalid"):
+        settings_with(_set("resources.max_resident_heavy_models", value))
+    with pytest.raises(WP8ContractError, match="settings are invalid"):
+        settings_with(_drop("resources.max_resident_heavy_models"))
+
+
+def test_quality_generations_per_row_stays_an_obsolete_refusal() -> None:
+    with pytest.raises(WP8ContractError, match="quality_generations_per_row"):
+        settings_with(_set("generation.quality_generations_per_row", 1))
+
+
 def test_non_default_dilation_and_budget_overrides_change_the_sheet(suite: EvaluationSuite) -> None:
     def tighter(raw: dict[str, Any]) -> None:
         _block_c2(raw)
@@ -489,7 +514,6 @@ INVALID_PROFILES: list[tuple[str, Callable[[dict[str, Any]], None]]] = [
     ("extra-key", _set("resources.unknown_knob", 1)),
     ("bool-for-float", _set("resources.cooldown_seconds", True)),
     ("string-for-int", _set("resources.minimum_free_host_ram_bytes", "17500000000")),
-    ("generation-timeout-over-week", _set("generation.generation_timeout_seconds", 604_801.0)),
     ("generation-timeout-zero", _set("generation.generation_timeout_seconds", 0.0)),
     ("generation-timeout-missing", _drop("generation.generation_timeout_seconds")),
     ("slowdown-inf", _set("generation.step_slowdown_factor", float("inf"))),
@@ -502,9 +526,7 @@ INVALID_PROFILES: list[tuple[str, Callable[[dict[str, Any]], None]]] = [
     ("baseline-dilation-negative", _set("dilation.baseline_mask_dilation_px", -1)),
     ("baseline-dilation-bool", _set("dilation.baseline_mask_dilation_px", True)),
     ("unsorted-widths", _set("dilation.probe_widths", [4, 2])),
-    ("retries-1", _set("generation.images_edit_retries", 1)),
-    ("generations-2", _set("generation.quality_generations_per_row", 2)),
-    ("two-heavy-models", _set("resources.max_resident_heavy_models", 2)),
+    ("retries-negative", _set("generation.images_edit_retries", -1)),
     ("poll-above-wait", _set("resources.resource_poll_interval_seconds", 301.0)),
     ("probe-timeout-nan", _set("resources.resource_probe_timeout_seconds", float("nan"))),
     ("run-root-outside-runs", _set("paths.run_root", "outputs/wp8/{run_id}")),
@@ -515,7 +537,8 @@ INVALID_PROFILES: list[tuple[str, Callable[[dict[str, Any]], None]]] = [
     ("missing-seed", _drop("generation.case_seeds.C14")),
     ("missing-supplement-seed", _drop("generation.supplement_seeds.tags-mug")),
     ("defect-order-other", _set("dilation.defect_order", "case_variant_asc")),
-    ("thinking-ratio-2.5", _set("thinking.max_time_ratio", 2.5)),
+    ("thinking-ratio-below-1", _set("thinking.max_time_ratio", 0.5)),
+    ("thinking-ratio-inf", _set("thinking.max_time_ratio", float("inf"))),
     ("thinking-budget-not-below-output", _set("thinking.thinking_budget_tokens", 8192)),
     ("thinking-regressions-negative", _set("thinking.max_regressions", -1)),
     ("thinking-regressions-missing", _drop("thinking.max_regressions")),

@@ -67,15 +67,16 @@ class Sam3AdapterConfig:
     dtype: str
     attention_backend: str
     allow_tf32: bool
-    instance_threshold: float = 0.5
-    mask_threshold: float = 0.5
+    # Required (profile values, decision 315): no source default for a threshold or a budget.
+    instance_threshold: float
+    mask_threshold: float
+    max_response_bytes: int
     reuse_vision_features: bool = True
     model_repository: str = SAM3_REPOSITORY
     model_revision: str = SAM3_REVISION
     transformers_version: str = TRANSFORMERS_VERSION
     local_files_only: bool = True
     use_safetensors: bool = True
-    max_response_bytes: int = 128 * 1024 * 1024
     # One CUDA worker's allocator budget and reserve (``segmentation.resources``, decision
     # 366(3)); both are required on CUDA and absent on the CPU.
     vram_budget_bytes: int | None = None

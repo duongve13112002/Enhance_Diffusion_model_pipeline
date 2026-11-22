@@ -97,9 +97,11 @@ from image_correction.concept_selection_schema import (
     parse_record,
 )
 from image_correction.config import (
+    REFERENCES_TRANSFER_READER_OFF,
     GenerationOutputSizeSettings,
     GenerationReferenceSendSettings,
     load_runtime_settings,
+    references_without_store_reader,
 )
 from image_correction.gemini_vlm_manifest import load_gemini_job_manifest
 from image_correction.gemini_vlm_settings import GeminiVlmError
@@ -421,6 +423,9 @@ class ProfileView:
     gemini_window: ArmView | None = None
     # `generation_pipeline.retrieval.mode` (`None`: no generation_pipeline block).
     retrieval_mode: str | None = None
+    # `requirement_planner.language_fields.model_text_reader.mode` (`None`: no planner block).
+    # Only `judge` yields a store reader policy; any other value drops every store reference.
+    transfer_reader_mode: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -859,21 +864,38 @@ def check_references(
     *,
     retrieval_mode: str | None = None,
     zero_reference_allowed_reasons: Collection[str] = (),
+    transfer_reader_mode: str | None = None,
 ) -> dict[str, Any]:
-    """The references check plus S25: references on and none sent needs an allowed reason."""
+    """S25: zero references needs an allowed reason; unsafe transfer loss cannot be exempted."""
 
     detail = _check_references_core(
         job, terminal, lookup, expected_concepts, reference_send, output_size
     )
     sent = detail.get("references_sent")
+    if retrieval_mode != RETRIEVAL_AUTO:
+        return detail
+    # Safety-bound: a failed receipt is a pipeline integrity loss, not a deliberate empty result.
+    unsafe_transfer = any(
+        isinstance(item, Mapping) and item.get("outcome") == "dropped_unsafe_transfer_text"
+        for item in detail.get("dropped", ())
+    )
+    if unsafe_transfer and transfer_reader_mode != "judge":
+        # Without a judge reader no store receipt is current, so every store reference is
+        # dropped (usually `sent == 0`, so this runs before the count branch): a profile that
+        # cannot keep approved references is refused with its own code, not `references_zero`.
+        raise _CheckError(
+            REFERENCES_TRANSFER_READER_OFF,
+            transfer_reader_mode=transfer_reader_mode,
+            **detail,
+        )
     # Allowlist: only a positive integer count is "sent"; a missing or odd count is not.
-    if retrieval_mode != RETRIEVAL_AUTO or (type(sent) is int and sent > 0):
+    if type(sent) is int and sent > 0:
         return detail
     # No reason is looked up for a count that is not exactly 0, so an odd count can never pass.
     record = _need_type(job, dict, "record")
     reason = zero_reference_reason(record) if type(sent) is int and sent == 0 else None
     # A skipped retrieval already failed in the core; `None` here is fail-closed all the same.
-    if reason is None or reason not in zero_reference_allowed_reasons:
+    if unsafe_transfer or reason is None or reason not in zero_reference_allowed_reasons:
         raise _CheckError(
             "references_zero",
             zero_reason=reason,
@@ -2010,6 +2032,7 @@ def evaluate(
             profile.output_size,
             retrieval_mode=profile.retrieval_mode,
             zero_reference_allowed_reasons=config.zero_reference_allowed_reasons,
+            transfer_reader_mode=profile.transfer_reader_mode,
         ),
         "prompt": lambda: check_prompt(job, config, job_dir),
         "verifier": lambda: check_verifier(job, job_dir, config, profile),
@@ -2161,6 +2184,10 @@ def load_profile(root: Path, profile: str) -> tuple[ProfileView, Any]:
         resolved = load_runtime_settings(path, root)
     except Exception as error:  # any load failure makes the gate unusable
         raise ToolError("profile_unreadable") from error
+    if references_without_store_reader(resolved.settings):
+        # Decision 653: a profile that cannot keep an approved reference is refused up front, on
+        # the edit and the generation path alike, before any job record is read.
+        raise ToolError(REFERENCES_TRANSFER_READER_OFF)
     verification = resolved.settings.verification
     digest = hashlib.sha256(read_bounded(path, PROFILE_READ_LIMIT)).hexdigest()
     view = ProfileView(
@@ -2179,6 +2206,9 @@ def load_profile(root: Path, profile: str) -> tuple[ProfileView, Any]:
         None
         if resolved.settings.generation_pipeline is None
         else resolved.settings.generation_pipeline.retrieval.mode,
+        None
+        if resolved.settings.requirement_planner is None
+        else resolved.settings.requirement_planner.language_fields.model_text_reader.mode,
     )
     return view, resolved
 

@@ -88,9 +88,8 @@ READY_PATH: Final = "/ready"
 INFO_PATH: Final = "/v1/service-info"
 OCR_PATH: Final = "/v1/ocr"
 OCR_SCHEMA: Final = "ocr-v1"
-# Protocol-bound: nvidia-smi query and polling pause of the readiness loop.
+# Protocol-bound: nvidia-smi query grammar. Timing is an explicit run setting.
 SMI_QUERY: Final = ("nvidia-smi", "--query-gpu=index,memory.used", "--format=csv,noheader,nounits")
-READY_POLL_SECONDS: Final = 0.5
 # Safety-bound: the generated PNGs of a probe are bounded by the front's own image limits; this
 # only bounds how many bytes of a front/probe log are echoed into a refusal line.
 LOG_TAIL_BYTES: Final = 2000
@@ -319,9 +318,11 @@ def data_uri(path: Path) -> str:
 # --- measurement plumbing ---------------------------------------------------------------------
 
 
-def smi_memory(timeout: float = 10.0) -> dict[int, int] | None:
+def smi_memory(timeout: float) -> dict[int, int] | None:
     """Used board memory per GPU in MiB, or ``None`` when ``nvidia-smi`` fails."""
 
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("smi timeout must be finite and positive")
     try:
         done = subprocess.run(
             SMI_QUERY, capture_output=True, text=True, timeout=timeout, check=True
@@ -339,8 +340,15 @@ def smi_memory(timeout: float = 10.0) -> dict[int, int] | None:
 class Sampler:
     """Peak board VRAM and peak process-tree RSS of one watched process, sampled on a thread."""
 
-    def __init__(self, interval: float, watched: Callable[[], int | None]) -> None:
+    def __init__(
+        self, interval: float, watched: Callable[[], int | None], *, smi_timeout: float
+    ) -> None:
+        if not math.isfinite(interval) or interval <= 0:
+            raise ValueError("sample interval must be finite and positive")
+        if not math.isfinite(smi_timeout) or smi_timeout <= 0:
+            raise ValueError("smi timeout must be finite and positive")
         self._interval = interval
+        self._smi_timeout = smi_timeout
         self._watched = watched
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._loop, name="ocr-sampler", daemon=True)
@@ -360,7 +368,7 @@ class Sampler:
         psutil = load_psutil()
 
         while not self._stop.is_set():
-            used = smi_memory()
+            used = smi_memory(self._smi_timeout)
             for index, value in (used or {}).items():
                 self.peak_vram_mib[index] = max(self.peak_vram_mib.get(index, 0), value)
             pid = self._watched()
@@ -385,9 +393,11 @@ class Sampler:
         }
 
 
-def port_open(host: str, port: int) -> bool:
+def port_open(host: str, port: int, timeout: float) -> bool:
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("port timeout must be finite and positive")
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.settimeout(1.0)
+        probe.settimeout(timeout)
         return probe.connect_ex((host, port)) == 0
 
 
@@ -626,8 +636,8 @@ def run_front_round(plan: FrontPlan, args: argparse.Namespace, evidence: dict[st
         "image_correction": str(Path(image_correction.__file__).resolve()),
         "python": sys.version.split()[0],
         "baseline": {
-            "gpu_used_mib": smi_memory(),
-            "front_port_open": port_open(plan.host, plan.port),
+            "gpu_used_mib": smi_memory(args.smi_timeout_seconds),
+            "front_port_open": port_open(plan.host, plan.port, args.port_timeout_seconds),
         },
         **evidence,
     }
@@ -639,7 +649,10 @@ def run_front_round(plan: FrontPlan, args: argparse.Namespace, evidence: dict[st
 
     rows: list[dict[str, Any]] = []
     tracked: list[int] = []
-    with (out / "front.log").open("wb") as log, Sampler(args.sample_seconds, watched) as sampler:
+    with (
+        (out / "front.log").open("wb") as log,
+        Sampler(args.sample_seconds, watched, smi_timeout=args.smi_timeout_seconds) as sampler,
+    ):
         try:
             with contextlib.ExitStack() as stack:
                 begin = time.perf_counter()
@@ -655,7 +668,13 @@ def run_front_round(plan: FrontPlan, args: argparse.Namespace, evidence: dict[st
                 stack.callback(stop_front)
                 started = time.perf_counter()
                 base = f"http://{plan.host}:{plan.port}"
-                wait_ready(base, front, args.ready_timeout_seconds)
+                wait_ready(
+                    base,
+                    front,
+                    args.ready_timeout_seconds,
+                    poll_seconds=args.ready_poll_seconds,
+                    request_timeout=args.request_timeout_seconds,
+                )
                 summary["front_ready_seconds"] = round(time.perf_counter() - started, 3)
                 summary["children_after_ready"] = child_pids(front.pid)
                 timeout = args.request_timeout_seconds
@@ -675,9 +694,9 @@ def run_front_round(plan: FrontPlan, args: argparse.Namespace, evidence: dict[st
         time.sleep(args.settle_seconds)
     summary["sampler"] = sampler.summary()
     summary["after_stop"] = {
-        "gpu_used_mib": smi_memory(),
-        "front_port_open": port_open(plan.host, plan.port),
-        "qwen_port_open": port_open(plan.host, plan.dependency_port)
+        "gpu_used_mib": smi_memory(args.smi_timeout_seconds),
+        "front_port_open": port_open(plan.host, plan.port, args.port_timeout_seconds),
+        "qwen_port_open": port_open(plan.host, plan.dependency_port, args.port_timeout_seconds)
         if plan.dependency_port
         else None,
     }
@@ -709,10 +728,8 @@ def enter_qwen(stack: contextlib.ExitStack, plan: FrontPlan, root: Path) -> dict
     assert plan.qwen_rel is not None
     resolved = load_runtime_settings(plan.qwen_rel, root)
     vision = resolved.settings.vision
-    if vision is None or vision.thinking or vision.sampling_temperature != 0.0:
-        raise RoundRefused(
-            "qwen_profile", "the VLM profile must set thinking off and temperature 0"
-        )
+    if vision is None:
+        raise RoundRefused("qwen_profile", "the VLM dependency needs a validated vision profile")
     supervisor = stack.enter_context(
         QwenServerSupervisor(resolved.project_paths, managed_qwen_server_config(resolved))
     )
@@ -721,6 +738,9 @@ def enter_qwen(stack: contextlib.ExitStack, plan: FrontPlan, root: Path) -> dict
         "base_url": supervisor.base_url,
         "model_alias": vision.model_alias,
         "gguf_sha256": vision.gguf_sha256,
+        # Server profile provenance; OCR request sampling comes from the OCR profile's vlm block.
+        "profile_thinking": vision.thinking,
+        "profile_sampling_temperature": vision.sampling_temperature,
     }
 
 
@@ -744,18 +764,33 @@ def pid_alive(pid: int) -> bool:
     return bool(psutil.pid_exists(pid))
 
 
-def wait_ready(base: str, front: subprocess.Popen[bytes], timeout: float) -> None:
+def wait_ready(
+    base: str,
+    front: subprocess.Popen[bytes],
+    timeout: float,
+    *,
+    poll_seconds: float,
+    request_timeout: float,
+) -> None:
+    if any(
+        not math.isfinite(value) or value <= 0 for value in (timeout, poll_seconds, request_timeout)
+    ):
+        raise ValueError("readiness timings must be finite and positive")
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    while (remaining := deadline - time.monotonic()) > 0:
         if front.poll() is not None:
             raise RoundRefused("front_exited", f"returncode {front.returncode} before ready")
         try:
-            status, _body = http_json("GET", base + READY_PATH, None, 5.0)
+            status, _body = http_json(
+                "GET", base + READY_PATH, None, min(request_timeout, remaining)
+            )
         except OSError:
             status = 0
         if status == 200:
             return
-        time.sleep(READY_POLL_SECONDS)
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(poll_seconds, remaining))
     raise RoundRefused("front_not_ready", f"not ready after {timeout} s")
 
 
@@ -967,12 +1002,14 @@ def run_probe(
         GpuLeasePolicy("host_lease", directory, args.lease_wait_seconds, label=LEASE_LABEL)
     )
     holder: dict[str, int | None] = {"pid": None}
-    baseline = smi_memory()
+    baseline = smi_memory(args.smi_timeout_seconds)
     started = time.perf_counter()
     try:
         with (
             manager.acquire(tuple(ocr.resources.gpu_ids)),
-            Sampler(args.sample_seconds, lambda: holder["pid"]) as sampler,
+            Sampler(
+                args.sample_seconds, lambda: holder["pid"], smi_timeout=args.smi_timeout_seconds
+            ) as sampler,
         ):
             child = subprocess.Popen(
                 [
@@ -1006,7 +1043,7 @@ def run_probe(
         "returncode": code,
         "seconds": round(time.perf_counter() - started, 3),
         "baseline_gpu_used_mib": baseline,
-        "after_gpu_used_mib": smi_memory(),
+        "after_gpu_used_mib": smi_memory(args.smi_timeout_seconds),
         "sampler": sampler.summary(),
         "result_sha256": sha256_file(result_path) if result_path.exists() else None,
         **evidence,
@@ -1140,6 +1177,7 @@ def _common_gpu_arguments(parser: argparse.ArgumentParser) -> None:
     add_preflight_argument(parser)
     parser.add_argument("--lease-wait-seconds", type=_positive, required=True)
     parser.add_argument("--sample-seconds", type=_positive, required=True)
+    parser.add_argument("--smi-timeout-seconds", type=_positive, required=True)
     parser.add_argument("--stop-timeout-seconds", type=_positive, required=True)
     parser.add_argument("--settle-seconds", type=_positive, required=True)
 
@@ -1153,6 +1191,8 @@ def build_parser() -> argparse.ArgumentParser:
     front.add_argument("--label", required=True)
     front.add_argument("--scorer", required=True, help="A0 score_ocr.py")
     front.add_argument("--ready-timeout-seconds", type=_positive, required=True)
+    front.add_argument("--ready-poll-seconds", type=_positive, required=True)
+    front.add_argument("--port-timeout-seconds", type=_positive, required=True)
     front.add_argument("--request-timeout-seconds", type=_positive, required=True)
     front.add_argument("--warm-repeats", type=_count, required=True)
     front.set_defaults(handler=front_command)

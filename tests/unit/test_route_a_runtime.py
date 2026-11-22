@@ -41,8 +41,10 @@ from image_correction.generation_pipeline_runtime import (
     ProductionGenerationStages,
     concept_selection_stage_from_settings,
 )
+from tests.support.generation_polarity import JudgeDouble
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.partial_off import without_partial_results
+from tests.support.store_transfer import fixture_store_policy
 from tests.unit.claude_fixtures import ROOT, paths
 from tests.unit.generation_acceptance_doubles import tags_ledger
 from tests.unit.generation_pipeline_doubles import (
@@ -51,6 +53,7 @@ from tests.unit.generation_pipeline_doubles import (
     pipeline_settings,
     resolved_submission,
 )
+from tests.unit.merged_vlm_service_doubles import TransportDouble, oracle, service_for, step_for
 from tests.unit.route_a_doubles import PoolDouble, concept, same, selection_settings, stage_for
 from tests.unit.test_generation_pipeline_runtime import (
     PLANNER,
@@ -60,12 +63,14 @@ from tests.unit.test_generation_pipeline_runtime import (
     real_verifier,
     word_budget_factory,
 )
+from tests.unit.test_generation_polarity_admission import as_reader
 from tests.unit.test_generation_retrieval import (
     _client,
     _keyword_set,
     _refs,
     retrieval_settings,
 )
+from tests.unit.test_merged_vlm_service import CAT, HAT
 from tests.unit.test_route_a_config import block, stack
 from tests.unit.test_route_a_retrieval import V3Service
 
@@ -160,9 +165,19 @@ def production(
     settings = pipeline_settings(
         retrieval=retrieval_settings(concept_selection=selection_settings())
     )
+    # The trusted judge asks only under ``language_fields.mode: required`` with a judge reader.
+    fields = PLANNER.language_fields
+    judged = fields.model_copy(
+        update={
+            "mode": "required",
+            "reviewed_second_reader": fields.reviewed_second_reader.model_copy(
+                update={"mode": "judge"}
+            ),
+        }
+    )
     return ProductionGenerationStages(
         settings=settings,
-        planner_settings=PLANNER,
+        planner_settings=PLANNER.model_copy(update={"language_fields": judged}),
         planner=object(),  # type: ignore[arg-type]
         enhancer=None,
         clients=generator_clients,
@@ -173,6 +188,9 @@ def production(
         prompt_budgets=word_budget_factory(settings),
         merged=merged,
         concept_stage=stage,
+        # Labelled double: the profile's second reader affirms every requested keyword.
+        second_reader=as_reader(JudgeDouble({"N1": "affirmed", "N2": "affirmed"})),
+        transfer_reader_policy=fixture_store_policy(),
     )
 
 
@@ -225,7 +243,13 @@ async def test_a_pick_travels_with_the_merged_call_and_the_binding_is_noted(
     merged = MergedStub()
     built = production(service, stage, merged)
     plan = await planned(built)
-    plan = replace(plan, merged=object())  # type: ignore[arg-type]
+    # A real merged outcome, from an explicitly labelled in-memory model transport.
+    merged_service = service_for(
+        TransportDouble(default=oracle({"cat_c": "wanted", "hat_c": "wanted"}, prompt=PAIR))
+    )
+    merged_outcome = await merged_service.run(step_for(PAIR, job_id=JOB, concepts=(CAT, HAT)))
+    assert merged_outcome.call.reply is not None
+    plan = replace(plan, merged=merged_outcome)
     assert plan.concept_selection is not None and plan.concept_selection.picks
 
     outcome = built.retrieve(

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import zipfile
 from collections.abc import Mapping
 from datetime import datetime
@@ -61,6 +60,7 @@ from image_correction.references import (
 
 if TYPE_CHECKING or __package__:
     from .collect_references import ReferenceManifest, atomic_json
+    from .licence_model import RightsSession
     from .review_references import USER_REVIEWER, ReviewRecord, read_records, validated_approved
     from .tool_config import (
         PRIVATE_AREA,
@@ -73,6 +73,7 @@ if TYPE_CHECKING or __package__:
     )
 else:
     from collect_references import ReferenceManifest, atomic_json
+    from licence_model import RightsSession
     from review_references import USER_REVIEWER, ReviewRecord, read_records, validated_approved
     from tool_config import (
         PRIVATE_AREA,
@@ -98,8 +99,6 @@ UNKNOWN_FACET = "depiction_context"
 # the index embeds stays mostly concept text; the asset sha256 field keeps the full digest and a
 # prefix shared by two images is refused (`export_id_collision`).
 ID_DIGEST_CHARS = 12
-# Protocol-bound: SPDX Creative Commons ShareAlike family (CC-BY-SA-x.y, CC-BY-NC-SA-x.y).
-SHARE_ALIKE = re.compile(r"-SA-\d")
 # Safety-bound: only these two actions are ever granted; every other action stays denied.
 GRANTED_ACTIONS = (RightsAction.INDEX_TEXT, RightsAction.USE_AS_EDITOR_INPUT)
 # Protocol-bound: the stored media type decides the member extension, never a file name.
@@ -116,51 +115,14 @@ def knowledge_limits(root: Path, settings: KnowledgeExportConfig) -> KnowledgeIm
     return KnowledgeImportLimits.model_validate(knowledge.import_limits.model_dump(mode="python"))
 
 
-def attribution_text(manifest: ReferenceManifest) -> str:
-    """Attribution from collector metadata only; a missing field refuses the record."""
-
-    parts = (
-        manifest.author_or_attribution,
-        manifest.license,
-        manifest.license_url,
-        manifest.source_url,
-    )
-    if any(not isinstance(part, str) or not part.strip() for part in parts) or "<" in parts[0]:
-        raise ToolError("export_metadata_missing")
-    return f"{parts[0]}; licence {parts[1]} ({parts[2]}); source {parts[3]}"
-
-
-def attribution_duties(manifest: ReferenceManifest) -> tuple[str, ...]:
-    """Attribution plus the ShareAlike duty of a CC BY-SA licence.
-
-    `RightsPolicy` has no ShareAlike field and its `attribution_duties` list is the only duty
-    field (references.py), so the obligation is a second duty entry, not a new grant.
-    """
-
-    duties = [attribution_text(manifest)]
-    if SHARE_ALIKE.search(manifest.license):
-        duties.append(
-            f"ShareAlike: adaptations must be shared under {manifest.license} or a compatible"
-            " licence"
-        )
-    return tuple(duties)
-
-
 def publisher_key(settings: KnowledgeExportConfig, manifest: ReferenceManifest) -> str:
-    """The publisher follows the real source host, not the discovery API that listed it."""
+    """Bind the original download host, independently of source-page credits."""
 
-    host = (urlsplit(manifest.source_url).hostname or "").lower()
+    host = (urlsplit(manifest.original_url).hostname or "").lower()
     key = settings.publisher_hosts.get(host)
     if key is None or key not in settings.publishers:
         raise ToolError("export_publisher_unmapped")
     return key
-
-
-def check_rights(settings: KnowledgeExportConfig, manifest: ReferenceManifest) -> None:
-    if manifest.license not in settings.accepted_licenses:
-        raise ToolError("export_license_not_accepted")
-    publisher_key(settings, manifest)
-    attribution_text(manifest)
 
 
 def provenance_method(record: ReviewRecord) -> str:
@@ -273,7 +235,6 @@ def build_records(
     for digest in sorted(approved):
         manifest = approved[digest]
         review = reviews[digest]
-        check_rights(settings, manifest)
         key = keys[digest]
         publisher = publisher_key(settings, manifest)
         # The user approved this image when the review record names the user (decision 238a).
@@ -299,9 +260,6 @@ def build_records(
                             policy_id=rights_id,
                             version_id=f"{rights_id}-ref-v1",
                             permissions=permissions,
-                            license_id=manifest.license,
-                            rights_holder=manifest.author_or_attribution,
-                            attribution_duties=attribution_duties(manifest),
                         )
                     ),
                     settings,
@@ -395,7 +353,7 @@ def build_records(
                         ),
                         publisher_id=publisher_id,
                         asset_id=f"asset-{key}",
-                        source_locator=manifest.source_url,
+                        source_locator=manifest.original_url,
                         selector=WHOLE_IMAGE_SELECTOR,
                     ),
                     settings,
@@ -458,7 +416,18 @@ def write_package(
     staged_archive = project_path(root, archive.with_name(f"{archive.name}.{token}.part"))
     try:
         lines = [
-            json.dumps(record.model_dump(mode="json"), ensure_ascii=True, sort_keys=True)
+            json.dumps(
+                record.model_dump(
+                    mode="json",
+                    exclude={
+                        "payload": {
+                            "rights_policy": {"license_id", "rights_holder", "attribution_duties"}
+                        }
+                    },
+                ),
+                ensure_ascii=True,
+                sort_keys=True,
+            )
             for record in records
         ]
         staged_jsonl.write_bytes(("\n".join(lines) + "\n").encode("ascii"))
@@ -488,13 +457,15 @@ def write_package(
     }
 
 
-def export_knowledge(root: Path, config: EvaluationConfig) -> dict[str, Any]:
+def export_knowledge(
+    root: Path, config: EvaluationConfig, *, rights_model: RightsSession
+) -> dict[str, Any]:
     settings = config.knowledge_export
     if settings is None:
         raise ToolError("knowledge_export_not_configured")
     limits = knowledge_limits(root, settings)
     # Fails closed on any binding, hash or approval mismatch between approved/ and the records.
-    approved = validated_approved(root, config)
+    approved = validated_approved(root, config, rights_model=rights_model)
     if not approved:
         raise ToolError("knowledge_export_nothing_approved")
     reviews = read_records(root, config)
@@ -537,10 +508,6 @@ def export_knowledge(root: Path, config: EvaluationConfig) -> dict[str, Any]:
         "asset_records": len(images),
         "records": len(records),
         "images_per_concept": per_concept,
-        "licenses": {
-            name: sum(approved[d].license == name for d in approved)
-            for name in sorted({m.license for m in approved.values()})
-        },
         "granted_actions": [action.value for action in GRANTED_ACTIONS],
         "provenance": [provenance_row(digest, reviews[digest]) for digest in sorted(approved)],
         "validator": "KnowledgeImportValidator",

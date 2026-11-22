@@ -940,9 +940,15 @@ def test_a_decomposed_excerpt_is_judged_the_same_on_both_routes() -> None:
             {
                 "contract_version": MERGED_VLM_CONTRACT_VERSION,
                 "plan": {
+                    "coverage_complete": True,
                     "requirements": _decomposed_plan(
                         [
-                            {"segment": item.index, "excerpt": item.text, "kind": "entity"}
+                            {
+                                "atomic": True,
+                                "segment": item.index,
+                                "excerpt": item.text,
+                                "kind": "entity",
+                            }
                             for item in request.plan_segments
                         ]
                     ),
@@ -953,6 +959,8 @@ def test_a_decomposed_excerpt_is_judged_the_same_on_both_routes() -> None:
                     for name in request.concept_ids
                 ],
                 "prompt": request.original.raw_content,
+                "image_references": [],
+                "intent": {"complete": True, "identities": [], "variants": []},
             },
             ensure_ascii=False,
         )

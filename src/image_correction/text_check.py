@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from typing import Final, Literal, Protocol
 
 from image_correction.ocr_contracts import OcrResponse
+from image_correction.unicode_folding import fold_composed_letters
 
 TEXT_CHECK_MODES: Final = frozenset({"lenient", "strict", "off"})
 TextCheckMode = Literal["lenient", "strict", "off"]
@@ -64,9 +65,6 @@ TEXT_INVALID_IMAGE: Final = "text_invalid_image"
 TEXT_DUPLICATE_READER: Final = "text_duplicate_reader"
 NOT_CHECKED_REASONS: Final = frozenset({TEXT_OFF, TEXT_PLANNER_BYPASSED, TEXT_PLANNER_FAILED})
 
-# Protocol-bound (decision 347 definition, PM answer Q4): ``đ`` has no Unicode decomposition, so
-# the Vietnamese no-diacritics spelling needs this one mapping. It is not a spelling rule.
-_LENIENT_LETTER_MAP: Final = str.maketrans({"đ": "d"})
 # Safety-bound: the fold is applied until it is stable; the loop is bounded, never open-ended.
 _FOLD_ROUNDS: Final = 8
 # Protocol-bound: the delimiter pairs a planner may wrap around an excerpt (opening, closing).
@@ -109,27 +107,11 @@ def _dropped(char: str, category: str) -> bool:
     return char.isspace() or category == "Cf" or category[0] in ("Z", "P")
 
 
-def _is_latin_letter(char: str) -> bool:
-    # The Unicode character name starts with the script (LATIN SMALL LETTER A, THAI CHARACTER ...).
-    return unicodedata.name(char, "").startswith("LATIN ")
-
-
 def _fold_once(text: str) -> str:
-    text = unicodedata.normalize("NFKD", text).casefold()
-    text = unicodedata.normalize("NFKD", text).translate(_LENIENT_LETTER_MAP)
-    kept: list[str] = []
-    latin_base = False
-    for char in text:
-        category = unicodedata.category(char)
-        if _dropped(char, category):
-            # A dropped character does not change the base a later mark attaches to.
-            continue
-        if category == "Mn" and latin_base:
-            continue
-        if category != "Mn":
-            latin_base = _is_latin_letter(char)
-        kept.append(char)
-    return "".join(kept)
+    # Fold letters before compatibility normalization separates their marks. Independent
+    # marks remain; invisible/punctuation removal never chooses a script or language.
+    text = fold_composed_letters(unicodedata.normalize("NFKC", text))
+    return "".join(char for char in text if not _dropped(char, unicodedata.category(char)))
 
 
 def lenient_key(text: str) -> str:
@@ -533,24 +515,17 @@ class ExcerptCheck:
 
 
 def extract_prompt_excerpt(prompt: str, candidate: str) -> ExcerptCheck:
-    """Decision 346 / PM Q1: the expected text is a verbatim excerpt of the user prompt.
+    """Bind an already structured text literal by exact NFC occurrence (decision 631).
 
-    Outer whitespace and one surrounding quote pair are removed (and recorded). An outer quote
-    that is not one whole pair (asymmetric or unclosed) is refused, never read as sign text. A
-    bidi override or isolate is refused. Anything that is not then a substring of the prompt (a
-    hallucinated or translated text) is refused. Inner quotes stay literal and are recorded.
+    Delimiters, case and whitespace belong to the model/user-supplied literal. Code cannot
+    remove them to make unsupported evidence match. Bidi controls remain a display-integrity
+    refusal; OCR comparison is a separate operation.
     """
 
     if not _well_formed(prompt) or not _well_formed(candidate):
         return ExcerptCheck(None, TEXT_INVALID_EXPECTED)
-    text = candidate.strip()
+    text = candidate
     if BIDI_CONTROLS & set(text):
-        return ExcerptCheck(None, TEXT_INVALID_EXPECTED)
-    stripped: tuple[str, str] | None = None
-    if len(text) >= 2 and (text[0], text[-1]) in _QUOTE_PAIRS:
-        stripped = (text[0], text[-1])
-        text = text[1:-1].strip()
-    elif text and (text[0] in QUOTE_CHARACTERS or text[-1] in QUOTE_CHARACTERS):
         return ExcerptCheck(None, TEXT_INVALID_EXPECTED)
     if not text:
         return ExcerptCheck(None, TEXT_EXPECTED_EMPTY)
@@ -558,4 +533,4 @@ def extract_prompt_excerpt(prompt: str, candidate: str) -> ExcerptCheck:
     if normalized not in strict_key(prompt):
         return ExcerptCheck(None, TEXT_INVALID_EXPECTED)
     inner = tuple(sorted(set(normalized) & QUOTE_CHARACTERS))
-    return ExcerptCheck(PromptExcerpt(normalized, stripped, inner), None)
+    return ExcerptCheck(PromptExcerpt(normalized, None, inner), None)

@@ -66,6 +66,10 @@ Read the Rules digest before every task (section 9). Each line is a prevention r
 
 Archived: 2026-10-16 entries in [entries-20261016](archive/LESSONS_LEARNED-entries-20261016.md); CI-FIX16, CI-FIX17 and CI-FIX18 (full text) in [entries-20261017](archive/LESSONS_LEARNED-entries-20261017.md); D7D8 hash scopes and agy ACL in [entries-20261018](archive/LESSONS_LEARNED-entries-20261018.md).
 
+- **Paid-run preflight and current evidence:** assert one job's references, enhanced prompt and verifier route; read facts from the store, show outcome-deciding defaults and grep user rules. [Archived incident](archive/LESSONS_LEARNED-hardcode-20261108.md).
+
+- **2026-11-08 AST migration:** a trailing comment hid a comma and broke caller edits. Inspect AST/token boundaries and parse every replacement before applying it; never infer separators from `rstrip()`. Evidence: T-LMF-HARDCODE-GATES scratch repair.
+
 2026-10-18 entry: [entries-20261108](archive/LESSONS_LEARNED-entries-20261108.md).
 
 - **2026-11-08 Detached child in the Codex sandbox**:

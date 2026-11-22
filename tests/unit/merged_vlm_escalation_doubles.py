@@ -77,8 +77,10 @@ def reply_for_payload(
     payload: dict[str, Any] = {"contract_version": request["contract_version"]}
     if "segments" in request:
         payload["plan"] = {
+            "coverage_complete": True,
             "requirements": [
                 {
+                    "atomic": True,
                     "segment": item["segment"],
                     "excerpt": "not in the prompt" if bad_plan else item["text"],
                     "kind": "entity",
@@ -97,6 +99,9 @@ def reply_for_payload(
         for item in request["concepts"]
     ]
     payload["prompt"] = prompt if prompt is not None else request["prompt"]
+    payload["image_references"] = []
+    # Labelled model reading for these entity-only fixtures; never inferred from prompt words.
+    payload["intent"] = {"complete": True, "identities": [], "variants": []}
     return json.dumps(payload, ensure_ascii=False)
 
 

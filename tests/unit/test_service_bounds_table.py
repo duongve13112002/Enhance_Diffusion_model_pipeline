@@ -413,7 +413,7 @@ def test_a_third_local_attempt_cannot_be_recorded_in_the_planner_ledger() -> Non
         raw_content="entity:cat",
         declared_format=PromptFormat.TAGS,
     )
-    ledger = build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=64)
+    ledger = build_structured_requirement_ledger(envelope)
 
     def with_attempts(*kinds: PlannerAttemptKind) -> RequirementLedger:
         attempts = [

@@ -71,7 +71,13 @@ from image_correction.vlm_providers import (
     provider_entry,
     provider_from_registry,
 )
+from tests.support.audit_a1_history import retired_a1_payload
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.qualification_migration import (
+    without_fixture_plan,
+    without_store_transfer_reader,
+)
+from tests.support.repin_638 import pre_638, repin_row
 from tests.support.vl_binding_history import revert_vl_binding_payload
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.test_claude_escalation import merged
@@ -434,7 +440,7 @@ PINNED_OVERLAY_SHA256 = {
     # R3-CONFIG-CLEANUP: re-pinned to the bytes with that line, the only difference.
     "claude-haiku-primary-arm": "0bcd0d375798a5130cc4b720d217a653d13fc83aee5536cf52bd0bc617d22bb7",
     "claude-haiku-primary-verifier": (
-        "ff9cf0bb32cc769411bc63bc04d78ffe14f617e9c726ff518bf3e7a009a8cf25"
+        "efede90f1040ff0c14d453b2b38bf45406dc2d115253ed764d994bc87a9e3319"
     ),
     "route-a-generation": "7faebaf0e777ba12e7d7e1667248436a04e046fd89b1476bde9d7d4720fa00ae",
     "route-a-generation-context": (
@@ -443,7 +449,7 @@ PINNED_OVERLAY_SHA256 = {
     # Decision 453 raised the day caps of this overlay to 40 (route-A tip f0deb25f); the bytes are
     # the route-A line's, unedited by the rename.
     "route-a-measurement": "55469a19cf8107695f111b05ed10cb90d7c9df8b8f0bb9fe563332c92987b432",
-    "merged-concepts": "da6d3e99ae56d2c874e529fdb8e2fb6f954a4d0bb7488f6168ea4813b2de93b0",
+    "merged-concepts": "92ad65f512d69f3b7d7e57864558356714cb5614774966ef9df691d4b88d213a",
 }
 
 
@@ -451,7 +457,15 @@ PINNED_OVERLAY_SHA256 = {
 def test_a_pinned_overlay_file_is_byte_identical_to_the_one_the_run_used(name: str) -> None:
     data = (ROOT / f"configs/overlays/{name}.example.yaml").read_bytes()
     assert b"\r" not in data
-    assert hashlib.sha256(data).hexdigest() == PINNED_OVERLAY_SHA256[name]
+    if name == "merged-concepts":
+        # Approved retirement of the pre-intent client; the archived run pin stays unchanged.
+        assert hashlib.sha256(data).hexdigest() == (
+            "17e3e719ca61433059edffb1385a16d1d9d439ef75806228b9f5c7cc96695b45"
+        )
+        assert yaml.safe_load(data) == {"merged_vlm": {"mode": "on"}}
+        assert hashlib.sha256(data).hexdigest() != PINNED_OVERLAY_SHA256[name]
+    else:
+        assert hashlib.sha256(data).hexdigest() == PINNED_OVERLAY_SHA256[name]
 
 
 def test_the_pinned_overlays_still_spell_claude_api_and_the_loader_resolves_it() -> None:
@@ -466,6 +480,24 @@ def test_the_pinned_overlays_still_spell_claude_api_and_the_loader_resolves_it()
     assert settings.generation_pipeline is not None
     selection = settings.generation_pipeline.retrieval.concept_selection  # type: ignore[union-attr]
     assert selection is not None and selection.provider_id == "claude"
+
+
+def _verifier_only_source_counter(raw: dict[str, Any]) -> None:
+    """Provider-id fixtures make no SAM source count and authorize no new translator role.
+
+    The current base profile's SAM source reader is coupled to its local verifier. Historical
+    cloud-verifier compositions explicitly choose the unverified relative method instead.
+    Production still refuses an incompatible SAM reader; these fixtures do not relax that gate.
+    """
+
+    block = raw.get("count_verification")
+    if (
+        raw["verification"]["provider_id"] != "local"
+        and block is not None
+        and block["relative_count"].get("source_counter") == "sam"
+    ):
+        block["relative_count"] = {"method": "unverified", "source_counter": None}
+        block["sam"] = None
 
 
 def stack_439(names: tuple[str, ...] | None = None, *, window: str | None = None) -> dict[str, Any]:
@@ -483,6 +515,7 @@ def stack_439(names: tuple[str, ...] | None = None, *, window: str | None = None
     )
     if window is not None:
         raw["claude"]["escalation"]["primary_vlm_arm"]["authorizing_decision"] = window
+    _verifier_only_source_counter(raw)
     return raw
 
 
@@ -556,26 +589,26 @@ COMPOSITIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     "linux-h200+arm412": ("linux-h200", ("merged-concepts", "claude-haiku-primary-arm")),
 }
 PRE_R1_DIGESTS = {
-    "dev+bare": "2baba5bf52870d7eba26508339d6f5bcfd475f3df88e7715ac51fef240ec2bf1",
-    "dev+arm412": "d527c286958a7a7ed4e4da49b3d3ee1a360e07cd4e9265143381b11a3719b170",
-    "dev+base439": "feb804cc82fabdcac6235f401fb7088dfe4df7542463785c24e450be0a27a621",
+    "dev+bare": "f56baa2920a2e7ee2be6e23777b9d6a0d8db7967a271c11976124f855ea69159",
+    "dev+arm412": "cb35e7dae007b293d135f00fa2b7d07c5c2059ab4837d3779132dafb6b4e7747",
+    "dev+base439": "9b251b8a06e65e3c060810dd1c4e7b489fb9845099ad61e06a5517af6d556b97",
     # The two 451 compositions are pinned at the route-A tip f0deb25f (legacy ids), where decision
     # 453 had raised the day caps 30 -> 40; the other six are the R0 digests, equal to that tip.
-    "dev+pc_r1": "f20c506e91deb85051d70b07662202b691c8ca68291ad1111e7d41d8df4f9733",
-    "dev+pc_r2": "914f24b36c08df35ac9209dcaf9b5819fc83fa1b2843e37ba7995f473169f4d7",
-    "dev+local": "3e4f521a52dc8e54b48170ac0258ef820de9185cb8f54a6e4aa6d5998a549bfa",
-    "linux-h200+bare": "98073ea66bb34fdcaf782689fb4348a0577abc3eff9d98889b14dd059a9ccd1b",
-    "linux-h200+arm412": "512caf9ea08336d39a87b1077f5072b6fc4109c4b41a1c18c9d9ec3db7a526dc",
+    "dev+pc_r1": "16e00695904bf1de2b8bdfe24b0e8c7661e16457509917287cfc87dcc8488c5f",
+    "dev+pc_r2": "406994d573fa9c97f8cbcd280b346893ea04148ef900ac5042bfbec0747b67a1",
+    "dev+local": "73d37ce11e8739e4fda46054aa1de97b78f4dcdac847951dba771525380c0ce7",
+    "linux-h200+bare": "f415ddc5f117c8e7ad4cffe2f2635232d35b2be7afbe7cd3048299da13ff2654",
+    "linux-h200+arm412": "60f7b828d3b0e1739c73b7c27e85d1fbdc0794d3ee81f1257bb6215f5f614586",
 }
 POST_R1_DIGESTS = {
-    "dev+bare": "5f6568c4dfae52e2e7f8744440d2fa9673ef91e84ea3c383bda3d5c71bab22c7",
-    "dev+arm412": "c699ccab11fae5e39c3f3c0e30cb26132e90b3bb0d62797f22608099164e7f83",
-    "dev+base439": "638553d23dbc37b7b30618c0388339efb8f829586b044ea42939314b66915926",
-    "dev+pc_r1": "c3350e00b504e547ae2c2e4e75cd5ebdf54be0dc67fdb29eb24ca51e5023a602",
-    "dev+pc_r2": "1a4279c4c94ec72681f4de8dcc78eaa7ec193ebd48fc5e328272d3d6188ce974",
-    "dev+local": "18e4ebf0bfa983868a0f0d9484721a321b9eb16df19148285fd45f9a818f53a0",
-    "linux-h200+bare": "5edea809479c2d9b7cf4a29461f13ac594e7935ba8fb297baf8d7db20f13f865",
-    "linux-h200+arm412": "737ee1cd6cf95aa7b7df083d932f4a84959635d3f0ee82eddf8f51c5615a71c2",
+    "dev+bare": "0f235e345e92d480c7c7d4733699b0c9d1751c7681469fe3243a9ea463eb9182",
+    "dev+arm412": "57a0a96626facec656dbc61dd31a84ac0be23102423f629c1591360c4dc2421a",
+    "dev+base439": "badf5e615ad60fac33b9c9fb3fd225f7bf53957afb1ce142f5dbf8a517c20035",
+    "dev+pc_r1": "cc6152ddc39b2046fed1dc3b91bda43558742765b6f836ec80a44a9e3da9fe3c",
+    "dev+pc_r2": "f889f079ab6b69a2c3fd8782bf834d906ecb5c3b81aa38b9547ea901621efbf0",
+    "dev+local": "3a9cd2195209dc9fdedc3d66218f3e0d4e6781a817067536aca4ebf7364d5af0",
+    "linux-h200+bare": "fb62b96cfee9bb6d36427467bcceb98c8a858ea27d76f86bb79c994a91baffab",
+    "linux-h200+arm412": "25e7bf83aeac9e728f0597b81ad0f4bfe9e76dbb68eaf9960aa5e6950436ae8c",
 }
 # MERGE-VLMN (R3-CONFIG-CLEANUP A1 on top of R1): the digests of the merged tree. Each equals the
 # POST_R1 digest plus the ``claude.escalation.primary_vlm_arm.granted_roles`` leaf and nothing else
@@ -692,7 +725,8 @@ POST_R1_DIGESTS = {
 # pc_r2 864d38362..., linux-h200+arm412 aca3a958...; PRE_UNTRUSTED: arm412 7a855f0e..., base439
 # a5d1ed08..., pc_r1 454a933f..., pc_r2 d9554ec9..., linux-h200+arm412 815474b2.... The test sets
 # the cap back to 8192 (``_revert_decision_540``) and every older pin still reproduces (checked).
-MERGED_DIGESTS = {
+# T-LMF-QUEUE: fixture-plan-only delta proved by test_qualification_profile_migration.
+_PRE_TRANSFER_MERGED_DIGESTS = {
     # Decision 566 (T-VL-EMBED): the dense gate ``knowledge.auto_bundle.min_dense_cosine`` 0.75 ->
     # 0.42 moved all eight alone; the test puts 0.75 back with the binding revert below (digests
     # before: dev+bare 176cfa2b..., arm412 66e55f44..., base439 70c479f5..., pc_r1 24f9feec...,
@@ -738,31 +772,66 @@ MERGED_DIGESTS = {
     # values. Dropping ``image_channel``, the engine binding and the 0.42 gate reproduces the batch
     # pins (dev+bare ea5c6f3e..., linux-h200+bare 977e46d9...); dropping the 1A and 1B leaves
     # reproduces the vl-embed pins (99728286..., 0336460f...); the test below drops both groups.
-    "dev+bare": "c6a8cefdf56b7b3621a876f484b56ca0063310c7bb1a7cc83735f39465db58e5",
-    "dev+arm412": "1dd9c17206680998f052f3a776027aa8000ecabace8c983f24b09a86d4eeb420",
-    "dev+base439": "e0d24a4860a1eca2e1aa57095674b4e0079580e70aabc6dab20d55920884d330",
-    "dev+pc_r1": "70ba5899db4784b3f2b108d620417a3d38127e92c7ce34b85a8e150a6d6fc39e",
-    "dev+pc_r2": "160d84ec50cfd30af43a59a1712ee5dc48d1966d0ea12211d4ecbae8fbb96089",
-    "dev+local": "c19b36493163b753217f6019cd71440b05438a5f309e688b9542693f4d576ebd",
+    # T-FOLD-RISKS (decision 562): the required ``requirement_planner.edit_fold_check`` leaf
+    # (``off``, 60 s) moved all eight alone; the test deletes it first (PRE_FOLD_DIGESTS), so every
+    # older pin still reproduces. T-INTEG-1106: test-ui (decision 567) and fold-risks each pinned
+    # their own tree, so the eight values below are recomputed on the combined tree with this
+    # test's own procedure (dev+bare was 0051bbf9... without the fold leaf and f307d16f... on the
+    # fold-risks branch without the hold keys; digest table in tasks/R3_INTEG_1106_TASK.md).
+    "dev+bare": "1b4b0dcd490bfaed4e3ad8b39d56f66971de9d60fe44ddaeed42975c1de15173",
+    "dev+arm412": "191e70deb2e06138f7446c43602acb48795e88bb79b7bdbffc70e70b23d7efcb",
+    "dev+base439": "a8e146258aa6b07e9b5e593a392cb6b1eaf2fd7c815c6a5cb06d5bf524cef0b3",
+    "dev+pc_r1": "7145d953305d625d23ebbd9be4620c0e920f6be410cee99f35e579a531ffaf42",
+    "dev+pc_r2": "e4ce50fb0806919e903c76e11218ac4267796f254635df7eeda9e51a61b64ed5",
+    "dev+local": "e71b6c1484ef0259015bfa63e5bee19cfb9ac8fde1481d1770b82bbb41fb4b9c",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): the H200 VLM is Qwen3.8-27B with
     # scope trust_all, on top of T-CFG, T-PLACE and E1; the pins before were linux-h200+bare
     # 4ce0fe75... and linux-h200+arm412 f345befb.... The test reverts the 27B selection
     # (_revert_h200_27b_selection) and still reproduces POST_R1_DIGESTS.
-    "linux-h200+bare": "117d33e4b58c386485880b376b32de514aafadad8a5ed1b3e90ff643ccc35428",
-    "linux-h200+arm412": "203b4845fd9af25f4490ebe77aec3dfad77a8edf1926140eb1892b662aa45df7",
+    "linux-h200+bare": "8402cee9ce5b22b14b3549fdf887758568bbb19954fa49400c2c9dde79a36326",
+    "linux-h200+arm412": "1e96838d76a4ec661353e51c2733592415cae904c53ddce362712efacff6d3de",
+}
+# T-FOLD-RISKS (decision 562): the MERGED_DIGESTS before the required ``requirement_planner.
+# edit_fold_check`` leaf, which moved all eight alone; the test deletes the leaf first and the
+# stripped payload reproduces these (the digests of the tree before the fold-risks merge).
+PRE_FOLD_DIGESTS = {
+    "dev+bare": "d7c47ec2245db5755e513490369ee81d1f4815f87dae482dbeb1107c9a52d39c",
+    "dev+arm412": "5e6e8d7dd9a0c58c32f1a37bf44cf47fd0183ae6471648446ff972b63d26cb39",
+    "dev+base439": "ed7bf5d5d60ce163f3b3b917713a771e03410cd3e24612735eb143180386808a",
+    "dev+pc_r1": "efe637ba585349f29c506f5e6e163c46087909a11bb7b50a6a46e07a3db70905",
+    "dev+pc_r2": "c908e0fd88a507c1a78380e1457af9d8f1bb36ac65f1a278bc96c334147801e9",
+    "dev+local": "35f8a7c8fc14c67c62319a862c3be2543556d92edc73b6424849cc46cfe22e7e",
+    "linux-h200+bare": "5ffa9dc4d7559026da9372e868d6e004948037d87cb40beb396e3e1ac27935f5",
+    "linux-h200+arm412": "c86e513101f14759f2a2ff61febed3f69537b8af60a54db2f43cfef8b35e82e0",
+}
+# Decision 567 (R-267): the MERGED_DIGESTS before the three required
+# ``generation_pipeline.admission.prompt_text_hold_*`` keys, which moved all eight alone; the
+# test deletes the keys first and the stripped payload reproduces these.
+PRE_PROMPT_TEXT_HOLD_DIGESTS = {
+    "dev+bare": "48454440424aca85efa4db94542574a673f78ac7f625acdf25a7ddadff195f9c",
+    "dev+arm412": "3ba7396ce467976d8ab0b6a573b4cfeab0975d08bca49c2d17c446f807c7f1d8",
+    "dev+base439": "9ed00feca700d9049fa59f87aa9d6df6dff6208c69389b19c33447d82bb735ec",
+    "dev+pc_r1": "f5b8df82b9a19af2945589907126919d8ab11e18614221937217a28a52bafbd9",
+    "dev+pc_r2": "84b82679d1f42d42715f2ea8830a83104aa0b767c584b3a81c41aeba88290c6d",
+    "dev+local": "5a6714a94ed81379039afa4ab68e3c29935ea83c792ec8bbd1c4abb7acccca97",
+    "linux-h200+bare": "ec3cccc8653ed54a445b2ee2dfefd577504f8b412fec51a47d2e3d822f8fbfd3",
+    "linux-h200+arm412": "fd15039edd7a79d8a410a4b394083c6c6db28bf252e9db0da7bf0a77ce7e4316",
 }
 # The digests before the untrusted-ledger block (T-RETRIEVAL-UNTRUSTED), per composition; since
 # decision 540 they still carry the per-role inference table (the test reverts it afterwards).
 PRE_UNTRUSTED_DIGESTS = {
-    "dev+bare": "799b097be0afec0e5fa1b541a8eef1cd8a298429d3febe7bae12627c6d6d20be",
-    "dev+arm412": "0eaf518f9d61d5e5b1bb625cb9104550900e89c246ccc62eafa147bde5f1b2d7",
-    "dev+base439": "6213d9e55b4199008cef61fe37760d01f7d470693a676e3bb75177734882169a",
-    "dev+pc_r1": "e162b67ef354d768ca28c296b756b2393d016700f250d6af6639c61abf9d4518",
-    "dev+pc_r2": "e49b688692c7d990e7020ee6ca87fbb72f80f3030a2fdda25232a6b8c69b4295",
-    "dev+local": "dab43398a46b117984cd540b581d4642aa8248d74be0b7d338ec9b4628dbf036",
-    "linux-h200+bare": "da8acb08d65e4dd46b1da879ebc7a08addd44a54578e5675617ddc76ee307daa",
-    "linux-h200+arm412": "12dc880080c6f29e32624520bde6cb7afa943965165f83b57e093b69bdfabb3f",
+    "dev+bare": "ff9df40e549f9999282bf751ac9e80e692485e6b1dbb26ea112cc80c10072e48",
+    "dev+arm412": "1b00b411fb3055be362f7fb307536cad7fde7d0a506282fcdc4cc04180a05ef5",
+    "dev+base439": "979ad86737d3bbc7d64d8853b6b63d45669f22a5ca1daeeaead50a4d4b94a956",
+    "dev+pc_r1": "c6201482f118bd237476ceeced23aa91299da69cccc1096570c4faee308e59cb",
+    "dev+pc_r2": "a0bef1509eacd49c19d5d8853a5be47493ab035d7c9ae3f0fe5e0a71576c46c3",
+    "dev+local": "3151b20e22359a431ae46f5a905e3425e368e06b053766adf100c9193ee0f52c",
+    "linux-h200+bare": "1bab16e0372d0529394859ecff3b05f28a154312fb85eedafb044ea14917114b",
+    "linux-h200+arm412": "a34ea20d3f582bd326a189acf56870f17e27c5ade9947d0a40baa9d43aad422c",
 }
+
+
+_HOLD_KEYS = ("prompt_text_hold_entries", "prompt_text_hold_bytes", "prompt_text_hold_seconds")
 
 
 def _revert_decision_540(payload: dict[str, Any]) -> None:
@@ -797,20 +866,34 @@ def _revert_decision_540(payload: dict[str, Any]) -> None:
 PIPELINE_OFF = ("dev+bare", "dev+arm412", "linux-h200+bare", "linux-h200+arm412")
 
 
+_DECLARED_PRE_A1_MERGED_DIGESTS = {
+    "dev+bare": "c8f1d4ee810dd5845b283539fd02d9fcf8228d4d2d638abf907ee01888a405ae",
+    "dev+arm412": "2611e4ba1b26b8a97433dc797572d77b1686f0872004e3aaf1494ec392ec358e",
+    "dev+base439": "d714b37573456d6b05f29849d7ee3c09d44c238fb1ec5b0d80cfe2fe1dee1df5",
+    "dev+pc_r1": "c2e9c1374489316ce2c25992168ad7d32ecd533d1d5e0e59b1104d2aa9f344d3",
+    "dev+pc_r2": "542d94d24ce60e9e2e1342c2af2764053c229d25aca56e2284f907356f4a7620",
+    "dev+local": "43f00e03380d1fdc8b974210e0b8627c42e2b85ca9cd8217813c6cf5578653ac",
+    "linux-h200+bare": "53490dc2b3ed079b0ec19afb1da9be465d84325ab1288d4e3ce49aa464820a13",
+    "linux-h200+arm412": "07c48e8510dd7f754c9df7459db8b01bca5ccb2646d95857759960130f69be27",
+}
+
+_A1_COMPOSITION_IDENTITIES = json.loads(
+    (ROOT / "tests/fixtures/audit_a1_profile_identity.json").read_text(encoding="utf-8")
+)["compositions"]
+MERGED_DIGESTS = {key: row["current"] for key, row in _A1_COMPOSITION_IDENTITIES.items()}
+
+
 def composition(key: str) -> RuntimeSettings:
     profile, names = COMPOSITIONS[key]
     raw = yaml.safe_load((ROOT / f"configs/{profile}.yaml").read_text(encoding="utf-8"))
     for name in names:
         raw = merged(raw, overlay_raw(name))
-        if name == "merged-concepts" and profile == "linux-h200":
-            # The concepts overlay carries the 8 GB retrieval deadline; the H200 profile's
-            # planning deadline is tighter (as in test_claude_arm_config).
-            raw["merged_vlm"]["concepts"]["retrieval_seconds"] = 20.0
     if key not in PIPELINE_OFF:
         raw["generation_pipeline"]["enabled"] = True
         raw["generation_pipeline"]["generators"]["flux2-klein"]["client"]["request"]["mode"] = (
             "qualification"
         )
+    _verifier_only_source_counter(raw)
     return RuntimeSettings.model_validate(raw)
 
 
@@ -860,10 +943,35 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     key: str,
 ) -> None:
     settings = composition(key)
-    assert runtime_config_sha256(SimpleNamespace(settings=settings)) == MERGED_DIGESTS[key]
+    # Decision 638: MERGED_DIGESTS pin the A1 (eba0ce82) tree; the listed moves alone rebuild
+    # that tree's payload from the current one, whose identity is the row's ``new``.
+    assert runtime_config_sha256(SimpleNamespace(settings=settings)) == repin_row("a1", key)["new"]
+    branch = pre_638(runtime_settings_identity_payload(settings), "a1", key)
+    assert canonical_sha256(branch) == MERGED_DIGESTS[key]
+    restored = retired_a1_payload(branch)
+    assert canonical_sha256(restored) == _A1_COMPOSITION_IDENTITIES[key]["baseline_serialization"]
+    assert (
+        _DECLARED_PRE_A1_MERGED_DIGESTS[key] == (_A1_COMPOSITION_IDENTITIES[key]["declared_pre_a1"])
+    )
+    prior = without_store_transfer_reader(restored)
+    assert canonical_sha256(prior) == _PRE_TRANSFER_MERGED_DIGESTS[key]
 
     # MERGE-VLMN: the config-cleanup A1 grant leaf is the only key on top of the R1 digests.
-    payload = runtime_settings_identity_payload(settings)
+    payload = without_fixture_plan(retired_a1_payload(branch))
+    # T-FOLD-RISKS (decision 562): the fold check (off) is the very last leaf; deleting it
+    # reproduces the pins of the tree before the fold-risks merge.
+    planner = payload.get("requirement_planner")
+    if planner is not None:
+        assert planner["edit_fold_check"]["mode"] == "off"
+        del planner["edit_fold_check"]
+    assert canonical_sha256(payload) == PRE_FOLD_DIGESTS[key]
+    # Decision 567 (R-267): the three required ``admission.prompt_text_hold_*`` keys (32,
+    # 4194304, 3600.0) are the last keys; deleting them reproduces the pins before them.
+    admission = payload["generation_pipeline"]["admission"]
+    assert [admission[key_] for key_ in _HOLD_KEYS] == [32, 4_194_304, 3_600.0]
+    for key_ in _HOLD_KEYS:
+        del admission[key_]
+    assert canonical_sha256(payload) == PRE_PROMPT_TEXT_HOLD_DIGESTS[key]
     # T-VLM-GAPS-1B (decision 555 part 1B): the required ``reference_verification.
     # max_calls_per_job`` (null) and the ``sam_concept`` row of the Claude inference table are the
     # last keys; deleting both reproduces the pins before them.
@@ -895,7 +1003,6 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     revert_vl_binding_payload(payload)
     # T-SCHEMA-DIAG (decision 551): the required planner capture leaf (off, a ``runs/`` directory)
     # is the last key of every composition that has a planner.
-    planner = payload.get("requirement_planner")
     if planner is not None:
         # T-AUDIT-NEUTRAL (decision 555): the audit provider (local) and the audit capture leaf
         # (off) are the last keys; deleting both reproduces the pins of decision 551.

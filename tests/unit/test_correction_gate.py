@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -70,7 +71,7 @@ CONFIG_SHA = "c" * 64
 
 
 class UnusedQwenProvider:
-    """Structured tag planning must not call a model provider."""
+    """Labelled planner double: the fixture's model declares the cat obligation."""
 
     descriptor = PlannerProviderDescriptor(
         provider_id="qwen-requirement-planner",
@@ -78,10 +79,27 @@ class UnusedQwenProvider:
         model_id="qwen35-2b",
         deployment_mode=PlannerDeploymentMode.MANAGED_LOCAL,
         production_eligible=True,
+        structured_repair=False,
+        cloud_first=False,
+        local_runtime=True,
     )
 
     async def complete(self, **_kwargs: object) -> PlannerProviderCompletion:
-        raise AssertionError("structured planning should not call Qwen")
+        content = json.dumps(
+            {
+                "contract_version": "3",
+                "coverage_complete": True,
+                "requirements": [
+                    {"segment": 0, "kind": "entity", "excerpt": "cat", "atomic": True}
+                ],
+            }
+        )
+        return PlannerProviderCompletion(
+            provider_id=self.descriptor.provider_id,
+            model_id=self.descriptor.model_id,
+            content=content,
+            sha256=hashlib.sha256(content.encode()).hexdigest(),
+        )
 
 
 class ScriptedAuditor:
@@ -216,7 +234,6 @@ class IncompletePlanner(RequirementPlannerService):
                 raw_content="A cat with uncertain details",
                 declared_format=PromptFormat.NATURAL_LANGUAGE,
             ),
-            max_atomic_excerpt_units=4,
         )
         ledger = RequirementLedger.model_validate(
             {
@@ -248,7 +265,6 @@ class MismatchedLedgerPlanner(RequirementPlannerService):
                 raw_content="entity:dog",
                 declared_format=PromptFormat.TAGS,
             ),
-            max_atomic_excerpt_units=4,
         )
         return RequirementPlanningResult(
             ledger=ledger,
@@ -259,9 +275,9 @@ class MismatchedLedgerPlanner(RequirementPlannerService):
 
 class UntrustedCoveragePlanner(RequirementPlannerService):
     async def plan(self, invocation: RequirementPlanningInvocation) -> RequirementPlanningResult:
-        ledger = build_structured_requirement_ledger(
-            invocation.original_prompt, max_atomic_excerpt_units=4
-        ).model_copy(update={"coverage_verdict": CoverageVerdict.NEEDS_REVIEW})
+        ledger = build_structured_requirement_ledger(invocation.original_prompt).model_copy(
+            update={"coverage_verdict": CoverageVerdict.NEEDS_REVIEW}
+        )
         return RequirementPlanningResult(
             ledger=ledger, decision=PlannerServiceDecision.COMPLETE, fallback_used=False
         )
@@ -344,16 +360,32 @@ def _gate_invocation(tmp_path: Path) -> CorrectionGateInvocation:
 def _coordinator(auditor: ScriptedAuditor) -> RequirementAuditCoordinator:
     return RequirementAuditCoordinator(
         planner=make_requirement_planner_service(
-            min_blocking_uncovered_run_units=1,
-            max_uncovered_unit_fraction=0.34,
             include_source_image=False,
-            max_atomic_excerpt_units=4,
             qwen=UnusedQwenProvider(),
             primary_repair_attempts=0,
             max_attempts=4,
         ),
         auditor=auditor,
     )
+
+
+@pytest.mark.asyncio
+async def test_spent_transfer_window_refuses_edit_before_planning(tmp_path, monkeypatch) -> None:
+    from image_correction.best_effort_edit import planning_trigger
+    from image_correction.claude_call_ledger import StoreTransferWindowError
+
+    def spent_window_double() -> None:
+        raise StoreTransferWindowError("store_transfer_window_spent")
+
+    auditor = ScriptedAuditor(mode="no_op")
+    coordinator = _coordinator(auditor)
+    monkeypatch.setattr(coordinator, "_transfer_window_check", spent_window_double)
+    outcome = await coordinator.run(_gate_invocation(tmp_path))
+    assert outcome.status is PreEditorStatus.NEEDS_REVIEW
+    assert outcome.reason_codes == ("store_transfer_window_spent",)
+    assert planning_trigger(outcome.reason_codes) is None
+    assert outcome.review_bundle is None
+    assert auditor.calls == 0
 
 
 @pytest.mark.asyncio
@@ -375,9 +407,6 @@ async def test_structurally_complete_untrusted_coverage_blocks_no_op(tmp_path: P
             UntrustedCoveragePlanner,
             qwen=UnusedQwenProvider(),
             include_source_image=False,
-            max_atomic_excerpt_units=4,
-            min_blocking_uncovered_run_units=1,
-            max_uncovered_unit_fraction=0.34,
             primary_repair_attempts=0,
             max_attempts=4,
         ),
@@ -441,9 +470,6 @@ async def test_incomplete_planner_and_audit_failure_fail_closed(tmp_path: Path) 
             IncompletePlanner,
             qwen=UnusedQwenProvider(),
             include_source_image=False,
-            max_atomic_excerpt_units=4,
-            min_blocking_uncovered_run_units=1,
-            max_uncovered_unit_fraction=0.34,
             primary_repair_attempts=0,
             max_attempts=4,
         ),
@@ -484,9 +510,6 @@ async def test_mismatched_complete_ledger_is_rejected_before_audit(tmp_path: Pat
             MismatchedLedgerPlanner,
             qwen=UnusedQwenProvider(),
             include_source_image=False,
-            max_atomic_excerpt_units=4,
-            min_blocking_uncovered_run_units=1,
-            max_uncovered_unit_fraction=0.34,
             primary_repair_attempts=0,
             max_attempts=4,
         ),
@@ -578,6 +601,7 @@ def _reviewed_request(bundle) -> SupportAssemblyRequest:  # type: ignore[no-unty
         expected_sam_provenance=None,
         max_image_pixels=64,
         sam_timeout_seconds=120.0,
+        sam_max_candidates=32,
     )
 
 
@@ -630,7 +654,6 @@ async def test_forged_bundle_ledger_reconciliation_or_policy_cannot_reach_compos
             raw_content="entity:dog",
             declared_format=PromptFormat.TAGS,
         ),
-        max_atomic_excerpt_units=4,
     )
     with pytest.raises(ValueError, match="ledger hash"):
         gate.compose(
@@ -712,9 +735,6 @@ async def test_gate_maps_unexpected_planner_and_auditor_failures_to_review(
             FailingPlanner,
             qwen=UnusedQwenProvider(),
             include_source_image=False,
-            max_atomic_excerpt_units=4,
-            min_blocking_uncovered_run_units=1,
-            max_uncovered_unit_fraction=0.34,
             primary_repair_attempts=0,
             max_attempts=4,
         ),
@@ -722,10 +742,7 @@ async def test_gate_maps_unexpected_planner_and_auditor_failures_to_review(
     )
     audit_failure = RequirementAuditCoordinator(
         planner=make_requirement_planner_service(
-            min_blocking_uncovered_run_units=1,
-            max_uncovered_unit_fraction=0.34,
             include_source_image=False,
-            max_atomic_excerpt_units=4,
             qwen=UnusedQwenProvider(),
             primary_repair_attempts=0,
             max_attempts=4,
@@ -850,10 +867,7 @@ def test_gate_type_guards_reject_non_contract_objects() -> None:
     with pytest.raises(TypeError, match="auditor"):
         RequirementAuditCoordinator(
             planner=make_requirement_planner_service(
-                min_blocking_uncovered_run_units=1,
-                max_uncovered_unit_fraction=0.34,
                 include_source_image=False,
-                max_atomic_excerpt_units=4,
                 qwen=UnusedQwenProvider(),
                 primary_repair_attempts=0,
                 max_attempts=4,
@@ -893,9 +907,7 @@ def test_gate_invocation_rejects_invalid_types_and_audit_ownership(tmp_path: Pat
             audit=replace(invocation.audit, request=other_request),
         )
 
-    ledger = build_structured_requirement_ledger(
-        invocation.planning.original_prompt, max_atomic_excerpt_units=4
-    )
+    ledger = build_structured_requirement_ledger(invocation.planning.original_prompt)
     with pytest.raises(ValueError, match="owns the audit requirement ledger"):
         CorrectionGateInvocation(
             request=invocation.request,

@@ -49,6 +49,7 @@ from image_correction.local_editor import EditorWorkItem, LocalEditorError
 from image_correction.qwen21_editor import Qwen21ReferenceEditBackend
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
 from tests.config_factories import gguf_package_identity, safetensors_package_identity
+from tests.support.qualification import TEST_QUALIFICATION
 
 
 @pytest.fixture(autouse=True)
@@ -419,7 +420,7 @@ def test_base_service_and_route_binding_contract(
     assert base.rejection.code == "prompt_too_long"
     assert base.rejection.child_spawned is False
     assert [case.name for case in base.cases] == ["instruction"]
-    assert base.cases[0].mean_absolute_error > q._EDIT_MAE_FLOOR
+    assert base.cases[0].mean_absolute_error > TEST_QUALIFICATION.edit_region_min_mae
     assert base.cases[0].peak_process_tree_rss_bytes == 1_000_000
     assert (base.source_width, base.source_height) == _profile_size(qwen_resolved)
     assert base.use_kv_cache is False and base.condition_resolution == 1024
@@ -842,6 +843,7 @@ def _write_http_report(
         process_tree_reaped=True,
         resource_returned=True,
         teardown_complete=True,
+        qualification=TEST_QUALIFICATION,
     )
     path = output / q.HTTP_REPORT
     path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
@@ -886,7 +888,9 @@ def test_prompt_rejection_proof_requires_a_pre_compute_token_rejection(
     project_tmp: Path, qwen_resolved: Any
 ) -> None:
     local = qwen_resolved.settings.editor.local
-    capabilities = q._base_capabilities(QWEN_IDENTITY, "c" * 64, 0, False)
+    capabilities = q._base_capabilities(
+        QWEN_IDENTITY, "c" * 64, 0, False, reference_manifest_required=True
+    )
     source = _png((40, 80, 120))
     size = ImageSize(width=1024, height=1024)
     adapter = FakeAdapter(project_tmp)
@@ -932,10 +936,17 @@ def test_resource_sampler_ends_on_its_deadline(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_request_builder_and_capabilities_are_maskless() -> None:
-    capabilities = q._base_capabilities(QWEN_IDENTITY, "a" * 64, 2, True)
+    capabilities = q._base_capabilities(
+        QWEN_IDENTITY, "a" * 64, 2, True, reference_manifest_required=True
+    )
     assert capabilities.max_reference_images == 2
     assert capabilities.reference_support.value == "multiple"
-    assert q._base_capabilities(QWEN_IDENTITY, "a" * 64, 2, False).max_reference_images == 0
+    assert (
+        q._base_capabilities(
+            QWEN_IDENTITY, "a" * 64, 2, False, reference_manifest_required=True
+        ).max_reference_images
+        == 0
+    )
     reference = _png((0, 0, 200), size=64)
     request = q.qwen21_request(
         "qwen-ref",
@@ -957,7 +968,7 @@ def test_request_builder_and_capabilities_are_maskless() -> None:
         "qwen-plain",
         _png((1, 2, 3), size=64),
         ImageSize(width=64, height=64),
-        q._base_capabilities(QWEN_IDENTITY, "a" * 64, 0, False),
+        q._base_capabilities(QWEN_IDENTITY, "a" * 64, 0, False, reference_manifest_required=True),
         prompt="Paint it.",
         seed=0,
         requirement_texts=("First.", "Second."),
@@ -1072,7 +1083,9 @@ def test_position_budgets_counts_with_the_real_admission_backend(
         reference_soft_limit=2,
         max_total_reference_pixels=2 * 64 * 32,
     )
-    capabilities = q._base_capabilities(QWEN_IDENTITY, "a" * 64, 2, True)
+    capabilities = q._base_capabilities(
+        QWEN_IDENTITY, "a" * 64, 2, True, reference_manifest_required=True
+    )
     source = _png((1, 2, 3), size=64)
     plain = q.qwen21_request(
         "qwen-plain",
@@ -1332,7 +1345,9 @@ def _capability_client(
 def test_wrong_capability_probe_requires_a_pre_admission_422(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    capabilities = q._base_capabilities(QWEN_IDENTITY, "c" * 64, 0, False)
+    capabilities = q._base_capabilities(
+        QWEN_IDENTITY, "c" * 64, 0, False, reference_manifest_required=True
+    )
     request = q.qwen21_request(
         "qwen-http-a",
         _png((40, 80, 120), size=256),
@@ -1362,7 +1377,15 @@ def test_gpu_and_process_helpers_fail_closed(monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr(q, "_gpu_memory_snapshot", _gpu)
     baseline = q._gpu_sample(0)
-    assert q._await_gpu_return_seconds(0, baseline, 0.0) == baseline
+    assert (
+        q._await_gpu_return_seconds(
+            0,
+            baseline,
+            0.0,
+            qualification=TEST_QUALIFICATION,
+        )
+        == baseline
+    )
 
     class OwnedAdapter(q.EditorProcessAdapter):
         def __init__(self) -> None:
@@ -1479,7 +1502,8 @@ def test_qualification_environment_scopes_temp_and_caches(
     serviceless = SimpleNamespace(
         project_paths=qwen_resolved.project_paths,
         settings=SimpleNamespace(
-            editor=SimpleNamespace(local_for_route=lambda _route: SimpleNamespace(service=None))
+            editor=SimpleNamespace(local_for_route=lambda _route: SimpleNamespace(service=None)),
+            qualification=TEST_QUALIFICATION,
         ),
     )
     with (

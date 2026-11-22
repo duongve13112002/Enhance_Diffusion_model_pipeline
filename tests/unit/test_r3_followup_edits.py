@@ -511,6 +511,7 @@ class _Driver:
             raise self.E2EError(self.gate_refusal)
 
     async def run_live(self, **kwargs: Any) -> tuple[int, dict[str, Any]]:
+        assert kwargs["gpu_probe_timeout_seconds"] == 23.5
         plan_path = kwargs["plan_path"]
         self.plans.append(plan_path)
         document = json.loads((self.root / plan_path).read_text(encoding="utf-8"))
@@ -538,6 +539,8 @@ def _run(
                 str(tmp_path),
                 "--config",
                 "configs/x.yaml",
+                "--gpu-probe-timeout-seconds",
+                "23.5",
                 "--plan",
                 f"configs/{_REGISTERED}",
                 "--generation-run",
@@ -623,6 +626,8 @@ def test_the_runner_needs_confirm_live(tmp_path: Path, capsys: pytest.CaptureFix
             str(tmp_path),
             "--config",
             "configs/x.yaml",
+            "--gpu-probe-timeout-seconds",
+            "23.5",
             "--plan",
             f"configs/{_REGISTERED}",
             "--generation-run",

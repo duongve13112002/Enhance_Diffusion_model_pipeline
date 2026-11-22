@@ -323,7 +323,8 @@ from image_correction.correction_jobs import (
     CorrectionJobStore, CorrectionStoreLimits, AutoReferencePurgeError)
 store = CorrectionJobStore(
     Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), CorrectionStoreLimits(
-        busy_timeout_ms=500, max_transaction_records=3, max_recovery_jobs=10, retention_seconds=60))
+        busy_timeout_ms=500, handoff_max_attempts=3, handoff_retry_backoff_seconds=0.05,
+        max_transaction_records=3, max_recovery_jobs=10, retention_seconds=60))
 try:
     store.purge_auto_reference_images('job-1', reason='rights_revoked')
 except AutoReferencePurgeError:

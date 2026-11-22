@@ -1,0 +1,1070 @@
+"""R-267: the R3 test UI app and its run manager over a labelled in-memory backend.
+
+The backend is a test double that writes the files a driver run would; no model, service, socket
+or credential is involved. The guards, the three flows, the concurrency cap, cancellation,
+shutdown and the paid gate are exercised through the real ASGI app.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import io
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import yaml
+from PIL import Image
+
+from image_correction.test_ui.app import CSRF_HEADER, create_app
+from image_correction.test_ui.labels import LabelStore
+from image_correction.test_ui.paid_gate import PaidGate, WindowReading
+from image_correction.test_ui.prompt_texts import PromptTextStore
+from image_correction.test_ui.runs import (
+    CASE_ID,
+    FlowBackend,
+    ProfileStatus,
+    RunManager,
+    RunRefusedError,
+    SourceRef,
+    StageOutcome,
+)
+from image_correction.test_ui.settings import ProfileSettings, UiSettings
+
+ROOT = Path(__file__).resolve().parents[2]
+TOKEN = "test-csrf-token"
+ORIGIN = "http://127.0.0.1:8765"
+GOOD = {"Origin": ORIGIN, CSRF_HEADER: TOKEN, "Content-Type": "application/json"}
+
+
+def png(width: int = 4, height: int = 3, shade: int = 30) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height), (10, 20, shade)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def settings_with(**updates: Any) -> UiSettings:
+    raw = yaml.safe_load((ROOT / "configs/evaluation/r3-test-ui.example.yaml").read_text("utf-8"))
+    return UiSettings.model_validate(raw | updates)
+
+
+def granted(settings: UiSettings, decision: str | None = "ui-1") -> UiSettings:
+    profiles = [item.model_dump() for item in settings.profiles]
+    profiles[1]["paid"]["window_decision"] = decision
+    return UiSettings.model_validate(settings.model_dump() | {"profiles": profiles})
+
+
+class FakeBackend:
+    """Writes what a driver run would (terminal row, final image) and reports the outcome."""
+
+    def __init__(self, project: Path, runs_dir: Path) -> None:
+        self.project, self.runs_dir = project, runs_dir
+        self.calls: list[tuple[str, str, str]] = []
+        self.sources: list[SourceRef] = []
+        self.gate: asyncio.Event | None = None
+        self.passed = True
+        self.image = png(shade=77)
+        self.final_path_override: str | None = None
+        self.cancelled: list[str] = []
+        self.cancel_all_calls = 0
+        self.closed = False
+        self.status = ProfileStatus(None, frozenset())
+
+    def profile_status(self, profile: ProfileSettings) -> ProfileStatus:
+        return self.status
+
+    async def _write(self, run_id: str, case_id: str) -> StageOutcome:
+        case = self.runs_dir / run_id / case_id
+        case.mkdir(parents=True)
+        (case / "terminal.json").write_text(
+            json.dumps({"status": "ok", "deliverable_file": "final.png"}), encoding="utf-8"
+        )
+        (case / "final.png").write_bytes(self.image)
+        (case / "details.json").write_text(json.dumps({"verdict": None}), encoding="utf-8")
+        relative = (case / "final.png").relative_to(self.project).as_posix()
+        return StageOutcome(
+            run_id,
+            0,
+            self.passed,
+            self.final_path_override or relative,
+            hashlib.sha256(self.image).hexdigest(),
+        )
+
+    async def generate(
+        self, profile: ProfileSettings, *, run_id: str, case_id: str, prompt: str
+    ) -> StageOutcome:
+        self.calls.append(("generate", run_id, prompt))
+        await self._wait(run_id)
+        return await self._write(run_id, case_id)
+
+    async def edit(
+        self,
+        profile: ProfileSettings,
+        *,
+        run_id: str,
+        case_id: str,
+        prompt: str,
+        source: SourceRef,
+    ) -> StageOutcome:
+        self.calls.append(("edit", run_id, prompt))
+        self.sources.append(source)
+        await self._wait(run_id)
+        return await self._write(run_id, case_id)
+
+    async def _wait(self, run_id: str) -> None:
+        if self.gate is None:
+            return
+        try:
+            await self.gate.wait()
+        except asyncio.CancelledError:
+            self.cancelled.append(run_id)
+            raise
+
+    async def cancel_all(self) -> None:
+        self.cancel_all_calls += 1
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class Served:
+    def __init__(self, client: httpx.AsyncClient, manager: RunManager, backend: FakeBackend):
+        self.client, self.manager, self.backend = client, manager, backend
+
+    async def post(self, path: str, body: dict[str, Any], **headers: str) -> httpx.Response:
+        return await self.client.post(path, content=json.dumps(body), headers=GOOD | headers)
+
+    async def start(self, **body: Any) -> httpx.Response:
+        payload = {"flow": "generation", "profile_id": "local-8gb", "prompt": "a red cup"} | body
+        return await self.post("/api/runs", payload)
+
+    async def generate_edit(self, **body: Any) -> httpx.Response:
+        return await self.start(**({"flow": "generate_edit", "edit_prompt": "more"} | body))
+
+    async def finish(self, run_id: str, *, timeout: float = 5.0) -> dict[str, Any]:
+        async with asyncio.timeout(timeout):
+            while True:
+                view = (await self.client.get(f"/api/runs/{run_id}")).json()
+                if view["state"] != "running":
+                    return view
+                await asyncio.sleep(0.01)
+
+
+@asynccontextmanager
+async def served(
+    tmp_path: Path,
+    settings: UiSettings | None = None,
+    window: WindowReading | None = None,
+    **updates: Any,
+) -> AsyncIterator[Served]:
+    ui = settings or settings_with(**updates)
+    root = tmp_path / ui.runs_subdir
+    root.mkdir(parents=True)
+    backend = FakeBackend(tmp_path, root / "runs")
+    gate = PaidGate(lambda _paid: window, lifetime_seconds=ui.confirm_token_lifetime_seconds)
+    (root / "runs").mkdir(exist_ok=True)
+    manager = RunManager(ui, backend, gate, project_root=tmp_path, root=root)
+    labels = LabelStore(root / "labels", root / "runs", max_note_characters=ui.max_note_characters)
+    app = create_app(ui, manager, gate, labels, token=TOKEN)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8765"
+        ) as client,
+    ):
+        yield Served(client, manager, backend)
+
+
+# --- guards ------------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_index_carries_a_nonce_csp_and_the_csrf_token(tmp_path: Path) -> None:
+    async with served(tmp_path) as ui:
+        response = await ui.client.get("/")
+        assert response.status_code == 200
+        assert TOKEN in response.text and "{{" not in response.text
+        policy = response.headers["content-security-policy"]
+        nonce = policy.split("script-src 'nonce-")[1].split("'")[0]
+        assert f'nonce="{nonce}"' in response.text
+        assert "default-src 'none'" in policy and "frame-ancestors 'none'" in policy
+        assert response.headers["cache-control"] == "no-store"
+        # The token is shown on the page only, never in an API reply.
+        assert TOKEN not in (await ui.client.get("/api/profiles")).text
+
+
+@pytest.mark.asyncio
+async def test_a_foreign_host_is_refused_whatever_the_method(tmp_path: Path) -> None:
+    async with served(tmp_path) as ui:
+        for host in ("evil.example.test", "127.0.0.1:1", "127.0.0.1", ""):
+            for method in ("GET", "POST"):
+                response = await ui.client.request(
+                    method, "/api/profiles", headers=GOOD | {"host": host}
+                )
+                assert (response.status_code, response.json()) == (421, {"error": "host_refused"})
+
+
+@pytest.mark.asyncio
+async def test_a_state_changing_request_needs_origin_token_and_json(tmp_path: Path) -> None:
+    async with served(tmp_path) as ui:
+        body = json.dumps({"flow": "generation", "profile_id": "local-8gb", "prompt": "x"})
+        cases = [
+            ({"Origin": "http://evil.example.test"}, 403, "origin_refused"),
+            ({"Origin": ""}, 403, "origin_refused"),
+            ({CSRF_HEADER: "wrong"}, 403, "csrf_refused"),
+            ({CSRF_HEADER: ""}, 403, "csrf_refused"),
+            ({"Content-Type": "text/plain"}, 415, "content_type_refused"),
+            ({"Content-Type": "application/x-www-form-urlencoded"}, 415, "content_type_refused"),
+        ]
+        for override, status, code in cases:
+            response = await ui.client.post("/api/runs", content=body, headers=GOOD | override)
+            assert (response.status_code, response.json()["error"]) == (status, code)
+        missing = {k: v for k, v in GOOD.items() if k != "Origin"}
+        assert (await ui.client.post("/api/runs", content=body, headers=missing)).status_code == 403
+        no_token = {k: v for k, v in GOOD.items() if k != CSRF_HEADER}
+        assert (
+            await ui.client.post("/api/runs", content=body, headers=no_token)
+        ).status_code == 403
+        assert ui.backend.calls == []
+
+
+@pytest.mark.asyncio
+async def test_cross_site_fetch_metadata_is_refused_even_for_a_read(tmp_path: Path) -> None:
+    async with served(tmp_path) as ui:
+        for site in ("cross-site", "same-site"):
+            response = await ui.client.get("/api/profiles", headers={"Sec-Fetch-Site": site})
+            assert response.status_code == 403
+        for site in ("same-origin", "none"):
+            ok = await ui.client.get("/api/profiles", headers={"Sec-Fetch-Site": site})
+            assert ok.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_there_is_no_docs_cors_or_options_surface(tmp_path: Path) -> None:
+    async with served(tmp_path) as ui:
+        for path in ("/docs", "/redoc", "/openapi.json", "/api"):
+            assert (await ui.client.get(path)).status_code == 404
+        preflight = await ui.client.options(
+            "/api/runs",
+            headers={"Origin": ORIGIN, "Access-Control-Request-Method": "POST"},
+        )
+        assert "access-control-allow-origin" not in preflight.headers
+        # A preflight is a state-changing method without the token: refused by the guard.
+        assert preflight.status_code in {403, 404, 405}
+        assert set(preflight.json()) == {"error"}
+
+
+@pytest.mark.asyncio
+async def test_a_body_over_the_limit_is_refused_declared_or_streamed(tmp_path: Path) -> None:
+    async with served(tmp_path, max_request_bytes=2_000) as ui:
+        big = json.dumps({"flow": "generation", "profile_id": "local-8gb", "prompt": "a" * 3_000})
+        declared = await ui.client.post("/api/runs", content=big, headers=GOOD)
+        assert (declared.status_code, declared.json()["error"]) == (413, "request_too_large")
+
+        async def chunks() -> AsyncIterator[bytes]:
+            for _ in range(5):
+                yield b" " * 600
+
+        streamed = await ui.client.post("/api/runs", content=chunks(), headers=GOOD)
+        assert (streamed.status_code, streamed.json()["error"]) == (413, "request_too_large")
+        assert ui.backend.calls == []
+        invalid = await ui.client.post(
+            "/api/runs", content=b"{}", headers=GOOD | {"Content-Length": "12x"}
+        )
+        assert invalid.status_code in {400, 413}
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_or_unexpected_body_is_a_fixed_400(tmp_path: Path) -> None:
+    async with served(tmp_path) as ui:
+        for raw in (b"not json", b"[]", b'{"flow":"generation","extra":1}', b"\xff\xfe"):
+            response = await ui.client.post("/api/runs", content=raw, headers=GOOD)
+            assert (response.status_code, response.json()) == (400, {"error": "request_invalid"})
+
+
+@pytest.mark.asyncio
+async def test_ids_in_a_url_never_reach_a_path(tmp_path: Path) -> None:
+    async with served(tmp_path) as ui:
+        for path in (
+            "/api/runs/..%2Fflows",
+            "/api/runs/%2e%2e",
+            "/api/runs/UI-X",
+            "/api/stages/..%2Fx/images/0",
+            "/api/stages/ui-x/images/abc",
+            "/api/stages/ui-x/images/-1",
+            "/api/labels/..%2Fx/case-1",
+            "/api/labels/ui-x/..%2Fx",
+        ):
+            response = await ui.client.get(path)
+            assert response.status_code == 404, path
+            assert set(response.json()) == {"error"}
+
+
+# --- flows -------------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_generation_flow_runs_the_backend_and_records_no_prompt_text(
+    tmp_path: Path,
+) -> None:
+    async with served(tmp_path) as ui:
+        response = await ui.start(prompt="a very private prompt")
+        assert response.status_code == 202
+        run_id = response.json()["run_id"]
+        view = await ui.finish(run_id)
+        assert view["state"] == "completed" and view["flow"] == "generation"
+        assert ui.backend.calls == [("generate", run_id, "a very private prompt")]
+        (stage,) = view["stages"]
+        assert stage["passed"] is True
+        assert stage["images"] == [{"name": "final.png", "role": "delivered"}]
+        assert stage["terminal"] == {"status": "ok", "deliverable_file": "final.png"}
+        # A generation stage has no details document of its own and no job record here: no slots.
+        assert stage["details"] is None
+        record = (ui.manager.root / "flows" / f"{run_id}.json").read_text("utf-8")
+        assert "private prompt" not in record and "prompt_sha256" in record
+        listing = (await ui.client.get("/api/runs")).json()["runs"]
+        assert [row["run_id"] for row in listing] == [run_id]
+
+
+@pytest.mark.asyncio
+async def test_a_stored_rewritten_prompt_text_shows_on_its_stage_and_nowhere_else(
+    tmp_path: Path,
+) -> None:
+    async with served(tmp_path) as ui:
+        run_id = (await ui.start(prompt="a red cup")).json()["run_id"]
+        before = (await ui.finish(run_id))["stages"][0]
+        assert before["prompt_text"] is None  # nothing was copied: nothing is invented
+        store = PromptTextStore(ui.manager.root)
+        assert store.write(
+            run_id,
+            CASE_ID,
+            job_id="gen-" + "a" * 24,
+            generator_prompt="ZQX rewritten text",
+            enhanced_prompt=None,
+        )
+        view = (await ui.client.get(f"/api/runs/{run_id}")).json()
+        assert view["stages"][0]["prompt_text"] == {
+            "generator_prompt": "ZQX rewritten text",
+            "enhanced_prompt": None,
+        }
+        # The run list, the flow record and the label store never carry the text.
+        assert "ZQX" not in (await ui.client.get("/api/runs")).text
+        record = (ui.manager.root / "flows" / f"{run_id}.json").read_text("utf-8")
+        assert "ZQX" not in record
+        labelled = await ui.post(
+            "/api/labels",
+            {
+                "run_id": run_id,
+                "case_id": CASE_ID,
+                "verdict": "pass",
+                "criteria": {},
+                "note": "ok",
+            },
+        )
+        assert labelled.status_code == 201
+        assert "ZQX" not in (await ui.client.get(f"/api/labels/{run_id}/{CASE_ID}")).text
+        for path in (ui.manager.root / "labels").rglob("*"):
+            assert path.is_dir() or b"ZQX" not in path.read_bytes()
+
+
+@pytest.mark.asyncio
+async def test_the_page_names_the_not_available_case_for_the_rewritten_text(
+    tmp_path: Path,
+) -> None:
+    async with served(tmp_path) as ui:
+        page = (await ui.client.get("/")).text
+        assert "Rewritten prompt text: not available" in page
+        assert "t.generator_prompt" in page and "t.enhanced_prompt" in page
+
+
+@pytest.mark.asyncio
+async def test_the_edit_flow_stores_the_upload_and_passes_its_digest(tmp_path: Path) -> None:
+    source = png(5, 5, 99)
+    async with served(tmp_path) as ui:
+        response = await ui.start(
+            flow="edit", prompt="add a cup", image_base64=base64.b64encode(source).decode()
+        )
+        assert response.status_code == 202
+        view = await ui.finish(response.json()["run_id"])
+        assert view["state"] == "completed"
+        (ref,) = ui.backend.sources
+        assert ref.sha256 == hashlib.sha256(source).hexdigest() and ref.media_type == "image/png"
+        stored = tmp_path / ref.path
+        assert stored.read_bytes() == source
+        assert stored.parent.parent.name == "uploads"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "status", "code"),
+    [
+        ({"flow": "edit"}, 422, "upload_missing"),
+        ({"flow": "edit", "image_base64": "!!!notbase64"}, 422, "upload_invalid"),
+        (
+            {"flow": "edit", "image_base64": base64.b64encode(b"GIF89a-not-an-image").decode()},
+            422,
+            "upload_invalid",
+        ),
+        (
+            {"flow": "generation", "image_base64": base64.b64encode(png()).decode()},
+            422,
+            "upload_not_accepted",
+        ),
+        ({"flow": "export"}, 422, "flow_not_offered"),
+        ({"flow": 5}, 422, "flow_not_offered"),
+        ({"profile_id": "nope"}, 404, "profile_unknown"),
+        ({"profile_id": "../x"}, 404, "profile_unknown"),
+        ({"prompt": ""}, 422, "prompt_invalid"),
+        ({"prompt": "   "}, 422, "prompt_invalid"),
+        ({"prompt": "x" * 5000}, 422, "prompt_invalid"),
+        ({"prompt": "nul\x00"}, 422, "prompt_invalid"),
+        ({"prompt": 5}, 422, "prompt_invalid"),
+    ],
+)
+async def test_an_invalid_run_request_is_refused_before_any_work(
+    tmp_path: Path, body: dict[str, Any], status: int, code: str
+) -> None:
+    async with served(tmp_path) as ui:
+        response = await ui.start(**body)
+        assert (response.status_code, response.json()["error"]) == (status, code)
+        assert ui.backend.calls == [] and ui.manager.active == 0
+        assert list((ui.manager.root / "flows").iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_upload_size_and_pixel_bounds_are_settings(tmp_path: Path) -> None:
+    data = png(40, 40)
+    encoded = base64.b64encode(data).decode()
+    async with served(tmp_path, max_upload_bytes=len(data) - 1, max_request_bytes=100_000) as ui:
+        response = await ui.start(flow="edit", image_base64=encoded)
+        assert (response.status_code, response.json()["error"]) == (413, "upload_too_large")
+    async with served(tmp_path / "p", max_upload_pixels=1_599, max_request_bytes=100_000) as ui:
+        response = await ui.start(flow="edit", image_base64=encoded)
+        assert (response.status_code, response.json()["error"]) == (422, "upload_invalid")
+    async with served(tmp_path / "ok", max_upload_bytes=len(data), max_upload_pixels=1_600) as ui:
+        assert (await ui.start(flow="edit", image_base64=encoded)).status_code == 202
+
+
+@pytest.mark.asyncio
+async def test_generate_then_edit_edits_the_digest_checked_generated_bytes(
+    tmp_path: Path,
+) -> None:
+    async with served(tmp_path) as ui:
+        response = await ui.start(
+            flow="generate_edit", prompt="a cup then more cups", edit_prompt="add a second cup"
+        )
+        run_id = response.json()["run_id"]
+        view = await ui.finish(run_id)
+        assert view["state"] == "completed"
+        generation, edit = view["stages"]
+        assert generation["run_id"] == f"{run_id}-g" and edit["run_id"] == f"{run_id}-e"
+        assert edit["parent_run_id"] == generation["run_id"]
+        digest = hashlib.sha256(ui.backend.image).hexdigest()
+        assert edit["source_sha256"] == digest
+        (ref,) = ui.backend.sources
+        assert ref.sha256 == digest and (tmp_path / ref.path).read_bytes() == ui.backend.image
+        assert [call[0] for call in ui.backend.calls] == ["generate", "edit"]
+        # The label target of each stage is its own run directory.
+        assert (ui.manager.runs_dir / generation["run_id"] / CASE_ID / "terminal.json").is_file()
+
+
+@pytest.mark.asyncio
+async def test_generate_then_edit_skips_the_edit_when_the_generation_did_not_pass(
+    tmp_path: Path,
+) -> None:
+    async with served(tmp_path) as ui:
+        ui.backend.passed = False
+        view = await ui.finish((await ui.generate_edit()).json()["run_id"])
+        assert view["state"] == "completed"
+        assert view["stages"][1] == {"kind": "edit", "state": "skipped", "reason": "no_pass"}
+        assert [call[0] for call in ui.backend.calls] == ["generate"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["../outside.png", "runs/test-ui/runs/absent/case-1/x.png"])
+async def test_generate_then_edit_refuses_an_unreadable_or_escaping_generated_path(
+    tmp_path: Path, path: str
+) -> None:
+    async with served(tmp_path) as ui:
+        ui.backend.final_path_override = path
+        view = await ui.finish((await ui.generate_edit()).json()["run_id"])
+        assert view["state"] == "failed" and view["error_code"] in {
+            "path_refused",
+            "generated_image_unreadable",
+        }
+        assert [call[0] for call in ui.backend.calls] == ["generate"]
+
+
+@pytest.mark.asyncio
+async def test_generate_then_edit_refuses_bytes_that_changed_after_the_report(
+    tmp_path: Path,
+) -> None:
+    class Tampering(FakeBackend):
+        async def generate(self, profile: Any, *, run_id: str, case_id: str, prompt: str) -> Any:
+            outcome = await super().generate(profile, run_id=run_id, case_id=case_id, prompt=prompt)
+            (self.project / str(outcome.final_path)).write_bytes(png(9, 9, 1))
+            return outcome
+
+    async with served(tmp_path) as ui:
+        ui.manager._backend = Tampering(tmp_path, ui.manager.runs_dir)
+        view = await ui.finish((await ui.generate_edit()).json()["run_id"])
+        assert (view["state"], view["error_code"]) == ("failed", "generated_image_changed")
+
+
+@pytest.mark.asyncio
+async def test_a_backend_error_is_one_fixed_code_without_its_text(tmp_path: Path) -> None:
+    class Failing(FakeBackend):
+        async def generate(self, profile: Any, *, run_id: str, case_id: str, prompt: str) -> Any:
+            raise RuntimeError("SECRET /home/x/path leaked text")
+
+    async with served(tmp_path) as ui:
+        ui.manager._backend = Failing(tmp_path, ui.manager.runs_dir)
+        view = await ui.finish((await ui.start()).json()["run_id"])
+        assert (view["state"], view["error_code"]) == ("failed", "run_failed")
+        assert "SECRET" not in json.dumps(view)
+
+
+# --- concurrency and lifecycle -----------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_runs_beyond_the_cap_are_refused_429_and_the_slot_is_reusable(
+    tmp_path: Path,
+) -> None:
+    async with served(tmp_path, max_concurrent_runs=1) as ui:
+        ui.backend.gate = asyncio.Event()
+        first = (await ui.start()).json()["run_id"]
+        refused = await ui.start()
+        assert (refused.status_code, refused.json()["error"]) == (429, "too_many_runs")
+        ui.backend.gate.set()
+        await ui.finish(first)
+        assert (await ui.start()).status_code == 202
+
+
+@pytest.mark.asyncio
+async def test_two_overlapping_runs_both_run_when_the_cap_allows_it(tmp_path: Path) -> None:
+    async with served(tmp_path, max_concurrent_runs=2) as ui:
+        ui.backend.gate = asyncio.Event()
+        ids = [(await ui.start(prompt=f"p{n}")).json()["run_id"] for n in range(2)]
+        assert ids[0] != ids[1] and ui.manager.active == 2
+        assert (await ui.start()).status_code == 429
+        ui.backend.gate.set()
+        views = [await ui.finish(run_id) for run_id in ids]
+        assert [v["state"] for v in views] == ["completed", "completed"]
+        assert {call[1] for call in ui.backend.calls} == set(ids)
+        assert all((ui.manager.runs_dir / run_id).is_dir() for run_id in ids)
+
+
+@pytest.mark.asyncio
+async def test_cancel_stops_the_backend_work_and_records_cancelled(tmp_path: Path) -> None:
+    async with served(tmp_path) as ui:
+        ui.backend.gate = asyncio.Event()
+        run_id = (await ui.start()).json()["run_id"]
+        await asyncio.sleep(0)
+        response = await ui.post(f"/api/runs/{run_id}/cancel", {})
+        assert response.status_code == 202
+        view = await ui.finish(run_id)
+        assert view["state"] == "cancelled" and view["stages"][0]["state"] == "cancelled"
+        assert ui.backend.cancelled == [run_id] and ui.manager.active == 0
+        assert (await ui.post("/api/runs/ui-unknown/cancel", {})).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_shutdown_cancels_every_run_cancels_remote_jobs_and_closes_the_backend(
+    tmp_path: Path,
+) -> None:
+    async with served(tmp_path, max_concurrent_runs=2) as ui:
+        ui.backend.gate = asyncio.Event()
+        ids = [(await ui.start()).json()["run_id"] for _ in range(2)]
+        await asyncio.sleep(0)
+        manager, backend = ui.manager, ui.backend
+    assert sorted(backend.cancelled) == sorted(ids)
+    assert backend.cancel_all_calls == 1 and backend.closed
+    assert manager.active == 0
+    pending = [t for t in asyncio.all_tasks() if t.get_name().startswith("test-ui-")]
+    assert pending == []
+    with pytest.raises(RunRefusedError) as caught:
+        await manager.start(
+            flow="generation", profile_id="local-8gb", prompt="late", upload=None, token=None
+        )
+    assert (caught.value.code, caught.value.status) == ("ui_shutting_down", 503)
+
+
+@pytest.mark.asyncio
+async def test_the_backend_is_closed_even_when_cancelling_remote_jobs_fails(
+    tmp_path: Path,
+) -> None:
+    class Broken(FakeBackend):
+        async def cancel_all(self) -> None:
+            raise RuntimeError("remote down")
+
+    async with served(tmp_path) as ui:
+        broken = Broken(tmp_path, ui.manager.runs_dir)
+        ui.manager._backend = broken
+        with pytest.raises(RuntimeError):
+            await ui.manager.shutdown()
+        assert broken.closed
+        ui.manager._backend = ui.backend
+
+
+# --- paid gate over HTTP -----------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_shipped_haiku_profile_is_refused_at_the_gate_and_at_the_run(
+    tmp_path: Path,
+) -> None:
+    async with served(tmp_path, window=WindowReading(0, 100)) as ui:
+        gate = await ui.post("/api/paid-gate", {"profile_id": "haiku-primary-arm"})
+        assert (gate.status_code, gate.json()["error"]) == (403, "paid_window_not_granted")
+        run = await ui.start(profile_id="haiku-primary-arm")
+        assert (run.status_code, run.json()["error"]) == (403, "paid_token_invalid")
+        free = await ui.post("/api/paid-gate", {"profile_id": "local-8gb"})
+        assert free.json()["error"] == "profile_not_paid"
+        assert ui.backend.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_granted_paid_profile_runs_once_per_token_and_releases_its_allowance(
+    tmp_path: Path,
+) -> None:
+    ui_settings = granted(settings_with())
+    async with served(tmp_path, ui_settings, WindowReading(0, 60)) as ui:
+        token = (await ui.post("/api/paid-gate", {"profile_id": "haiku-primary-arm"})).json()[
+            "confirm_token"
+        ]
+        run = await ui.start(profile_id="haiku-primary-arm", confirm_token=token)
+        assert run.status_code == 202
+        await ui.finish(run.json()["run_id"])
+        replay = await ui.start(profile_id="haiku-primary-arm", confirm_token=token)
+        assert (replay.status_code, replay.json()["error"]) == (403, "paid_token_invalid")
+        # A token issued for the paid profile spends nothing on the free one and vice versa.
+        again = (await ui.post("/api/paid-gate", {"profile_id": "haiku-primary-arm"})).json()
+        other = await ui.start(profile_id="local-8gb", confirm_token=again["confirm_token"])
+        assert other.status_code == 202
+        assert ui.manager._gate.reserved_runs == 0
+
+
+@pytest.mark.asyncio
+async def test_a_failed_paid_admission_keeps_no_reservation(tmp_path: Path) -> None:
+    ui_settings = granted(settings_with())
+    async with served(tmp_path, ui_settings, WindowReading(0, 60)) as ui:
+        token = (await ui.post("/api/paid-gate", {"profile_id": "haiku-primary-arm"})).json()[
+            "confirm_token"
+        ]
+        bad = await ui.start(profile_id="haiku-primary-arm", confirm_token=token, prompt="")
+        assert bad.status_code == 422
+        # Refused before the gate: the token is still valid and nothing is held.
+        assert ui.manager._gate.reserved_runs == 0
+        ok = await ui.start(profile_id="haiku-primary-arm", confirm_token=token)
+        assert ok.status_code == 202
+
+
+# --- labels and images over HTTP ---------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_labels_are_stored_per_stage_run_and_read_back(tmp_path: Path) -> None:
+    async with served(tmp_path) as ui:
+        run_id = (await ui.start()).json()["run_id"]
+        await ui.finish(run_id)
+        body = {
+            "run_id": run_id,
+            "case_id": CASE_ID,
+            "verdict": "pass",
+            "criteria": {"T4": "pass"},
+            "note": "looks right",
+        }
+        assert (await ui.post("/api/labels", body)).json() == {"ordinal": 1}
+        assert (await ui.post("/api/labels", body | {"verdict": "fail"})).json() == {"ordinal": 2}
+        label = (await ui.client.get(f"/api/labels/{run_id}/{CASE_ID}")).json()["label"]
+        assert label["verdict"] == "fail" and label["ordinal"] == 2
+        refused = await ui.post("/api/labels", body | {"verdict": "great"})
+        assert (refused.status_code, refused.json()["error"]) == (409, "label_verdict_invalid")
+        unknown = await ui.post("/api/labels", body | {"run_id": "ui-other"})
+        assert unknown.json()["error"] == "label_case_unknown"
+        stray = await ui.post("/api/labels", body | {"extra": 1})
+        assert stray.json()["error"] == "request_invalid"
+
+
+@pytest.mark.asyncio
+async def test_a_note_with_a_lone_surrogate_is_refused_not_stored(tmp_path: Path) -> None:
+    async with served(tmp_path) as ui:
+        run_id = (await ui.start()).json()["run_id"]
+        await ui.finish(run_id)
+        raw = (
+            f'{{"run_id":"{run_id}","case_id":"case-1","verdict":"pass","criteria":{{}},'
+            '"note":"a\\ud800b"}'
+        )
+        refused = await ui.client.post("/api/labels", content=raw, headers=GOOD)
+        assert (refused.status_code, refused.json()["error"]) == (409, "label_note_invalid")
+        assert not (ui.manager.root / "labels" / run_id).exists()
+
+
+@pytest.mark.asyncio
+async def test_a_stored_text_with_a_lone_surrogate_is_served_not_a_500(tmp_path: Path) -> None:
+    async with served(tmp_path) as ui:
+        run_id = (await ui.start()).json()["run_id"]
+        await ui.finish(run_id)
+        text = "held \ud800 text"
+        assert PromptTextStore(ui.manager.root).write(
+            run_id, CASE_ID, job_id="gen-" + "a" * 24, generator_prompt=text, enhanced_prompt=None
+        )
+        response = await ui.client.get(f"/api/runs/{run_id}")
+        assert response.status_code == 200
+        assert response.json()["stages"][0]["prompt_text"]["generator_prompt"] == text
+
+
+# --- fix round 1: flow inputs and results (C1) -------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_generate_then_edit_sends_each_stage_its_own_instruction(tmp_path: Path) -> None:
+    async with served(tmp_path) as ui:
+        started = await ui.generate_edit(prompt="a red cup", edit_prompt="add a saucer")
+        assert started.status_code == 202
+        run_id = started.json()["run_id"]
+        view = await ui.finish(run_id)
+        assert view["state"] == "completed"
+        assert [(call[0], call[2]) for call in ui.backend.calls] == [
+            ("generate", "a red cup"),
+            ("edit", "add a saucer"),
+        ]
+        assert view["prompt_sha256"] == hashlib.sha256(b"a red cup").hexdigest()
+        assert view["edit_prompt_sha256"] == hashlib.sha256(b"add a saucer").hexdigest()
+        assert view["edit_prompt_characters"] == len("add a saucer")
+        record = (ui.manager.root / "flows" / f"{run_id}.json").read_text("utf-8")
+        assert "saucer" not in record  # digests only: the text is never stored in the record
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [
+        ({"flow": "generate_edit"}, "edit_prompt_invalid"),
+        ({"flow": "generate_edit", "edit_prompt": ""}, "edit_prompt_invalid"),
+        ({"flow": "generate_edit", "edit_prompt": "   "}, "edit_prompt_invalid"),
+        ({"flow": "generate_edit", "edit_prompt": 5}, "edit_prompt_invalid"),
+        ({"flow": "generate_edit", "edit_prompt": "x" * 5000}, "edit_prompt_invalid"),
+        ({"flow": "generate_edit", "edit_prompt": "a\x00b"}, "edit_prompt_invalid"),
+        ({"flow": "generation", "edit_prompt": "more"}, "edit_prompt_not_accepted"),
+    ],
+)
+async def test_the_edit_instruction_is_required_for_generate_edit_and_only_there(
+    tmp_path: Path, body: dict[str, Any], code: str
+) -> None:
+    async with served(tmp_path) as ui:
+        response = await ui.start(**body)
+        assert (response.status_code, response.json()["error"]) == (422, code)
+        assert ui.backend.calls == [] and list((ui.manager.root / "flows").iterdir()) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["prompt", "edit_prompt"])
+async def test_a_typed_text_with_a_lone_surrogate_is_refused(tmp_path: Path, field: str) -> None:
+    async with served(tmp_path) as ui:
+        body = {"flow": "generate_edit", "profile_id": "local-8gb"}
+        body |= {"prompt": "a", "edit_prompt": "b", field: "x\ud800y"}
+        # ``json.dumps`` writes the lone surrogate as the ``\ud800`` escape a client may send.
+        raw = json.dumps(body)
+        assert "\\ud800" in raw
+        response = await ui.client.post("/api/runs", content=raw, headers=GOOD)
+        expected = "prompt_invalid" if field == "prompt" else "edit_prompt_invalid"
+        assert (response.status_code, response.json()["error"]) == (422, expected)
+        assert ui.backend.calls == []
+
+
+class GenerationEvidence(FakeBackend):
+    """Writes the job record, timing and terminal row a generation driver run leaves."""
+
+    async def generate(
+        self, profile: ProfileSettings, *, run_id: str, case_id: str, prompt: str
+    ) -> StageOutcome:
+        outcome = await super().generate(profile, run_id=run_id, case_id=case_id, prompt=prompt)
+        case = self.runs_dir / run_id / case_id
+        (case / "details.json").unlink()
+        (case / "candidates").mkdir()
+        (case / "candidates" / "candidate-0.png").write_bytes(png(shade=5))
+        record = {
+            "state": "completed",
+            "reason_code": None,
+            "record": {
+                "ranking": [
+                    {
+                        "candidate_index": 0,
+                        "mandatory_total": 3,
+                        "mandatory_satisfied": 3,
+                        "unverifiable_count": 0,
+                        "violated_count": 0,
+                    }
+                ],
+                "result": {"selected_candidate": 0, "passed": True, "status": "completed"},
+                "ledger_sha256": "a" * 64,
+                "timeline": [{"stage": "generate", "seconds": 1.5}],
+                "reference_send": {"sent": 2},
+                "planner": {"provider": "local"},
+            },
+        }
+        (case / "job.json").write_text(json.dumps(record), encoding="utf-8")
+        (case / "timing.json").write_text(json.dumps({"driver_wall_seconds": 9.0}), "utf-8")
+        return outcome
+
+
+@pytest.mark.asyncio
+async def test_a_generation_stage_shows_the_verdict_requirements_and_timings(
+    tmp_path: Path,
+) -> None:
+    async with served(tmp_path) as ui:
+        ui.manager._backend = GenerationEvidence(tmp_path, ui.manager.runs_dir)
+        view = await ui.finish((await ui.start()).json()["run_id"])
+        (stage,) = view["stages"]
+        details = stage["details"]
+        assert details["source"] == "job_record"
+        assert details["verdict"]["outcome"] == "pass"
+        assert details["requirements"]["mandatory_total"] == 3
+        assert details["requirements"]["ledger_sha256"] == "a" * 64
+        assert details["requirements"]["list"] is None  # not exposed by the service
+        assert details["preservation"] is None
+        assert details["references"]["sent"] == {"sent": 2}
+        assert details["stage_timings"]["driver_wall_seconds"] == 9.0
+        assert details["stage_timings"]["timeline"] == [{"stage": "generate", "seconds": 1.5}]
+
+
+@pytest.mark.asyncio
+async def test_only_the_delivered_image_is_marked_delivered(tmp_path: Path) -> None:
+    async with served(tmp_path) as ui:
+        ui.manager._backend = GenerationEvidence(tmp_path, ui.manager.runs_dir)
+        view = await ui.finish((await ui.start()).json()["run_id"])
+        images = view["stages"][0]["images"]
+        assert {item["name"]: item["role"] for item in images} == {
+            "candidate-0.png": "candidate",
+            "final.png": "delivered",
+        }
+        # A stage whose terminal row names no deliverable marks none.
+        stage_dir = ui.manager.runs_dir / view["stages"][0]["run_id"] / CASE_ID
+        (stage_dir / "terminal.json").write_text(json.dumps({"status": "ok"}), encoding="utf-8")
+        again = (await ui.client.get(f"/api/runs/{view['run_id']}")).json()
+        assert {item["role"] for item in again["stages"][0]["images"]} == {"candidate", "other"}
+
+
+def test_the_page_marks_the_delivered_image_and_keeps_failures_visible() -> None:
+    page = (ROOT / "src/image_correction/test_ui/page.html").read_text(encoding="utf-8")
+    assert "DELIVERED image" in page and "candidate (not the delivered image)" in page
+    assert 'id="editPrompt"' in page and "body.edit_prompt" in page
+    # Poll and cancel are guarded: a failed fetch shows a message instead of a rejection.
+    assert "async function cancelRun" in page and "catch (e) { showError(e); }" in page
+    assert "catch (e) { showError(e); poll(runId); }" in page
+    assert "showRun(run.run_id).catch(showError)" in page
+    # A body that is not JSON is a fixed error, and the confirm token survives a refused start.
+    assert "response_not_json" in page
+    started = page.index("const run = await api")
+    assert started < page.index("confirmToken = null;", started)
+
+
+# --- fix round 1: derived paid surface, readiness, restart (C2, C6) ----------------------
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_runtime_profile_can_spend_is_refused_unless_the_entry_declares_it(
+    tmp_path: Path,
+) -> None:
+    async with served(tmp_path) as ui:
+        ui.backend.status = ProfileStatus(None, frozenset({"claude"}))
+        refused = await ui.start()  # the free entry: its ``paid`` block is null
+        assert (refused.status_code, refused.json()["error"]) == (403, "paid_surface_undeclared")
+        assert ui.backend.calls == [] and list((ui.manager.root / "flows").iterdir()) == []
+    async with served(tmp_path / "g", granted(settings_with()), WindowReading(0, 60)) as ui:
+        ui.backend.status = ProfileStatus(None, frozenset({"claude", "gemini"}))
+        gate = (await ui.post("/api/paid-gate", {"profile_id": "haiku-primary-arm"})).json()
+        both = await ui.start(profile_id="haiku-primary-arm", confirm_token=gate["confirm_token"])
+        assert (both.status_code, both.json()["error"]) == (403, "paid_surface_undeclared")
+        ui.backend.status = ProfileStatus(None, frozenset({"claude"}))
+        ok = await ui.start(profile_id="haiku-primary-arm", confirm_token=gate["confirm_token"])
+        assert ok.status_code == 202
+
+
+@pytest.mark.asyncio
+async def test_an_entry_that_is_not_ready_is_listed_and_refused_with_its_reason(
+    tmp_path: Path,
+) -> None:
+    async with served(tmp_path) as ui:
+        listed = (await ui.client.get("/api/profiles")).json()["profiles"]
+        assert all(item["ready"] is True and item["unready_reason"] is None for item in listed)
+        ui.backend.status = ProfileStatus("local_profile_missing", frozenset())
+        listed = (await ui.client.get("/api/profiles")).json()["profiles"]
+        assert all(item["ready"] is False for item in listed)
+        assert {item["unready_reason"] for item in listed} == {"local_profile_missing"}
+        refused = await ui.start()
+        assert (refused.status_code, refused.json()["error"]) == (409, "local_profile_missing")
+        assert ui.backend.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_backend_that_cannot_report_readiness_makes_the_entry_unready(
+    tmp_path: Path,
+) -> None:
+    class Opaque(FakeBackend):
+        def profile_status(self, profile: ProfileSettings) -> ProfileStatus:
+            raise RuntimeError("/home/secret/path")
+
+    async with served(tmp_path) as ui:
+        ui.manager._backend = Opaque(tmp_path, ui.manager.runs_dir)
+        listed = (await ui.client.get("/api/profiles")).json()
+        assert "secret" not in json.dumps(listed)
+        assert {item["unready_reason"] for item in listed["profiles"]} == {"profile_unreadable"}
+        assert (await ui.start()).json()["error"] == "profile_unreadable"
+        ui.manager._backend = ui.backend
+
+
+@pytest.mark.asyncio
+async def test_a_run_left_running_by_a_crashed_page_is_marked_interrupted_on_restart(
+    tmp_path: Path,
+) -> None:
+    async with served(tmp_path) as first:
+        flows = first.manager.root / "flows"
+        stale = {
+            "schema": "r3-test-ui-flow/1",
+            "run_id": "ui-20260101t000000-aaaaaa",
+            "flow": "generation",
+            "profile_id": "local-8gb",
+            "state": "running",
+            "error_code": None,
+            "stages": [{"kind": "generation", "state": "running"}],
+        }
+        (flows / f"{stale['run_id']}.json").write_text(json.dumps(stale), encoding="utf-8")
+        done = dict(stale, run_id="ui-20260101t000000-bbbbbb", state="completed")
+        (flows / f"{done['run_id']}.json").write_text(json.dumps(done), encoding="utf-8")
+        root = first.manager.root
+    ui_settings = settings_with()
+    backend = FakeBackend(tmp_path, root / "runs")
+    gate = PaidGate(lambda _paid: None, lifetime_seconds=ui_settings.confirm_token_lifetime_seconds)
+    manager = RunManager(ui_settings, backend, gate, project_root=tmp_path, root=root)
+    # T-INTEG-1106 (test-ui D3): construction recovers nothing, so a second ``serve`` that then
+    # fails to bind leaves the live process's running records alone.
+    assert manager.view("ui-20260101t000000-aaaaaa")["state"] == "running"
+    manager.recover_interrupted_runs()
+    view = manager.view("ui-20260101t000000-aaaaaa")
+    assert (view["state"], view["error_code"]) == ("interrupted", "ui_interrupted")
+    assert view["stages"] == [{"kind": "generation", "state": "interrupted"}]
+    assert manager.view("ui-20260101t000000-bbbbbb")["state"] == "completed"
+    assert manager.active == 0
+
+
+@pytest.mark.asyncio
+async def test_recovery_skips_its_own_runs_and_tolerates_a_record_without_a_stage_list(
+    tmp_path: Path,
+) -> None:
+    # T-INTEG-1106 (test-ui D3): a hand-edited record with ``"stages": null`` must not crash the
+    # recovery, and a run this manager started itself is never marked interrupted.
+    async with served(tmp_path) as first:
+        flows = first.manager.root / "flows"
+        base = {
+            "schema": "r3-test-ui-flow/1",
+            "flow": "generation",
+            "profile_id": "local-8gb",
+            "state": "running",
+            "error_code": None,
+        }
+        null_stages = dict(base, run_id="ui-20260101t000000-dddddd", stages=None)
+        own = dict(base, run_id="ui-20260101t000000-eeeeee", stages=[])
+        for document in (null_stages, own):
+            (flows / f"{document['run_id']}.json").write_text(json.dumps(document), "utf-8")
+        first.manager._records[str(own["run_id"])] = object()  # type: ignore[assignment]
+        first.manager.recover_interrupted_runs()
+        stored = {
+            name: json.loads((flows / f"{document['run_id']}.json").read_text("utf-8"))
+            for name, document in (("null", null_stages), ("own", own))
+        }
+        assert (stored["null"]["state"], stored["null"]["error_code"]) == (
+            "interrupted",
+            "ui_interrupted",
+        )
+        assert stored["null"]["stages"] is None
+        assert stored["own"]["state"] == "running"
+        first.manager._records.pop(str(own["run_id"]))
+
+
+# --- fix round 1: ids the platform reserves (C4) -----------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "token", ["nul", "con", "aux", "prn", "com1", "lpt9", "nul.txt", "ui-x.", "ui-x%20", "a" * 300]
+)
+async def test_a_reserved_or_oversized_id_is_a_client_error_never_a_500(
+    tmp_path: Path, token: str
+) -> None:
+    async with served(tmp_path) as ui:
+        paths = [
+            f"/api/runs/{token}",
+            f"/api/stages/{token}/images/0",
+            f"/api/labels/{token}/case-1",
+            f"/api/labels/ui-x/{token}",
+        ]
+        for path in paths:
+            response = await ui.client.get(path)
+            assert 400 <= response.status_code < 500, (path, response.status_code)
+        for run in (token, "ui-x"):
+            body = {"run_id": run, "case_id": token if run == "ui-x" else "case-1"}
+            refused = await ui.post(
+                "/api/labels", body | {"verdict": "pass", "criteria": {}, "note": ""}
+            )
+            assert 400 <= refused.status_code < 500
+        cancel = await ui.post(f"/api/runs/{token}/cancel", {})
+        assert 400 <= cancel.status_code < 500
+
+
+@pytest.mark.asyncio
+async def test_images_are_served_by_index_with_no_sniffing_and_unknown_indexes_are_404(
+    tmp_path: Path,
+) -> None:
+    async with served(tmp_path) as ui:
+        run_id = (await ui.start()).json()["run_id"]
+        await ui.finish(run_id)
+        image = await ui.client.get(f"/api/stages/{run_id}/images/0")
+        assert image.status_code == 200 and image.content == ui.backend.image
+        assert image.headers["content-type"] == "image/png"
+        assert image.headers["x-content-type-options"] == "nosniff"
+        for index in ("1", "99", "-1", "x", "0x1", "00000"):
+            assert (await ui.client.get(f"/api/stages/{run_id}/images/{index}")).status_code in {
+                404,
+                200,
+            }
+        assert (await ui.client.get(f"/api/stages/{run_id}/images/5")).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_a_linked_image_is_never_listed(tmp_path: Path) -> None:
+    async with served(tmp_path) as ui:
+        run_id = (await ui.start()).json()["run_id"]
+        await ui.finish(run_id)
+        case = ui.manager.runs_dir / run_id / CASE_ID
+        outside = tmp_path / "secret.png"
+        outside.write_bytes(png())
+        try:
+            (case / "link.png").symlink_to(outside)
+        except OSError:
+            pytest.skip("symlinks are not available here")
+        names = [path.name for path in ui.manager.images(run_id)]
+        assert "link.png" not in names
+
+
+def test_the_manager_refuses_a_root_outside_the_project(tmp_path: Path) -> None:
+    project, outside = tmp_path / "project", tmp_path / "outside"
+    project.mkdir()
+    outside.mkdir()
+    backend = FakeBackend(project, outside)
+    gate = PaidGate(lambda _p: None, lifetime_seconds=5.0)
+    with pytest.raises(ValueError):
+        RunManager(settings_with(), backend, gate, project_root=project, root=outside)
+
+
+def test_the_fake_backend_matches_the_protocol() -> None:
+    backend: FlowBackend = FakeBackend(Path("."), Path("."))
+    assert callable(backend.generate) and callable(backend.edit)

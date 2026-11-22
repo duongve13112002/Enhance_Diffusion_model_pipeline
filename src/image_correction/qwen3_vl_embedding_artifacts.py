@@ -140,6 +140,8 @@ def bootstrap_qwen3_vl_embedding_snapshot(
     downloader: ArtifactDownloader | None = None,
     stale_lock_seconds: float | None = None,
     lock_timeout_seconds: float | None = None,
+    lock_poll_seconds: float | None = None,
+    max_extracted_bytes: int | None = None,
 ) -> VerifiedArtifactSet:
     """Verify or explicitly acquire the exact runtime-offline embedding snapshot.
 
@@ -165,6 +167,8 @@ def bootstrap_qwen3_vl_embedding_snapshot(
             secret_loader=secret_loader,
             stale_lock_seconds=stale_lock_seconds,
             lock_timeout_seconds=lock_timeout_seconds,
+            lock_poll_seconds=lock_poll_seconds,
+            max_extracted_bytes=max_extracted_bytes,
         ).ensure(relocated)
         if verified.directory != settings.snapshot_path.resolve():
             raise ValueError("verified embedding directory does not match configuration")

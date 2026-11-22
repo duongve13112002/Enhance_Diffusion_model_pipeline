@@ -65,7 +65,6 @@ from .editor_concurrency_smoke import run_sdxl_editor_service_concurrency_smoke
 from .endpoint_settings import set_section_url
 from .images_edit_endpoint import IMAGES_EDIT_PATH
 from .images_edit_qualification import (
-    MIN_POLL_MILLISECONDS,
     ImagesEditQualificationError,
     _boundary_transport,
     _checked_json,
@@ -306,7 +305,7 @@ class QualificationSettings(StrictModel):
     seed: StrictInt = Field(ge=0, le=2_147_483_647)
     strength: float = Field(gt=0, lt=1)
     rounds: StrictInt = Field(ge=1)
-    poll_milliseconds: StrictInt = Field(ge=MIN_POLL_MILLISECONDS)
+    poll_milliseconds: StrictInt = Field(gt=0)
 
 
 class JobInput(StrictModel):
@@ -320,6 +319,14 @@ class ProbeSettings(StrictModel):
     height: StrictInt = Field(ge=64, multiple_of=8)
     deadline_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     prompt: str = Field(min_length=1, max_length=512, repr=False)
+    fill: tuple[StrictInt, StrictInt, StrictInt]
+
+    @model_validator(mode="after")
+    def valid_rgb8_fill(self) -> ProbeSettings:
+        # RGB8 channel domain, not a deployment or quality ceiling.
+        if any(not 0 <= component <= 255 for component in self.fill):
+            raise ValueError("probe fill must contain RGB8 components")
+        return self
 
 
 class EditorProbeSettings(ProbeSettings):
@@ -346,8 +353,9 @@ class LauncherSettings(StrictModel):
     gpu_probe_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     gpu_memory_tolerance_mib: StrictInt = Field(ge=0)
     lease_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
-    # Compatibility default; the opt-in policy never advertises guaranteed coverage.
-    lease_budget_policy: Literal["guaranteed", "best_effort"] = "guaranteed"
+    # Required: the launcher file states the policy; ``best_effort`` never advertises guaranteed
+    # coverage.
+    lease_budget_policy: Literal["guaranteed", "best_effort"]
     # None preserves the explicitly configured uniform wait for existing launchers.
     service_lease_timeout_seconds: dict[str, StrictFloat] | None = None
     observation_window_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
@@ -2265,7 +2273,11 @@ def run_service_probe(
 ) -> None:
     if abort.is_set():
         raise concurrent.futures.CancelledError
-    source = uniform_png(probe.width, probe.height)
+    source = uniform_png(
+        probe.width,
+        probe.height,
+        fill=probe.fill,
+    )
     parts: list[tuple[str, str | None, str | None, bytes]]
     if service == "sam3":
         request = SamRequest(

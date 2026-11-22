@@ -19,20 +19,20 @@ from typing import Any, Literal
 import numpy as np
 import pytest
 import torch
-from count_qualification_doubles import cups_case
+from count_qualification_doubles import cups_case, write_case_images
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from test_sam_count_dump import FOOTER, header_document, loaded_profile
 from test_sam_count_route import (
     ScriptedConcepts,
     ScriptedSam,
-    registered,
     run_sam,
     runtime,
     sam_document,
 )
 
 from image_correction.count_qualification import (
+    SET_SCHEMA_LABELLED,
     CountQualificationReport,
     CountVerifierSet,
     sam_count_identity,
@@ -263,23 +263,84 @@ def test_a_clean_count_is_read_against_every_accepted_count(
 
 # --- a whole set --------------------------------------------------------------------------------
 
-# Test-only truth: (group, source count, candidate count). Case ids follow the profile's pattern.
-CASES = (("cups", 2, 3), ("cups", 3, 4), ("eggs", 1, 2), ("birds", 4, 5))
+# Test-only truth: (group, language, source count, candidate count). The Vietnamese case is what
+# the translator under qualification reads; the English ones go to SAM verbatim, not refused.
+CASES = (
+    ("cups", "en", 2, 3),
+    ("cups", "en", 3, 4),
+    ("eggs", "en", 1, 2),
+    ("birds", "en", 4, 5),
+    ("chén", "vi", 2, 3),
+)
+# Labelled double of the translator's English reading, per entity it converts.
+TRANSLATED = {"chén": "bowls"}
+# Test-only claim wording of a relative count, per language of the cases above.
+CHANGE_TEXT = {"en": "add {change} more {entity}", "vi": "thêm {change} {entity} nữa"}
+
+
+def route_of(entity: str) -> str:
+    """The English phrase SAM is asked: the translator's reading, or the entity verbatim."""
+
+    return TRANSLATED.get(entity, entity)
 
 
 def make_cases() -> list[dict[str, Any]]:
     cases = []
-    for index, (entity, source, count) in enumerate(CASES):
+    for index, (entity, language, source, count) in enumerate(CASES):
         case = cups_case(index, source=source, candidate=count)
-        case.update(case_id=f"{entity}-{index:03d}", entity=entity)
-        case["claims"] = [claim.replace("cups", entity) for claim in case["claims"]]
+        case.update(
+            case_id=f"{route_of(entity)}-{index:03d}",
+            entity=entity,
+            language=language,
+            claims=[
+                *(
+                    {
+                        "text": f"{total} {entity}",
+                        "kind": "total",
+                        "expected_total": total,
+                        # Labelled test data: the declared noun is stated per claim.
+                        "noun_quote": entity,
+                    }
+                    for total in (count - 1, count, count + 1)
+                ),
+                *(
+                    {
+                        "text": CHANGE_TEXT[language].format(change=total - source, entity=entity),
+                        "kind": "relative",
+                        "expected_total": total,
+                        "noun_quote": entity,
+                    }
+                    for total in (count, count + 1)
+                    if total > source
+                ),
+            ],
+        )
         cases.append(case)
     return cases
 
 
+def labelled_set(root: Path, cases: list[dict[str, Any]]) -> CountVerifierSet:
+    """A registered set whose user labelled every claim: no English grammar reads the Vietnamese."""
+
+    write_case_images(root, cases)
+    return CountVerifierSet.model_validate(
+        {"schema_version": SET_SCHEMA_LABELLED, "set_id": "sam-set", "cases": cases}
+    )
+
+
+# Test-only table of noun forms (no suffix rule decides a form: decisions 576, 577).
+NOUN_FORMS = {"cup": "cups", "egg": "eggs", "bird": "birds", "bowl": "bowls"}
+
+
 def phrases_of(entity: str) -> dict[str, str | None]:
-    singular = singular_of(entity, {})
-    return {"route": entity, "singular": singular, "plural": plural_of(entity, {}), "oracle": None}
+    route = route_of(entity)
+    singular = singular_of(route, NOUN_FORMS)
+    return {
+        "route": route,
+        "singular": singular,
+        "plural": plural_of(route, NOUN_FORMS),
+        "oracle": None,
+    }
 
 
 class World:
@@ -287,15 +348,17 @@ class World:
 
     def __init__(self, root: Path, **sweep: Any) -> None:
         self.root = root
-        self.count_set: CountVerifierSet = registered(root, make_cases())
+        self.count_set: CountVerifierSet = labelled_set(root, make_cases())
         entity_of = {case.case_id: case.entity for case in self.count_set.cases}
         self.truth: dict[str, dict[str, int]] = {}
         for case in self.count_set.cases:
-            self.truth[case.candidate_sha256] = {case.entity: case.candidate_count}
-            self.truth[case.source_sha256] = {case.entity: case.source_count}
+            phrase = route_of(case.entity)
+            self.truth[case.candidate_sha256] = {phrase: case.candidate_count}
+            self.truth[case.source_sha256] = {phrase: case.source_count}
         identity = sam_count_identity(runtime(sam_document(self.count_set)))
+        self.concepts = ScriptedConcepts(TRANSLATED)
         self.report: CountQualificationReport = run_sam(
-            root, self.count_set, ScriptedSam(identity, self.truth), ScriptedConcepts({})
+            root, self.count_set, ScriptedSam(identity, self.truth), self.concepts
         )
         self.loaded: LoadedProfile = loaded_profile(root, sweep=sweep)
         self.entity_of = entity_of
@@ -303,7 +366,7 @@ class World:
     def image(self, sha: str, entity: str, extra: dict[str, list[float]] | None = None) -> Any:
         """Every object scores 0.9; ``extra`` adds noise scores per phrase kind."""
 
-        count = self.truth[sha][entity]
+        count = self.truth[sha][route_of(entity)]
         queries = []
         for phrase in sorted({item for item in phrases_of(entity).values() if item}):
             scores = [0.9] * count + (extra or {}).get(phrase, [])
@@ -397,8 +460,24 @@ def test_the_recount_at_the_routes_own_setting_equals_the_stored_report(world: W
     total = Tally()
     for part in tally.values():
         total = total.plus(part)
-    assert total.false_attestations == 0 and total.cases == 4 and total.case_exact == 4
+    assert total.false_attestations == 0 and total.cases == 5 and total.case_exact == 5
     assert total.trials == len(recounter.trials) and total.attested_positives > 0
+
+
+def test_a_mixed_set_runs_the_real_translator_guard_and_refuses_no_english_case(
+    world: World,
+) -> None:
+    # The translator read only the Vietnamese entity, once; the English cases went verbatim.
+    assert world.concepts.calls == [("chén", ("vi",))]
+    assert {row.language for row in world.report.rows} == {"en", "vi"}
+    recounter = world.recounter()
+    tally = recounter.evaluate(
+        world.config("route", (0.5,)), {t.case_id: t.entity for t in recounter.trials}
+    )
+    assert set(tally) == {"cups", "eggs", "birds", "chén"}
+    for part in tally.values():
+        assert part.case_exact == part.cases and part.false_attestations == 0
+    assert tally["chén"].attested_positives > 0
 
 
 def test_noise_candidates_make_a_low_threshold_over_count_and_a_higher_one_exact(
@@ -618,7 +697,7 @@ def test_the_sweep_reports_every_configuration_and_writes_new_files_only(world: 
     assert document["dump"]["complete"] and document["dump"]["model"]["dtype"] == "bfloat16"
     assert document["thresholds_in_dtype"]["0.3"] == 0.30078125
     assert document["baseline_parity_differences"] == []
-    assert document["groups"] == ["birds", "cups", "eggs"]
+    assert document["groups"] == ["birds", "bowls", "cups", "eggs"]
     assert {fold["group"] for fold in document["leave_one_entity_out"]["folds"]} == set(
         document["groups"]
     )
@@ -711,7 +790,10 @@ def test_the_oracle_policy_never_competes_and_is_reported_as_an_upper_bound(
             "case_id": trial.case_id,
             "index": trial.index,
             "concept_refusal": None,
-            "phrases": {**phrases_of(trial.entity), "oracle": singular_of(trial.entity, {})},
+            "phrases": {
+                **phrases_of(trial.entity),
+                "oracle": singular_of(route_of(trial.entity), NOUN_FORMS),
+            },
         }
         for trial in world.count_set.trials()
     ]

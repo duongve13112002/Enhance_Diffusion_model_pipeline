@@ -25,22 +25,31 @@ from image_correction.count_observation import (
     CountBound,
     CountDirection,
     CountObservation,
-    attested_change,
-    count_check_status,
     effective_change,
-    observe_count,
 )
 from image_correction.count_removal import (
     CountBinding,
     CountRemovalError,
-    count_bindings,
-    removal_attested,
-    removal_task,
 )
+from image_correction.language_fields import CountReading
 from image_correction.observation_audit import EditProposal, assemble_audit_plan
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.visual_composition import _count_fields
 from image_correction.visual_verifier import VerificationRequirementInput
+from tests.support.count_model_context import (  # noqa: F401
+    count_bindings,
+    explicit_count_models,
+    remember_model_ledger,
+    removal_task,
+)
+from tests.support.field_readings import (
+    attested_change,
+    bare,
+    count_check_status,
+    fielded_ledger,
+    observe_count,
+    removal_attested,
+)
 from tests.unit.test_count_removal import COUNT_REGION, KEEP, SIDE, column_masks, sam_candidates
 from tests.unit.test_edit_batching import examples
 from tests.unit.test_missing_object_placement import (
@@ -60,13 +69,29 @@ def removal_text(k: int) -> str:
 
 
 def proposal(k: int, target: str = "cups") -> EditProposal:
-    return EditProposal("existing_object", target, EditOperationKind.REMOVE, "Remove cups.", k)
+    return EditProposal(
+        "existing_object", target, EditOperationKind.REMOVE, "Remove cups.", k, target_quote=target
+    )
 
 
-def ledger_for(items: list[tuple[str, str]]) -> tuple[RequirementLedger, str]:
+def ledger_for(
+    items: list[tuple[str, str]],
+    *,
+    readings: dict[int, CountReading],
+    participants: dict[int, tuple[int, ...]] | None = None,
+) -> tuple[RequirementLedger, str]:
     # An ENTITY item binds inside its COUNT excerpt ("two cups"), never as its own clause.
     prompt = ", ".join([*(text for kind, text in items if kind != "entity"), KEEP[1]])
-    return make_ledger(prompt, [*items, KEEP], max_excerpt_units=8), prompt
+    # Fielded: the checked readings a planner would have stated (test-only oracle).
+    ledger = make_ledger(prompt, [*items, KEEP], max_excerpt_units=8, participants=participants)
+    ledger = fielded_ledger(
+        ledger,
+        ("en",),
+        readings={ledger.requirements[index].id: reading for index, reading in readings.items()},
+        max_quote_characters=64,
+    )
+    remember_model_ledger(ledger)
+    return ledger, prompt
 
 
 def assemble(ledger: RequirementLedger, removals: dict[int, EditProposal]) -> dict[str, Any]:
@@ -75,7 +100,13 @@ def assemble(ledger: RequirementLedger, removals: dict[int, EditProposal]) -> di
 
 
 def merged_plan(ks: tuple[int, ...] = (1, 2)) -> tuple[AuditPlan, RequirementLedger]:
-    ledger, prompt = ledger_for([("attribute", removal_text(k)) for k in ks])
+    ledger, prompt = ledger_for(
+        [("attribute", removal_text(k)) for k in ks],
+        readings={
+            index: CountReading("removed", k, None, "single", False, "cups")
+            for index, k in enumerate(ks)
+        },
+    )
     payload = assemble(ledger, {index: proposal(k) for index, k in enumerate(ks)})
     return validate_plan(payload, prompt), ledger
 
@@ -101,7 +132,7 @@ def test_two_t2_removals_of_one_target_are_one_counted_removal() -> None:
     assert selection.payload["keep_requirements"] == [KEEP[1]]
     assert task(plan, 5).request_sha256 == selection.request_sha256
     merged = CountBinding(CUPS, True, 3, COUNT_REGION, -3, ids[0])
-    assert count_bindings(plan) == {ids[0]: merged, ids[1]: merged}
+    assert bare(count_bindings(plan)) == {ids[0]: merged, ids[1]: merged}
 
 
 def test_a_merged_k_that_removes_every_instance_is_refused_by_name() -> None:
@@ -123,7 +154,12 @@ def test_a_merged_k_the_member_texts_do_not_sum_to_is_refused() -> None:
 
 def test_a_total_and_a_change_of_one_target_stay_refused_by_name() -> None:
     ledger, _ = ledger_for(
-        [("count", "two cups"), ("entity", "cups"), ("attribute", removal_text(1))]
+        [("count", "two cups"), ("entity", "two cups"), ("attribute", removal_text(1))],
+        participants={0: (1,)},
+        readings={
+            0: CountReading("total", 2, None, "single", False, "cups"),
+            2: CountReading("removed", 1, None, "single", False, "cups"),
+        },
     )
     payload = assemble(ledger, {0: proposal(1), 2: proposal(1)})
     assert (payload["recommendation"], payload["edits"]) == ("review", [])
@@ -134,11 +170,29 @@ def test_a_total_and_a_change_of_one_target_stay_refused_by_name() -> None:
     ]
 
 
-def test_spellings_of_one_target_merge() -> None:
-    # Full-width, case and spacing variants fold (NFKC, casefold) to one SAM target.
-    ledger, prompt = ledger_for([("attribute", removal_text(1)), ("attribute", removal_text(2))])
-    payload = assemble(ledger, {0: proposal(1), 1: proposal(2, " \uff23\uff35\uff30\uff33 ")})
-    assert validate_plan(payload, prompt).regions[0].selection_count == 3
+def test_compatibility_spelling_cannot_supply_missing_model_target_identity() -> None:
+    # Different model labels provide no declaration that their physical targets coincide.
+    ledger, prompt = ledger_for(
+        [("attribute", removal_text(1)), ("attribute", removal_text(2))],
+        readings={
+            0: CountReading("removed", 1, None, "single", False, "cups"),
+            1: CountReading("removed", 2, None, "single", False, "cups"),
+        },
+    )
+    fullwidth = EditProposal(
+        "existing_object",
+        " \uff23\uff35\uff30\uff33 ",
+        EditOperationKind.REMOVE,
+        "Remove cups.",
+        2,
+        target_quote="cups",
+    )
+    payload = assemble(ledger, {0: proposal(1), 1: fullwidth})
+    plan = validate_plan(payload, prompt)
+    assert payload["recommendation"] == "review"
+    assert not plan.regions and not plan.edits
+    assert len(payload["open_questions"]) == 2
+    assert all(COUNT_REMOVAL_SAME_ENTITY in question for question in payload["open_questions"])
 
 
 @settings(max_examples=examples(60), deadline=None)
@@ -157,11 +211,19 @@ def test_removals_of_one_target_merge_exactly_when_all_are_changes_property(
     if total:
         # The total leads the prompt so its ENTITY binds inside "two cups".
         texts[0] = "two cups"
-        items[0:1] = [("count", "two cups"), ("entity", "cups")]
-    ledger, prompt = ledger_for(items)
-    at = {item.text: index for index, item in enumerate(ledger.requirements)}
-    payload = assemble(ledger, {at[text]: proposal(k) for text, k in zip(texts, ks, strict=True)})
-    ids = [ledger.requirements[at[text]].id for text in texts]
+        items[0:1] = [("count", "two cups"), ("entity", "two cups")]
+    positions = [0, *range(2, len(items))] if total else list(range(len(items)))
+    readings = {
+        position: CountReading("removed", k, None, "single", False, "cups")
+        for position, k in zip(positions, ks, strict=True)
+    }
+    if total:
+        readings[0] = CountReading("total", 2, None, "single", False, "cups")
+    ledger, prompt = ledger_for(items, readings=readings, participants={0: (1,)} if total else {})
+    payload = assemble(
+        ledger, {position: proposal(k) for position, k in zip(positions, ks, strict=True)}
+    )
+    ids = [ledger.requirements[position].id for position in positions]
     if total:
         assert (payload["recommendation"], payload["edits"]) == ("review", [])
         assert [item.split(" asks")[0] for item in payload["open_questions"]] == [
@@ -212,7 +274,16 @@ def test_a_merged_edit_admits_only_distinct_t2_members() -> None:
 def member_reading(
     text: str, k: int, *, observed: int = 2, source: int = 5, merged: int | None = -3
 ) -> CountObservation:
-    return observe_count(text, CountBound.RELATIVE, k, observed, CUPS, source, merged)
+    return observe_count(
+        text,
+        CountBound.RELATIVE,
+        k,
+        observed,
+        CUPS,
+        source,
+        merged,
+        reading=CountReading("removed", 1, None, "single", False, "cups"),
+    )
 
 
 def test_a_member_reading_types_its_own_number_against_the_merged_total() -> None:
@@ -224,9 +295,13 @@ def test_a_member_reading_types_its_own_number_against_the_merged_total() -> Non
         -3,
     )
     satisfied = RequirementStatus.SATISFIED
-    assert count_check_status(satisfied, removal_text(1), reading, CUPS, -3) is satisfied
-    assert attested_change(removal_text(1), reading, CUPS, -3) == -3
-    binding = CountBinding(CUPS, True, 3, COUNT_REGION, -3, "q-1")
+    intent = CountReading("removed", 1, None, "single", False, "cups")
+    assert (
+        count_check_status(satisfied, removal_text(1), reading, CUPS, -3, reading=intent)
+        is satisfied
+    )
+    assert attested_change(removal_text(1), reading, CUPS, -3, reading=intent) == -3
+    binding = CountBinding(CUPS, True, 3, COUNT_REGION, -3, "q-1", fields=True, reading=intent)
     assert removal_attested(removal_text(1), reading, binding, 5)
     # The reply naming the merged number instead of its own is untyped.
     assert not member_reading(removal_text(1), 3).typed
@@ -288,7 +363,12 @@ def test_a_merged_change_belongs_to_a_relative_removal_member_only() -> None:
     with pytest.raises(ValidationError, match="merged change"):
         CountObservation.model_validate(forged)
     # An unread member text never carries the merged change.
-    assert member_reading("Remove another cup", 1).merged_change is None
+    assert (
+        observe_count(
+            "Remove another cup", CountBound.RELATIVE, 1, 2, CUPS, 5, -3, reading=None
+        ).merged_change
+        is None
+    )
 
 
 def test_the_verifier_row_carries_the_merged_change_of_a_member_only() -> None:
@@ -312,3 +392,7 @@ def test_the_verifier_row_carries_the_merged_change_of_a_member_only() -> None:
             mandatory=True,
             count_merged_change=-3,
         )
+
+
+# The synthetic ledger builder registers explicit model fields by requirement ID.
+pytestmark = pytest.mark.usefixtures("explicit_count_models")

@@ -12,10 +12,19 @@ import os
 import subprocess
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, Self
 
 import yaml
 from PIL import Image
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    model_validator,
+)
 
 from image_correction.config import load_profile_yaml, load_runtime_settings
 from image_correction.gpu_preflight import (
@@ -24,6 +33,7 @@ from image_correction.gpu_preflight import (
     enforce_preflight,
     runtime_gpu_ids,
 )
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.prompt_segments import segment_prompt
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_planner import (
@@ -32,17 +42,86 @@ from image_correction.requirement_planner import (
     RequirementPlanningInvocation,
 )
 from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
+from image_correction.safe_artifact_io import read_at_most
 from image_correction.vlm_arm import vlm_arm_from_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 HELDOUT_SHA256 = "2813e95fd95e2974b2e01b88220e32fd7f9ab5120e17a4fd03ecaa891cd05aef"
 HELDOUT_NAME = "planner_heldout_wp13.json"
-MAX_CALL_SECONDS = 900  # Decision 53/61 safety bound per generation call.
+# Artifact-bound held-out identity and non-renewable accounting namespace, not run choices.
 HELDOUT_REGISTRY = "runs/wp13/heldout-registry.json"  # Fixed one-use safety boundary.
 
 
 class RunnerError(RuntimeError):
     """The comparison cannot run without violating its evidence or provider gate."""
+
+
+class SyntheticSource(BaseModel):
+    """An explicitly selected synthetic input; never a missing-image fallback."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    width: StrictInt = Field(gt=0)
+    height: StrictInt = Field(gt=0)
+    fill: tuple[StrictInt, StrictInt, StrictInt]
+
+
+class RunPlan(BaseModel):
+    """Every mutable dataset, source and time/resource choice of the comparison."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    schema_version: Literal["wp13-run-plan/1"]
+    base_profile: StrictStr = Field(min_length=1)
+    cases: StrictStr = Field(min_length=1)
+    case_schema: StrictStr = Field(min_length=1)
+    request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    max_input_bytes: StrictInt = Field(gt=0)
+    max_source_pixels: StrictInt = Field(gt=0)
+    max_planner_attempts: StrictInt = Field(gt=0)
+    gpu_probe_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    synthetic_source: SyntheticSource | None
+
+    @model_validator(mode="after")
+    def validate_source(self) -> Self:
+        source = self.synthetic_source
+        if source is not None and (
+            source.width * source.height > self.max_source_pixels
+            or any(channel < 0 or channel > 255 for channel in source.fill)
+        ):
+            raise ValueError("synthetic source violates its pixel budget or RGB wire range")
+        return self
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise RunnerError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _read_bytes(path: Path, limit: int) -> bytes:
+    with path.open("rb") as handle:
+        raw = read_at_most(handle, limit + 1)
+    if len(raw) > limit:
+        raise RunnerError("input exceeds its configured byte limit")
+    return raw
+
+
+def _read_json(path: Path, limit: int) -> Any:
+    return loads_bounded(
+        _read_bytes(path, limit), max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_unique_keys
+    )
+
+
+def load_run_plan(value: str) -> tuple[RunPlan, str]:
+    path = _inside(value, ("configs",))
+    # Protocol-bound bootstrap parser limit for a small run-plan document, not case/image data.
+    raw = _read_bytes(path, 1_048_576)
+    plan = RunPlan.model_validate(
+        loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_unique_keys)
+    )
+    return plan, _sha(raw)
 
 
 def _sha(data: bytes) -> str:
@@ -98,12 +177,7 @@ def profile_payload(
     vision = payload["vision"]
     if vision.get("runtime") != "llama_cpp":
         raise RunnerError("the dev managed runtime must be llama_cpp")
-    vision["thinking"] = False
-    vision["thinking_budget_tokens"] = None
-    vision["server_reasoning"] = False
-    vision["server_reasoning_budget_tokens"] = 0
     vision["sampling_seed"] = seed
-    vision["stage_overrides"]["planner"] = None
     vision["reasoning_evidence"]["output_directory"] = (
         f"./{output_root.relative_to(ROOT).as_posix()}/{label}/vlm-evidence"
     )
@@ -111,22 +185,22 @@ def profile_payload(
     return payload
 
 
-def _verify_fresh_profile(profile: dict[str, Any], *, label: str, output_root: Path) -> None:
-    base = load_profile_yaml((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+def _verify_fresh_profile(
+    profile: dict[str, Any], *, label: str, output_root: Path, base_path: str
+) -> None:
+    base = load_profile_yaml(_inside(base_path, ("configs",)).read_text(encoding="utf-8"))
     if not isinstance(base, dict):
-        raise RunnerError("current dev profile must be a mapping")
+        raise RunnerError("selected base profile must be a mapping")
     seed = profile.get("vision", {}).get("sampling_seed")
     if type(seed) is not int:
         raise RunnerError("fresh profile requires an explicit sampling seed")
     expected = profile_payload(base, seed=seed, label=label, output_root=output_root)
     if profile != expected:
-        raise RunnerError("run profile does not match a fresh configs/dev.yaml derivation")
+        raise RunnerError("run profile does not match a fresh selected-base derivation")
 
 
 def command_profile(args: argparse.Namespace) -> int:
     base = _inside(args.base, ("configs",))
-    if base != (ROOT / "configs/dev.yaml").resolve():
-        raise RunnerError("profile base must be configs/dev.yaml")
     output_root = _inside(args.output_root, ("runs",))
     # The strict loader refuses an empty call limit that a safe load would re-dump as null.
     payload = load_profile_yaml(base.read_text(encoding="utf-8"))
@@ -150,7 +224,7 @@ def command_profile(args: argparse.Namespace) -> int:
     return 0
 
 
-def _gpu_snapshot() -> dict[str, Any]:
+def _gpu_snapshot(timeout_seconds: float) -> dict[str, Any]:
     try:
         result = subprocess.run(
             [
@@ -160,7 +234,7 @@ def _gpu_snapshot() -> dict[str, Any]:
             ],
             capture_output=True,
             text=True,
-            timeout=5,
+            timeout=timeout_seconds,
             check=True,
         )
         return {"status": "ok", "rows": result.stdout.splitlines()}
@@ -201,19 +275,26 @@ def _gpu_cleanup(before: dict[str, Any], after: dict[str, Any], tolerance: int) 
     }
 
 
-def _cases(path: Path) -> tuple[list[dict[str, Any]], bool]:
-    raw = path.read_bytes()
+def _cases(path: Path, *, schema: str, max_bytes: int) -> tuple[list[dict[str, Any]], bool]:
+    with path.open("rb") as handle:
+        raw = read_at_most(handle, max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise RunnerError("case input exceeds its configured byte limit")
     digest = _sha(raw)
     if path.name == HELDOUT_NAME and digest != HELDOUT_SHA256:
         raise RunnerError("held-out fixture SHA-256 changed")
-    document = json.loads(raw)
-    if document.get("schema") != "planner-gold-wp13-v2":
-        raise RunnerError("case fixture schema must be planner-gold-wp13-v2")
+    document = loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_unique_keys)
+    if not isinstance(document, dict) or document.get("schema") != schema:
+        raise RunnerError("case fixture schema differs from the run plan")
     cases = document.get("cases")
     if not isinstance(cases, list) or not cases:
         raise RunnerError("case fixture is empty")
     if len({case.get("id") for case in cases}) != len(cases):
         raise RunnerError("case ids must be unique")
+    if any(
+        case.get("evaluation_path") not in {"qwen_path", "deterministic_path"} for case in cases
+    ):
+        raise RunnerError("invalid case evaluation path")
     return cases, digest == HELDOUT_SHA256
 
 
@@ -252,10 +333,13 @@ def _reserve_heldout(fixture_sha256: str, output: Path) -> None:
         lock.unlink()
 
 
-def _source_image(case: dict[str, Any]) -> PlannerImage:
+def _source_image(case: dict[str, Any], plan: RunPlan) -> PlannerImage:
     if "source" in case:
         source = _inside(case["source"], ("runs", "outputs"))
-        data = source.read_bytes()
+        with source.open("rb") as handle:
+            data = read_at_most(handle, plan.max_input_bytes + 1)
+        if len(data) > plan.max_input_bytes:
+            raise RunnerError("source exceeds its configured byte limit")
         with Image.open(io.BytesIO(data)) as image:
             width, height = image.size
             image_format = image.format
@@ -265,9 +349,15 @@ def _source_image(case: dict[str, Any]) -> PlannerImage:
         if media_type is None:
             raise RunnerError("source image format is unsupported")
     else:
+        synthetic = plan.synthetic_source
+        if synthetic is None:
+            raise RunnerError("case needs a source image or an explicit synthetic source plan")
         buffer = io.BytesIO()
-        Image.new("RGB", (64, 64), (128, 128, 128)).save(buffer, format="PNG")
-        data, width, height, media_type = buffer.getvalue(), 64, 64, "image/png"
+        width, height = synthetic.width, synthetic.height
+        Image.new("RGB", (width, height), synthetic.fill).save(buffer, format="PNG")
+        data, media_type = buffer.getvalue(), "image/png"
+    if width * height > plan.max_source_pixels or len(data) > plan.max_input_bytes:
+        raise RunnerError("source exceeds its configured pixel or byte budget")
     return PlannerImage(
         image_id=f"wp13-{case['id']}-source",
         sha256=_sha(data),
@@ -278,7 +368,9 @@ def _source_image(case: dict[str, Any]) -> PlannerImage:
     )
 
 
-def _invocation(case: dict[str, Any]) -> tuple[RequirementPlanningInvocation, tuple[Any, ...]]:
+def _invocation(
+    case: dict[str, Any], plan: RunPlan
+) -> tuple[RequirementPlanningInvocation, tuple[Any, ...]]:
     original = build_prompt_envelope(
         prompt_id=f"wp13-{case['id']}-prompt",
         role=PromptRole.ORIGINAL,
@@ -291,12 +383,12 @@ def _invocation(case: dict[str, Any]) -> tuple[RequirementPlanningInvocation, tu
         original_prompt=original,
         # The live planner measurement has no job kind (decision 561): the fold stays off.
         edit_instruction=False,
-        source_image=_source_image(case),
+        source_image=_source_image(case, plan),
     ), segment_prompt(original)
 
 
 def _record(
-    case: dict[str, Any], ledger: Any, segments: tuple[Any, ...], limit: int
+    case: dict[str, Any], ledger: Any, segments: tuple[Any, ...], max_attempts: int
 ) -> dict[str, Any]:
     requirements = []
     for requirement in ledger.requirements:
@@ -328,11 +420,11 @@ def _record(
             }
         )
     attempts = [attempt.model_dump(mode="json") for attempt in ledger.planner_attempts]
-    if len(attempts) > 2 or any(
+    if len(attempts) > max_attempts or any(
         attempt["attempt"] not in {"normal", "repair", "reevaluation"} for attempt in attempts
     ):
-        raise RunnerError("planner exceeded the one-repair Qwen-only bound")
-    evaluation_path = case.get("evaluation_path", "qwen_path")
+        raise RunnerError("planner exceeded its configured attempt bound")
+    evaluation_path = case.get("evaluation_path")
     if evaluation_path not in {"qwen_path", "deterministic_path"}:
         raise RunnerError("invalid case evaluation path")
     complete_without_qwen = ledger.status.value == "complete" and not attempts
@@ -360,7 +452,6 @@ def _record(
             diagnostic.code.removeprefix("planner_") for diagnostic in ledger.diagnostics
         ],
         "repair_used": any(attempt["attempt"] != "normal" for attempt in attempts),
-        "max_atomic_excerpt_units": limit,
         "requirements": requirements,
         "segments": [
             {
@@ -391,9 +482,12 @@ def command_run(args: argparse.Namespace) -> int:
     expected = (ROOT / "configs/evaluation" / f"wp13-{args.label}.local.yaml").resolve()
     if config != expected:
         raise RunnerError("config must be the fresh profile for this label")
-    cases_path = _inside(args.cases, ("tests/fixtures",))
+    run_plan, plan_sha256 = load_run_plan(args.run_plan)
+    cases_path = _inside(run_plan.cases, ("tests/fixtures", "configs/evaluation", "runs"))
     output_root = _inside(args.output_root, ("runs",))
-    cases, heldout = _cases(cases_path)
+    cases, heldout = _cases(
+        cases_path, schema=run_plan.case_schema, max_bytes=run_plan.max_input_bytes
+    )
     # Step 1 of every GPU run (decision 337(2)): before any model load.
     refused = enforce_preflight(
         ROOT,
@@ -414,7 +508,9 @@ def command_run(args: argparse.Namespace) -> int:
     settings = resolved.settings
     profile = load_profile_yaml(config.read_text(encoding="utf-8"))
     _no_gemini(profile)
-    _verify_fresh_profile(profile, label=args.label, output_root=output_root)
+    _verify_fresh_profile(
+        profile, label=args.label, output_root=output_root, base_path=run_plan.base_profile
+    )
     vision, planner = settings.require_vision(), settings.requirement_planner
     if (
         planner is None
@@ -422,13 +518,11 @@ def command_run(args: argparse.Namespace) -> int:
         or vision.runtime != "llama_cpp"
     ):
         raise RunnerError("managed Qwen planner profile required")
-    if vision.request_parameters("planner").thinking:
-        raise RunnerError("planner thinking must be off")
     if planner.gemini_fallback.enabled or (
         settings.vlm_diagnostic and settings.vlm_diagnostic.enabled
     ):
         raise RunnerError("Gemini route must be disabled")
-    timeout = min(planner.request_timeout_seconds, MAX_CALL_SECONDS)
+    timeout = min(planner.request_timeout_seconds, run_plan.request_timeout_seconds)
     if timeout <= 0:
         raise RunnerError("planner timeout must be positive")
     output = output_root / args.label
@@ -436,7 +530,7 @@ def command_run(args: argparse.Namespace) -> int:
         raise RunnerError("run label already exists")
     if heldout:
         _reserve_heldout(_sha(cases_path.read_bytes()), output)
-    before = _gpu_snapshot()
+    before = _gpu_snapshot(run_plan.gpu_probe_timeout_seconds)
     output.mkdir(parents=True)
     result: dict[str, Any] = {"schema": "planner-run-wp13-v1", "cases": []}
     manifest: dict[str, Any] = {
@@ -446,6 +540,8 @@ def command_run(args: argparse.Namespace) -> int:
         "heldout": heldout,
         "revision": PLANNER_PROMPT_REVISION,
         "case_sha256": _sha(cases_path.read_bytes()),
+        "run_plan_sha256": plan_sha256,
+        "run_plan": run_plan.model_dump(mode="json"),
         "profile_sha256": _sha(config.read_bytes()),
         # Decision 412: the VLM arm and role-to-provider table of the profile that ran.
         "vlm_arm": vlm_arm_from_settings(settings).as_record(),
@@ -472,12 +568,17 @@ def command_run(args: argparse.Namespace) -> int:
             started = time.monotonic()
             runtime = None
             try:
-                invocation, segments = _invocation(case)
+                invocation, segments = _invocation(case, run_plan)
                 runtime = requirement_audit_runtime_from_settings(resolved)
                 outcome = asyncio.run(_plan(runtime, invocation, timeout))
                 if outcome.fallback_used:
                     raise RunnerError("Gemini fallback was used")
-                row = _record(case, outcome.ledger, segments, planner.max_atomic_excerpt_units)
+                row = _record(
+                    case,
+                    outcome.ledger,
+                    segments,
+                    run_plan.max_planner_attempts,
+                )
                 row["seconds"] = round(time.monotonic() - started, 3)
             except Exception as error:
                 row = {
@@ -485,7 +586,6 @@ def command_run(args: argparse.Namespace) -> int:
                     "ledger_status": "failed",
                     "issue_codes": [type(error).__name__],
                     "repair_used": False,
-                    "max_atomic_excerpt_units": planner.max_atomic_excerpt_units,
                     "requirements": [],
                     "seconds": round(time.monotonic() - started, 3),
                 }
@@ -503,7 +603,7 @@ def command_run(args: argparse.Namespace) -> int:
         manifest["failure_code"] = type(error).__name__
         raise
     finally:
-        manifest["gpu_after"] = _gpu_snapshot()
+        manifest["gpu_after"] = _gpu_snapshot(run_plan.gpu_probe_timeout_seconds)
         try:
             manifest["gpu_cleanup"] = _gpu_cleanup(before, manifest["gpu_after"], tolerance)
         except RunnerError as error:
@@ -536,7 +636,7 @@ def main(argv: list[str] | None = None) -> int:
     profile.set_defaults(handler=command_profile)
     run = commands.add_parser("run")
     run.add_argument("--config", required=True)
-    run.add_argument("--cases", required=True)
+    run.add_argument("--run-plan", required=True)
     run.add_argument("--label", required=True, type=_label)
     run.add_argument("--output-root", required=True)
     run.add_argument("--confirm-live", action="store_true")

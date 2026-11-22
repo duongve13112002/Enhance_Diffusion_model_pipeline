@@ -25,6 +25,7 @@ from image_correction.provider_windows import (
     window_grants_edit,
 )
 from image_correction.verification_contracts import verification_relation, verification_trust
+from tests.support.cloud_verifier_stack import relative_unverified
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.test_claude_escalation import merged
@@ -36,8 +37,8 @@ CONCEPTS = ROOT / "configs/overlays/merged-concepts.example.yaml"
 MODEL = "gemini-3.1-flash-lite"
 
 
-def edit_raw(**enabled: Any) -> dict[str, Any]:
-    """dev + the concepts overlay + the Gemini edit overlay, switched on (the example ships off)."""
+def edit_overlay_raw() -> dict[str, Any]:
+    """dev + the concepts overlay + the whole Gemini edit overlay, switched on (it ships off)."""
 
     base = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     base = merged(base, yaml.safe_load(CONCEPTS.read_text(encoding="utf-8")))
@@ -45,6 +46,22 @@ def edit_raw(**enabled: Any) -> dict[str, Any]:
     # The overlay says to keep the models other blocks already list.
     raw["gemini"]["approved_models"] = sorted({*base["gemini"]["approved_models"], MODEL})
     raw["gemini_vlm"]["enabled"] = True
+    return raw
+
+
+def edit_raw(**enabled: Any) -> dict[str, Any]:
+    """The overlay's two EDIT stages alone: the one shared form of the edit-window tests.
+
+    The overlay also grants the stage ``sam_concept`` to method B's SAM source counter (G2k); the
+    edit-stage rules here are about the two edit stages, so this form drops that stage, its limit
+    and the SAM source counter (method B off, as ``relative_unverified``). The whole overlay is
+    ``edit_overlay_raw``.
+    """
+
+    raw = relative_unverified(edit_overlay_raw())
+    window = raw["gemini_vlm"]
+    window["stages"] = [stage for stage in window["stages"] if stage != "sam_concept"]
+    window["stage_limits"].pop("sam_concept")
     return raw
 
 
@@ -73,17 +90,40 @@ def refused(raw: dict[str, Any], text: str) -> None:
 def test_the_example_overlay_ships_off_and_loads_only_when_switched_on() -> None:
     shipped = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))
     assert shipped["gemini_vlm"]["enabled"] is False
-    off = edit_raw()
+    off = edit_overlay_raw()
     off["gemini_vlm"]["enabled"] = False
     # A used role must be granted: the verifier selection is refused while the window is off.
     refused(off, "requires an enabled gemini_vlm whose stages list edit_verifier")
-    settings = load(edit_raw())
+    settings = load(edit_overlay_raw())
     block = settings.gemini_vlm
     assert block is not None and block.enabled
-    assert set(block.stages) == {"edit_planner", "edit_verifier"}
+    assert set(block.stages) == {"edit_planner", "edit_verifier", "sam_concept"}
     assert set(block.stage_limits) == set(block.stages)
     assert settings.verification.provider_id == "gemini"
     assert settings.verification.model_id == block.model == MODEL
+    # G2k: method B's SAM source counter converts its English concept inside this window.
+    sam = settings.count_verification.sam
+    assert sam is not None and sam.concept_provider_id == "gemini"
+    assert sam.concept_max_calls_per_job == 1
+
+
+def test_the_overlays_sam_concept_stage_is_granted_exactly_when_the_provider_is_gemini() -> None:
+    # Override: a larger per-job limit that the window still holds loads; a limit it cannot hold
+    # (the job cap is 4) is refused; the stage without the provider, and the provider without the
+    # stage, are refused (a granted stage must be used and a used stage granted).
+    raw = edit_overlay_raw()
+    raw["count_verification"]["sam"]["concept_max_calls_per_job"] = 4
+    assert load(raw).count_verification.sam.concept_max_calls_per_job == 4
+    raw["count_verification"]["sam"]["concept_max_calls_per_job"] = 5
+    refused(raw, "cannot hold the per-job limit")
+    raw["count_verification"]["sam"]["concept_max_calls_per_job"] = None
+    refused(raw, "cannot hold the per-job limit")
+    local = with_path(edit_overlay_raw(), "count_verification.sam.concept_provider_id", "local")
+    refused(local, "sam_concept exactly when|local sam concept provider")
+    no_stage = edit_overlay_raw()
+    no_stage["gemini_vlm"]["stages"] = ["edit_planner", "edit_verifier"]
+    no_stage["gemini_vlm"]["stage_limits"].pop("sam_concept")
+    refused(no_stage, "sam concept provider")
 
 
 def test_the_committed_profiles_declare_no_gemini_window() -> None:
@@ -243,7 +283,6 @@ def test_the_cloud_policy_and_images_are_required() -> None:
 
 def test_the_planner_stage_excludes_a_local_call_and_every_other_cloud_route() -> None:
     off = with_path(edit_raw(), "merged_vlm.mode", "off")
-    off["merged_vlm"]["concepts"] = None
     refused(off, "edit_planner requires merged_vlm.mode on")
     refused(
         with_path(
@@ -404,6 +443,6 @@ def test_the_verifier_settings_of_a_gemini_profile_come_from_the_window(
     assert built.verifier_provider_id == "gemini"
     assert built.verifier_model_id == MODEL
     assert built.verifier_runtime_revision is None
-    assert built.max_response_bytes == block.max_response_bytes
-    assert built.max_images == block.images.max_images_per_call
+    assert built.max_response_bytes == resolved.settings.verification.max_response_bytes
+    assert built.max_images == resolved.settings.verification.max_images
     assert built.timeout_seconds == resolved.settings.verification.timeout_seconds

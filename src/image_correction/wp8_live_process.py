@@ -85,6 +85,8 @@ from image_correction.wp8_live_runtime import (
     ResourceSample,
     ServiceSpec,
 )
+from image_correction.wp8_residency import REGISTRY as RESIDENCY_REGISTRY
+from image_correction.wp8_residency import route_residency_units
 
 # Protocol-bound names: the operator CLI commands and their confirmation flags.
 _OPERATOR_ARGUMENTS: Mapping[str, tuple[str, str, str]] = {
@@ -755,6 +757,7 @@ def production_route_facts(resolved: ResolvedRuntimeSettings, route: RouteSettin
         }
         limits = correction_api_limits_from_runtime(resolved)
         qwen_model_id = configured_planner_identity(resolved)[1]
+        residency = route_residency_units(resolved, route)
     except WP8EvaluationError:
         raise
     except Exception as error:  # stale evidence or an unbound route is a setup failure
@@ -774,6 +777,7 @@ def production_route_facts(resolved: ResolvedRuntimeSettings, route: RouteSettin
         ),
         candidate_timeout_seconds=service.candidate_timeout_seconds,
         cleanup_timeout_seconds=service.cleanup_timeout_seconds,
+        residency_units=residency,
     )
 
 
@@ -814,6 +818,7 @@ def production_context(run: FrozenRun, inputs: LiveInputs, *, logs: Path) -> Liv
         open_store=open_store,
         facts=facts,
         sources=FixtureSources(run, inputs),
+        residency=RESIDENCY_REGISTRY,
     )
 
 

@@ -43,6 +43,7 @@ from .qwen_embedding_backend import TransformersQwenEmbeddingBackendFactory
 EMBEDDING_LIVE_SMOKE_SCHEMA: Literal["embedding-live-smoke-v3"] = "embedding-live-smoke-v3"
 _EVIDENCE_FILENAME = "embedding-live-smoke-v3.json"
 _IMPLEMENTATION_FILES = (
+    "qualification_settings.py",
     "embedding_families.py",
     "embedding_live_smoke.py",
     "knowledge_runtime.py",

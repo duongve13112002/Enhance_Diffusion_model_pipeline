@@ -611,7 +611,12 @@ class _NoDownload:
 
 
 def _verifier_of(root: Path, manifest: ArtifactManifest) -> Callable[[Any, bool], str]:
-    bootstrapper = ArtifactBootstrapper(ProjectPaths(root), _NoDownload())
+    bootstrapper = ArtifactBootstrapper(
+        ProjectPaths(root),
+        _NoDownload(),
+        lock_poll_seconds=0.1,
+        max_extracted_bytes=4294967296,
+    )
 
     def verify(_resolved: Any, hashed: bool) -> str:
         bootstrapper.verify(manifest)

@@ -6,7 +6,7 @@ import unicodedata
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import (
     AfterValidator,
@@ -17,6 +17,8 @@ from pydantic import (
     PlainSerializer,
     StrictBool,
     StrictFloat,
+    StrictInt,
+    StrictStr,
     field_serializer,
     field_validator,
     model_validator,
@@ -24,7 +26,6 @@ from pydantic import (
 
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.immutables import deep_freeze, deep_thaw
-from image_correction.knowledge_unicode import is_default_ignorable
 
 FrozenStringMapping = Annotated[
     Mapping[str, str],
@@ -201,7 +202,7 @@ class ReferenceConcept(ReferenceModel):
         if not value.strip() or value != value.strip():
             raise ValueError("a concept description may not be blank or padded")
         if any(
-            unicodedata.category(character) in {"Cc", "Cf", "Cs", "Co", "Cn"} and character != "\n"
+            unicodedata.category(character) in {"Cc", "Cf", "Cs"} and character != "\n"
             for character in value
         ):
             raise ValueError("a concept description may not contain control characters")
@@ -314,14 +315,11 @@ class ReferenceAsset(ReferenceModel):
     def validate_variant_tag(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        if unicodedata.normalize("NFKC", value) != value:
-            raise ValueError("a variant tag must be NFC text without compatibility characters")
-        if not value.strip() or " ".join(value.split()) != value:
-            raise ValueError("a variant tag may not be blank, padded or hold repeated spaces")
+        value = unicodedata.normalize("NFC", value)
+        if not value.strip():
+            raise ValueError("a variant tag may not be blank")
         if any(
-            unicodedata.category(character) in {"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"}
-            or is_default_ignorable(character)
-            for character in value
+            unicodedata.category(character) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for character in value
         ):
             raise ValueError("a variant tag may not hold control or invisible characters")
         return value
@@ -336,6 +334,8 @@ class ReferenceAsset(ReferenceModel):
         return value
 
 
+# Wire permission identifiers, compared only with structured transfer fields.
+# These are never scanned in a prompt or used to recognize user intent.
 STANDARD_PROHIBITED_TRANSFERS = frozenset(
     {
         "person_identity",
@@ -394,6 +394,54 @@ class ApplicabilityGate(ReferenceModel):
     reason_code: str | None = Field(default=None, max_length=128)
 
 
+class StoreReaderPolicy(ReferenceModel):
+    """Explicit reader profile and immutable protocol identity, usable without a client."""
+
+    mode: StrictStr
+    provider_id: StrictStr
+    role: StrictStr
+    require_different_model: StrictBool
+    timeout_seconds: StrictFloat = Field(gt=0)
+    max_calls: StrictInt = Field(gt=0)
+    max_envelope_bytes: StrictInt = Field(gt=0)
+    reader_model_id: StrictStr = Field(min_length=1)
+    template_sha256: Sha256Digest
+    allow_cloud: StrictBool
+
+
+class StoreTransferSource(ReferenceModel):
+    """The writer is a typed transfer-policy record, never an inferred author."""
+
+    record_id: RegistryId
+    payload_sha256: Sha256Digest
+    transfer_role: Literal["allowed", "prohibited"]
+    phrase_sha256: Sha256Digest
+
+
+class StoreTransferBatch(ReferenceModel):
+    # Protocol-bound: changes to the binding/response contract require a new wire version.
+    contract_version: Literal["store-transfer-reading/1"]
+    policy: StoreReaderPolicy
+    sources: tuple[StoreTransferSource, ...]
+    phrase_sha256: tuple[Sha256Digest, ...]
+    request_sha256: Sha256Digest
+    binding_sha256: Sha256Digest
+    response_json: StrictStr
+    response_sha256: Sha256Digest
+
+
+class StoreTransferProof(ReferenceModel):
+    record_id: RegistryId
+    payload_sha256: Sha256Digest
+    batches: tuple[StoreTransferBatch, ...]
+
+
+class StoreTransferPhraseDrop(ReferenceModel):
+    phrase_sha256: Sha256Digest
+    transfer_role: Literal["allowed", "prohibited"]
+    outcome: Literal["dropped_unsafe_transfer_text"]
+
+
 class ReferenceBindingCandidate(ReferenceModel):
     binding_id: RegistryId
     requirement_id: RegistryId
@@ -411,6 +459,9 @@ class ReferenceBindingCandidate(ReferenceModel):
     required_rights_actions: frozenset[RightsAction] = Field(min_length=1)
     requested_transfers: frozenset[str] = frozenset()
     transfer_policy: TransferPolicy = Field(default_factory=TransferPolicy)
+    store_transfer_proof: StoreTransferProof | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     matched_facts: tuple[str, ...] = ()
     conflicting_facts: tuple[str, ...] = ()
     unknown_facts: tuple[str, ...] = ()
@@ -453,6 +504,9 @@ class ReferenceBinding(ReferenceModel):
     allowed_transfers: frozenset[str]
     prohibited_transfers: frozenset[str]
     retrieval_scores: FrozenScoreMapping
+    store_transfer_proof: StoreTransferProof | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 _ALLOWED_STRENGTHS: dict[ReferenceRole, frozenset[BindingStrength]] = {
@@ -575,4 +629,5 @@ def evaluate_reference_binding(
         ),
         prohibited_transfers=frozenset(prohibited),
         retrieval_scores=candidate.retrieval_scores,
+        store_transfer_proof=candidate.store_transfer_proof,
     )

@@ -28,7 +28,11 @@ import yaml
 from google.genai import errors as genai_errors
 
 from image_correction import gemini_generator
-from image_correction.config import GenerationRosterStyleSettings, RuntimeSettings
+from image_correction.config import (
+    GenerationRosterStyleSettings,
+    RuntimeSettings,
+    load_runtime_settings,
+)
 from image_correction.gemini_call_ledger import GeminiCallRole
 from image_correction.gemini_generator import (
     GeminiGenerator,
@@ -65,9 +69,13 @@ from image_correction.generation_prompt_budget import (
 from image_correction.generation_registry import GenerationCall
 from image_correction.generation_retrieval import retrieve_generation_references
 from image_correction.image_generation import GenerationError
+from image_correction.model_text_contract import StoreTransferSetupError
 from image_correction.prompt_enhancement import EnhancementResult
 from image_correction.references import RightsDecision
+from image_correction.requirement_runtime import configured_store_transfer_policy
 from image_correction.vlm_prompts import GENERATION_ENHANCER_PROMPT_IDS
+from tests.support.generation_polarity import JudgeDouble
+from tests.support.store_transfer import fixture_store_policy
 from tests.unit.auto_reference_doubles import NOW, Ref
 from tests.unit.generation_acceptance_doubles import ScriptedTransport, real_verifier
 from tests.unit.generation_pipeline_doubles import (
@@ -88,6 +96,7 @@ from tests.unit.test_gemini_generator import (
 )
 from tests.unit.test_generation_pipeline_failures import ACTOR, dated, finished
 from tests.unit.test_generation_pipeline_runtime import FakeEnhancer
+from tests.unit.test_generation_polarity_admission import as_reader
 from tests.unit.test_generation_retrieval import (
     PLANNER,
     Service,
@@ -218,20 +227,29 @@ class Harness:
             self.transport, ledger_path=project_tmp / "ledger.sqlite3", now=NOW, **changes
         )
         self.local_clients: list[str] = []
+        fields = PLANNER.language_fields
+        reader = fields.reviewed_second_reader.model_copy(update={"mode": "judge"})
         self.production = ProductionGenerationStages(
             settings=self.settings,
-            planner_settings=PLANNER,
+            planner_settings=PLANNER.model_copy(
+                update={
+                    "language_fields": fields.model_copy(update={"reviewed_second_reader": reader})
+                }
+            ),
             planner=object(),  # type: ignore[arg-type]
             enhancer=None,
             clients=self._no_local_client,
             retrieval_client_factory=lambda: _client(self.service),
             verifier=real_verifier(ScriptedTransport()),
             judge=None,
+            second_reader=as_reader(JudgeDouble({"N1": "affirmed", "N2": "affirmed"})),
             dino_factory=lambda: None,
             prompt_budgets=lambda _id: GeminiCharacterBudget(
                 self.entry, gemini_generator_identity(self.entry)
             ),
             gemini=lambda _id: self.generator,
+            # The store fixtures carry the labelled-reader stamp (tests.support.store_transfer).
+            transfer_reader_policy=fixture_store_policy(),
         )
         self.stages = HybridStages(self.settings, self.production)
 
@@ -529,6 +547,7 @@ def test_rr_rights_are_recovered_only_from_the_bundle_the_outcome_binds(harness_
         generator_max_reference_images=4,
         cloud_route=False,
         cancelled=lambda: False,
+        transfer_reader_policy=fixture_store_policy(),
     )
     production = harness.production
     production._remember_rights("job-r1", outcome)
@@ -544,6 +563,31 @@ def test_rr_rights_are_recovered_only_from_the_bundle_the_outcome_binds(harness_
     assert production._rights["job-r4"] == {}
 
 
+def test_the_committed_profile_refuses_the_labelled_reader_stamp(harness_for: Any) -> None:
+    # Decision 638 X01 reader fix: production derives the expected policy from the profile;
+    # the unchanged dev.yaml (reader off) yields none, so the stamped store is refused.
+    resolved = load_runtime_settings("configs/dev.yaml", Path(__file__).resolve().parents[2])
+    expected = configured_store_transfer_policy(resolved, index=False)
+    assert expected is None
+    harness = harness_for(cloud_references="rights_checked", refs=granted_refs)
+    with pytest.raises(
+        StoreTransferSetupError,
+        match=r"^store_transfer_reader_policy_stale: explicit re-stamp required$",
+    ):
+        retrieve_generation_references(
+            _keyword_set(PAIR),
+            settings=harness.settings.retrieval,
+            client_factory=lambda: _client(harness.service),
+            job_id="job-r0",
+            now=NOW,
+            horizon=NOW,
+            generator_max_reference_images=4,
+            cloud_route=False,
+            cancelled=lambda: False,
+            transfer_reader_policy=expected,
+        )
+
+
 def _canvas_permit(harness: Any, **ref_changes: Any) -> tuple[Any, Any, Any]:
     """The production stage with the rights of one retrieval remembered, and that retrieval."""
 
@@ -557,6 +601,7 @@ def _canvas_permit(harness: Any, **ref_changes: Any) -> tuple[Any, Any, Any]:
         generator_max_reference_images=4,
         cloud_route=False,
         cancelled=lambda: False,
+        transfer_reader_policy=fixture_store_policy(),
     )
     harness.production._remember_rights(JOB, outcome)
     record = next(item for item in outcome.bundle.references if item.record_id == "hat-1")
@@ -1029,7 +1074,7 @@ async def test_a_generator_of_another_identity_is_refused_and_not_cached(
 
 def test_the_gemini_family_names_one_approved_enhancer_template() -> None:
     assert FAMILY_GEMINI == "gemini"
-    assert GENERATION_ENHANCER_PROMPT_IDS[FAMILY_GEMINI] == ("PROMPT_ENHANCER_GEN_GEMINI_V01",)
+    assert GENERATION_ENHANCER_PROMPT_IDS[FAMILY_GEMINI] == ("PROMPT_ENHANCER_GEN_GEMINI_V02",)
 
 
 @pytest.mark.asyncio
@@ -1077,7 +1122,7 @@ def test_the_enhancer_template_for_the_gemini_family_is_required_in_the_profile(
     raw = committed("dev")
     assert (
         raw["generation_pipeline"]["enhancement"]["prompt_ids"]["gemini"]
-        == "PROMPT_ENHANCER_GEN_GEMINI_V01"
+        == "PROMPT_ENHANCER_GEN_GEMINI_V02"
     )
     broken = yaml.safe_load(yaml.safe_dump(raw))
     del broken["generation_pipeline"]["enhancement"]["prompt_ids"]["gemini"]

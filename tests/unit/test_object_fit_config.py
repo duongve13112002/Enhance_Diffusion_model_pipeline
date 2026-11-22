@@ -23,6 +23,7 @@ from image_correction.config import (
     runtime_settings_identity_payload,
 )
 from image_correction.reviewed_authorizations import _canonical_json, runtime_config_sha256
+from tests.support.audit_a1_history import retired_a1_payload
 from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -78,6 +79,7 @@ PROFILES = sorted(
 # test_auto_reference_off_golden, MERGE-1029d).
 # MERGE-E1-SYNC: dev and linux-h200 carry the E2f block and all root blocks at once; they equal
 # the current golden pins (proof in test_auto_reference_off_golden).
+# T-LMF-QUEUE: fixture-plan-only delta proved by test_qualification_profile_migration.
 PRE_BLOCK_DIGESTS = {
     # Decision 566: equal to the current golden pins again; the dense gate
     # ``knowledge.auto_bundle.min_dense_cosine`` 0.75 -> 0.42 moved the eight profiles with the
@@ -112,30 +114,39 @@ PRE_BLOCK_DIGESTS = {
     # test_auto_reference_off_golden, GAPS_1B_PREVIOUS).
     # Integration T-MERGE-VL: equals the combined golden pins again (vl-embed engine and 1A/1B
     # leaves together; proof in test_auto_reference_off_golden and tasks/R3_VL_EMBED_TASK.md).
-    "configs/dev.yaml": "c6a8cefdf56b7b3621a876f484b56ca0063310c7bb1a7cc83735f39465db58e5",
+    # Decision 567 (R-267): equals the current golden pins again; the three required
+    # ``generation_pipeline.admission.prompt_text_hold_*`` keys moved dev (c6a8cefd... before) and
+    # linux-h200 (117d33e4... before) alone (proof in test_auto_reference_off_golden,
+    # PROMPT_TEXT_HOLD_PREVIOUS).
+    # T-FOLD-RISKS (decision 562) and T-INTEG-1106: all nine equal the current golden pins again;
+    # the required ``requirement_planner.edit_fold_check`` leaf moved them alone (proof in
+    # test_auto_reference_off_golden, FOLD_CHECK_PREVIOUS). The two branches pinned their own
+    # trees; these are the combined values (dev was 0051bbf9... without the fold leaf and
+    # f307d16f... on the fold-risks branch).
+    "configs/dev.yaml": "324cc2233cbe3de7bdaee75c7e47dfb4358ba9bfe0758c845194f74476eaa62d",
     # T-F4 integration: equals the current golden pin (4ce0fe75... before); the Qwen3.8-27B
     # selection keys on top of T-CFG, T-PLACE and E1 moved it (see test_auto_reference_off_golden).
-    "configs/linux-h200.yaml": "117d33e4b58c386485880b376b32de514aafadad8a5ed1b3e90ff643ccc35428",
+    "configs/linux-h200.yaml": "741c0e44145e481c25ffa09f59abb1ec1425cc38e7f5bfe0a7eb55c3e6e2b3b3",
     "configs/services/correction.example.yaml": (
-        "b3a440e4c3be0e37255873233937a584385e9678c3887469a868f52bd4ac18b0"
+        "339d77b0cc36d8c1c6249358f4597d6edf5fe23c58a868d7dd0c87fa69b6e8ca"
     ),
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": (
-        "a3383df06c70805be7b9c15b66c05e16e337979ce5fa408892ef3ca5d010930a"
+        "82cc43e02d056c89cc9c4d4af7dc4b1113892a16972ee70cdef541668658e0ab"
     ),
     "configs/external-vllm-omni-flux2-klein.example.yaml": (
-        "31d9e482ca386ac5a0cd1d775ef08b97145686a4f05410d306d7fda531c7fad2"
+        "5c6b5135cc3a4420c9818645f03e0508615aa6ef53b32a2dae27bc2fea7265fd"
     ),
     "configs/r1-c06-three-route-evaluation.example.yaml": (
-        "6a3d0f5eb0d5a5d1ec86d29c0984b664a2e3be8ce2c20d65c0707625cd8c4313"
+        "f0e483e718176b4aa52e88df7b84558ff22c521b0a76d8f32302318181307a39"
     ),
     "configs/r1-gemini-planner-e2e.example.yaml": (
-        "02e32dd486bc72b31adb4089e4e5a0767990e0a51a169902a297be5f6d3da0b4"
+        "670e7459b9e457215c9f190aa6c00a77ca96e1d11163b0427ee83e17e065b1cd"
     ),
     "configs/r1-private-flux-evaluation.example.yaml": (
-        "024dc2542dc61ba440f3bd451644b6311e5a123da5e93921361a9985ec4e49ea"
+        "6eb1ede654a87d9c94031c7198c96c49ef7ac035ab4fb682d659148196833c49"
     ),
     "configs/r1-white-mug-e2e.example.yaml": (
-        "9e45fa778699a1221008456d25d4d70997369403494ca80b9ddaa09835962fda"
+        "d39106f49983bcfc043139b56fb818f19cb2562c7a94eea5dce7aca6001898b8"
     ),
 }
 OFF = {"enabled": False, "factor": None, "per_side_cap_px": None, "keep_aspect": None}
@@ -160,7 +171,15 @@ def test_the_disabled_block_leaves_each_pinned_config_digest_unchanged(profile: 
     resolved = load_runtime_settings(profile, ROOT)
     payload = runtime_settings_identity_payload(resolved.settings)
     assert "object_fit" not in payload["correction"]
-    assert runtime_config_sha256(resolved) == PRE_BLOCK_DIGESTS[profile]
+    from tests.support.hardcode_profile_history import without_worker_memory_poll
+    from tests.support.qualification_migration import without_store_transfer_reader
+    from tests.support.repin_638 import pre_638, repin_row
+
+    # Decision 638: these pins predate the cd343b60 leaves on the A1 (eba0ce82) tree.
+    assert runtime_config_sha256(resolved) == repin_row("a1", profile)["new"]
+    payload = retired_a1_payload(pre_638(payload, "a1", profile))
+    without_store_transfer_reader(payload)
+    without_worker_memory_poll(payload)
     assert hashlib.sha256(_canonical_json(payload)).hexdigest() == PRE_BLOCK_DIGESTS[profile]
 
 

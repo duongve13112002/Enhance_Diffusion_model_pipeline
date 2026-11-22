@@ -58,6 +58,7 @@ from image_correction.managed_service_server import (
     global_edit_listener_projection,
 )
 from image_correction.openai_images_editor import managed_listener_budget
+from tests.support.qualification import TEST_QUALIFICATION
 
 pytestmark = pytest.mark.usefixtures("stub_served_runtime_metadata")
 FLUX_GLOBAL = "flux2-klein-global-images-edit"
@@ -185,7 +186,7 @@ def test_evidence_refuses_other_identities_and_native_bindings(dev: Any) -> None
 def test_the_mode_binds_this_driver_and_the_shared_runner_files() -> None:
     assert GLOBAL_EDIT_MODE.listener_mode == "micro_batch"
     assert GLOBAL_EDIT_MODE.implementation_files == IMPLEMENTATION_FILES
-    assert IMPLEMENTATION_FILES[0] == "flux2_global_edit_qualification.py"
+    assert "flux2_global_edit_qualification.py" in IMPLEMENTATION_FILES
     assert "images_edit_qualification.py" in IMPLEMENTATION_FILES
     assert GLOBAL_EDIT_MODE.exercise is exercise_global_edit_endpoint
     assert GLOBAL_EDIT_MODE.build_evidence is build_global_edit_evidence
@@ -275,7 +276,10 @@ def global_probe(binding: Any, tmp_path: Path) -> Any:
 def run_exercise(binding: Any, tmp_path: Path, before: dict[str, Any]) -> ExerciseResult:
     calls = iter([before, {"concurrency": {"admitted": 0}}, {"after": True}])
     return exercise_global_edit_endpoint(
-        global_probe(binding, tmp_path), tmp_path, fetch=lambda: next(calls)
+        global_probe(binding, tmp_path),
+        tmp_path,
+        fetch=lambda: next(calls),
+        qualification=TEST_QUALIFICATION,
     )
 
 
@@ -319,6 +323,7 @@ def test_a_queued_second_global_edit_fails_closed_and_names_the_listener_gap(
             tmp_path,
             fetch=lambda: next(calls),
             result=result,
+            qualification=TEST_QUALIFICATION,
         )
     # The rejection case is kept with its outcome, and no evidence derives from it.
     assert result.cases[-1]["second_request_outcome"] == QUEUED_OUTCOME
@@ -334,7 +339,11 @@ def test_another_second_request_failure_is_kept_but_not_called_queued(
     result = ExerciseResult()
     with pytest.raises(ImagesEditQualificationError, match="not refused"):
         exercise_global_edit_endpoint(
-            global_probe(binding, tmp_path), tmp_path, fetch=lambda: next(calls), result=result
+            global_probe(binding, tmp_path),
+            tmp_path,
+            fetch=lambda: next(calls),
+            result=result,
+            qualification=TEST_QUALIFICATION,
         )
     assert result.cases[-1]["second_request_outcome"] == driver.OTHER_OUTCOME
 
@@ -394,7 +403,10 @@ def test_a_refused_request_that_reached_the_scheduler_stops_the_exercise(
     calls = iter([service_info(binding), {"concurrency": {"admitted": 1}}])
     with pytest.raises(ImagesEditQualificationError, match="scheduler"):
         exercise_global_edit_endpoint(
-            global_probe(binding, tmp_path), tmp_path, fetch=lambda: next(calls)
+            global_probe(binding, tmp_path),
+            tmp_path,
+            fetch=lambda: next(calls),
+            qualification=TEST_QUALIFICATION,
         )
 
 

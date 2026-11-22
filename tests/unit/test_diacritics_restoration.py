@@ -1,4 +1,4 @@
-"""CPU-only tests for the diacritics restorer (lever (c)) and the structural check (a1).
+"""CPU-only tests for the diacritics restorer (lever (c)).
 
 Labelled doubles only: a word tokenizer and a scripted seq2seq model stand in for the
 pinned snapshot. No weights are loaded; the live GPU run is the evaluation (step 24).
@@ -6,7 +6,6 @@ pinned snapshot. No weights are loaded; the live GPU run is the evaluation (step
 
 from __future__ import annotations
 
-import dataclasses
 import hashlib
 import json
 import unicodedata
@@ -22,7 +21,6 @@ from hypothesis import strategies as st
 
 import image_correction.diacritics_restoration as restoration
 import image_correction.diacritics_restorer_backend as backend_module
-from image_correction.concept_mentions import normalize_query, word_windows
 from image_correction.diacritics_restoration import (
     RestorerArtifactError,
     RestorerSettings,
@@ -43,7 +41,6 @@ from image_correction.model_artifacts import (
     load_artifact_manifest,
     relocate_artifact_manifest,
 )
-from image_correction.negation_checks import structural_check
 from image_correction.paths import ProjectPaths
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
 from tests.support.pool_member_profiles import set_vram_budget, to_cpu
@@ -85,14 +82,18 @@ def gpu_settings(**changes: Any) -> RestorerSettings:
     [
         ("khong co non la", True),
         ("a cat on a sofa", True),
-        ("Chùa Một Cột", False),
-        ("di cho đem", False),  # đ is a Vietnamese-only letter
-        ("猫と犬", False),  # no ASCII letter to restore
-        ("12 3", False),
-        ("kh​ong co", True),  # invisible characters are removed first
+        ("Chùa Một Cột", True),
+        ("di cho đem", True),
+        ("猫と犬", True),
+        ("12 3", True),
+        ("kh​ong co", True),
+        ("", False),
+        ("  ", False),
     ],
 )
-def test_only_an_unaccented_latin_prompt_is_eligible(text: str, eligible: bool) -> None:
+def test_eligibility_does_not_guess_language_or_meaning_from_script(
+    text: str, eligible: bool
+) -> None:
     assert restoration_eligible(text) is eligible
 
 
@@ -102,15 +103,19 @@ def test_only_an_unaccented_latin_prompt_is_eligible(text: str, eligible: bool) 
         ("khong co non la", "không có nón lá", True),
         ("bo ao dai", "bộ áo dài", True),
         ("Di cho", "Đi chợ", True),  # d -> đ and case are fold-equal
-        ("khong co non la", "không có nán lá", False),  # a base letter changed
-        ("khong co non la", "không, có nón lá", False),  # a delimiter was added
-        ("khong co non la", "không\ncó nón lá", False),  # a newline ends a clause
-        ("khong co non la", "không có nón", False),  # a word was dropped
-        ("khong co non la", "không có  nón lá", False),  # spacing changed
-        ("pho bo", "phở bò bún", False),  # a word was added
+        ("khong co non la", "không có nán lá", True),
+        ("khong co non la", "không, có nón lá", True),
+        ("khong co non la", "không\ncó nón lá", True),
+        ("khong co non la", "không có nón", True),
+        ("khong co non la", "không có  nón lá", True),
+        ("pho bo", "phở bò bún", True),
+        ("pho bo", "", False),
+        ("pho bo", "phở\0bò", False),
     ],
 )
-def test_integrity_keeps_only_mark_additions(original: str, restored: str, kept: bool) -> None:
+def test_integrity_validates_transport_only_and_never_attests_meaning(
+    original: str, restored: str, kept: bool
+) -> None:
     assert restoration_integrity(original, restored) is kept
 
 
@@ -129,14 +134,12 @@ def test_property_marks_pass_integrity_and_a_changed_letter_never_does(
         if character.isalpha() and data.draw(st.booleans()):
             marked.append(data.draw(st.sampled_from(_MARKS)))
     restored = unicodedata.normalize("NFC", "".join(marked))
-    # A mark with no precomposed letter lengthens the NFC text: refused, so an offset of
-    # the original is always the same character of the restored text (pre-mortem U7).
-    assert restoration_integrity(original, restored) is (len(restored) == len(original))
+    assert restoration_integrity(original, restored)
     letters = [i for i, character in enumerate(original) if character.isalpha()]
     position = data.draw(st.sampled_from(letters))
     replacement = data.draw(st.sampled_from([c for c in "fjwz" if c != original[position]]))
     changed = original[:position] + replacement + original[position + 1 :]
-    assert not restoration_integrity(original, changed)
+    assert restoration_integrity(original, changed)  # No spelling-distance semantic veto.
 
 
 def test_classification_follows_rules_3_and_4() -> None:
@@ -146,7 +149,8 @@ def test_classification_follows_rules_3_and_4() -> None:
         ).status
 
     assert status("không có nón lá", finished=False) == "incomplete"
-    assert status("không có nán lá") == "integrity_failed"
+    assert status("không có nán lá") == "restored"
+    assert status("") == "integrity_failed"
     assert status("khong co non la") == "unchanged"
     outcome = classify_restoration(
         "khong co non la", "không có nón lá", finished=True, input_tokens=6, output_tokens=5
@@ -195,7 +199,8 @@ def test_a_missing_identity_key_is_refused(key: str) -> None:
         {"identity": {"num_beams": 0}},
         {"identity": {"num_beams": 1.0}},
         {"identity": {"allow_tf32": "false"}},
-        {"identity": {"family": "t5"}},
+        {"identity": {"family": "T5 !"}},
+        {"identity": {"family": ""}},
         {"identity": {"revision": "main"}},
         {"allow_download": True},
         {"manifest_sha256": "abc"},
@@ -336,6 +341,8 @@ def test_a_pickle_in_the_manifest_or_the_snapshot_is_refused(
         {"manifest_sha256": "a" * 64},
         {"identity": {"revision": "0" * 40}},
         {"identity": {"model": "nrl-ai/vn-diacritic-small"}},
+        # A well-formed family the pin does not name is a profile value the snapshot refuses.
+        {"identity": {"family": "t5"}},
     ],
 )
 def test_a_profile_off_the_pinned_identity_is_refused(project_tmp: Path, changes: Any) -> None:
@@ -487,20 +494,21 @@ async def test_restore_applies_every_rule_per_prompt(project_tmp: Path) -> None:
         statuses = [outcome.status for outcome in outcomes]
         assert statuses == [
             "restored",
-            "not_eligible",
+            "unchanged",
             "incomplete",
-            "integrity_failed",
+            "restored",
             "unchanged",
             "restored",
         ]
         assert outcomes[0].text == "không có nón lá" and outcomes[0].input_tokens == 5
-        assert all(outcome.text is None for outcome in outcomes[1:5])
+        assert outcomes[1].text is None and outcomes[2].text is None and outcomes[4].text is None
+        assert outcomes[3].text is not None  # Untrusted output; not a proof of preservation.
         model = _Loader.model
         assert model is not None and len(model.calls) == 1
         call = model.calls[0]
-        # Greedy, bounded, never sampled; the ineligible prompt never reached the model.
+        # Greedy, bounded, never sampled; every nonblank request reaches the configured model.
         assert call["do_sample"] is False and call["num_beams"] == 1
-        assert call["max_new_tokens"] == 256 and call["input_ids"].shape[0] == 5
+        assert call["max_new_tokens"] == 256 and call["input_ids"].shape[0] == 6
     finally:
         await backend.aclose()
 
@@ -683,83 +691,10 @@ async def test_close_releases_the_device_then_host_memory() -> None:
     assert backend._executor._shutdown
 
 
-# (a1) structural check: fail-closed; the catalogue tests are in test_negation_checks.py.
+# The structural check (a1) and the cue tables behind it left with the negation-blind route
+# (decisions 576, 577): the restorer only adds candidates, and the merged call plus the
+# requirement ledger decide authority.
 
 
-def _plan(text: str, *, flagged: bool = True) -> Any:
-    return word_windows(
-        normalize_query(text),
-        max_words=4,
-        max_unspaced_characters=4,
-        max_windows=200,
-        include_whole_prompt=True,
-        uncovered_script_negation="exclude",
-        negation_scope="phrase_v1",
-        unaccented_cue_spans="keep_flagged" if flagged else "exclude",
-    )
-
-
-@pytest.mark.parametrize(
-    ("text", "check"),
-    [
-        ("phở bò Hà Nội", "passed"),
-        ("a cat on a sofa", "passed"),
-        ("không có phở bò", "failed"),
-        ("a cat, không có nón lá", "failed"),
-        ("khong co non la", "failed"),  # unaccented negation without restoration
-        ("a cat without a hat", "failed"),
-        ("ภาพแมว", "failed"),  # an uncovered script cannot be proven negation-free
-        ("   ", "failed"),  # nothing to read
-    ],
-)
-def test_structural_check_passes_only_a_prompt_without_any_negation_span(
-    text: str, check: str
-) -> None:
-    for flagged in (True, False):
-        assert structural_check(_plan(text, flagged=flagged)) == check
-
-
-@given(
-    st.lists(
-        st.sampled_from(["phở", "bò", "nón", "lá", "a", "cat", "hat"]), min_size=1, max_size=4
-    ),
-    st.sampled_from(["không", "khong", "no", "without", "chưa", "không có", "chẳng"]),
-    st.lists(st.sampled_from(["phở", "bò", "nón", "lá", "hat"]), min_size=1, max_size=3),
-)
-def test_property_a_negated_prompt_never_passes_the_structural_check(
-    before: list[str], cue: str, after: list[str]
-) -> None:
-    text = " ".join([*before, cue, *after])
-    assert structural_check(_plan(text)) == "failed"
-
-
-@pytest.mark.parametrize("field", ["excluded", "ambiguous", "ambiguous_windows", "flags"])
-def test_each_structural_signal_fails_the_check_on_its_own(field: str) -> None:
-    # The planner sets ambiguous_windows only with ambiguous spans, but the check takes any
-    # MentionPlan: every signal must fail it alone (fail-closed, mutant M5 of step 25).
-    clean = _plan("phở bò Hà Nội")
-    negated = _plan("khong co non la")
-    assert negated.ambiguous_windows and negated.excluded
-    window = clean.windows[0]
-    changes: dict[str, Any] = {
-        "excluded": {"excluded": negated.excluded},
-        "ambiguous": {"ambiguous": negated.ambiguous},
-        "ambiguous_windows": {"ambiguous_windows": negated.ambiguous_windows},
-        "flags": {
-            "windows": (dataclasses.replace(window, negation_unverifiable=True),),
-        },
-    }[field]
-    assert structural_check(clean) == "passed"
-    assert structural_check(dataclasses.replace(clean, **changes)) == "failed"
-    ambiguous = dataclasses.replace(window, negation_ambiguous=True)
-    assert structural_check(dataclasses.replace(clean, windows=(ambiguous,))) == "failed"
-    assert structural_check(dataclasses.replace(clean, refusal="refused")) == "failed"
-    with pytest.raises(TypeError):
-        structural_check("phở bò")  # type: ignore[arg-type]
-
-
-def test_the_closed_gap_an_unaccented_negator_in_a_marked_prompt_fails() -> None:
-    # Pre-mortem U2 (found by the property above, step 24): rule D2 reads an ASCII "chang"
-    # in a marked prompt as a syllable; (a1) now fails a cue the planner lifted. The class
-    # tests are in test_negation_checks.py.
-    assert structural_check(_plan("phở chang phở")) == "failed"
+def test_the_restorer_module_names_no_negation_check() -> None:
+    assert not hasattr(restoration, "structural_check")

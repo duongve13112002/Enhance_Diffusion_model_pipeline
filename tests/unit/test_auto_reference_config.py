@@ -18,6 +18,7 @@ from image_correction.config import (
     CorrectionReferenceSettings,
     RuntimeSettings,
     load_runtime_settings,
+    runtime_settings_identity_payload,
     validate_knowledge_client_url,
 )
 from tests.support.tracked_configs import tracked_configs
@@ -62,6 +63,7 @@ def _references(**updates: Any) -> dict[str, Any]:
         "max_identity_reference_images": 2,
         "judge_provider_id": "local",
         "judge_max_calls_per_job": None,
+        "negation_judgement": {"mode": "ledger", "timeout_seconds": None},
         "synthesize_mismatch_edits": True,
         "mismatch_edit_operation": "replace",
         "synthesize_absent_add": False,
@@ -206,10 +208,13 @@ def test_off_mode_keeps_the_configuration_dump_unchanged() -> None:
     loaded = load_runtime_settings("configs/dev.yaml", ROOT).settings
     assert loaded.correction is not None and loaded.correction.references is not None
     assert loaded.correction.references.mode == "off"
-    # The off block is omitted from dumps, so every profile digest stays the same.
-    assert "references" not in loaded.correction.model_dump(mode="json")
-    assert declared.model_dump_json() == absent.model_dump_json() == loaded.model_dump_json()
-    # Off values never reach a dump, whatever they are.
+    # G9b: the profile dump keeps the declared off block (a dump reloads as written); the
+    # evidence projection drops it, so every profile digest stays the same.
+    assert loaded.correction.model_dump(mode="json")["references"]["mode"] == "off"
+    identities = [runtime_settings_identity_payload(item) for item in (declared, absent, loaded)]
+    assert "references" not in identities[0]["correction"]
+    assert identities[0] == identities[1] == identities[2]
+    # Off values never reach the evidence projection, whatever they are.
     other_off = _references(
         mode="off",
         knowledge=None,
@@ -219,8 +224,11 @@ def test_off_mode_keeps_the_configuration_dump_unchanged() -> None:
         mismatch_edit_operation="attribute",
         synthesize_absent_add=True,
     )
-    assert RuntimeSettings.model_validate(_with_references(other_off)).model_dump_json() == (
-        absent.model_dump_json()
+    assert (
+        runtime_settings_identity_payload(
+            RuntimeSettings.model_validate(_with_references(other_off))
+        )
+        == (identities[1])
     )
 
 

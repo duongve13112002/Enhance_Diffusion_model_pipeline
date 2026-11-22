@@ -46,24 +46,31 @@ from pydantic import (
     model_validator,
 )
 
-from image_correction.auto_reference_safety import transfer_text_is_safe
 from image_correction.auto_references import editor_entries
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.generation_keyword_gate import generation_subject_is_safe
 from image_correction.knowledge_auto_bundles import (
     GENERATION_PRINCIPAL_ID,
     AutoBundleEntry,
+    AutoBundleError,
     AutoProjectionEntry,
     AutoReferenceBundle,
     blob_ids_of,
     bundle_lapse,
+    certified_transfer_entry,
+    normalize_ingress_text,
 )
 from image_correction.knowledge_contracts import canonical_json_bytes
 from image_correction.merged_concept_evidence import MergedConceptEvidence
 from image_correction.reference_prompt_compiler import prompt_image_indexes
-from image_correction.references import BindingDecision
+from image_correction.references import BindingDecision, StoreReaderPolicy, StoreTransferPhraseDrop
 from image_correction.route_a_evidence import RouteAConceptRow, route_a_reference_outcome
-from image_correction.variant_selection import TieRule, VariantDecision, select_variant
+from image_correction.variant_selection import (
+    TieRule,
+    VariantDecision,
+    VariantReading,
+    select_variant,
+)
 
 GENERATION_BUNDLE_VERSION: Final = "generation-reference-bundle-v1"
 GenerationKeywordSource = Literal["original", "caller_enhanced"]
@@ -177,7 +184,6 @@ CAP_REASONS: Final = frozenset(
         "query_unsupported",
     }
 )
-_ARTICLES: Final = frozenset({"a", "an", "the"})
 
 
 class GenerationReferenceError(ValueError):
@@ -206,25 +212,10 @@ class GenerationKeyword:
     subject: str | None
     stated_attributes: tuple[str, ...] = ()
     facets: tuple[tuple[str, str], ...] = ()
-    # R-239: number-word skeletons the trusted ledger sense waived inside ``subject``.
-    waived_numbers: frozenset[str] = frozenset()
-    # Decision 282g: liftable cue skeletons the trusted ledger accounted for in ``subject``.
-    waived_cues: frozenset[str] = frozenset()
-    # P3 and decision 380: the ENTITY's ``name-key-v1`` key and the digit runs (or, in
-    # ``waived_numbers``, the number words) its name proof waived; the keyword counts as
-    # matched only when the service echoes the same key.
-    name_key: str | None = None
-    waived_digits: frozenset[str] = frozenset()
     # Decision 446: the ENTITY requirement's source offsets into the prompt the keyword came from
     # (the original or the caller-enhanced text, per ``source``); route A cuts the keyword's
     # sentence from them. Never part of a bundle record or digest.
     source_span: tuple[int, int] | None = None
-
-    def __post_init__(self) -> None:
-        if self.waived_digits and self.name_key is None:
-            raise GenerationReferenceError("waived name digits need a name key")
-        if self.name_key is not None and not (self.waived_digits or self.waived_numbers):
-            raise GenerationReferenceError("a name key needs a waived name numeral")
 
     @property
     def mandatory(self) -> bool:
@@ -261,6 +252,9 @@ class GenerationAllocationRecord(_Model):
     fusion: StrictFloat = Field(ge=0.0, le=1.0)
     raw_cosine: StrictFloat = Field(ge=-1.0, le=1.0)
     outcome: AllocationOutcome
+    transfer_phrase_drops: tuple[StoreTransferPhraseDrop, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
 
 class GenerationReferenceRecord(_Model):
@@ -853,7 +847,14 @@ class GenerationBundleMaterial:
             raise GenerationReferenceError("bundle keywords differ from the requested keywords")
         for item in bundle.keywords:
             keyword = next(k for k in self.keywords if k.requirement_id == item.requirement_id)
-            if item.query_text != keyword.query:
+            # Compare the service's wire identity while retaining the verbatim model keyword.
+            try:
+                wire_query = normalize_ingress_text(keyword.query, field="keyword")
+            except AutoBundleError as error:
+                raise GenerationReferenceError(
+                    "requested keyword is invalid on the knowledge wire"
+                ) from error
+            if item.query_text != wire_query:
                 raise GenerationReferenceError("bundle keyword text differs from the request")
         members = blob_ids_of(bundle)
         if set(self.blobs) != members:
@@ -938,11 +939,10 @@ class GenerationAllocation:
 
 @dataclass(frozen=True, slots=True)
 class VariantRequest:
-    """What the variant selector reads besides the bundle (decision 357): the original prompt,
-    the texts it denies (``None`` when the negative scope is unproven) and the tie rule."""
+    """Original quote frame, model readings keyed by entity ID, and allocation policy."""
 
     prompt: str
-    denied: tuple[str, ...] | None
+    readings: Mapping[str, VariantReading]
     tie_rule: TieRule
 
 
@@ -966,6 +966,7 @@ def allocate_generation_references(
     cloud_route: bool,
     horizon: datetime,
     variants: VariantRequest | None = None,
+    transfer_reader_policy: StoreReaderPolicy | None = None,
 ) -> GenerationAllocation:
     """Allocate the frozen bundle to one generator (design 3.2 change 4).
 
@@ -995,17 +996,9 @@ def allocate_generation_references(
     resolutions: dict[str, Resolution] = {}
     by_requirement = {item.requirement_id: item for item in bundle.keywords}
     matched: list[GenerationKeyword] = []
-    name_unmatched = False
     for keyword in material.keywords:
         resolution = by_requirement[keyword.requirement_id]
-        if resolution.name_key != keyword.name_key or (
-            keyword.name_key is not None and resolution.status != "matched"
-        ):
-            # P3: a lifted name digit is proven only by an approved label with the same
-            # key; without that match the keyword is an unsupported query, as before P3.
-            resolutions[keyword.keyword_id] = "no_match_above_threshold"
-            name_unmatched = name_unmatched or keyword.mandatory
-        elif resolution.status == "matched":
+        if resolution.status == "matched":
             matched.append(keyword)
             resolutions[keyword.keyword_id] = "matched"
         else:
@@ -1038,6 +1031,9 @@ def allocate_generation_references(
             keyword.requirement_id,
         )
 
+    certified_entries: dict[str, AutoBundleEntry] = {}
+    phrase_drops: dict[str, tuple[StoreTransferPhraseDrop, ...]] = {}
+
     def record(
         keyword: GenerationKeyword, entry: AutoBundleEntry, result: AllocationOutcome
     ) -> None:
@@ -1051,12 +1047,13 @@ def allocate_generation_references(
             fusion=entry.scores.fusion,
             raw_cosine=entry.scores.raw_cosine,
             outcome=result,
+            transfer_phrase_drops=phrase_drops.get(entry.record_id, ()),
         )
 
     def screen(
         keyword: GenerationKeyword, entry: AutoBundleEntry
     ) -> tuple[AllocationOutcome | None, tuple[object, ...], str, str]:
-        """The per-entry approval tests shared by a send and a refill candidate (no state):
+        """Approve a send/refill and retain its certified prompt view and phrase-drop evidence:
         the refusal (None when approved), the binding identity, the subject key and its text."""
 
         if whole_set_drop is not None:
@@ -1072,24 +1069,31 @@ def allocate_generation_references(
             or binding.reference_sha256 != entry.blob.blob_id
         ):
             return "dropped_binding_conflict", (), "", ""
-        if not all(transfer_text_is_safe(text) for text in binding.allowed_transfers):
-            return "dropped_unsafe_transfer_text", (), "", ""
-        # The open-vocabulary subject gate (R3-VOCAB-WIDEN): no denial cue, image noun,
-        # deixis, numeral or control character, one script, the editor subject bound; a
-        # number word lifts only where the keyword's ledger sense waived it (R-239), a
-        # liftable cue only where the keyword's ledger accounted for it (282g), and a
-        # name digit only for a name-matched keyword whose subject names no image index (P3).
-        if keyword.subject is None or not generation_subject_is_safe(
-            keyword.subject,
-            waived_numbers=keyword.waived_numbers,
-            waived_cues=keyword.waived_cues,
-            waived_digits=(
-                frozenset() if prompt_image_indexes(keyword.subject) else keyword.waived_digits
-            ),
+        # Structural field integrity precedes receipt admission, like rights and TTL.
+        if (
+            keyword.subject is None
+            or not generation_subject_is_safe(keyword.subject)
+            # Reserve only exact compiler-emitted transport tags (decision 631).
+            or prompt_image_indexes(keyword.subject)
         ):
             return "dropped_subject_unresolved", (), "", ""
-        display = " ".join(keyword.subject.split())
-        subject = display.casefold()
+        certified = certified_transfer_entry(
+            entry, bundle.transfer_reader_policy, transfer_reader_policy
+        )
+        if certified is None:
+            return "dropped_unsafe_transfer_text", (), "", ""
+        certified_entries[entry.record_id] = certified
+        phrase_drops[entry.record_id] = tuple(
+            StoreTransferPhraseDrop(
+                phrase_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                transfer_role="allowed",
+                outcome="dropped_unsafe_transfer_text",
+            )
+            for text in sorted(binding.allowed_transfers - certified.binding.allowed_transfers)
+        )
+        binding = certified.binding
+        display = unicodedata.normalize("NFC", keyword.subject)
+        subject = display
         identity = (
             binding.reference_version_id,
             binding.reference_sha256,
@@ -1106,6 +1110,7 @@ def allocate_generation_references(
         refused, identity, subject, display = screen(keyword, entry)
         if refused is not None:
             return refused
+        entry = certified_entries[entry.record_id]
         binding = entry.binding
         prior = sent.get(binding.reference_asset_id)
         if prior is not None:
@@ -1118,7 +1123,7 @@ def allocate_generation_references(
         if len(sent) >= cap:
             return limit_reason
         sent[binding.reference_asset_id] = _Sent(
-            entry=entry,
+            entry=certified_entries[entry.record_id],
             projection=projection,
             identity=identity,
             subject=subject,
@@ -1142,7 +1147,7 @@ def allocate_generation_references(
             decision = select_variant(
                 [(entry.record_id, entry.variant_tag) for entry, _ in usable],
                 prompt=variants.prompt,
-                denied=variants.denied,
+                reading=variants.readings.get(keyword.ledger_requirement_id),
                 tie_rule=variants.tie_rule,
             )
             chosen_variants[keyword.keyword_id] = decision
@@ -1207,7 +1212,9 @@ def allocate_generation_references(
             extra_counts[keyword_id] = extra_counts.get(keyword_id, 0) + 1
         record(keyword, entry, result)
 
-    cap_reasons: set[str] = {"query_unsupported"} if name_unmatched else set()
+    cap_reasons: set[str] = set()
+    if any(phrase_drops.values()):
+        cap_reasons.add("reference_transfer_unsafe")
     for keyword in matched:
         outcome = top_outcome.get(keyword.keyword_id)
         reason = _CAP_REASON_BY_OUTCOME.get(outcome or "")
@@ -1235,7 +1242,7 @@ def allocate_generation_references(
             continue
         tried.add((keyword.keyword_id, asset_id))
         item = _Sent(
-            entry=entry,
+            entry=certified_entries[entry.record_id],
             projection=projections[(keyword.keyword_id, entry.record_id)],
             identity=identity,
             subject=subject,
@@ -1456,11 +1463,9 @@ def _tag(style: str, index: int) -> str:
 
 
 def _subject_noun(subject: str) -> str:
-    collapsed = " ".join(unicodedata.normalize("NFC", subject).split())
-    head, separator, rest = collapsed.partition(" ")
-    if separator and rest and head.casefold() in _ARTICLES:
-        return rest
-    return collapsed
+    """Keep the complete model subject with exact NFC normalization only."""
+
+    return unicodedata.normalize("NFC", subject)
 
 
 __all__ = [

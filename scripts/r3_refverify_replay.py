@@ -38,11 +38,6 @@ from image_correction.image_headers import read_encoded_image_header
 from image_correction.paths import resolve_project_path
 
 WIRE_ID = "R1"
-REQUEST_TEXT = "An anime girl stand in front of the view of vinh ha long"
-REQUIREMENTS = (
-    "entity:an anime girl",
-    "relation:the girl stands in front of the view of vinh ha long",
-)
 
 
 class ReplayError(RuntimeError):
@@ -50,6 +45,8 @@ class ReplayError(RuntimeError):
 
 
 def build_requirements(rows: Sequence[str]) -> list[dict[str, str]]:
+    if not rows:
+        raise ReplayError("requirements_missing")
     result = []
     for index, row in enumerate(rows, start=1):
         kind, separator, text = row.partition(":")
@@ -83,6 +80,8 @@ def plan_calls(
     subject: str,
     keywords: Sequence[str],
 ) -> list[dict[str, Any]]:
+    if not request_text.strip():
+        raise ReplayError("request_text_missing")
     user_text = verification_user_text(request_text, requirements, [(WIRE_ID, subject, keywords)])
     schema = response_schema([WIRE_ID])
     planned = []
@@ -303,35 +302,42 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--reference-blob", required=True, help="path below the project root")
     parser.add_argument("--reference-sha256", required=True)
     parser.add_argument("--max-image-pixels", type=int, required=True)
-    parser.add_argument("--request-text", default=REQUEST_TEXT)
-    parser.add_argument("--requirement", action="append", help="kind:text (repeatable)")
+    parser.add_argument("--request-text", required=True)
+    parser.add_argument(
+        "--requirement", action="append", required=True, help="kind:text (repeatable)"
+    )
     parser.add_argument("--subject", required=True, help="the reference subject, as reconstructed")
     parser.add_argument("--keyword", action="append", required=True)
     parser.add_argument(
         "--version",
         action="append",
+        required=True,
         choices=sorted(GENERATION_REFERENCE_VERIFY_TEMPLATES),
-        help="template id (repeatable; default: every registered version in order)",
+        help="template id (repeatable)",
     )
     parser.add_argument("--config", help="Claude profile (--live) or local VLM profile (--local)")
     parser.add_argument("--local", action="store_true", help="GPU replay on the local judge")
     parser.add_argument("--confirm-gpu", action="store_true")
-    parser.add_argument("--rounds", type=int, default=1, help="calls per version (--local)")
-    parser.add_argument("--max-calls", type=int, default=0, help="paid-call cap (live only)")
+    parser.add_argument("--rounds", type=int, required=True, help="calls per version")
+    parser.add_argument(
+        "--max-calls", type=int, required=True, help="paid-call cap; 0 without --live"
+    )
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--confirm-cloud", action="store_true")
     parser.add_argument("--report", help="JSON report path below the project root")
     args = parser.parse_args(argv)
     root = args.project_root.resolve(strict=True)
-    versions = args.version or list(GENERATION_REFERENCE_VERIFY_TEMPLATES)
+    versions = args.version
     try:
+        if args.rounds < 1 or args.max_calls < 0 or (not args.live and args.max_calls != 0):
+            raise ReplayError("invalid_rounds_or_call_cap")
         image = load_reference(
             root, args.reference_blob, args.reference_sha256, args.max_image_pixels
         )
         planned = plan_calls(
             versions,
             request_text=args.request_text,
-            requirements=build_requirements(args.requirement or REQUIREMENTS),
+            requirements=build_requirements(args.requirement),
             subject=args.subject,
             keywords=args.keyword,
         )
@@ -341,14 +347,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise ReplayError("--local needs --confirm-gpu, --config and --rounds >= 1")
         if args.live and not args.confirm_cloud:
             raise ReplayError("--live needs --confirm-cloud")
-        if args.live and (not args.config or args.max_calls < len(planned)):
+        if args.live and (not args.config or args.max_calls < len(planned) * args.rounds):
             raise ReplayError("--live needs --config and --max-calls covering every version")
         if args.local:
             report = run_local(root, args.config, planned, image, args.rounds)
         elif args.live:
-            report = asyncio.run(run_live(root, args.config, planned, image, args.max_calls))
+            repeated = [dict(call) for _ in range(args.rounds) for call in planned]
+            report = asyncio.run(run_live(root, args.config, repeated, image, args.max_calls))
         else:
-            report = dry_run_report(planned, image)
+            repeated = [dict(call) for _ in range(args.rounds) for call in planned]
+            report = dry_run_report(repeated, image)
     except ReplayError as error:
         print(json.dumps({"status": "refused", "reason": str(error)}))
         return 2

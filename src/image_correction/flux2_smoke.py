@@ -67,6 +67,7 @@ from .flux2_editor import (
 from .local_editor import LocalEditorError
 from .paths import ProjectPathError, resolve_project_path
 from .process_origin import child_origin_refusal
+from .qualification_settings import QualificationCriteria, qualification_from_runtime
 from .qwen_smoke import _gpu_memory_snapshot, _process_rss_bytes
 from .resource_envelope import (
     DeviceMemory,
@@ -88,7 +89,6 @@ from .sam3_process_ownership import (
 _REPORT = "flux2-qualification.json"
 _FAILURE = "flux2-qualification-failure.json"
 _MAX_REPORT_BYTES = 4 * 1024 * 1024
-_VRAM_RETURN_TOLERANCE_MIB = 64
 _CASE_NAMES = frozenset({"empty", "full", "partial", "batch_a", "batch_b"})
 _CASE_GROUPS = (("full",), ("partial",), ("empty",), ("batch_a", "batch_b"))
 
@@ -228,6 +228,7 @@ class GpuSample(_Model):
 
 
 class Flux2QualificationReport(_Model):
+    qualification: QualificationCriteria
     precision_owners: tuple[dict[str, object], ...]
     schema_version: Literal["0.1"]
     evidence_type: Literal["gpu_live"]
@@ -284,17 +285,17 @@ class Flux2QualificationReport(_Model):
         cases = {item.name: item for item in self.cases}
         if set(cases) != _CASE_NAMES:
             raise ValueError("FLUX report has incomplete cases")
-        if cases["empty"].mean_absolute_error > 12.0:
+        if cases["empty"].mean_absolute_error > self.qualification.empty_mask_max_mae:
             raise ValueError("empty-mask behavior did not preserve the source closely enough")
-        if cases["full"].mean_absolute_error < 0.5:
+        if cases["full"].mean_absolute_error < self.qualification.edit_region_min_mae:
             raise ValueError("full-mask behavior did not demonstrate an edit")
         for name in ("partial", "batch_a", "batch_b"):
             case = cases[name]
             if (
                 case.inside_mask_mae is None
                 or case.outside_mask_mae is None
-                or case.inside_mask_mae < 0.5
-                or case.outside_mask_mae > 12.0
+                or case.inside_mask_mae < self.qualification.edit_region_min_mae
+                or case.outside_mask_mae > self.qualification.outside_mask_max_mae
             ):
                 raise ValueError("partial-mask preservation evidence is insufficient")
         if any(
@@ -308,7 +309,7 @@ class Flux2QualificationReport(_Model):
             raise ValueError("FLUX report lacks microbatch evidence")
         if (
             self.after_gpu.memory_used_mib
-            > self.baseline_gpu.memory_used_mib + _VRAM_RETURN_TOLERANCE_MIB
+            > self.baseline_gpu.memory_used_mib + self.qualification.vram_return_tolerance_mib
         ):
             raise ValueError("FLUX VRAM did not return near baseline")
         return self
@@ -316,6 +317,7 @@ class Flux2QualificationReport(_Model):
 
 @dataclass(frozen=True, slots=True)
 class Flux2QualificationPlan:
+    qualification: QualificationCriteria
     project_root: Path
     output_directory: Path
     source_path: Path
@@ -384,10 +386,15 @@ class SubprocessFlux2QualificationRunner:
             self.close()
         after = _gpu_sample(self.plan.backend)
         samples.append(after)
-        deadline = time.monotonic() + min(
-            10.0, self.process.shutdown_seconds + self.process.kill_seconds
-        )
-        while not _resources_returned(baseline, after) and time.monotonic() < deadline:
+        deadline = time.monotonic() + self.process.shutdown_seconds + self.process.kill_seconds
+        while (
+            not _resources_returned(
+                baseline,
+                after,
+                qualification=self.plan.qualification,
+            )
+            and time.monotonic() < deadline
+        ):
             time.sleep(0.2)
             after = _gpu_sample(self.plan.backend)
             samples.append(after)
@@ -410,7 +417,13 @@ class SubprocessFlux2QualificationRunner:
             child_peak_rss_bytes=max(rss, default=1),
             process_reaped=self.teardown_complete and all_reaped,
             resource_returned=(
-                all_returned and _resources_returned(baseline, after) and all_reaped
+                all_returned
+                and _resources_returned(
+                    baseline,
+                    after,
+                    qualification=self.plan.qualification,
+                )
+                and all_reaped
             ),
         )
 
@@ -512,15 +525,31 @@ class SubprocessFlux2QualificationRunner:
             self._reap_active_child()
         after = _gpu_sample(self.plan.backend)
         samples.append(after)
-        deadline = time.monotonic() + min(
-            10.0, self.process.shutdown_seconds + self.process.kill_seconds
-        )
-        while not _resources_returned(baseline, after) and time.monotonic() < deadline:
+        deadline = time.monotonic() + self.process.shutdown_seconds + self.process.kill_seconds
+        while (
+            not _resources_returned(
+                baseline,
+                after,
+                qualification=self.plan.qualification,
+            )
+            and time.monotonic() < deadline
+        ):
             time.sleep(0.2)
             after = _gpu_sample(self.plan.backend)
             samples.append(after)
         reaped = pid is not None and _process_rss_bytes(pid) is None
-        return generation, rss, samples, reaped, _resources_returned(baseline, after) and reaped
+        return (
+            generation,
+            rss,
+            samples,
+            reaped,
+            _resources_returned(
+                baseline,
+                after,
+                qualification=self.plan.qualification,
+            )
+            and reaped,
+        )
 
     def close(self) -> None:
         if self._closed and self._child is None and self._job is None and self._log is None:
@@ -658,6 +687,7 @@ def run_flux2_live_qualification(
         backend=backend,
         # The one-call child imports, loads and edits: bound it by startup plus inference.
         timeout_seconds=float(local.end_to_end_deadline_seconds),
+        qualification=qualification_from_runtime(resolved),
     )
     runner = runner_factory(plan, process)
     evidence: Flux2QualificationProcessEvidence | None = None
@@ -725,6 +755,7 @@ def run_flux2_live_qualification(
             process_teardown_complete=True,
             cloud_called=False,
             credential_loaded=False,
+            qualification=qualification_from_runtime(resolved),
         )
         _write_new_json(output / _REPORT, report.model_dump(mode="json"))
         validate_flux2_qualification_report(resolved, output / _REPORT)
@@ -753,6 +784,8 @@ def validate_flux2_qualification_report(
         raise Flux2QualificationError("FLUX report is not a regular file")
     bundle = _verified_package(paths, local)
     report = _read_json(path, Flux2QualificationReport)
+    if report.qualification != qualification_from_runtime(resolved):
+        raise Flux2QualificationError("qualification criteria differ from the configured profile")
     try:
         require_package_identity(report.package_identity, _configured_identity(paths, local))
     except PackageIdentityError as error:
@@ -964,6 +997,7 @@ def _process_config(
         max_batch_size=2,
         startup_timeout_seconds=cast(float, raw.worker_startup_timeout_seconds),
         request_timeout_seconds=cast(float, raw.request_deadline_seconds),
+        memory_poll_seconds=cast(float, raw.worker_memory_poll_seconds),
         shutdown_seconds=cast(float, raw.worker_shutdown_seconds),
         kill_seconds=cast(float, raw.worker_kill_seconds),
         cpu_threads=cast(int, raw.worker_cpu_threads),
@@ -1246,13 +1280,19 @@ def _gpu_sample(config: Flux2BackendConfig) -> GpuSample:
     return GpuSample.model_validate(samples[0])
 
 
-def _resources_returned(before: GpuSample, after: GpuSample) -> bool:
+def _resources_returned(
+    before: GpuSample,
+    after: GpuSample,
+    *,
+    qualification: QualificationCriteria,
+) -> bool:
     return (
         before.index == after.index
         and before.name == after.name
         and before.driver_version == after.driver_version
         and before.memory_total_mib == after.memory_total_mib
-        and after.memory_used_mib <= before.memory_used_mib + _VRAM_RETURN_TOLERANCE_MIB
+        and after.memory_used_mib
+        <= before.memory_used_mib + qualification.vram_return_tolerance_mib
     )
 
 

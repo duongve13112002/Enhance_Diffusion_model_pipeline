@@ -639,6 +639,13 @@ def relocate_manifest_for_files(
     return relocate_artifact_manifest(paths, manifest, resolved[0].parent)
 
 
+class OfflineArtifactDownloader:
+    """An explicit offline capability: every acquisition request is refused."""
+
+    def download(self, _request: ArtifactDownloadRequest) -> Path:
+        raise ArtifactDownloadDisabledError("Artifact acquisition is disabled.")
+
+
 class _RejectingArtifactDownloader:
     def download(self, _request: ArtifactDownloadRequest) -> Path:
         raise AssertionError("offline artifact verification must not download")
@@ -949,7 +956,7 @@ class GitHubReleaseDownloader:
     """Download one hash-pinned official release asset without ambient proxies."""
 
     release_tag: str
-    timeout_seconds: float = 600.0
+    timeout_seconds: float
     module_loader: Callable[[], ModuleType] = field(
         default=lambda: importlib.import_module("httpx"),
         repr=False,
@@ -962,8 +969,8 @@ class GitHubReleaseDownloader:
         if (
             not isinstance(self.timeout_seconds, (int, float))
             or isinstance(self.timeout_seconds, bool)
+            or not math.isfinite(self.timeout_seconds)
             or self.timeout_seconds <= 0
-            or self.timeout_seconds > 3_600
         ):
             raise ValueError("GitHub download timeout is invalid")
 
@@ -1072,10 +1079,6 @@ class InterProcessArtifactLock:
     and a large wall-clock step can make a live lock look stale to a waiter.
     """
 
-    # Safety-bound: three minimum heartbeat intervals, so the refresh budget
-    # (stale age minus one interval) is always positive.
-    MIN_STALE_AFTER_SECONDS = 0.03
-
     def __init__(
         self,
         path: Path,
@@ -1085,12 +1088,15 @@ class InterProcessArtifactLock:
         poll_interval_seconds: float,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
-        if timeout_seconds < 0 or stale_after_seconds <= 0 or poll_interval_seconds <= 0:
-            raise ValueError("lock timing values are invalid")
-        if stale_after_seconds < self.MIN_STALE_AFTER_SECONDS:
-            raise ValueError(
-                f"lock stale age must be at least {self.MIN_STALE_AFTER_SECONDS} seconds"
+        if (
+            any(
+                not math.isfinite(value)
+                for value in (timeout_seconds, stale_after_seconds, poll_interval_seconds)
             )
+            or timeout_seconds < 0
+            or not 0 < poll_interval_seconds < stale_after_seconds
+        ):
+            raise ValueError("lock timing values are invalid")
         if not callable(monotonic):
             raise ValueError("lock clock is invalid")
         self._path = path
@@ -1098,8 +1104,8 @@ class InterProcessArtifactLock:
         self._stale_after = stale_after_seconds
         self._poll = poll_interval_seconds
         self._monotonic = monotonic
-        # Existing heartbeat cadence: a third of the stale age, clamped to [10 ms, 1 s].
-        self._interval = max(0.01, min(1.0, stale_after_seconds / 3))
+        # One configured coordination cadence for acquisition polling and heartbeats.
+        self._interval = poll_interval_seconds
         # Refresh budget: one interval short of the stale age (safety-bound margin).
         self._refresh_budget = stale_after_seconds - self._interval
         self._token = uuid4().hex
@@ -1143,7 +1149,7 @@ class InterProcessArtifactLock:
     def __exit__(self, _type: object, _value: object, _traceback: object) -> None:
         self._stop.set()
         if self._heartbeat is not None:
-            self._heartbeat.join(timeout=min(1.0, self._stale_after))
+            self._heartbeat.join(timeout=self._stale_after)
         try:
             payload = loads_bounded(
                 self._path.read_text(encoding="utf-8"), max_depth=MAX_STORED_JSON_DEPTH
@@ -1292,10 +1298,9 @@ class ArtifactBootstrapper:
     # (R2 WP12-A1). ``None`` suffices for verification; acquisition then fails closed
     # before taking the lock.
     stale_lock_seconds: float | None = None
-    # Protocol-bound: the lock poll quantum only trades wake-up latency for polling
-    # cost; the configured wait above is the bound (QA P3-9 classification).
-    lock_poll_seconds: float = 0.1
-    max_extracted_bytes: int = 4 * 1024 * 1024 * 1024
+    # Absence permits offline verification only; acquisition requires explicit setup budgets.
+    lock_poll_seconds: float | None = None
+    max_extracted_bytes: int | None = None
 
     def __post_init__(self) -> None:
         if self.policy.authentication is DownloadAuthentication.TOKEN:
@@ -1303,7 +1308,9 @@ class ArtifactBootstrapper:
                 raise ValueError("authenticated download requires a secret loader")
             if self.secret_loader.paths.root != self.paths.root:
                 raise ValueError("secret loader must use the same project root")
-        timing: list[object] = [self.lock_poll_seconds]
+        timing: list[object] = []
+        if self.lock_poll_seconds is not None:
+            timing.append(self.lock_poll_seconds)
         if self.lock_timeout_seconds is not None:
             timing.append(self.lock_timeout_seconds)
         if self.stale_lock_seconds is not None:
@@ -1315,16 +1322,24 @@ class ArtifactBootstrapper:
         wait = self.lock_timeout_seconds
         if (
             (wait is not None and (wait < 0 or not math.isfinite(wait)))
-            or self.lock_poll_seconds <= 0
+            or (
+                self.lock_poll_seconds is not None
+                and (self.lock_poll_seconds <= 0 or not math.isfinite(self.lock_poll_seconds))
+            )
             or (stale is not None and (stale <= 0 or not math.isfinite(stale)))
         ):
             raise ValueError("bootstrap timing values are invalid")
-        if stale is not None and stale < InterProcessArtifactLock.MIN_STALE_AFTER_SECONDS:
+        if (
+            stale is not None
+            and self.lock_poll_seconds is not None
+            and stale <= self.lock_poll_seconds
+        ):
             raise ValueError(
-                "stale_lock_seconds must be at least "
-                f"{InterProcessArtifactLock.MIN_STALE_AFTER_SECONDS} seconds"
+                "bootstrap timing values must leave a positive heartbeat refresh budget"
             )
-        if type(self.max_extracted_bytes) is not int or self.max_extracted_bytes < 1:
+        if self.max_extracted_bytes is not None and (
+            type(self.max_extracted_bytes) is not int or self.max_extracted_bytes < 1
+        ):
             raise ValueError("max_extracted_bytes must be positive")
 
     def ensure(self, manifest: ArtifactManifest) -> VerifiedArtifactSet:
@@ -1355,6 +1370,10 @@ class ArtifactBootstrapper:
             raise ArtifactBootstrapError("Artifact acquisition requires a configured lock age.")
         if self.lock_timeout_seconds is None:
             raise ArtifactBootstrapError("Artifact acquisition requires a configured lock wait.")
+        if self.lock_poll_seconds is None or self.max_extracted_bytes is None:
+            raise ArtifactBootstrapError(
+                "Artifact acquisition requires configured poll and extraction budgets."
+            )
         lock = InterProcessArtifactLock(
             bootstrap_root / "locks" / f"{manifest.sha256}.lock",
             timeout_seconds=float(self.lock_timeout_seconds),

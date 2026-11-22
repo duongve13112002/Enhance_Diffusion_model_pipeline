@@ -111,6 +111,7 @@ def fixed_nonce(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def options(project_tmp: Path, **overrides: object) -> GeminiReferenceOptions:
     payload = {
+        "experiment": None,
         "max_calls": 6,
         "allow_cloud": True,
         "output_directory": f"runs/test-d2/{project_tmp.name}/evidence",
@@ -476,6 +477,7 @@ async def test_ledger_refuses_seventh_call_and_preserves_other_role_caps(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     for index in range(6):
         reservation = await ledger.reserve(GeminiCallRole.REFERENCE_EVIDENCE, f"probe-{index}")
@@ -493,6 +495,7 @@ async def test_ledger_refuses_seventh_call_and_preserves_other_role_caps(
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         )
     inactive = GeminiCallLedger(
         project_root,
@@ -500,6 +503,7 @@ async def test_ledger_refuses_seventh_call_and_preserves_other_role_caps(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     with pytest.raises(GeminiCallLedgerError, match="no configured limit"):
         inactive.limit_for(GeminiCallRole.REFERENCE_EVIDENCE)
@@ -643,8 +647,8 @@ async def test_output_ledger_and_cloud_failure_gates_precede_provider(
         {"diagnostics": (("slot-1", "first"), ("slot-2", "second"))},
         {"diagnostics": (("single-a", "legacy case"),)},
         {"color_distance": float("nan")},
-        {"minimum_fraction": 0.5},
-        {"minimum_ab_margin": 0.0},
+        {"minimum_fraction": 0.0},
+        {"minimum_ab_margin": -0.1},
         {"diagnostic_only": True},
     ],
 )
@@ -680,6 +684,7 @@ async def test_transport_failure_stops_without_retry_and_does_not_qualify(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     with pytest.raises(ValueError, match="prohibits transport retries"):
         GeminiEditorAdapter(
@@ -773,8 +778,8 @@ def test_cli_project_root_rejects_missing_root_before_provider(project_tmp: Path
                 "configs/dev.yaml",
                 "--project-root",
                 str(project_tmp / "absent-project"),
-                "--output",
-                "runs/matrix",
+                "--run-plan",
+                "configs/reference-run-plan.json",
                 "--allow-cloud",
             ]
         )
@@ -952,6 +957,7 @@ async def test_correlated_proxy_ignoring_one_slot_cannot_qualify_any_count(
 def test_each_condition_of_a_slot_comparison_is_independently_enforced() -> None:
     selected = GeminiReferenceOptions.model_validate(
         {
+            "experiment": None,
             "max_calls": 6,
             "allow_cloud": True,
             "output_directory": "runs/unused",
@@ -1037,13 +1043,20 @@ async def test_installed_sdk_drift_is_refused(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("field,value", [("color_distance", 0.5), ("minimum_ab_margin", 0.001)])
+@pytest.mark.parametrize(
+    "field,value,reason",
+    [
+        ("color_distance", 0.5, "schema"),
+        ("minimum_ab_margin", 0.001, "configured floors"),
+        ("minimum_fraction", 0.5, "configured floors"),
+    ],
+)
 async def test_loader_refuses_operator_weakened_thresholds(
-    project_root: Path, project_tmp: Path, field: str, value: float
+    project_root: Path, project_tmp: Path, field: str, value: float, reason: str
 ) -> None:
     resolved, path, payload, _, _ = await synthetic_report(project_root, project_tmp)
     payload["options"][field] = value
-    with pytest.raises(GeminiReferenceError, match="schema"):
+    with pytest.raises(GeminiReferenceError, match=reason):
         load_gemini_reference_evidence(resolved, path, rewrite(path, payload))
 
 
@@ -1105,6 +1118,7 @@ async def test_restart_refuses_switched_deleted_replaced_or_reset_ledger(
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         )
     elif damage == "delete":
         ledger_path.unlink()
@@ -1117,6 +1131,7 @@ async def test_restart_refuses_switched_deleted_replaced_or_reset_ledger(
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         )
     else:
         with closing(sqlite3.connect(ledger_path)) as connection, connection:
@@ -1755,6 +1770,7 @@ async def forge_same_instance_ledger(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     edit_ledger(target, "UPDATE gemini_call_ledger_meta SET store_instance_id = ?", (instance,))
     forged = GeminiCallLedger(
@@ -1766,6 +1782,7 @@ async def forge_same_instance_ledger(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     for logical in logical_ids:
         reservation = await forged.reserve(GeminiCallRole.REFERENCE_EVIDENCE, logical)
@@ -1793,7 +1810,10 @@ def test_palette_is_a_content_blind_nonce_function_with_a_comfortable_separation
     everything = (*module.VETTED_PALETTE, module._GRAY)
     smallest = min(normalized_distance(a, b) for a, b in itertools.combinations(everything, 2))
     assert smallest + 1e-9 >= module.MAX_COLOR_DISTANCE * 2
-    assert module.MIN_AB_MARGIN == module.MAX_COLOR_DISTANCE
+    # The historical profile keeps the old 0.2 margin; it is now a required policy choice.
+    from tests.support.qualification import TEST_FIXTURE_PLAN
+
+    assert TEST_FIXTURE_PLAN.minimum_ab_margin_floor == module.MAX_COLOR_DISTANCE
     # The old red/orange pair was only 80 RGB units apart; no vetted pair is below 200.
     assert min(math.dist(a, b) for a, b in itertools.combinations(module.VETTED_PALETTE, 2)) >= 200
 
@@ -1843,16 +1863,22 @@ def test_every_vetted_colour_matches_only_its_own_slot_at_the_largest_tolerance(
     assert gray == ((0.0,) * 4, (0.0,) * 4)
 
 
-def test_option_bounds_are_the_exact_fixture_scaled_limits(project_tmp: Path) -> None:
+def test_color_distance_is_metric_bound_and_margin_floor_is_profile_bound(
+    project_root: Path, project_tmp: Path
+) -> None:
+    resolved = reference_profile(project_root)
+    floor = resolved.settings.qualification.fixture_plan.minimum_ab_margin_floor
     options(
         project_tmp,
         color_distance=module.MAX_COLOR_DISTANCE,
-        minimum_ab_margin=module.MIN_AB_MARGIN,
+        minimum_ab_margin=floor,
     )
     with pytest.raises(ValidationError):
         options(project_tmp, color_distance=module.MAX_COLOR_DISTANCE + 1e-6)
-    with pytest.raises(ValidationError):
-        options(project_tmp, minimum_ab_margin=module.MIN_AB_MARGIN - 1e-6)
+    with pytest.raises(GeminiReferenceError, match="configured floors"):
+        module._require_options_policy(
+            resolved, options(project_tmp, minimum_ab_margin=floor - 1e-6)
+        )
 
 
 def blind_colours(kind: str, refs: list[bytes]) -> list[tuple[int, int, int]]:
@@ -3635,9 +3661,9 @@ async def test_diagonal_two_completed_cap_refuses_third_call(
         {"diagnostics": (("slot-2", "forbidden"),)},
         {"color_distance": 0.0},
         {"color_distance": module.MAX_COLOR_DISTANCE + 0.001},
-        {"minimum_fraction": 0.5},
+        {"minimum_fraction": 0.0},
         {"minimum_fraction": float("nan")},
-        {"minimum_ab_margin": module.MIN_AB_MARGIN - 0.001},
+        {"minimum_ab_margin": -0.001},
     ],
 )
 def test_diagonal_invalid_options(project_tmp: Path, overrides: dict[str, object]) -> None:
@@ -3785,8 +3811,8 @@ async def test_diagonal_post_spend_failure_retains_accounting_without_retry(
         )
 
 
-def test_diagonal_cli_default_and_cap_validation_before_settings(
-    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+def test_diagonal_cli_requires_an_explicit_plan_and_validates_its_cap_before_settings(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     captured = []
 
@@ -3795,16 +3821,20 @@ def test_diagonal_cli_default_and_cap_validation_before_settings(
         raise RuntimeError("test-owned stop before runtime")
 
     monkeypatch.setattr(module, "load_runtime_settings", stop)
+    plan = project_root / "configs/diagonal-run-plan-test.json"
+    payload = diagonal_options(project_tmp).model_dump(mode="json")
     args = [
         "--config",
         "dummy.yaml",
-        "--experiment",
-        "diagonal-two",
+        "--project-root",
+        str(project_root),
+        "--run-plan",
+        str(plan),
         "--allow-cloud",
-        "--output",
-        "runs/test",
     ]
-    assert module.main([*args, "--max-calls", "3"]) == 1 and not captured
+    plan.write_text(json.dumps({**payload, "max_calls": 3}), encoding="utf-8")
+    assert module.main(args) == 1 and not captured
+    plan.write_text(json.dumps(payload), encoding="utf-8")
     assert module.main(args) == 1 and len(captured) == 1
 
 

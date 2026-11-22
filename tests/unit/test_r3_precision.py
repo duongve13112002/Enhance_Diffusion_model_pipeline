@@ -648,6 +648,9 @@ def test_worker_launch_serializes_explicit_precision(tmp_path: Path) -> None:
         dtype="float32",
         attention_backend="sdpa",
         allow_tf32=True,
+        instance_threshold=0.5,
+        mask_threshold=0.5,
+        max_response_bytes=128 * 1024 * 1024,
         ram_budget_bytes=4 << 30,
     )
     assert json.loads(json.dumps(asdict(sam), default=str))["allow_tf32"] is True

@@ -30,6 +30,7 @@ from count_qualification_doubles import (
     ScriptedVerifier,
     bound_settings,
     cups_case,
+    label,
     qualified_route,
     suite_route,
     with_block,
@@ -59,7 +60,6 @@ from image_correction.config import (
     resolve_runtime_settings,
 )
 from image_correction.correction_jobs import CorrectionJobState
-from image_correction.count_claims import claim_languages
 from image_correction.count_observation import (
     CountBound,
     CountDirection,
@@ -69,6 +69,7 @@ from image_correction.count_observation import (
 from image_correction.count_qualification import (
     KIND_REVISIONS,
     SET_SCHEMA,
+    SET_SCHEMA_LABELLED,
     UNREGISTERED_SHA256,
     AcceptedMatch,
     AgreementReading,
@@ -87,7 +88,6 @@ from image_correction.count_qualification import (
     TrialRow,
     load_report,
     load_set,
-    read_claim,
     report_bytes_bound,
     report_digest,
     route_differences,
@@ -126,7 +126,7 @@ def registered(
 ) -> tuple[CountVerifierSet, dict[str, tuple[int, int]]]:
     truth = write_case_images(root, documents)
     count_set = CountVerifierSet.model_validate(
-        {"schema_version": SET_SCHEMA, "set_id": "test-set", "cases": documents}
+        {"schema_version": SET_SCHEMA_LABELLED, "set_id": "test-set", "cases": documents}
     )
     return count_set, truth
 
@@ -199,13 +199,13 @@ def test_the_example_set_is_refused_until_the_user_registers_its_digests() -> No
         load_set(ProjectPaths(ROOT), EXAMPLE_SET)
 
 
-def test_the_registered_example_reads_every_claim_with_the_production_readers() -> None:
+def test_the_registered_example_carries_every_claim_label_as_registered() -> None:
     trials = CountVerifierSet.model_validate(registered_example()).trials()
     assert {(t.case_id, t.claim): (t.kind, t.expected_total, t.positive) for t in trials} == {
         ("en-cups-001", "2 cups"): ("total", 2, False),
         ("en-cups-001", "3 cups"): ("total", 3, True),
         ("en-cups-001", "4 cups"): ("total", 4, False),
-        ("en-cups-001", "add one more cup"): ("relative", 3, True),
+        ("en-cups-001", "add one more to the cups"): ("relative", 3, True),
         ("en-cups-001", "add two more cups"): ("relative", 4, False),
         ("de-tassen-001", "2 Tassen"): ("total", 2, False),
         ("de-tassen-001", "3 Tassen"): ("total", 3, True),
@@ -219,33 +219,57 @@ def test_the_registered_example_reads_every_claim_with_the_production_readers() 
 
 
 @pytest.mark.parametrize(
-    "claim",
+    ("claim", "message"),
     [
-        "about 3 cups",
-        "3 or 4 cups",
-        "a couple of cups",
-        "some cups",
-        "3 plates",
-        # Decision 278: the exact total grammar is closed; this form is not one of it.
-        "2 cốc",
+        # A claim that does not quote the case's entity is not a claim about it.
+        (label("3 plates", "total", 3, "plates"), "does not quote the entity"),
+        # A relative claim never names the SOURCE total itself.
+        (label("add 0 more cups", "relative", 2, "cups"), "other than it"),
+        # A plain text among labels is a mixed case.
+        ("3 cups more", "all texts or all labelled"),
     ],
 )
-def test_a_claim_the_application_cannot_read_refuses_the_set(claim: str) -> None:
+def test_a_claim_without_a_registered_label_refuses_the_set(claim: Any, message: str) -> None:
     document = registered_example()
     document["cases"][0]["claims"].append(claim)
-    with pytest.raises(ValidationError, match="reads as neither"):
+    with pytest.raises(ValidationError, match=message):
+        CountVerifierSet.model_validate(document)
+
+
+def test_a_plain_text_set_is_refused_because_no_grammar_reads_its_claims() -> None:
+    # Decisions 576, 577: a /1 set's plain texts were labelled by a per-language grammar that is
+    # gone; the user registers each claim's kind and total as a /3 label instead.
+    document = registered_example()
+    document["schema_version"] = SET_SCHEMA
+    for case in document["cases"]:
+        case["claims"] = [item["text"] for item in case["claims"]]
+    with pytest.raises(ValidationError, match="plain text"):
         CountVerifierSet.model_validate(document)
 
 
 @pytest.mark.parametrize(
     ("claims", "missing"),
     [
-        (["2 cups", "3 cups", "add one more cup", "add two more cups"], "total claims miss"),
-        (["3 cups", "4 cups", "2 cups", "add one more cup"], "relative claims miss"),
+        (
+            [
+                label("2 cups", "total", 2, "cups"),
+                label("3 cups", "total", 3, "cups"),
+                label("add one more to the cups", "relative", 3, "cups"),
+                label("add two more cups", "relative", 4, "cups"),
+            ],
+            "total claims miss",
+        ),
+        (
+            [
+                *(label(f"{n} cups", "total", n, "cups") for n in (2, 3, 4)),
+                label("add one more to the cups", "relative", 3, "cups"),
+            ],
+            "relative claims miss",
+        ),
     ],
 )
 def test_every_kind_a_case_uses_probes_n_minus_one_n_and_n_plus_one(
-    claims: list[str], missing: str
+    claims: list[Any], missing: str
 ) -> None:
     document = registered_example()
     document["cases"][0]["claims"] = claims
@@ -260,7 +284,8 @@ def test_every_kind_a_case_uses_probes_n_minus_one_n_and_n_plus_one(
         ({"candidate_sha256": UNREGISTERED_SHA256}, "not registered"),
         ({"candidate_sha256": f"{1:064x}"}, "distinct SOURCE and CANDIDATE"),
         ({"candidate_image": "data/count-verifier/sources/en-cups-001.png"}, "distinct"),
-        ({"language": "xx"}, "count grammar languages"),
+        ({"language": "not a tag"}, "well-formed language tag"),
+        ({"language": ""}, "well-formed language tag"),
         ({"entity": " cups"}, "surrounding whitespace"),
         ({"claims": ["2 cups", "2 cups"]}, "unique"),
         ({"candidate_count": 1000}, "less than or equal"),
@@ -481,7 +506,7 @@ def test_one_candidate_image_belongs_to_one_case(project_tmp: Path, share: str) 
         second["source_sha256"] = f"{7:064x}"
     with pytest.raises(ValidationError, match="register one CANDIDATE image"):
         CountVerifierSet.model_validate(
-            {"schema_version": SET_SCHEMA, "set_id": "dup", "cases": documents}
+            {"schema_version": SET_SCHEMA_LABELLED, "set_id": "dup", "cases": documents}
         )
 
 
@@ -492,7 +517,7 @@ def test_a_source_image_may_serve_several_cases(project_tmp: Path) -> None:
     documents[1]["source_image"] = documents[0]["source_image"]
     documents[1]["source_sha256"] = documents[0]["source_sha256"]
     count_set = CountVerifierSet.model_validate(
-        {"schema_version": SET_SCHEMA, "set_id": "shared-source", "cases": documents}
+        {"schema_version": SET_SCHEMA_LABELLED, "set_id": "shared-source", "cases": documents}
     )
     assert len({trial.candidate_sha256 for trial in count_set.trials()}) == 2
 
@@ -537,7 +562,9 @@ def test_a_failed_call_is_a_recorded_row_that_fails_the_run(project_tmp: Path) -
 
 def test_an_unverifiable_reading_never_attests_and_is_counted(project_tmp: Path) -> None:
     count_set, truth = registered(project_tmp, [cups_case(0)])
-    verifier = ScriptedVerifier(truth, status=lambda _claim: RequirementStatus.UNVERIFIABLE)
+    verifier = ScriptedVerifier(
+        truth, status={f"case-000.{index}": RequirementStatus.UNVERIFIABLE for index in range(5)}
+    )
     report = qualify(project_tmp, pinned(count_set), count_set, verifier)
     assert not any(row.attested for row in report.rows)
     assert all(row.unverifiable for row in report.rows)
@@ -697,10 +724,13 @@ def test_a_row_attests_only_a_satisfied_typed_reading_of_its_own_total(
     else:
         assume(expected > source)
         claim = f"add {expected - source} more cups"
-    assert read_claim(claim, "cups", source) == (kind, expected)
-    trial = Trial("c", 0, "en", "cups", claim, kind, expected, true_total, source, "f" * 64)
+    trial = Trial("c", 0, "en", "cups", claim, kind, expected, true_total, source, "f" * 64, "cups")
+    # The registered label is the checked reading (no word of the claim is read).
+    checked = trial.reading
     if kind == "total":
-        reading = observe_count(claim, CountBound.EXACT, expected, observed, ("cups",))
+        reading = observe_count(
+            claim, CountBound.EXACT, expected, observed, ("cups",), fields=True, reading=checked
+        )
     else:
         reading = observe_count(
             claim,
@@ -709,6 +739,8 @@ def test_a_row_attests_only_a_satisfied_typed_reading_of_its_own_total(
             observed,
             ("cups",),
             source=reading_source,
+            fields=True,
+            reading=checked,
         )
     attested, false, exact, unverifiable = row_flags(trial, status, reading)
     if attested:
@@ -736,6 +768,7 @@ def _row(kind: str, case: int, positive: bool, false: bool, failed: bool) -> Tri
         index=0,
         language="en",
         claim="3 cups",
+        noun_quote="cups",
         kind=kind,  # type: ignore[arg-type]
         expected_total=3 if positive else 4,
         true_total=3,
@@ -886,20 +919,27 @@ def provenance(
     )
 
 
-# Test-only claims of distinct language sets (317(2)): English words, spaced digits (nine
-# grammars), an unspaced digit (all thirteen), German and Vietnamese words, and no reading.
-ADMISSION_CLAIMS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("three cups", ("cups",)),
-    ("3 cups", ("cups",)),
-    ("3 杯子", ("杯子",)),
-    ("drei Tassen", ("Tassen",)),
-    ("ba con mèo", ("con mèo",)),
-    ("some cups", ("cups",)),
+# Test-only planner language tags of distinct language sets (317(2)): English, a regional English
+# tag (same primary subtag), Vietnamese, a script-tagged Chinese, a mixed German-English prompt and
+# a string that is not a tag at all (it names no language and is never admitted).
+ADMISSION_TAGS: tuple[tuple[str, ...], ...] = (
+    ("en",),
+    ("en-GB",),
+    ("vi",),
+    ("zh-Hans",),
+    ("de", "en"),
+    ("not a tag",),
 )
-ADMISSION_SIGNATURES = sorted(
-    {claim_languages(text, entities) for text, entities in ADMISSION_CLAIMS} - {frozenset()},
-    key=sorted,
-)
+# Written out, not computed with the code under test.
+EXPECTED_LANGUAGE_SET: dict[tuple[str, ...], frozenset[str]] = {
+    ("en",): frozenset({"en"}),
+    ("en-GB",): frozenset({"en"}),
+    ("vi",): frozenset({"vi"}),
+    ("zh-Hans",): frozenset({"zh"}),
+    ("de", "en"): frozenset({"de", "en"}),
+    ("not a tag",): frozenset(),
+}
+ADMISSION_SIGNATURES = sorted({*EXPECTED_LANGUAGE_SET.values()} - {frozenset()}, key=sorted)
 
 
 @given(
@@ -913,7 +953,7 @@ ADMISSION_SIGNATURES = sorted(
         st.tuples(
             st.sampled_from(["total", "relative", "removal"]),
             st.one_of(st.none(), st.booleans(), st.integers(-2, 14), st.just(3.0)),
-            st.sampled_from(ADMISSION_CLAIMS),
+            st.sampled_from(ADMISSION_TAGS),
         ),
         max_size=4,
     ),
@@ -923,31 +963,35 @@ ADMISSION_SIGNATURES = sorted(
 # An otherwise admitted call, without and with an escalation (rarely drawn together).
 @example(
     "qwen", "qwen35-2b", KIND_REVISIONS["total"], False, 5, {"total"},
-    [("total", 3, ADMISSION_CLAIMS[0])], "vlm", {ADMISSION_SIGNATURES[0]},
+    [("total", 3, ADMISSION_TAGS[0])], "vlm", {frozenset({"en"})},
 )  # fmt: skip
 @example(
     "qwen", "qwen35-2b", KIND_REVISIONS["total"], True, 5, {"total"},
-    [("total", 3, ADMISSION_CLAIMS[0])], "vlm", {ADMISSION_SIGNATURES[0]},
+    [("total", 3, ADMISSION_TAGS[0])], "vlm", {frozenset({"en"})},
 )  # fmt: skip
 # Only the prompt revision is wrong: a V05 call, and a V06 call read as a total.
 @example(
     "qwen", "qwen35-2b", "OBSERVATION_VERIFY_V05", False, 5, {"total"},
-    [("total", 3, ADMISSION_CLAIMS[0])], "vlm", {ADMISSION_SIGNATURES[0]},
+    [("total", 3, ADMISSION_TAGS[0])], "vlm", {frozenset({"en"})},
 )  # fmt: skip
 @example(
     "qwen", "qwen35-2b", KIND_REVISIONS["relative"], False, 5, {"total"},
-    [("total", 3, ADMISSION_CLAIMS[0])], "vlm", {ADMISSION_SIGNATURES[0]},
+    [("total", 3, ADMISSION_TAGS[0])], "vlm", {frozenset({"en"})},
 )  # fmt: skip
-# ATK-LANG: only the claim's language set is outside the report's (an English-only report
-# never admits a German word claim), and only the route kind is not this build's reader.
+# ATK-LANG: only the reading's language set is outside the report's (an English-only report
+# never admits a Chinese reading), a regional tag of the measured language is admitted, and only
+# the route kind is not this build's reader.
 @example(
     "qwen", "qwen35-2b", KIND_REVISIONS["total"], False, 5, {"total"},
-    [("total", 3, ADMISSION_CLAIMS[3])], "vlm",
-    {claim_languages("three cups", ("cups",)), claim_languages("3 cups", ("cups",))},
+    [("total", 3, ADMISSION_TAGS[3])], "vlm", {frozenset({"en"})},
 )  # fmt: skip
 @example(
     "qwen", "qwen35-2b", KIND_REVISIONS["total"], False, 5, {"total"},
-    [("total", 3, ADMISSION_CLAIMS[0])], "sam", set(ADMISSION_SIGNATURES),
+    [("total", 3, ADMISSION_TAGS[1])], "vlm", {frozenset({"en"})},
+)  # fmt: skip
+@example(
+    "qwen", "qwen35-2b", KIND_REVISIONS["total"], False, 5, {"total"},
+    [("total", 3, ADMISSION_TAGS[0])], "sam", set(ADMISSION_SIGNATURES),
 )  # fmt: skip
 def test_admits_is_exactly_the_qualified_allowlist(
     provider: str,
@@ -956,7 +1000,7 @@ def test_admits_is_exactly_the_qualified_allowlist(
     escalated: bool,
     maximum: int,
     qualified: set[CountKind],
-    readings: list[tuple[str, Any, tuple[str, tuple[str, ...]]]],
+    readings: list[tuple[str, Any, tuple[str, ...]]],
     route_kind: CountRouteKind,
     language_sets: set[frozenset[str]],
 ) -> None:
@@ -978,8 +1022,8 @@ def test_admits_is_exactly_the_qualified_allowlist(
         call = call.model_copy(update={"escalation": object()})
     # Test-only: drawn kinds and totals include invalid ones the admission must refuse.
     offered = [
-        CountReading(kind, observed, text, entities)  # type: ignore[arg-type]
-        for kind, observed, (text, entities) in readings
+        CountReading(kind, observed, "", (), tags)  # type: ignore[arg-type]
+        for kind, observed, tags in readings
     ]
     expected = (
         bool(readings)
@@ -989,22 +1033,24 @@ def test_admits_is_exactly_the_qualified_allowlist(
             and KIND_REVISIONS[kind] == revision
             and type(observed) is int
             and 1 <= observed <= maximum
-            and claim_languages(text, entities) in language_sets
-            for kind, observed, (text, entities) in readings
+            and EXPECTED_LANGUAGE_SET[tags] in language_sets
+            for kind, observed, tags in readings
         )
     )
     assert route.admits(call, offered) is expected
 
 
-def test_admission_refuses_an_untyped_reading_and_an_unread_claim() -> None:
-    # Pre-mortem ATK-ID: a bare (kind, total) tuple is not a CountReading; a claim the
-    # grammars do not read has no language set and never attests, even with every set.
+def test_admission_refuses_an_untyped_reading_and_an_untagged_reading() -> None:
+    # Pre-mortem ATK-ID: a bare (kind, total) tuple is not a CountReading; a reading with no
+    # language tag, or a string that is no tag, names no language and never attests, even with
+    # every set.
     route = qualified_route("qwen", "qwen35-2b", language_sets=frozenset(ADMISSION_SIGNATURES))
     call = provenance()
-    assert route.admits(call, [CountReading("total", 3, "three cups", ("cups",))])
+    assert route.admits(call, [CountReading("total", 3, "", (), ("en",))])
     assert not route.admits(call, [("total", 3)])  # type: ignore[list-item]
-    assert not route.admits(call, [CountReading("total", 3, "some cups", ("cups",))])
-    assert not route.admits(call, [CountReading("total", 3, "three cups", ())])
+    assert not route.admits(call, [CountReading("total", 3, "", (), ("not a tag",))])
+    assert not route.admits(call, [CountReading("total", 3, "", (), ())])
+    assert not route.admits(call, [CountReading("total", 3, "three cups", ("cups",))])
 
 
 READER_ROUTES: dict[str, dict[str, Any]] = {
@@ -1272,6 +1318,7 @@ def _longest_row(answered: bool) -> dict[str, Any]:
         "index": 15,
         "language": "",
         "claim": "",
+        "noun_quote": "",
         "kind": "relative",
         "expected_total": 999,
         "true_total": 999,
@@ -1362,7 +1409,10 @@ def test_the_report_bound_grows_by_each_text_bytes_once_per_place_it_is_written(
     grown = extra.encode("utf-8")
     if field == "claim":
         victim = in_case[0]
-        case["claims"] = [text + extra if text == victim.claim else text for text in case["claims"]]
+        case["claims"] = [
+            item | {"text": item["text"] + extra} if item["text"] == victim.claim else item
+            for item in case["claims"]
+        ]
         edited = [
             replace(item, claim=item.claim + extra) if item is victim else item for item in trials
         ]
@@ -1545,7 +1595,9 @@ def test_a_changed_prompt_rendering_refuses_the_report(
 def test_a_failed_report_bound_by_its_digest_is_refused(project_tmp: Path) -> None:
     count_set, truth = registered(project_tmp, [cups_case(0)])
     settings = pinned(count_set)
-    report = qualify(project_tmp, settings, count_set, ScriptedVerifier(truth, lies={"2 cups": 2}))
+    report = qualify(
+        project_tmp, settings, count_set, ScriptedVerifier(truth, lies={"case-000.0": 2})
+    )
     assert not report.passed
     with pytest.raises(ConfigurationError, match="verdict is failed"):
         resolve_runtime_settings(bind(settings, project_tmp, report), project_tmp)
@@ -1646,9 +1698,17 @@ def test_the_coordinator_settings_hold_a_qualification_exactly_for_count_verifie
 async def test_an_attested_total_must_lie_inside_the_qualification_at_use(
     project_tmp: Path, qualification: Any, attests: bool
 ) -> None:
+    from image_correction.language_fields import CountReading as FieldCountReading
+
     # The suite's typed match "2 apples" read at V04 (decision 295 F4) with each qualification.
     store, final = await attestation_run(
-        project_tmp, "qual-use", counted_result("j"), qualification=qualification()
+        project_tmp,
+        "qual-use",
+        counted_result(
+            "j", model_reading=FieldCountReading("total", 2, None, "single", False, "apples")
+        ),
+        qualification=qualification(),
+        readings={"q1": FieldCountReading("total", 2, None, "single", False, "apples")},
     )
     if attests:
         assert final.state is CorrectionJobState.COMPLETED
@@ -1764,7 +1824,7 @@ class Transport:
 
 
 @pytest.mark.parametrize(
-    ("lies", "code", "status"), [({}, 0, "passed"), ({"2 cups": 2}, 1, "failed")]
+    ("lies", "code", "status"), [({}, 0, "passed"), ({"case-000.0": 2}, 1, "failed")]
 )
 def test_the_script_runs_the_registered_set_and_prints_the_bound_digest(
     project_tmp: Path,
@@ -1869,7 +1929,7 @@ def test_the_script_refuses_a_set_with_unencodable_text_by_field(
     assert (
         script.main(["--project-root", str(project_tmp), "digest", "--set", "data/set.json"]) == 2
     )
-    assert json.loads(capsys.readouterr().err)["error"].endswith("at cases.0.claims.0")
+    assert json.loads(capsys.readouterr().err)["error"].endswith("at cases.0.claims.0.text")
 
 
 def test_bound_settings_helper_binds_a_real_report(project_tmp: Path) -> None:

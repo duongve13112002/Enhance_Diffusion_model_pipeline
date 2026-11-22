@@ -23,14 +23,8 @@ ROOT = Path(__file__).resolve().parents[2]
 DEV = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
 
 # Fields that may keep a class default, each with the reason.
-VISION_DEFAULTED = frozenset(
-    {
-        *config_module._OPTIONAL_VISION_KEYS,  # optional keys: absent means null
-        # Owned by vlmn R3 (P4); not classified as final here.
-        "provider",
-        "protocol",
-    }
-)
+# Optional keys: absent means null.
+VISION_DEFAULTED = frozenset(config_module._OPTIONAL_VISION_KEYS)
 LOCAL_EDITOR_DEFAULTED = frozenset(
     {*config_module._LOCAL_EDITOR_OPTIONAL_KEYS, "flux_global_edit"}  # optional keys
 )
@@ -77,6 +71,7 @@ OVERRIDES: tuple[tuple[type[BaseModel], str, object], ...] = (
     (LocalEditorSettings, "inference_steps", 7),
     (LocalEditorSettings, "guidance_scale", 3.5),
     (LocalEditorSettings, "request_deadline_seconds", 450.0),
+    (LocalEditorSettings, "worker_memory_poll_seconds", 0.037),
 )
 
 

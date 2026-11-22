@@ -137,6 +137,12 @@ def run(
     editor, visual = editor or MissingEditDouble(), visual or VisualDouble()
     strategy = replace(_strategy(), max_image_pixels=64) if composite else NATIVE_ONLY_PRESERVATION
     profile = TechnicalVerificationProfile(
+        preservation_metric=None,
+        fixed_canvas_width=None,
+        fixed_canvas_height=None,
+        max_outside_support_change_ratio=0.0,
+        max_protected_change_ratio=0.0,
+        pixel_change_threshold=0,
         max_candidate_bytes=1 << 20,
         max_image_pixels=64,
         preservation=strategy,

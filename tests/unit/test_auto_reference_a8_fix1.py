@@ -697,6 +697,7 @@ def test_gemini_pre_h_refusal_spends_no_reference_evidence_or_attempt(
         reference_evidence_limit=1,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     role = GeminiCallRole.REFERENCE_EVIDENCE
     adapter = GeminiEditorAdapter(

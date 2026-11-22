@@ -169,10 +169,10 @@ def validate_linux_ownership_bounds(*values: float) -> None:
         isinstance(value, bool)
         or not isinstance(value, (int, float))
         or not math.isfinite(value)
-        or not 0 < value <= 3_600
+        or value <= 0
         for value in values
     ):
-        raise ValueError("Linux ownership deadlines must be finite positive seconds <= 3600")
+        raise ValueError("Linux ownership deadlines must be finite positive seconds")
 
 
 def establish_linux_subreaper() -> None:

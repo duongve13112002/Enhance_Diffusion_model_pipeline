@@ -155,6 +155,7 @@ from image_correction.reviewed_authorizations import (
 )
 from image_correction.reviewed_ledger import (
     ReviewedLedgerError,
+    relation_reader_authority,
     require_affirmative_relation_group,
 )
 from image_correction.sam3_contracts import (
@@ -187,10 +188,15 @@ from image_correction.wp8_evaluation import (
     validate_plan_decision,
 )
 from tests.registry_authority_fixtures import review_registry
+from tests.support.repin_638 import FIXTURE as REPIN_638
+from tests.support.repin_638 import pre_638_authorization
+from tests.support.reviewed_fork_profile import affirmative_items
 from tests.support.tracked_configs import copy_tracked_tree, tracked_configs
 from tests.unit import test_support_preview as plural_fixtures
 from tests.unit.test_plural_decision_codec import decision_document
-from tests.unit.test_reviewed_ledger_simulation import _build, _envelope, _settings
+from tests.unit.test_relation_reader import _settings as reader_settings
+from tests.unit.test_reviewed_ledger_simulation import _attempts as reader_attempts
+from tests.unit.test_reviewed_ledger_simulation import _build, _envelope
 from tests.unit.test_support_assembly import (
     PROMPT as VISIBLE_PROMPT,
 )
@@ -464,6 +470,7 @@ def build_case(
         expected_sam_provenance=_sam_provenance(),
         max_image_pixels=64,
         sam_timeout_seconds=120.0,
+        sam_max_candidates=32,
         support_preview_settings=settings,
     )
     executor = RelationSam({"r-man": holder_boxes, "r-cup": cup_boxes})
@@ -1370,9 +1377,14 @@ def test_area_caps(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _ledger(prompt: str, items: list[dict[str, Any]]) -> Any:
-
+    # Migrated for T-LANG-MODEL-FIRST: the gate reads model-typed fields, so the ledger is built
+    # under the required profile with a listed planner identity (a planner-made ledger).
+    planner = reader_settings()
     original = _envelope(prompt)
-    return original, _build(original, items)
+    ledger = _build(original, affirmative_items(items), settings=planner).model_copy(
+        update={"planner_attempts": reader_attempts()}
+    )
+    return original, ledger, planner
 
 
 def _plan_double(ledger: Any, hold_id: str) -> AuditPlan:
@@ -1399,16 +1411,26 @@ def test_negative_scope_gate() -> None:
         {"segment": 0, "kind": "entity", "excerpt": "cup"},
         {"segment": 0, "kind": "relation", "excerpt": "holding", "depends_on": [0, 1]},
     ]
-    original, ledger = _ledger("man holding cup", affirmative)
+    original, ledger, planner = _ledger("man holding cup", affirmative)
     by_kind = {item.kind: item for item in ledger.requirements}
     hold = by_kind[RequirementKind.RELATION]
     group = (hold.id, *hold.depends_on)
     plan = _plan_double(ledger, hold.id)
-    require_affirmative_relation_group(ledger, plan, group, original=original, settings=_settings())
+    # The configured second reader's verdict, bound to this ledger digest, is the authority.
+    reader = relation_reader_authority(ledger, None, (ledger.sha256,))
+    require_affirmative_relation_group(
+        ledger, plan, group, original=original, settings=planner, authority=reader
+    )
+    # Without that verdict the same affirmative group stays removal-only (retired capability).
+    for none in (None, relation_reader_authority(ledger, None, ())):
+        with pytest.raises(ReviewedLedgerError, match="relation_envelope_negative_scope"):
+            require_affirmative_relation_group(
+                ledger, plan, group, original=original, settings=planner, authority=none
+            )
     for bad_group in ((), (*group, "unknown")):
         with pytest.raises(ReviewedLedgerError, match="relation_envelope_ledger_mismatch"):
             require_affirmative_relation_group(
-                ledger, plan, bad_group, original=original, settings=_settings()
+                ledger, plan, bad_group, original=original, settings=planner, authority=reader
             )
     mismatched = cast(
         AuditPlan,
@@ -1416,13 +1438,21 @@ def test_negative_scope_gate() -> None:
     )
     with pytest.raises(ReviewedLedgerError, match="relation_envelope_ledger_mismatch"):
         require_affirmative_relation_group(
-            ledger, mismatched, group, original=original, settings=_settings()
+            ledger, mismatched, group, original=original, settings=planner, authority=reader
         )
     negated = [
-        *affirmative,
-        {"segment": 0, "kind": "negative", "excerpt": "not blue", "depends_on": [1]},
+        *affirmative[:2],
+        {**affirmative[2], "polarity": "negative", "negation_quote": "not holding"},
+        {
+            "segment": 0,
+            "kind": "negative",
+            "excerpt": "not blue",
+            "polarity": "negative",
+            "negation_quote": "not blue",
+            "depends_on": [1],
+        },
     ]
-    original, ledger = _ledger("man holding cup not blue", negated)
+    original, ledger, planner = _ledger("man not holding cup not blue", negated)
     hold = next(item for item in ledger.requirements if item.kind is RequirementKind.RELATION)
     with pytest.raises(ReviewedLedgerError, match="relation_envelope_negative_scope"):
         require_affirmative_relation_group(
@@ -1430,8 +1460,22 @@ def test_negative_scope_gate() -> None:
             _plan_double(ledger, hold.id),
             (hold.id, *hold.depends_on),
             original=original,
-            settings=_settings(),
+            settings=planner,
+            # The relation itself has checked negative polarity; no reader can affirm it away.
+            authority=relation_reader_authority(ledger, None, (ledger.sha256,)),
         )
+
+
+def test_a_person_written_reader_stamp_is_refused_at_the_decision_file() -> None:
+    approval = base_case().approval.model_dump(mode="json")
+    stamped = approval | {"second_reader_ledger_sha256": "a" * 64}
+    with pytest.raises((ValueError, OperatorReviewError)):
+        parse_operator_review_decision(_encoded(_decision_document(4, [stamped])), max_bytes=65_536)
+    # The unstamped certificate still parses (the application stamps it later).
+    parsed = parse_operator_review_decision(
+        _encoded(_decision_document(4, [approval])), max_bytes=65_536
+    )
+    assert parsed.support_evidence.relation_envelopes[0].second_reader_ledger_sha256 is None
 
 
 # P1: operator decision and authorization codecs.
@@ -1529,8 +1573,16 @@ def test_v2_and_v3_authorization_codec(tmp_path: Path) -> None:
     assert set(wire["support_request"]["evidence"]) == {
         name
         for name in SupportAssemblyEvidence.__dataclass_fields__
-        # Both are omitted when empty so the v2 bytes stay unchanged (decision 304).
-        if name not in {"relation_envelopes", "count_sources"}
+        # Omitted when empty so the v2 bytes stay unchanged (decision 304; the count-reading
+        # carrier fields of G2d follow the same rule).
+        if name
+        not in {
+            "relation_envelopes",
+            "count_sources",
+            "count_readings",
+            "count_languages",
+            "count_readings_sha256",
+        }
     }
     assert decode_reviewed_execution_authorization(encoded) == plain
 
@@ -1560,6 +1612,51 @@ def test_v2_and_v3_authorization_codec(tmp_path: Path) -> None:
     upgraded = copy.deepcopy(wire_v3)
     upgraded["upgraded_from_version"] = "1"
     refuse(upgraded)
+
+
+def test_legacy_authorization_bytes_are_unchanged_by_the_reader_stamp(tmp_path: Path) -> None:
+    # Golden: these digests were computed by the encoder before the reader stamp existed (the
+    # commit that added `second_reader_ledger_sha256` to the approval), over the same fixtures.
+    # Decision 638: both pins predate the two cd343b60 support leaves; deleting exactly those
+    # (values checked) and re-encoding canonically reproduces them from today's bytes.
+    plain = encode_reviewed_execution_authorization(
+        _authorization(tmp_path / "plain", relation=False)
+    )
+    (row,) = (item for item in REPIN_638["authorizations"] if item["name"] == "relation-plain")
+    assert hashlib.sha256(plain).hexdigest() == row["new"]
+    assert hashlib.sha256(pre_638_authorization(plain)).hexdigest() == row["old"]
+    related = _authorization(tmp_path / "related", relation=True)
+    legacy = encode_reviewed_execution_authorization(related)
+    assert (
+        hashlib.sha256(pre_638_authorization(legacy)).hexdigest()
+        == "50af0134637c5bd0db5e406231d27e6e1e8406ddc94e68ff033d3b3680cb3e3f"
+    )
+    assert b"second_reader_ledger_sha256" not in legacy
+    assert decode_reviewed_execution_authorization(legacy) == related
+    # A null stamp is a second byte form of "no stamp": refused, never normalized.
+    forged = json.loads(legacy)
+    for approval in forged["support_request"]["evidence"]["relation_envelopes"]:
+        approval["second_reader_ledger_sha256"] = None
+    with pytest.raises(ReviewedAuthorizationError, match="invalid"):
+        decode_reviewed_execution_authorization(json.dumps(forged).encode())
+    # A stamped approval carries the key, round-trips, and moves the digest.
+    assert related.support_request.evidence is not None
+    stamped_approval = related.support_request.evidence.relation_envelopes[0].model_copy(
+        update={"second_reader_ledger_sha256": "a" * 64}
+    )
+    stamped = replace(
+        related,
+        support_request=replace(
+            related.support_request,
+            evidence=replace(
+                related.support_request.evidence, relation_envelopes=(stamped_approval,)
+            ),
+        ),
+    )
+    stamped_bytes = encode_reviewed_execution_authorization(stamped)
+    assert b'"second_reader_ledger_sha256":"' + b"a" * 64 in stamped_bytes.replace(b" ", b"")
+    assert decode_reviewed_execution_authorization(stamped_bytes) == stamped
+    assert hashlib.sha256(stamped_bytes).hexdigest() != hashlib.sha256(legacy).hexdigest()
 
 
 def test_jobs_api_accepts_the_v3_authorization_media_type() -> None:
@@ -2163,6 +2260,8 @@ async def test_relation_candidate_is_never_auto_accepted(tmp_path: Path) -> None
         tmp_path / "store" / "relation-artifacts",
         CorrectionStoreLimits(
             busy_timeout_ms=500,
+            handoff_max_attempts=3,
+            handoff_retry_backoff_seconds=0.05,
             max_transaction_records=3,
             max_recovery_jobs=20,
             retention_seconds=60,

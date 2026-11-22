@@ -62,7 +62,6 @@ def _request(prompt: str = "a red cat", concepts: tuple[RetrievedConcept, ...] =
         max_prompt_tokens=512,
         plan_required=False,
         limits=LIMITS,
-        max_atomic_excerpt_units=4,
     )
 
 
@@ -72,9 +71,11 @@ CAT = RetrievedConcept("cat_c", "Cat", "A domestic cat.")
 def _reply(*, reason: str = "the user asked for it", prompt: str = "a red cat") -> str:
     return json.dumps(
         {
-            "contract_version": "merged-vlm-v1",
+            "contract_version": "merged-vlm-v4",
             "concepts": [{"concept_id": "cat_c", "reason": reason, "verdict": "wanted"}],
             "prompt": prompt,
+            "image_references": [],
+            "intent": {"complete": True, "identities": [], "variants": []},
         }
     )
 

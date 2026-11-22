@@ -111,6 +111,13 @@
       "action": "keep",
       "owner": "",
       "reason": "Which identity proofs each VLM runtime kind can give (adapter wiring); a runtime that cannot prove an identity reports it, never a silent default."
+    },
+    {
+      "key": "scripts/gguf_token_counter.py::<module>::name-table::qwen35,qwen2",
+      "class": "artifact-bound",
+      "action": "keep",
+      "owner": "",
+      "reason": "Pinned GGUF tokenizer pre-tokenizer implementation ids select the corresponding published tokenizer regex; this mapping verifies that artifact and never chooses a deployment model."
     }
   ]
 }

@@ -31,6 +31,7 @@ from image_correction.generation_pipeline import (
     RequestImage,
 )
 from image_correction.references import BindingStrength, ReferenceRole
+from image_correction.variant_selection import VariantReading
 from tests.unit.auto_reference_doubles import Ref
 from tests.unit.generation_acceptance_doubles import PROMPT_TAGS
 from tests.unit.generation_pipeline_doubles import (
@@ -782,7 +783,6 @@ async def test_a_place_judged_only_against_a_place_reference_is_labelled(tmp_pat
             "place_identity": GenerationPlaceIdentitySettings(
                 mode="label",
                 reference_roles=(ReferenceRole.PLACEMENT_GUIDE,),
-                landmark_names=("eiffel tower",),
             )
         }
     )
@@ -818,6 +818,7 @@ def variant_setup(tags: dict[str, str | None], tie_rule: str, mode: str = "on"):
     )
     stages.settings = settings
     stages.reference_family = "qwen_image"
+    stages.variant_readings = {cat: VariantReading("cat", "unspecified", None, ())}
     return settings, stages, kb
 
 
@@ -842,7 +843,7 @@ def sent_ids(job: Any) -> list[str]:
             "drop_keyword",
             {"cat-1", "cat-2", "hat-1"},
             False,
-            False,
+            True,
         ),
     ],
     ids=["tie-highest", "tie-dropped", "most-references", "untagged-kept"],
@@ -872,29 +873,33 @@ def dropped_outcomes(job: Any) -> dict[str, str]:
 
 
 @pytest.mark.parametrize(
-    ("tags", "denied", "reason", "outcome", "capped"),
+    ("tags", "reading", "reason", "outcome", "capped"),
     [
-        # The prompt ("entity:cat, entity:hat") uses the word "cat", which tells the variants
-        # apart: an unproven negative scope cannot tell a mention from a denial.
-        ({"cat-1": "cat", "cat-2": "blue"}, None, "negation_unproven", "ambiguous", True),
-        # The same tags with a proven (empty) scope: the other variant is simply not chosen.
-        ({"cat-1": "cat", "cat-2": "blue"}, (), "named", "not_selected", False),
-        # A prompt that does not touch a variant word leaves the unproven scope harmless.
-        ({"cat-1": "red", "cat-2": "blue"}, None, "tie_highest_ranked", "not_selected", False),
+        ({"cat-1": "cat", "cat-2": "blue"}, None, "model_reading_unavailable", "ambiguous", True),
+        (
+            {"cat-1": "cat", "cat-2": "blue"},
+            VariantReading("cat", "selected", "cat", ()),
+            "named",
+            "not_selected",
+            False,
+        ),
+        ({"cat-1": "red", "cat-2": "blue"}, None, "model_reading_unavailable", "ambiguous", True),
     ],
     ids=["unproven-touched", "proven-empty", "unproven-untouched"],
 )
 @pytest.mark.asyncio
-async def test_an_unproven_negation_drops_every_variant_with_the_ambiguous_label(
+async def test_a_missing_model_variant_field_drops_every_variant_with_the_ambiguous_label(
     tmp_path: Path,
     tags: dict[str, str | None],
-    denied: tuple[str, ...] | None,
+    reading: VariantReading | None,
     reason: str,
     outcome: str,
     capped: bool,
 ) -> None:
     settings, stages, _kb = variant_setup(tags, "highest_ranked")
-    stages.denied = denied
+    stages.variant_readings = (
+        {} if reading is None else {next(iter(stages.variant_readings)): reading}
+    )
     service, _, _ = dated(tmp_path, settings, stages)
     job = await finish(service, GenerationSubmission(service._stages.plan_text, n=1))
     assert job.state is not State.FAILED, job.record

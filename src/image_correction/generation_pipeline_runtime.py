@@ -44,8 +44,13 @@ from pydantic import ValidationError
 
 from image_correction.auto_reference_audit import JudgeCallable
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
+from image_correction.auto_reference_negation_judge import NegationJudgeCallable
 from image_correction.call_limits import admits
-from image_correction.claude_call_ledger import ClaudeCallLedger
+from image_correction.claude_call_ledger import (
+    ClaudeCallLedger,
+    StoreTransferWindowError,
+    store_transfer_window_check,
+)
 from image_correction.claude_settings import CLAUDE_MODEL_MEMORY_ROLE
 from image_correction.concept_pool_client import KnowledgeConceptPoolClient
 from image_correction.config import (
@@ -93,6 +98,7 @@ from image_correction.generation_pipeline import (
     PromptOutcome,
     StageContext,
     StageFailureError,
+    StageReviewError,
     plan_ledger_is_trusted,
 )
 from image_correction.generation_planning import (
@@ -146,6 +152,9 @@ from image_correction.generation_retrieval import (
     retrieve_generation_references,
 )
 from image_correction.generation_untrusted_keywords import (
+    JUDGE_UNAVAILABLE,
+    TRUSTED_JUDGE_MODE,
+    JudgeOutcome,
     UntrustedRetrievalPlan,
     apply_judgement,
     build_untrusted_plan,
@@ -168,6 +177,11 @@ from image_correction.image_generation import (
 )
 from image_correction.image_generation_client import AsyncImageGenerationClient
 from image_correction.image_headers import read_encoded_image_header
+from image_correction.image_references import (
+    ImageReading,
+    image_reading_evidence,
+    run_image_reader,
+)
 from image_correction.knowledge_auto_bundles import AutoBundleRights
 from image_correction.merged_vlm_generation import MergedGenerationPlan, MergedGenerationStep
 from image_correction.merged_vlm_service import MergedTarget
@@ -189,7 +203,13 @@ from image_correction.prompt_enhancement import (
     prompt_budget_refusal,
 )
 from image_correction.qwen_client import InlineImageAttachment
+from image_correction.reader_judges import (
+    ReaderIdentity,
+    bound_reader_request_policy,
+    reader_as_verifier,
+)
 from image_correction.reference_generation import ReferenceGenerationClient
+from image_correction.references import StoreReaderPolicy
 from image_correction.requirement_ledger import (
     PlannerAttemptOutcome,
     PlannerEvidenceIncompleteError,
@@ -201,6 +221,7 @@ from image_correction.requirement_planner import (
     PlannerSourceImageMissingError,
     RequirementPlannerService,
 )
+from image_correction.resources import run_non_abandonable_thread
 from image_correction.route_a_evidence import RouteAPick
 from image_correction.verifier_attestation import configured_verifier_rule, verifier_may_attest
 from image_correction.visual_verifier import VisualVerifier
@@ -296,12 +317,16 @@ def _planner_identity(plan_ledger: Any) -> tuple[str, str]:
         if item.source.provider_id is not None
     }
     identities = {
-        (str(attempt.provider_id), str(attempt.model_id))
+        (attempt.provider_id, attempt.model_id)
         for attempt in plan_ledger.planner_attempts
         if attempt.outcome in _LEDGER_BEARING_OUTCOMES
         and (not producers or attempt.provider_id in producers)
     }
-    if len(producers) > 1 or len(identities) != 1:
+    if (
+        len(producers) > 1
+        or len(identities) != 1
+        or any(not provider or not model for provider, model in identities)
+    ):
         raise StageFailureError("planner_identity_missing", _planner_record(plan_ledger))
     return next(iter(identities))
 
@@ -345,8 +370,24 @@ class ProductionGenerationStages:
         verifier_source: GenerationVerifierSource | None = None,
         concept_stage: ConceptSelectionStage | None = None,
         model_memory: ModelMemoryStage | None = None,
+        second_reader: NegationJudgeCallable | None = None,
+        image_reader: NegationJudgeCallable | None = None,
+        image_reader_identity: Mapping[str, Any] | None = None,
+        transfer_reader_policy: StoreReaderPolicy | None = None,
+        transfer_window_check: Callable[[], None] | None = None,
     ) -> None:
         self._settings = settings
+        self._transfer_reader_policy = transfer_reader_policy
+        self._transfer_window_check = transfer_window_check
+        # Reader 2 of a model-stated image number (``language_fields.image_reader``, decision 589);
+        # None unless its mode is ``judge``. A ``judge`` profile without it sends a request with
+        # attached images to review. The identity (``reader_identity_record``) goes into the
+        # evidence of every reading.
+        self._image_reader = image_reader
+        self._image_reader_identity = image_reader_identity
+        # The profile's ``language_fields.reviewed_second_reader`` judge (provider by its role, the
+        # reader factory); None unless the reader mode is ``judge``.
+        self._second_reader = second_reader
         # T-E2f: the optional model-memory confirmers (None unless the profile has the pass on).
         self._model_memory = model_memory
         # R3-ROUTE-A-W2: the experimental concept pick (None unless the profile carries
@@ -503,6 +544,11 @@ class ProductionGenerationStages:
     # --- stages ----------------------------------------------------------------------
 
     async def plan(self, context: StageContext) -> PlanOutcome:
+        if self._transfer_window_check is not None:
+            try:
+                await run_non_abandonable_thread(self._transfer_window_check)
+            except StoreTransferWindowError as error:
+                raise StageFailureError(error.code) from error
         submission = context.submission
         merged: MergedGenerationPlan | None = None
         try:
@@ -527,6 +573,8 @@ class ProductionGenerationStages:
             raise StageFailureError(PLANNER_UNAVAILABLE) from None
         except ValueError:
             raise StageFailureError("planner_request_invalid") from None
+        # Once, on the final ledger (a planner repair has already settled), before retrieval.
+        image_reading = await self._read_image_numbers(context, ledger)
         if merged is None:
             provider_id, model_id = _planner_identity(ledger)
         else:
@@ -539,12 +587,21 @@ class ProductionGenerationStages:
         # The pipeline's own trust test (``PlanOutcome.ledger_trusted``).
         trusted = plan_ledger_is_trusted(ledger, merged)
         if retrieval.mode == "auto" and not trusted and retrieval.untrusted_ledger.mode == "on":
-            # Decisions 531, 532: the approved references are still retrieved from the raw prompt;
-            # the job stays unverified (the ledger cap and the acceptance gate are unchanged).
+            # Partial model ENTITY readings may request references while the ledger stays
+            # untrusted. Missing model output never starts a raw-prompt keyword fallback.
             untrusted = build_untrusted_plan(
                 ledger,
                 original=original_prompt_envelope(context.job_id, submission.prompt),
                 settings=retrieval,
+                model_quotes=(
+                    tuple(
+                        item.source.excerpt
+                        for item in ledger.requirements
+                        if item.kind.value == "entity"
+                    )
+                    if merged is not None and merged.call.reply is not None
+                    else None
+                ),
             )
             keyword_set = untrusted.keyword_set
         elif retrieval.mode == "auto" and is_trusted_generation_ledger(ledger):
@@ -576,7 +633,53 @@ class ProductionGenerationStages:
             _planner_record(ledger),
             merged,
             untrusted=untrusted,
+            image_reading=image_reading,
         )
+
+    async def _read_image_numbers(
+        self, context: StageContext, ledger: RequirementLedger
+    ) -> dict[str, Any] | None:
+        """Reader 2 of the request's image numbers; a number it does not confirm stops the job.
+
+        The attached images are the request's user references in request order. The profile's
+        ``language_fields.image_reader`` decides whether it runs (``None``: off, nothing to
+        record); a difference between reader 1 and reader 2, an ``unknown``, a failed call or a
+        missing reader ends the job ``needs_review`` before anything is retrieved or generated
+        (``StageReviewError``). Either way the evidence (``ImageReadingEvidence``, as JSON) goes
+        to the job record: on the error for a stop, on ``PlanOutcome`` for a pass.
+        """
+
+        fields = self._planner_settings.language_fields
+        if fields.image_reader.mode == "off":
+            return None
+        allow_cloud = context.submission.allow_cloud is True
+        attached = len(context.submission.user_references or ())
+
+        def read() -> ImageReading:
+            with bound_reader_request_policy(allow_cloud):
+                return run_image_reader(
+                    self._image_reader,
+                    ledger=ledger,
+                    request_text=context.submission.prompt,
+                    settings=fields.image_reader,
+                    attached_images=attached,
+                    reader_identity=self._image_reader_identity,
+                    reference_roster=tuple(
+                        item.sha256 for item in context.submission.user_references or ()
+                    ),
+                    max_envelope_bytes=self._planner_settings.max_response_bytes,
+                    owner_run_id=context.job_id,
+                    cancelled=context.cancelled,
+                    remaining_seconds=lambda: context.deadline_monotonic - time.monotonic(),
+                )
+
+        reading = await run_non_abandonable_thread(read)
+        evidence = image_reading_evidence(
+            reading, attached_images=attached, reader=self._image_reader_identity
+        ).model_dump(mode="json")
+        if reading.review is not None:
+            raise StageReviewError(reading.review, evidence)
+        return evidence
 
     async def _plan_merged(self, context: StageContext) -> MergedGenerationPlan:
         """The merged call in place of the planner call, bound to this exact original prompt."""
@@ -657,8 +760,11 @@ class ProductionGenerationStages:
             raise StageFailureError("keyword_set_missing")
         keyword_set = plan.keyword_set
         untrusted_record: dict[str, Any] | None = None
+        judge_record: dict[str, Any] | None = None
         if plan.untrusted is not None:
             keyword_set, untrusted_record = self._judge_untrusted(context, plan.untrusted)
+        elif keyword_set.requested:
+            keyword_set, judge_record = self._judge_trusted(context, keyword_set)
         gemini = self._binding(context.submission.generator_id).gemini
         # A pick is a concept verdict only beside the merged call that the binding needs: without
         # it no pick travels (the keyword keeps the cosine path) and the record says so.
@@ -684,10 +790,26 @@ class ProductionGenerationStages:
             cancelled=context.cancelled,
             picks=picks,
             variants=self._variant_request(context, plan),
+            transfer_reader_policy=self._transfer_reader_policy,
         )
         if untrusted_record is not None:
             outcome = replace(outcome, untrusted_record=untrusted_record)
-        if self._merged is not None and plan.merged is not None and plan.untrusted is None:
+        if judge_record is not None:
+            outcome = replace(outcome, keyword_judge_record=judge_record)
+        if (
+            self._merged is not None
+            and plan.merged is not None
+            and (
+                plan.merged.call.reply is None
+                or (
+                    plan.untrusted is None
+                    and (
+                        plan.merged.call.rendered.request.concepts
+                        or self._settings.retrieval.reference_verification.mode == "off"
+                    )
+                )
+            )
+        ):
             # An untrusted job's segment keywords bind to no concept row: the verdicts are not
             # applied to its bundle (the reference verification below still is).
             # R3-MERGED-VLM: the concept verdicts first, then the image verification and every
@@ -730,6 +852,47 @@ class ProductionGenerationStages:
         )
         return after, judgement_record(before, after, outcome, policy=judge.unknown_policy)
 
+    def _judge_trusted(
+        self, context: StageContext, before: GenerationKeywordSet
+    ) -> tuple[GenerationKeywordSet, dict[str, Any]]:
+        """The second reader of a trusted job's requested keywords (T-LANG-MODEL-FIRST G5).
+
+        One call through the profile's second reader (``reviewed_second_reader.role``, built by the
+        reader factory, so its provider, model and independence check are the reader's own) reads
+        the whole request and answers per keyword; the request's ``allow_cloud: false`` withdraws a
+        cloud reader; a keyword stays requested only on ``affirmed`` (the planner's polarity was
+        already required by the extraction). Without ``language_fields.mode: required`` and
+        ``reviewed_second_reader.mode: judge`` nothing is asked and nothing is admitted: every
+        requested keyword is excluded ``negation_scope_unproven`` and the record says
+        ``judge_unavailable``. A caller-enhanced keyword is read in the same single call: the
+        caller's enhanced prompt rides in the payload beside the request (decision 1 of the
+        G5c brief), so enhanced jobs keep their references.
+        """
+
+        fields = self._planner_settings.language_fields
+        reader = fields.reviewed_second_reader
+        if fields.mode != "required" or reader.mode != "judge":
+            outcome = JudgeOutcome(None, JUDGE_UNAVAILABLE)
+        else:
+            with bound_reader_request_policy(context.submission.allow_cloud is True):
+                outcome = judge_segments(
+                    before,
+                    prompt=context.submission.prompt,
+                    exposed=frozenset(),
+                    verifier=reader_as_verifier(
+                        self._second_reader, request_sha256=before.original_prompt_sha256
+                    ),
+                    owner_run_id=context.job_id,
+                    timeout_seconds=reader.timeout_seconds,
+                    remaining_seconds=lambda: context.deadline_monotonic - time.monotonic(),
+                    cancelled=context.cancelled,
+                    caller_prompt=context.submission.enhanced_prompt,
+                )
+        after = apply_judgement(before, outcome, exposed=frozenset(), unknown_policy="exclude")
+        return after, judgement_record(
+            before, after, outcome, policy="exclude", ledger_mode=TRUSTED_JUDGE_MODE
+        )
+
     def canvas_cloud_withhold_reason(
         self, context: StageContext, record: GenerationReferenceRecord
     ) -> str | None:
@@ -762,26 +925,32 @@ class ProductionGenerationStages:
         )
 
     def _variant_request(self, context: StageContext, plan: PlanOutcome) -> VariantRequest | None:
-        """The variant selector's inputs (decision 357), or None while the profile has it off.
+        """Bind model variant readings by exact NFC entity excerpt, never by word overlap."""
 
-        The denied texts come from the ORIGINAL prompt's trusted ledger; ``None`` there means the
-        negative scope is unproven and the selector sends no variant that the prompt mentions."""
+        import unicodedata
+
+        from image_correction.variant_selection import VariantReading
 
         chosen = self._settings.variant_selection
         if chosen is None or chosen.mode != "on":
             return None
         prompt = context.submission.prompt
+        readings: dict[str, VariantReading] = {}
+        reply = None if plan.merged is None else plan.merged.call.reply
+        if reply is not None and plan.untrusted is None:
+            for reading in reply.intent.variants:
+                quote = unicodedata.normalize("NFC", reading.entity_quote)
+                bound = [
+                    item
+                    for item in plan.ledger.requirements
+                    if item.kind.value == "entity"
+                    and unicodedata.normalize("NFC", item.source.excerpt) == quote
+                ]
+                if len(bound) == 1:
+                    readings[bound[0].id] = VariantReading(**reading.model_dump())
         return VariantRequest(
             prompt=prompt,
-            denied=(
-                None
-                if plan.untrusted is not None
-                else original_denied_texts(
-                    plan.ledger,
-                    original=original_prompt_envelope(context.job_id, prompt),
-                    planner_settings=self._planner_settings,
-                )
-            ),
+            readings=readings,
             tie_rule=chosen.tie_rule,
         )
 
@@ -1153,6 +1322,16 @@ class ProductionGenerationStages:
                         merged_structured_only=(
                             True if self._merged is None else self._merged.structured_only
                         ),
+                        merged_image_references=(
+                            None
+                            if not merged_rewrite or plan.merged is None
+                            else plan.merged.candidate_image_references
+                        ),
+                        merged_writer_identity=(
+                            ReaderIdentity(*_planner_identity(plan.ledger))
+                            if merged_rewrite
+                            else None
+                        ),
                     )
             finally:
                 ENHANCEMENT_TIMING_SINK.reset(token)
@@ -1205,6 +1384,44 @@ class ProductionGenerationStages:
             lineage=lineage,
         )
 
+    async def validate_prompt_reading(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        prompt: PromptOutcome,
+        references: tuple[GenerationReferenceRecord, ...],
+    ) -> bool:
+        """Live and resumed model rewrites need the same receipt; replay never calls a reader."""
+        if prompt.enhanced_prompt is None:
+            return True
+        if prompt.lineage.get("origin") == "caller":
+            return prompt.enhanced_prompt == context.submission.enhanced_prompt
+        if self._enhancer is None:
+            return False
+        roster = prompt.lineage.get("model_text_roster")
+        if not isinstance(roster, (tuple, list)):
+            return False
+        full_roster = tuple(item.blob_id for item in references)
+        actual = tuple(roster)
+        if actual not in ((), full_roster) or (prompt.send_references and actual != full_roster):
+            return False
+        try:
+            writer = (
+                ReaderIdentity(*_planner_identity(plan.ledger))
+                if prompt.lineage.get("origin") == "merged_vlm"
+                else None
+            )
+        except StageFailureError:
+            return False
+        return self._enhancer.verify_model_text_reading(
+            candidate=prompt.enhanced_prompt,
+            lineage=prompt.lineage,
+            roster=actual,
+            request_sha256=hashlib.sha256(context.submission.prompt.encode("utf-8")).hexdigest(),
+            allow_cloud=context.submission.allow_cloud is True,
+            merged_writer=writer,
+        )
+
     async def generate_call(
         self,
         context: StageContext,
@@ -1212,6 +1429,12 @@ class ProductionGenerationStages:
         prompt: str,
         references: Sequence[bytes],
     ) -> GeneratedChunk:
+        from .model_text_reader import ModelTextReadingError, require_model_text_promotions_active
+
+        try:
+            require_model_text_promotions_active()
+        except ModelTextReadingError as error:
+            raise StageReviewError(error.code) from None
         generator_id = context.submission.generator_id
         binding = self._binding(generator_id)
         # The orchestrator's enhancement-timeout fallback sends a prompt no stage measured.
@@ -1371,6 +1594,12 @@ class ProductionGenerationStages:
         references: tuple[GenerationReferenceItem, ...],
         cap_reasons: tuple[str, ...],
     ) -> GenerationAcceptanceResult:
+        from .model_text_reader import ModelTextReadingError, require_model_text_promotions_active
+
+        try:
+            require_model_text_promotions_active()
+        except ModelTextReadingError as error:
+            raise StageReviewError(error.code) from None
         acceptance = self._settings.acceptance
         try:
             dino = self._dino_factory()
@@ -1473,20 +1702,17 @@ def merged_generation_step(
 ) -> MergedGenerationStep | None:
     """The merged step of a ``merged_vlm.mode: on`` profile, else None (planner and enhancer).
 
-    The service and the concept source are the ones the correction host composed (one planner
-    lease, one concept source); a runtime that lacks either is refused, never replaced by an
-    empty source. ``structured_then_vlm`` needs an enhancer that can make its checking call.
+    The correction host's merged service uses the configured planner lease. Reference retrieval
+    runs after intent reading. ``structured_then_vlm`` needs an enhancer for its checking call.
     """
 
     merged = settings.merged_vlm
     if merged is None or merged.mode != "on":
         return None
     service = getattr(requirement_runtime, "merged_service", None)
-    source = getattr(requirement_runtime, "merged_concept_source", None)
-    if service is None or source is None:
+    if service is None:
         raise ValueError(
-            "merged_vlm.mode on needs the requirement runtime to compose the merged service "
-            "and a concept source (the knowledge client of merged_vlm.concepts or an injected one)"
+            "merged_vlm.mode on needs the requirement runtime to compose the merged service"
         )
     if merged.candidate_check == "structured_then_vlm" and (
         enhancer is None or not enhancer.can_check_with_vlm
@@ -1496,7 +1722,6 @@ def merged_generation_step(
         )
     return MergedGenerationStep(
         service=service,
-        concepts=source,
         candidate_check=merged.candidate_check,
         leak_min_span_bytes=merged.reference_leak_min_span_bytes,
     )
@@ -1543,7 +1768,10 @@ def build_production_stages(
         None
         if settings.vlm is None
         else PromptEnhancer.from_resolved(
-            resolved, managed_clients=managed, generation=pipeline.enhancement
+            resolved,
+            managed_clients=managed,
+            generation=pipeline.enhancement,
+            model_text_reader=requirement_runtime.model_text_reader,
         )
     )
     merged_step = merged_generation_step(settings, requirement_runtime, enhancer)
@@ -1649,8 +1877,12 @@ def build_production_stages(
         ),
         ledger=getattr(requirement_runtime, "claude_call_ledger", None),
     )
+    from image_correction.requirement_runtime import configured_store_transfer_policy
+
     return ProductionGenerationStages(
         settings=pipeline,
+        transfer_reader_policy=configured_store_transfer_policy(resolved, index=False),
+        transfer_window_check=store_transfer_window_check(resolved),
         planner_settings=planner_settings,
         planner=requirement_runtime.planner,
         enhancer=enhancer,
@@ -1677,6 +1909,9 @@ def build_production_stages(
         reference_admission=reference_admission,
         count_gate=generation_count_gate(resolved),
         concept_stage=concept_stage,
+        second_reader=getattr(requirement_runtime, "second_reader", None),
+        image_reader=getattr(requirement_runtime, "image_reader", None),
+        image_reader_identity=getattr(requirement_runtime, "image_reader_identity", None),
         model_memory=model_memory_stage_from_settings(
             resolved,
             stage_contexts={"verification": verification_context, "audit": audit_context},
@@ -2024,6 +2259,7 @@ def generation_service_from_runtime(
             max_recovery_jobs=configured.max_recovery_jobs,
             interruption_policy=configured.interruption_policy,
             max_resumes_per_job=configured.max_resumes_per_job,
+            max_resumes_bound=configured.max_resumes_bound,
         ),
         configured.sqlite_policy,
     )

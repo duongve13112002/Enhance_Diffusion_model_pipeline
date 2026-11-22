@@ -212,12 +212,12 @@ async def test_authorization_import_depth_uses_request_limit_before_importer(
 
 @pytest.mark.asyncio
 async def test_deep_stored_request_uses_integrity_422_in_plan_review(project_tmp: Path) -> None:
-    from image_correction.correction_jobs import CorrectionJobStoreError
+    from image_correction.correction_jobs import CorrectionJobIntegrityError
 
     runtime = composed_runtime(project_tmp)
 
     def refuse(*_args: object, **_kwargs: object) -> None:
-        raise CorrectionJobStoreError("correction recovery artifact nesting is invalid")
+        raise CorrectionJobIntegrityError("correction recovery artifact nesting is invalid")
 
     app = create_correction_jobs_app(
         runtime=runtime,
@@ -228,7 +228,7 @@ async def test_deep_stored_request_uses_integrity_422_in_plan_review(project_tmp
         authorize_request=authorize,
     )
     # An actual depth refusal is proven in the runtime-family regression; this labelled
-    # store-error double isolates the route mapping from unrelated authorization setup.
+    # typed integrity-error double isolates route mapping from unrelated authorization setup.
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:

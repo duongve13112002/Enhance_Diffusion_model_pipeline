@@ -97,6 +97,7 @@ def capabilities(mask_transport: MaskTransport = MaskTransport.VISUAL_HINT) -> E
         concurrency_mode=ConcurrencyMode.REQUEST_OVERLAP,
         max_concurrent_requests=2,
         raw_candidate_output=True,
+        reference_manifest_required=False,
         mask_execution_evidence=mask_evidence,
         concurrency_evidence=concurrency,
     )

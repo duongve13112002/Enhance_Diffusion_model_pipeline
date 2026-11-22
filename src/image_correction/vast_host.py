@@ -67,8 +67,6 @@ MAX_PROBE_IMAGE_SIDE = 2048
 PROBE_COLOURS = {"red": (255, 0, 0), "green": (0, 160, 0), "blue": (0, 0, 255)}
 # safety-bound: a VLM probe reply larger than this is refused unread.
 MAX_VLM_PROBE_RESPONSE_BYTES = 1 * MIB
-# protocol-bound: poll tick of the bounded wait between SIGTERM and SIGKILL.
-STOP_POLL_SECONDS = 0.2
 # protocol-bound: process groups a serve script stops one after the other (the key proxy, then
 # the server; ``serve_common.sh`` ``lc_stop_processes``), each with its own SIGTERM grace.
 SCRIPT_STOP_GROUPS = 2
@@ -1829,7 +1827,9 @@ def _group_exists(pgid: int) -> bool:
     return True
 
 
-def terminate_process_group(process: subprocess.Popen[bytes], *, grace_seconds: float) -> None:
+def terminate_process_group(
+    process: subprocess.Popen[bytes], *, grace_seconds: float, poll_seconds: float
+) -> None:
     """Stop a child and its whole group: SIGTERM, wait, then SIGKILL (Windows: terminate, kill).
 
     The wait ends when the *group* is empty, not when the leader exits: a leader that obeys
@@ -1858,7 +1858,7 @@ def terminate_process_group(process: subprocess.Popen[bytes], *, grace_seconds: 
         process.poll()
         if not _group_exists(process.pid):
             break
-        time.sleep(min(STOP_POLL_SECONDS, grace_seconds))
+        time.sleep(min(poll_seconds, max(0.0, deadline - time.monotonic())))
     if _group_exists(process.pid):
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(process.pid, signal.SIGKILL)
@@ -2221,7 +2221,9 @@ def run_plan(
                     hits: list[int] = overrun,
                 ) -> None:
                     hits.append(used)
-                    terminate_process_group(owned, grace_seconds=grace)
+                    terminate_process_group(
+                        owned, grace_seconds=grace, poll_seconds=profile.vram.watch_interval_seconds
+                    )
 
                 watcher = VramWatcher(
                     cap_bytes=cap,
@@ -2234,7 +2236,9 @@ def run_plan(
                 code = process.wait(timeout=step.timeout_minutes * 60)
                 timed_out = False
             except subprocess.TimeoutExpired:
-                terminate_process_group(process, grace_seconds=grace)
+                terminate_process_group(
+                    process, grace_seconds=grace, poll_seconds=profile.vram.watch_interval_seconds
+                )
                 code, timed_out = -1, True
             finally:
                 if watcher is not None:
@@ -2586,7 +2590,9 @@ def _cmd_watch(args: argparse.Namespace) -> int:
 
     def on_overrun(used: int) -> None:
         killed.append(used)
-        stop_group_by_pid(pid, grace_seconds=grace)
+        stop_group_by_pid(
+            pid, grace_seconds=grace, poll_seconds=profile.vram.watch_interval_seconds
+        )
 
     watcher = VramWatcher(
         cap_bytes=cap,
@@ -2632,6 +2638,7 @@ def stop_group_by_pid(
     pid: int,
     *,
     grace_seconds: float,
+    poll_seconds: float,
     alive: Callable[[int], bool] = _group_exists,
     sleep: Callable[[float], None] = time.sleep,
     killpg: Callable[[int, int], None] | None = _KILLPG,
@@ -2653,7 +2660,7 @@ def stop_group_by_pid(
     with contextlib.suppress(ProcessLookupError, PermissionError):
         killpg(pid, signal.SIGTERM)
     waited = 0.0
-    step = min(STOP_POLL_SECONDS, grace_seconds)
+    step = min(poll_seconds, grace_seconds)
     while waited < grace_seconds:
         if not alive(pid):
             return "terminated"
@@ -2694,6 +2701,8 @@ def _cmd_acquire_flux(args: argparse.Namespace) -> int:
         secret_loader=SecretLoader(resolved.project_paths) if args.use_hf_token else None,
         stale_lock_seconds=setup.bootstrap_stale_lock_seconds,
         lock_timeout_seconds=setup.bootstrap_lock_timeout_seconds,
+        lock_poll_seconds=setup.bootstrap_lock_poll_seconds if setup is not None else None,
+        max_extracted_bytes=setup.bootstrap_max_extracted_bytes if setup is not None else None,
     )
     print(json.dumps({"status": "ok", "route": args.route_id}))
     return 0
@@ -2764,6 +2773,8 @@ def _cmd_acquire_manifest(args: argparse.Namespace) -> int:
         secret_loader=SecretLoader(resolved.project_paths) if args.use_hf_token else None,
         stale_lock_seconds=setup.bootstrap_stale_lock_seconds,
         lock_timeout_seconds=setup.bootstrap_lock_timeout_seconds,
+        lock_poll_seconds=setup.bootstrap_lock_poll_seconds if setup is not None else None,
+        max_extracted_bytes=setup.bootstrap_max_extracted_bytes if setup is not None else None,
     ).ensure(manifest)
     print(
         json.dumps(
@@ -3526,7 +3537,7 @@ def wait_for_http_ok(
     def default_fetch(url: str, headers: dict[str, str]) -> int | None:
         request = urllib.request.Request(url, headers=headers)
         try:
-            with opener.open(request, timeout=min(10.0, max(1.0, poll_seconds))) as response:
+            with opener.open(request, timeout=poll_seconds) as response:
                 response.read(MAX_TOOL_JSON_BYTES)
                 return int(response.status)
         except urllib.error.HTTPError as error:

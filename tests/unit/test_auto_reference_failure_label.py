@@ -112,7 +112,13 @@ async def test_a_concept_input_exception_has_its_own_label(tmp_path: Path) -> No
         def concept_input(self, _plan: object, _ledger: object) -> Any:
             raise ConceptRetrievalClientError("knowledge_http_403")
 
-    coordinator = _gated(ScriptedAuditor(mode="edit"), _stage(tmp_path, capture))
+    class CapturingAuditor(ScriptedAuditor):
+        def audit(self, invocation):
+            execution = super().audit(invocation)
+            seen["execution"] = execution
+            return execution
+
+    coordinator = _gated(CapturingAuditor(mode="edit"), _stage(tmp_path, capture))
     invocation = _gate_invocation(tmp_path)
     await coordinator.run(invocation)
     # The merged planner is a collaborator of the coordinator; a double stands in for it here.
@@ -121,7 +127,7 @@ async def test_a_concept_input_exception_has_its_own_label(tmp_path: Path) -> No
     outcome = await coordinator._run_auto_references(
         invocation,
         seen["ledger"],
-        seen["plan"],
+        seen["execution"],
         merged_plan=object(),  # type: ignore[arg-type]
     )
 

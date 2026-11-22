@@ -97,6 +97,7 @@ def capabilities(
         observed_concurrent_requests=2,
     )
     return EditorCapabilities(
+        reference_manifest_required=False,
         capability_id="capability-1",
         backend_id="backend-1",
         provider_id="provider-1",

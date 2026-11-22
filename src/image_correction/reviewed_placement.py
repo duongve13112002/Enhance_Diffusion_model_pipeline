@@ -3,11 +3,12 @@
 Decoding this module's records never grants permission. Only the execution registry
 resolves an accepted, uniquely claimed proposal into in-process authority.
 
-R3 (user decision 148, N056): a ``placement-proposal-v2`` can be accepted only with a
+R3 (user decision 148, N056): a ``placement-proposal-v3`` can be accepted only with a
 complete human attestation of every prompt clause and every SOURCE instance, stored as
 an immutable artifact that the decision identity binds. A placement child's candidate
-can be accepted only with a separate human count of the displayed final image. A
-``placement-proposal-v1`` still decodes as historical data but can never be accepted.
+can be accepted only with a separate human count of the displayed final image. The count
+comes from the reply's reading (``PLACEMENT_REFINE_V10``), so a frozen earlier version no
+longer decodes.
 """
 
 from __future__ import annotations
@@ -17,7 +18,6 @@ import functools
 import hashlib
 import html
 import json
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -51,10 +51,8 @@ from image_correction.contracts import (
 )
 from image_correction.immutables import deep_thaw
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
-from image_correction.language_tables import language_data_bindings
 from image_correction.language_tag import LanguageTag
 from image_correction.observation_audit import (
-    EMPTY_SEMANTIC_VETOES,
     MAX_ADDED_INSTANCES,
     MAX_EXISTING_INSTANCES,
     MAX_PLACEMENT_CALLS,
@@ -65,7 +63,6 @@ from image_correction.observation_audit import (
     ObservationVerdict,
     PlacementLimits,
     PlacementProposalEvidence,
-    SemanticVetoTable,
     assemble_audit_plan,
     finalize_placements,
     parse_placement_reply,
@@ -82,6 +79,8 @@ from image_correction.safe_artifact_io import read_at_most
 from image_correction.sam3_contracts import SamProvenance
 from image_correction.vlm_provider_ids import same_stored_identity
 from image_correction.wait_limits import bounded_offset
+
+from .reviewed_ledger import _view_character_allowed
 
 if TYPE_CHECKING:
     from image_correction.audit_receipt import AuditReceiptView
@@ -117,10 +116,9 @@ class PlacementEvidenceReader(Protocol):
 PLACEMENT_PROPOSAL_MEDIA_TYPE = "application/vnd.image-correction.placement-proposal+json;version=1"
 PROPOSAL_MAX_BYTES = 1_048_576
 _PROPOSAL_DOMAIN = b"reviewed-placement-proposal-v1\0"
-# R3 protocol-bound identities. The proposal digest domain stays v1 for both proposal
-# versions: the schema_version inside the canonical bytes already separates them.
-PLACEMENT_PROPOSAL_V1: Final = "placement-proposal-v1"
-PLACEMENT_PROPOSAL_V2: Final = "placement-proposal-v2"
+# R3 protocol-bound identities. The proposal digest domain keeps its v1 name: the
+# schema_version inside the canonical bytes separates versions.
+PLACEMENT_PROPOSAL_V3: Final = "placement-proposal-v3"
 # Counting policy of decision 148: only real, physically present, distinct instances.
 COUNT_POLICY_ID: Final = "physical-instances-v1"
 SOURCE_ATTESTATION_SCHEMA: Final = "correction-placement-source-attestation-v1"
@@ -140,10 +138,8 @@ ATTESTATION_MAX_BYTES = 262_144
 MAX_CHECKLIST_CLAUSES = 256
 MAX_STORED_ATTESTATIONS = 64
 MAX_FINAL_INSTANCES = 64
-# Safety-bound English-first script allowlist (decision 148): printable ASCII plus the
-# common typographic quotes, dashes and ellipsis. Any other character is a language or
-# spelling the v1 attestation does not support, so the clause cannot be attested.
-_ENGLISH_EXTRA_CHARACTERS = frozenset("\t\n\r\u2018\u2019\u201c\u201d\u2013\u2014\u2026")
+# Readability uses Unicode categories and checks every decoded view; semantic authority
+# belongs to reviewed/model fields, never a language-specific character allowlist.
 
 
 class _PlacementData(BaseModel):
@@ -217,8 +213,7 @@ class PendingPlacementEvidence(_PlacementData):
 
 
 class PlacementProposal(_PlacementData):
-    # v1 is historical data that can never be accepted; v2 freezes the semantic guard.
-    schema_version: Literal["placement-proposal-v1", "placement-proposal-v2"]
+    schema_version: Literal["placement-proposal-v3"]
     proposal_id: RegistryId
     parent_job_id: RegistryId
     parent_actor_id: RegistryId
@@ -233,8 +228,7 @@ class PlacementProposal(_PlacementData):
     plan_payload: dict[str, JsonValue]
     plan_sha256: Sha256Digest
     placement_settings: PlacementPlanningSettings
-    # v2 only: the guard in force at publication (null keeps attested acceptance off).
-    # Omitted while null, so every v1 proposal keeps its exact canonical bytes.
+    # The guard in force at publication (null keeps attested acceptance off); omitted while null.
     semantic_guard: PlacementSemanticGuardSettings | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -273,16 +267,13 @@ class PlacementProposal(_PlacementData):
 
     @model_validator(mode="after")
     def validate_binding(self) -> Self:
-        if self.schema_version == PLACEMENT_PROPOSAL_V1 and self.semantic_guard is not None:
-            raise ValueError("a v1 placement proposal cannot carry a semantic guard")
         if self.auto_references is not None and (
-            self.schema_version != PLACEMENT_PROPOSAL_V2
-            or self.semantic_guard is None
+            self.semantic_guard is None
             or self.auto_references.ledger_sha256 != self.ledger.sha256
             or self.auto_references.bundle_sha256 is None
             or self.auto_references.plan_synthesis is not None
         ):
-            raise ValueError("automatic placement needs guarded v2 parent reference evidence")
+            raise ValueError("automatic placement needs guarded parent reference evidence")
         if self.created_at >= self.deadline_at:
             raise ValueError("placement proposal has expired")
         if len(self.response_artifact_ids) != len(self.response_sha256s):
@@ -335,22 +326,9 @@ def data_plan_sha256(payload: object) -> str:
     return hashlib.sha256(canonical_data(payload)).hexdigest()
 
 
-def proposal_semantic_vetoes(proposal: PlacementProposal) -> SemanticVetoTable:
-    """The frozen veto table of a proposal; a v1 proposal predates the table."""
-
-    guard = proposal.semantic_guard
-    if guard is None:
-        return EMPTY_SEMANTIC_VETOES
-    return SemanticVetoTable(
-        hypernyms=tuple((item.term, item.covers) for item in guard.veto_hypernyms),
-        synonyms=guard.veto_synonyms,
-    )
-
-
 def proposal_limits(proposal: PlacementProposal) -> PlacementLimits:
     return PlacementLimits(
         **proposal.placement_settings.model_dump(exclude={"enabled"}),
-        semantic_vetoes=proposal_semantic_vetoes(proposal),
     )
 
 
@@ -389,8 +367,9 @@ def revalidate_proposal(proposal: PlacementProposal) -> PlacementPlanData:
         raise ValueError("placement group no longer validates")
     group = grouped.groups[0]
     reply = parse_placement_reply(ledger, group, limits, evidence.reply_payload)
-    decision = validate_placement(ledger, group, reply, limits)
-    outcome = finalize_placements(grouped, (decision,), limits)
+    original_prompt = proposal.parent_request.original_prompt
+    decision = validate_placement(ledger, group, reply, limits, original_prompt=original_prompt)
+    outcome = finalize_placements(grouped, (decision,), limits, original_prompt=original_prompt)
     if decision.code is not None or not outcome.accepted_by_index():
         raise ValueError("placement geometry or binding no longer validates")
     regenerated = assemble_audit_plan(
@@ -494,15 +473,10 @@ def _placement_package_entries() -> dict[str, str]:
 def placement_implementation_sha256() -> str:
     """Bind the whole installed project package; changed code requires a new proposal.
 
-    The source package is the artifact-bound scope, independent of deployment paths. The
-    verified language table digests are bound too, because the readers behind the planner
-    guards change behaviour with them; this needs the language data root and is read per
-    call (the table digests are cached by ``language_tables``, so a new root takes effect).
-    No historical proposal or qualification is rebound when this digest changes.
+    The source package is the artifact-bound scope, independent of deployment paths. No
+    historical proposal or qualification is rebound when this digest changes.
     """
-    entries = _placement_package_entries()
-    bindings = language_data_bindings(Path(name).name for name in entries)
-    return hashlib.sha256(canonical_data({**entries, **bindings})).hexdigest()
+    return hashlib.sha256(canonical_data(_placement_package_entries())).hexdigest()
 
 
 def validate_placement_child_lineage(
@@ -948,7 +922,7 @@ def publish_pending_placement(
         )
         response_ids.append(response_record.artifact_id)
     proposal = PlacementProposal(
-        schema_version=PLACEMENT_PROPOSAL_V2,
+        schema_version=PLACEMENT_PROPOSAL_V3,
         proposal_id=proposal_id,
         parent_job_id=job.job_id,
         parent_actor_id=job.actor_id,
@@ -1059,7 +1033,13 @@ def placement_support_masks(proposal: PlacementProposal) -> tuple[bytes, ...]:
         raise ValueError("placement protected evidence is invalid")
     group = grouped.groups[0]
     reply = parse_placement_reply(proposal.ledger, group, limits, evidence.reply_payload)
-    decision = validate_placement(proposal.ledger, group, reply, limits)
+    decision = validate_placement(
+        proposal.ledger,
+        group,
+        reply,
+        limits,
+        original_prompt=proposal.parent_request.original_prompt,
+    )
     if decision.code is not None:
         raise ValueError("placement protected evidence no longer validates")
     size = proposal.child_request.source_size
@@ -1254,324 +1234,36 @@ class PlacementClause:
     requirement_ids: tuple[str, ...]
     supported_script: bool
     # Review-only context: the structural kind the prompt declares for this clause (a
-    # JSON ``kind`` member, an XML ``kind`` attribute or a declared key) and the fully
-    # decoded recognition view of ``text``. Neither grants anything.
+    # JSON ``kind`` member, an XML ``kind`` attribute or a declared key) and its exact
+    # source view. Neither grants anything.
     declared_kind: str | None = None
     recognition_text: str = ""
 
 
-def _english_script(text: str) -> bool:
-    return all(
-        " " <= character <= "~" or character in _ENGLISH_EXTRA_CHARACTERS for character in text
-    )
+def recognition_views(text: str) -> tuple[str, ...]:
+    """The exact source view; prose escape sequences have no parser authority."""
 
-
-# Protocol-bound decoders of the recognition view (R3 S2, invariant I2). A consumer of
-# the prompt may read numeric character references (with or without the closing
-# semicolon), HTML named references (including the legacy names HTML accepts without a
-# semicolon), JSON or Python escapes and percent-encoding, so the recognition view is
-# their bounded fixed point and the English-first allowlist applies to every view.
-# Numeric references decode strictly to their exact code point before the HTML decoder
-# runs, so a C0 or C1 control stays visible instead of HTML's windows-1252 remapping
-# or silent drop; an invalid code point or a surrogate decodes to U+FFFD. Any
-# ``&name`` or ``&#`` form left in the settled view is a reference no supported
-# decoder certifies, so it refuses. Nothing is normalized into a safe form.
-_NUMERIC_REFERENCE = re.compile(r"&#(?:([0-9]+)|[xX]([0-9a-fA-F]+));?")
-_UNCERTIFIED_REFERENCE = re.compile(r"&[0-9A-Za-z#]")
-_ESCAPE_SEQUENCE = re.compile(
-    r"\\(?:u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|x([0-9a-fA-F]{2})|([0-7]{1,3})|([abfnrtv])"
-    r"|N\{[^}]*\})"
-)
-# JSON and C short escapes; each decodes to a control character or allowed whitespace.
-_SHORT_ESCAPES: Mapping[str, str] = {
-    "a": "\a",
-    "b": "\b",
-    "f": "\f",
-    "n": "\n",
-    "r": "\r",
-    "t": "\t",
-    "v": "\v",
-}
-# Protocol-bound decoding ceiling: a view that still changes after this many rounds of
-# every decoder is nested encoding the review cannot certify, so it refuses.
-_MAX_DECODE_ROUNDS = 4
-_REPLACEMENT = "\ufffd"
-
-
-def _code_point(digits: str, base: int) -> str:
-    if len(digits) > 8:
-        return _REPLACEMENT
-    value = int(digits, base)
-    if value == 0 or value > 0x10FFFF or 0xD800 <= value <= 0xDFFF:
-        return _REPLACEMENT
-    return chr(value)
-
-
-def _decode_numeric_reference(match: re.Match[str]) -> str:
-    decimal, hexadecimal = match.groups()
-    if decimal is not None:
-        return _code_point(decimal, 10)
-    return _code_point(hexadecimal, 16)
-
-
-def _decode_escape(match: re.Match[str]) -> str:
-    short_u, long_u, byte, octal, short = match.groups()
-    hexadecimal = short_u or long_u or byte
-    if hexadecimal is not None:
-        return _code_point(hexadecimal, 16)
-    if octal is not None:
-        return _code_point(octal, 8)
-    if short is not None:
-        return _SHORT_ESCAPES[short]
-    # A named escape (\N{...}) names a character the review cannot see.
-    return _REPLACEMENT
-
-
-def recognition_views(text: str) -> tuple[str, ...] | None:
-    """Every decoded view of ``text``, or ``None`` when decoding does not settle.
-
-    The last view is the fixed point of every supported decoder (I2). Each round applies
-    every decoder, so mixed or layered encodings (``&#92;u732b``, ``%26eacute``,
-    ``&amp;nbsp``) are reached. Decoders only replace ASCII escape sequences, so a
-    character outside the allowlist, once produced, stays in every later view.
-    """
-
-    from urllib.parse import unquote
-
-    views = [text]
-    current = text
-    for _ in range(_MAX_DECODE_ROUNDS):
-        decoded = _NUMERIC_REFERENCE.sub(_decode_numeric_reference, current)
-        decoded = html.unescape(decoded)
-        decoded = _ESCAPE_SEQUENCE.sub(_decode_escape, decoded)
-        decoded = unquote(decoded, errors="replace")
-        if decoded == current:
-            return tuple(views)
-        views.append(decoded)
-        current = decoded
-    return None
-
-
-def _recognition_problem(text: str) -> str | None:
-    """Why ``text`` cannot be certified (I2), or ``None`` when every view passes."""
-
-    views = recognition_views(text)
-    if views is None or not all(_english_script(view) for view in views):
-        return "prompt_script_unsupported"
-    if _UNCERTIFIED_REFERENCE.search(views[-1]) is not None:
-        return "prompt_reference_uncertified"
-    return None
+    return (text,)
 
 
 def recognition_supported(text: str) -> bool:
-    """English-first allowlist over the raw text and every decoded view (decision 148)."""
+    """Validate source encoding and control characters, never spelling or script."""
 
-    return _recognition_problem(text) is None
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return all(_view_character_allowed(character) for character in text)
 
 
 def _recognition_text(text: str) -> str:
-    views = recognition_views(text)
-    return _REPLACEMENT if views is None else views[-1]
+    return text
 
 
 def prompt_recognition_problems(envelope: Any) -> tuple[str, ...]:
-    """Reasons why a prompt's review context cannot be certified complete (R3 S2).
+    """Source transport problems only; the checked model declares semantic coverage."""
 
-    Fail-closed invariant: every meaningful part of the prompt is either a reviewed
-    clause or structure that the checklist renders beside one (a JSON key or XML element
-    or attribute name in the clause locator, or a declared kind). The whole raw prompt
-    and every decoded view must pass the English-first allowlist, and the settled view
-    may hold no reference that no supported decoder certifies. XML comments,
-    processing instructions other than a leading XML declaration and document type
-    declarations are never rendered, so they refuse; so does an XML ``kind`` attribute
-    that declares no known kind, a JSON null or empty container, and any non-whitespace
-    text the segmenter drops.
-    """
-
-    from image_correction.prompt_segments import segment_prompt
-    from image_correction.prompts import ParseStatus, PromptFormat
-
-    raw = envelope.raw_content
-    problems: list[str] = []
-    recognition = _recognition_problem(raw)
-    if recognition is not None:
-        problems.append(recognition)
-    segments = segment_prompt(envelope)
-    covered = bytearray(len(raw))
-    for segment in segments:
-        covered[segment.start : segment.end] = b"\x01" * (segment.end - segment.start)
-    locators = {segment.locator for segment in segments}
-    parsed = envelope.parse_status is ParseStatus.PARSED
-    structural = bytearray(len(raw))
-    if parsed and envelope.declared_format is PromptFormat.JSON:
-        problems.extend(_json_structure_problems(raw, locators, structural))
-    elif (
-        parsed
-        and envelope.declared_format is PromptFormat.XML
-        and not all(locator.startswith("sentence[") for locator in locators)
-    ):
-        problems.extend(_xml_structure_problems(raw, locators, structural))
-    elif parsed and envelope.declared_format is PromptFormat.TAGS:
-        _tag_structure(envelope, segments, structural)
-    if any(
-        not covered[index] and not structural[index] and not character.isspace()
-        for index, character in enumerate(raw)
-    ):
-        problems.append("prompt_text_dropped")
-    return tuple(dict.fromkeys(problems))
-
-
-class _JsonMembers(tuple[tuple[str, Any], ...]):
-    """Ordered JSON object members, duplicates kept, distinct from a JSON array."""
-
-    __slots__ = ()
-
-
-def _mark(structural: bytearray, start: int, end: int) -> None:
-    structural[start:end] = b"\x01" * (end - start)
-
-
-def _json_structure_problems(raw: str, locators: set[str], structural: bytearray) -> list[str]:
-    """Every terminal JSON node must be a clause, except a declared ``kind`` member.
-
-    Keys reach the reviewer through the clause locators, so a key survives review only
-    when a terminal node below it is a clause. Syntax and keys are structural; the
-    terminal check below decides whether anything they carry was dropped.
-    """
-
-    from image_correction.audit_plan import RequirementKind
-
-    def child(pointer: str, token: str) -> str:
-        escaped = token.replace("~", "~0").replace("/", "~1")
-        return f"/{escaped}" if pointer == "/" else f"{pointer}/{escaped}"
-
-    def declared_kind_member(members: _JsonMembers) -> bool:
-        # Mirrors the segmenter: ``{"kind": <known kind>, "text": <scalar>}`` folds the
-        # kind into the text clause, where the checklist renders it.
-        declared = dict(members)
-        kind, text = declared.get("kind"), declared.get("text")
-        if len(declared) != len(members) or not isinstance(kind, str):
-            return False
-        if text is None or not isinstance(text, (str, int, float)):
-            return False
-        try:
-            RequirementKind(kind)
-        except ValueError:
-            return False
-        return True
-
-    problems: list[str] = []
-    try:
-        from image_correction.prompt_segments import MAX_SEGMENT_JSON_DEPTH
-
-        value = loads_bounded(raw, object_pairs_hook=_JsonMembers, max_depth=MAX_SEGMENT_JSON_DEPTH)
-    except (ValueError, RecursionError):
-        return ["json_structure_uncertified"]
-    pending: list[tuple[str, Any]] = [("/", value)]
-    while pending:
-        pointer, node = pending.pop()
-        if node is None:
-            problems.append("json_null")
-        elif isinstance(node, (_JsonMembers, list)) and not node:
-            problems.append("json_empty_container")
-        elif isinstance(node, _JsonMembers):
-            exempt = declared_kind_member(node)
-            pending.extend(
-                (child(pointer, name), item)
-                for name, item in node
-                if not (exempt and name == "kind")
-            )
-        elif isinstance(node, list):
-            pending.extend((child(pointer, str(index)), item) for index, item in enumerate(node))
-        elif pointer not in locators:
-            problems.append("json_value_dropped")
-    # JSON syntax, keys and the declared kind members are structure; the terminal check
-    # above already refused any value that is not a reviewed clause.
-    _mark(structural, 0, len(raw))
-    return problems
-
-
-def _xml_structure_problems(raw: str, locators: set[str], structural: bytearray) -> list[str]:
-    from image_correction.audit_plan import RequirementKind
-    from image_correction.prompt_segments import _XML_ATTRIBUTE, _XML_TOKEN
-
-    problems: list[str] = []
-    stack: list[tuple[str, dict[str, int]]] = []
-    for token in _XML_TOKEN.finditer(raw):
-        text = token.group(0)
-        _mark(structural, token.start(), token.end())
-        if text.startswith("<!--"):
-            problems.append("xml_comment")
-        elif text.startswith("<?"):
-            if token.start() != 0 or _XML_DECLARATION.fullmatch(text) is None:
-                problems.append("xml_processing_instruction")
-        elif text.startswith("<!DOCTYPE"):
-            problems.append("xml_doctype")
-        elif token.group("cdata") is not None:
-            # CDATA content is text that the segmenter reviews; only its markers are
-            # structural.
-            structural[token.start("cdata") : token.end("cdata")] = bytes(
-                token.end("cdata") - token.start("cdata")
-            )
-        elif token.group("close") is not None:
-            if stack:
-                stack.pop()
-        elif token.group("open") is not None:
-            tag = token.group("open")
-            if stack:
-                siblings = stack[-1][1]
-                siblings[tag] = siblings.get(tag, 0) + 1
-                xpath = f"{stack[-1][0]}/{tag}[{siblings[tag]}]"
-            else:
-                xpath = f"/{tag}[1]"
-            for attribute in _XML_ATTRIBUTE.finditer(token.group("attrs")):
-                name = attribute.group(1)
-                value = attribute.group(2) if attribute.group(2) is not None else attribute.group(3)
-                if name == "kind":
-                    try:
-                        RequirementKind(value)
-                    except ValueError:
-                        problems.append("xml_kind_invalid")
-                    # The segmenter applies a kind only to the element's own text, so a
-                    # kind on an element without a text clause would never be rendered.
-                    if not any(locator.startswith(xpath + "/text()") for locator in locators):
-                        problems.append("xml_kind_unbound")
-                elif f"{xpath}/@{name}" not in locators:
-                    problems.append("xml_attribute_dropped")
-            if not any(locator == xpath or locator.startswith(xpath + "/") for locator in locators):
-                problems.append("xml_element_dropped")
-            if not token.group("selfclose"):
-                stack.append((xpath, {}))
-    return problems
-
-
-# Protocol-bound: the only processing instruction a certified XML prompt may carry.
-_XML_DECLARATION = re.compile(
-    r"<\?xml(?:\s+(?:version|encoding|standalone)\s*=\s*(?:\"[^\"]*\"|'[^']*'))*\s*\?>"
-)
-
-
-def _tag_structure(envelope: Any, segments: Any, structural: bytearray) -> None:
-    """Tag delimiters and a declared ``key:`` prefix before a clause are structure."""
-
-    from image_correction.prompts import TAG_DELIMITER_PATTERN, TagToken
-
-    raw = envelope.raw_content
-    for delimiter in TAG_DELIMITER_PATTERN.finditer(raw):
-        _mark(structural, delimiter.start(), delimiter.end())
-    tokens = envelope.parsed_content
-    if not isinstance(tokens, (tuple, list)):
-        return
-    for token in tokens:
-        if not isinstance(token, TagToken):
-            continue
-        for segment in segments:
-            if (
-                segment.declared_kind is not None
-                and token.start <= segment.start
-                and segment.end <= token.end
-            ):
-                _mark(structural, token.start, segment.start)
+    return () if recognition_supported(envelope.raw_content) else ("prompt_script_unsupported",)
 
 
 def placement_clause_checklist(proposal: PlacementProposal) -> tuple[PlacementClause, ...]:
@@ -1653,24 +1345,26 @@ def placement_prompt_problems(proposal: PlacementProposal) -> tuple[str, ...]:
 
 
 def _reply_counts(proposal: PlacementProposal) -> tuple[int, int, int]:
-    """``(required_total, visible_count, additions)`` of the frozen, revalidated reply."""
+    """``(required_total, visible_count, additions)`` of the frozen, revalidated reply.
+
+    Revalidation derived the additions from the reply's cross-checked reading, so the total
+    is what the image shows after them, whichever count form the reply read.
+    """
 
     reply = proposal.evidence.reply_payload
-    total, visible, new_boxes, existing = (
-        reply.get("required_total"),
+    visible, new_boxes, existing = (
         reply.get("visible_count"),
         reply.get("new_boxes"),
         reply.get("existing_boxes"),
     )
     if (
-        type(total) is not int
-        or type(visible) is not int
+        type(visible) is not int
         or not isinstance(new_boxes, list)
         or not isinstance(existing, list)
         or len(existing) != visible
     ):
         raise ValueError("placement reply counts are invalid")
-    return total, visible, len(new_boxes)
+    return visible + len(new_boxes), visible, len(new_boxes)
 
 
 def validate_source_attestation(
@@ -1680,7 +1374,7 @@ def validate_source_attestation(
 
     Every clause is present once, in checklist order, with its exact text digest and a
     ``compatible`` verdict; every enumerated SOURCE instance is a real instance; no
-    unlisted instance exists; the attested total equals the bound total; and the
+    unlisted instance exists; the attested total equals the reply's total; and the
     additions equal their difference (at least one). The frozen veto table and every C2
     check run again. Anything else, including a disabled guard or an unsupported
     language or script, refuses: an unresolved attestation stays non-executable.
@@ -1688,8 +1382,6 @@ def validate_source_attestation(
 
     if not isinstance(attestation, PlacementSourceAttestation):
         raise TypeError("placement attestation is invalid")
-    if proposal.schema_version != PLACEMENT_PROPOSAL_V2:
-        raise ValueError("a legacy placement proposal cannot be attested")
     if (
         attestation.proposal_id != proposal.proposal_id
         or attestation.proposal_sha256 != proposal_sha256(proposal)
@@ -1756,8 +1448,6 @@ def resolve_attested_decision(
 
     if decision.decision != "accept" or decision.proposal_id != proposal.proposal_id:
         raise ValueError("placement decision is not an acceptance of this proposal")
-    if proposal.schema_version != PLACEMENT_PROPOSAL_V2:
-        raise ValueError("a legacy placement proposal cannot be executed")
     records = [
         item
         for item in store.artifacts_for_job(proposal.parent_job_id)
@@ -2039,12 +1729,13 @@ def placement_review_html(proposal: PlacementProposal, source_bytes: bytes) -> b
         + ";base64,"
         + base64.b64encode(source_bytes).decode("ascii")
     )
+    total, _, _ = _reply_counts(proposal)
     content = (
         '<!doctype html><html lang="en"><meta charset="utf-8"><title>Exact placement review</title>'
         "<h1>Exact placement proposal</h1><p>Accept or reject this exact proposal. "
         "Changes require a new planning request. Acceptance requires a complete human "
         "attestation of every prompt clause and every SOURCE instance.</p>"
-        f"<p>Target: {escaped(str(reply['object']))}; total {reply['required_total']}; "
+        f"<p>Target: {escaped(str(reply['object']))}; total {total}; "
         f"visible {reply['visible_count']}; additions {len(reply['new_boxes'])}</p>"
         f"<p>Host: {escaped(str(reply.get('anchor', 'none')))}</p>"
         f"<h2>Negative requirements</h2><ul>{negative_html}</ul>"
@@ -2106,15 +1797,16 @@ def _attestation_review_html(
 ) -> str:
     escaped = html.escape
     guard = proposal.semantic_guard
-    if proposal.schema_version != PLACEMENT_PROPOSAL_V2 or guard is None:
+    if guard is None:
         return (
             "<h2>Attestation</h2><p>Attested acceptance is unavailable for this proposal "
-            "(legacy proposal or no configured semantic guard). Reject it or plan again.</p>"
+            "(no configured semantic guard). Reject it or plan again.</p>"
         )
     try:
         checklist = placement_clause_checklist(proposal)
         template = placement_attestation_template(proposal)
         problems = placement_prompt_problems(proposal)
+        total, _, _ = _reply_counts(proposal)
     except ValueError:
         return (
             "<h2>Attestation</h2><p>The clause checklist cannot be completed for this "
@@ -2128,14 +1820,12 @@ def _attestation_review_html(
         + escaped(", ".join(problems))
         + "). Reject it or plan again.</p>"
     )
-    related = sorted(proposal_semantic_vetoes(proposal).related_terms(str(reply["object"])))
     return (
         "<h2>Attestation checklist</h2>"
         + problem_html
         + _COUNT_SCOPE_HTML
         + f"<p>Supported languages: {escaped(', '.join(guard.supported_languages))}. "
-        f"Veto table: {len(guard.veto_synonyms)} synonym groups, "
-        f"{len(guard.veto_hypernyms)} hypernym relations. Counting "
+        "Counting "
         f"policy {COUNT_POLICY_ID}: count only real, physically present, distinct "
         "instances; depictions, reflections and toys are excluded unless the prompt names "
         "them; an occluded instance counts only if it is distinct, otherwise mark it "
@@ -2146,9 +1836,7 @@ def _attestation_review_html(
         "<table><tr><th>Clause</th><th>Location</th><th>Declared kind</th><th>Text</th>"
         "<th>Decoded text</th><th>Requirements</th>"
         f"<th>Supported script</th></tr>{rows}</table>"
-        f"<p>Configured veto terms related to the target: "
-        f"{escaped(', '.join(related) or 'none')}</p>"
-        f"<p>Confirm the required total ({reply['required_total']}), that each numbered "
+        f"<p>Confirm the required total ({total}), that each numbered "
         "green instance is a real instance, and that no real instance is unlisted. "
         f"Proposal SHA-256 to bind: {identity}</p>"
         "<h3>Attestation template (every verdict starts unresolved)</h3><pre>"

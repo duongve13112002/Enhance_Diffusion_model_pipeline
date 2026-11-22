@@ -1,6 +1,6 @@
 """The knowledge service's concept-retrieval service (C2): admission, deadline, catalogue.
 
-``ConceptRetrievalService.retrieve`` answers one ``concept-retrieval-v1`` request. It owns what a
+``ConceptRetrievalService.retrieve`` answers one ``concept-retrieval-v2`` request. It owns what a
 service owes (bounded concurrent admission with a bounded queue, one deadline per request, a
 closed answer for every failure) and the catalogue lifecycle; the retrieval itself is
 ``ConceptRetrievalStack``.
@@ -43,7 +43,6 @@ from image_correction.concept_retrieval_contracts import (
     ConceptRetrievalIdentity,
     ConceptRetrievalRequest,
     ConceptRetrievalResponse,
-    WithheldWire,
     failed_response,
 )
 from image_correction.concept_retrieval_stack import (
@@ -54,7 +53,7 @@ from image_correction.concept_retrieval_stack import (
     StackSettings,
 )
 from image_correction.concept_window_scoring import WindowScorer
-from image_correction.concept_window_stage import WindowSettings
+from image_correction.concept_window_stage import WindowSettings, plan_windows
 from image_correction.config import KnowledgeConceptRetrievalSettings
 from image_correction.embedding_families import EmbeddingRunIdentity
 from image_correction.knowledge_contracts import KnowledgeRecord
@@ -80,30 +79,17 @@ def stack_settings(
     pool = settings.pool
     return StackSettings(
         windows=WindowSettings(
-            max_words=windows.max_words,
-            max_unspaced_characters=windows.max_unspaced_characters,
             max_windows=windows.max_windows,
-            include_whole_prompt=windows.include_whole_prompt,
-            negation_scope=windows.negation_scope,
-            unaccented_cue_spans=windows.unaccented_cue_spans,
         ),
-        uncovered_script_negation=windows.uncovered_script_negation,
-        lexical_input=channels.lexical_input,
         per_channel_limit=channels.per_channel_limit,
         rrf_k=channels.rrf_k,
         channel_weights={"dense": channels.dense_weight, "lexical": channels.lexical_weight},
         fused_pool_size=pool.fused_pool_size,
         pool_sizes={
-            "flagged_only": pool.flagged_pool_size,
             "whole_only": pool.whole_prompt_pool_size,
             "restored_only": pool.restored_pool_size,
         },
         restored_prompt_scoring=pool.restored_prompt_scoring,
-        added_candidate_checks={
-            "flagged_only": pool.flagged_check,
-            "whole_only": pool.whole_check,
-            "restored_only": pool.restored_check,
-        },
         sent_concepts=settings.sent_concepts,
         reranker_timeout_seconds=reranker_timeout_seconds,
         restorer_timeout_seconds=restorer_timeout_seconds,
@@ -292,6 +278,11 @@ class ConceptRetrievalService:
             return failed("internal_error")
         if len(request.text) > self._settings.max_prompt_characters:
             return failed("prompt_too_long")
+        plan = plan_windows(
+            request.text, self._stack_settings.windows, model_quotes=request.model_quotes
+        )
+        if plan.refusal is not None:
+            return failed(plan.refusal)
         if self._waiting >= self._settings.max_queue_requests and (
             self._running >= self._settings.max_concurrent_requests
         ):
@@ -326,7 +317,7 @@ class ConceptRetrievalService:
                 return failed("catalogue_unusable")
             identity = self._identity(active)
             try:
-                result = await active.stack.run(request.text)
+                result = await active.stack.run(request.text, model_quotes=request.model_quotes)
             except StackFailureError as error:
                 return failed(error.code, identity)
             if result.refusal is not None:
@@ -431,7 +422,6 @@ class ConceptRetrievalService:
                     "name": by_id[candidate.concept_id].name,
                     "description": by_id[candidate.concept_id].description,
                     "origin": candidate.origin,
-                    "check": candidate.check,
                     "rank": candidate.rank,
                     "rerank_probability": candidate.probability,
                     "raw_cosine": candidate.raw_cosine,
@@ -441,10 +431,6 @@ class ConceptRetrievalService:
             )
             for candidate in result.candidates
         )
-        withheld = tuple(
-            WithheldWire.model_validate({"concept_id": concept, "origin": origin})
-            for concept, origin in result.withheld
-        )
         return ConceptRetrievalResponse(
             contract_version=CONCEPT_RETRIEVAL_CONTRACT_VERSION,
             job_id=request.job_id,
@@ -453,7 +439,6 @@ class ConceptRetrievalService:
             failure=None,
             identity=identity,
             concepts=concepts,
-            withheld=withheld,
             seconds=self._monotonic() - started,
         )
 

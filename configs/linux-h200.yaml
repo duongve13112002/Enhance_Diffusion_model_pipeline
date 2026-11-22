@@ -1,5 +1,45 @@
+paths:
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  output_root: ./runs
 schema_version: "0.5"
 profile: linux_h200_qwen
+qualification:
+  vram_return_tolerance_mib: 64
+  empty_mask_max_mae: 12.0
+  outside_mask_max_mae: 12.0
+  edit_region_min_mae: 0.5
+  fixture_plan:
+    max_concurrent_rounds: 8
+    minimum_fraction_floor: 0.5
+    minimum_ab_margin_floor: 0.2
+    partial_margin_divisor: 4
+    overflow_reference_side: 16
+    geometry_probe_multiples: [[1, 1], [1, 2]]
+    non_multiple_probe_shortfall_pixels: 1
+    uniform_probe_fill: [128, 128, 128]
+    cap_probe_fill: [96, 128, 160]
+    invalid_geometry_divisor: 2
+    reference_case_id: images-edit-reference-case
+    allowed_transfers: [color, lighting, material]
+    do_not_transfer: [identity, new objects, source layout]
+    preservation_text: Keep every part of the source outside the edited area unchanged.
+    subject: reference object
+    role_description: An operator reference image that supplies appearance cues.
+    region_description: The area the operator prompt edits.
+    reference_variants:
+      - label: mirror
+        transpose: FLIP_LEFT_RIGHT
+        role_description: Test-owned mirror derivation of the source supplies cues.
+        subject: mirror source derivation
+      - label: flip
+        transpose: FLIP_TOP_BOTTOM
+        role_description: Test-owned flip derivation of the source supplies cues.
+        subject: flip source derivation
+      - label: rotate
+        transpose: ROTATE_180
+        role_description: Test-owned rotate derivation of the source supplies cues.
+        subject: rotate source derivation
 verification:
   provider_id: local
   attesting_providers: [local]
@@ -10,6 +50,9 @@ verification:
   # trust_all; every report keeps the same_model label. If the judge-vs-user agreement is below
   # the R-261 target (85%), the next step is a verifier from a different model (not built).
   independence_scope: trust_all
+  max_response_bytes: 1048576
+  max_prompt_bytes: 294912
+  max_images: 66
 service_profile: null
 scaling:
   max_replicas: 1
@@ -31,6 +74,9 @@ model_setup:
   hf_token_file: ./.secrets/huggingface.token
   bootstrap_stale_lock_seconds: 3600.0
   bootstrap_lock_timeout_seconds: 30.0
+  bootstrap_lock_poll_seconds: 0.1
+  bootstrap_max_extracted_bytes: 4294967296
+  release_download_timeout_seconds: 600.0
 vision:
   provider: openai_compatible
   protocol: openai_chat_completions
@@ -246,6 +292,8 @@ editor:
   # all-zero digests are placeholders, never evidence.
   openai_images_routes:
     sdxl-images-edit:
+      reference_manifest_required: false
+      reference_long_side: null
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
       endpoint_route: /images/edits
@@ -298,6 +346,8 @@ editor:
     # sglang:0.5.21 and model snapshot). Evaluation-only and unqualified like the Klein route.
     # The contract is the one of configs/external-sglang-qwen-image-2-1.example.yaml.
     qwen-image-2.1-images-edit:
+      reference_manifest_required: false
+      reference_long_side: null
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
       endpoint_route: /images/edits
@@ -324,6 +374,7 @@ editor:
         algorithm_revision: qwen21-raw-template-rope-sglang-v1
         max_prompt_tokens: 2048
         condition_resolution: null
+        condition_size_policy: runtime_default
       source_size_multiple: 32
       reference_max_aspect_error: 0.02
       production_qualification: none
@@ -356,6 +407,7 @@ editor:
     # model_license_acknowledgement: flux-non-commercial-license (13a); the committed
     # profile never acknowledges a licence on the operator's behalf.
     flux2-klein-4b-images-edit:
+      reference_manifest_required: false
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
       endpoint_route: /images/edits
@@ -417,6 +469,7 @@ editor:
       capability_evidence_path: ./runs/linux-h200-flux2/images_edit_capability_evidence.json
       capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
   gemini:
+    reference_manifest_required: false
     enabled: true
     trust_env: false
     model: gemini-3.1-flash-lite-image
@@ -433,6 +486,7 @@ editor:
     request_timeout_seconds: 180.0
     transport_retries: 0
   local: &sdxl_h200
+    reference_manifest_required: false
     backend: sdxl_inpainting
     model_package_id: null
     model_family: null
@@ -497,11 +551,13 @@ editor:
     # none, so the pipeline keeps zero negative embeddings; off in every profile.
     negative_prompt: null
     max_queue_depth: 64
+    concurrency_mode: micro_batch
     max_batch_size: 4
     max_concurrent_requests: 16
     batch_window_milliseconds: 10
     request_deadline_seconds: 300.0
     worker_startup_timeout_seconds: 180.0
+    worker_memory_poll_seconds: 0.2
     worker_shutdown_seconds: 5.0
     worker_kill_seconds: 5.0
     worker_max_frame_bytes: 268435456
@@ -557,6 +613,8 @@ editor:
   local_services:
     sdxl: *sdxl_h200
     flux2-klein:
+      negative_prompt: null
+      reference_manifest_required: true
       backend: flux2_klein_native_mask
       allow_tf32: false
       weights_variant: null
@@ -694,11 +752,13 @@ editor:
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       max_queue_depth: 16
+      concurrency_mode: micro_batch
       max_batch_size: 4
       max_concurrent_requests: 4
       batch_window_milliseconds: 100
       request_deadline_seconds: 600.0
       worker_startup_timeout_seconds: 300.0
+      worker_memory_poll_seconds: 0.2
       worker_shutdown_seconds: 5.0
       worker_kill_seconds: 5.0
       worker_max_frame_bytes: 134217728
@@ -746,6 +806,7 @@ editor:
         concurrency_evidence_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
   services:
     flux2-klein:
+      verify_with_diagnostic_support: false
       protocol: project_editor_v1
       backend: flux2_klein_native_mask
       model_id: flux2-klein-4b-distilled-native-mask-gguf-v1
@@ -766,6 +827,7 @@ editor:
         teardown_timeout_seconds: 30.0
       resource_domain: gpu-0-flux2
     sdxl:
+      verify_with_diagnostic_support: false
       protocol: project_editor_v1
       backend: sdxl_inpainting
       model_id: sdxl-inpaint-0.1
@@ -778,6 +840,7 @@ editor:
       evaluation_only: false
       resource_domain: gpu-0-editors
     sdxl-images-edit:
+      verify_with_diagnostic_support: true
       protocol: openai_images_edit
       backend: external
       model_id: sdxl-inpaint-0.1
@@ -790,6 +853,7 @@ editor:
       evaluation_only: false
       resource_domain: gpu-0-editors
     flux2-klein-4b-images-edit:
+      verify_with_diagnostic_support: true
       protocol: openai_images_edit
       backend: external
       model_id: flux.2-klein-4b
@@ -802,6 +866,7 @@ editor:
       evaluation_only: true
       resource_domain: remote-flux2-klein
     qwen-image-2.1-images-edit:
+      verify_with_diagnostic_support: true
       protocol: openai_images_edit
       backend: external
       model_id: qwen-image-2.1
@@ -826,6 +891,36 @@ requirement_planner:
     enabled: false
     directory: ./runs/audit-failure-capture
     max_bytes: 262144
+  # Second key of the edit-fragment fold (T-FOLD-RISKS, decision 562); see configs/dev.yaml.
+  edit_fold_check:
+    mode: "off"
+    timeout_seconds: 60.0
+  # T-LANG-MODEL-FIRST (decisions 576/577): model-structured language fields of the planner
+  # reply; off = wire-v7 / prompt V22. required needs a listed, reported identity for authority.
+  language_fields:
+    mode: "off"  # off | required; quote off (YAML reads bare off as false)
+    max_quote_characters: 64
+    authority: []
+    reviewed_second_reader:
+      mode: "off"  # off | judge
+      role: audit  # VLM stage whose configured provider and model are the second reader
+      provider_id: local  # local | claude | gemini: the provider that answers
+      require_different_model: false  # true refuses a reader that is a planner model
+      timeout_seconds: 30.0
+    image_reader:
+      mode: "off"  # off | judge
+      role: audit  # VLM stage whose configured model and provider read the image number
+      provider_id: local  # local | claude | gemini: the provider that answers
+      require_different_model: false  # true refuses a reader that is a planner model
+      timeout_seconds: 30.0
+      max_calls: 1
+    model_text_reader:
+      mode: "off"
+      role: audit
+      provider_id: local
+      require_different_model: false
+      timeout_seconds: 30.0
+      max_calls: 1
   sqlite_driver: pysqlite3
   sqlite_minimum_version: 3.51.3
   sqlite_accepted_risk: null
@@ -837,9 +932,6 @@ requirement_planner:
   cleanup_timeout_seconds: 25.0
   max_response_bytes: 1048576
   include_source_image: false
-  max_atomic_excerpt_units: 4
-  min_blocking_uncovered_run_units: 1
-  max_uncovered_unit_fraction: 0.34
   audit_protocol: observation_first_v1
   gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
   gemini_ledger_busy_timeout_ms: 5000
@@ -974,12 +1066,20 @@ knowledge:
     server_header_enabled: null
   index:
     snapshot_path: ./data/knowledge/index/current.sqlite3
+    transfer_reader:
+      mode: 'off'
+      role: audit
+      provider_id: local
+      require_different_model: false
+      timeout_seconds: 30.0
+      max_calls: 1
+      max_envelope_bytes: 1048576
     build_timeout_seconds: 1800.0
     lexical_backend: sqlite_fts5
     # Indexed text form (N076): canonical_json_v1 is the current whole-payload JSON; semantic_text_v2
     # is the allowlist projection. Changing it needs an index rebuild; a mismatched index is refused.
     text_projection: canonical_json_v1
-    # Lexical form (R3-KB-IMPORT): unicode61_v1 is the legacy single FTS5 column; exact_folded_vi_v1
+    # Lexical form (R3-KB-IMPORT): unicode61_v1 is the legacy single FTS5 column; exact_folded_unicode_v2
     # adds a diacritic-folded column. The BM25 weights name exactly the form's columns.
     lexical_form: unicode61_v1
     lexical_column_weights: {exact: 1.0}
@@ -1127,6 +1227,10 @@ count_verification:
   sam:
     max_count: 127
     timeout_seconds: 600.0
+    verbatim_languages: [en]  # claims wholly in these tags are sent as written (SAM takes English)
+    concept_timeout_seconds: 30.0  # the English-concept call: SAM takes English only (G2j)
+    concept_provider_id: local  # local | claude | gemini
+    concept_max_calls_per_job: null  # null = unlimited (decision 457)
 correction:
   # Decision 378: a job with no trusted plan may still try one best-effort editor call.
   # Declared in every profile; takes effect with R3-ALWAYS-IMAGE B3b-2.
@@ -1215,6 +1319,8 @@ correction:
     planning_timeout_seconds: 600.0
     reference_timeout_seconds: 300.0
     support_timeout_seconds: 600.0
+    auto_reference_retention_interval_seconds: null
+    sam_max_candidates: 32
     candidate_timeout_seconds: 1800.0
     cleanup_timeout_seconds: 30.0
   store:
@@ -1250,16 +1356,9 @@ correction:
       max_aspect: 4.0
       # R-195: "a second mug" adds one object when exactly one mug is visible.
       ordinal_requests: true
-      # Decision 282d: the placement call reads the count from the original prompt in
-      # any language, cross-checked over every numeral system; closed_grammar keeps
-      # the English count grammar.
-      count_reading: vlm_reading
       # Decision 282b: several object kinds are added in one editor call; sequential
       # runs one pass per kind and needs correction.references.multipass enabled.
       multi_kind_mode: one_pass
-      # D6, provisional (decision 273 style, uncalibrated): about 16 short keep and
-      # must-not-appear items; it must stay inside the VLM context of one slot.
-      max_placement_context_bytes: 4096
       review_page_enabled: true
       review_page_name: add-review.html
       # R-255: declared explicitly (formerly an omitted optional key, left out of digests).
@@ -1302,6 +1401,7 @@ correction:
     fallback_service_ids: []
   technical_verification:
     sdxl-images-edit:
+      preservation_metric: null
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
       outside_support_mode: 'off'
@@ -1324,6 +1424,7 @@ correction:
       max_feather_pixel_passes: 1073741824
       candidate_color_metadata: undeclared
       restore_resample: bicubic
+      source_resample: bicubic
       # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
       # downscale; non-default values need deterministic_composite.
       mask_dilation_px: 0
@@ -1355,6 +1456,9 @@ correction:
     max_identity_reference_images: 2
     judge_provider_id: local
     judge_max_calls_per_job: null  # gemini reference_judge calls per job; null = unlimited (window ledger still caps)
+    negation_judgement:  # clause proof: ledger = planner item polarity, vlm = one VLM call
+      mode: ledger
+      timeout_seconds: null
     # Plan synthesis (attempt 2, T1): a present-but-wrong keyword without a planned
     # edit gets one system-composed edit of this operation. Absent-object ADD
     # synthesis stays off until the A5 evaluation compares it on and off (user
@@ -1383,8 +1487,7 @@ correction:
 # profile turns it on and names the knowledge client. k, m and the total limit are
 # provisional until the R3-E2E measurement; the threshold set is shared with correction.
 # max_keyword_characters bounds the normalized open-vocabulary keyword (1..4096);
-# keyword_scripts lists the admitted letter scripts from the gate's closed allowlist (all
-# listed; only latin and han have lexical negation cue lists, decision 282g).
+# The VLM supplies intent across scripts; the gate validates structural query limits.
 generation_pipeline:
   enabled: false
   host_class: local
@@ -1403,6 +1506,7 @@ generation_pipeline:
     generation_seconds: 1800
     verification_seconds: 900
   store:
+    max_resumes_bound: 10
     sqlite_driver: pysqlite3
     sqlite_minimum_version: 3.51.3
     sqlite_accepted_risk: null
@@ -1422,6 +1526,9 @@ generation_pipeline:
     generator_busy_backoff_seconds: 5.0
     max_prompt_characters: 8192
     default_allow_cloud: false
+    prompt_text_hold_entries: 32
+    prompt_text_hold_bytes: 4194304
+    prompt_text_hold_seconds: 3600.0
   roster_style:
     flux2: image_n
     qwen_image: qwen_angle
@@ -1430,7 +1537,6 @@ generation_pipeline:
   # every prompt; true refuses a prompt that contains a listed name (at least one name needed).
   likeness:
     block_named_persons: false
-    named_person_names: []
   # R3-GEN-REF-DOWNSCALE: a reference reaches a self-hosted generator as the correction path sends
   # it (reference_downscale: Lanczos, never cropped or upscaled). max_pixels must not exceed the
   # generator listener's source_max_pixels (a test checks every committed profile).
@@ -1450,7 +1556,7 @@ generation_pipeline:
     aspect_clamp: {enabled: false, min: "1:2", max: "2:1"}
   # R3 batch E1 (decisions 346, 351, 352, 357), declared explicitly, all off (see dev.yaml).
   request_images: {edit_source_long_side: null, reference_as_canvas: "off", canvas_roles: []}
-  place_identity: {mode: "off", reference_roles: [], landmark_names: []}
+  place_identity: {mode: "off", reference_roles: []}
   variant_selection: {mode: "off", tie_rule: highest_ranked}
   # T-E2f (decisions 347, 352, 514), declared explicitly, off (see dev.yaml).
   model_memory_pass: {mode: "off", confirmers: [], min_confirmers: null, require_distinct_providers: false, max_calls_per_job: 8, stage_seconds: 180, max_image_pixels: 16777216, max_image_bytes: 16777216}
@@ -1688,11 +1794,6 @@ generation_pipeline:
     enhanced_keyword_budget_calls: 0
     pre_check: "off"
     max_keyword_characters: 128
-    keyword_scripts:
-      [latin, han, cyrillic, greek, arabic, hebrew, devanagari, bengali, tamil, thai,
-      malayalam, telugu, gujarati, kannada, georgian, ethiopic, khmer, sinhala, lao, myanmar,
-      armenian, gurmukhi]
-    name_numerals: record_match
     knowledge: null
     # R3-REF-VERIFY (R-250): the configured VLM checks each retrieved reference against the
     # original request and drops a conflicting or off-concept one (not a cap); a check that
@@ -1715,13 +1816,7 @@ generation_pipeline:
       mode: "on"  # on | off (quote both)
       max_keywords: 4  # prompt segments searched; at most retrieval.max_keywords
       windows:  # the word_windows_v1 plan of the raw prompt (limits as the knowledge concept route)
-        max_words: 4
-        max_unspaced_characters: 6
         max_windows: 256  # a prompt over it searches nothing and caps retrieval_unavailable
-        include_whole_prompt: false
-        negation_scope: phrase_v1  # clause | phrase_v1
-        unaccented_cue_spans: exclude  # exclude | keep_flagged (keep_flagged needs phrase_v1)
-        uncovered_script_negation: keep_flagged  # exclude | keep_flagged: the judge reads unread scripts
       negation_judge:
         timeout_seconds: 60  # one VLM call inside deadlines.retrieval_seconds
         unknown_policy: exclude  # exclude | retrieve_unverified (unknown or failed call)
@@ -1731,9 +1826,9 @@ generation_pipeline:
     ledger_check: additive  # strict (R-187) | additive (R-226: non-mandatory details allowed)
     claude_ledger_recheck: false  # decision 547: true = one Claude candidate-ledger call per job when the local one is untrusted; needs claude.escalation.roles.prompt_enhancement
     prompt_ids:  # one approved template per generator family (prompts/vlm/)
-      flux2: PROMPT_ENHANCER_GEN_FLUX2_V01
-      qwen_image: PROMPT_ENHANCER_GEN_QWEN_IMAGE_V01
-      gemini: PROMPT_ENHANCER_GEN_GEMINI_V01
+      flux2: PROMPT_ENHANCER_GEN_FLUX2_V02
+      qwen_image: PROMPT_ENHANCER_GEN_QWEN_IMAGE_V02
+      gemini: PROMPT_ENHANCER_GEN_GEMINI_V02
     max_reference_images: 4  # references the enhancer role sees; must fit the role's per-slot context
   # GEN-SELECT-ACCEPT (R-221, R-222): candidate selection and acceptance. The DINO identity
   # metric is report-only: it breaks ranking ties and never changes a verdict. dino: null
@@ -1760,7 +1855,7 @@ generation_pipeline:
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null
 # F4: retain bounded box proposals for exact human acceptance through the W2 fork.
-# The closed grammar places one object (safety invariant I1); automatic vlm_reading
+# Human F4 places one object kind (one reply, one attested total); automatic ADD
 # places every object kind (decisions 278, 282b), each further 60 s call plus one repair
 # admitted only while it fits the 600 s planning stage (else placement_deadline_exceeded).
 # These are configured limits, not measured H200 qualification or placement quality
@@ -1768,6 +1863,10 @@ vlm_diagnostic: null
 policy:
   # Global auto-pass requires exhaustive unchanged counts, protected identity and layout.
   # Missing structural evidence completes unverified; these invariants have no threshold.
+  allow_cloud: false
+  require_same_size: true
+  reference_asset_paste: false
+  generated_region_reinsert: false
   preservation_mode: semantic
   allow_global_edit: true
   # Decision 499(2): a request may ask for a labelled partial result; it is never a pass.
@@ -1791,6 +1890,9 @@ policy:
 placement_planning:
   enabled: true
   max_placements_per_audit: 1
+  # D6, provisional (decision 273 style, uncalibrated): about 16 short keep and
+  # must-not-appear items; it must stay inside the VLM context of one slot.
+  max_placement_context_bytes: 4096
   min_box_area_fraction: 0.002
   max_box_area_fraction: 0.25
   max_occlusion_fraction: 0.3
@@ -1803,36 +1905,10 @@ placement_planning:
 # R3 (user decision 148): attested placement. Every placement addition needs the human
 # SOURCE-count and clause attestation of a v2 F4 decision, and a placement candidate
 # needs a human count of its displayed final image. null keeps attested acceptance off.
-# The table can only add vetoes: a NEGATIVE naming a listed relative of the target
-# refuses the addition, and a missing edge never proves that two words are unrelated.
+# Conflicts and anchor identity come from checked structured model fields.
+# Missing model evidence reviews; language tags declare qualification coverage.
 placement_semantic_guard:
   supported_languages: [en]
-  veto_hypernyms:
-    - term: animal
-      covers: [mammal, bird, fish, reptile, insect, pet]
-    - term: mammal
-      covers: [dog, cat, horse, cow, sheep, rabbit, mouse, bear]
-    - term: pet
-      covers: [dog, cat, puppy, kitten, rabbit, hamster]
-    - term: dog
-      covers: [puppy]
-    - term: cat
-      covers: [kitten]
-    - term: bird
-      covers: [parrot, duck, chicken, owl, pigeon]
-    - term: vehicle
-      covers: [car, truck, bus, bicycle, motorcycle, boat, train]
-    - term: person
-      covers: [man, woman, child, baby]
-    - term: furniture
-      covers: [chair, table, sofa, bed, desk, shelf]
-    - term: plant
-      covers: [tree, flower, bush, grass]
-  veto_synonyms:
-    - [car, automobile]
-    - [sofa, couch]
-    - [child, kid]
-
 # Claude production option; enable only with policy.allow_cloud and explicit roles.
 claude:
   enabled: false
@@ -1866,6 +1942,7 @@ claude:
     reference_verify_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     model_memory_confirm: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     sam_concept: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
+    reader: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
   # Decision 540: stored thinking summaries (runs/<evidence_directory>/claude-<token>.thinking.json);
   # on exactly when a row above says summarized. The cap is on the stored text only.
   thinking_evidence:
@@ -1899,6 +1976,8 @@ claude:
       planner: 60
       audit: 60
       verification: 60
+      # Decision 589: the cloud reader's own window; 0 = none (roles.reader off).
+      reader: 0
   roles:
     planner_primary:
       enabled: false
@@ -1909,6 +1988,8 @@ claude:
     audit:
       enabled: false
     verification:
+      enabled: false
+    reader:
       enabled: false
   evidence_directory: ./runs/claude-provider/evidence
   # Decision 236: Claude Haiku 5.5 escalation when the local VLM fails. Off in every
@@ -2051,4 +2132,3 @@ merged_vlm:
   # Cap on the whole edit rewrite check (two VLM calls) under structured_then_vlm; unmeasured, M5 sets it.
   edit_check_timeout_seconds: 15.0
   reply_excerpt_bytes: 512  # redacted reply excerpt kept with the code of a refused equivalence reply; 0 keeps the code only
-  concepts: null

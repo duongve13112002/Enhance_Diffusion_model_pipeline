@@ -209,8 +209,8 @@ def test_the_judge_call_limit_refuses_an_invalid_value(value: object) -> None:
 @pytest.mark.parametrize(
     ("negation_mode", "limit", "accepted"),
     [
-        ("word_list", None, True),
-        ("word_list", 1, True),
+        ("ledger", None, True),
+        ("ledger", 1, True),
         ("vlm", 2, True),
         ("vlm", None, True),
         ("vlm", 1, False),
@@ -295,7 +295,7 @@ def judge_only_raw(negation_mode: str, stage_limit: int) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("negation_mode", "stage_limit", "accepted"),
     [
-        ("word_list", 1, True),
+        ("ledger", 1, True),
         ("vlm", 2, True),
         ("vlm", 1, False),
     ],

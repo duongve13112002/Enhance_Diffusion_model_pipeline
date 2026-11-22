@@ -56,7 +56,13 @@ def work_item(index: int) -> SamWorkItem:
             image_sha256=hashlib.sha256(data).hexdigest(),
             image_width=3,
             image_height=2,
-            queries=(SamQuery(query_id=f"query-{index}", text="cup"),),
+            queries=(
+                SamQuery(
+                    query_id=f"query-{index}",
+                    text="cup",
+                    max_candidates=32,
+                ),
+            ),
             timeout_seconds=2.0,
         ),
         image_bytes=data,
@@ -120,6 +126,8 @@ def config() -> Sam3ServiceConfig:
         batch_window_seconds=0.05,
         request_deadline_seconds=2.0,
         worker_startup_timeout_seconds=2.0,
+        max_image_pixels=16_777_216,
+        shutdown_timeout_seconds=5.0,
     )
 
 
@@ -252,6 +260,8 @@ def test_payload_limits_fail_before_adapter_creation() -> None:
             batch_window_seconds=bounded.batch_window_seconds,
             request_deadline_seconds=bounded.request_deadline_seconds,
             worker_startup_timeout_seconds=2.0,
+            max_image_pixels=bounded.max_image_pixels,
+            shutdown_timeout_seconds=bounded.shutdown_timeout_seconds,
         ),
         factory,
     )
@@ -352,6 +362,8 @@ def test_close_aggregates_failure_but_retries_all_retained_slots() -> None:
             batch_window_seconds=service_config.batch_window_seconds,
             request_deadline_seconds=service_config.request_deadline_seconds,
             worker_startup_timeout_seconds=2.0,
+            max_image_pixels=service_config.max_image_pixels,
+            shutdown_timeout_seconds=service_config.shutdown_timeout_seconds,
             worker_count=2,
         ),
         lambda _: FakeAdapter(),

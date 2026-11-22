@@ -33,6 +33,8 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal, get_args
 
+from image_correction.unicode_folding import base_letter
+
 TextProjection = Literal["canonical_json_v1", "semantic_text_v2", "semantic_text_v3"]
 TEXT_PROJECTIONS: tuple[str, ...] = get_args(TextProjection)
 
@@ -76,25 +78,23 @@ SEMANTIC_FACET_NAMES: frozenset[str] = frozenset(
 
 # Lexical index forms (protocol-bound ids; each names its FTS5 columns and tokenizer, and a
 # change is a new id). ``unicode61_v1`` is the legacy single column with
-# ``tokenize='unicode61'``. ``exact_folded_vi_v1`` keeps the original text with diacritics
+# ``tokenize='unicode61'``. ``exact_folded_unicode_v2`` keeps the original text with diacritics
 # significant (``unicode61 remove_diacritics 0``) beside a shadow column folded by
 # ``fold_lexical_text``, so "banh bot loc" and "dong" find "Bánh bột lọc" and "đồng", while
 # an exact-accent match scores on both columns and ranks first. SQLite's own
 # ``remove_diacritics 2`` never folds ``đ`` (U+0111 has no decomposition), hence the shadow.
-LexicalForm = Literal["unicode61_v1", "exact_folded_vi_v1"]
+LexicalForm = Literal["unicode61_v1", "exact_folded_unicode_v2"]
 LexicalColumn = Literal["exact", "folded"]
 LEXICAL_FORMS: tuple[str, ...] = get_args(LexicalForm)
 LEXICAL_FORM_COLUMNS: Mapping[str, tuple[LexicalColumn, ...]] = MappingProxyType(
-    {"unicode61_v1": ("exact",), "exact_folded_vi_v1": ("exact", "folded")}
+    {"unicode61_v1": ("exact",), "exact_folded_unicode_v2": ("exact", "folded")}
 )
-# Letters with no canonical decomposition that the Vietnamese fold maps explicitly.
-_FOLD_LETTERS = str.maketrans({"đ": "d", "Đ": "D"})
 
 
 def fold_lexical_text(value: str) -> str:
-    """The ``exact_folded_vi_v1`` fold: ``đ``→``d``, NFD, drop nonspacing marks, casefold, NFC."""
+    """Named Unicode bases, NFD, drop nonspacing marks, casefold and NFC."""
 
-    decomposed = unicodedata.normalize("NFD", value.translate(_FOLD_LETTERS))
+    decomposed = unicodedata.normalize("NFD", "".join(base_letter(c) for c in value))
     stripped = "".join(char for char in decomposed if unicodedata.category(char) != "Mn")
     return unicodedata.normalize("NFC", stripped.casefold())
 

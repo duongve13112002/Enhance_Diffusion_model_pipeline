@@ -65,7 +65,7 @@ from image_correction.claude_settings import (
 from image_correction.config import RuntimeSettings
 from image_correction.count_qualification import (
     CLAUDE_ROUTE_FIELDS,
-    SET_SCHEMA,
+    SET_SCHEMA_LABELLED,
     CountQualificationError,
     CountVerifierSet,
     claude_route_identity,
@@ -129,7 +129,7 @@ def registered(root: Path, cases: int) -> CountVerifierSet:
     documents = [cups_case(index) for index in range(cases)]
     write_case_images(root, documents)
     return CountVerifierSet.model_validate(
-        {"schema_version": SET_SCHEMA, "set_id": "claude-set", "cases": documents}
+        {"schema_version": SET_SCHEMA_LABELLED, "set_id": "claude-set", "cases": documents}
     )
 
 
@@ -674,7 +674,7 @@ def _script_project(root: Path, document: dict[str, Any], count_set: CountVerifi
 
 def _argv(root: Path, *extra: str) -> list[str]:
     argv = ["--project-root", str(root), "run", "--config", "configs/claude-qual.yaml"]
-    argv += ["--set", "data/set.json", "--output", REPORT, "--confirm-live"]
+    argv += ["--set", "data/set.json", "--output", REPORT, "--confirm-live", "--concurrency", "1"]
     return [*argv, "--preflight-profile", DOUBLE_PROFILE, *extra]
 
 
@@ -800,8 +800,12 @@ def test_a_local_route_still_names_its_concurrency(
     document["count_verification"].pop("claude")
     document["claude"]["escalation"]["roles"]["count"]["enabled"] = False
     _script_project(project_tmp, document, count_set)
-    assert script.main(_argv(project_tmp, "--route", "vlm")) == 2
-    assert "--concurrency (at least 1) is required" in json.loads(capsys.readouterr().err)["error"]
+    arguments = _argv(project_tmp, "--route", "vlm")
+    index = arguments.index("--concurrency")
+    del arguments[index : index + 2]
+    with pytest.raises(SystemExit, match="2"):
+        script.main(arguments)
+    assert "--concurrency" in capsys.readouterr().err
 
 
 # --- the per-job count cap (decision 318(1)): checked inside the ledger reservation -------------

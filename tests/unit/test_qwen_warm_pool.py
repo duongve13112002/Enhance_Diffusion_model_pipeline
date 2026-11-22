@@ -173,6 +173,20 @@ def _shared(grace: float = 30, **pool: Any) -> tuple[dict[str, Any], dict[str, A
 
 def _payload(execution: dict[str, Any], vision: dict[str, Any]) -> dict[str, Any]:
     return {
+        "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+        "policy": {
+            "allow_cloud": False,
+            "allow_pose_change": False,
+            "allow_layout_change": False,
+            "allow_global_edit": False,
+            "allow_partial_result": False,
+            "change_kind_ceiling": (),
+            "placement_approval": "review_required",
+            "preservation_mode": "semantic",
+            "require_same_size": True,
+            "reference_asset_paste": False,
+            "generated_region_reinsert": False,
+        },
         "verification": verification_settings("model"),
         "profile": "qwen-warm-test",
         "segmentation": managed_segmentation_settings().model_dump(mode="python"),

@@ -34,6 +34,7 @@ from scripts.r3_e2e.tool_config import (
     EvaluationConfig,
     ToolError,
 )
+from tests.support.reference_model import model_config, model_session
 
 SECRET_QUERY = "SECRETQUERY zebra"
 USER_AGENT_EMAIL = "fixture@example.org"
@@ -98,7 +99,12 @@ class Transport:
 
 
 def client_for(cfg: CollectorConfig, transport: Transport) -> c.OfficialClient:
-    return c.OfficialClient(cfg, exchange=transport, sleep=lambda _: None)
+    return c.OfficialClient(
+        cfg,
+        exchange=transport,
+        sleep=lambda _: None,
+        transfer_chunk_bytes=model_config().asset_chunk_bytes,
+    )
 
 
 def two_slots(**collector: Any) -> CollectorConfig:
@@ -193,7 +199,9 @@ def test_the_commons_size_does_not_bound_the_openverse_size() -> None:
 def depth_run(tmp_path: Path, page_size: int, max_pages: int) -> list[int]:
     cfg = config(openverse_page_size=page_size, max_pages_per_query=max_pages).collector
     transport = Transport(openverse=lambda params: (200, results(more=True)))
-    c.collect(tmp_path, cfg, concept_prompts(), client_for(cfg, transport))
+    c.collect(
+        tmp_path, cfg, concept_prompts(), client_for(cfg, transport), rights_model=model_session()
+    )
     return [int(p["page"][0]) for name, p, _ in transport.requests if name == "openverse"]
 
 
@@ -236,7 +244,12 @@ def test_a_permanent_status_names_source_status_and_site_only() -> None:
         calls.append(url)
         return 401, {}, b"Authentication credentials were not provided. SECRETBODY"
 
-    client = c.OfficialClient(cfg, exchange=exchange, sleep=lambda _: None)
+    client = c.OfficialClient(
+        cfg,
+        exchange=exchange,
+        sleep=lambda _: None,
+        transfer_chunk_bytes=model_config().asset_chunk_bytes,
+    )
     with pytest.raises(c.HttpFailureError) as caught:
         client.search("openverse", SECRET_QUERY, 1, {})
     error = caught.value
@@ -252,7 +265,12 @@ def test_a_permanent_status_names_source_status_and_site_only() -> None:
 def test_the_site_follows_the_kind_of_request(image: bool, site: str) -> None:
     cfg = config().collector
     url = CAT_URL if image else cfg.commons_endpoint
-    client = c.OfficialClient(cfg, exchange=lambda *a: (404, {}, b""), sleep=lambda _: None)
+    client = c.OfficialClient(
+        cfg,
+        exchange=lambda *a: (404, {}, b""),
+        sleep=lambda _: None,
+        transfer_chunk_bytes=model_config().asset_chunk_bytes,
+    )
     with pytest.raises(c.HttpFailureError) as caught:
         client.get(url, image=image, source="wikimedia")
     assert caught.value.detail() == {"source": "wikimedia", "status": 404, "site": site}
@@ -263,6 +281,7 @@ def test_a_redirect_is_a_failure_with_its_own_reason_and_status() -> None:
         config().collector,
         exchange=lambda *a: (302, {"location": "https://x"}, b""),
         sleep=lambda _: None,
+        transfer_chunk_bytes=model_config().asset_chunk_bytes,
     )
     with pytest.raises(c.HttpFailureError, match="redirect_refused") as caught:
         client.search("wikimedia", "q", 1, {})
@@ -277,7 +296,7 @@ def test_a_redirect_is_a_failure_with_its_own_reason_and_status() -> None:
 def run(
     tmp_path: Path, transport: Transport, cfg: CollectorConfig, rows: list[dict[str, Any]]
 ) -> dict[str, Any]:
-    return c.collect(tmp_path, cfg, rows, client_for(cfg, transport))
+    return c.collect(tmp_path, cfg, rows, client_for(cfg, transport), rights_model=model_session())
 
 
 @pytest.mark.parametrize("status", [401, 403])
@@ -481,6 +500,7 @@ def test_metadata_only_run_survives_an_openverse_refusal_and_reports_it(tmp_path
         client_for(cfg, transport),
         metadata_only=True,
         report_path=REPORT,
+        rights_model=model_session(),
     )
     assert transport.count("image") == 0
     assert report["concepts"][0]["status"] == "incomplete" and report["total_images"] == 1
@@ -497,6 +517,8 @@ def test_a_replay_double_raising_the_failure_is_handled_like_the_client(tmp_path
                 raise c.HttpFailureError("permanent_http_error", "openverse", 401, "search")
             return super().search(api, query, page, cursor)
 
-    report = c.collect(tmp_path, two_slots(), concept_prompts(), Refusing())
+    report = c.collect(
+        tmp_path, two_slots(), concept_prompts(), Refusing(), rights_model=model_session()
+    )
     assert report["concepts"][0]["status"] == "incomplete" and report["total_images"] == 1
     assert report["source_stops"] == {"openverse": "source_access_refused"}

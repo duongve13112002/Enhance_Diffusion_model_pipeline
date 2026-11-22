@@ -196,7 +196,11 @@ def single_route(
         )
     }
     correction = raw["correction"]
-    correction["candidate_policy"] = {"mode": "single", "ordered_service_ids": [route_id]}
+    correction["candidate_policy"] = {
+        "fallback_service_ids": (),
+        "mode": "single",
+        "ordered_service_ids": [route_id],
+    }
     # WP8 keeps candidate review human (R3-AUTO-MODE: dev.yaml itself is automatic).
     review = correction["review"]
     review["mode"] = "policy_selectable"
@@ -226,6 +230,7 @@ def single_route(
         "restore_resample": "bicubic",
         "mask_dilation_px": 0,
         "max_resolution": None,
+        "source_resample": "bicubic",
     }
     if qwen:
         # The decision-131 Qwen route sends no references (decision 73: not qualified),
@@ -294,7 +299,7 @@ def write_settings(
 ) -> None:
     """Write the run profile from the tracked example.
 
-    The tracked example binds the merged, accepted C2 (V08). The default fixture still
+    The tracked example binds the merged, accepted C2 (V09). The default fixture still
     configures the BLOCKED branch, which the contract keeps as a fail-closed choice, so
     most phase tests use the 44-row sheet; ``blocked_c2=False`` runs the example's
     accepted branch, which has its own freeze, grounding and continuation tests.
@@ -444,7 +449,6 @@ def plan_unit(
                 raw_content="entity:cup",
                 declared_format=PromptFormat.TAGS,
             ),
-            max_atomic_excerpt_units=4,
         )
         evidence_bytes = (
             PreEditorOutcome(
@@ -750,9 +754,9 @@ def test_accepted_c2_freeze_binds_the_running_placement_revision(
         with pytest.raises(WP8EvaluationError, match="accepted C2 revision"):
             prepare(wp8_root)
         assert not (wp8_root / "runs/r2-editor-comparison/t1").exists()
-    monkeypatch.setattr(wp8_grounding, "c2_code_revision", lambda: "PLACEMENT_REFINE_V08")
+    monkeypatch.setattr(wp8_grounding, "c2_code_revision", lambda: "PLACEMENT_REFINE_V09")
     run = prepare(wp8_root)
-    assert run.freeze["c2_code_revision"] == "PLACEMENT_REFINE_V08"
+    assert run.freeze["c2_code_revision"] == "PLACEMENT_REFINE_V09"
     assert run.freeze["c2"]["disposition"] == "accepted"
     assert run.sheet.total == 48
     continuation = run.slot(slug("C02", SDXL, stratum="placement", phase="continuation"))
@@ -766,7 +770,7 @@ def test_accepted_c2_freeze_binds_the_running_placement_revision(
 def test_main_accepted_c2_example_freezes_without_a_double(wp8_root: Path) -> None:
     write_settings(wp8_root, blocked_c2=False)
     run = prepare(wp8_root)
-    assert run.settings.c2.accepted_revision == "PLACEMENT_REFINE_V08"
+    assert run.settings.c2.accepted_revision == "PLACEMENT_REFINE_V09"
     assert run.freeze["c2_code_revision"] == run.settings.c2.accepted_revision
     assert run.sheet.total == 48
 
@@ -1226,7 +1230,7 @@ def _keyed_editor_listener(raw: dict[str, Any]) -> None:
         (_keyed_editor_listener, "keyless loopback"),
         (
             lambda raw: raw["editor"]["openai_images_routes"][SDXL].update(transport_retries=1),
-            "Images Edit binding must not retry",
+            "Images Edit binding retries disagree",
         ),
     ],
     ids=[
@@ -1247,6 +1251,21 @@ def test_route_profile_validation_refuses_non_selected_b_profiles(
     settings = load_frozen_settings(wp8_root)
     resolved = _mutated_profile(wp8_root, mutate)
     with pytest.raises(WP8EvaluationError, match=message):
+        validate_route_profile(resolved, settings.route(SDXL), settings, reference=False)
+
+
+def test_route_profile_follows_non_default_edit_retry_policy(wp8_root: Path) -> None:
+    settings = load_frozen_settings(wp8_root)
+    generation = type(settings.generation).model_validate(
+        settings.generation.model_dump() | {"images_edit_retries": 3}
+    )
+    configured = settings.model_copy(update={"generation": generation})
+    resolved = _mutated_profile(
+        wp8_root,
+        lambda raw: raw["editor"]["openai_images_routes"][SDXL].update(transport_retries=3),
+    )
+    validate_route_profile(resolved, configured.route(SDXL), configured, reference=False)
+    with pytest.raises(WP8EvaluationError, match="retries disagree"):
         validate_route_profile(resolved, settings.route(SDXL), settings, reference=False)
 
 
@@ -1797,7 +1816,7 @@ def test_fork_expectation_advertises_only_proven_ledger_failure(wp8_root: Path, 
         raw_content="red cup",
         declared_format=PromptFormat.NATURAL_LANGUAGE,
     )
-    ledger = build_structured_requirement_ledger(original, max_atomic_excerpt_units=4)
+    ledger = build_structured_requirement_ledger(original)
     attempts = tuple(
         PlannerAttemptEvidence(
             provider_id=LOCAL_PLANNER_PROVIDER_ID if proof != "bad_provider" else "other",
@@ -1859,9 +1878,7 @@ def test_fork_expectation_advertises_only_proven_ledger_failure(wp8_root: Path, 
             extraction_method=ExtractionMethod.LOCAL,
             provider_id=LOCAL_PLANNER_PROVIDER_ID,
             attempts=attempts,
-            max_atomic_excerpt_units=4,
-            min_blocking_uncovered_run_units=1,
-            max_uncovered_unit_fraction=0.34,
+            order_verdicts=None,
         )
     ledger = type(ledger).model_validate(
         {

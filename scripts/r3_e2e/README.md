@@ -1,5 +1,7 @@
 # R3-E2E offline label tooling
 
+Audit input migration: [required script inputs](../C56_INPUTS.md).
+
 Generate a blind A/B page, then join its JSON or CSV rating export with the private
 key and the registered prompts. This tooling supplies offline evaluation metrics;
 synthetic tests do not qualify image quality or model inference.
@@ -19,7 +21,7 @@ $env:PYTHONNOUSERSITE = '1'
 $env:PYTHONDONTWRITEBYTECODE = '1'
 $env:PYTHONPATH = (Join-Path (Get-Location) 'src').Replace('\', '/')
 & $python scripts/r3_e2e/generate_label_page.py --manifest .tmp/e2e/manifest.json --seed 20261008 --output-dir .tmp/e2e/public --key-dir .tmp/e2e/private --page-version 1.0.0 --root-dir . --config configs/evaluation/r3-e2e-collector.example.yaml
-& $python scripts/r3_e2e/unblind_e2e_results.py --ratings .tmp/e2e/ratings.json --blinding-key .tmp/e2e/private/blinding_key.json --prompts .tmp/pm-input/E2E_PROMPTS.json --output-json .tmp/e2e/unblinded.json --output-report .tmp/e2e/report.md --root-dir . --config configs/evaluation/r3-e2e-collector.example.yaml
+& $python scripts/r3_e2e/unblind_e2e_results.py --metric-targets scripts/r3_e2e/metric_targets.example.json --ratings .tmp/e2e/ratings.json --blinding-key .tmp/e2e/private/blinding_key.json --prompts .tmp/pm-input/E2E_PROMPTS.json --output-json .tmp/e2e/unblinded.json --output-report .tmp/e2e/report.md --root-dir . --config configs/evaluation/r3-e2e-collector.example.yaml
 ```
 
 On Linux use the canonical project's `.venv/bin/python` with the same script paths
@@ -63,8 +65,7 @@ Example row (repeat for all registered prompts):
 }
 ```
 
-Reference cases require nonempty `reference_images`: objects with `path`, `license`
-(`CC0 1.0` / `CC0-1.0`, `CC-BY-4.0` or `CC-BY-SA-4.0`) and nonblank `attribution`. Both `needs_reference: true`
+Reference cases require nonempty `reference_images`: objects with a local image `path`. Both `needs_reference: true`
 and the configured registry's `needs_reference` flag enforce this.
 Hidden identity is optional metadata and never decides no-op status or enters HTML. The VLM
 arm of a case (decision 412) is never written by hand: `hidden_arm_identity.run_directory`
@@ -86,7 +87,7 @@ file encodings and manifest hash spellings cannot establish no-op status.
 ## Rating page and exports
 
 Open `index.html` offline. Both candidates have requirement, artefact and usability
-ratings. References show their license/attribution. Global preservation is locked to
+ratings. References show their local images without source-credit metadata. Global preservation is locked to
 `not_applicable`; local scope disallows that option. Text is rendered literally.
 Selections persist in localStorage when available, with an in-memory fallback.
 
@@ -144,14 +145,14 @@ Using the canonical interpreter/environment above, first inspect both plans:
 Authorized collection uses the local config and omits `--dry-run`. Only the configured
 official APIs are queried, exhausting each concept's Commons queries before Openverse. Openverse is anonymous and only Wikimedia-origin uploads
 are fetched. Downloads refuse redirects, proxies and private DNS; all binary hosts
-are restricted to `upload.wikimedia.org`. Unknown/mixed licences, NC/ND, generic PD,
-PD-old and PD-US-expired are refused. Canonical CC0/BY/BY-SA identifiers must agree
-with their HTTPS Creative Commons deed. Attribution is mandatory. Incomplete
-categories or unrecognised usage terms refuse. Insufficient results remain a shortfall.
+are restricted to `upload.wikimedia.org` and approved thumbnail hosts. Source licensing
+and attribution belong to administrators (decision635), with no licence admission gate.
+Content policy comes only from the explicitly configured model, with exact NFC evidence
+quotes. Incomplete categories still refuse. Insufficient results remain a shortfall.
 
 Quarantine contains `<stored-sha256>/image.png` and `manifest.json`. Images are verified,
 orientation-normalized and saved as fresh RGB PNG without embedded metadata. Manifests
-bind source URL/API, licence/deed, author/credit, title, retrieval time, raw/stored hashes,
+bind API, original/download identity, title, retrieval time, raw/stored hashes,
 size/dimensions and requested prompt IDs, including deduplicated origins. A remote SHA1
 is checked when provided. Raw originals are not retained. Metadata policy flags are
 refused before download; absence of flags never proves pixel safety. Quarantined assets
@@ -165,15 +166,14 @@ Yield features (R-203, R-204, R-207, R-208, R-209; [task](../../tasks/R3_COLLECT
   source API thumbnail, bound by URL width, derived height and the
   `rendition_max_long_side` ceiling; the manifest keeps the original's API SHA1 and size.
   Openverse images are stored only when the original already fits.
-- Licences are allowlist rules: spelling variants of one licence, jurisdiction ports of an
-  allowlisted base licence (`PORTS` in `collect_references.py`, recorded in the manifest),
-  a GFDL offer beside the file's own CC licence, and a Permission licence-section pointer or
-  VRT sentence. Everything else still refuses.
+- No licence, author, credit, jurisdiction or usage-permission fields are required or emitted.
+  Obsolete profile keys are refused rather than silently ignored. The model receives the
+  source's non-legal content evidence; its structured policy verdict remains mandatory.
 - `--metadata-only --report-file <path>` runs the same search and admission without any
   download or quarantine write. The path must be a new file inside
   `collector.report_directory`; an existing file is never overwritten. Each rejection lists
   the decision site, matched text, the field it came from and a bounded text window
-  (`field`, `context`), plus the raw rights fields and categories. The report has no
+  (`field`, `context`), plus bounded categories, without raw legal/credit fields. The report has no
   hard-case selection.
 - `--purge-quarantine` (dry run) and `--purge-quarantine --confirm-purge` remove only the
   collector's own quarantine entries before a re-collection; anything unexpected refuses
@@ -289,13 +289,11 @@ and does not import, index or serve anything: the store import is a separate ste
   labels only; the verdict, batch and overlay file hashes are in `export-report.json`
   (`provenance`) and in `review-records.json`. The source title is a short description from the
   concept label and the approved query.
-- Rights grant exactly `index_text` and `use_as_editor_input`; the licence id, creator, licence
-  URL and source URL come from the collector manifest. A CC BY-SA licence adds a ShareAlike entry
-  to `attribution_duties` (the contract has no ShareAlike field); no grant is added. A licence
-  outside `accepted_licenses`, a source host outside `publisher_hosts` (the publisher follows the
-  real source host, not the discovery API), or a missing or markup creator, licence URL or source
-  URL refuses the export.
-- Fails closed on any approved/ versus review-record binding, hash, licence or concept mismatch.
+- Structured permissions remain exactly `index_text` and `use_as_editor_input`. Legal identity,
+  holder and duty fields are absent from exported JSONL; source licensing is the admin's
+  responsibility. `publisher_hosts` binds the technical original-download host to the graph's
+  publisher identity; it does not establish a licence or require source-page credits.
+- Fails closed on any approved/ versus review-record binding, hash or concept mismatch.
   Each file is staged, validated, then replaced atomically; the pair is not one transaction, and a
   mixed pair (new JSONL, old ZIP) is refused by the validator. The same input gives the same bytes.
 
@@ -517,9 +515,9 @@ Run it only through [the batch runbook](../../tasks/R3_GPU_BATCH_RUNBOOK.md); it
 
 ## Count-set generation (`generate_count_sets.py`)
 
-Generates, reviews and registers the 60-image count-verifier set and the edit sources (R3-COUNT-SET-GEN; commands and options in [scripts/README.md](../README.md)). The plan `configs/evaluation/count-verifier-generation-plan.example.json` (`count-verifier-generation-plan/1`) holds the per-image prompts and seeds, the per-language claim forms and the `defaults` (size, chunk size, timeouts, retries, cool-down, GPU index, listener timing, re-seed stride) that the command line can override. The review page skeleton `count_review_page.template.html` is static and offline; the driver fills in the images (relative paths) and the embedded data.
+Generates, reviews and registers the 60-image count-verifier set and the edit sources (R3-COUNT-SET-GEN; commands and options in [scripts/README.md](../README.md)). The plan `configs/evaluation/count-verifier-generation-plan.example.json` (`count-verifier-generation-plan/1`) holds the per-image prompts and seeds, the claim forms and ordered per-case `claim_numerals` records (`value`, exact `quote`) required by `numerals: words` cases; records must match each structural quantity and be consumed exactly once (no spelling table) and the `defaults` (size, chunk size, timeouts, retries, cool-down, GPU index, listener timing, re-seed stride) that the command line can override. The review page skeleton `count_review_page.template.html` is static and offline; the driver fills in the images (relative paths) and the embedded data.
 
-English cases may carry a `singular` noun used for the numeral 1 ("1 cup", "add 1 more cup"); the production grammar reads those forms, and other languages keep the plan noun. Plan limits: totals read only for ASCII nouns (production `attested_total`), so Japanese and non-ASCII nouns (cốc, Äpfel) are relative-only cases, and a case whose source count is 0 is total-only. If the user's count leaves a case with no claim (for example a relative-only case whose source is really empty), `--build-set` names the case and asks for a regeneration.
+Every claim is a registered `count-verifier-set/3` label (kind and expected total come from the ladder; no grammar reads the text, decisions 576, 577) carrying the case's required, plan-authored `noun_quote` (decision 637: each plan case declares it, the generator never derives it from `entity` or the `{noun}` slot, and every claim must contain it exactly once under NFC), and must quote the case entity as a whole word, so the ladder renders the plan noun for every numeral ("1 cups"; there is no `singular` key). Plan limits: a case whose source count is 0 is total-only. If the user's count leaves a case with no claim (for example a relative-only case whose source is really empty), `--build-set` names the case and asks for a regeneration.
 
 ## Method comparison report (`method_comparison_report.py`)
 
@@ -612,3 +610,26 @@ CPU-only, offline, no provider call. It writes one static, self-contained page i
 ## Zero-reference job list (`list_zero_reference_jobs.py`)
 
 CPU-only, read-only and offline: `python scripts/r3_e2e/list_zero_reference_jobs.py --project-root . runs/<run directory>` prints one JSON document with every job under the run directory (case, state, retrieval status, reference count, `cause` = `retrieval_skipped` / `no_reference_sent` / `has_references` (a positive integer count) / `references_unrecorded` (missing, not an integer or negative; listed for a rerun), the route-A outcome counts and `capped_keywords`, and `excluded_reasons`: the distinct reasons of the job record's `retrieval.excluded` (decision 538; only the closed set `negated`, `removed`, `count_zero`, `count_unproven`, `negation_scope_unproven`, `query_unsupported`, `keyword_limit_exceeded` is echoed, any other value is `unknown`), diagnostic only, never a zero-reference reason; the S25 gate repeats them in its `references_zero` detail and still refuses the job), `latest_attempt` and `rerun_cases`, the cases whose latest attempt sent no reference. It reads `job.json` strictly and bounded (16 MiB, 10,000 jobs), never through a link, refuses the bare `runs` root and a path outside the project (exit 2), and starts nothing. It decides no rerun. A rerun is a new run directory with a new run id: the service issues a fresh `gen-<24 hex>` job id per submission and the idempotency key is `<run_id>-<case_id>`, so the old job's ledger rows stay under the old id (a same-id job would be skipped as `resumed_job`) while the arm manifest, which admits by mode and original-prompt digest, still admits the case.
+
+## Test UI (`test_ui_serve.py`, R-267, decision 542)
+
+A loopback page to try the three flows by hand against services that are **already running** (it starts no model or service): generation (prompt in), edit (upload and prompt) and generate-then-edit (the edit takes the just-generated image, re-hashed against the report). Package `src/image_correction/test_ui/`, config `configs/evaluation/r3-test-ui.example.yaml` (every field required; its header comment lists the guards).
+
+```
+python scripts/r3_e2e/test_ui_serve.py --project-root . --config configs/evaluation/r3-test-ui.example.yaml serve --confirm-live
+python scripts/r3_e2e/test_ui_serve.py --project-root . --config configs/evaluation/r3-test-ui.example.yaml export-labels --run-id <stage run id>
+```
+
+**Start recipe (8 GB laptop, nothing is started by the UI; every command below is `not_run` in this repository, no model was loaded to write it).** One `correction-serve` per leg, each on the runtime profile its catalog entry names, because the client refuses a service whose reported profile digest (`GET /v1/service-info`, `config_sha256`) is not that profile's (`server_profile_mismatch`) and the generation pipeline must be on for the generation leg and off for the edit leg. Use the project `.venv` and set nothing else.
+
+1. **Edit only, no local copy (entry `local-8gb-edit`).** Terminal 1: `image-correction correction-serve --project-root . --config configs/evaluation/r3-gen-8gb-correction.example.yaml` (listener `127.0.0.1:8070`, the endpoint of `r3-edit-8gb-correction-client.example.yaml`). Needs the FLUX.2 Klein images-edit weights and a current FLUX qualification report under `runs/` (the tracked paths hold all-zero digests, so the service refuses until you re-qualify; see `configs/evaluation/r3-gen-8gb.example.yaml`). Terminal 2: the `serve` command above, open `http://127.0.0.1:8765`.
+2. **Generation (entries `local-8gb`, `haiku-primary-arm`).** Make `configs/evaluation/r3-gen-8gb-correction.local.yaml` (ignored by Git; for the Haiku entry `r3-test-ui-haiku-gen.local.yaml`) by copying the tracked `r3-gen-8gb-correction.example.yaml` and flipping exactly what its header lists: the flux2-klein `images_generations.mode`, `generation_pipeline.enabled: true`, the flux2-klein client `request.mode`, plus the three `admission.prompt_text_hold_*` keys. Start `correction-serve` on it (port 8070, the endpoint of `r3-gen-8gb-correction-client.example.yaml`).
+3. **Generate-then-edit and the edit leg of those entries.** A second service on port 8071: copy the tracked profile to `configs/evaluation/r3-edit-8gb-correction.local.yaml` (Haiku: `r3-test-ui-haiku-edit.local.yaml`) with `generation_pipeline.enabled` left `false`, `correction.service.port: 8071` and its own `generation_pipeline.store.database_path` and `correction.store.database_path` (two services must not share a sqlite job store). Start a second `correction-serve` on it; its client is `r3-edit-8gb-correction-8071-client.example.yaml`. Both services share the host GPU lease directory and unload when idle, so on 8 GB they take turns; that the two coexist without a VRAM clash is **unproven**.
+4. **Remote GPU host through an SSH tunnel.** Run the same `correction-serve` commands on the host (the services keep their loopback bind) and forward the two ports: `ssh -N -L 8070:127.0.0.1:8070 -L 8071:127.0.0.1:8071 <host>`. The tunnel is the encrypted channel, but the receiver-checked service key stays required (decision 265): put the key file in `.secrets/` as a direct child, name it in the client configs (`api_key_file`) and in the host profile's `inbound_api_key_file`. The paid window of a Claude entry is read from the ledger **on this machine**, so a remote host's ledger is unreadable and its paid runs are refused (fail closed).
+5. **Check.** `serve` prints one JSON line per catalog entry (`ready` true, or a fixed `reason`: `local_profile_missing`, `runtime_profile_invalid`, `generation_pipeline_disabled`, `correction_service_disabled`, `edit_plan_needs_correction_profile`, `edit_review_mode_not_automatic`, `client_config_invalid`, `paid_surface_unclassifiable`); `GET /api/profiles` returns the same as `ready` and `unready_reason`, and a start on an entry that is not ready is refused with that code. Readiness reads the profile files only: it does not prove a service is up or qualified.
+
+- **Runs** reuse the driver (`run_generation_e2e.py`: plan, `terminal.json`, row keys), one case per run. The edit flow talks to `POST /v1/correction/edit-jobs` of `correction-serve` through `correction_http_client.HttpEditService` (client config of the entry; `start()` reads `GET /v1/service-info` and refuses a service whose `config_sha256` is not the edit runtime profile's, `server_profile_mismatch`; both digests are recorded in the case environment). The generate-then-edit flow has two inputs, the generation prompt and the edit instruction (the second is its own field, never the first reused). The page shows `GET /v1/correction/jobs/{id}/details` for an edit stage and, for a generation stage, the same slots projected from the stored job record (verdict, requirement counts and ledger digest, references sent, stage timings; the requirement texts and the preservation checks are not exposed by that service and the page says so), and marks the one **delivered** image of each stage (the others are captioned as candidates); the rewritten prompt text comes from the generation service's read-only `GET /v1/generation/jobs/{id}/details` (held in service memory only, bounded by the `admission.prompt_text_hold_*` values; "not available" after eviction, expiry or a restart, never an invented text). The record keeps digests only (F2). The UI stores the text next to the label at `runs/test-ui/prompt-texts/<stage run id>/<case id>.json` (create-only, schema `r3-test-ui-prompt-text/1`); `export-labels` does not include it. Local generation profiles (`*.local.yaml`) need the three `prompt_text_hold_*` keys.
+- **Guards:** loopback bind, Host and Origin allow-lists (421/403), per-process `X-UI-Token` (constant-time compare) and JSON content type on every state change, `Sec-Fetch-Site` same-origin, request-body limit, CSP nonce, no CORS or docs. Ids and upload paths are checked by grammar and containment under `runs/test-ui`. Runs beyond `max_concurrent_runs` get 429; shutdown cancels the remote jobs, closes the clients and leaves no task.
+- **Paid profiles:** a profile with `paid` set runs only after `POST /api/paid-gate` issued a single-use token (bound to the profile and call count, valid for `confirm_token_lifetime_seconds`). The ledger window is read on the service host at issue and again at spend; an unreadable, unbounded or ungranted (`window_decision: null`) window is refused. The shipped `haiku-primary-arm` entry has no window granted and its local runtime profiles are not shipped: the user grants both before use. Which providers a run can spend through is **derived from the loaded runtime profile** (an enabled Claude role, a declared primary arm, an enabled Gemini block or generator, a cloud planner member; the escalation roles and the Gemini editor only when the plan sets `allow_cloud`), never from the entry's own `paid` block: a start whose derived providers the `paid` block does not name is refused (`paid_surface_undeclared`), and an entry that requests cloud must declare `paid` at load. `paid.calls_per_run` has no ceiling in source.
+- **Labels (4A):** the user's pass/fail and T4/T5/T7 verdicts are stored create-only under `runs/test-ui/labels/` (the newest wins), each bound to the SHA-256 of the case's `terminal.json`. Nothing reaches R-261 except `export-labels`, which writes a `judging-user-verdicts/1` file bound to the run's `report_digest` and refuses a label whose evidence changed.
+- **Limits:** the page script is not executed by the CPU tests; no live service, paid call or GPU was used to build it (`not_run`). The generation runtime profile must have `generation_pipeline.enabled: true` (tracked examples keep it false, so use a local copy, step 2). A run record still `running` after a UI crash is marked `interrupted` (`ui_interrupted`) the next time the page starts and holds its port (a second `serve` that fails to bind leaves the live page's records alone); its services' jobs are not cancelled by that. Mask and reference inputs are out of scope of this page.

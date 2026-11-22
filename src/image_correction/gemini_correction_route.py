@@ -482,6 +482,9 @@ class GeminiCorrectionRouteExecutor:
                         technical_profile=self._technical_profile,
                         visual_verifier=visual,
                         cancel_and_cleanup=owned.cancel,
+                        verify_with_diagnostic_support=self._resolved.settings.editor.services[
+                            self._service_id
+                        ].verify_with_diagnostic_support,
                         source_geometry=self._source_geometry,
                         # R3-A1: Gemini's interleaved captions and final text.
                         compiler=compile_gemini_instruction,

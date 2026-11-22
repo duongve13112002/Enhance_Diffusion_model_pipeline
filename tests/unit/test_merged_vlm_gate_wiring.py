@@ -24,14 +24,18 @@ from image_correction.correction_gate import (
     PreEditorStatus,
     RequirementAuditCoordinator,
 )
-from image_correction.merged_concept_evidence import EDIT_MERGED_REASONS, target_outcome
+from image_correction.merged_concept_evidence import (
+    EDIT_MERGED_REASONS,
+    target_outcome,
+)
 from image_correction.merged_vlm_contract import RetrievedConcept
 from image_correction.merged_vlm_edit import (
     ADMITTED,
     NOT_ADMITTED,
-    NOT_PRODUCED,
     MergedEditPlanner,
 )
+from image_correction.merged_vlm_references import ConceptBinding, build_merged_input
+from image_correction.merged_vlm_service import MergedStep
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import LocalImageAttachment
 from image_correction.requirement_ledger import (
@@ -43,6 +47,7 @@ from image_correction.requirement_ledger import (
 from image_correction.requirement_planner import PlannerImage, RequirementPlanningInvocation
 from image_correction.vlm_prompts import ImageManifestEntry
 from tests.config_factories import make_requirement_planner_service
+from tests.support.generation_polarity import stated_ledger
 from tests.support.merged_vlm_double import MergedVlmDouble
 from tests.unit.merged_vlm_service_doubles import (
     FAST,
@@ -59,7 +64,7 @@ from tests.unit.merged_vlm_service_doubles import (
 )
 from tests.unit.test_auto_reference_stage import ScriptedAuditor as StageAuditor
 from tests.unit.test_auto_reference_stage import _gate_invocation as stage_invocation
-from tests.unit.test_auto_reference_stage import _gate_stage
+from tests.unit.test_auto_reference_stage import _gate_stage, _ServedPlanner
 from tests.unit.test_correction_gate import ScriptedAuditor, UnusedQwenProvider
 
 SOURCE = b"gate-source-bytes"
@@ -71,7 +76,10 @@ KHAN = RetrievedConcept("khan_dong", "Khan dong", "A turban-like headdress.")
 
 def _plan(*spans: str) -> dict[str, Any]:
     return {
-        "requirements": [{"segment": 0, "excerpt": span, "kind": "entity"} for span in spans],
+        "coverage_complete": True,
+        "requirements": [
+            {"atomic": True, "segment": 0, "excerpt": span, "kind": "entity"} for span in spans
+        ],
         "non_visual": [],
     }
 
@@ -131,10 +139,7 @@ def _invocation(
 
 def _base_planner() -> Any:
     return make_requirement_planner_service(
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
         qwen=UnusedQwenProvider(),
         primary_repair_attempts=0,
         max_attempts=4,
@@ -160,13 +165,27 @@ def merged_gate(
     source = source or ConceptSourceDouble(concepts)
     step = MergedEditPlanner(
         service=service,
-        concepts=source,
         target=TARGET,
         leak_min_span_bytes=LEAK_SPAN,
         candidate_check=candidate_check,
     )
+    # With an automatic-reference stage the planning double states the checked polarity record a
+    # served planner would (``stated_ledger``): the caller-typed structured ledger earns no
+    # keyword authority (decisions 576, 589). The merged step replaces the planner call, so the
+    # statement is applied to its plan. Labelled double, never live evidence.
+    planner = _base_planner() if stage is None else _ServedPlanner(_base_planner())
+    if stage is not None:
+        plan = step.plan
+
+        async def stated_plan(planning: Any) -> Any:
+            found = await plan(planning)
+            ledger = stated_ledger(found.planning.ledger)
+            planning_result = found.planning.model_copy(update={"ledger": ledger})
+            return dataclasses.replace(found, planning=planning_result)
+
+        step.plan = stated_plan  # type: ignore[method-assign]
     gate = RequirementAuditCoordinator(
-        planner=_base_planner(), auditor=auditor, auto_references=stage, merged=step
+        planner=planner, auditor=auditor, auto_references=stage, merged=step
     )
     return gate, step, source
 
@@ -192,7 +211,8 @@ def test_the_merged_plan_replaces_the_planner_call_and_binds_the_audit(tmp_path:
     assert transport.attempts == [PlannerAttemptKind.NORMAL] and transport.owners == ["gate-job"]
     assert transport.rendered[0].request.mode == "edit"
     assert transport.rendered[0].include_source_image is True
-    assert source.calls == ["gate-job"]
+    assert source.calls == []
+    assert transport.rendered[0].request.concepts == ()
     assert outcome.merged_seconds is not None and outcome.merged_seconds >= 0
 
 
@@ -215,7 +235,7 @@ def test_a_natural_language_rewrite_is_not_admitted_and_the_plan_stands(
     assert all("golden" not in str(bound) for bound in auditor.bound_ledgers)
 
 
-def test_an_equivalent_structured_rewrite_is_admitted_on_an_outcome_without_a_bundle(
+def test_an_unchanged_model_request_is_admitted_on_an_outcome_without_a_bundle(
     tmp_path: Path,
 ) -> None:
     transport = TransportDouble(default=oracle({"cat_c": "wanted"}, prompt="entity:cat"))
@@ -223,7 +243,7 @@ def test_an_equivalent_structured_rewrite_is_admitted_on_an_outcome_without_a_bu
 
     outcome = _run(gate.run(_invocation(tmp_path, "entity:cat", PromptFormat.TAGS)))
 
-    # A no-op outcome has no review bundle, so the rewrite is admitted but bound nowhere.
+    # The merged plan supplies model authority; exact unchanged text preserves that request.
     evidence = outcome.merged_edit_rewrite
     assert evidence is not None and evidence.status == ADMITTED
     assert evidence.reason == "preservation_proven"
@@ -284,7 +304,7 @@ def test_plan_required_failure_causes_planner_incomplete_block(
     assert "CUDA" not in outcome.model_dump_json()
 
 
-def test_a_concept_answer_without_an_identity_blocks_the_plan_whatever_the_ledger(
+def test_a_retired_concept_source_cannot_supply_or_override_intent(
     tmp_path: Path,
 ) -> None:
     def served(source: ConceptSourceDouble) -> Any:
@@ -298,12 +318,12 @@ def test_a_concept_answer_without_an_identity_blocks_the_plan_whatever_the_ledge
     assert "planner_incomplete" not in bound.reason_codes
 
     auditor, unbound = served(ReportingConceptSourceDouble((), summary=UNBOUND))
-    assert unbound.status is PreEditorStatus.NEEDS_REVIEW
-    assert unbound.reason_codes == ("planner_incomplete", "merged_vlm_unavailable:identity_unbound")
-    assert auditor.calls == 0 and unbound.review_bundle is None
+    assert unbound.status is PreEditorStatus.NO_OP
+    assert unbound.reason_codes == bound.reason_codes
+    assert auditor.calls == 1
 
 
-def test_structured_trusted_failure_preserves_plan_and_caps_references(tmp_path: Path) -> None:
+def test_structured_prompt_without_model_evidence_stays_incomplete(tmp_path: Path) -> None:
     harness = _gate_stage(tmp_path, raw=0.9)
     ledger_binding = lambda ledger: {"cat_c": (ledger.requirements[0].id,)}  # noqa: E731
     source = ConceptSourceDouble((CAT,), edit_binding=ledger_binding)
@@ -314,24 +334,12 @@ def test_structured_trusted_failure_preserves_plan_and_caps_references(tmp_path:
 
     outcome = _run(gate.run(stage_invocation(tmp_path)))
 
-    # The structured ledger was already trusted: the audit ran, the plan stands, no review block.
-    assert "planner_incomplete" not in outcome.reason_codes
-    assert outcome.ledger is not None and outcome.ledger.status is LedgerStatus.COMPLETE
-    assert outcome.merged_edit_rewrite is not None
-    assert outcome.merged_edit_rewrite.status == NOT_PRODUCED
-    evidence = outcome.auto_references
-    assert evidence is not None and evidence.merged_concepts is not None
-    assert evidence.merged_concepts.status == "unavailable"
-    assert {(k.decision, k.decision_reason) for k in evidence.keywords} == {
-        ("text_only", "merged_vlm_unavailable")
-    }
-    assert "auto_reference_merged_vlm_unavailable" in evidence.cap_reasons
-    # Never a clean pass: the unavailable call is a cap.
-    assert outcome.status is not PreEditorStatus.NO_OP or evidence.cap_reasons
+    assert "planner_incomplete" in outcome.reason_codes
+    assert outcome.ledger is not None and outcome.ledger.status is not LedgerStatus.COMPLETE
     assert harness.judge.calls == []
 
 
-def test_an_excluded_concept_reaches_the_stage_and_drops_the_reference(tmp_path: Path) -> None:
+def test_unseen_catalogue_is_not_attested_by_the_merged_call(tmp_path: Path) -> None:
     harness = _gate_stage(tmp_path, raw=0.9)
     source = ConceptSourceDouble(
         (CAT,),
@@ -353,12 +361,11 @@ def test_an_excluded_concept_reaches_the_stage_and_drops_the_reference(tmp_path:
 
     outcome = _run(gate.run(stage_invocation(tmp_path)))
 
-    assert len(seen) == 1 and seen[0] is not None
+    assert len(seen) == 1 and seen[0] is None
+    assert source.calls == []
     evidence = outcome.auto_references
-    assert evidence is not None and evidence.merged_concepts is not None
-    (row,) = evidence.merged_concepts.rows
-    assert row.concept_id == "cat_c" and row.keep is False
-    assert [k.decision for k in evidence.keywords] == ["no_reference"]
+    assert evidence is not None and evidence.merged_concepts is None
+    assert all(k.decision != "reference" for k in evidence.keywords)
     assert harness.judge.calls == []
 
 
@@ -375,8 +382,8 @@ def test_a_kept_concept_is_audited_as_without_the_merged_step(tmp_path: Path) ->
     outcome = _run(gate.run(stage_invocation(tmp_path)))
 
     evidence = outcome.auto_references
-    assert evidence is not None and evidence.merged_concepts is not None
-    assert [row.keep for row in evidence.merged_concepts.rows] == [True]
+    assert evidence is not None and evidence.merged_concepts is None
+    assert source.calls == []
     # The gate fixture's source is not auditable (outside runs/), as in the unmerged tests.
     assert "auto_reference_merged_vlm_unavailable" not in evidence.cap_reasons
     assert evidence.keywords[0].decision_reason not in EDIT_MERGED_REASONS
@@ -385,7 +392,7 @@ def test_a_kept_concept_is_audited_as_without_the_merged_step(tmp_path: Path) ->
 # ----------------------------------------------------------------------------- refused requests
 
 
-def test_a_request_the_contract_refuses_is_a_closed_block_before_any_model_call(
+def test_a_retired_raw_shortlist_does_not_enter_the_request_contract(
     tmp_path: Path,
 ) -> None:
     many = tuple(RetrievedConcept(f"c{index}", f"Concept {index}") for index in range(9))
@@ -395,15 +402,13 @@ def test_a_request_the_contract_refuses_is_a_closed_block_before_any_model_call(
 
     outcome = _run(gate.run(_invocation(tmp_path, "a red cat")))
 
-    assert outcome.reason_codes == (
-        "planner_execution_failed",
-        "merged_vlm_unavailable:request_refused",
-    )
-    assert transport.attempts == [] and auditor.calls == 0
-    assert step.service.snapshot().admitted == 0
+    assert outcome.status is PreEditorStatus.NO_OP
+    assert transport.rendered[0].request.concepts == ()
+    assert transport.attempts == [PlannerAttemptKind.NORMAL] and auditor.calls == 1
+    assert step.service.snapshot().admitted == 1
 
 
-def test_a_concept_source_defect_is_a_closed_block_without_its_text(tmp_path: Path) -> None:
+def test_a_retired_concept_source_is_never_called(tmp_path: Path) -> None:
     class Broken(ConceptSourceDouble):
         async def concepts(self, **_kwargs: Any) -> Any:
             raise RuntimeError("secret-knowledge-host.internal refused")
@@ -416,10 +421,8 @@ def test_a_concept_source_defect_is_a_closed_block_without_its_text(tmp_path: Pa
 
     outcome = _run(gate.run(_invocation(tmp_path, "a red cat")))
 
-    assert outcome.reason_codes == (
-        "planner_execution_failed",
-        "merged_vlm_unavailable:execution_failed",
-    )
+    assert outcome.status is PreEditorStatus.NO_OP
+    assert _source.calls == []
     assert "secret-knowledge-host" not in outcome.model_dump_json()
 
 
@@ -459,26 +462,43 @@ def _example(
     owners: dict[str, str],
     rule_net: dict[str, str] | None = None,
 ) -> tuple[Any, Any, RequirementLedger]:
-    """Run the gate, then build the concept input the reference stage would receive."""
+    """Labelled catalogue contract fixture with explicit model bindings, no raw lookup."""
 
     def binding(ledger: RequirementLedger) -> dict[str, tuple[str, ...]]:
         found: dict[str, tuple[str, ...]] = {}
-        for concept_id, word in owners.items():
+        for concept_id, quote in owners.items():
             found[concept_id] = tuple(
-                item.id for item in ledger.requirements if word in item.source.excerpt
+                item.id for item in ledger.requirements if quote == item.source.excerpt
             )
         return found
 
-    source = ConceptSourceDouble(concepts, edit_binding=binding, rule_net=rule_net or {})
     transport = TransportDouble(default=oracle(gold, plan=_plan(*spans)))
-    auditor = ScriptedAuditor(mode="no_op")
-    gate, step, _src = merged_gate(auditor, transport, source=source)
-    outcome = _run(gate.run(_invocation(tmp_path, text)))
-    # The one-requirement audit double finds the other items missing; only the plan matters here.
-    assert outcome.ledger is not None and outcome.ledger.status is LedgerStatus.COMPLETE
-    assert "planner_incomplete" not in outcome.reason_codes
-    plan = _run(step.plan(_invocation(tmp_path, text).planning))
-    return step.concept_input(plan, outcome.ledger), outcome, outcome.ledger
+    service = service_for(transport, planning=fast_planning(), **FAST)
+    planning = _invocation(tmp_path, text).planning
+    outcome = _run(
+        service.run(
+            MergedStep(
+                mode="edit",
+                job_id=planning.request_id,
+                original=planning.original_prompt,
+                enhanced=planning.enhanced_prompt,
+                source_image=planning.source_image,
+                concepts=concepts,
+                target=TARGET,
+                allow_cloud=planning.allow_cloud,
+                escalation_job_id=planning.escalation_job_id,
+                edit_instruction=planning.edit_instruction,
+            )
+        )
+    )
+    assert outcome.ledger_trusted and outcome.call.calls == 1
+    merged = build_merged_input(
+        outcome.call,
+        rule_net=rule_net or {},
+        binding=ConceptBinding(binding(outcome.ledger)),
+        ledger_sha256=outcome.ledger.sha256,
+    )
+    return merged, outcome, outcome.ledger
 
 
 def test_example_1_edit_vietnamese_control_keeps_the_reference(tmp_path: Path) -> None:
@@ -488,7 +508,7 @@ def test_example_1_edit_vietnamese_control_keeps_the_reference(tmp_path: Path) -
         ("Cho bé", "cầm", "một tô phở"),
         (PHO,),
         {"pho_bo": "wanted"},
-        {"pho_bo": "phở"},
+        {"pho_bo": "một tô phở"},
     )
 
     (target,) = merged_input.evidence.rows[0].bound
@@ -506,7 +526,7 @@ def test_example_2_edit_vietnamese_negation_drops_the_turban_and_keeps_the_tunic
         ("Cho bé", "mặc áo ngũ thân", "nhưng không đội", "khăn đóng"),
         (AO, KHAN),
         {"ao_ngu_than_nam": "wanted", "khan_dong": "excluded"},
-        {"ao_ngu_than_nam": "áo ngũ thân", "khan_dong": "khăn đóng"},
+        {"ao_ngu_than_nam": "mặc áo ngũ thân", "khan_dong": "khăn đóng"},
         rule_net={"khan_dong": "vetoed_mention"},
     )
 
@@ -529,7 +549,7 @@ def test_example_8_edit_messy_unaccented_text_is_dropped_by_the_vlm_when_the_rul
         ("Mot nguoi dan ong", "mac ao ngu than", "nhung ko doi", "khan dong"),
         (AO, KHAN),
         {"ao_ngu_than_nam": "wanted", "khan_dong": "excluded"},
-        {"ao_ngu_than_nam": "ngu than", "khan_dong": "khan dong"},
+        {"ao_ngu_than_nam": "mac ao ngu than", "khan_dong": "khan dong"},
         rule_net={},
     )
 
@@ -543,7 +563,8 @@ def test_example_8_edit_messy_unaccented_text_is_dropped_by_the_vlm_when_the_rul
 
 def test_example_9_untrusted_local_plan_ends_planner_incomplete_in_m3a(tmp_path: Path) -> None:
     text = "Cho bé mặc áo ngũ thân nhưng không đội khăn đóng"
-    transport = TransportDouble(default=oracle({}, plan=_plan("áo ngũ thân")))
+    plan = {**_plan("áo ngũ thân"), "coverage_complete": False}
+    transport = TransportDouble(default=oracle({}, plan=plan))
     auditor = ScriptedAuditor(mode="no_op")
     gate, _step, _source = merged_gate(auditor, transport)
 

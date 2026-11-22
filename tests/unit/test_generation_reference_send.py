@@ -42,12 +42,14 @@ from image_correction.generation_reference_send import (
 from image_correction.generation_references import GenerationReferenceRecord
 from image_correction.generation_retrieval import build_generation_keyword_set
 from image_correction.image_headers import read_encoded_image_header
+from image_correction.language_fields import CountReading
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.reference_downscale import (
     REFERENCE_ASPECT_DISTORTED,
     REFERENCE_DOWNSCALE_UNSUPPORTED,
     downscale_reference_png,
 )
+from tests.support.generation_polarity import stated_ledger
 from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import is_partial_overlay
 from tests.unit.auto_reference_doubles import Ref
@@ -493,6 +495,7 @@ def test_reference_send_refuses_invalid_values(updates: dict[str, Any]) -> None:
 
 def test_a_non_default_reference_send_block_is_accepted_and_reaches_the_pipeline() -> None:
     custom = {
+        "reference_long_side": None,
         "max_pixels": 262_144,
         "size_multiple": 32,
         "max_decode_pixels": 4_194_304,
@@ -637,7 +640,29 @@ async def test_a_text_only_call_records_that_no_reference_was_transmitted(tmp_pa
 
 @pytest.mark.asyncio
 async def test_a_count_reseed_round_sends_the_recorded_downscaled_bytes(tmp_path: Path) -> None:
-    prompt, ledger = count_ledger()
+    prompt, ledger = count_ledger(
+        readings={1: CountReading("total", 2, None, "single", False, "horses")}, tags=("en",)
+    )
+    assert ledger.language_fields is not None
+    counts = {
+        item.item: item.count for item in ledger.language_fields.items if item.count is not None
+    }
+    ledger = stated_ledger(ledger)
+    assert ledger.language_fields is not None
+    ledger = ledger.model_copy(
+        update={
+            "language_fields": ledger.language_fields.model_copy(
+                update={
+                    "items": tuple(
+                        item.model_copy(update={"count": counts[item.item]})
+                        if item.item in counts
+                        else item
+                        for item in ledger.language_fields.items
+                    )
+                }
+            )
+        }
+    )
     envelope = build_prompt_envelope(
         prompt_id="original-prompt",
         role=PromptRole.ORIGINAL,

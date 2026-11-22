@@ -7,27 +7,17 @@ rerank_eval:
   reranker_profile: configs/services/reranker.example.yaml
   pool_stage: fused
   pool_size: 50
-  # Added candidates, appended in this order after the plain pool (0 adds none); each needs
-  # a negation check before acceptance. pool_size + the three sizes must not exceed the
-  # reranker max_documents_per_request (50 + 10 + 5 + 10 = 75 <= 80).
-  # Step 23: rule-6 flagged windows (the pool run must use keep_flagged cue spans).
-  flagged_pool_size: 10
+  # Added candidates, appended in this order after the plain pool (0 adds none); the route is
+  # negation-blind (concept-retrieval-v2). pool_size + the two sizes must not exceed the
+  # reranker max_documents_per_request (50 + 5 + 10 = 65 <= 80).
   # Lever (b): the whole-prompt dense top k (the pool run must carry whole_top rows).
   whole_prompt_pool_size: 5
   # Lever (c): the restored prompt's windows (the pool run must read a restorations run).
   restored_pool_size: 10
   # Decision 387: max_of_original_and_restored | original_only.
   restored_prompt_scoring: max_of_original_and_restored
-  # Decision 386, 315: the negation check that may attest each added origin; a candidate is
-  # accept-eligible only on a passed check. structural_check_v1 | restored_check_v1 | none
-  # (none withholds every credit from the origin). structural_check_v1 reads the original
-  # prompt only, so it is refused for flagged_only and restored_only.
-  added_candidate_checks:
-    flagged_only: restored_check_v1
-    whole_only: structural_check_v1
-    restored_only: restored_check_v1
   # Lever (d), decisions 315, 393: a second reranker pass with this instruction scores the
-  # accept-eligible candidates in the first entailment_top_k slots of the pass-1 order; it
+  # candidates in the first entailment_top_k slots of the pass-1 order; it
   # never reorders and may only veto (fit-entailment-floor fits the floor on the fit side).
   # English and task-specific, as the Qwen3-Reranker card advises; no template field.
   entailment_instruction: Given an image prompt, judge whether the prompt asks for the concept the document describes to appear in the image; answer no if the prompt excludes, removes or replaces it, or names a different concept

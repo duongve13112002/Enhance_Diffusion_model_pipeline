@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from image_correction.audit_plan import (
     ObservationType,
     RequirementStatus,
 )
+from image_correction.audit_service import QwenAuditExecutionReceipt
 from image_correction.auto_reference_stage import AutoReferenceStage, AutoReferenceStageResult
 from image_correction.config import CorrectionReferenceSettings
 from image_correction.contracts import CorrectionPolicy, CorrectionRequest, ImageSize
@@ -34,16 +36,25 @@ from image_correction.correction_gate import (
     PreEditorOutcome,
     PreEditorStatus,
     RequirementAuditCoordinator,
+    _validate_auto_reference_binding,
 )
+from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.observation_audit import EditProposal, ObservationVerdict, assemble_audit_plan
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import LocalImageAttachment
 from image_correction.requirement_ledger import (
     RequirementLedger,
-    build_structured_requirement_ledger,
+)
+from image_correction.requirement_planner import (
+    RequirementPlannerService,
+    RequirementPlanningInvocation,
+    RequirementPlanningResult,
 )
 from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.vlm_prompts import ImageManifestEntry
+from tests.support.generation_polarity import required_planner, stated_ledger
+from tests.support.model_ledger_fixtures import annotated_model_ledger
+from tests.support.model_text import FIXTURE_WRITER, clear_reader, reading_job
 from tests.unit.auto_reference_doubles import NOW, Ref, ScriptedJudge, build_bundle, png
 from tests.unit.test_auto_reference_client import Service
 from tests.unit.test_auto_reference_client import _client as knowledge_client
@@ -58,7 +69,9 @@ from tests.unit.test_correction_gate import (
 from tests.unit.test_missing_object_placement import LIMITS
 from tests.unit.test_reviewed_ledger_simulation import _settings as planner_settings
 
-PLANNER = planner_settings()
+# The correction path earns authority only from a checked planner item (decisions 576, 589), so
+# the fixtures use a ``required`` profile that lists the double's identity and a stated ledger.
+PLANNER = required_planner(planner_settings())
 SOURCE_PNG = png(5, 8, 8)
 
 
@@ -73,6 +86,7 @@ def _references(**updates: Any) -> CorrectionReferenceSettings:
         "max_identity_reference_images": 2,
         "judge_provider_id": "local",
         "judge_max_calls_per_job": None,
+        "negation_judgement": {"mode": "ledger", "timeout_seconds": None},
         "synthesize_mismatch_edits": False,
         "mismatch_edit_operation": "replace",
         "synthesize_absent_add": False,
@@ -110,14 +124,32 @@ def _request(**updates: Any) -> CorrectionRequest:
     return CorrectionRequest(**values)
 
 
-def _ledger(text: str = "entity:hat, entity:cat") -> tuple[Any, RequirementLedger]:
+def _served_ledger(original, enhanced=None):
+    """A complete model reply from explicit fixture annotations and a named producer."""
+    ledger = annotated_model_ledger(original, enhanced)
+    ledger = ledger.model_copy(
+        update={
+            "requirements": tuple(
+                item.model_copy(
+                    update={"source": item.source.model_copy(update={"provider_id": "local"})}
+                )
+                for item in ledger.requirements
+            )
+        }
+    )
+    return stated_ledger(ledger)
+
+
+def _ledger(
+    text: str = "entity:hat, entity:cat", *, stated: bool = True
+) -> tuple[Any, RequirementLedger]:
     original = build_prompt_envelope(
         prompt_id="original-prompt",
         role=PromptRole.ORIGINAL,
         raw_content=text,
         declared_format=PromptFormat.TAGS,
     )
-    return original, build_structured_requirement_ledger(original, max_atomic_excerpt_units=4)
+    return original, _served_ledger(original) if stated else annotated_model_ledger(original)
 
 
 def _source(root: Path, *, under_runs: bool = True) -> LocalImageAttachment:
@@ -179,6 +211,7 @@ class Harness:
             project_root=root,
             max_source_bytes=1_000_000,
             clock=lambda: NOW,
+            model_text_reader=clear_reader(),
         )
 
     def plan(self, operation: EditOperationKind = EditOperationKind.ATTRIBUTE) -> AuditPlan:
@@ -218,9 +251,11 @@ def _run(
         "ledger": ledger,
         "plan": harness.plan(),
         "context": _context(),
+        "model_writer": FIXTURE_WRITER,
     }
     values.update(kwargs)
-    return harness.stage.run(**values)
+    with reading_job(values["request"].original_prompt):
+        return harness.stage.run(**values)
 
 
 def test_mismatch_trigger_audits_matched_keywords_and_records_the_bundle(tmp_path: Path) -> None:
@@ -228,6 +263,7 @@ def test_mismatch_trigger_audits_matched_keywords_and_records_the_bundle(tmp_pat
     harness = Harness(tmp_path, ledger)
     result = _run(harness, ledger, original, _source(tmp_path))
     evidence = result.evidence
+    assert [item.detail for item in evidence.keywords] == [None, None]
     assert [(item.keyword_id, item.query, item.resolution) for item in evidence.keywords] == [
         ("K1", "hat", "matched"),
         ("K2", "cat", "no_match_above_threshold"),
@@ -281,9 +317,12 @@ def test_explicit_references_keep_their_path_d17(tmp_path: Path) -> None:
 
 
 def test_unproven_negation_scope_retrieves_nothing(tmp_path: Path) -> None:
-    original, ledger = _ledger("entity:hat, entity:lacking cat")
+    # A caller-typed ledger carries no checked planner item, so no text earns authority.
+    original, ledger = _ledger("entity:hat, entity:lacking cat", stated=False)
     harness = Harness(tmp_path, ledger)
     evidence = _run(harness, ledger, original, _source(tmp_path)).evidence
+    # Every keyword is excluded one by one (no whole-prompt cue scan any more): the job is capped
+    # and no client is built, so nothing is retrieved.
     assert evidence.retrieval_failure == "negation_scope_unproven"
     assert evidence.cap_reasons == ("auto_reference_negation_scope_unproven",)
     assert harness.factory_calls == 0
@@ -368,9 +407,7 @@ def test_stage_requires_auto_mode_and_a_positive_source_bound(tmp_path: Path) ->
 
 def _gate_stage(tmp_path: Path, *, trigger: str = "on_vlm_mismatch", raw: float = 0.9) -> Harness:
     invocation = _gate_invocation(tmp_path)
-    ledger = build_structured_requirement_ledger(
-        invocation.planning.original_prompt, max_atomic_excerpt_units=4
-    )
+    ledger = _served_ledger(invocation.planning.original_prompt)
     harness = Harness.__new__(Harness)
     requirement = ledger.requirements[0].id
     harness.built = build_bundle(
@@ -389,14 +426,38 @@ def _gate_stage(tmp_path: Path, *, trigger: str = "on_vlm_mismatch", raw: float 
         project_root=tmp_path,
         max_source_bytes=1_000_000,
         clock=lambda: NOW,
+        model_text_reader=clear_reader(),
     )
     return harness
 
 
+class _ServedPlanner(RequirementPlannerService):
+    """A labelled model reply, bound from explicit annotations by the real planner binder."""
+
+    def __init__(self, inner: RequirementPlannerService) -> None:
+        self._inner = inner
+
+    async def plan(self, invocation: RequirementPlanningInvocation) -> RequirementPlanningResult:
+        result = await self._inner.plan(invocation)
+        ledger = _served_ledger(invocation.original_prompt, invocation.enhanced_prompt)
+        assert ledger.status.value == "complete"
+        return result.model_copy(
+            update={"ledger": ledger, "decision": type(result.decision).COMPLETE}
+        )
+
+
 def _gated(auditor: ScriptedAuditor, stage: AutoReferenceStage) -> RequirementAuditCoordinator:
+    class BoundCoordinator(RequirementAuditCoordinator):
+        async def run(self, invocation, **kwargs):
+            with reading_job(
+                invocation.request.original_prompt,
+                allow_cloud=invocation.request.policy.allow_cloud is True,
+            ):
+                return await super().run(invocation, **kwargs)
+
     base = _coordinator(auditor)
-    return RequirementAuditCoordinator(
-        planner=base._planner, auditor=auditor, auto_references=stage
+    return BoundCoordinator(
+        planner=_ServedPlanner(base._planner), auditor=auditor, auto_references=stage
     )
 
 
@@ -417,6 +478,19 @@ class ComposedAuditor(ScriptedAuditor):
             execution,
             plan=plan,
             reconciliation=reconcile_audit_plan(invocation.trusted_requirement_ledger, plan),
+            # Labelled receipt metadata; this double is never reported as a live audit.
+            qwen_live_receipt=QwenAuditExecutionReceipt(
+                request_id=invocation.request.request_id,
+                source_sha256=invocation.source_image.manifest.sha256,
+                original_prompt_sha256=hashlib.sha256(
+                    invocation.request.original_prompt.encode()
+                ).hexdigest(),
+                plan_sha256=canonical_plan_sha256(plan),
+                model_id=FIXTURE_WRITER.model_id,
+                response_stage="audit_plan",
+                response_sha256=canonical_plan_sha256(plan),
+                response_artifact_relative_path="runs/labelled-audit-double.json",
+            ),
         )
 
 
@@ -432,6 +506,7 @@ def _auditable_gate_invocation(tmp_path: Path):  # type: ignore[no-untyped-def]
     return replace(
         invocation,
         request=request,
+        deadline_monotonic=time.monotonic() + 60.0,
         planning=invocation.planning.model_copy(
             update={
                 "source_image": invocation.planning.source_image.model_copy(
@@ -521,7 +596,8 @@ async def test_forged_automatic_evidence_cannot_reach_the_composer(tmp_path: Pat
     assert bundle is not None and bundle.auto_references is not None
     evidence = bundle.auto_references
     keyword = evidence.keywords[0]
-    gate = GatedReviewedCorrectionComposer(RecordingComposer())
+    composer = RecordingComposer()
+    gate = GatedReviewedCorrectionComposer(composer)
     forged = (
         (evidence.model_copy(update={"ledger_sha256": "f" * 64}), "another ledger"),
         (
@@ -539,11 +615,14 @@ async def test_forged_automatic_evidence_cannot_reach_the_composer(tmp_path: Pat
     )
     for item, message in forged:
         with pytest.raises(ValueError, match=message):
+            _validate_auto_reference_binding(item, bundle.ledger, bundle.audit_plan)
+        with pytest.raises(ValueError, match=message):
             gate.compose(
                 "execution-1",
                 bundle=bundle.model_copy(update={"auto_references": item}),
                 request=replace(_reviewed_request(bundle), source_bytes=SOURCE_PNG),
             )
+    assert composer.calls == 0
 
 
 @pytest.mark.asyncio
@@ -630,9 +709,7 @@ async def test_runtime_persists_the_exact_bundle_and_blobs_before_the_evidence(
             invocation.audit, source_image=replace(invocation.audit.source_image, path=source_path)
         ),
     )
-    ledger = build_structured_requirement_ledger(
-        invocation.planning.original_prompt, max_atomic_excerpt_units=4
-    )
+    ledger = _served_ledger(invocation.planning.original_prompt)
     built = build_bundle(
         [(ledger.requirements[0].id, "cat", [Ref("cat-1"), Ref("cat-2", raw=0.8)])],
         job_id="runtime-job",
@@ -647,9 +724,12 @@ async def test_runtime_persists_the_exact_bundle_and_blobs_before_the_evidence(
         project_root=project_tmp,
         max_source_bytes=1_000_000,
         clock=lambda: NOW,
+        model_text_reader=clear_reader(),
     )
     # Test-only wiring: the composed runtime's coordinator gains the stage.
     runtime._requirements.coordinator._auto_references = stage
+    coordinator = runtime._requirements.coordinator
+    coordinator._planner = _ServedPlanner(coordinator._planner)
     try:
         submitted = runtime.submit(
             correction_request,

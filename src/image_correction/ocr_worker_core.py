@@ -121,7 +121,9 @@ def prepare_device(config: dict[str, Any]) -> dict[str, Any]:
     import torch
 
     # C ``int`` cap (``wait_limits.INT32_MAX``); this module imports no package code.
-    torch.set_num_threads(min(config["cpu_threads"], 2**31 - 1))
+    if not 1 <= config["cpu_threads"] <= 2**31 - 1:
+        raise WorkerFailure("invalid_config", "cpu_threads does not fit the native C int")
+    torch.set_num_threads(config["cpu_threads"])
     if config["device"] == "cpu":
         return {"device": "cpu", "cap_bytes": 0}
     gpu = config["gpu_id"]

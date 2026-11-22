@@ -182,7 +182,7 @@ def test_generation_call_has_candidate_and_references_but_no_source() -> None:
 
 
 def test_a_count_ledger_call_reads_counts() -> None:
-    prompt, ledger = count_ledger()
+    prompt, ledger = count_ledger(readings=None, tags=("en",))
     request = build_generation_verification_request(
         job_id=JOB_ID,
         candidate=generation_candidate(0, "red"),

@@ -157,9 +157,6 @@ def replan_resolved(fx: PlacementFixture, policy: str = "replan") -> ResolvedRun
     payload = dev_payload()
     payload["placement_planning"] = fx.proposal.placement_settings.model_dump(mode="python")
     payload["placement_semantic_guard"] = TEST_GUARD.model_dump(mode="python")
-    automatic = payload["correction"]["review"]["automatic_add"]
-    automatic["count_reading"] = "closed_grammar"
-    automatic["max_placement_context_bytes"] = None
     return resolve_runtime_settings(
         RuntimeSettings.model_validate(with_fallback(payload, policy)), ROOT
     )

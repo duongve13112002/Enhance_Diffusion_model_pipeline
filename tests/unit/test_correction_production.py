@@ -66,6 +66,7 @@ def test_production_composition_requires_injected_trusted_gateway_before_setup()
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             generation_pipeline=None,
+            requirement_planner=None,
             count_verification=None,
             merged_vlm=None,
             correction=SimpleNamespace(
@@ -338,6 +339,7 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             generation_pipeline=None,
+            requirement_planner=None,
             count_verification=None,
             merged_vlm=None,
             correction=SimpleNamespace(
@@ -358,7 +360,8 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
     resolved_settings = resolved
     store = object()
     runtime_settings = SimpleNamespace(config_sha256="c" * 64)
-    requirement_runtime = object()
+    # Test double of a RequirementAuditRuntime: no second reader (reviewed_second_reader off).
+    requirement_runtime = SimpleNamespace(second_reader=None)
     candidates = object()
     app = object()
     captured_app: dict[str, object] = {}
@@ -395,6 +398,7 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
                 "requirement_runtime": requirement_runtime,
                 "candidates": candidates,
                 "settings": runtime_settings,
+                "transfer_reader_policy": None,
             }
 
     def capture_app(**kwargs):  # type: ignore[no-untyped-def]
@@ -478,6 +482,9 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
     assert executor["config"].prompt_projection == "sdxl_clip_v1"
     assert executor["credential_provider"] == ("credentials", images)
     assert executor["prompt_token_counter"] is counter
+    # T-INTEG-1106 (test-ui D2): the profile digest reaches the jobs app, so service-info reports
+    # it and the test UI's edit client does not refuse with ``server_profile_mismatch``.
+    assert captured_app["config_sha256"] == "c" * 64
     resolver = captured_app["review_resolver"]
     assert resolver("missing", "actor-1") is None  # type: ignore[operator]
     resolved_review = resolver("authorization-1", "actor-1")  # type: ignore[operator]
@@ -503,6 +510,7 @@ def test_managed_editor_project_route_is_refused_before_any_store_opens(
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             generation_pipeline=None,
+            requirement_planner=None,
             count_verification=None,
             merged_vlm=None,
             correction=SimpleNamespace(
@@ -831,6 +839,7 @@ def test_production_helpers_reject_unqualified_routes_and_absent_secrets(monkeyp
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             generation_pipeline=None,
+            requirement_planner=None,
             count_verification=None,
             merged_vlm=None,
             correction=SimpleNamespace(
@@ -847,6 +856,7 @@ def test_production_helpers_reject_unqualified_routes_and_absent_secrets(monkeyp
     enabled = SimpleNamespace(
         settings=SimpleNamespace(
             generation_pipeline=None,
+            requirement_planner=None,
             count_verification=None,
             merged_vlm=None,
             correction=SimpleNamespace(
@@ -997,7 +1007,8 @@ def _pre_review_budget_check(
 
     def capture_requirement(_resolved, **kwargs):
         captured.update(kwargs)
-        return object()
+        # Test double of a RequirementAuditRuntime: no second reader (reviewed_second_reader off).
+        return SimpleNamespace(second_reader=None)
 
     def capture_routes(_resolved, callbacks):
         if route_callbacks is not None:
@@ -1007,6 +1018,7 @@ def _pre_review_budget_check(
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             generation_pipeline=None,
+            requirement_planner=None,
             count_verification=None,
             merged_vlm=None if merged_mode is None else SimpleNamespace(mode=merged_mode),
             correction=SimpleNamespace(

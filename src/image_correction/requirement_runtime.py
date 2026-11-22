@@ -8,7 +8,7 @@ inside its conditional fallback transport.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import (
     AbstractAsyncContextManager,
     AbstractContextManager,
@@ -18,10 +18,13 @@ from contextlib import (
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Lock
-from typing import Any
+from typing import Any, cast
 
 from image_correction.audit_plan import AuditPlan
-from image_correction.audit_provider_clients import gemini_audit_context_factory
+from image_correction.audit_provider_clients import (
+    gemini_audit_context_factory,
+    gemini_reader_context_factory,
+)
 from image_correction.audit_reply_failure import audit_reply_capture_from_settings
 from image_correction.audit_service import QwenAuditService
 from image_correction.auto_reference_audit import qwen_inline_judge
@@ -29,13 +32,20 @@ from image_correction.auto_reference_client import (
     AutoReferenceKnowledgeClient,
     knowledge_bearer_authorization,
 )
-from image_correction.auto_reference_negation_judge import qwen_negation_judge
+from image_correction.auto_reference_negation_judge import (
+    NegationJudgeCallable,
+    qwen_negation_judge,
+)
 from image_correction.auto_reference_stage import AutoReferenceStage
 from image_correction.auto_reference_synthesis import qwen_placement_transport
 from image_correction.call_limits import ledger_ceiling
 from image_correction.claude_arm_manifest import load_arm_job_manifest
 from image_correction.claude_audit import claude_audit_context_factory
-from image_correction.claude_call_ledger import ClaudeCallLedger
+from image_correction.claude_call_ledger import (
+    ClaudeCallLedger,
+    StoreTransferWindowError,
+    store_transfer_window_check,
+)
 from image_correction.claude_client import ClaudeClientFactory, ClaudeStageClient
 from image_correction.claude_escalation import ClaudeEscalationController
 from image_correction.claude_merged_escalation import ClaudeMergedEscalation
@@ -46,18 +56,20 @@ from image_correction.claude_requirement_provider import (
 )
 from image_correction.claude_runtime import claude_stage_client_from_settings
 from image_correction.claude_settings import ArmLimits
-from image_correction.concept_retrieval_client import KnowledgeConceptClient
 from image_correction.config import (
+    ImageReaderSettings,
     PlacementPlanningSettings,
     PlacementSemanticGuardSettings,
     RequirementPlannerSettings,
     ResolvedRuntimeSettings,
+    ReviewedSecondReaderSettings,
     project_service_secret_loader,
 )
 from image_correction.contracts import require_supported_cloud_logical_calls
 from image_correction.correction_gate import CorrectionGateInvocation, RequirementAuditCoordinator
 from image_correction.count_removal import CountRemovalLimits
 from image_correction.editor_contracts import RewrittenIntent
+from image_correction.fold_order_check import MergedOrderCheck
 from image_correction.gemini_call_ledger import GeminiCallLedger
 from image_correction.gemini_flash_lite_planner import (
     GeminiClientFactory,
@@ -66,11 +78,9 @@ from image_correction.gemini_flash_lite_planner import (
     GeminiPlannerPosition,
 )
 from image_correction.gemini_requirement_provider import GeminiLedgerPlannerProvider
-from image_correction.merged_concept_source import KnowledgeConceptSource
-from image_correction.merged_vlm_contract import MergedVlmLimits
+from image_correction.language_fields import verify_authority_entries
 from image_correction.merged_vlm_edit import MergedEditPlanner
 from image_correction.merged_vlm_service import (
-    MergedConceptSource,
     MergedEscalationRoute,
     MergedPlanningLimits,
     MergedTarget,
@@ -78,10 +88,9 @@ from image_correction.merged_vlm_service import (
     MergedVlmTransport,
     QwenMergedTransport,
 )
+from image_correction.model_text_reader import ModelTextReader, ModelTextReadingError
 from image_correction.observation_audit import (
-    EMPTY_SEMANTIC_VETOES,
     PlacementLimits,
-    SemanticVetoTable,
 )
 from image_correction.outbound_tls import resolve_ca_bundle
 from image_correction.planner_failure_capture import planner_failure_capture_from_settings
@@ -100,7 +109,15 @@ from image_correction.qwen_client import (
 )
 from image_correction.qwen_requirement_provider import QwenRequirementPlannerProvider
 from image_correction.qwen_service import QwenSupervisorPool
+from image_correction.reader_judges import (
+    ReaderIdentity,
+    planner_identities,
+    reader_identity_record,
+    reader_judge,
+    require_reader_independence,
+)
 from image_correction.reference_judge_providers import gemini_reference_judge_from_settings
+from image_correction.references import StoreReaderPolicy
 from image_correction.region_replan import RegionReplanHook
 from image_correction.requirement_ledger import LOCAL_PLANNER_PROVIDER_ID
 from image_correction.requirement_planner import (
@@ -114,6 +131,8 @@ from image_correction.resources import run_non_abandonable_thread
 from image_correction.secrets import SecretLoader
 from image_correction.vlm_prompts import VlmPromptRenderer
 from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, PROVIDER_LOCAL
+from image_correction.vlm_runtime import VlmStageRole
+from image_correction.vlm_selection import STAGE_TO_ROLE
 
 ClientContextFactory = Callable[[], AbstractContextManager[QwenClient]]
 AsyncClientContextFactory = Callable[
@@ -131,11 +150,20 @@ class RequirementAuditRuntime:
     auditor: QwenAuditService
     gemini_call_ledger: GeminiCallLedger
     claude_call_ledger: ClaudeCallLedger | None = field(repr=False, default=None)
-    # R3-MERGED-VLM (mode on): the one merged service and the concept source (the knowledge client
-    # built from ``merged_vlm.concepts``, or an injected one), shared with the generation stages
-    # so both use one planner-stage lease and one concept source.
+    # The merged intent service shares the configured planner-stage lease with generation.
     merged_service: MergedVlmService | None = field(repr=False, default=None)
-    merged_concept_source: MergedConceptSource | None = field(repr=False, default=None)
+    # T-LANG-MODEL-FIRST: the operator paths' second reader (reviewed fork, relation envelope). It
+    # leases the profile's configured VLM client, the same one the keyword negation judge leases;
+    # None unless ``language_fields.reviewed_second_reader.mode`` is ``judge``.
+    second_reader: NegationJudgeCallable | None = field(repr=False, default=None)
+    # Decision 589, reader 2 of a model-stated image number: the judge of the profile's
+    # ``language_fields.image_reader.role``; None unless ``image_reader.mode`` is ``judge``.
+    image_reader: NegationJudgeCallable | None = field(repr=False, default=None)
+    model_text_reader: ModelTextReader | None = field(repr=False, default=None)
+    # The evidence of each reader (``reader_judges.reader_identity_record``: provider, model, the
+    # relation to the planner chain, ``same_model``); None while that reader is off.
+    second_reader_identity: dict[str, Any] | None = field(repr=False, default=None)
+    image_reader_identity: dict[str, Any] | None = field(repr=False, default=None)
     _managed_clients: ManagedQwenClientPool | None = field(repr=False, default=None)
     _async_managed_clients: AsyncManagedQwenClientPool | None = field(repr=False, default=None)
     _closed: bool = field(init=False, repr=False, default=False)
@@ -227,7 +255,6 @@ def requirement_audit_runtime_from_settings(
     secret_loader: SecretLoader | None = None,
     pre_review_check: Callable[[AuditPlan, CorrectionGateInvocation], bool | str] | None = None,
     auto_reference_client_factory: Callable[[], AutoReferenceKnowledgeClient] | None = None,
-    merged_concept_source: MergedConceptSource | None = None,
     merged_target: MergedTarget | None = None,
     merged_transport: MergedVlmTransport | None = None,
     region_replan: RegionReplanHook | None = None,
@@ -240,12 +267,9 @@ def requirement_audit_runtime_from_settings(
     callers omit it: a managed profile owns an inert supervisor pool, while an
     external profile opens one configured HTTPS client per leased request.
 
-    ``merged_vlm.mode: on`` replaces the planner call by one merged call (R3-MERGED-VLM): it
-    needs the edit prompt target and a concept source, and is refused without them (no empty
-    source, no silent ``off``). Production composes the knowledge-service source from
-    ``merged_vlm.concepts`` (the key is read per retrieval, never at construction); a supplied
-    ``merged_concept_source`` is a test or embedding seam. ``merged_transport`` is a test seam;
-    production leases the planner-stage Qwen client.
+    ``merged_vlm.mode: on`` replaces the planner call by one merged intent call before reference
+    retrieval. The edit prompt target is required. ``merged_transport`` is a test seam;
+    production leases the configured planner-stage Qwen client.
     """
 
     if not isinstance(resolved, ResolvedRuntimeSettings):
@@ -259,12 +283,8 @@ def requirement_audit_runtime_from_settings(
     if not planner_settings.enabled:
         raise ValueError("requirement planning is disabled")
     merged_on = settings.merged_vlm is not None and settings.merged_vlm.mode == "on"
-    if merged_on and merged_concept_source is None:
-        merged_concept_source = merged_concept_source_from_settings(resolved)
     if merged_on:
-        require_merged_inputs(
-            planner_settings.chain_kinds, merged_concept_source, merged_target, "edit"
-        )
+        require_merged_inputs(planner_settings.chain_kinds, merged_target, "edit")
     # Decision 322: the planner fallback executes one reserved logical call, so a larger
     # configured count is refused before any effect (one-shot runs skip the correction service).
     if settings.correction is not None:
@@ -370,7 +390,10 @@ def requirement_audit_runtime_from_settings(
         primary_repair_attempts = 0
         fallback = gemini_provider
     fallback_enabled = fallback is not None
+    transfer_window_check = store_transfer_window_check(resolved)
     if claude_settings is not None and claude_settings.enabled:
+        if transfer_window_check is not None:
+            transfer_window_check()
         claude_ledger = ClaudeCallLedger(resolved.project_paths, claude_settings.ledger)
         claude_client = claude_stage_client_from_settings(
             resolved,
@@ -391,6 +414,20 @@ def requirement_audit_runtime_from_settings(
                     claude_client, claude_ledger, allow_cloud=settings.policy.allow_cloud
                 )
             )
+    # T-FOLD-RISKS (decision 562): ``off`` composes no second key at all (flag-only fold).
+    fold_check = planner_settings.edit_fold_check
+    language_fields = planner_settings.language_fields
+    # T-LANG-MODEL-FIRST: a listed identity is proven by its pinned report before anything starts;
+    # a stale or substituted report refuses the profile. The stage and the reviewed fork read the
+    # same list from the settings they already hold.
+    verify_authority_entries(
+        [
+            (item.provider_id, item.model, item.report_path, item.report_sha256)
+            for item in language_fields.authority
+        ],
+        resolved.project_paths,
+    )
+    order_check_timeout = fold_check.timeout_seconds if fold_check.mode == "cross_check" else None
     planner = RequirementPlannerService(
         primary=primary,
         fallback=fallback,
@@ -401,9 +438,6 @@ def requirement_audit_runtime_from_settings(
         cleanup_timeout_seconds=planner_settings.cleanup_timeout_seconds,
         max_response_bytes=planner_settings.max_response_bytes,
         include_source_image=planner_settings.include_source_image,
-        max_atomic_excerpt_units=planner_settings.max_atomic_excerpt_units,
-        min_blocking_uncovered_run_units=planner_settings.min_blocking_uncovered_run_units,
-        max_uncovered_unit_fraction=planner_settings.max_uncovered_unit_fraction,
         escalation=planner_escalation,
         primary_repair_attempts=primary_repair_attempts,
         # Protocol-bound floor: without a local member the value is never read.
@@ -412,12 +446,17 @@ def requirement_audit_runtime_from_settings(
         failure_capture=planner_failure_capture_from_settings(
             resolved.project_paths, planner_settings, resolved.settings.capture_neighbours()
         ),
+        order_check_timeout_seconds=order_check_timeout,
+        language_fields_mode=language_fields.mode,
+        language_fields_max_quote_characters=(
+            language_fields.max_quote_characters if language_fields.mode == "required" else None
+        ),
     )
     merged_step: MergedEditPlanner | None = None
     merged_service: MergedVlmService | None = None
     if merged_on:
         assert settings.merged_vlm is not None
-        assert merged_concept_source is not None and merged_target is not None
+        assert merged_target is not None
         merged_service = MergedVlmService(
             transport=merged_transport
             or QwenMergedTransport(
@@ -436,10 +475,14 @@ def requirement_audit_runtime_from_settings(
                 resolved, claude_client=claude_client, claude_ledger=claude_ledger
             )
             or _merged_gemini_route(resolved, client_factory=gemini_vlm_client_factory),
+            order_check=(
+                None
+                if order_check_timeout is None
+                else MergedOrderCheck(provider=qwen, timeout_seconds=order_check_timeout)
+            ),
         )
         merged_step = MergedEditPlanner(
             service=merged_service,
-            concepts=merged_concept_source,
             target=merged_target,
             leak_min_span_bytes=settings.merged_vlm.reference_leak_min_span_bytes,
             candidate_check=settings.merged_vlm.candidate_check,
@@ -490,18 +533,113 @@ def requirement_audit_runtime_from_settings(
                 settings.placement_planning,
                 settings.placement_semantic_guard,
                 ordinal_requests=_ordinal_requests_enabled(resolved),
-                count_reading=_count_reading_enabled(resolved),
-                max_context_bytes=_placement_context_bytes(resolved),
+                automatic=_automatic_add_on(resolved),
                 planning_budget_seconds=_placement_budget_seconds(resolved),
             )
         ),
         editor_placed=editor_placed,
         count_removal=_count_removal_limits(resolved),
     )
+    language_fields_block = planner_settings.language_fields
+    second_reader: NegationJudgeCallable | None = None
+    image_reader: NegationJudgeCallable | None = None
+    second_reader_identity: dict[str, Any] | None = None
+    image_reader_identity: dict[str, Any] | None = None
+    model_text_reader: ModelTextReader | None = None
+    if (
+        language_fields_block.reviewed_second_reader.mode == "judge"
+        or language_fields_block.image_reader.mode == "judge"
+        or language_fields_block.model_text_reader.mode == "judge"
+    ):
+        # Decision 589: the readers' models come from the profile. The planner's identities come
+        # from the same configured chain, so the relation is derived, never assumed.
+        local_identity = ReaderIdentity(PROVIDER_LOCAL, _qwen_descriptor(resolved).model_id)
+        claude_identity = (
+            ReaderIdentity(PROVIDER_CLAUDE, claude_settings.model_id)
+            if claude_settings is not None and claude_settings.enabled
+            else None
+        )
+        gemini_block_settings = settings.gemini_vlm
+        gemini_identity = (
+            ReaderIdentity(PROVIDER_GEMINI, gemini_block_settings.model)
+            if gemini_block_settings is not None and gemini_block_settings.enabled
+            else None
+        )
+        planners = planner_identities(
+            chain, local=local_identity, claude=claude_identity, gemini=gemini_identity
+        )
+        reader_stages = reader_stage_clients(
+            resolved,
+            planner_context=client_context,
+            managed_clients=managed_clients,
+            context_injected=qwen_client_context is not None,
+        )
+        if audit_provider == PROVIDER_LOCAL:
+            reader_stages["audit"] = ReaderStageClient(
+                PROVIDER_LOCAL, local_identity.model_id, audit_client_context
+            )
+        # A cloud reader is chosen by its own ``provider_id`` (not by the audit provider) and reads
+        # through a client of that provider's ``reader`` role or stage (its own ledger window,
+        # decision 589), so it is built only when a reader names it.
+        readers = (
+            language_fields_block.reviewed_second_reader,
+            language_fields_block.image_reader,
+            language_fields_block.model_text_reader,
+        )
+        wanted = {reader.provider_id for reader in readers if reader.mode == "judge"}
+        cloud_readers: dict[str, ReaderStageClient] = {}
+        if PROVIDER_CLAUDE in wanted:
+            if claude_ledger is None or claude_settings is None:
+                raise ValueError("a Claude reader requires the enabled claude block")
+            cloud_readers[PROVIDER_CLAUDE] = ReaderStageClient(
+                PROVIDER_CLAUDE,
+                claude_settings.model_id,
+                claude_audit_context_factory(
+                    resolved,
+                    ledger=claude_ledger,
+                    client_factory=claude_client_factory,
+                    secret_loader=secret_loader,
+                    role="reader",
+                ),
+            )
+        if PROVIDER_GEMINI in wanted:
+            if gemini_block_settings is None:
+                raise ValueError("a Gemini reader requires the enabled gemini_vlm block")
+            cloud_readers[PROVIDER_GEMINI] = ReaderStageClient(
+                PROVIDER_GEMINI,
+                gemini_block_settings.model,
+                gemini_reader_context_factory(
+                    resolved, client_factory=gemini_vlm_client_factory, secret_loader=secret_loader
+                ),
+            )
+        second_reader, second_reader_identity = reader_from_settings(
+            "reviewed_second_reader",
+            language_fields_block.reviewed_second_reader,
+            stage_clients=reader_stages,
+            cloud_clients=cloud_readers,
+            planners=planners,
+            profile_allow_cloud=settings.policy.allow_cloud is True,
+        )
+        image_reader, image_reader_identity = reader_from_settings(
+            "image_reader",
+            language_fields_block.image_reader,
+            stage_clients=reader_stages,
+            cloud_clients=cloud_readers,
+            planners=planners,
+            profile_allow_cloud=settings.policy.allow_cloud is True,
+        )
+        model_text_reader = model_text_reader_from_clients(
+            language_fields_block.model_text_reader,
+            stage_clients=reader_stages,
+            cloud_clients=cloud_readers,
+            profile_allow_cloud=settings.policy.allow_cloud is True,
+            max_envelope_bytes=planner_settings.max_response_bytes,
+        )
     return RequirementAuditRuntime(
         coordinator=RequirementAuditCoordinator(
             planner=planner,
             auditor=auditor,
+            transfer_window_check=transfer_window_check,
             pre_review_check=pre_review_check,
             region_replan=region_replan,
             rewrite_fit_check=rewrite_fit_check,
@@ -514,57 +652,337 @@ def requirement_audit_runtime_from_settings(
                 placement_provider_id=audit_provider,
                 gemini_vlm_client_factory=gemini_vlm_client_factory,
                 secret_loader=secret_loader,
+                model_text_reader=model_text_reader,
             ),
             merged=merged_step,
             clarification_max_characters=_clarification_limit(resolved),
+            image_reader=image_reader,
+            image_reader_settings=language_fields_block.image_reader,
+            image_reader_identity=image_reader_identity,
         ),
         planner=planner,
         auditor=auditor,
         gemini_call_ledger=ledger,
         claude_call_ledger=claude_ledger,
         merged_service=merged_service,
-        merged_concept_source=merged_concept_source if merged_on else None,
+        second_reader=second_reader,
+        image_reader=image_reader,
+        model_text_reader=model_text_reader,
+        second_reader_identity=second_reader_identity,
+        image_reader_identity=image_reader_identity,
         _managed_clients=managed_clients,
         _async_managed_clients=async_managed_clients,
     )
 
 
-def merged_concept_source_from_settings(
-    resolved: ResolvedRuntimeSettings,
-) -> KnowledgeConceptSource:
-    """The product concept source of a ``merged_vlm.mode: on`` profile (inert until a retrieval).
+@dataclass(frozen=True, slots=True)
+class ReaderStageClient:
+    """One wired VLM stage a reader can read on: its provider id, model id and leased client."""
 
-    The credential and the CA bundle are resolved inside each retrieval, so assembly reads no
-    secret; a missing or unreadable one yields no concepts for that job (``client_unavailable``).
+    provider_id: str
+    model_id: str
+    context: Callable[[], AbstractContextManager[Any]]
+
+
+def reader_stage_clients(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    planner_context: Callable[[], AbstractContextManager[Any]],
+    managed_clients: ManagedQwenClientPool | None,
+    context_injected: bool,
+) -> dict[str, ReaderStageClient]:
+    """One local client per VLM stage the profile selects and this assembly can lease.
+
+    The model id is the stage's own descriptor (``vlm.roles`` -> ``vlm.providers``). A managed or
+    injected client serves the planner's connection only, so a stage on another connection has no
+    client here and is left out (a reader that names it is refused, never read on the planner's
+    model). An external deployment resolves each stage's own connection per call. The audit stage
+    is added by the caller because its provider can be a cloud one.
     """
 
-    merged = resolved.settings.merged_vlm
-    if merged is None or merged.concepts is None:
-        raise ValueError("merged_vlm.concepts is required for the knowledge concept source")
-    concepts = merged.concepts
+    selected = resolved.settings.vlm
+    if selected is None:
+        return {}
+    stages: dict[str, ReaderStageClient] = {}
+    planner_connection = selected.descriptor("planner").connection
+    shared_connection = managed_clients is not None or context_injected
+    for stage, role in STAGE_TO_ROLE.items():
+        provider = getattr(selected.roles, role)
+        if provider is None:
+            continue
+        descriptor = selected.providers[provider]
+        if shared_connection:
+            if descriptor.connection != planner_connection:
+                continue
+            context = (
+                managed_clients.lease_factory(cast(VlmStageRole, stage))
+                if managed_clients is not None
+                else planner_context
+            )
+        else:
+            context = _external_stage_context_factory(resolved, cast(VlmStageRole, stage))
+        stages[stage] = ReaderStageClient(PROVIDER_LOCAL, descriptor.model_id, context)
+    return stages
 
-    def configured_client() -> KnowledgeConceptClient:
-        secret = project_service_secret_loader(resolved).load(concepts.api_key_file)
-        return KnowledgeConceptClient(
-            concepts,
-            authorization=knowledge_bearer_authorization(secret),
-            ca_bundle=resolve_ca_bundle(
-                resolved.project_paths,
-                concepts.tls_ca_bundle_file,
-                forbidden_secret_root=resolved.service_credential_root,
+
+def _external_stage_context_factory(
+    resolved: ResolvedRuntimeSettings, stage: VlmStageRole
+) -> ClientContextFactory:
+    @contextmanager
+    def context() -> Iterator[QwenClient]:
+        with qwen_client_from_settings(resolved, stage=stage) as client:
+            yield client
+
+    return context
+
+
+def reader_from_settings(
+    name: str,
+    settings: ReviewedSecondReaderSettings | ImageReaderSettings,
+    *,
+    stage_clients: Mapping[str, ReaderStageClient],
+    cloud_clients: Mapping[str, ReaderStageClient],
+    planners: Sequence[ReaderIdentity],
+    profile_allow_cloud: bool,
+) -> tuple[NegationJudgeCallable | None, dict[str, Any] | None]:
+    """The judge and identity record of ``language_fields.<name>``, or ``(None, None)`` when off.
+
+    ``provider_id`` ``local`` reads on the VLM stage ``role`` of ``stage_clients`` (provider, model
+    and leased client); a cloud provider reads on its entry of ``cloud_clients`` (the ``reader``
+    role or stage client of that provider, its own ledger window) whatever ``role`` says. A provider
+    or role with no wired client is refused here rather than substituted, so a profile never
+    silently reads on another model. The reader's relation to the planner chain is derived from the
+    configured identities (decision 528): ``require_different_model`` refuses a ``same_model``
+    reader, else the record states it (``same_model`` is always visible in the evidence).
+    """
+
+    stage = reader_stage_from_settings(
+        name, settings, stage_clients=stage_clients, cloud_clients=cloud_clients
+    )
+    if stage is None:
+        return None, None
+    identity = ReaderIdentity(stage.provider_id, stage.model_id)
+    relation = require_reader_independence(
+        name, identity, planners, require_different_model=settings.require_different_model
+    )
+    judge = reader_judge(stage.provider_id, stage.context, profile_allow_cloud=profile_allow_cloud)
+    return judge, reader_identity_record(
+        identity, relation, require_different_model=settings.require_different_model
+    )
+
+
+def reader_stage_from_settings(
+    name: str,
+    settings: ReviewedSecondReaderSettings | ImageReaderSettings,
+    *,
+    stage_clients: Mapping[str, ReaderStageClient],
+    cloud_clients: Mapping[str, ReaderStageClient],
+) -> ReaderStageClient | None:
+    """Shared reader selection; actual-writer relation is checked when model text is read."""
+    if settings.mode == "off":
+        return None
+    if settings.provider_id == PROVIDER_LOCAL:
+        stage = stage_clients.get(settings.role)
+    else:
+        stage = cloud_clients.get(settings.provider_id)
+    if stage is None:
+        raise ValueError(
+            f"language_fields.{name} ({settings.provider_id}, role {settings.role}) "
+            "has no wired client"
+        )
+    if stage.provider_id != settings.provider_id:
+        raise ValueError(f"language_fields.{name} wired provider differs from its explicit policy")
+    return stage
+
+
+def model_text_reader_from_clients(
+    settings: ImageReaderSettings,
+    *,
+    stage_clients: Mapping[str, ReaderStageClient],
+    cloud_clients: Mapping[str, ReaderStageClient],
+    profile_allow_cloud: bool,
+    max_envelope_bytes: int,
+) -> ModelTextReader | None:
+    stage = reader_stage_from_settings(
+        "model_text_reader", settings, stage_clients=stage_clients, cloud_clients=cloud_clients
+    )
+    if stage is None:
+        return None
+    return ModelTextReader(
+        settings,
+        ReaderIdentity(stage.provider_id, stage.model_id),
+        reader_judge(stage.provider_id, stage.context, profile_allow_cloud=profile_allow_cloud),
+        max_envelope_bytes,
+    )
+
+
+def configured_model_text_reader(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    managed_clients: ManagedQwenClientPool | None,
+    claude_client_factory: Any = None,
+    gemini_client_factory: Any = None,
+    secret_loader: SecretLoader | None = None,
+) -> ModelTextReader | None:
+    """Compose the same reader factory for a standalone enhancer, without opening a client."""
+    planner = resolved.settings.requirement_planner
+    if planner is None:
+        return None
+    settings = planner.language_fields.model_text_reader
+    return _configured_text_reader(
+        resolved,
+        settings,
+        max_envelope_bytes=planner.max_response_bytes,
+        managed_clients=managed_clients,
+        claude_client_factory=claude_client_factory,
+        gemini_client_factory=gemini_client_factory,
+        secret_loader=secret_loader,
+    )
+
+
+def configured_store_transfer_policy(
+    resolved: ResolvedRuntimeSettings, *, index: bool
+) -> StoreReaderPolicy | None:
+    """Resolve expected store authority from the active profile without constructing a client."""
+    from image_correction.reader_judges import configured_reader_identity
+
+    if index:
+        knowledge = resolved.settings.knowledge
+        if knowledge is None:
+            return None
+        block = knowledge.index.transfer_reader
+        settings = ImageReaderSettings.model_validate(
+            block.model_dump(exclude={"max_envelope_bytes"})
+        )
+        envelope = block.max_envelope_bytes
+    else:
+        planner = resolved.settings.requirement_planner
+        if planner is None:
+            return None
+        settings = planner.language_fields.model_text_reader
+        envelope = planner.max_response_bytes
+    if settings.mode != "judge":
+        return None
+    identity = configured_reader_identity(resolved, settings)
+    return ModelTextReader(settings, identity, None, envelope).store_policy(
+        allow_cloud=resolved.settings.policy.allow_cloud is True
+    )
+
+
+def configured_store_transfer_reader(resolved: ResolvedRuntimeSettings) -> ModelTextReader:
+    knowledge = resolved.settings.knowledge
+    if knowledge is None:
+        raise ValueError("store_transfer_reader_missing")
+    block = knowledge.index.transfer_reader
+    settings = ImageReaderSettings.model_validate(block.model_dump(exclude={"max_envelope_bytes"}))
+    if settings.mode == "judge" and settings.provider_id == PROVIDER_LOCAL:
+        from image_correction.reader_judges import configured_reader_identity
+        from image_correction.vlm_selection import role_settings
+
+        stage = cast(VlmStageRole, settings.role)
+
+        @contextmanager
+        def store_client() -> Iterator[QwenClient]:
+            selected = role_settings(resolved, stage)
+            if selected.settings.require_vision().deployment_mode == "managed_local":
+                pool = managed_qwen_client_pool_from_settings(resolved, stage=stage)
+                try:
+                    with pool.lease_factory(stage)() as client:
+                        yield client
+                finally:
+                    pool.stop()
+            else:
+                with qwen_client_from_settings(resolved, stage=stage) as client:
+                    yield client
+
+        return ModelTextReader(
+            settings,
+            configured_reader_identity(resolved, settings),
+            reader_judge(
+                settings.provider_id,
+                store_client,
+                profile_allow_cloud=resolved.settings.policy.allow_cloud is True,
+            ),
+            block.max_envelope_bytes,
+        )
+    reader = _configured_text_reader(
+        resolved,
+        settings,
+        max_envelope_bytes=block.max_envelope_bytes,
+        managed_clients=None,
+        initialize_transfer_window=True,
+    )
+    if reader is None:
+        raise ValueError("store_transfer_reader_off")
+    return reader
+
+
+def _configured_text_reader(
+    resolved: ResolvedRuntimeSettings,
+    settings: ImageReaderSettings,
+    *,
+    max_envelope_bytes: int,
+    managed_clients: ManagedQwenClientPool | None,
+    claude_client_factory: Any = None,
+    gemini_client_factory: Any = None,
+    secret_loader: SecretLoader | None = None,
+    initialize_transfer_window: bool = False,
+) -> ModelTextReader | None:
+    if settings.mode == "off":
+        return None
+    stages = reader_stage_clients(
+        resolved,
+        planner_context=_external_stage_context_factory(resolved, "planner"),
+        managed_clients=managed_clients,
+        context_injected=False,
+    )
+    cloud: dict[str, ReaderStageClient] = {}
+    if settings.provider_id == PROVIDER_CLAUDE:
+        block = resolved.settings.claude
+        if block is None or not block.enabled:
+            raise ValueError("a model text Claude reader requires its enabled block")
+        window_check = store_transfer_window_check(resolved)
+        try:
+            if window_check is not None and not initialize_transfer_window:
+                window_check()
+            ledger = ClaudeCallLedger(resolved.project_paths, block.ledger)
+            if window_check is not None and initialize_transfer_window:
+                window_check()
+        except StoreTransferWindowError as error:
+            raise ModelTextReadingError(error.code) from error
+        cloud[PROVIDER_CLAUDE] = ReaderStageClient(
+            PROVIDER_CLAUDE,
+            block.model_id,
+            claude_audit_context_factory(
+                resolved,
+                ledger=ledger,
+                client_factory=claude_client_factory,
+                secret_loader=secret_loader,
+                role="reader",
             ),
         )
-
-    return KnowledgeConceptSource(
-        configured_client,
-        MergedVlmLimits.from_settings(merged),
-        deadline_seconds=concepts.retrieval_seconds,
+    if settings.provider_id == PROVIDER_GEMINI:
+        gemini_block = resolved.settings.gemini_vlm
+        if gemini_block is None or not gemini_block.enabled:
+            raise ValueError("a model text Gemini reader requires its enabled block")
+        cloud[PROVIDER_GEMINI] = ReaderStageClient(
+            PROVIDER_GEMINI,
+            gemini_block.model,
+            gemini_reader_context_factory(
+                resolved, client_factory=gemini_client_factory, secret_loader=secret_loader
+            ),
+        )
+    return model_text_reader_from_clients(
+        settings,
+        stage_clients=stages,
+        cloud_clients=cloud,
+        profile_allow_cloud=resolved.settings.policy.allow_cloud is True,
+        max_envelope_bytes=max_envelope_bytes,
     )
 
 
 def require_merged_inputs(
     chain: tuple[str, ...],
-    source: MergedConceptSource | None,
     target: MergedTarget | None,
     path: str,
 ) -> None:
@@ -572,15 +990,9 @@ def require_merged_inputs(
 
     The merged call replaces the planner chain, so any other chain member would be a setting that
     is silently ignored; the cloud step is the ``merged_vlm`` escalation role, not a chain
-    member. There is no empty concept
-    source and no silent fallback to ``off``.
+    member. Reference retrieval follows the configured model's intent reading.
     """
 
-    if source is None:
-        raise ValueError(
-            f"merged_vlm.mode on needs a concept source on the {path} path "
-            "(merged_vlm.concepts); there is no empty-source fallback"
-        )
     if target is None:
         raise ValueError(
             f"merged_vlm.mode on needs the {path} prompt target (family and prompt token budget)"
@@ -590,19 +1002,6 @@ def require_merged_inputs(
             "merged_vlm.mode on replaces the planner chain: it must be exactly local_vlm "
             "(the cloud step is the claude.escalation.roles.merged_vlm role, not a chain member)"
         )
-
-
-def semantic_vetoes_from_settings(
-    guard: PlacementSemanticGuardSettings | None,
-) -> SemanticVetoTable:
-    """Map the validated veto table; an absent guard adds no veto (it can only add)."""
-
-    if guard is None:
-        return EMPTY_SEMANTIC_VETOES
-    return SemanticVetoTable(
-        hypernyms=tuple((item.term, item.covers) for item in guard.veto_hypernyms),
-        synonyms=guard.veto_synonyms,
-    )
 
 
 def auto_reference_stage_from_settings(
@@ -615,6 +1014,7 @@ def auto_reference_stage_from_settings(
     placement_provider_id: str = PROVIDER_LOCAL,
     gemini_vlm_client_factory: Any | None = None,
     secret_loader: SecretLoader | None = None,
+    model_text_reader: ModelTextReader | None = None,
 ) -> AutoReferenceStage | None:
     """Compose the R3-A3 stage when ``correction.references.mode`` is ``auto``.
 
@@ -689,7 +1089,9 @@ def auto_reference_stage_from_settings(
             else None
         ),
         cloud_judge=cloud_judge,
+        model_text_reader=model_text_reader,
         project_root=resolved.project_paths.root,
+        placement_writer_provider_id=placement_provider_id,
         max_source_bytes=resolved.settings.require_vision().max_image_bytes,
         placement_limits=placement_limits,
         placement_transport=(
@@ -742,28 +1144,18 @@ def _editor_placed_enabled(resolved: ResolvedRuntimeSettings) -> bool:
     return correction is not None and correction.editor_placed_mode
 
 
-def _count_reading_enabled(resolved: ResolvedRuntimeSettings) -> bool:
-    """Whether the enabled automatic ADD profile reads counts in any language (282d)."""
+def _automatic_add_on(resolved: ResolvedRuntimeSettings) -> bool:
+    """Whether the profile enables automatic ADD: several kinds and calls per plan."""
 
     correction = resolved.settings.correction
     automatic = None if correction is None else correction.review.automatic_add
-    return automatic is not None and automatic.enabled and automatic.count_reading == "vlm_reading"
-
-
-def _placement_context_bytes(resolved: ResolvedRuntimeSettings) -> int | None:
-    """The D6 context byte bound of the enabled count-reading automatic ADD profile."""
-
-    if not _count_reading_enabled(resolved):
-        return None
-    correction = resolved.settings.correction
-    assert correction is not None and correction.review.automatic_add is not None
-    return correction.review.automatic_add.max_placement_context_bytes
+    return automatic is not None and automatic.enabled
 
 
 def _placement_budget_seconds(resolved: ResolvedRuntimeSettings) -> float | None:
-    """Q4: the planning stage timeout that bounds the placement calls of a count reading."""
+    """Q4: the planning stage timeout that bounds the placement calls of an automatic plan."""
 
-    if not _count_reading_enabled(resolved):
+    if not _automatic_add_on(resolved):
         return None
     correction = resolved.settings.correction
     assert correction is not None
@@ -775,8 +1167,7 @@ def placement_limits_from_settings(
     semantic_guard: PlacementSemanticGuardSettings | None = None,
     *,
     ordinal_requests: bool = False,
-    count_reading: bool = False,
-    max_context_bytes: int | None = None,
+    automatic: bool = False,
     planning_budget_seconds: float | None = None,
 ) -> PlacementLimits | None:
     """Map validated placement settings; absent or disabled keeps added objects in review.
@@ -784,19 +1175,17 @@ def placement_limits_from_settings(
     The runtime composition always passes the configured ``placement_semantic_guard``;
     omitting it equals a profile without that section (no extra veto). ``ordinal_requests``
     is the automatic ADD planner's switch (``automatic_add.ordinal_requests``) only, and so
-    is ``count_reading`` (``automatic_add.count_reading: vlm_reading``) with its D6
-    ``max_context_bytes`` (``automatic_add.max_placement_context_bytes``) and its Q4
-    ``planning_budget_seconds`` (``correction.service.planning_timeout_seconds``).
+    is ``automatic`` with its Q4 ``planning_budget_seconds``
+    (``correction.service.planning_timeout_seconds``).
     """
 
     if settings is None or not settings.enabled:
         return None
     return PlacementLimits(
-        semantic_vetoes=semantic_vetoes_from_settings(semantic_guard),
         ordinal_requests=ordinal_requests,
-        count_reading=count_reading,
-        max_context_bytes=max_context_bytes,
+        automatic=automatic,
         planning_budget_seconds=planning_budget_seconds,
+        max_placement_context_bytes=settings.max_placement_context_bytes,
         max_placements_per_audit=settings.max_placements_per_audit,
         min_box_area_fraction=settings.min_box_area_fraction,
         max_box_area_fraction=settings.max_box_area_fraction,
@@ -891,6 +1280,9 @@ def _qwen_descriptor(resolved: ResolvedRuntimeSettings) -> PlannerProviderDescri
             runtime_revision=descriptor.runtime_revision,
             deployment_mode=PlannerDeploymentMode.MANAGED_LOCAL,
             production_eligible=True,
+            structured_repair=False,
+            cloud_first=False,
+            local_runtime=True,
         )
     return PlannerProviderDescriptor(
         provider_id=LOCAL_PLANNER_PROVIDER_ID,
@@ -899,6 +1291,9 @@ def _qwen_descriptor(resolved: ResolvedRuntimeSettings) -> PlannerProviderDescri
         runtime_revision=descriptor.runtime_revision,
         deployment_mode=PlannerDeploymentMode.EXTERNAL,
         production_eligible=True,
+        structured_repair=False,
+        cloud_first=False,
+        local_runtime=True,
         # Planner evidence names the first endpoint; further replicas are identity-checked by
         # the client's dispatch (R3 S3) and agree with it on the served model.
         endpoint=vision.endpoints[0].url,
@@ -913,6 +1308,9 @@ def _gemini_descriptor(model_id: str) -> PlannerProviderDescriptor:
         model_id=model_id,
         deployment_mode=PlannerDeploymentMode.CLOUD_HOSTED,
         production_eligible=True,
+        structured_repair=True,
+        cloud_first=True,
+        local_runtime=False,
         credential_ref="gemini-api-key",
     )
 

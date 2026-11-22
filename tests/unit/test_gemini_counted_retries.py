@@ -26,6 +26,7 @@ def make_ledger(root: Path, name: str, *, editor_limit: int) -> GeminiCallLedger
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=editor_limit,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
 
 
@@ -118,6 +119,7 @@ def test_the_retired_transport_attempt_switch_is_refused_by_name() -> None:
     with pytest.raises(ValidationError, match="max_safe_transport_attempts is retired"):
         CorrectionCloudBudgetSettings.model_validate(
             {
+                "reference_manifest_required": False,
                 "max_planner_logical_calls": 1,
                 "max_editor_logical_calls": 1,
                 "max_safe_transport_attempts": 1,

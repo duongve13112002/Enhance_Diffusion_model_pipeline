@@ -420,11 +420,11 @@ class QwenAuditService:
             raise ValueError("placement planning requires the observation-first protocol")
         if (
             placement is not None
-            and placement.count_reading
+            and placement.automatic
             and (placement.planning_budget_seconds is None)
         ):
             # Q4: several placement calls must be bounded by the configured planning budget.
-            raise ValueError("count-reading placement requires a planning budget")
+            raise ValueError("automatic placement requires a planning budget")
         self._provider_id = provider_id
         self._configured_model_id = configured_model_id
         self._failure_capture = failure_capture
@@ -510,7 +510,7 @@ class QwenAuditService:
                         prompt=prompt,
                         images=invocation.images,
                         owner_run_id=request_id,
-                        validator=lambda payload: AuditPlan.validate_payload(
+                        validator=lambda payload: AuditPlan.validate_model_reply(
                             payload,
                             context=context,
                         ),
@@ -975,10 +975,10 @@ class QwenAuditService:
         """Spend the placement calls of the plan, each with at most the configured repair.
 
         Only ``review_required`` requests reach the calls; their accepted replies become a
-        frozen, non-executable proposal. Every other policy routes to review. The closed
-        grammar spends one call; a ``count_reading`` plan spends the calls of its
-        ``PlacementSession`` (kinds batched by context, D4 chunks), each admitted only while
-        its worst case fits the planning budget.
+        frozen, non-executable proposal. Every other policy routes to review. A human F4 plan
+        spends one call; an automatic plan spends the calls of its ``PlacementSession`` (kinds
+        batched by context, D4 chunks), each admitted only while its worst case fits the
+        planning budget.
 
         ``extra_call_budget`` is the optional calls left for repairs (``None``: unlimited, still
         counted); a re-plan (decision 287a) also passes ``budget_seconds`` (planning budget
@@ -1082,11 +1082,11 @@ class QwenAuditService:
         outcome = session.outcome()
         evidence = None
         # Safety-bound admission: no partially resolved audit becomes a reviewable exact
-        # proposal, and no non-ADD operation inherits its acceptance. Only a count-reading
-        # plan carries more than one group (decision 282b), and then every group must pass;
-        # every call it spent left exactly one stored reply, in call order.
+        # proposal, and no non-ADD operation inherits its acceptance. Only an automatic plan
+        # carries more than one group (decision 282b), and then every group must pass; every
+        # call it spent left exactly one stored reply, in call order.
         if (
-            (len(plan.groups) == 1 or limits.count_reading)
+            (len(plan.groups) == 1 or limits.automatic)
             and not outcome.failures
             and len(outcome.accepted()) == len(plan.groups)
             and len(reply_payloads) == session.calls

@@ -69,9 +69,6 @@ IMPLEMENTATION_SOURCES = (
     "src/image_correction/requirement_ledger.py",
     "src/image_correction/observation_audit.py",
     "src/image_correction/observation_verify.py",
-    "src/image_correction/count_claims.py",
-    "src/image_correction/count_numerals.py",
-    "src/image_correction/language_tables.py",
     "src/image_correction/count_observation.py",
     "src/image_correction/add_counts.py",
     "src/image_correction/production_prompt_formats.py",
@@ -362,9 +359,7 @@ def _load_context(args: argparse.Namespace, root: Path) -> _RunContext:
             )
         )
         invocation = case_planning_invocation(case, source)
-        structured = structured_case_ledger(
-            invocation, max_atomic_excerpt_units=planner.max_atomic_excerpt_units
-        )
+        structured = structured_case_ledger(invocation)
         inputs.append(_CaseInputs(case, source, candidate, invocation, structured))
     plan = plan_diagnostic(
         cases,
@@ -417,9 +412,6 @@ def _plan_document(
             request, _ = planner_stage(
                 item.invocation,
                 include_source_image=context.planner.include_source_image,
-                max_atomic_excerpt_units=context.planner.max_atomic_excerpt_units,
-                min_blocking_uncovered_run_units=context.planner.min_blocking_uncovered_run_units,
-                max_uncovered_unit_fraction=context.planner.max_uncovered_unit_fraction,
             )
             entry["planner"] = {
                 "prompt_revision": request.prompt_revision,
@@ -496,22 +488,6 @@ def board_memory_used_mib() -> int | None:
         return int(output.strip().splitlines()[0])
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return None
-
-
-def _language_data_bindings(root: Path) -> dict[str, str]:
-    """Content digests of the language data files the hashed readers load (R-255).
-
-    Like a missing implementation source, a root without the data files records no binding.
-    """
-
-    from image_correction.language_tables import (
-        configure_language_data_root_if_present,
-        language_data_bindings,
-    )
-
-    if not configure_language_data_root_if_present(root):
-        return {}
-    return language_data_bindings(IMPLEMENTATION_SOURCES)
 
 
 def command_run(args: argparse.Namespace, root: Path) -> int:
@@ -612,12 +588,9 @@ def _run_live(
             "gpu_board_used_mib_before": board_memory_used_mib(),
         },
         "implementation": {
-            **{
-                path: _sha((root / path).read_bytes())
-                for path in IMPLEMENTATION_SOURCES
-                if (root / path).is_file()
-            },
-            **_language_data_bindings(root),
+            path: _sha((root / path).read_bytes())
+            for path in IMPLEMENTATION_SOURCES
+            if (root / path).is_file()
         },
     }
     started = time.monotonic()
@@ -836,9 +809,6 @@ def _run_case(
         request, validator_for = planner_stage(
             item.invocation,
             include_source_image=context.planner.include_source_image,
-            max_atomic_excerpt_units=context.planner.max_atomic_excerpt_units,
-            min_blocking_uncovered_run_units=context.planner.min_blocking_uncovered_run_units,
-            max_uncovered_unit_fraction=context.planner.max_uncovered_unit_fraction,
         )
         planner_results = run_arms("planner", request, validator_for)
         record["stages"]["planner"] = _summaries(root, planner_results)

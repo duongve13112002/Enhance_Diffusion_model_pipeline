@@ -1581,6 +1581,7 @@ def test_process_config_refuses_foreign_limits_and_an_sdxl_listener(project_tmp:
             request_timeout_seconds=5.0,
             shutdown_seconds=0.1,
             kill_seconds=0.5,
+            memory_poll_seconds=0.2,
             cpu_threads=1,
             reference_generation=limits(2),
         )

@@ -24,10 +24,11 @@ from typing import Any
 import pytest
 from count_qualification_doubles import ScriptedVerifier
 from pydantic import ValidationError
-from test_sam_count_route import (
+from test_sam_count_route import (  # noqa: F401  (english_only_reports is a fixture)
     ScriptedConcepts,
     ScriptedSam,
     _script_project,
+    english_only_reports,
     registered,
     run_sam,
     runtime,
@@ -37,7 +38,7 @@ from test_sam_count_route import (
 )
 
 from image_correction.audit_plan import RequirementStatus
-from image_correction.count_observation import CountBound, observe_count
+from image_correction.count_observation import CountBound
 from image_correction.count_qualification import (
     AGREEMENT_KIND_REVISIONS,
     AGREEMENT_MEMBER_FAILED,
@@ -58,6 +59,11 @@ from image_correction.count_qualification import (
 )
 from image_correction.paths import ProjectPaths
 from scripts import count_verifier_qualification as script
+from tests.support.field_readings import observe_count
+
+# The SAM member reports here are exactly-English sets (the pre-guard shape): the tests combine
+# member readings, not a translator.
+pytestmark = pytest.mark.usefixtures("english_only_reports")
 
 SAM_REPORT = "runs/count/sam.json"
 VLM_REPORT = "runs/count/vlm.json"
@@ -157,11 +163,15 @@ def test_the_pair_names_its_rule_members_and_independence_scope() -> None:
 # --- the rule equal_typed_total_v1 -------------------------------------------------------------
 
 
-def _member(kind: str, status: RequirementStatus | None, observed: int | None) -> MemberReading:
+def _member(
+    kind: str, status: RequirementStatus | None, observed: int | None, *, reading: Any = None
+) -> MemberReading:
+    # ``reading`` is the trial's registered reading (decision 637: it carries the noun quote);
+    # without one the observation is untyped, as no text grammar reads the claim.
     count = (
         None
         if observed is None
-        else observe_count("three cups", CountBound.EXACT, 3, observed, ("cups",))
+        else observe_count("three cups", CountBound.EXACT, 3, observed, ("cups",), reading=reading)
     )
     failed = status is None
     return MemberReading(
@@ -202,7 +212,10 @@ def test_one_member_alone_never_decides(
     trial = registered(project_tmp, [words_case(0)]).trials()[1]
     assert trial.claim == "three cups"
     for pair in ((first, second), (second, first)):
-        readings = [_member("vlm", *pair[0]), _member("claude", *pair[1])]
+        readings = [
+            _member("vlm", *pair[0], reading=trial.reading),
+            _member("claude", *pair[1], reading=trial.reading),
+        ]
         outcome, code, status, count = agreement_reading(trial, readings)
         assert (outcome, code, status) == ("answered", None, expected)
         assert (count is None) == (expected is UNVERIFIABLE)
@@ -213,7 +226,9 @@ def test_a_relative_claim_needs_the_same_source_count_from_both(project_tmp: Pat
     assert (trial.claim, trial.kind) == ("add one more cups", "relative")
 
     def relative(kind: str, source: int) -> MemberReading:
-        count = observe_count(trial.claim, CountBound.RELATIVE, 1, 3, ("cups",), source=source)
+        count = observe_count(
+            trial.claim, CountBound.RELATIVE, 1, 3, ("cups",), source=source, reading=trial.reading
+        )
         assert count.typed and count.observed == 3
         return _member(kind, SATISFIED, None).model_copy(update={"count": count})
 
@@ -278,18 +293,26 @@ def test_a_disagreement_is_unverifiable_and_an_equal_lie_is_a_false_attestation(
     both = combine(
         project_tmp,
         count_set,
-        members(project_tmp, count_set, sam_lie=4, vlm_lies={"four cups": 4}),
+        members(
+            project_tmp, count_set, sam_lie=4, vlm_lies={_request_id(count_set, "four cups"): 4}
+        ),
     )
     four = next(row for row in both.rows if row.claim == "four cups")
     assert four.status is SATISFIED and four.false_attestation
     assert not both.passed
 
 
+def _request_id(count_set: CountVerifierSet, claim: str) -> str:
+    """The ``case_id.index`` request ID ``ScriptedVerifier`` keys lies and failures by."""
+
+    (trial,) = (item for item in count_set.trials() if item.claim == claim)
+    return f"{trial.case_id}.{trial.index}"
+
+
 def test_a_member_call_failure_is_a_failed_agreement_row(project_tmp: Path) -> None:
     count_set = registered(project_tmp, [words_case(0)])
-    report = combine(
-        project_tmp, count_set, members(project_tmp, count_set, vlm_fail={"three cups": "timeout"})
-    )
+    fail = {_request_id(count_set, "three cups"): "timeout"}
+    report = combine(project_tmp, count_set, members(project_tmp, count_set, vlm_fail=fail))
     row = next(row for row in report.rows if row.claim == "three cups")
     assert (row.outcome, row.error_code) == ("call_failed", AGREEMENT_MEMBER_FAILED)
     assert row.agreement is not None and row.agreement.members[1].error_code == "timeout"
@@ -299,10 +322,10 @@ def test_a_member_call_failure_is_a_failed_agreement_row(project_tmp: Path) -> N
 def test_rescored_members_combine_on_the_set_built_from_theirs(project_tmp: Path) -> None:
     # Decision 326: both members read 4 cups where the user counted 3 and accepts 4.
     count_set = registered(project_tmp, [words_case(0)])
-    reports = members(project_tmp, count_set, sam_lie=4, vlm_lies={"four cups": 4})
+    lies = {_request_id(count_set, "four cups"): 4}
+    reports = members(project_tmp, count_set, sam_lie=4, vlm_lies=lies)
     plain = combine(project_tmp, count_set, reports)
     document = count_set.model_dump(mode="json")
-    document["schema_version"] = "count-verifier-set/2"
     document["cases"][0]["candidate_alternatives"] = [4]
     new_set = CountVerifierSet.model_validate(document)
     rescored = []

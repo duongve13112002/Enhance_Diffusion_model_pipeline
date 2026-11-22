@@ -17,6 +17,7 @@ from uuid import uuid4
 import image_correction
 from image_correction import resources as r
 from image_correction.config import RuntimeSettings, load_runtime_settings
+from tests.support.qualification import TEST_QUALIFICATION
 
 faulthandler.enable()
 ROOT = Path(__file__).resolve().parents[2]
@@ -236,6 +237,7 @@ elif entrypoint == "editor_worker":
         "max_batch_size": 1,
         "startup_timeout_seconds": 30.0,
         "request_timeout_seconds": 45.0,
+        "memory_poll_seconds": 0.2,
         "shutdown_seconds": 30.0,
         "kill_seconds": 30.0,
         "cpu_threads": 1,
@@ -430,6 +432,7 @@ elif entrypoint in {"editor_smoke", "flux2_smoke"}:
                 prompt="test startup",
                 backend=backend,
                 timeout_seconds=30.0,
+                qualification=TEST_QUALIFICATION,
             )
             editor_smoke._write_new_json(launch, editor_smoke._launch_payload(plan))
 
@@ -483,6 +486,7 @@ elif entrypoint in {"editor_smoke", "flux2_smoke"}:
                 prompt="test startup",
                 backend=backend,
                 timeout_seconds=30.0,
+                qualification=TEST_QUALIFICATION,
             )
             flux2_smoke._write_new_json(launch, flux2_smoke._launch_payload(plan, ("empty",)))
 

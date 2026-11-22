@@ -185,7 +185,6 @@ from image_correction.generation_request_images import (
     RequestImageError,
     canvas_document,
     is_user_reference,
-    landmark_mentioned,
     place_label_document,
     prepare_edit_source,
     select_canvas,
@@ -258,7 +257,7 @@ from image_correction.licence_provenance import (
     licence_entry,
     merge_licence,
 )
-from image_correction.likeness_block import LIKENESS_REFUSAL_CODE, matching_names
+from image_correction.likeness_block import LIKENESS_UNVERIFIED_CODE, likeness_refusal
 from image_correction.merged_vlm_generation import RECORD_KEY as MERGED_RECORD_KEY
 from image_correction.merged_vlm_generation import MergedGenerationPlan
 from image_correction.model_memory_pass import LABEL as MODEL_MEMORY_LABEL
@@ -312,6 +311,8 @@ CAP_VERIFICATION_TIMEOUT: Final = "verification_timeout"
 _CALLER_ENHANCED_MODES: Final = frozenset({"caller_supplied", "caller_or_vlm"})
 # Protocol-bound: bound of one reason code (the store's own pattern).
 _CODE = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
+# Protocol-bound: the job-record key of reader 2's image-number evidence (``ImageReadingEvidence``).
+IMAGE_READING_RECORD_KEY: Final = "image_reading"
 # Protocol-bound: the priority of a stage queued for a heavy slot (lower is admitted first).
 # The enhancer (a managed VLM that the generator cannot share a small GPU with) is admitted
 # before every queued stage and never waits behind a generation, which may hold the slot for
@@ -359,6 +360,21 @@ class StageFailureError(RuntimeError):
         self.code = code if _CODE.fullmatch(code) is not None else "stage_failed"
         # Payload-free diagnosis the stage wants kept with the failed job (for example the
         # planner attempt outcomes); stored under ``failure_evidence`` in the job record.
+        self.evidence = dict(evidence) if evidence else None
+
+
+class StageReviewError(RuntimeError):
+    """A stage stopped the job for review before any candidate exists (decision 590, 3A).
+
+    ``code`` becomes the reason code of a ``needs_review`` job: nothing is generated, the request
+    waits for a person. No cap or deadline is added here; the job simply ends in that state.
+    """
+
+    def __init__(self, code: str, evidence: Mapping[str, Any] | None = None) -> None:
+        super().__init__(code)
+        self.code = code if _CODE.fullmatch(code) is not None else "stage_review"
+        # Payload-free evidence of why the stage stopped (for example the image reading), kept
+        # in the job record under ``image_reading`` by ``_run``.
         self.evidence = dict(evidence) if evidence else None
 
 
@@ -905,6 +921,10 @@ class PlanOutcome:
     # ledger is trusted, the path is off, or for a resumed plan, whose retrieval is never re-run).
     # ``keyword_set`` is then this plan's candidate set, judged inside the retrieval stage.
     untrusted: UntrustedRetrievalPlan | None = None
+    # B7b: reader 2's evidence of the request's image numbers (``ImageReadingEvidence`` as JSON;
+    # ``None`` while ``language_fields.image_reader`` is off and for a resumed plan, whose record
+    # already holds it). A stopped reading never reaches here: ``StageReviewError`` carries it.
+    image_reading: Mapping[str, Any] | None = None
 
     @property
     def ledger_trusted(self) -> bool:
@@ -938,6 +958,35 @@ class PromptOutcome:
     cap_reasons: tuple[str, ...]
     enhancer_saw: tuple[int, ...]
     lineage: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class PromptTexts:
+    """The rewritten prompt text a job sent to its generator (R-267, decision 567).
+
+    Held in service memory only (never in the job record, a digest, a log line or an error):
+    for the life of the run and, bounded by ``admission.prompt_text_hold_*``, after its
+    terminal state. ``enhanced_prompt`` is None when the enhancer did not run.
+    """
+
+    # ``repr=False``: a later log of the object (or of a run holding it) can never show the text.
+    generator_prompt: str = field(repr=False)
+    enhanced_prompt: str | None = field(repr=False)
+
+    @property
+    def byte_size(self) -> int:
+        # ``surrogatepass``: a model reply may carry a lone surrogate, which must size (3 bytes)
+        # and never raise inside the terminal write.
+        enhanced = self.enhanced_prompt
+        return len(self.generator_prompt.encode("utf-8", "surrogatepass")) + (
+            0 if enhanced is None else len(enhanced.encode("utf-8", "surrogatepass"))
+        )
+
+
+@dataclass(slots=True)
+class _HeldTexts:
+    texts: PromptTexts = field(repr=False)
+    expires_at: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -1061,6 +1110,16 @@ class GenerationCorrector(Protocol):
 
 
 class GenerationStages(Protocol):
+    async def validate_prompt_reading(
+        self,
+        context: StageContext,
+        plan: PlanOutcome,
+        prompt: PromptOutcome,
+        references: tuple[GenerationReferenceRecord, ...],
+    ) -> bool:
+        """Deterministic receipt validation under the stage's configured reader policy."""
+        ...
+
     """The model-facing steps of a job. Production wiring: ``generation_pipeline_runtime``."""
 
     def limits(self, generator_id: str) -> GeneratorLimits: ...
@@ -1422,6 +1481,7 @@ def _incident_terminal(
     failure: str | None,
     candidates: int,
     unverified: str | None = None,
+    review: str | None = None,
 ) -> tuple[GenerationJobState, str]:
     """Terminal state of a run that ended without a verdict (never ``completed``)."""
 
@@ -1429,6 +1489,9 @@ def _incident_terminal(
         return GenerationJobState.CANCELLED, "cancelled_by_caller"
     if shutdown:
         return GenerationJobState.FAILED, "interrupted"
+    if review is not None and failure is None:
+        # A stage stopped the job for a person before any candidate (``StageReviewError``).
+        return GenerationJobState.NEEDS_REVIEW, review
     if failure is not None:
         return GenerationJobState.FAILED, failure
     if unverified is not None:
@@ -1930,6 +1993,8 @@ class _Run:
     request_images: tuple[bytes, ...] = ()
     # The geometry decided from the first sent reference (None: the admitted one stays).
     output_geometry: OutputGeometry | None = None
+    # Decision 567: the rewritten prompt text, memory only; never copied into ``record``.
+    prompt_texts: PromptTexts | None = field(default=None, repr=False)
 
     def context(self) -> StageContext:
         return StageContext(
@@ -2059,6 +2124,8 @@ class GenerationPipelineService:
         # ends, before its terminal write, so idling and closing wait on this set instead.
         self._runners: set[asyncio.Task[None]] = set()
         self._runs: dict[str, _Run] = {}
+        # Decision 567: the rewritten prompt texts of ended jobs, oldest first, memory only.
+        self._held_texts: dict[str, _HeldTexts] = {}
         self._pending: dict[str, _Pending] = {}
         # Jobs inside ``_conclude`` (any path); the event is set when it has unwound.
         self._concluding: dict[str, asyncio.Event] = {}
@@ -2202,8 +2269,15 @@ class GenerationPipelineService:
         await asyncio.gather(
             *(event.wait() for event in list(self._concluding.values())), return_exceptions=True
         )
+        # Decision 567: no text stays reachable after close, also for a run that returned without
+        # a terminal write (policy ``resume`` on shutdown keeps its ``_Run`` in ``_runs``).
+        for run in self._runs.values():
+            run.prompt_texts = None
+        for pending in self._pending.values():
+            pending.run.prompt_texts = None
         self._pending.clear()
         self._restored.clear()
+        self._held_texts.clear()
         try:
             if self._corrector is not None:
                 await self._corrector.aclose()
@@ -2257,12 +2331,6 @@ class GenerationPipelineService:
             mode = pipeline.enhancement.mode
             if mode not in _CALLER_ENHANCED_MODES:
                 raise GenerationPipelineError(f"enhanced_prompt_refused_mode_{mode}")
-        likeness = pipeline.likeness
-        if likeness.block_named_persons and matching_names(
-            likeness.named_person_names, prompt, *(() if enhanced is None else (enhanced,))
-        ):
-            # Decision 342, best effort: a text match on the deployment's list, no job exists.
-            raise GenerationPipelineError(LIKENESS_REFUSAL_CODE)
         if submission.allow_cloud is not None and type(submission.allow_cloud) is not bool:
             raise GenerationPipelineError("allow_cloud_invalid")
         allow_cloud = (
@@ -2473,6 +2541,52 @@ class GenerationPipelineService:
         if job is None or job.actor_id != actor_id:
             raise GenerationPipelineError("generation_job_not_found", 404)
         return job
+
+    async def prompt_text_view(
+        self, actor_id: str, job_id: str
+    ) -> tuple[GenerationJob, PromptTexts | None]:
+        """The job and its rewritten prompt text, or None once it is gone (decision 567).
+
+        The owner check is :meth:`get`'s: a foreign job answers like an unknown one. The text is
+        found on the live run or in the bounded hold of ended jobs; after eviction, expiry or a
+        restart there is none, and nothing is invented in its place.
+        """
+
+        job = await self.get(actor_id, job_id)
+        run = self._runs.get(job_id)
+        if run is not None and run.prompt_texts is not None:
+            return job, run.prompt_texts
+        self._purge_held_texts()
+        held = self._held_texts.get(job_id)
+        return job, None if held is None else held.texts
+
+    def _purge_held_texts(self) -> None:
+        now = self._monotonic()
+        for job_id in [key for key, item in self._held_texts.items() if item.expires_at <= now]:
+            del self._held_texts[job_id]
+
+    def _hold_prompt_texts(self, job_id: str, texts: PromptTexts) -> None:
+        """Keep an ended job's text within the three admission bounds (oldest dropped first)."""
+
+        admission = self._settings.admission
+        self._purge_held_texts()
+        self._held_texts.pop(job_id, None)
+        if (
+            admission.prompt_text_hold_entries < 1
+            or admission.prompt_text_hold_seconds <= 0.0
+            or texts.byte_size > admission.prompt_text_hold_bytes
+        ):
+            return
+        self._held_texts[job_id] = _HeldTexts(
+            texts, self._monotonic() + admission.prompt_text_hold_seconds
+        )
+        total = sum(item.texts.byte_size for item in self._held_texts.values())
+        while self._held_texts and (
+            len(self._held_texts) > admission.prompt_text_hold_entries
+            or total > admission.prompt_text_hold_bytes
+        ):
+            oldest = next(iter(self._held_texts))
+            total -= self._held_texts.pop(oldest).texts.byte_size
 
     async def cancel(self, actor_id: str, job_id: str) -> GenerationJob:
         """Request a cancel; the job ends ``cancelled`` unless another terminal state won."""
@@ -3357,11 +3471,24 @@ class GenerationPipelineService:
     async def _run_job(self, run: _Run, resume: _ResumePoint | None = None) -> None:
         failure: str | None = None
         unverified: str | None = None
+        review: str | None = None
         cancelled = False
         superseded = False
         try:
             async with self._slots:
-                await self._execute(run, resume)
+                from .model_text_reader import bound_model_text_job
+
+                with bound_model_text_job(
+                    request_id=run.job_id,
+                    request_sha256=hashlib.sha256(
+                        run.submission.prompt.encode("utf-8")
+                    ).hexdigest(),
+                    allow_cloud=run.submission.allow_cloud,
+                    cancelled=run.cancel.is_set,
+                    remaining_seconds=lambda: run.deadline_monotonic - time.monotonic(),
+                    replay=run.resumes > 0,
+                ):
+                    await self._execute(run, resume)
             return
         except _SupersededError:
             superseded = True
@@ -3372,6 +3499,10 @@ class GenerationPipelineService:
             run.caps.add(CAP_DEADLINE)
         except _UnverifiedError as error:
             unverified = error.reason
+        except StageReviewError as error:
+            review = error.code
+            if error.evidence is not None:
+                run.record[IMAGE_READING_RECORD_KEY] = error.evidence
         except _StageOverrunError as error:
             # A stage with no softer rule of its own: failed, never timed out (F1).
             failure = f"{error.stage}_timeout"
@@ -3409,6 +3540,7 @@ class GenerationPipelineService:
             and not cancelled
             and failure is None
             and unverified is None
+            and review is None
             and not run.deadline_hit
             and run.job_id not in self._concluding
         ):
@@ -3425,6 +3557,7 @@ class GenerationPipelineService:
                 cancelled=cancelled,
                 deadline=run.deadline_hit,
                 unverified=unverified,
+                review=review,
             )
 
     async def _execute(self, run: _Run, resume: _ResumePoint | None = None) -> None:
@@ -3448,6 +3581,7 @@ class GenerationPipelineService:
             images = resume.images
             trusted = plan.ledger_trusted
             run.caps.update(resume.caps)
+            self._require_likeness_intent(plan)
         else:
             await self._advance(run, GenerationJobState.PLANNING)
             try:
@@ -3466,6 +3600,8 @@ class GenerationPipelineService:
                     raise
                 if error.evidence is not None:
                     run.record["failure_evidence"] = error.evidence
+                if settings.likeness.block_named_persons:
+                    raise StageReviewError(LIKENESS_UNVERIFIED_CODE) from None
                 await self._generate_without_planner(run, limits)
             if plan.ledger.enhanced_prompt_id is not None:
                 raise StageFailureError("ledger_binding_mismatch")
@@ -3481,6 +3617,8 @@ class GenerationPipelineService:
                 run.record["planner_evidence"] = dict(plan.evidence)
                 # Decision 296e: who authored the final ledger and, if untrusted, why.
                 run.record["planner_attribution"] = plan.evidence.get("attribution")
+            if plan.image_reading is not None:
+                run.record[IMAGE_READING_RECORD_KEY] = dict(plan.image_reading)
             if plan.merged is not None:
                 # R3-MERGED-VLM: the stage observation (closed codes, counts, seconds) and the
                 # received reply texts the evidence digests name (purged with the prompts).
@@ -3495,6 +3633,7 @@ class GenerationPipelineService:
                         reply.content.encode("utf-8"),
                         media_type="application/json",
                     )
+            self._require_likeness_intent(plan)
             if not trusted:
                 run.caps.add("ledger_untrusted")
             if plan.keyword_set is not None:
@@ -3582,7 +3721,16 @@ class GenerationPipelineService:
             prompt = await self._prepare_prompt(
                 run, plan, trusted, references, send_images, context
             )
+        if prompt.enhanced_prompt is not None:
+            validate_reading = getattr(self._stages, "validate_prompt_reading", None)
+            if not callable(validate_reading) or not await validate_reading(
+                context, plan, prompt, references
+            ):
+                raise StageReviewError("model_text_reading_invalid")
         run.caps.update(prompt.cap_reasons)
+        if edit_source is None:
+            # Decision 567: memory only. The record below keeps digests of these texts, never text.
+            run.prompt_texts = PromptTexts(prompt.generator_prompt, prompt.enhanced_prompt)
         send = prompt.send_references and bool(references)
         if user_records and not send:
             # The user's references are the point of the request: never generate without them.
@@ -3840,23 +3988,48 @@ class GenerationPipelineService:
     ) -> None:
         """Decision 351: a place judged only against a retrieved place reference is labelled.
 
-        A landmark the prompt mentions counts as named only outside the original prompt's denied
-        texts; the stage is asked for them only when the prompt mentions a configured landmark."""
+        Only complete, exact entity-bound model identity fields can remove the label."""
+
+        import unicodedata
 
         settings = self._settings.place_identity
-        denied: tuple[str, ...] | None = ()
-        if (
-            settings is not None
-            and settings.mode == "label"
-            and landmark_mentioned(run.submission.prompt, settings.landmark_names)
-        ):
-            denied = self._stages.denied_texts(context, plan)
-        document = place_label_document(run.submission.prompt, kb_references, settings, denied)
+        reply = None if plan.merged is None else plan.merged.call.reply
+        readings = {}
+        if reply is not None:
+            for reading in reply.intent.identities:
+                if reading.kind != "place":
+                    continue
+                quote = unicodedata.normalize("NFC", reading.quote)
+                matches = [
+                    item
+                    for item in plan.ledger.requirements
+                    if unicodedata.normalize("NFC", item.source.excerpt) == quote
+                ]
+                if len(matches) == 1:
+                    readings[matches[0].id] = reading
+        document = place_label_document(
+            run.submission.prompt,
+            kb_references,
+            settings,
+            readings,
+            reading_complete=reply is not None and reply.intent.complete,
+        )
         if document is None:
             return
         run.record["place_identity"] = document
+        if document["reading_status"] == "unverified":
+            run.caps.add(LABEL_PLACE_IDENTITY_UNVERIFIED)
         if document["label"] is not None:
             self._add_label(run, LABEL_PLACE_IDENTITY_UNVERIFIED)
+
+    def _require_likeness_intent(self, plan: PlanOutcome) -> None:
+        reply = None if plan.merged is None else plan.merged.call.reply
+        refusal = likeness_refusal(
+            enabled=self._settings.likeness.block_named_persons,
+            intent=None if reply is None else reply.intent,
+        )
+        if refusal is not None:
+            raise StageReviewError(refusal)
 
     def _user_references(
         self, run: _Run, kb_references: tuple[GenerationReferenceRecord, ...]
@@ -4496,6 +4669,9 @@ class GenerationPipelineService:
         if outcome.untrusted_record is not None:
             # Decision 531: the segment count and the negation judge's closed evidence.
             run.record["retrieval"]["untrusted"] = dict(outcome.untrusted_record)
+        if outcome.keyword_judge_record is not None:
+            # T-LANG-MODEL-FIRST G5: the second reader's closed evidence for a trusted job.
+            run.record["retrieval"]["keyword_judge"] = dict(outcome.keyword_judge_record)
         if bundle.expires_at is not None and any(
             item.outcome == "dropped_bundle_ttl_insufficient" for item in bundle.allocations
         ):
@@ -5508,6 +5684,7 @@ class GenerationPipelineService:
         deadline: bool = False,
         shutdown: bool = False,
         unverified: str | None = None,
+        review: str | None = None,
     ) -> None:
         state, reason = _incident_terminal(
             cancelled=cancelled,
@@ -5516,6 +5693,7 @@ class GenerationPipelineService:
             failure=failure,
             candidates=len(run.candidates),
             unverified=unverified,
+            review=review,
         )
         update: dict[str, Any] = {
             **run.record,
@@ -6018,7 +6196,14 @@ class GenerationPipelineService:
         )
         if outcome == "failed":
             self._stranded[job_id] = epoch
-        self._runs.pop(job_id, None)
+        ended = self._runs.pop(job_id, None)
+        if (
+            ended is not None
+            and ended.prompt_texts is not None
+            and outcome in ("written", "failed")
+        ):
+            self._hold_prompt_texts(job_id, ended.prompt_texts)
+            ended.prompt_texts = None
         with suppress(Exception):
             await self._db(self._store.sweep_expired, self._clock())
         return outcome in ("written", "failed")
@@ -6448,6 +6633,7 @@ __all__ = [
     "GeneratorLimits",
     "PlanOutcome",
     "PromptOutcome",
+    "PromptTexts",
     "ResolvedSubmission",
     "StageContext",
     "StageFailureError",

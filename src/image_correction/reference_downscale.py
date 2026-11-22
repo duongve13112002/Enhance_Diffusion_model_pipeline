@@ -356,6 +356,7 @@ def cap_reference(
                 reference.image,
                 image_id=sent_image_id(original.image_id),
                 algorithm="lanczos",
+                composite_source_resample=None,
                 width=target[0],
                 height=target[1],
                 max_decode_pixels=cap.max_decode_pixels,

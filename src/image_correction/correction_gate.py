@@ -15,10 +15,10 @@ import math
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import Annotated, Protocol
+from typing import Annotated, Any, Protocol
 
 from pydantic import (
     BaseModel,
@@ -47,13 +47,16 @@ from image_correction.audit_service import (
 )
 from image_correction.auto_reference_client import AutoReferenceClientError
 from image_correction.auto_reference_evidence import AutoReferenceEvidence
+from image_correction.auto_reference_negation_judge import NegationJudgeCallable
 from image_correction.auto_reference_stage import (
     AutoReferenceStage,
     AutoReferenceStageResult,
     FrozenBundleInput,
 )
 from image_correction.auto_reference_synthesis import verify_auto_plan
+from image_correction.claude_call_ledger import StoreTransferWindowError
 from image_correction.concept_retrieval_client import IDENTITY_UNBOUND, ConceptRetrievalClientError
+from image_correction.config import ImageReaderSettings
 from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
 from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_composition import ReviewedCorrectionComposer
@@ -61,6 +64,13 @@ from image_correction.deliverable_label import REASON_REQUEST_AMBIGUOUS
 from image_correction.editor_contracts import RewrittenIntent
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.flux_prompt_tokens import FluxPromptTokenizerError
+from image_correction.image_references import (
+    ImageReading,
+    ImageReadingEvidence,
+    image_reading_evidence,
+    ledger_stated_numbers,
+    run_image_reader,
+)
 from image_correction.merged_vlm_edit import (
     BOUND,
     CANDIDATE_CHECK_NOT_REACHED,
@@ -75,6 +85,8 @@ from image_correction.merged_vlm_edit import (
     withdraw_rewrite,
 )
 from image_correction.merged_vlm_service import MERGED_VLM_UNAVAILABLE
+from image_correction.model_text_reader import bound_model_text_job
+from image_correction.reader_judges import ReaderIdentity, bound_reader_request_policy
 from image_correction.region_replan import (
     MALFORMED_AUDIT_CODES,
     AttemptDetail,
@@ -196,6 +208,13 @@ class CorrectionReviewBundle(GateModel):
     edit_rewrite: EditRewriteBinding | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # B7b: reader 2 of the request's image numbers (sets, calls, reader identity). Part of the
+    # bundle bytes, so ``review_bundle_sha256`` binds it into every authorization; absent (and
+    # omitted, so the bytes are unchanged) while ``language_fields.image_reader`` is off and for a
+    # generate-then-correct job, whose generation job read the request.
+    image_reading: ImageReadingEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def require_complete_edit_authority(self) -> CorrectionReviewBundle:
@@ -252,6 +271,11 @@ class PreEditorOutcome(GateModel):
     # R-260: the planner's question when the gate honoured it (profile on, within the length
     # limit, trusted ledger); omitted while absent, so older outcome bytes stay unchanged.
     clarification: PlannerClarification | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # B7b: reader 2's evidence of the request's image numbers, on every outcome of a run that
+    # asked it (the stopped ones included, where there is no bundle); omitted while off.
+    image_reading: ImageReadingEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -323,6 +347,21 @@ class PreEditorOutcome(GateModel):
             and self.review_bundle.region_replan != self.region_replan
         ):
             raise ValueError("review bundle region re-plan evidence differs from the outcome")
+        if (
+            self.review_bundle is not None
+            and self.review_bundle.image_reading != self.image_reading
+        ):
+            raise ValueError("review bundle image reading differs from the outcome")
+        reading = self.image_reading
+        if (
+            reading is not None
+            and reading.review is not None
+            and (
+                self.status is not PreEditorStatus.NEEDS_REVIEW
+                or reading.review not in self.reason_codes
+            )
+        ):
+            raise ValueError("a stopped image reading needs its review reason on the outcome")
         return self
 
 
@@ -412,7 +451,20 @@ class RequirementAuditCoordinator:
         rewrite_fit_check: Callable[[AuditPlan, CorrectionGateInvocation, RewrittenIntent], bool]
         | None = None,
         clarification_max_characters: int | None = None,
+        image_reader: NegationJudgeCallable | None = None,
+        image_reader_settings: ImageReaderSettings | None = None,
+        image_reader_identity: Mapping[str, Any] | None = None,
+        transfer_window_check: Callable[[], None] | None = None,
     ) -> None:
+        self._transfer_window_check = transfer_window_check
+        # Reader 2 of a model-stated image number (decision 589): ``None`` settings is the off
+        # state (``language_fields.image_reader.mode`` off or ``language_fields`` off); with
+        # settings in mode ``judge`` a missing ``image_reader`` sends a request with attached
+        # images to review, never to a pass. The identity (``reader_identity_record``) goes into
+        # the evidence of every reading.
+        self._image_reader = image_reader
+        self._image_reader_settings = image_reader_settings
+        self._image_reader_identity = image_reader_identity
         # ``None`` is the off state (``correction.clarification.enabled`` false); otherwise the
         # profile's ``max_question_characters``. Production always passes the profile value.
         if clarification_max_characters is not None and (
@@ -447,8 +499,32 @@ class RequirementAuditCoordinator:
 
         if not isinstance(invocation, CorrectionGateInvocation):
             raise TypeError("gate invocation is invalid")
+        if self._transfer_window_check is not None:
+            try:
+                await run_non_abandonable_thread(self._transfer_window_check)
+            except StoreTransferWindowError as error:
+                return _blocked(invocation.request.request_id, error.code)
         trace = _MergedTrace()
-        outcome = await self._run(invocation, trace)
+        cancellation = threading.Event()
+        with bound_model_text_job(
+            request_id=invocation.request.request_id,
+            request_sha256=hashlib.sha256(
+                invocation.request.original_prompt.encode("utf-8")
+            ).hexdigest(),
+            allow_cloud=invocation.request.policy.allow_cloud is True,
+            cancelled=cancellation.is_set,
+            remaining_seconds=lambda: (
+                0.0
+                if invocation.deadline_monotonic is None
+                else invocation.deadline_monotonic - time.monotonic()
+            ),
+            replay=invocation.prior is not None,
+        ):
+            try:
+                outcome = await self._run(invocation, trace)
+            except asyncio.CancelledError:
+                cancellation.set()
+                raise
         update: dict[str, object] = {}
         honoured = None if outcome.ledger is None else self._honoured_clarification(outcome.ledger)
         if honoured is not None:
@@ -473,6 +549,10 @@ class RequirementAuditCoordinator:
             update["merged_edit_rewrite"] = evidence
         if trace.seconds is not None:
             update["merged_seconds"] = trace.seconds
+        if trace.image_reading is not None and outcome.review_bundle is None:
+            # An outcome with a bundle already carries it (``_review_outcome``); every other exit
+            # of a run that asked reader 2 (stopped, no-op, blocked later) records it here.
+            update["image_reading"] = trace.image_reading
         return outcome.model_copy(update=update) if update else outcome
 
     def _honoured_clarification(self, ledger: RequirementLedger) -> PlannerClarification | None:
@@ -495,6 +575,47 @@ class RequirementAuditCoordinator:
         ):
             return None
         return found
+
+    async def _read_image_numbers(
+        self, invocation: CorrectionGateInvocation, ledger: RequirementLedger
+    ) -> ImageReading | None:
+        """Reader 2 of the request's image numbers (``None``: the profile has it off).
+
+        The images a user can number are all the images of the request in the order they were
+        sent: the source is image 1 and the references follow (the same order as the compiled
+        editor prompt's tags and ``AuditInvocation.images``). One call in a worker thread,
+        bounded by the profile timeout and what is left of the planning deadline.
+        """
+
+        settings = self._image_reader_settings
+        if settings is None or settings.mode == "off":
+            return None
+        deadline = invocation.deadline_monotonic
+        allow_cloud = invocation.request.policy.allow_cloud is True
+
+        def read() -> ImageReading:
+            # The request's own cloud veto binds inside the worker thread that makes the call.
+            with bound_reader_request_policy(allow_cloud):
+                return run_image_reader(
+                    self._image_reader,
+                    ledger=ledger,
+                    request_text=invocation.planning.original_prompt.raw_content,
+                    settings=settings,
+                    attached_images=len(invocation.audit.images),
+                    reader_identity=self._image_reader_identity,
+                    reference_roster=tuple(
+                        item.manifest.sha256 for item in invocation.audit.images
+                    ),
+                    max_envelope_bytes=self._planner.max_response_bytes,
+                    owner_run_id=invocation.planning.request_id,
+                    remaining_seconds=(
+                        (lambda: settings.timeout_seconds)
+                        if deadline is None
+                        else (lambda: remaining_seconds(deadline, time.monotonic()) or 0.0)
+                    ),
+                )
+
+        return await run_non_abandonable_thread(read)
 
     async def _run(
         self, invocation: CorrectionGateInvocation, trace: _MergedTrace
@@ -580,6 +701,18 @@ class RequirementAuditCoordinator:
                         ),
                         None,
                     )
+            # Once, on the final ledger (a planner repair has already settled), before any audit
+            # call or reference work. A generate-then-correct job (``prior``) was read by its
+            # generation job.
+            reading = await self._read_image_numbers(invocation, ledger)
+            if reading is not None:
+                trace.image_reading = image_reading_evidence(
+                    reading,
+                    attached_images=len(invocation.audit.images),
+                    reader=self._image_reader_identity,
+                )
+                if reading.review is not None:
+                    return _blocked(invocation.request.request_id, reading.review, ledger=ledger)
 
         ambiguous = self._honoured_clarification(ledger)
         if ambiguous is not None and ambiguous.interpretation == CLARIFICATION_NONE:
@@ -638,7 +771,7 @@ class RequirementAuditCoordinator:
                 audit_plan_sha256=plan_sha256,
             )
         if reconciliation.outcome is ReconciliationOutcome.NO_OP:
-            auto = await self._run_auto_references(invocation, ledger, execution.plan, merged_plan)
+            auto = await self._run_auto_references(invocation, ledger, execution, merged_plan)
             if isinstance(auto, PreEditorOutcome):
                 return auto
             if auto is not None and auto.placement_proposal is not None:
@@ -646,7 +779,9 @@ class RequirementAuditCoordinator:
             if auto is not None and auto.plan is not execution.plan:
                 # T1: the stage synthesized an edit into the audited no-op plan; the
                 # frozen plan passes every gate an audited EDIT plan passes.
-                return self._synthesized_review(invocation, ledger, execution, auto)
+                return self._synthesized_review(
+                    invocation, ledger, execution, auto, trace.image_reading
+                )
             if auto is not None and auto.evidence.cap_reasons:
                 # D13: an audited gap (mismatch without an edit, unavailable
                 # retrieval, ...) turns the no-op into review, never a silent pass.
@@ -742,7 +877,7 @@ class RequirementAuditCoordinator:
                     audit_plan_sha256=plan_sha256,
                     region_replan=region_replan,
                 )
-        auto = await self._run_auto_references(invocation, ledger, execution.plan, merged_plan)
+        auto = await self._run_auto_references(invocation, ledger, execution, merged_plan)
         if isinstance(auto, PreEditorOutcome):
             return auto
         if auto is not None and auto.placement_proposal is not None:
@@ -779,7 +914,9 @@ class RequirementAuditCoordinator:
                         ),
                     )
         if auto is not None and auto.plan is not execution.plan:
-            return self._synthesized_review(invocation, ledger, execution, auto)
+            return self._synthesized_review(
+                invocation, ledger, execution, auto, trace.image_reading
+            )
         return self._review_outcome(
             invocation,
             ledger,
@@ -789,6 +926,7 @@ class RequirementAuditCoordinator:
             auto=auto,
             region_replan=region_replan,
             edit_rewrite=None if trace.result is None else trace.result.binding,
+            image_reading=trace.image_reading,
         )
 
     async def _check_region(
@@ -1043,6 +1181,7 @@ class RequirementAuditCoordinator:
         ledger: RequirementLedger,
         execution: AuditExecution,
         auto: AutoReferenceStageResult,
+        image_reading: ImageReadingEvidence | None = None,
     ) -> PreEditorOutcome:
         """Freeze a plan the stage changed only if it is an authorized, fitting EDIT plan.
 
@@ -1071,7 +1210,13 @@ class RequirementAuditCoordinator:
         if reason is None:
             try:
                 return self._review_outcome(
-                    invocation, ledger, execution, reconciliation, plan=plan, auto=auto
+                    invocation,
+                    ledger,
+                    execution,
+                    reconciliation,
+                    plan=plan,
+                    auto=auto,
+                    image_reading=image_reading,
                 )
             except ValueError:
                 # The bundle validator re-verifies the synthesis record and every
@@ -1101,6 +1246,7 @@ class RequirementAuditCoordinator:
         auto: AutoReferenceStageResult | None,
         region_replan: RegionReplanEvidence | None = None,
         edit_rewrite: EditRewriteBinding | None = None,
+        image_reading: ImageReadingEvidence | None = None,
     ) -> PreEditorOutcome:
         plan_sha256 = canonical_plan_sha256(plan)
         bundle = CorrectionReviewBundle(
@@ -1136,6 +1282,7 @@ class RequirementAuditCoordinator:
             auto_references=None if auto is None else auto.evidence,
             region_replan=region_replan,
             edit_rewrite=edit_rewrite,
+            image_reading=image_reading,
         )
         return PreEditorOutcome(
             status=PreEditorStatus.AWAITING_REVIEW,
@@ -1148,13 +1295,14 @@ class RequirementAuditCoordinator:
             auto_references=None if auto is None else auto.evidence,
             auto_reference_payload=auto,
             region_replan=region_replan,
+            image_reading=image_reading,
         )
 
     async def _run_auto_references(
         self,
         invocation: CorrectionGateInvocation,
         ledger: RequirementLedger,
-        plan: AuditPlan,
+        execution: AuditExecution,
         merged_plan: MergedEditPlan | None = None,
     ) -> AutoReferenceStageResult | PreEditorOutcome | None:
         """Run the R3-A3 stage in a worker thread; None when references are off.
@@ -1168,6 +1316,10 @@ class RequirementAuditCoordinator:
         stage = self._auto_references
         if stage is None:
             return None
+        plan = execution.plan
+        receipt = execution_audit_receipt(execution)
+        view = None if receipt is None else audit_receipt_view(receipt)
+        writer = None if view is None else ReaderIdentity(view.provider_id, view.model_id)
         request = invocation.request
         merged_input = None
         if merged_plan is not None and self._merged is not None:
@@ -1201,12 +1353,16 @@ class RequirementAuditCoordinator:
                 cancelled=cancel.is_set,
                 frozen=None if invocation.prior is None else invocation.prior.frozen_bundle,
                 merged=merged_input,
+                model_writer=writer,
             )
         )
         try:
             result = await asyncio.shield(task)
         except asyncio.CancelledError:
             cancel.set()
+            from image_correction.model_text_reader import invalidate_model_text_job
+
+            invalidate_model_text_job("model_text_reader_cancelled")
             with contextlib.suppress(Exception):
                 await wait_non_abandonable_task(task)
             raise
@@ -1416,6 +1572,14 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
         or bundle.region_replan.final_plan_sha256() != bundle.audit_plan_sha256
     ):
         raise ValueError("review bundle region re-plan evidence does not match the plan")
+    # B7b: a plan reaches a bundle only after reader 2 let the image numbers stand, and the numbers
+    # it confirmed are the ledger's own checked ones.
+    reading = bundle.image_reading
+    if reading is not None and (
+        reading.review is not None
+        or (reading.calls > 0 and reading.stated != ledger_stated_numbers(bundle.ledger))
+    ):
+        raise ValueError("review bundle image reading does not match the ledger")
     # M3b: the rewrite restates this bundle's ledger and original prompt; a binding minted for
     # another ledger or prompt is refused (its text, digest and permissions are re-validated by
     # the binding model itself).
@@ -1438,6 +1602,17 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
     if bundle.qwen_live_receipt is not None and bundle.audit_receipt is not None:
         raise ValueError("review bundle carries two audit receipts")
     receipt = bundle.qwen_live_receipt if bundle.audit_receipt is None else bundle.audit_receipt
+    proof = None if bundle.auto_references is None else bundle.auto_references.model_text_reading
+    if proof is not None:
+        if not proof.roster or proof.roster[0] != bundle.source_sha256:
+            raise ValueError("model-text reading source roster differs from the review bundle")
+        if receipt is not None:
+            author = audit_receipt_view(receipt)
+            if any(
+                (item.provider_id, item.model_id) != (author.provider_id, author.model_id)
+                for item in proof.writers
+            ):
+                raise ValueError("model-text reading writer differs from the actual audit author")
     if receipt is not None:
         try:
             bind_audit_receipt(
@@ -1462,6 +1637,11 @@ def _validate_auto_reference_binding(
 
     if evidence.ledger_sha256 != ledger.sha256:
         raise ValueError("automatic reference evidence belongs to another ledger")
+    if (
+        evidence.model_text_reading is not None
+        and evidence.model_text_reading.receipt.request_sha256 != ledger.original_prompt_sha256
+    ):
+        raise ValueError("model-text reading belongs to another original request")
     entities = {item.id for item in ledger.requirements if item.kind is RequirementKind.ENTITY}
     recorded = {item.requirement_id for item in evidence.keywords}
     recorded |= {item.requirement_id for item in evidence.excluded}
@@ -1476,11 +1656,12 @@ def _validate_auto_reference_binding(
 class _MergedTrace:
     """Per-run scratch of the gate: the merged edit rewrite evidence, set once planning is done."""
 
-    __slots__ = ("result", "seconds")
+    __slots__ = ("image_reading", "result", "seconds")
 
     def __init__(self) -> None:
         self.result: MergedEditRewrite | None = None
         self.seconds: float | None = None
+        self.image_reading: ImageReadingEvidence | None = None
 
 
 def _carries_references(invocation: CorrectionGateInvocation, plan: AuditPlan) -> bool:

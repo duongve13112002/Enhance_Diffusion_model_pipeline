@@ -128,6 +128,7 @@ def gemini_count_verifier_settings(settings: RuntimeSettings) -> VisualVerifierS
         protocol=GEMINI_COUNT_PROTOCOL,
         timeout_seconds=block.gemini.timeout_seconds,
         max_response_bytes=window.max_response_bytes,
+        max_prompt_bytes=settings.verification.max_prompt_bytes,
         max_images=window.images.max_images_per_call,
     )
 

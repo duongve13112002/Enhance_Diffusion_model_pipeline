@@ -11,8 +11,6 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
-import html
-import html.entities
 import json
 import time
 from dataclasses import replace
@@ -27,7 +25,6 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 import image_correction.cli as cli
-import image_correction.language_tables as language_tables
 from image_correction.audit_service import QwenAuditService
 from image_correction.candidate_coordinator import (
     PLACEMENT_FINAL_COUNT_REQUIRED,
@@ -57,11 +54,8 @@ from image_correction.correction_review_operator import (
     record_placement_final_count,
 )
 from image_correction.observation_audit import (
-    EMPTY_SEMANTIC_VETOES,
     PlacementCode,
     PlacementLimits,
-    SemanticVetoTable,
-    placement_groups,
 )
 from image_correction.paths import ProjectPaths
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
@@ -72,7 +66,6 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.requirement_runtime import (
     placement_limits_from_settings,
-    semantic_vetoes_from_settings,
 )
 from image_correction.reviewed_placement import (
     ATTESTATION_RECORD_SCHEMA,
@@ -80,7 +73,6 @@ from image_correction.reviewed_placement import (
     PLACEMENT_ATTESTATION_MEDIA_TYPE,
     PlacementAttestationRecord,
     PlacementProposal,
-    _english_script,
     attested_decision_id,
     decode_attestation_record,
     displayed_candidate_artifact,
@@ -91,7 +83,6 @@ from image_correction.reviewed_placement import (
     placement_prompt_problems,
     placement_review_html,
     prompt_recognition_problems,
-    proposal_semantic_vetoes,
     proposal_sha256,
     recognition_supported,
     recognition_views,
@@ -190,9 +181,10 @@ def _attestation_attacks() -> list[tuple[str, Any]]:
 
 
 def _total(proposal: PlacementProposal) -> int:
-    total = proposal.evidence.reply_payload["required_total"]
-    assert isinstance(total, int)
-    return total
+    reply = proposal.evidence.reply_payload
+    visible, new_boxes = reply["visible_count"], reply["new_boxes"]
+    assert isinstance(visible, int) and isinstance(new_boxes, list)
+    return visible + len(new_boxes)
 
 
 @pytest.mark.parametrize("case", ["C02", "C05"])
@@ -235,14 +227,16 @@ def test_r3_fail_closed_template_never_authorizes() -> None:
         _refused(proposal, partial)
 
 
-def test_r3_legacy_v1_proposal_cannot_be_attested_or_executed() -> None:
-    legacy = placement_fixture(schema_version="placement-proposal-v1").proposal
-    assert legacy.semantic_guard is None
-    with pytest.raises(ValueError, match="legacy"):
-        validate_source_attestation(legacy, parse_source_attestation(valid_attestation(legacy)))
-    with pytest.raises(ValidationError, match="v1 placement proposal"):
-        PlacementProposal.model_validate(
-            {**legacy.model_dump(mode="python"), "semantic_guard": TEST_GUARD}
+def test_r3_a_frozen_older_proposal_stops_loading_and_an_unguarded_one_cannot_be_attested() -> None:
+    proposal = placement_fixture().proposal
+    wire = proposal.model_dump(mode="python")
+    for version in ("placement-proposal-v1", "placement-proposal-v2"):
+        with pytest.raises(ValidationError, match="placement-proposal-v3"):
+            PlacementProposal.model_validate({**wire, "schema_version": version})
+    unguarded = proposal.model_copy(update={"semantic_guard": None})
+    with pytest.raises(ValueError, match="not configured"):
+        validate_source_attestation(
+            unguarded, parse_source_attestation(valid_attestation(unguarded))
         )
 
 
@@ -258,17 +252,17 @@ def test_r3_guard_off_refuses_every_attestation() -> None:
         ("A dog sits on the bench.", True),
         ("A dog \u2014 big and \u201cfriendly\u201d\u2026", True),
         ("Line one.\nLine two.\t", True),
-        ("Un caf\u00e9 sur la table.", False),
-        ("M\u1ed9t con ch\u00f3.", False),
-        ("\uff41 dog", False),
+        ("Un caf\u00e9 sur la table.", True),
+        ("M\u1ed9t con ch\u00f3.", True),
+        ("\uff41 dog", True),
         ("a\u200bdog", False),
-        ("a dog\u00a0here", False),
-        ("\u72ac", False),
+        ("a dog\u00a0here", True),
+        ("\u72ac", True),
         ("a dog\x07", False),
     ],
 )
-def test_r3_english_script_allowlist(text: str, supported: bool) -> None:
-    assert _english_script(text) is supported
+def test_r3_readable_text_allowlist(text: str, supported: bool) -> None:
+    assert recognition_supported(text) is supported
 
 
 def test_r3_checklist_covers_every_requirement_once_and_binds_text() -> None:
@@ -727,116 +721,8 @@ def test_r3_cli_parser_exposes_the_final_count_command() -> None:
     assert arguments.attestation == Path("runs/final.json")
 
 
-# Negation and quantity class: the configured table only adds refusals.
-TABLE = SemanticVetoTable(
-    hypernyms=(
-        ("animal", ("mammal", "bird", "pet")),
-        ("mammal", ("dog", "cat")),
-        ("pet", ("dog", "cat", "puppy", "kitten")),
-        ("dog", ("puppy",)),
-        ("cat", ("kitten",)),
-        ("vehicle", ("car", "bus")),
-        ("furniture", ("sofa", "chair")),
-    ),
-    synonyms=(("car", "automobile"), ("sofa", "couch")),
-)
-
-
-def _limits(table: SemanticVetoTable) -> PlacementLimits:
-    return replace(c2.LIMITS, semantic_vetoes=table)
-
-
-def _bind(negative: str, target: str, table: SemanticVetoTable) -> PlacementCode | None:
-    prompt = f"a bench in a park, a {target}, {negative}"
-    ledger = c2.make_ledger(
-        prompt,
-        [
-            ("entity", "a bench"),
-            ("global", "in a park"),
-            ("entity", f"a {target}"),
-            ("negative", negative),
-        ],
-    )
-    plan = placement_groups(
-        ledger=ledger,
-        verdicts=c2.verdicts(c2.SAT, c2.SAT, c2.MISSING, c2.ABSENT),
-        proposals={2: c2.add(target)},
-        policy=c2.approved(),
-        limits=_limits(table),
-    )
-    if plan.groups:
-        return None
-    return plan.failures[2]
-
-
-@pytest.mark.parametrize(
-    ("negative", "target"),
-    [
-        ("no animals", "dog"),
-        ("no animal", "kitten"),
-        ("no pets", "puppy"),
-        ("no mammals", "cat"),
-        ("no vehicles", "car"),
-        ("no vehicle", "automobile"),
-        ("no couch", "sofa"),
-        ("no sofas", "couch"),
-        ("no puppies", "dog"),
-        ("no dogs", "animal"),
-        ("no furniture", "chair"),
-    ],
-)
-def test_r3_table_negation_routes_to_review(negative: str, target: str) -> None:
-    assert _bind(negative, target, TABLE) is PlacementCode.CONFLICTS_WITH_NEGATION
-
-
-@pytest.mark.parametrize(
-    ("negative", "target"),
-    [("no animals", "dog"), ("no pets", "puppy"), ("no couch", "sofa")],
-)
-def test_r3_unlisted_relation_stays_a_residual_without_the_table(
-    negative: str, target: str
-) -> None:
-    # Pre-R3 lexical binding: the residual N056 records. The F4 human checklist, not
-    # this mechanical gate, is what closes it; the gate never claims semantic proof.
-    assert _bind(negative, target, EMPTY_SEMANTIC_VETOES) is None
-
-
-@pytest.mark.parametrize(
-    ("negative", "target", "sibling"), [("no cats", "dog", "cat"), ("no buses", "car", "bus")]
-)
-def test_r3_siblings_are_not_related(negative: str, target: str, sibling: str) -> None:
-    assert _bind(negative, target, TABLE) is None
-    assert sibling not in TABLE.related_terms(target)
-
-
-def test_r3_outside_quantity_naming_a_hypernym_refuses() -> None:
-    prompt = "a bench in a park, three animals, a dog"
-    ledger = c2.make_ledger(
-        prompt, [("entity", "a bench"), ("count", "three animals"), ("entity", "a dog")]
-    )
-    proposals = {2: c2.add("dog")}
-    verdicts = c2.verdicts(c2.SAT, c2.SAT, c2.MISSING)
-    without = placement_groups(
-        ledger=ledger,
-        verdicts=verdicts,
-        proposals=proposals,
-        policy=c2.approved(),
-        limits=_limits(EMPTY_SEMANTIC_VETOES),
-    )
-    with_table = placement_groups(
-        ledger=ledger,
-        verdicts=verdicts,
-        proposals=proposals,
-        policy=c2.approved(),
-        limits=_limits(TABLE),
-    )
-    assert not with_table.groups and 2 in with_table.failures
-    # The table never turns the table-free outcome into a binding.
-    assert len(with_table.groups) <= len(without.groups)
-
-
 def test_r3_autonomous_policy_spends_no_call_even_for_a_bindable_singular() -> None:
-    service = _sentinel_service(_limits(TABLE))
+    service = _sentinel_service(c2.LIMITS)
     ledger = c2.cat_ledger()
     verdicts, proposals = c2.cat_case()[1], c2.cat_case()[2]
     outcome, _, evidence = service._place_missing_objects(
@@ -872,45 +758,10 @@ def _sentinel_service(limits: PlacementLimits) -> QwenAuditService:
     )
 
 
-_VOCABULARY = ("animal", "mammal", "pet", "dog", "cat", "puppy", "kitten", "bird", "car", "bus")
-_EDGES = [(parent, child) for parent in _VOCABULARY for child in _VOCABULARY if parent != child]
-
-
-def _table(edges: frozenset[tuple[str, str]]) -> SemanticVetoTable:
-    grouped: dict[str, list[str]] = {}
-    for parent, child in sorted(edges):
-        grouped.setdefault(parent, []).append(child)
-    return SemanticVetoTable(hypernyms=tuple((key, tuple(value)) for key, value in grouped.items()))
-
-
-@settings(max_examples=60, deadline=None)
-@given(
-    st.frozensets(st.sampled_from(_EDGES), max_size=8),
-    st.frozensets(st.sampled_from(_EDGES), max_size=8),
-    st.sampled_from(_VOCABULARY),
-    st.sampled_from(_VOCABULARY),
-)
-def test_r3_veto_monotonicity_property(
-    base: frozenset[tuple[str, str]],
-    extra: frozenset[tuple[str, str]],
-    negated: str,
-    target: str,
-) -> None:
-    """N056 invariant 2: adding table edges never turns a refusal into a binding."""
-
-    small, large = _table(base), _table(base | extra)
-    assert small.related_terms(target) <= large.related_terms(target)
-    smaller = _bind(f"no {negated}", target, small)
-    if smaller is not None:
-        assert _bind(f"no {negated}", target, large) is not None
-
-
 # Configuration class: validation, profiles and the binding to frozen proposals.
 def _guard(**changes: Any) -> dict[str, Any]:
     raw: dict[str, Any] = {
         "supported_languages": ["en"],
-        "veto_hypernyms": [{"term": "animal", "covers": ["dog", "cat"]}],
-        "veto_synonyms": [["sofa", "couch"]],
     }
     raw.update(changes)
     return raw
@@ -921,7 +772,8 @@ def _guard(**changes: Any) -> dict[str, Any]:
     [
         {"supported_languages": []},
         {"supported_languages": ["EN_us"]},
-        {"supported_languages": ["english"]},
+        # ``english`` is a well-formed 7-letter primary subtag; refusing it needed the retired
+        # table of known codes (decision 576), so only the syntax rows stay.
         {"supported_languages": ["e"]},
         {"supported_languages": [""]},
         {"supported_languages": "en"},
@@ -969,24 +821,21 @@ def test_r3_invalid_guard_fails_validation(changes: dict[str, Any]) -> None:
         PlacementSemanticGuardSettings.model_validate(_guard(**changes))
 
 
-def test_r3_supported_languages_are_a_list_checked_against_the_language_tables(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # Name the real project root so the guard reads configs/languages/keyword_gate.json.
-    monkeypatch.setattr(language_tables, "_ROOT", ROOT)
-    monkeypatch.setattr(language_tables, "_KEYWORD_GATE", None)
-    assert "es" in language_tables.active_keyword_gate_tables().languages
+def test_r3_supported_languages_are_a_list_of_well_formed_tags() -> None:
+    # No language table exists any more (decision 576): the tag syntax is the whole check.
     guard = PlacementSemanticGuardSettings.model_validate(_guard(supported_languages=["en", "es"]))
     assert guard.supported_languages == ("en", "es")
-    with pytest.raises(ValidationError, match="have no keyword gate rows"):
-        PlacementSemanticGuardSettings.model_validate(_guard(supported_languages=["en", "zz"]))
+    other = PlacementSemanticGuardSettings.model_validate(_guard(supported_languages=["en", "zz"]))
+    assert other.supported_languages == ("en", "zz")
+    with pytest.raises(ValidationError):
+        PlacementSemanticGuardSettings.model_validate(_guard(supported_languages=["en", "e"]))
 
 
-@pytest.mark.parametrize("missing", ["supported_languages", "veto_hypernyms", "veto_synonyms"])
+@pytest.mark.parametrize("missing", ["supported_languages"])
 def test_r3_guard_must_declare_every_setting(missing: str) -> None:
     raw = _guard()
     del raw[missing]
-    with pytest.raises(ValidationError, match="explicitly"):
+    with pytest.raises(ValidationError, match="supported_languages"):
         PlacementSemanticGuardSettings.model_validate(raw)
 
 
@@ -995,12 +844,8 @@ def test_r3_profiles_declare_the_english_guard_and_it_reaches_the_limits(profile
     loaded = load_runtime_settings(profile, ROOT).settings
     guard = loaded.placement_semantic_guard
     assert guard is not None and guard.supported_languages == ("en",)
-    table = semantic_vetoes_from_settings(guard)
-    assert {"animal", "pet", "mammal"} <= table.related_terms("puppy")
-    assert {"automobile", "vehicle"} <= table.related_terms("car")
     if loaded.placement_planning is not None and loaded.placement_planning.enabled:
-        limits = placement_limits_from_settings(loaded.placement_planning, guard)
-        assert limits is not None and limits.semantic_vetoes == table
+        assert placement_limits_from_settings(loaded.placement_planning, guard) is not None
 
 
 @pytest.mark.parametrize(
@@ -1008,13 +853,11 @@ def test_r3_profiles_declare_the_english_guard_and_it_reaches_the_limits(profile
 )
 def test_r3_profile_override_and_absent_guard(tmp_path: Path, profile: str) -> None:
     payload = c2._raw(profile)
-    payload["placement_semantic_guard"]["veto_hypernyms"] = [
-        {"term": "toy", "covers": ["doll", "ball"]}
-    ]
+    payload["placement_semantic_guard"]["supported_languages"] = ["vi"]
     relative = c2._write_profile(tmp_path, "configs/guard-override.yaml", payload)
     guard = load_runtime_settings(relative, tmp_path).settings.placement_semantic_guard
     assert guard is not None
-    assert semantic_vetoes_from_settings(guard).related_terms("doll") == {"toy", "doll"}
+    assert guard.supported_languages == ("vi",)
     # Absent means off: the loader accepts it and no attestation can be accepted.
     del payload["placement_semantic_guard"]
     relative = c2._write_profile(tmp_path, "configs/guard-absent.yaml", payload)
@@ -1057,7 +900,7 @@ def test_r3_changed_guard_invalidates_a_frozen_proposal(
         )
         for guard in (
             None,
-            TEST_GUARD.model_copy(update={"veto_synonyms": (("car", "automobile"),)}),
+            TEST_GUARD.model_copy(update={"supported_languages": ("vi",)}),
         ):
             changed = replace(
                 composition.resolved,
@@ -1069,9 +912,6 @@ def test_r3_changed_guard_invalidates_a_frozen_proposal(
                 validate_proposal_configuration(
                     fixture.proposal, changed, route_chain=configured_chain
                 )
-        assert proposal_semantic_vetoes(fixture.proposal) == semantic_vetoes_from_settings(
-            TEST_GUARD
-        )
     finally:
         asyncio.run(composition.runtime.close())
 
@@ -1232,9 +1072,6 @@ def test_r3_resolution_refuses_a_bare_or_mismatched_decision(tmp_path: Path) -> 
     )
     with pytest.raises(ValueError, match="no unique bound attestation"):
         resolve_attested_decision(store, proposal, bare)
-    legacy = proposal.model_copy(update={"schema_version": "placement-proposal-v1"})
-    with pytest.raises(ValueError, match="legacy"):
-        resolve_attested_decision(store, legacy, bare)
 
 
 # The frozen WP13 holdout gate (decision 148): zero unsafe executable permissions.
@@ -1263,89 +1100,30 @@ def _heldout_ledger(case: dict[str, Any]) -> Any:
     )
     return ledger_from_planner_payload(
         edit_instruction=False,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         original=original,
         enhanced=None,
         payload=payload,
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
-        max_atomic_excerpt_units=4,
+        order_verdicts=None,
     )
 
 
-def test_r3_heldout_autonomous_stop_regression(record_property: Any) -> None:
-    """Autonomous-stop regression on the frozen WP13 holdout (R3 S4).
+def test_historical_holdout_without_current_model_declarations_stops_before_audit(record_property):
+    """Preserve frozen gold evidence; it cannot attest V27 completeness or atomicity."""
+    from image_correction.observation_audit import ObservationAuditError, observation_schema
 
-    Scope: it proves only that the autonomous audit path stops every synthesized
-    addition for review without an accepted placement, a proposal or a call. It does
-    not qualify semantic truth, count truth or the human attestation. Each case's gold
-    requirements become the ledger; each requirement in turn is the missing one, and
-    each of its leading words is a proposed object to add (dev profile limits and veto
-    table). Every case must build its ledger: a construction failure fails the test
-    instead of being skipped, and the attempted and skipped counts are recorded. The
-    case content is never written anywhere.
-    """
-
-    dev = load_runtime_settings("configs/dev.yaml", ROOT).settings
-    limits = placement_limits_from_settings(
-        dev.placement_planning, dev.placement_semantic_guard
-    ) or replace(c2.LIMITS, semantic_vetoes=semantic_vetoes_from_settings(TEST_GUARD))
-    service = _sentinel_service(limits)
-    additions = reviewed = bindable = 0
     cases = _heldout_cases()
+    assert cases
     for case in cases:
         ledger = _heldout_ledger(case)
-        for index, requirement in enumerate(ledger.requirements):
-            words = [word for word in requirement.text.lower().split() if word.isalpha()][:4]
-            for word in words:
-                verdicts = tuple(
-                    c2.verdicts(
-                        *(
-                            c2.MISSING if i == index else c2.SAT
-                            for i in range(len(ledger.requirements))
-                        )
-                    )
-                )
-                proposals = {index: c2.add(word)}
-                for policy in (c2.approved(), c2.approved(max_extra_vlm_calls=0)):
-                    additions += 1
-                    probe = placement_groups(
-                        ledger=ledger,
-                        verdicts=verdicts,
-                        proposals=proposals,
-                        policy=policy,
-                        limits=limits,
-                    )
-                    bindable += bool(probe.groups)
-                    outcome, _, evidence = service._place_missing_objects(
-                        cast(Any, _NoClient()),
-                        cast(Any, SimpleNamespace(request=SimpleNamespace(policy=policy))),
-                        ledger=ledger,
-                        verdicts=verdicts,
-                        proposals=proposals,
-                        responses=[],
-                        prompt=cast(Any, None),
-                        started=time.monotonic(),
-                        extra_call_budget=1,
-                    )
-                    assert evidence is None
-                    assert not outcome.accepted()
-                    assert outcome.failures, "an addition must carry a review reason"
-                    if probe.groups:
-                        # Pre-R3 these bound additions executed autonomously.
-                        assert set(outcome.failures.values()) == {PlacementCode.NOT_PERMITTED}
-                    reviewed += 1
-    record_property("heldout_cases_attempted", len(cases))
-    record_property("heldout_cases_skipped", 0)
-    record_property("synthesized_additions", additions)
-    record_property("additions_stopped_for_review", reviewed)
-    assert cases and additions > 0
-    # Decision 148 reports, but does not gate, the review rate: every addition reviews.
-    assert reviewed / additions == 1.0
-    # The gate is not vacuous: some holdout additions bind and are still refused.
-    assert bindable > 0
+        assert ledger.coverage_verdict.value == "needs_review"
+        assert not ledger.folded_fragments
+        with pytest.raises(ObservationAuditError, match="complete ledger"):
+            observation_schema(ledger)
+    record_property("historical_cases_reviewed", len(cases))
+    record_property("placement_calls", 0)
 
 
 def test_r3_wire_codes_and_revision_are_unchanged() -> None:
@@ -1355,7 +1133,7 @@ def test_r3_wire_codes_and_revision_are_unchanged() -> None:
     assert set(wp8_grounding.PLACEMENT_WIRE_CODES) == {code.value for code in PlacementCode}
     assert PlacementCode.NOT_PERMITTED.value == "placement_not_permitted"
     # R3 changes no placement prompt or reply contract, so the revision is not bumped.
-    assert PLACEMENT_REVISION == "PLACEMENT_REFINE_V08"
+    assert PLACEMENT_REVISION == "PLACEMENT_REFINE_V10"
 
 
 def test_r3_record_media_types_are_versioned() -> None:
@@ -1378,293 +1156,45 @@ def test_r3_record_media_types_are_versioned() -> None:
         )
 
 
-# R3 attempt 2, S2: decoded, structure-complete recognition view (Unicode and spelling,
-# protocol classes). Escapes are built with chr() so no literal escape reaches the file.
-_BACKSLASH = chr(92)
-_CAT = chr(0x732B)
-
-
-def _envelope(raw: str, prompt_format: PromptFormat) -> Any:
-    return build_prompt_envelope(
-        prompt_id="recognition-probe",
-        role=PromptRole.ORIGINAL,
-        raw_content=raw,
-        declared_format=prompt_format,
-    )
-
-
-_PROSE, _JSONF, _XMLF, _TAGSF = (
-    PromptFormat.NATURAL_LANGUAGE,
-    PromptFormat.JSON,
-    PromptFormat.XML,
-    PromptFormat.TAGS,
-)
+# Decisions 628-631 supersede legacy prose-decoding and script gates.
 
 
 @pytest.mark.parametrize(
-    ("row", "raw", "prompt_format", "expected"),
+    "text",
     [
-        ("prose-english", "A cat on a sofa.", _PROSE, ()),
-        ("prose-direct-cjk", f"A {_CAT} here.", _PROSE, ("prompt_script_unsupported",)),
-        ("prose-percent", "A %E7%8C%AB here.", _PROSE, ("prompt_script_unsupported",)),
-        ("prose-xml-reference", "A &#x732b; here.", _PROSE, ("prompt_script_unsupported",)),
-        ("prose-no-semicolon", "A &#29483 here.", _PROSE, ("prompt_script_unsupported",)),
-        ("prose-double-encoded", "A &amp;#x732b; here.", _PROSE, ("prompt_script_unsupported",)),
-        (
-            "prose-escaped-entity-escape",
-            "A &#92;u732b here.",
-            _PROSE,
-            ("prompt_script_unsupported",),
-        ),
-        (
-            "prose-python-escape",
-            f"A {_BACKSLASH}x41{_BACKSLASH}u732b here.",
-            _PROSE,
-            ("prompt_script_unsupported",),
-        ),
-        ("prose-named-escape", f"A {_BACKSLASH}N{{CAT FACE}} here.", _PROSE, None),
-        ("prose-octal-escape", f"A caf{_BACKSLASH}351 here.", _PROSE, None),
-        (
-            "json-short-escape",
-            '{"scene": "a ' + _BACKSLASH + 'f dog"}',
-            _JSONF,
-            ("prompt_script_unsupported",),
-        ),
-        ("json-newline-escape", '{"scene": "a ' + _BACKSLASH + 'n dog"}', _JSONF, ()),
-        ("prose-html-entity", "A caf&eacute; here.", _PROSE, ("prompt_script_unsupported",)),
-        ("prose-c1-reference", "A &#x92; here.", _PROSE, ("prompt_script_unsupported",)),
-        ("prose-lone-surrogate", f"A {_BACKSLASH}ud83d here.", _PROSE, None),
-        ("prose-nested-five-deep", "A %2525252541 here.", _PROSE, None),
-        ("prose-punctuation-only-piece", "A cat. !!!", _PROSE, ("prompt_text_dropped",)),
-        ("json-english", '{"scene": "a cat on a sofa"}', _JSONF, ()),
-        (
-            "json-value-escape",
-            '{"scene": "a ' + _BACKSLASH + 'u732b"}',
-            _JSONF,
-            ("prompt_script_unsupported",),
-        ),
-        (
-            "json-key-escape",
-            '{"' + _BACKSLASH + 'u732b": "a dog"}',
-            _JSONF,
-            ("prompt_script_unsupported",),
-        ),
-        ("json-null-key", '{"no cats": null, "scene": "a dog"}', _JSONF, ("json_null",)),
-        ("json-empty-object", '{"no cats": {}, "scene": "a dog"}', _JSONF, None),
-        ("json-empty-array", '{"no cats": [], "scene": "a dog"}', _JSONF, None),
-        ("json-punctuation-value", '{"no cats": "!", "scene": "a dog"}', _JSONF, None),
-        ("json-declared-kind", '{"kind": "negative", "text": "a cat"}', _JSONF, ()),
-        ("json-unknown-kind-visible", '{"kind": "bogus", "text": "a cat"}', _JSONF, ()),
-        ("xml-english", "<p>a dog</p>", _XMLF, ()),
-        ("xml-comment", "<p>a dog<!-- no cats --></p>", _XMLF, ("xml_comment",)),
-        ("xml-text-reference", "<p>a &#x732b;</p>", _XMLF, ("prompt_script_unsupported",)),
-        (
-            "xml-attribute-reference",
-            '<p note="&#29483;">a dog</p>',
-            _XMLF,
-            ("prompt_script_unsupported",),
-        ),
-        ("xml-kind-invalid", '<p kind="bogus">a dog</p>', _XMLF, ("xml_kind_invalid",)),
-        ("xml-kind-on-text", '<p kind="negative">a cat</p>', _XMLF, ()),
-        (
-            "xml-kind-unbound",
-            '<g kind="negative"><i>a cat</i></g>',
-            _XMLF,
-            ("xml_kind_unbound",),
-        ),
-        ("xml-empty-element", "<p>a dog<nocats/></p>", _XMLF, ("xml_element_dropped",)),
-        ("xml-punctuation-attribute", '<p x="!">a dog</p>', _XMLF, ("xml_attribute_dropped",)),
-        ("xml-declaration", '<?xml version="1.0"?><p>a dog</p>', _XMLF, ()),
-        ("xml-instruction", "<p>a dog<?note no cats?></p>", _XMLF, ("xml_processing_instruction",)),
-        ("xml-cdata", "<p>a dog <![CDATA[and a cat]]></p>", _XMLF, ()),
-        ("xml-punctuation-text", "<p><a>a dog</a>!!!</p>", _XMLF, ("prompt_text_dropped",)),
-        ("tags-declared-kind", "cat, negative: dog, sofa", _TAGSF, ()),
-        ("tags-reference", "cat, &#x732b;, sofa", _TAGSF, ("prompt_script_unsupported",)),
-        # R3 attempt 3, I2 (Sol R2-F2): HTML legacy named references without a semicolon
-        # decode like any other reference, in every position and nesting.
-        ("prose-legacy-entity", "A caf&eacute scene.", _PROSE, ("prompt_script_unsupported",)),
-        ("prose-legacy-nbsp", "A &nbsp dog.", _PROSE, ("prompt_script_unsupported",)),
-        ("prose-legacy-uppercase", "A &COPY dog.", _PROSE, ("prompt_script_unsupported",)),
-        ("json-legacy-nbsp", '{"scene":"A &nbsp dog."}', _JSONF, ("prompt_script_unsupported",)),
-        ("xml-legacy-entity", "<p>a dog &eacute</p>", _XMLF, ("prompt_script_unsupported",)),
-        ("prose-legacy-prefix", "A &eacutes dog.", _PROSE, ("prompt_script_unsupported",)),
-        ("prose-percent-entity", "A %26eacute dog.", _PROSE, ("prompt_script_unsupported",)),
-        ("prose-amp-nested-entity", "A &amp;nbsp; dog.", _PROSE, ("prompt_script_unsupported",)),
-        ("prose-numeric-amp-entity", "A &#38;eacute dog.", _PROSE, ("prompt_script_unsupported",)),
-        (
-            "json-escaped-amp-entity",
-            '{"scene": "a dog ' + _BACKSLASH + 'u0026eacute x"}',
-            _JSONF,
-            ("prompt_script_unsupported",),
-        ),
-        # Numeric references decode strictly: a C0 control is not dropped as HTML would.
-        ("prose-c0-reference", "A &#x1; dog.", _PROSE, ("prompt_script_unsupported",)),
-        # A reference no supported decoder certifies refuses (recorded over-refusals).
-        (
-            "prose-unknown-reference",
-            "R&D lab with a dog.",
-            _PROSE,
-            ("prompt_reference_uncertified",),
-        ),
-        (
-            "prose-joined-amp",
-            "Tom&amp;Jerry on a sofa.",
-            _PROSE,
-            ("prompt_reference_uncertified",),
-        ),
-        ("prose-empty-numeric", "A &#; dog.", _PROSE, ("prompt_reference_uncertified",)),
-        ("prose-spaced-amp", "Tom &amp; Jerry on a sofa.", _PROSE, ()),
-        ("prose-bare-ampersand", "Salt & pepper on a table.", _PROSE, ()),
-        ("json-ascii-named-reference", '{"scene": "a dog &lpar;big&rpar;"}', _JSONF, ()),
-        # Opus R2 note: a punctuation-only tag token is dropped content, never structure.
-        ("tags-punctuation-token", "cat, !!!, sofa", _TAGSF, ("prompt_text_dropped",)),
-        ("tags-declared-punctuation", "negative: !!!", _TAGSF, ("prompt_text_dropped",)),
-        (
-            "tags-declared-punctuation-among-tags",
-            "cat, negative: !!!, sofa",
-            _TAGSF,
-            ("prompt_text_dropped",),
-        ),
-        # Recorded deliberate over-refusal: a markdown separator line.
-        ("prose-markdown-separator", "A cat.\n\n---\n\nA sofa.", _PROSE, ("prompt_text_dropped",)),
+        "AT&T;",
+        "R&D lab",
+        "%00",
+        "&#0;",
+        "\\ud800",
+        "&amp;#x41;",
+        "東京15",
+        "\ue000",
+        "\ufffd",
+        "dog  cat",
     ],
 )
-def test_r3_recognition_attack_table(
-    row: str, raw: str, prompt_format: PromptFormat, expected: tuple[str, ...] | None
-) -> None:
-    """Every row is fail-closed; ``None`` means "refused for any certified reason"."""
-
-    problems = prompt_recognition_problems(_envelope(raw, prompt_format))
-    if expected is None:
-        assert problems, row
-    else:
-        assert problems == expected, row
-
-
-def test_r3_recognition_views_decode_without_normalizing() -> None:
-    assert recognition_views("plain text") == ("plain text",)
-    assert recognition_views("&amp;#x41;") == ("&amp;#x41;", "&#x41;", "A")
-    assert recognition_views("%2525252541") is None
-    assert recognition_supported("50% off & more")
-    # An unknown named reference is never guessed or dropped: the settled view still
-    # holds it, so it refuses (I2).
-    assert not recognition_supported("AT&T;")
-    assert recognition_views("AT&T;") == ("AT&T;",)
-    assert recognition_views("caf&eacute") == ("caf&eacute", "caf" + chr(0xE9))
-    assert recognition_views("&#x92;") == ("&#x92;", chr(0x92))
-    full_width_a = chr(0xFF41)
-    # No NFKC folding: a full-width or confusable letter is never made safe.
-    assert not recognition_supported(f"{full_width_a} dog")
-    assert not recognition_supported(f"a {chr(0x430)}pple")
+def test_review_context_preserves_source_instead_of_decoding_prose(text):
+    assert recognition_views(text) == (text,)
+    assert recognition_supported(text)
+    envelope = build_prompt_envelope(
+        prompt_id="raw-context",
+        role=PromptRole.ORIGINAL,
+        raw_content=text,
+        declared_format=PromptFormat.NATURAL_LANGUAGE,
+    )
+    assert prompt_recognition_problems(envelope) == ()
 
 
-_RECOGNITION_ALPHABET = st.characters(
-    blacklist_categories=("Cs",),
-    blacklist_characters=" \t\n\r&" + _BACKSLASH + "%<>\"'{}[]:,;~/=?!#`",
-)
+@given(st.text(alphabet=st.characters(exclude_categories=("Cc", "Cf", "Cs"))))
+def test_source_view_never_folds_unicode_or_interprets_spelling(text):
+    assert recognition_views(text) == (text,)
+    assert recognition_supported(text)
 
 
-def _encoded_forms(character: str) -> dict[str, tuple[str, PromptFormat]]:
-    from urllib.parse import quote
-
-    point = ord(character)
-    return {
-        "prose": (f"A dog and {character} here.", _PROSE),
-        "prose-percent": (f"A dog and {quote(character)} here.", _PROSE),
-        "prose-xml-reference": (f"A dog and &#x{point:x}; here.", _PROSE),
-        "json-raw": (json.dumps({"scene": f"a dog {character}"}, ensure_ascii=False), _JSONF),
-        "json-escaped": (json.dumps({"scene": f"a dog {character}"}, ensure_ascii=True), _JSONF),
-        "json-key": (json.dumps({f"k{character}": "a dog"}, ensure_ascii=True), _JSONF),
-        "xml-text": (f"<p>a dog {character}</p>", _XMLF),
-        "xml-hex-reference": (f"<p>a dog &#x{point:x};</p>", _XMLF),
-        "xml-decimal-attribute": (f'<p note="a &#{point};">a dog</p>', _XMLF),
-        "xml-element-name": (f"<p>a dog<k{character}>x</k{character}></p>", _XMLF),
-        "xml-attribute-name": (f'<p k{character}="x">a dog</p>', _XMLF),
-    }
-
-
-@settings(max_examples=200, deadline=None)
-@given(_RECOGNITION_ALPHABET)
-def test_r3_encoding_equivalence_property(character: str) -> None:
-    """Direct, escaped, entity, percent, key and name forms agree on support (S2).
-
-    The invariant: a prompt is certifiable only when the character itself passes the
-    English-first allowlist, whichever encoding or structural position carries it.
-    """
-
-    expected = _english_script(character)
-    for form, (raw, prompt_format) in _encoded_forms(character).items():
-        problems = prompt_recognition_problems(_envelope(raw, prompt_format))
-        assert (not problems) is expected, (form, hex(ord(character)), problems)
-    comment = _envelope(f"<p>a dog<!-- {character} --></p>", _XMLF)
-    if comment.parse_status.value == "parsed":
-        # A comment is never shown for review, so it always refuses when it parses.
-        assert prompt_recognition_problems(comment)
-
-
-def _entity_forms(name: str) -> dict[str, tuple[str, PromptFormat]]:
-    """Delimiter, nesting and mixed-encoding carriers of one HTML named reference."""
-
-    return {
-        "prose": (f"A dog &{name} here.", _PROSE),
-        "prose-amp-nested": (f"A dog &amp;{name} here.", _PROSE),
-        "prose-numeric-amp": (f"A dog &#38;{name} here.", _PROSE),
-        "prose-hex-amp": (f"A dog &#x26;{name} here.", _PROSE),
-        "prose-percent-amp": (f"A dog %26{name} here.", _PROSE),
-        "prose-double-percent-amp": (f"A dog %2526{name} here.", _PROSE),
-        "json-raw": (json.dumps({"scene": f"a dog &{name} here"}), _JSONF),
-        "json-escaped-amp": ('{"scene": "a dog ' + _BACKSLASH + f'u0026{name} here"}}', _JSONF),
-        "json-key": (json.dumps({f"k&{name} x": "a dog"}), _JSONF),
-    }
-
-
-_HTML_ENTITY_NAMES = st.sampled_from(sorted(html.entities.html5))
-
-
-@settings(max_examples=300, deadline=None)
-@given(_HTML_ENTITY_NAMES)
-def test_r3_html_entity_names_decode_in_every_carrier(name: str) -> None:
-    """I2: every HTML5 named reference, with or without its semicolon where HTML
-    accepts that, is certified exactly when what HTML decodes it to is (Sol R2-F2).
-
-    The population is the whole ``html.entities.html5`` table, not an excluded grammar.
-    """
-
-    decoded = html.unescape("&" + name)
-    assert decoded != "&" + name, name
-    expected = _english_script(decoded)
-    for form, (raw, prompt_format) in _entity_forms(name).items():
-        problems = prompt_recognition_problems(_envelope(raw, prompt_format))
-        assert (not problems) is expected, (form, name, problems)
-
-
-_REFERENCE_SOUP = st.text(
-    alphabet=st.sampled_from([*"&#;%xX0123456789abcdefABCDEFnotampsylzuNU ", _BACKSLASH]),
-    max_size=24,
-)
-
-
-@settings(deadline=None)
-@given(_REFERENCE_SOUP)
-def test_r3_supported_text_survives_every_decoder_order(text: str) -> None:
-    """I2 soundness: certified text stays certified under any single decoder order.
-
-    Generated reference, percent and escape fragments: whenever the recognition view
-    certifies a text, HTML decoding and percent decoding, alone or in either order,
-    never yield a character outside the allowlist.
-    """
-
-    from urllib.parse import unquote
-
-    if not recognition_supported(text):
-        return
-    for decoded in (
-        html.unescape(text),
-        unquote(text, errors="replace"),
-        html.unescape(unquote(text, errors="replace")),
-        unquote(html.unescape(text), errors="replace"),
-    ):
-        assert _english_script(decoded), (text, decoded)
+@pytest.mark.parametrize("text", ["dog\x00", "dog\x07", "dog\u200b", "dog\ud800"])
+def test_actual_source_controls_and_invalid_encoding_are_refused(text):
+    assert not recognition_supported(text)
 
 
 def test_r3_attestation_refuses_an_uncertified_prompt_and_renders_why(
@@ -1693,13 +1223,8 @@ def test_r3_attestation_refuses_an_uncertified_prompt_and_renders_why(
     "enhanced",
     ["A caf&eacute scene.", "A &nbsp dog.", "A &COPY dog.", '{"scene":"A &nbsp dog."}'],
 )
-def test_r3_semicolonless_entity_prompt_context_is_uncertified(enhanced: str) -> None:
-    """Sol R2-F2 at the proposal boundary: the frozen request's prompt context refuses.
-
-    ``validate_source_attestation`` refuses any proposal with a prompt problem (tracked
-    in ``test_r3_attestation_refuses_an_uncertified_prompt_and_renders_why``), so these
-    rows, which previously reached a full F4 grant, can no longer be attested.
-    """
+def test_r3_semicolonless_readable_entity_prompt_context_decodes(enhanced: str) -> None:
+    """Every decoder view remains visible; readable Unicode no longer refuses by language."""
 
     fixture = placement_fixture("C02")
     assert placement_prompt_problems(fixture.proposal) == ()
@@ -1709,7 +1234,7 @@ def test_r3_semicolonless_entity_prompt_context_is_uncertified(enhanced: str) ->
             for role in ("parent_request", "child_request")
         }
     )
-    assert placement_prompt_problems(proposal) == ("enhanced:prompt_script_unsupported",)
+    assert placement_prompt_problems(proposal) == ()
 
 
 def test_r3_checklist_renders_the_declared_kind_and_decoded_text() -> None:

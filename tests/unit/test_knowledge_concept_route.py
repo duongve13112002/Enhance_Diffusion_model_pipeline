@@ -32,7 +32,7 @@ from tests.unit import test_knowledge_api as api_fixture
 
 KEY = "test-owned-dummy-concept-key-" + "e" * 16
 HEADERS = {"Authorization": f"Bearer {KEY}"}
-BODY = {"contract_version": "concept-retrieval-v1", "job_id": "job-1", "text": "a bowl of pho"}
+BODY = {"contract_version": "concept-retrieval-v3", "job_id": "job-1", "text": "a bowl of pho"}
 
 
 class RecordingConcepts:
@@ -150,7 +150,7 @@ def test_the_route_itself_requires_a_marked_known_principal_holding_the_scope(
 @pytest.mark.parametrize(
     "body",
     [
-        {**BODY, "contract_version": "concept-retrieval-v2"},
+        {**BODY, "contract_version": "concept-retrieval-v1"},
         {**BODY, "text": ""},
         {**BODY, "job_id": "a b"},
         {**BODY, "unexpected": 1},

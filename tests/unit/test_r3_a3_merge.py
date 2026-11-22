@@ -72,26 +72,13 @@ async def test_embedding_identity_ack_and_admission_share_owned_response_validat
     assert transport.closed == 1
 
 
-def test_automatic_add_synthesis_preserves_configured_semantic_veto_override() -> None:
-    resolved = load_runtime_settings("configs/dev.yaml", ROOT)
+def test_automatic_add_synthesis_refuses_retired_semantic_veto_override() -> None:
     payload = _with_references(_references(synthesize_absent_add=True))
     payload["placement_semantic_guard"]["veto_hypernyms"] = [
         {"term": "toy", "covers": ["doll", "ball"]}
     ]
-    settings = RuntimeSettings.model_validate(payload)
-    assert settings.requirement_planner is not None
-
-    def forbidden(*_args: Any, **_kwargs: Any) -> Any:
-        raise AssertionError("stage construction cannot call a model or knowledge service")
-
-    stage = auto_reference_stage_from_settings(
-        replace(resolved, settings=settings),
-        planner_settings=settings.requirement_planner,
-        client_context=forbidden,
-        client_factory=forbidden,
-    )
-    assert stage is not None and stage._placement_limits is not None
-    assert stage._placement_limits.semantic_vetoes.related_terms("doll") == {"toy", "doll"}
+    with pytest.raises(ValueError, match="synonym/hypernym veto settings were removed"):
+        RuntimeSettings.model_validate(payload)
 
 
 def test_automatic_add_without_semantic_guard_spends_no_placement_call() -> None:

@@ -270,19 +270,17 @@ def test_pre_mortem_4_4_conflicting_duplicate_flags_block_the_ledger() -> None:
         declared_format=PromptFormat.NATURAL_LANGUAGE,
     )
     payload = RequirementPlannerPayload.model_validate(body)
-    _, issues = resolve_planner_payload(original, payload, max_atomic_excerpt_units=4)
+    _, issues = resolve_planner_payload(original, payload)
     assert "change_kind_conflict" in {issue.code for issue in issues}
     ledger = ledger_from_planner_payload(
         edit_instruction=False,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.5,
         original=original,
         enhanced=None,
         payload=payload,
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
-        max_atomic_excerpt_units=4,
+        order_verdicts=None,
     )
     assert ledger.status.value != "complete" or ledger.coverage_verdict.value != "trusted"
 
@@ -445,7 +443,7 @@ def test_pre_mortem_7_1_an_excerpt_that_is_not_in_the_prompt_binds_nothing() -> 
         declared_format=PromptFormat.NATURAL_LANGUAGE,
     )
     bound, issues = resolve_planner_payload(
-        original, RequirementPlannerPayload.model_validate(body), max_atomic_excerpt_units=4
+        original, RequirementPlannerPayload.model_validate(body)
     )
     assert all(item.kind is not RequirementKind.NEGATIVE for item in bound)
     assert "excerpt_not_found" in {issue.code for issue in issues}

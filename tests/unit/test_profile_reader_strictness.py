@@ -157,7 +157,9 @@ def test_wp13_profile_and_its_freshness_check_refuse_an_empty_call_limit(
     with pytest.raises(yaml.YAMLError):
         wp13.command_profile(arguments)
     with pytest.raises(yaml.YAMLError):
-        wp13._verify_fresh_profile({}, label="strict", output_root=project / "runs" / "wp13")
+        wp13._verify_fresh_profile(
+            {}, label="strict", output_root=project / "runs" / "wp13", base_path=arguments.base
+        )
 
     assert not list((project / "configs" / "evaluation").glob("wp13-*"))
 

@@ -48,7 +48,6 @@ from .editor_contracts import (
 )
 from .editor_model_packages import FLUX2_TRANSFORMER_TENSOR_COUNT
 from .editor_progress import pipeline_step_total, report_denoise_step
-from .flux_prompt_contract import FLUX_QUALIFIED_PROJECT_CEILING_TOKENS
 from .local_editor import (
     BackendCompatibilityKey,
     EditorWorkItem,
@@ -121,7 +120,6 @@ _REQUIRED_CALL_PARAMETERS = frozenset(
 # ``max_sequence_length`` default. The pipeline truncates at its supplied value, so
 # this adapter counts every chat-templated prompt before compute. A higher ceiling
 # requires separate GPU qualification; no architectural 512 cap is established.
-FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS = FLUX_QUALIFIED_PROJECT_CEILING_TOKENS
 
 _FINITE_STAGE_CODES = {
     "prompt": "flux_non_finite_prompt",
@@ -245,8 +243,6 @@ class Flux2BackendConfig:
         ):
             if type(value) is not int or value < 1:
                 raise ValueError("FLUX integer settings must be positive")
-        if self.prompt_max_tokens > FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS:
-            raise ValueError("FLUX prompt budget exceeds the currently qualified project ceiling")
         smallest = (
             (self.source_min_side + self.source_size_multiple - 1)
             // self.source_size_multiple
@@ -718,7 +714,7 @@ class Flux2KleinNativeMaskBackend:
 
 
 def require_prompts_within_encoder_limit(
-    pipeline: Any, prompts: Sequence[str], *, limit: int = FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS
+    pipeline: Any, prompts: Sequence[str], *, limit: int
 ) -> None:
     """Fail instead of letting the Qwen3 text encoder silently truncate an edit prompt.
 
@@ -726,7 +722,7 @@ def require_prompts_within_encoder_limit(
     with the pipeline's own tokenizer, without truncation.
     """
 
-    if type(limit) is not int or not 1 <= limit <= FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS:
+    if type(limit) is not int or limit < 1:
         raise LocalEditorError("setup_required", "FLUX prompt token budget is invalid.")
     tokenizer = getattr(pipeline, "tokenizer", None)
     template = getattr(tokenizer, "apply_chat_template", None)

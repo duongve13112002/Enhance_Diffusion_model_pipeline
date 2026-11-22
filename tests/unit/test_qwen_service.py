@@ -389,7 +389,9 @@ def test_second_wait_timeout_preserves_owned_handle(project_tmp: Path) -> None:
         {"host": "0.0.0.0"},
         {"port": True},
         {"parallel_slots": 1},
-        {"parallel_slots": 17},
+        {"parallel_slots": True},
+        {"startup_timeout_seconds": 0},
+        {"probe_timeout_seconds": float("nan")},
         {"context_size": 512},
         {"mmproj_offload": 1},
     ],
@@ -404,8 +406,20 @@ def test_config_rejects_unsafe_or_coerced_settings(
         make_qwen_server_config(**values).validate(project_paths(base))  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("parallel_slots", (2, 16))
-def test_config_accepts_bounded_parallel_slots(project_tmp: Path, parallel_slots: int) -> None:
+def test_config_accepts_timeouts_above_the_former_source_ceiling(project_tmp: Path) -> None:
+    # Decision 315: a timeout is a profile value; the source no longer caps it at 600 s.
+    base = service_config(project_tmp)
+    values = {field: getattr(base, field) for field in base.__dataclass_fields__}
+    candidate = make_qwen_server_config(  # type: ignore[arg-type]
+        **(values | {"startup_timeout_seconds": 1800, "shutdown_timeout_seconds": 900})
+    )
+    assert candidate.validate(project_paths(base)).startup_timeout_seconds == 1800
+
+
+@pytest.mark.parametrize("parallel_slots", (2, 16, 32))
+def test_config_accepts_parallel_slots_from_the_floor_up(
+    project_tmp: Path, parallel_slots: int
+) -> None:
     base = service_config(project_tmp)
     values = {field: getattr(base, field) for field in base.__dataclass_fields__}
     candidate = make_qwen_server_config(  # type: ignore[arg-type]
@@ -489,6 +503,20 @@ def test_managed_factory_honors_cpu_placement(
     root.mkdir(exist_ok=True)
     settings = RuntimeSettings.model_validate(
         {
+            "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+            "policy": {
+                "allow_cloud": False,
+                "allow_pose_change": False,
+                "allow_layout_change": False,
+                "allow_global_edit": False,
+                "allow_partial_result": False,
+                "change_kind_ceiling": (),
+                "placement_approval": "review_required",
+                "preservation_mode": "semantic",
+                "require_same_size": True,
+                "reference_asset_paste": False,
+                "generated_region_reinsert": False,
+            },
             "verification": verification_settings("model"),
             "execution": make_execution_settings(),
             "profile": "managed-cpu-factory",
@@ -501,6 +529,9 @@ def test_managed_factory_honors_cpu_placement(
                 # B3: the CPU placement is a CPU resources block without a GPU lease.
                 **gpu_resource_overrides(ram=4 << 30, cpu_threads=3),
             },
+            "service_profile": None,
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
         }
     )
     resolved = resolve_runtime_settings(settings, root)
@@ -528,6 +559,20 @@ def test_managed_factory_builds_all_replicas_without_starting_them(
     root.mkdir(exist_ok=True)
     settings = RuntimeSettings.model_validate(
         {
+            "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+            "policy": {
+                "allow_cloud": False,
+                "allow_pose_change": False,
+                "allow_layout_change": False,
+                "allow_global_edit": False,
+                "allow_partial_result": False,
+                "change_kind_ceiling": (),
+                "placement_approval": "review_required",
+                "preservation_mode": "semantic",
+                "require_same_size": True,
+                "reference_asset_paste": False,
+                "generated_region_reinsert": False,
+            },
             "verification": verification_settings("model"),
             "profile": "managed-replicas",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
@@ -540,6 +585,9 @@ def test_managed_factory_builds_all_replicas_without_starting_them(
             "execution": make_execution_settings(gpu_ids=(0, 1), max_gpu_workers=2).model_dump(
                 mode="python"
             ),
+            "service_profile": None,
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
         }
     )
     resolved = resolve_runtime_settings(settings, root)

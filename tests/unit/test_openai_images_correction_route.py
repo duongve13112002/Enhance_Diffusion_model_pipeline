@@ -183,6 +183,11 @@ def qwen_dispatch(
     executor._prompt_token_counter = counter
     executor._resolved = SimpleNamespace(
         settings=SimpleNamespace(
+            editor=SimpleNamespace(
+                services={
+                    executor._service_id: SimpleNamespace(verify_with_diagnostic_support=True)
+                }
+            ),
             execution=SimpleNamespace(gpu_ids=(), max_gpu_workers=1, max_edit_rounds=1),
             placement_planning=None,
             correction=None,
@@ -197,6 +202,12 @@ def qwen_dispatch(
         close=lambda: None, segment=lambda _: None
     )
     executor._technical_profile = TechnicalVerificationProfile(
+        preservation_metric=None,
+        fixed_canvas_width=None,
+        fixed_canvas_height=None,
+        max_outside_support_change_ratio=0.0,
+        max_protected_change_ratio=0.0,
+        pixel_change_threshold=0,
         outside_support_mode="gate",
         max_candidate_bytes=1_000_000,
         max_image_pixels=2048**2,
@@ -529,6 +540,7 @@ def evidence_document(
     **overrides: Any,
 ) -> dict[str, Any]:
     document: dict[str, Any] = {
+        "reference_manifest_required": False,
         "evidence_revision": "openai_images_edit_probe_v5",
         "report_sha256": "d" * 64,
         "protocol": "openai_images_edit",
@@ -618,7 +630,12 @@ def resolved_for(
     """
 
     reference_fields: dict[str, Any] = (
-        {"max_reference_images": 0, "reference_support": "none", "observed_reference_images": 0}
+        {
+            "reference_manifest_required": False,
+            "max_reference_images": 0,
+            "reference_support": "none",
+            "observed_reference_images": 0,
+        }
         if reference_free
         else {}
     )
@@ -682,6 +699,7 @@ def resolved_for(
             "restore_resample": "bicubic",
             "mask_dilation_px": 0,
             "max_resolution": None,
+            "source_resample": "bicubic",
             **(preservation or {}),
         }
     return resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
@@ -716,6 +734,7 @@ class Registry:
 
     def resolve_authority(self, authorization: Any) -> Any:
         from tests.registry_authority_fixtures import review_registry
+        from tests.support.store_transfer import judge_reader_resolved_test_only
 
         assert self.authorizations[authorization.job_id] is authorization
         reference_scope: dict[str, set[str]] = {}
@@ -732,6 +751,12 @@ class Registry:
             reference_requirement_allowlist=reference_scope,
             source_bytes=authorization.support_request.source_bytes,
             reference_bindings=() if evidence is None else evidence.reference_bindings,
+            # Stamped reference bindings need a runtime that expects the labelled reader.
+            resolved=(
+                judge_reader_resolved_test_only()
+                if evidence is not None and evidence.reference_bindings
+                else None
+            ),
         )[1]
 
     def validate_destination_now(self, *_args: object, **_kwargs: object) -> None:
@@ -1047,7 +1072,12 @@ def test_a_downscaling_route_sends_only_the_planned_downscale(
     strategy = executor._technical_profile.preservation
     assert strategy.png_compress_level is not None
     decoded = canonical_rgba8(large, max_image_pixels=width * height, role="source")
-    planned = downscaled_png(decoded, (80, 48), strategy.png_compress_level)
+    planned = downscaled_png(
+        decoded,
+        (80, 48),
+        strategy.png_compress_level,
+        source_resample="bicubic",
+    )
 
     def sent(data: bytes) -> Any:
         return SimpleNamespace(source=SimpleNamespace(data=data))
@@ -1056,8 +1086,18 @@ def test_a_downscaling_route_sends_only_the_planned_downscale(
     executor._check_sent_source(sent(planned), large)
     for tampered in (
         encoded(gradient.resize((80, 48), Image.Resampling.NEAREST)),
-        downscaled_png(decoded, (64, 48), strategy.png_compress_level),
-        downscaled_png(decoded, (80, 48), 9 - strategy.png_compress_level // 9),
+        downscaled_png(
+            decoded,
+            (64, 48),
+            strategy.png_compress_level,
+            source_resample="bicubic",
+        ),
+        downscaled_png(
+            decoded,
+            (80, 48),
+            9 - strategy.png_compress_level // 9,
+            source_resample="bicubic",
+        ),
         encoded(Image.new("RGB", (80, 48), (1, 2, 3))),
     ):
         assert tampered != planned
@@ -1251,7 +1291,8 @@ def test_production_composition_builds_the_executor_from_bound_evidence(
     monkeypatch.setattr(
         production_module,
         "requirement_audit_runtime_from_settings",
-        lambda _resolved, **_kwargs: SimpleNamespace(),
+        # Test double of a RequirementAuditRuntime: no second reader (reviewed_second_reader off).
+        lambda _resolved, **_kwargs: SimpleNamespace(second_reader=None),
     )
     monkeypatch.setattr(
         production_module,

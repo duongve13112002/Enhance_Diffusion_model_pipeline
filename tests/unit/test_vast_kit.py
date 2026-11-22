@@ -357,16 +357,33 @@ def _dry_env(shim_dir: Path) -> dict[str, str]:
     env["PATH"] = str(shim_dir) + os.pathsep + env.get("PATH", "")
     env["PYTHONNOUSERSITE"] = "1"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["HOST_PROFILE"] = "configs/vast/l40s-host.json"
     env.pop("PYTHONPATH", None)
     return env
 
 
 def _run_script(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
     assert BASH is not None
+    fixture_inputs = (
+        [
+            "--fetch-jobs",
+            "0",
+            "--base-config",
+            "configs/dev.yaml",
+            "--embedding-base-config",
+            "configs/services/embedding.example.yaml",
+            "--flux-route-id",
+            "flux2-klein",
+            "--qwen-bootstrap-profile",
+            "configs/qwen21-package.bootstrap.example.json",
+        ]
+        if args[0] == "bootstrap.sh"
+        else []
+    )
     shim_dir = tmp_path / "shim"
     shim_dir.mkdir(exist_ok=True)
     return subprocess.run(
-        [BASH, str(SCRIPT_DIR / args[0]), *args[1:]],
+        [BASH, str(SCRIPT_DIR / args[0]), *fixture_inputs, *args[1:]],
         capture_output=True,
         text=True,
         timeout=180,
@@ -592,7 +609,7 @@ def _hold_preflight(tmp_path: Path, host: Path) -> subprocess.CompletedProcess[s
             name.upper() in vast_host.HF_ENV_NAMES
         ):
             del env[name]
-    env.pop("REMOTE_PROFILE", None)
+    env["REMOTE_PROFILE"] = "configs/vast/l40s-remote.json"
     return subprocess.run(
         [BASH, "-c", _HOLD_HARNESS, "hold-harness", str(host.as_posix())],
         capture_output=True,

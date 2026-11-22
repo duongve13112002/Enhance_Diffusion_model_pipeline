@@ -402,9 +402,6 @@ def _plan(provider: ScriptedProvider, capture: PlannerFailureCapture | None) -> 
         fallback=None,
         fallback_enabled=False,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=0,
         max_attempts=4,
         failure_capture=capture,
@@ -466,8 +463,16 @@ async def test_a_failed_local_save_leaves_the_planning_result_alone(tmp_path: Pa
 
 def _bad_plan_double() -> MergedVlmDouble:
     plan = {
+        "coverage_complete": True,
         "requirements": [
-            {"segment": 0, "kind": "entity", "excerpt": "red cat", "requested_edit": True}
+            {
+                "segment": 0,
+                "kind": "entity",
+                "excerpt": "red cat",
+                "atomic": True,
+                "change_kind": "object_add",
+                "requested_edit": True,
+            }
         ],
         "non_visual": [],
     }
@@ -481,6 +486,7 @@ async def test_a_refused_merged_plan_is_saved_with_its_closed_code(tmp_path: Pat
         settings=merged_settings(**FAST),
         planning=fast_planning(),
         failure_capture=_capture(tmp_path),
+        order_check=None,
     )
     outcome = await service.run(step_for(GEN_PROMPT, concepts=[CAT, HAT]))
     assert not outcome.ledger_trusted
@@ -501,6 +507,7 @@ async def test_the_merged_service_writes_nothing_when_the_switch_is_off(tmp_path
         transport=TransportDouble(default=_bad_plan_double()),
         settings=merged_settings(**FAST),
         planning=fast_planning(),
+        order_check=None,
     )
     outcome = await service.run(step_for(GEN_PROMPT, concepts=[CAT, HAT]))
     assert all(a.schema_failure_capture is None for a in outcome.ledger.planner_attempts)
@@ -514,6 +521,7 @@ async def test_a_merged_reply_over_the_bound_is_not_saved_or_labelled(tmp_path: 
         settings=merged_settings(**FAST),
         planning=fast_planning(max_response_bytes=64),
         failure_capture=_capture(tmp_path),
+        order_check=None,
     )
     outcome = await service.run(step_for(GEN_PROMPT, concepts=[CAT, HAT]))
     assert outcome.failure == "response_too_large"

@@ -32,7 +32,12 @@ from tests.unit.test_knowledge_auto_bundle_service import (
 )
 
 OVERLAY = "configs/overlays/concept-retrieval.example.yaml"
-BODY = {"contract_version": "concept-retrieval-v1", "job_id": "job-1", "text": "a bowl of pho"}
+BODY = {
+    "contract_version": "concept-retrieval-v3",
+    "job_id": "job-1",
+    "text": "a bowl of pho",
+    "model_quotes": ["a bowl of pho"],
+}
 
 
 @pytest.fixture(autouse=True)

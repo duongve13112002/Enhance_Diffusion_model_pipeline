@@ -91,6 +91,8 @@ def sam_adapter(snapshot: Path) -> Sam3Adapter:
     return Sam3Adapter(
         Sam3AdapterConfig(
             allow_tf32=False,
+            instance_threshold=0.5,
+            mask_threshold=0.5,
             snapshot_path=snapshot,
             device="cpu",
             dtype="float32",
@@ -165,6 +167,8 @@ def service_config() -> Sam3ServiceConfig:
         batch_window_seconds=0.01,
         request_deadline_seconds=5.0,
         worker_startup_timeout_seconds=5.0,
+        max_image_pixels=16_777_216,
+        shutdown_timeout_seconds=5.0,
     )
 
 

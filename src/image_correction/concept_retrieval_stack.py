@@ -7,18 +7,16 @@ embedder and the pool members, the choice of which candidates may be sent, and e
 mention spans.
 
 Per prompt: ``normalize_query``, the mention plan, the diacritics restorer (only for a prompt it
-may restore), one embedder batch for every window text, the plain, flagged, whole-prompt and
-restored rankings, the pool, the negation check of each added origin, one reranker call per prompt
-(two with a restored prompt, the higher score is kept) and the order. A candidate is then:
-
-* **sent** when its origin is plain, or its own origin's check ``passed`` or ``failed`` (a failed
-  one travels so the rule net records the agreement with the VLM), within ``sent_concepts``;
-* **withheld** when its check ``not_run``: it cannot be credited, so only the trace names it.
+may restore), one embedder batch for every window text, the plain, whole-prompt and restored
+rankings, the pool, one reranker call per prompt (two with a restored prompt, the higher score is
+kept) and the order. The first ``sent_concepts`` candidates are sent. The stack is negation-blind
+(``concept-retrieval-v2``): it states no polarity, and the client decides authority after the
+merged call.
 
 A model failure raises ``StackFailureError`` with a closed code. A missing or non-finite reranker
-score is never replaced by a dense or fused order. Mention spans exist only for the origins that
-have a window of the original prompt (plain, flagged); a candidate found only through the whole
-prompt or the restored prompt has none and stays unbound downstream.
+score is never replaced by a dense or fused order. Mention spans exist only for the plain origin,
+which has a window of the original prompt; a candidate found only through the whole prompt or the
+restored prompt has none and stays unbound downstream.
 """
 
 from __future__ import annotations
@@ -33,7 +31,7 @@ from typing import Any, Protocol
 import numpy as np
 
 from image_correction.concept_catalog import ActiveCatalogue
-from image_correction.concept_mentions import MentionPlan, UncoveredScriptNegation, normalize_query
+from image_correction.concept_mentions import MentionPlan, normalize_query
 from image_correction.concept_pool_stack import (
     ADDED_ORIGINS,
     PLAIN,
@@ -41,16 +39,13 @@ from image_correction.concept_pool_stack import (
     assemble_pool,
     final_scores,
     order_pool,
-    origin_checks,
     restore_prompt,
     score_pool,
 )
 from image_correction.concept_window_stage import (
     FUSED,
-    LexicalInput,
     WindowBest,
     WindowSettings,
-    flagged_lexical_texts,
     fused_group_top,
     lexical_texts,
     plan_windows,
@@ -59,10 +54,7 @@ from image_correction.concept_window_stage import (
 )
 from image_correction.diacritics_restoration import restoration_eligible
 
-# Protocol-bound: the check of a candidate whose origin needs none, and a check that did not run.
-NOT_REQUIRED = "not_required"
-NOT_RUN = "not_run"
-FAILED = "failed"
+# Protocol-bound: the restoration status of a restored prompt.
 RESTORED = "restored"
 WHOLE_KIND = "whole"
 
@@ -97,15 +89,12 @@ class StackSettings:
     """Every value comes from the knowledge profile's ``concept_retrieval`` block."""
 
     windows: WindowSettings
-    uncovered_script_negation: UncoveredScriptNegation
-    lexical_input: LexicalInput
     per_channel_limit: int
     rrf_k: int
     channel_weights: Mapping[str, float]
     fused_pool_size: int
     pool_sizes: Mapping[str, int]
     restored_prompt_scoring: RestoredPromptScoring
-    added_candidate_checks: Mapping[str, str]
     sent_concepts: int
     reranker_timeout_seconds: float
     restorer_timeout_seconds: float
@@ -117,7 +106,6 @@ class StackSettings:
         return (
             self.pool_sizes["restored_only"] > 0
             or self.restored_prompt_scoring == "max_of_original_and_restored"
-            or "restored_check_v1" in self.added_candidate_checks.values()
         )
 
 
@@ -125,7 +113,6 @@ class StackSettings:
 class StackCandidate:
     concept_id: str
     origin: str
-    check: str
     rank: int
     probability: float
     raw_cosine: float
@@ -134,22 +121,18 @@ class StackCandidate:
 
 @dataclass(frozen=True)
 class StackResult:
-    """The sendable candidates in rank order, the withheld (concept, origin) pairs and the
-    mention-plan refusal (no candidate then)."""
+    """The sendable candidates in rank order and the mention-plan refusal (no candidate then)."""
 
     candidates: tuple[StackCandidate, ...]
-    withheld: tuple[tuple[str, str], ...]
     refusal: str | None
 
 
 @dataclass
 class _Scored:
     best: WindowBest
-    flagged: WindowBest
     restored: WindowBest | None
     whole: dict[str, float]
     plain_cosines: np.ndarray | None
-    flagged_cosines: np.ndarray | None
 
 
 class ConceptRetrievalStack:
@@ -167,19 +150,21 @@ class ConceptRetrievalStack:
         self._embedder = embedder
         self._models = models
 
-    async def run(self, prompt: str) -> StackResult:
+    async def run(self, prompt: str, *, model_quotes: Sequence[str] | None = None) -> StackResult:
         settings = self._settings
         text = normalize_query(prompt).text
-        plan = plan_windows(text, settings.windows, settings.uncovered_script_negation)
+        plan = plan_windows(text, settings.windows, model_quotes=model_quotes)
         if plan.refusal is not None:
-            return StackResult((), (), plan.refusal)
+            return StackResult((), plan.refusal)
         await self._prefetch(text)
         status, restored_text = await self._restore(text)
         restored_plan = (
             None
             if restored_text is None
-            else plan_windows(restored_text, settings.windows, settings.uncovered_script_negation)
+            else plan_windows(restored_text, settings.windows, model_quotes=model_quotes)
         )
+        if restored_plan is not None and restored_plan.refusal is not None:
+            raise StackFailureError("model_quote_unbound")
         try:
             scored = await self._score(text, plan, restored_plan)
             return await self._select(text, plan, scored, status, restored_text)
@@ -228,12 +213,10 @@ class ConceptRetrievalStack:
     async def _score(
         self, text: str, plan: MentionPlan, restored_plan: MentionPlan | None
     ) -> _Scored:
-        settings = self._settings
         scorer = self._active.scorer
         plain = [window.text for window in plan.windows]
-        flagged = [window.text for window in plan.ambiguous_windows]
         restored = [] if restored_plan is None else [w.text for w in restored_plan.windows]
-        texts = list(dict.fromkeys([*plain, *flagged, *restored, text]))
+        texts = list(dict.fromkeys([*plain, *restored, text]))
         try:
             embedded = await self._embedder.embed_queries(texts)
         except asyncio.CancelledError:
@@ -252,22 +235,15 @@ class ConceptRetrievalStack:
             cosines = scorer.cosines([vectors[item] for item in window_texts])
             return scorer.window_best(cosines, lexical_inputs), cosines
 
-        best, plain_cosines = best_of(plain, lexical_texts(plan, settings.lexical_input))
-        flagged_best, flagged_cosines = best_of(
-            flagged, flagged_lexical_texts(plan, settings.lexical_input)
-        )
+        best, plain_cosines = best_of(plain, lexical_texts(plan))
         restored_best = (
-            None
-            if restored_plan is None
-            else best_of(restored, lexical_texts(restored_plan, settings.lexical_input))[0]
+            None if restored_plan is None else best_of(restored, lexical_texts(restored_plan))[0]
         )
         return _Scored(
             best=best,
-            flagged=flagged_best,
             restored=restored_best,
             whole=scorer.whole_cosines(vectors[text]),
             plain_cosines=plain_cosines,
-            flagged_cosines=flagged_cosines,
         )
 
     async def _select(
@@ -300,7 +276,6 @@ class ConceptRetrievalStack:
             channel_weights=settings.channel_weights,
         )[FUSED]
         groups = {
-            "flagged_only": group(scored.flagged, sizes["flagged_only"]),
             "whole_only": whole_prompt_ranking(scored.whole)[: sizes["whole_only"]],
             "restored_only": group(scored.restored, sizes["restored_only"]),
         }
@@ -308,15 +283,7 @@ class ConceptRetrievalStack:
             plain_order, groups, pool_size=settings.fused_pool_size, sizes=sizes
         )
         if not pool:
-            return StackResult((), (), None)
-        checks = origin_checks(
-            text,
-            status,
-            restored_text,
-            settings.windows,
-            settings.uncovered_script_negation,
-            settings.added_candidate_checks,
-        )
+            return StackResult((), None)
         documents = [self._active.by_id[concept].text for concept in pool]
         scoring_text = (
             restored_text
@@ -343,24 +310,17 @@ class ConceptRetrievalStack:
         order = order_pool(pool, final)
         raw = {
             PLAIN: scored.best.cosine,
-            "flagged_only": scored.flagged.cosine,
             "whole_only": scored.whole,
             "restored_only": {} if scored.restored is None else scored.restored.cosine,
         }
         lookup = _span_lookup(plan)
         sent: list[StackCandidate] = []
-        withheld: list[tuple[str, str]] = []
         for position, concept in enumerate(order, start=1):
             origin = origins[concept]
-            check = NOT_REQUIRED if origin == PLAIN else checks[origin]
-            if check == NOT_RUN:
-                withheld.append((concept, origin))
-                continue
             sent.append(
                 StackCandidate(
                     concept_id=concept,
                     origin=origin,
-                    check=check,
                     rank=position,
                     probability=final[concept],
                     raw_cosine=raw[origin][concept],
@@ -369,7 +329,7 @@ class ConceptRetrievalStack:
             )
             if len(sent) == settings.sent_concepts:
                 break
-        return StackResult(tuple(sent), tuple(withheld), None)
+        return StackResult(tuple(sent), None)
 
     def _spans(
         self,
@@ -385,10 +345,7 @@ class ConceptRetrievalStack:
 
         if origin == PLAIN:
             windows, cosines = plan.windows, scored.plain_cosines
-            inputs = lexical_texts(plan, self._settings.lexical_input)
-        elif origin == "flagged_only":
-            windows, cosines = plan.ambiguous_windows, scored.flagged_cosines
-            inputs = flagged_lexical_texts(plan, self._settings.lexical_input)
+            inputs = lexical_texts(plan)
         else:
             return ()
         found: list[tuple[int, int]] = []
@@ -414,25 +371,16 @@ def _span_lookup(plan: MentionPlan) -> dict[str, tuple[int, int]]:
     """The span of each lexical input text that names part of the prompt (not the whole)."""
 
     lookup: dict[str, tuple[int, int]] = {}
-    for window in (*plan.windows, *plan.ambiguous_windows):
+    for window in plan.windows:
         if window.kind != WHOLE_KIND:
             lookup.setdefault(window.text, (window.start, window.end))
     query = plan.query.text
     for start, end in plan.segments:
         lookup.setdefault(query[start:end], (start, end))
-    for span in plan.ambiguous:
-        segment = query[span.start : span.end]
-        lead = len(segment) - len(segment.lstrip())
-        trimmed = segment.strip()
-        if trimmed:
-            lookup.setdefault(trimmed, (span.start + lead, span.start + lead + len(trimmed)))
     return lookup
 
 
 __all__ = [
-    "FAILED",
-    "NOT_REQUIRED",
-    "NOT_RUN",
     "ConceptRetrievalStack",
     "ModelLender",
     "QueryEmbedder",

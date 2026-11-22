@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import socket
 from concurrent.futures import ThreadPoolExecutor
@@ -12,12 +11,11 @@ from threading import Event, Lock
 from typing import Any
 
 import pytest
-from hypothesis import given, settings
-from hypothesis import strategies as st
 from test_r3_e2e_collector import ReplayClient, commons, config, openverse, prompts
 
 from scripts.r3_e2e import collect_references as c
-from scripts.r3_e2e.tool_config import LICENSES, CollectorConfig, EvaluationConfig
+from scripts.r3_e2e.tool_config import CollectorConfig, EvaluationConfig
+from tests.support.reference_model import model_config, model_session
 
 
 @pytest.fixture(autouse=True)
@@ -56,178 +54,6 @@ def rights_page(code: str) -> dict[str, Any]:
     }.items():
         ext[key] = {"value": value, "source": "synthetic-api"}
     return page
-
-
-@pytest.mark.parametrize("code", sorted(LICENSES))
-def test_all_single_rights_identities(code):
-    cfg = config().collector.model_copy(update={"accepted_licenses": sorted(LICENSES)})
-    page = rights_page(code)
-    candidate = c.commons_candidate(page, cfg)
-    assert candidate.license == code
-    assert candidate.license_evidence == {
-        "extmetadata": page["imageinfo"][0]["extmetadata"],
-        "categories": page["categories"],
-    }
-
-
-@settings(max_examples=80, derandomize=True, database=None)
-@given(
-    st.sampled_from(sorted(LICENSES)),
-    st.sampled_from(sorted(LICENSES)),
-    st.sampled_from(["License", "LicenseShortName", "LicenseUrl", "UsageTerms"]),
-)
-def test_rights_reconciliation_property(code, other, field):
-    page = rights_page(code)
-    page["imageinfo"][0]["extmetadata"][field] = rights_page(other)["imageinfo"][0]["extmetadata"][
-        field
-    ]
-    cfg = config().collector.model_copy(update={"accepted_licenses": sorted(LICENSES)})
-    if code == other:
-        assert c.commons_candidate(page, cfg).license == code
-    else:
-        with pytest.raises(ValueError):
-            c.commons_candidate(page, cfg)
-
-
-@pytest.mark.parametrize(
-    "raw", [None, {}, {"value": None}, {"value": " "}, {"value": ["trademark"]}, {"value": False}]
-)
-def test_restrictions_missing_or_ambiguous_before_fetch(tmp_path, raw):
-    page = commons()
-    ext = page["imageinfo"][0]["extmetadata"]
-    if raw is None:
-        del ext["Restrictions"]
-    else:
-        ext["Restrictions"] = raw
-    client = ReplayClient(records=[page])
-    report = c.collect(tmp_path, config().collector, prompts(), client)
-    assert report["total_images"] == 0 and client.downloads == 0
-
-
-@pytest.mark.parametrize("empty", ["", []])
-def test_explicit_empty_restrictions(empty):
-    page = commons()
-    page["imageinfo"][0]["extmetadata"]["Restrictions"]["value"] = empty
-    assert c.commons_candidate(page, config().collector).license == "CC-BY-4.0"
-
-
-@pytest.mark.parametrize(
-    "signal",
-    [
-        "machine",
-        "short",
-        "terms",
-        "category",
-        "ext_category",
-        "description",
-        "html",
-        "flag",
-        "migration",
-        "gfdl",
-    ],
-)
-def test_multilicensing_signals_before_fetch(tmp_path, signal):
-    page = commons()
-    ext = page["imageinfo"][0]["extmetadata"]
-    if signal in {"machine", "short", "terms"}:
-        key = {"machine": "License", "short": "LicenseShortName", "terms": "UsageTerms"}[signal]
-        ext[key]["value"] += "|CC-BY-SA-4.0"
-    elif signal == "category":
-        page["categories"].append({"title": "Category:CC-BY-SA-4.0"})
-    elif signal == "ext_category":
-        ext["Categories"] = {"value": "CC-BY-4.0|CC-BY-SA-4.0"}
-    elif signal == "html":
-        ext["ImageDescription"] = {
-            "value": '<a href="https://creativecommons.org/licenses/by-sa/4.0/">other terms</a>'
-        }
-    elif signal == "flag":
-        ext["MultiLicense"] = {"value": "true"}
-    elif signal == "migration":
-        page["categories"].append({"title": "Category:License migration completed"})
-    else:
-        ext["ImageDescription"] = {
-            "value": "dual licensed" if signal == "description" else "also under GFDL"
-        }
-    client = ReplayClient(records=[page])
-    assert c.collect(tmp_path, config().collector, prompts(), client)["total_images"] == 0
-    assert client.downloads == 0
-
-
-def test_raw_rights_and_attribution_persist_verbatim(tmp_path):
-    page = commons()
-    ext = page["imageinfo"][0]["extmetadata"]
-    ext["Attribution"] = {"value": "<b>Custom author</b>", "source": "commons-desc-page"}
-    ext["NonFree"] = {"value": "false", "hidden": ""}
-    ext["Categories"] = {"value": "Basenji dogs|CC-BY-4.0"}
-    original = copy.deepcopy(ext)
-    report = c.collect(tmp_path, config().collector, prompts(), ReplayClient(records=[page]))
-    assert report["total_images"] == 1
-    asset = next(
-        iter(
-            c.cached_assets(
-                tmp_path, tmp_path / config().collector.output_directory, config().collector
-            ).values()
-        )
-    )
-    assert asset.license_evidence["extmetadata"] == original
-    assert asset.author_or_attribution == "Custom author"
-    assert asset.status == "quarantined"
-
-
-@pytest.mark.parametrize(
-    "field", ["ImageDescription", "Credit", "Artist", "Attribution", "category"]
-)
-def test_unrecognized_supplementary_licence_refuses_before_fetch(tmp_path, field):
-    page = commons()
-    if field == "category":
-        page["categories"].append({"title": "Category:MIT license"})
-    else:
-        page["imageinfo"][0]["extmetadata"][field] = {"value": "Also <b>licensed</b> under MIT"}
-    client = ReplayClient(records=[page])
-    assert c.collect(tmp_path, config().collector, prompts(), client)["total_images"] == 0
-    assert client.downloads == 0
-
-
-@pytest.mark.parametrize("code,version", [("cc0", "1.0"), ("by", "4.0"), ("by-sa", "4.0")])
-@pytest.mark.parametrize("url", ["missing", "canonical", "deed.en", "nested"])
-def test_openverse_optional_deed_raw_evidence(code, version, url):
-    record = openverse()
-    record.update(license=code, license_version=version)
-    deed = (
-        "https://creativecommons.org/publicdomain/zero/1.0/"
-        if code == "cc0"
-        else f"https://creativecommons.org/licenses/{code}/{version}/"
-    )
-    if url in {"missing", "nested"}:
-        del record["license_url"]
-        if url == "nested":
-            record["meta_data"] = {"license_url": deed + "deed.en"}
-    else:
-        record["license_url"] = deed + ("deed.en" if url == "deed.en" else "")
-    candidate = c.openverse_candidate(record, config().collector)
-    assert candidate.license_url == deed and candidate.license_evidence == record
-    assert ("license_url" in candidate.license_evidence) == (url not in {"missing", "nested"})
-
-
-@pytest.mark.parametrize(
-    "field,value",
-    [
-        ("license", "pdm"),
-        ("license", "by|by-sa"),
-        ("license_version", "4.0,3.0"),
-        ("license_url", None),
-        ("license_url", []),
-        ("license_url", "https://creativecommons.org/licenses/by-sa/4.0/"),
-        ("license_url", ""),
-        ("source", "wikimedia-other"),
-        ("source", "WIKIMEDIA"),
-    ],
-)
-def test_openverse_rights_and_source_refusals(field, value):
-    record = openverse()
-    record[field] = value
-    with pytest.raises((ValueError, TypeError)):
-        c.openverse_candidate(record, config().collector)
 
 
 class ClockDouble:
@@ -301,6 +127,7 @@ def test_retry_after_and_exponential_pacing(status, advice, expected):
         clock=lambda: clock.now,
         sleep=clock.sleep,
         wall_clock=lambda: wall + clock.now,
+        transfer_chunk_bytes=model_config().asset_chunk_bytes,
     )
     assert client.get("https://commons.wikimedia.org/w/api.php")[1] == b"ok"
     assert clock.waits == expected and len(seen) == 3
@@ -319,7 +146,10 @@ def test_unsafe_retry_after_stops_source(advice):
         return 503, {"retry-after": advice}, b""
 
     client = c.OfficialClient(
-        configured(), exchange=exchange, sleep=lambda _: pytest.fail("unsafe wait")
+        configured(),
+        exchange=exchange,
+        sleep=lambda _: pytest.fail("unsafe wait"),
+        transfer_chunk_bytes=model_config().asset_chunk_bytes,
     )
     for _ in range(2):
         with pytest.raises(c.SourceStoppedError, match="retry_after"):
@@ -340,6 +170,7 @@ def test_source_threshold_across_calls_and_isolation():
         exchange=exchange,
         clock=lambda: clock.now,
         sleep=clock.sleep,
+        transfer_chunk_bytes=model_config().asset_chunk_bytes,
     )
     with pytest.raises(ValueError, match="retries_exhausted"):
         client.get("https://commons.wikimedia.org/w/api.php")
@@ -359,6 +190,7 @@ def test_retry_advice_survives_exhausted_call():
         exchange=lambda *args: next(sequence),
         clock=lambda: clock.now,
         sleep=clock.sleep,
+        transfer_chunk_bytes=model_config().asset_chunk_bytes,
     )
     with pytest.raises(ValueError, match="retries_exhausted"):
         client.get("https://commons.wikimedia.org/w/api.php")
@@ -382,6 +214,7 @@ def test_shared_binary_origin_cannot_bypass_stop_or_advice(limit):
         exchange=exchange,
         clock=lambda: clock.now,
         sleep=clock.sleep,
+        transfer_chunk_bytes=model_config().asset_chunk_bytes,
     )
     url = "https://upload.wikimedia.org/wikipedia/commons/a/ab/asset.png"
     with pytest.raises(ValueError):
@@ -404,6 +237,7 @@ def test_non_throttle_response_resets_consecutive_count():
         exchange=lambda *args: (next(statuses), {}, b"ok"),
         clock=lambda: clock.now,
         sleep=clock.sleep,
+        transfer_chunk_bytes=model_config().asset_chunk_bytes,
     )
     for _ in range(2):
         with pytest.raises(ValueError, match="retries_exhausted"):
@@ -429,8 +263,14 @@ def test_stopped_source_incomplete_and_secondary_continues(tmp_path, phase):
         return 503, {}, b""
 
     cfg = configured(max_consecutive_throttles=2)
-    client = c.OfficialClient(cfg, exchange=exchange, clock=lambda: clock.now, sleep=clock.sleep)
-    report = c.collect(tmp_path, cfg, prompts(2), client)
+    client = c.OfficialClient(
+        cfg,
+        exchange=exchange,
+        clock=lambda: clock.now,
+        sleep=clock.sleep,
+        transfer_chunk_bytes=model_config().asset_chunk_bytes,
+    )
+    report = c.collect(tmp_path, cfg, prompts(2), client, rights_model=model_session())
     assert report["source_stops"] == {"wikimedia": "consecutive_throttle_limit"}
     assert report["status"] == "incomplete"
     assert all(
@@ -452,7 +292,9 @@ def test_filled_quota_does_not_hide_a_source_stop(tmp_path):
                 raise c.SourceStoppedError(api, "consecutive_throttle_limit")
             return {"results": [openverse()], "next": None}
 
-    report = c.collect(tmp_path, configured(), prompts(), SourceReplay())
+    report = c.collect(
+        tmp_path, configured(), prompts(), SourceReplay(), rights_model=model_session()
+    )
     assert report["total_images"] == 1 and report["concepts"][0]["count"] == 1
     assert report["concepts"][0]["status"] == "incomplete" and report["status"] == "incomplete"
 
@@ -480,6 +322,7 @@ def test_serial_requests_and_pacing_under_concurrent_callers():
         exchange=exchange,
         clock=lambda: clock.now,
         sleep=clock.sleep,
+        transfer_chunk_bytes=model_config().asset_chunk_bytes,
     )
 
     class ObservedLock:
@@ -508,3 +351,11 @@ def test_serial_requests_and_pacing_under_concurrent_callers():
             release.set()
         assert first.result(timeout=30)[1] == b"ok" and other.result(timeout=30)[1] == b"ok"
     assert calls == 2 and maximum_active == 1 and clock.waits == [1.0]
+
+
+@pytest.mark.parametrize("source", ["wikimedia-other", "WIKIMEDIA"])
+def test_source_identity_is_still_a_structural_contract(source):
+    record = openverse()
+    record["source"] = source
+    with pytest.raises(ValueError):
+        c.openverse_candidate(record, config().collector, rights_model=model_session())

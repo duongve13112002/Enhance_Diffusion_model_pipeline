@@ -665,7 +665,6 @@ def test_non_default_language_neutral_planner_settings_reach_runtime(project_tmp
     changed = planner.model_copy(
         update={
             "include_source_image": True,
-            "max_atomic_excerpt_units": 9,
             "audit_protocol": "full_audit_plan_v06",
         }
     )

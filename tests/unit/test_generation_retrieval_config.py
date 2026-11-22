@@ -11,7 +11,7 @@ import copy
 import os
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, get_args
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -25,7 +25,6 @@ from image_correction.config import (
     RuntimeSettings,
     load_runtime_settings,
 )
-from image_correction.generation_keyword_gate import KEYWORD_SCRIPTS
 from tests.support.tracked_configs import tracked_configs
 from tests.unit.test_auto_reference_config import _client, _references
 from tests.unit.test_generation_retrieval import (
@@ -268,8 +267,6 @@ def _off(**updates: Any) -> Callable[[], Any]:
             "enhanced_keyword_budget_calls": 0,
             "pre_check": "off",
             "max_keyword_characters": 128,
-            "keyword_scripts": ("latin",),
-            "name_numerals": "record_match",
             "knowledge": None,
             "reference_verification": dict(REFERENCE_VERIFICATION),
             "untrusted_ledger": UNTRUSTED_LEDGER,
@@ -311,13 +308,13 @@ def _off(**updates: Any) -> Callable[[], Any]:
         ({"max_keyword_characters": 4097}, "less than or equal to 4096"),
         ({"max_keyword_characters": True}, "valid integer"),
         ({"max_keyword_characters": "128"}, "valid integer"),
-        ({"keyword_scripts": ()}, "at least 1 item"),
-        ({"keyword_scripts": ("latin", "latin")}, "keyword scripts must be unique"),
-        ({"keyword_scripts": ("cherokee",)}, "Input should be"),
-        ({"keyword_scripts": ("LATIN",)}, "Input should be"),
-        ({"keyword_scripts": "latin"}, "valid tuple"),
-        ({"name_numerals": "allow"}, "Input should be"),
-        ({"name_numerals": None}, "Input should be"),
+        ({"keyword_scripts": ()}, "keyword_scripts is retired"),
+        ({"keyword_scripts": ("latin", "latin")}, "keyword_scripts is retired"),
+        ({"keyword_scripts": ("invented_script",)}, "keyword_scripts is retired"),
+        ({"keyword_scripts": (" latin ",)}, "keyword_scripts is retired"),
+        ({"keyword_scripts": "latin"}, "keyword_scripts is retired"),
+        # The retired ``name_numerals`` key is an unknown field now (decision 576).
+        ({"name_numerals": "record_match"}, "Extra inputs"),
         ({"knowledge": KNOWLEDGE}, "mode off cannot claim a knowledge client"),
         ({"unexpected": 1}, "Extra inputs"),
     ],
@@ -362,7 +359,7 @@ def test_auto_mode_needs_the_knowledge_client_and_every_field_is_explicit() -> N
         {"retrieval": retrieval_settings().model_dump(mode="python")} | _off_enhancement()
     )
     assert pipeline.retrieval.mode == "auto"
-    for field in ("max_keyword_characters", "keyword_scripts", "name_numerals"):
+    for field in ("max_keyword_characters",):
         values = retrieval_settings().model_dump(mode="python")
         del values[field]
         with pytest.raises(ValidationError, match="declare every setting explicitly"):
@@ -370,16 +367,9 @@ def test_auto_mode_needs_the_knowledge_client_and_every_field_is_explicit() -> N
 
 
 def test_the_keyword_gate_limits_flow_through_with_non_default_values() -> None:
-    settings = _off(
-        max_keyword_characters=7, keyword_scripts=("han", "cyrillic", "lao"), name_numerals="refuse"
-    )()
-    assert settings.name_numerals == "refuse"
+    settings = _off(max_keyword_characters=7)()
     assert settings.max_keyword_characters == 7
-    assert settings.keyword_scripts == ("han", "cyrillic", "lao")
-    assert settings.model_dump(mode="json")["keyword_scripts"] == ["han", "cyrillic", "lao"]
-    # The configurable scripts are exactly the gate's allowlist.
-    annotation = GenerationRetrievalSettings.model_fields["keyword_scripts"].annotation
-    assert frozenset(get_args(get_args(annotation)[0])) == KEYWORD_SCRIPTS
+    assert "keyword_scripts" not in settings.model_dump(mode="json")
 
 
 def test_the_generation_client_names_itself_in_every_refusal() -> None:
@@ -464,7 +454,7 @@ def test_the_tracked_profiles_keep_generation_retrieval_off_and_out_of_the_dump(
     assert retrieval.mode == "off" and retrieval.knowledge is None
     assert retrieval.keyword_source == "original" and retrieval.enhanced_keyword_budget_calls == 0
     assert retrieval.max_keyword_characters == 128
-    assert frozenset(retrieval.keyword_scripts) == KEYWORD_SCRIPTS
+    assert "keyword_scripts" not in retrieval.model_dump(mode="json")
     # The declared block (with the generator registry) is part of the digest; retrieval off.
     assert settings.model_dump(mode="json")["generation_pipeline"]["retrieval"]["mode"] == "off"
     assert (
@@ -813,7 +803,7 @@ def _untrusted(**updates: Any) -> GenerationRetrievalSettings:
 
 
 def test_every_untrusted_ledger_field_flows_through_with_non_default_values() -> None:
-    windows = {**UNTRUSTED_LEDGER["windows"], "max_windows": 77, "max_words": 3}
+    windows = {**UNTRUSTED_LEDGER["windows"], "max_windows": 77}
     judge = {"timeout_seconds": 11, "unknown_policy": "retrieve_unverified"}
     parsed = _untrusted(
         mode="off", max_keywords=3, windows=windows, negation_judge=judge
@@ -842,15 +832,14 @@ def test_every_untrusted_ledger_field_flows_through_with_non_default_values() ->
         ({"negation_judge": {"timeout_seconds": 5, "unknown_policy": "guess"}}, "Input should be"),
         ({"negation_judge": {"timeout_seconds": 5}}, "must declare every setting"),
         ({"negation_judge": {"unknown_policy": "exclude"}}, "must declare every setting"),
+        # The retired cue-table keys are refused as unknown keys (decisions 576, 577).
         (
-            {
-                "windows": {
-                    **UNTRUSTED_LEDGER["windows"],
-                    "negation_scope": "clause",
-                    "unaccented_cue_spans": "keep_flagged",
-                }
-            },
-            "needs phrase_v1",
+            {"windows": {**UNTRUSTED_LEDGER["windows"], "negation_scope": "phrase_v1"}},
+            "Extra inputs",
+        ),
+        (
+            {"windows": {**UNTRUSTED_LEDGER["windows"], "uncovered_script_negation": "exclude"}},
+            "Extra inputs",
         ),
         ({"unexpected": 1}, "Extra inputs"),
     ],

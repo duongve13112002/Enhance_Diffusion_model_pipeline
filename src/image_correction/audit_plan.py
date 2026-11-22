@@ -17,6 +17,7 @@ from pydantic import (
     PlainSerializer,
     StrictBool,
     StrictFloat,
+    ValidationError,
     ValidationInfo,
     field_validator,
     model_validator,
@@ -110,6 +111,9 @@ EDITOR_PLACED_SCHEMA_VERSION: Literal["0.6"] = "0.6"
 
 # Protocol-bound: the wire version that admits a ``count`` selection (F2, decision 295).
 COUNT_SELECTION_SCHEMA_VERSION: Literal["0.7"] = "0.7"
+# Plan fields only the application sets (hidden from the model-facing schema); a VLM reply that
+# names one is refused by ``AuditPlan.validate_model_reply`` (protocol-bound: the wire contract).
+APPLICATION_OWNED_PLAN_FIELDS: Final = frozenset({"edit_job"})
 # Protocol-bound refusal name (decision 303b): two counted removals of one target.
 COUNT_REMOVAL_SAME_ENTITY: Final = "count_removal_same_entity"
 
@@ -155,20 +159,12 @@ class CountRemovalIdentity:
 def count_removals_meet(left: CountRemovalIdentity, right: CountRemovalIdentity) -> bool:
     """R3-COUNT-SAME-TARGET: whether two counted removals name one target.
 
-    Their names meet (``count_removal_names``), or the closed count grammar reads a member
-    text of one as a change or total of the other's SAM text ("remove one cup" against
-    "cups"; ``count_observation.reads_target``). Spellings the grammar cannot fold and
-    synonyms are left to the SAM instance check (``count_removal.check_removals_distinct``).
+    Their names meet (``count_removal_names``). No word of a member text is read (decisions 576,
+    577): "remove one cup" against "cups", other spellings and synonyms are left to the SAM
+    instance check (``count_removal.check_removals_distinct``).
     """
 
-    # Deferred: the grammar module imports this one.
-    from image_correction.count_observation import reads_target
-
-    if left.names & right.names:
-        return True
-    return any(reads_target(text, right.sam_text) for text in left.texts) or any(
-        reads_target(text, left.sam_text) for text in right.texts
-    )
+    return bool(left.names & right.names)
 
 
 class RegionSelection(StrEnum):
@@ -351,6 +347,12 @@ class RegionProposal(AuditModel):
     # None so every pre-0.7 plan keeps its canonical bytes and digest.
     selection_count: Annotated[int, Field(strict=True, ge=1, le=COUNT_VALUE_MAX)] | None = Field(
         default=None, exclude_if=lambda value: value is None
+    )
+    # G2h, a ``count`` selection of a language-fields job: what the English ``sam_text`` renders,
+    # one verbatim source quote per member of the owning edit, in member order, as the reply row
+    # that wrote it stated. Compared with the ledger's noun quote; never a spelling of ``sam_text``.
+    target_quotes: tuple[BoundedText, ...] | None = Field(
+        default=None, max_length=MAX_PLAN_ITEMS, exclude_if=lambda value: value is None
     )
 
     @field_validator("sam_text", "purpose")
@@ -606,6 +608,12 @@ class _PlanData(AuditModel):
     recommendation: Recommendation
     open_questions: Annotated[tuple[BoundedText, ...], Field(max_length=MAX_PLAN_ITEMS)]
     coverage_notes: LongText
+    # T-FOLD-RISKS open point 1: application-assembled only (hidden from the model-facing schema);
+    # says the plan came from an edit job, so the replaced-entity exemption applies. Left out of
+    # dumps at None so stored authorization digests keep their bytes.
+    edit_job: Literal["edit-v1"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("coverage_notes")
     @classmethod
@@ -1002,6 +1010,27 @@ class AuditPlan(_PlanData):
     """An executable plan whose contextual placement permission was checked."""
 
     @classmethod
+    def validate_model_reply(cls, payload: object, *, context: AuditPlanValidationContext) -> Self:
+        """Validate a plan a VLM replied with: the application-owned fields are refused.
+
+        ``edit_job`` is set by the application only (it gates the replaced-entity exemption), so a
+        reply naming it fails like any field outside the model-facing schema (``extra_forbidden``,
+        repairable). Application-assembled and stored plans use ``validate_payload``.
+        """
+
+        if isinstance(payload, Mapping):
+            owned = sorted(APPLICATION_OWNED_PLAN_FIELDS & payload.keys())
+            if owned:
+                raise ValidationError.from_exception_data(
+                    cls.__name__,
+                    [
+                        {"type": "extra_forbidden", "loc": (name,), "input": payload[name]}
+                        for name in owned
+                    ],
+                )
+        return cls.validate_payload(payload, context=context)
+
+    @classmethod
     def model_json_schema(cls, *args: Any, **kwargs: Any) -> dict[str, Any]:
         """The model-facing schema: the 0.5 plan a VLM may emit.
 
@@ -1017,6 +1046,7 @@ class AuditPlan(_PlanData):
         selections = schema["$defs"]["RegionSelection"]
         selections["enum"] = [item for item in selections["enum"] if item != RegionSelection.COUNT]
         schema["$defs"]["RegionProposal"]["properties"].pop("selection_count")
+        schema["properties"].pop("edit_job")
         version = schema["properties"]["schema_version"]
         title = version["title"]
         version.clear()

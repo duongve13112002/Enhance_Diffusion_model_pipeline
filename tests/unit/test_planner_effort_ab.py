@@ -237,7 +237,7 @@ def test_the_dry_run_checks_everything_and_sends_nothing(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
-    assert asyncio.run(ab.run(False, 0, ROOT / ".tmp/never-written")) == 0
+    assert asyncio.run(ab.run(False, 0, ROOT / ".tmp/never-written", "effort-ab")) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["mode"] == "dry_run" and len(report["planned_calls"]) == 20
     assert report["manifest_sha256"] == ab.MANIFEST_SHA256
@@ -339,7 +339,7 @@ def test_a_live_run_without_a_valid_call_cap_stops_before_any_file_or_call(
     tmp_path: Path, calls: int
 ) -> None:
     with pytest.raises(ab.AbError, match="max-calls"):
-        asyncio.run(ab.run(True, calls, tmp_path / "out"))
+        asyncio.run(ab.run(True, calls, tmp_path / "out", "effort-ab"))
     assert not (tmp_path / "out").exists()
     for arm in ("medium", "low"):
         assert not (ROOT / ab.ARM_PROFILE.format(arm=arm)).exists()

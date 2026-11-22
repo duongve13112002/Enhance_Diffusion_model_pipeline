@@ -15,7 +15,7 @@ import pytest
 
 ROWS: dict[str, tuple[str, ...]] = {
     "ATK-NEG-01": (
-        "keywords::test_a_negated_entity_never_yields_a_keyword_neg_01",
+        "keywords::test_a_denied_entity_without_a_typed_negative_never_yields_a_keyword_neg_01",
         "keywords::test_negative_requirement_taints_its_target_and_segment_neg_01",
         "keywords::test_negation_never_yields_a_keyword_property",
     ),
@@ -38,7 +38,7 @@ ROWS: dict[str, tuple[str, ...]] = {
     ),
     "ATK-NEG-05": ("references::test_a_negative_role_never_reaches_an_editor_neg_05",),
     "ATK-NEG-06": (
-        "keywords::test_unsupported_denial_refuses_every_keyword_neg_06",
+        "keywords::test_a_denial_form_without_a_typed_negative_excludes_only_its_keyword_neg_06",
         "stage::test_unproven_negation_scope_retrieves_nothing",
     ),
     "ATK-ID-01": (
@@ -127,12 +127,12 @@ ROWS: dict[str, tuple[str, ...]] = {
     ),
     # Prompt safety (criterion 11; A1 residuals F1 and F1b).
     "A1-F1": (
-        "safety::test_every_a1_sweep_form_names_an_image",
-        "safety::test_noun_separator_numeral_spellings_always_name_an_image_property",
+        "safety::test_a_form_with_a_digit_or_an_index_is_refused_in_every_position",
+        "safety::test_a_numeric_character_refuses_wherever_it_sits_and_whatever_the_language",
         "synthesis::test_plan_text_naming_an_image_refuses_every_reference_edit_i3",
     ),
     "A1-F1b": (
-        "safety::test_a_safe_subject_never_names_an_image_property",
+        "safety::test_a_subject_with_a_digit_punctuation_or_excess_length_is_not_safe",
         "synthesis::test_an_unsafe_subject_refuses_every_reference_edit_t3",
         "references::test_unsafe_curator_transfer_text_is_never_sent",
     ),
@@ -149,9 +149,11 @@ ROWS: dict[str, tuple[str, ...]] = {
     "L2-no-facets": (
         "stage::test_mismatch_trigger_audits_matched_keywords_and_records_the_bundle",
     ),
-    "L3-negation-lexicon": ("keywords::test_unsupported_denial_refuses_every_keyword_neg_06",),
+    "L3-negation-lexicon": (
+        "keywords::test_a_denial_form_without_a_typed_negative_excludes_only_its_keyword_neg_06",
+    ),
     "L4-english-image-nouns": (
-        "safety::test_conservative_over_approximation_is_a_pinned_limit_l4",
+        "safety::test_a_words_only_pointer_is_the_named_limit_l4_not_refused_here",
     ),
     # L5: the FLUX/Qwen prompt budget is checked at edit time with the final prompt and
     # the sent references; the existing route tests pin that refusal.
@@ -176,8 +178,12 @@ ROWS.update(
         "A1-T2-R1-F2": (
             "keywords::test_stated_attributes_and_facets_come_from_trusted_attribute_dependents_t2",
         ),
-        "A1-T3-R1-F4-R2-F1": ("safety::test_a_safe_subject_never_names_an_image_property",),
-        "A1-T4-R1-F3": ("keywords::test_unsupported_denial_refuses_every_keyword_neg_06",),
+        "A1-T3-R1-F4-R2-F1": (
+            "safety::test_a_subject_with_a_digit_punctuation_or_excess_length_is_not_safe",
+        ),
+        "A1-T4-R1-F3": (
+            "keywords::test_a_denial_form_without_a_typed_negative_excludes_only_its_keyword_neg_06",
+        ),
         "A1-T5-R2-F2": (
             "client::"
             "test_a_cancel_during_a_blocked_read_shuts_the_socket_and_closes_the_response_t5",

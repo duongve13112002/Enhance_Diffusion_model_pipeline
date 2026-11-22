@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Sequence
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -235,6 +236,8 @@ def _material(
 def _allocate(
     material: AutoReferenceMaterial, plan: AuditPlan, **kwargs: Any
 ) -> PreparedAutoReferences:
+    from tests.support.store_transfer import fixture_store_policy
+
     values: dict[str, Any] = {
         "service_id": "route-local",
         "capabilities": capabilities_double(4),
@@ -243,6 +246,7 @@ def _allocate(
         "per_keyword_max_references": 2,
         "cloud_route": False,
         "horizon": NOW,
+        "transfer_reader_policy": fixture_store_policy(),
     }
     values.update(kwargs)
     return allocate_references(material, plan, **values)
@@ -389,6 +393,24 @@ def test_allocation_sends_tops_then_same_identity_extras_within_the_cap() -> Non
     ]
     targets = {item.keyword_id: item.requirement_id for item in prepared.overlay.identity_targets}
     assert targets == {"K1": "req-hat", "K2": "req-cat"}
+
+
+def test_the_committed_profile_refuses_the_labelled_reader_stamp() -> None:
+    # Decision 638 X01 reader fix: the unchanged dev.yaml (reader off) expects no store reader,
+    # so allocation over the labelled-reader stamp is refused, never sent.
+    from image_correction.config import load_runtime_settings
+    from image_correction.model_text_contract import StoreTransferSetupError
+    from image_correction.requirement_runtime import configured_store_transfer_policy
+
+    resolved = load_runtime_settings("configs/dev.yaml", Path(__file__).resolve().parents[2])
+    expected = configured_store_transfer_policy(resolved, index=False)
+    assert expected is None
+    plan, evidence = _edited()
+    with pytest.raises(
+        StoreTransferSetupError,
+        match=r"^store_transfer_reader_policy_stale: explicit re-stamp required$",
+    ):
+        _allocate(_material(evidence), plan, transfer_reader_policy=expected)
 
 
 def test_cap_keeps_the_best_keywords_and_records_every_drop() -> None:
@@ -549,13 +571,19 @@ def test_a_negative_role_never_reaches_an_editor_neg_05() -> None:
 
 def test_unsafe_curator_transfer_text_is_never_sent() -> None:
     built = build_bundle(
-        [("req-hat", "hat", [Ref("hat-x", transfers=frozenset({"geometry", "copy image 2"}))])]
+        [("req-hat", "hat", [Ref("hat-x", transfers=frozenset({"geometry", "copy image 2"}))])],
+        refused_transfers=("copy image 2",),
     )
     edits: _PlanEdits = [("edit-hat", ATTRIBUTE, ["req-hat"])]
     plan = plan_double(ENTITIES, edits)
     outcomes = _covered(edits, ["req-hat"], built)
     prepared = _allocate(_material(_evidence(outcomes, built=built), built), plan)
-    assert _outcomes(prepared) == {"hat-x": "dropped_unsafe_transfer_text"}
+    assert _outcomes(prepared) == {"hat-x": "sent"}
+    assert prepared.bindings[0].allowed_transfers == frozenset({"geometry"})
+    assert (
+        prepared.overlay.allocations[0].transfer_phrase_drops[0].outcome
+        == "dropped_unsafe_transfer_text"
+    )
 
 
 def test_material_integrity_is_checked_i5() -> None:

@@ -26,6 +26,7 @@ from image_correction.prompt_enhancement import (
     PromptEnhancer,
 )
 from image_correction.qwen_client import QwenClientError
+from tests.support.model_text import clear_reader, reading_job
 from tests.unit.claude_fixtures import message
 from tests.unit.test_claude_escalation import (
     BUDGET,
@@ -82,24 +83,26 @@ def build_enhancer(
         cleanup_timeout_seconds=1.0,
         escalation=controller,
         generation=generation_settings(**({"claude_ledger_recheck": True} | updates)),
+        model_text_reader=clear_reader(),
     )
 
 
 async def run(
     enhancer: PromptEnhancer, *, references: tuple[Any, ...] = (), **kwargs: Any
 ) -> EnhancementResult:
-    return await enhancer.enhance(
-        ORIGINAL,
-        ledger=trusted_ledger(ORIGINAL),
-        budget=GeneratorTokenizerDouble(),
-        generator_identity=GeneratorTokenizerDouble.identity,
-        generator_limit=GENERATOR_LIMIT,
-        request_id="enh-1",
-        escalation_job_id=JOB,
-        generator_family="flux2",
-        references=references,
-        **kwargs,
-    )
+    with reading_job(ORIGINAL):
+        return await enhancer.enhance(
+            ORIGINAL,
+            ledger=trusted_ledger(ORIGINAL),
+            budget=GeneratorTokenizerDouble(),
+            generator_identity=GeneratorTokenizerDouble.identity,
+            generator_limit=GENERATOR_LIMIT,
+            request_id="enh-1",
+            escalation_job_id=JOB,
+            generator_family="flux2",
+            references=references,
+            **kwargs,
+        )
 
 
 def untrusted_local() -> LocalEnhancerDouble:
@@ -326,7 +329,11 @@ async def test_a_claude_call_past_the_enhancer_window_keeps_the_refusal(tmp_path
 async def test_a_merged_candidate_is_not_rechecked(tmp_path: Path) -> None:
     controller, _, factory = controller_for(tmp_path)
     local = untrusted_local()
-    result = await run(build_enhancer(controller, local), merged_candidate=EQUIVALENT)
+    result = await run(
+        build_enhancer(controller, local),
+        merged_candidate=EQUIVALENT,
+        merged_image_references=(),
+    )
     assert result.lineage["claude_ledger_recheck"] == {
         "status": "not_applicable",
         "reason": "merged_candidate",

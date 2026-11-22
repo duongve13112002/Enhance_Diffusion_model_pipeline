@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Mapping
-from dataclasses import dataclass
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
 from datetime import datetime
 from types import MappingProxyType
-from typing import Literal, Protocol, cast
+from typing import TYPE_CHECKING, Literal, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from image_correction.embedding_families import EmbeddingRunIdentity
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.knowledge_contracts import (
     ApplicabilityPayload,
     AssertionPayload,
@@ -33,6 +35,7 @@ from image_correction.knowledge_contracts import (
     SourceDocumentPayload,
     TransferPolicyPayload,
     canonical_json_bytes,
+    knowledge_payload_sha256,
     validate_hierarchy_acyclic,
     validate_knowledge_links,
 )
@@ -44,6 +47,7 @@ from image_correction.knowledge_text_projection import (
     semantic_text_v2,
     semantic_text_v3,
 )
+from image_correction.model_text_contract import StoreTransferSetupError
 from image_correction.reference_retrieval import (
     HybridReferenceRetriever,
     HybridRetrievalError,
@@ -67,9 +71,15 @@ from image_correction.references import (
     RightsAction,
     RightsDecision,
     RightsPolicy,
+    StoreReaderPolicy,
+    StoreTransferProof,
+    StoreTransferSource,
 )
 from image_correction.requirement_ledger import LedgerRequirement
 from image_correction.rights_classes import RightsClassUse, RightsClassUses, class_permits
+
+if TYPE_CHECKING:
+    from image_correction.model_text_reader import ModelTextReader
 
 
 class KnowledgeIndexError(RuntimeError):
@@ -162,6 +172,7 @@ class ActivatedKnowledgeIndex:
     embedding_identity: EmbeddingRunIdentity | None = None
     # Assets left out because their rights class does not permit ``text_index``.
     skipped_rights_class: int = 0
+    transfer_reader_policy: StoreReaderPolicy | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +199,7 @@ class PreparedKnowledgeIndex:
     rights_class_uses_sha256: str
     # Assets left out because their rights class does not permit ``text_index``.
     skipped_rights_class: int
+    transfer_reader_policy: StoreReaderPolicy | None = None
 
 
 _ROLE_STRENGTH: Mapping[ReferenceRole, BindingStrength] = MappingProxyType(
@@ -262,6 +274,8 @@ def build_and_activate_knowledge_index(
     max_records: int,
     evaluated_at: datetime,
     requirement_context_resolver: RequirementContextResolver | None,
+    transfer_reader: ModelTextReader | None = None,
+    transfer_allow_cloud: bool | None = None,
 ) -> ActivatedKnowledgeIndex:
     """Read once, stage a complete index, then activate the existing retriever atomically."""
 
@@ -270,6 +284,20 @@ def build_and_activate_knowledge_index(
         settings,
         max_records=max_records,
         evaluated_at=evaluated_at,
+    )
+    if transfer_reader is None or transfer_allow_cloud is None:
+        raise StoreTransferSetupError("store_transfer_reader_missing: configure before indexing")
+    deadline = (
+        time.monotonic()
+        + transfer_reader.settings.timeout_seconds * transfer_reader.settings.max_calls
+    )
+    prepared = stamp_prepared_knowledge_index(
+        prepared,
+        transfer_reader,
+        allow_cloud=transfer_allow_cloud,
+        owner_run_id="knowledge-index-build",
+        remaining_seconds=lambda: deadline - time.monotonic(),
+        cancelled=lambda: False,
     )
     try:
         vectors = embed(prepared.embedding_request)
@@ -345,6 +373,8 @@ def finalize_knowledge_index_build(
     """
 
     projected = prepared.documents
+    if projected and prepared.transfer_reader_policy is None:
+        raise StoreTransferSetupError("store_transfer_reader_missing: explicit re-stamp required")
     image_vectors = image_vectors or {}
     permitted = {item.record_id for item in projected if item.image_permitted}
     if not set(image_vectors) <= permitted:
@@ -398,6 +428,60 @@ def finalize_knowledge_index_build(
         retriever=retriever,
         evidence=evidence,
         skipped_rights_class=prepared.skipped_rights_class,
+        transfer_reader_policy=prepared.transfer_reader_policy,
+    )
+
+
+def stamp_prepared_knowledge_index(
+    prepared: PreparedKnowledgeIndex,
+    reader: ModelTextReader,
+    *,
+    allow_cloud: bool,
+    owner_run_id: str,
+    remaining_seconds: Callable[[], float],
+    cancelled: Callable[[], bool],
+) -> PreparedKnowledgeIndex:
+    """Stage evidence outside the original payload; publish only a complete result."""
+    phrases: dict[StoreTransferSource, str] = {}
+    identities: dict[str, tuple[str, str]] = {}
+    for document in prepared.documents:
+        raw = loads_bounded(document.evidence_document, max_depth=MAX_STORED_JSON_DEPTH)
+        payload = TransferPolicyPayload.model_validate(raw["transfer"])
+        payload_hash = knowledge_payload_sha256(payload)
+        identities[document.record_id] = (payload.transfer_policy_id, payload_hash)
+        for role, values in (
+            ("allowed", payload.transfer_policy.allowed_properties),
+            ("prohibited", payload.transfer_policy.prohibited_properties),
+        ):
+            for text in values:
+                source = StoreTransferSource(
+                    record_id=payload.transfer_policy_id,
+                    payload_sha256=payload_hash,
+                    transfer_role=cast(Literal["allowed", "prohibited"], role),
+                    phrase_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                )
+                phrases[source] = text
+    batches = reader.stamp_store(
+        tuple(phrases.items()),
+        allow_cloud=allow_cloud,
+        owner_run_id=owner_run_id,
+        remaining_seconds=remaining_seconds,
+        cancelled=cancelled,
+    )
+    documents = []
+    for document in prepared.documents:
+        record_id, payload_hash = identities[document.record_id]
+        proof = StoreTransferProof(
+            record_id=record_id, payload_sha256=payload_hash, batches=batches
+        )
+        candidate = ReferenceBindingCandidate.model_validate(
+            {**document.candidate.model_dump(mode="python"), "store_transfer_proof": proof}
+        )
+        documents.append(replace(document, candidate=candidate))
+    return replace(
+        prepared,
+        documents=tuple(documents),
+        transfer_reader_policy=reader.store_policy(allow_cloud=allow_cloud),
     )
 
 

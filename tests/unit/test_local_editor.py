@@ -117,6 +117,7 @@ def capabilities(
         runtime_revision=SDXL_RUNTIME_REVISION,
     )
     return EditorCapabilities(
+        reference_manifest_required=False,
         capability_id=capability_id,
         backend_id=backend_id,
         provider_id="diffusers",

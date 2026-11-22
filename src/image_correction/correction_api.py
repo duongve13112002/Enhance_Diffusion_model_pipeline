@@ -489,8 +489,10 @@ def create_correction_app(
             )
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except ValueError:
             return _error(422, "reviewed_execution_invalid")
+        except Exception:
+            return _error(500, "correction_execution_failed")
 
     return app
 

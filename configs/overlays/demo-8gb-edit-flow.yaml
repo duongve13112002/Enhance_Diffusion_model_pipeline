@@ -1,0 +1,43 @@
+# Laptop demo overlay, edit flow (decision 655, Demo A; R-261): turns the new edit flow's automatic
+# references and merged VLM on over configs/evaluation/r3-gen-8gb-correction.example.yaml (its
+# generation pipeline stays off, as the edit driver requires), one job at a time. Compose order: the
+# 8 GB correction profile, then configs/overlays/demo-8gb-store-reader.yaml (the 649 reader), then
+# this file, into one profile file; not a runtime profile and never loaded alone. Every value below
+# is copied from the committed source named next to it; a value no committed source settles is NOT
+# set here (tasks/R3_LMF_TRANSFER_STAMP_TASK.md, "Demo part 2").
+# Models stay the 8 GB profile's own (FLUX.2 Klein images-edit, SAM 3, managed Qwen3.5-2B GGUF with
+# projector; no Qwen-Image, decisions 280, 313). No new paid role: the only Haiku call is the 649
+# reader. A local VLM failure is a failed or unverified job, never a cloud fallback.
+correction:
+  # Automatic references: the client block is configs/overlays/vast-edit.yaml:7-24 (loopback 8092,
+  # the correction principal's key file); trigger, limits and judge stay the base values.
+  references:
+    mode: auto
+    knowledge:
+      base_url: http://127.0.0.1:8092
+      allow_remote_endpoint: false
+      api_key_file: .secrets/knowledge-correction.api-key
+      tls_ca_bundle_file: null
+      connect_timeout_seconds: 3.0
+      read_timeout_seconds: 60.0
+      total_deadline_seconds: 180.0
+      max_attempts: 1
+      retry_backoff_seconds: 0.0
+      cancel_poll_interval_seconds: 0.05
+      max_bundle_bytes: 1048576
+      max_blob_bytes: 8388608
+      max_total_blob_bytes: 33554432
+      allowed_media_types: [image/png, image/jpeg, image/webp]
+# Decisions 628-631: the model-first merged VLM (configs/overlays/merged-concepts.example.yaml:11-12).
+merged_vlm:
+  mode: "on"
+knowledge:
+  auto_bundle:
+    # As configs/overlays/vast-edit.yaml:60-68; the base lifetimes (12300 s) cover the generation
+    # plus correction deadlines and the margin (r3-gen-8gb-correction.example.yaml:1853-1857).
+    enabled: true
+    principals:
+      correction_retrieval:
+        api_key_file: .secrets/knowledge-correction.api-key
+      generation_retrieval:
+        api_key_file: .secrets/knowledge-generation.api-key

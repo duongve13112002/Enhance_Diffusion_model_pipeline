@@ -1,23 +1,31 @@
-"""Planner-reply shapes for the ledger-fold tests (T-LEDGER-FOLD, decision 559).
+"""Labelled current model declarations derived from historical fold fixtures (R-261).
 
-``EDIT10`` and ``EDIT9`` are the saved Haiku 5.5 planner replies (prompt V21, no flag on an
+``EDIT10`` and ``EDIT9`` retain the rows of saved Haiku 5.5 replies (V21, no flag on an
 event) of the demo-2 runs
 ``smoke517-edit10-edit-vn-02`` and ``smoke517-edit9-edit-vn-02``, rebuilt from their stored
 attempt detail (kind, offsets, change kind, flag, bindings) over the verbatim prompt. The other
-shapes are labelled generated stand-ins, never live planner evidence.
+shapes are labelled generated stand-ins, never live planner evidence. ``payload`` adds
+explicit V27 atomic/completeness declarations as a double; it does not relabel the
+saved replies or their old digests as current model evidence.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from image_correction.fold_order_types import OrderCheckVerdicts
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
     ExtractionMethod,
+    OrderCheckEvidence,
+    PlannerAttemptEvidence,
+    PlannerAttemptKind,
+    PlannerAttemptOutcome,
     RequirementLedger,
     RequirementPlannerPayload,
     ledger_from_planner_payload,
 )
+from tests.support.model_ledger_fixtures import declare_all_visual_carriers
 
 EDIT_PROMPT = "Đổi bát mì trên bàn thành một bát phở bò."
 
@@ -103,6 +111,7 @@ def payload(prompt: str, rows: tuple[Row, ...]) -> RequirementPlannerPayload:
     items: list[dict[str, Any]] = []
     for kind, start, end, change_kind, flagged, depends_on in rows:
         item: dict[str, Any] = {
+            "atomic": True,
             "segment": 0,
             "kind": kind,
             "excerpt": prompt[start:end],
@@ -112,9 +121,45 @@ def payload(prompt: str, rows: tuple[Row, ...]) -> RequirementPlannerPayload:
             item["requested_edit"] = True
         if depends_on is not None:
             item["depends_on"] = list(depends_on)
+        elif kind not in {"entity", "global"}:
+            item["depends_on"] = []
         items.append(item)
     return RequirementPlannerPayload.model_validate(
-        {"contract_version": "3", "stage": "requirement_planning", "requirements": items}
+        {
+            "contract_version": "3",
+            "stage": "requirement_planning",
+            "coverage_complete": True,
+            "requirements": declare_all_visual_carriers(items),
+        }
+    )
+
+
+def attempts_for(order_verdicts: OrderCheckVerdicts | None) -> tuple[PlannerAttemptEvidence, ...]:
+    """The planner attempt a checked fold is bound to (a labelled stand-in, no provider call).
+
+    A ledger refuses a fold that names a checker reply no attempt completed, so a test that builds
+    a checked fold by hand carries the evidence the service would have recorded: one completed
+    check holding the verdicts' reply digest. ``()`` when there is no reply to name.
+    """
+
+    if order_verdicts is None or order_verdicts.response_sha256 is None:
+        return ()
+    confirmed = sum(item.role == "order" for item in order_verdicts.verdicts.values())
+    return (
+        PlannerAttemptEvidence(
+            provider_id="qwen-requirement-planner",
+            model_id="test-double",
+            attempt=PlannerAttemptKind.NORMAL,
+            outcome=PlannerAttemptOutcome.SUCCEEDED,
+            response_sha256="a" * 64,
+            order_check=OrderCheckEvidence(
+                outcome="completed",
+                candidates=max(1, len(order_verdicts.verdicts)),
+                confirmed=confirmed,
+                response_sha256=order_verdicts.response_sha256,
+                elapsed_ms=0,
+            ),
+        ),
     )
 
 
@@ -128,10 +173,8 @@ def ledger(
         "payload": payload(prompt, rows),
         "extraction_method": ExtractionMethod.LOCAL,
         "provider_id": "qwen-requirement-planner",
-        "attempts": (),
-        "max_atomic_excerpt_units": 4,
-        "min_blocking_uncovered_run_units": 1,
-        "max_uncovered_unit_fraction": 0.34,
+        "order_verdicts": None,
     }
     arguments.update(overrides)
+    arguments.setdefault("attempts", attempts_for(arguments["order_verdicts"]))
     return ledger_from_planner_payload(**arguments)

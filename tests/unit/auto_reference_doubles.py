@@ -287,14 +287,9 @@ def request_sha256(
     ledger_sha256: str = LEDGER_SHA,
     facets: Mapping[str, Sequence[tuple[str, str]]] | None = None,
     principal_id: str = SERVICE_PRINCIPAL_ID,
-    name_keys: Mapping[str, str | None] | None = None,
     destination: str = "local",
 ) -> str:
-    """The request digest the knowledge service binds (R3-A2 contract, recomputed).
-
-    ``name_keys`` set means a v2 request: every keyword hashes its ``name_key`` (null when
-    the keyword has none); absent means v1, whose bytes never hold the key.
-    """
+    """The v1 request digest the knowledge service binds (R3-A2 contract, recomputed)."""
 
     stated = facets or {}
     items: list[dict[str, object]] = []
@@ -304,15 +299,12 @@ def request_sha256(
             "query_text": query,
             "facets": [list(facet) for facet in sorted(stated.get(requirement_id, ()))],
         }
-        if name_keys is not None:
-            item["name_key"] = name_keys.get(requirement_id)
         items.append(item)
-    version = "auto-bundle-request-v1" if name_keys is None else "auto-bundle-request-v2"
     return hashlib.sha256(
         canonical_json_bytes(
             {
                 "principal_id": principal_id,
-                "request_version": version,
+                "request_version": "auto-bundle-request-v1",
                 "job_id": job_id,
                 "ledger_sha256": ledger_sha256,
                 "destination": destination,
@@ -344,14 +336,13 @@ def build_bundle(
     request_digest: str | None = None,
     facets: Mapping[str, Sequence[tuple[str, str]]] | None = None,
     principal_id: str = SERVICE_PRINCIPAL_ID,
-    name_keys: Mapping[str, str | None] | None = None,
     destination: Literal["local", "cloud"] = "local",
+    refused_transfers: Sequence[str] = (),
 ) -> BuiltBundle:
     """Freeze a real bundle from ``(requirement_id, query, refs)`` keyword doubles.
 
     ``facets`` maps a requirement id to the facets its keyword states (T2); the bundle
-    echoes them per keyword and the request digest binds them. ``name_keys`` (a v2
-    request) maps a requirement id to its P3 name key, which the real resolver matches.
+    echoes them per keyword and the request digest binds them.
     """
 
     stated = facets or {}
@@ -393,7 +384,6 @@ def build_bundle(
                 requirement_id=requirement_id,
                 query_text=query,
                 facets=tuple(sorted(stated.get(requirement_id, ()))),
-                name_key=None if name_keys is None else name_keys.get(requirement_id),
             ),
             [_scored(record, ref) for (record, _, _), ref in zip(built, refs, strict=True)],
             evidence={record.record_id: evidence for record, _, evidence in built},
@@ -415,7 +405,6 @@ def build_bundle(
             ledger_sha256=ledger_sha256,
             facets=stated,
             principal_id=principal_id,
-            name_keys=name_keys,
             destination=destination,
         ),
         destination=destination,
@@ -425,7 +414,9 @@ def build_bundle(
         max_age_seconds=max_age_seconds,
         keywords=resolutions,
     )
-    return BuiltBundle(bundle=bundle, blobs=blobs)
+    from tests.support.store_transfer import stamp_fixture_bundle
+
+    return BuiltBundle(bundle=stamp_fixture_bundle(bundle, refused=refused_transfers), blobs=blobs)
 
 
 # Structural plan doubles: only the fields the pure R3-A3 functions read.
@@ -572,6 +563,7 @@ class ScriptedPlacement:
             utf8_bytes=len(content.encode("utf-8")),
             response_id=None,
             model=self.model,
+            model_identity=self.model,
             finish_reason="stop",
         )
         try:

@@ -141,12 +141,12 @@ from image_correction.support_assembly import (
 )
 from image_correction.user_mask import USER_MASK_EDITOR_UNSUPPORTED, order_routes_for_user_mask
 from image_correction.vlm_prompts import ImageManifestEntry
-from image_correction.vlm_provider_ids import PROVIDER_LOCAL
 from image_correction.wait_limits import bounded_int32, bounded_wait
 
 from .owned_service_events import LISTENER_SERVER_WORKERS, run_listener
 
 if TYPE_CHECKING:
+    from image_correction.auto_reference_negation_judge import NegationJudgeCallable
     from image_correction.correction_review_operator import CountSelector
     from image_correction.count_route_reading import CountRouteReader
     from image_correction.count_source_counter import SourceCounter
@@ -198,6 +198,9 @@ class CorrectionProductionComposition:
         default_factory=dict
     )
     qwen_budget_routes: dict[str, _QwenRouteBudget] = field(default_factory=dict)
+    # The operator paths' second reader (T-LANG-MODEL-FIRST): the profile's configured VLM through
+    # the existing negation judge; None when ``reviewed_second_reader.mode`` is ``off``.
+    second_reader: NegationJudgeCallable | None = field(default=None, repr=False)
 
     def register_reviewed_authorization(
         self,
@@ -501,11 +504,14 @@ def correction_production_from_settings(
         merged_target=_merged_edit_target(resolved, flux_budget_routes, qwen_budget_routes),
     )
     source_counter = _source_counter(resolved)
+    from image_correction.requirement_runtime import configured_store_transfer_policy
+
     runtime = DurableCorrectionRuntime(
         store=store,
         requirement_runtime=requirement_runtime,
         candidates=candidates,
         settings=runtime_settings,
+        transfer_reader_policy=configured_store_transfer_policy(resolved, index=False),
         placement_publisher=lambda job, outcome: _publish_pending_placement(
             resolved, runtime, job, outcome, capability_ids
         ),
@@ -598,6 +604,7 @@ def correction_production_from_settings(
         review_importer=import_review,
         trusted_gateway_authorizer=trusted_gateway_authorizer,
         support_preview=preview_support,
+        config_sha256=runtime_settings.config_sha256,
     )
     apply_production_app_extensions(
         ProductionAppContext(
@@ -616,6 +623,7 @@ def correction_production_from_settings(
         route_capability_ids=capability_ids,
         flux_budget_routes=flux_budget_routes,
         qwen_budget_routes=qwen_budget_routes,
+        second_reader=requirement_runtime.second_reader,
     )
     return composition
 
@@ -718,7 +726,7 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
             sam_route_identity,
         )
         from image_correction.count_route_reading import SamCountRouteReader
-        from image_correction.count_source_counter import verification_client_context
+        from image_correction.count_source_counter import sam_concept_client
         from image_correction.vlm_selection import identity_digest
 
         sam = (
@@ -736,14 +744,10 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
             identity = sam_count_identity(resolved.settings)
             route = sam_route_identity(resolved.settings)
             translator = identity_digest(route["concept"]["translator"])
-            if sam.concept_provider_id == PROVIDER_LOCAL:
-                concept_client = verification_client_context(resolved)
-            else:
-                # Decision 555 (1B): the cloud translator is named by provider and model in the
-                # route identity (the loader refuses ``use: attest`` until a report binds it).
-                from image_correction.concept_provider_clients import cloud_concept_client_factory
-
-                concept_client = cloud_concept_client_factory(resolved)
+            # Decision 555 (1B): a cloud translator is named by provider and model in the route
+            # identity (the loader refuses ``use: attest`` until a report binds it). The factory is
+            # the one method B's source counter uses as well (G2j).
+            concept_client = sam_concept_client(resolved)
         except CountQualificationError as error:
             raise ValueError(str(error)) from None
         return SamCountRouteReader(
@@ -756,7 +760,7 @@ def _member_reader(resolved: ResolvedRuntimeSettings, kind: str) -> CountRouteRe
             concept_timeout_seconds=float(sam.concept_timeout_seconds),
             # The copy guard (decisions 333(2), 339(2)); the route identity binds the same
             # value, so a qualified report is used only with the distance it was judged at.
-            copy_max_distance=sam.concept_copy_max_distance,
+            verbatim_languages=frozenset(sam.verbatim_languages),
         )
     raise ValueError(f"count counter {kind} has no production reader")
 

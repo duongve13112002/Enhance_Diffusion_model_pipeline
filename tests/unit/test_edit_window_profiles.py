@@ -21,6 +21,7 @@ from image_correction.provider_windows import (
     window_grants_edit,
 )
 from image_correction.verification_contracts import verification_relation, verification_trust
+from tests.support.cloud_verifier_stack import relative_unverified
 from tests.unit.test_call_limit_null import STACKS
 from tests.unit.test_claude_arm_config import ROOT, overlaid
 
@@ -38,11 +39,16 @@ def edit_window_raw(
     decision: str = "525",
     verifier: str = "claude",
     attesting: list[str] | None = None,
+    concept: bool = False,
 ) -> dict[str, Any]:
     """dev + the arm overlay, moved to a new (non-legacy) window that names its own roles.
 
     The Claude edit verifier of decisions 527/528 is written into ``attesting_providers`` here
     (decision 537): an unlisted provider attests nothing, so the approval is explicit.
+
+    A Claude verifier has no local VLM for method B's English-concept call (G2k): the profile
+    either runs method B off (the default here) or, with ``concept``, books the call under the
+    window's own ``sam_concept`` grant (the caller lists that role).
     """
 
     raw = copy.deepcopy(overlaid("dev"))
@@ -66,11 +72,31 @@ def edit_window_raw(
             attesting_providers=["local", "claude"] if attesting is None else attesting,
         )
         raw["claude"]["escalation"]["roles"]["verification"]["enabled"] = False
+        if concept:
+            sam = raw["count_verification"]["sam"]
+            sam.update(concept_provider_id="claude", concept_max_calls_per_job=1)
+        else:
+            raw = relative_unverified(raw)
     return raw
 
 
 def load(raw: dict[str, Any]) -> RuntimeSettings:
     return RuntimeSettings.model_validate(raw)
+
+
+def test_a_new_window_that_grants_sam_concept_carries_the_claude_concept_provider() -> None:
+    # G2k: the same provider converts method B's English concept inside the window's own grant.
+    granted = [*WITH_VERIFIER, "sam_concept"]
+    settings = load(edit_window_raw(granted, concept=True))
+    sam = settings.count_verification.sam
+    assert sam is not None and sam.concept_provider_id == "claude"
+    # Refused: the window does not grant the role, or the limit exceeds the per-job budget.
+    with pytest.raises(ValidationError, match="sam_concept"):
+        load(edit_window_raw(WITH_VERIFIER, concept=True))
+    over = edit_window_raw(granted, concept=True)
+    over["count_verification"]["sam"]["concept_max_calls_per_job"] = 10**6
+    with pytest.raises(ValidationError, match="cannot hold"):
+        load(over)
 
 
 def test_a_window_that_grants_the_edit_verifier_loads_and_opens_the_edit_gate() -> None:

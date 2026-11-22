@@ -54,6 +54,7 @@ from image_correction.qwen_prompt_tokens import (
 )
 
 from .image_generation_client import AsyncImageGenerationClient
+from .qualification_settings import qualification_from_runtime
 
 MAX_CAPABILITY_EVIDENCE_BYTES = 262_144
 # Protocol-bound: the only backend extension policy the Images Edit client implements.
@@ -165,6 +166,7 @@ def openai_images_config_from_settings(
         # report it binds; that report must describe the current code and settings.
         try:
             validate_served_report(
+                qualification=qualification_from_runtime(resolved),
                 project_paths=resolved.project_paths,
                 evidence_path=evidence_path,
                 evidence=evidence,
@@ -215,6 +217,7 @@ def openai_images_config_from_settings(
         model=settings.model,
         model_variant=settings.model_variant,
         provider_id=settings.provider_id,
+        reference_manifest_required=settings.reference_manifest_required,
         runtime_id=settings.runtime_id,
         runtime_revision=settings.runtime_revision,
         mask_encoding=settings.mask_encoding,

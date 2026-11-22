@@ -32,11 +32,11 @@ authority:
   kept_host_decision: "126"
 qwen_mode: defer_stale
 c2:
-  # C2 is accepted (PLACEMENT_REFINE_V08, merged on main). The initial phase stays
-  # review_required, so V08 is not called there; approved_scope is a later dev freeze
-  # only after the live V08 grounding gate passes (decisions 124b/127).
+  # C2 is accepted (PLACEMENT_REFINE_V09). The initial phase stays review_required, so
+  # placement is not called there; approved_scope is a later dev freeze only after the
+  # live grounding gate passes (decisions 124b/127). The GPU round requalifies V09.
   disposition: accepted
-  accepted_revision: PLACEMENT_REFINE_V08
+  accepted_revision: PLACEMENT_REFINE_V09
   initial_placement_policy: review_required
 suite:
   suite_path: configs/evaluation/sprint4-cases.yaml
@@ -126,7 +126,6 @@ paths:
   score_directory: scores
   scratch_root: .tmp/wp8-{run_id}
 resources:
-  max_resident_heavy_models: 1
   minimum_free_host_ram_bytes: 17500000000
   cooldown_seconds: 300.0
   resource_wait_timeout_seconds: 300.0
@@ -145,8 +144,10 @@ resources:
   # Per-request bound of loopback reads with no profile deadline (readiness probes and
   # the editor step-telemetry route).
   local_http_timeout_seconds: 5.0
+  # Decision 636: heavy models (editor, SAM 3, Qwen replicas) the owned services can hold at
+  # once, counted from their frozen profiles under the host GPU lease; over it a phase refuses.
+  max_resident_heavy_models: 1
 generation:
-  quality_generations_per_row: 1
   images_edit_retries: 0
   generation_timeout_seconds: 900.0
   # Qwen route profiles must cover support + reference + max(this generation ceiling,

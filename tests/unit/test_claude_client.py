@@ -836,6 +836,43 @@ async def test_a_refused_planner_reply_records_the_fixed_schema_codes(tmp_path: 
     assert error.schema_classification.codes == ("binding_target_kind",)
     assert IDENTITY_TEXT_BOUND not in repr(error.schema_classification)
     assert ledger.counts()["successful"] == 1
+    # A binding refusal is not a field presence or bound: no text is kept for a repair.
+    assert error.refused_content is None
+
+
+FIELD_REFUSED_TEXT = json.dumps(
+    {
+        "contract_version": "3",
+        "requirements": [{"segment": 0, "kind": "entity", "excerpt": "sign", "image_index": 0}],
+    }
+)
+
+
+@pytest.mark.asyncio
+async def test_a_reply_refused_for_a_field_bound_is_kept_for_one_repair(tmp_path: Path) -> None:
+    transport, ledger, _ = client(tmp_path, fake=FakeClient(message(FIELD_REFUSED_TEXT)))
+    with pytest.raises(PlannerProviderError) as raised:
+        await transport.complete(request(role="planner"), RequirementPlannerPayload.model_validate)
+    error = raised.value
+    assert error.outcome is PlannerAttemptOutcome.RESPONSE_FAILURE
+    assert error.schema_classification is not None
+    assert error.schema_classification.codes == ("field_invalid",)
+    assert error.schema_classification.locations == ("requirements.item.image_index",)
+    assert error.refused_content == FIELD_REFUSED_TEXT
+    assert FIELD_REFUSED_TEXT not in str(error) and FIELD_REFUSED_TEXT not in repr(
+        error.schema_classification
+    )
+    assert ledger.counts()["successful"] == 1
+
+
+@pytest.mark.asyncio
+async def test_another_role_keeps_no_refused_text(tmp_path: Path) -> None:
+    transport, _, _ = client(tmp_path, fake=FakeClient(message(FIELD_REFUSED_TEXT)))
+    with pytest.raises(PlannerProviderError) as raised:
+        await transport.complete(
+            request(role="verification"), RequirementPlannerPayload.model_validate
+        )
+    assert raised.value.refused_content is None
 
 
 @pytest.mark.asyncio

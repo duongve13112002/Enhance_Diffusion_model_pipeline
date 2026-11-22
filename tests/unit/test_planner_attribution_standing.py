@@ -40,7 +40,7 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.requirement_planner import merged_review_ledger
 from tests.unit.claude_fixtures import message
-from tests.unit.test_claude_escalation import PLAN_JOB, dropped_negation_payload
+from tests.unit.test_claude_escalation import PLAN_JOB
 from tests.unit.test_haiku_escalation import plan, repair_controller, reserve
 from tests.unit.test_planner_attribution_deciding import (
     CATCH_ALL,
@@ -66,18 +66,6 @@ def test_a_truncation_record_refuses_a_missing_count(missing: str) -> None:
         PlannerDetailTruncation.model_validate(counts)
 
 
-def payload(*excerpts: str) -> RequirementPlannerPayload:
-    return RequirementPlannerPayload.model_validate(
-        {
-            "contract_version": "3",
-            "stage": "requirement_planning",
-            "requirements": [
-                {"segment": 0, "kind": "entity", "excerpt": item} for item in excerpts
-            ],
-        }
-    )
-
-
 def analysed(
     original: PromptEnvelope,
     provider: str,
@@ -86,7 +74,7 @@ def analysed(
     *,
     trigger: str | None = None,
 ) -> PlannerAttemptEvidence:
-    analysis = analyse_planner_reply(original, reply, max_atomic_excerpt_units=UNITS)
+    analysis = analyse_planner_reply(original, reply)
     return PlannerAttemptEvidence(
         provider_id=provider,
         model_id="m",
@@ -105,12 +93,16 @@ def merged_ledger(original: PromptEnvelope, *attempts: PlannerAttemptEvidence) -
         None,
         attempts=attempts,
         code="merged_vlm_unavailable",
-        max_atomic_excerpt_units=UNITS,
     )
 
 
 def local_catch_all(original: PromptEnvelope) -> PlannerAttemptEvidence:
-    return analysed(original, LOCAL_ID, PlannerAttemptKind.NORMAL, payload(RAW))
+    return analysed(
+        original,
+        LOCAL_ID,
+        PlannerAttemptKind.NORMAL,
+        RequirementPlannerPayload.model_validate_json(CATCH_ALL),
+    )
 
 
 def haiku_uncovered(original: PromptEnvelope) -> PlannerAttemptEvidence:
@@ -118,7 +110,7 @@ def haiku_uncovered(original: PromptEnvelope) -> PlannerAttemptEvidence:
         original,
         CLAUDE_ID,
         PlannerAttemptKind.FALLBACK,
-        payload("zzz not there"),
+        RequirementPlannerPayload.model_validate_json(UNCOVERED),
         trigger="per_request",
     )
 
@@ -148,7 +140,12 @@ def test_the_standing_reason_is_the_last_local_attempts_not_the_first() -> None:
 
     original = envelope_of(RAW)
     first = local_catch_all(original)
-    repair = analysed(original, LOCAL_ID, PlannerAttemptKind.REPAIR, payload("zzz not there"))
+    repair = analysed(
+        original,
+        LOCAL_ID,
+        PlannerAttemptKind.REPAIR,
+        RequirementPlannerPayload.model_validate_json(UNCOVERED),
+    )
     assert first.detail is not None and repair.detail is not None
     assert [i.code for i in first.detail.issues if i.blocking] == ["segment_not_atomic"]
     assert [i.code for i in repair.detail.issues if i.blocking] == ["segment_uncovered"]
@@ -188,7 +185,12 @@ def test_merged_route_local_attempt_with_a_blocking_detail_decides_with_its_code
 def test_the_last_local_attempt_decides_on_the_merged_route() -> None:
     original = envelope_of(RAW)
     first = local_catch_all(original)
-    repair = analysed(original, LOCAL_ID, PlannerAttemptKind.REPAIR, payload("zzz not there"))
+    repair = analysed(
+        original,
+        LOCAL_ID,
+        PlannerAttemptKind.REPAIR,
+        RequirementPlannerPayload.model_validate_json(UNCOVERED),
+    )
     record = attribute_ledger(merged_ledger(original, first, repair), trusted=False).as_record()
     assert record["untrusted_reason"] == "planner_segment_uncovered"
     assert record["deciding_attempt"] == 1
@@ -249,7 +251,6 @@ def test_merged_route_local_failure_reads_like_the_standalone_route(
         None,
         attempts=(failed,),
         code="trusted_ledger_incomplete",
-        max_atomic_excerpt_units=UNITS,
     )
     standalone = attribute_ledger(standalone_ledger, trusted=False).as_record()
     assert standalone["untrusted_reason"] == expected
@@ -405,22 +406,22 @@ async def test_a_service_ledger_without_requirements_keeps_the_local_standing_pr
 
 
 @pytest.mark.asyncio
-async def test_a_complete_standing_ledger_keeps_its_coverage_reason_without_requirements(
+async def test_a_standing_ledger_keeps_its_model_coverage_reason_without_requirements(
     tmp_path: Path,
 ) -> None:
-    """The budget-refusal shape (a complete, untrusted local ledger) with no authors to compare."""
+    """The budget-refusal shape with no authors to compare still keeps the model's reason."""
 
     controller, store, _ = repair_controller(tmp_path, message(valid_payload()))
     for index in range(3):
         reserve(store, f"spent-{index}", job=PLAN_JOB)
-    result, _ = await plan(controller, [dropped_negation_payload(), dropped_negation_payload()])
-    assert result.ledger.status is LedgerStatus.COMPLETE
+    result, _ = await plan(controller, [UNCOVERED, UNCOVERED])
+    assert result.ledger.status is LedgerStatus.NEEDS_REVIEW
     emptied = result.ledger.model_copy(update={"requirements": ()})
     record = attribute_ledger(emptied, trusted=False).as_record()
     assert record["untrusted_reason"] == "escalation_budget_exhausted"
     assert record["standing_ledger"] == {
         "provider": "local",
-        "reason": "coverage_not_trusted",
+        "reason": "planner_segment_uncovered",
         "cause": "model",
     }
 

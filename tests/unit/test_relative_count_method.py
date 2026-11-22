@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from count_qualification_doubles import bound_settings
+from count_qualification_doubles import bound_settings, with_english_carrier
 from hypothesis import given
 from hypothesis import strategies as st
 from PIL import Image
@@ -44,26 +44,27 @@ from image_correction.config import RuntimeSettings, load_runtime_settings, reso
 from image_correction.correction_jobs import CorrectionJobState
 from image_correction.count_observation import (
     CountBound,
-    application_change,
     cross_check_attests,
-    observe_count,
 )
+from image_correction.count_reading_carrier import CountReadingCarrier
 from image_correction.count_removal import CountBinding
 from image_correction.count_source import (
     COUNT_SOURCE_SCHEMA,
     SAM_CROSS_CHECK,
     UNVERIFIED,
+    ConceptBasis,
     CountSourceRecord,
     count_source_references,
     folded,
     plan_relative_targets,
-    relative_attested,
     relative_targets,
     reusable,
     run_count_sources,
     stored_count_source,
     stored_records,
 )
+from image_correction.count_source_counter import source_concept_basis
+from image_correction.language_fields import CountReading
 from image_correction.masking import encode_binary_mask, validate_mask_png
 from image_correction.observation_verify import ObservationVerifyError
 from image_correction.reviewed_authorizations import (
@@ -78,6 +79,7 @@ from image_correction.sam3_contracts import (
     SamQueryResult,
     SamResponse,
 )
+from image_correction.sam_count_route import concepts_for, verbatim_concept
 from image_correction.support_assembly import SupportAssemblyEvidence
 from image_correction.visual_composition import _count_fields
 from image_correction.visual_verifier import (
@@ -85,11 +87,23 @@ from image_correction.visual_verifier import (
     VerificationRequirementInput,
     VisualVerificationRequest,
 )
+from tests.support.count_model_context import (
+    explicit_count_models,  # noqa: F401
+    model_readings,
+)
+from tests.support.field_readings import (
+    application_change,
+    fielded_binding,
+    fielded_ledger,
+    observe_count,
+    relative_attested,
+)
 from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import is_partial_overlay
 from tests.unit.test_automatic_mint import automatic_fixture, routes_of
 from tests.unit.test_count_relative import (
     ADD_MORE,
+    ADDED_TWO,
     CUPS,
     REMOVE,
     assemble_source,
@@ -111,8 +125,52 @@ APPLES = "add two more apples"
 CPU_SAM = SamProvenance.model_validate(SAM.model_dump() | {"device": "cpu", "dtype": "float32"})
 
 
+EN = frozenset({"en"})
+TRANSLATOR = "9" * 64
+# The planner states each claim's language (``language_fields: required``).
+BASIS = ConceptBasis(TRANSLATOR, tags_required=True, verbatim_languages=EN)
+
+
+class ConceptUse:
+    """Labelled converter double: ``concepts_for`` over a scripted concept client (G2j).
+
+    It is the real conversion (verbatim for exactly English, else one ``SAM_CONCEPT_EN_V01``
+    call through the client double), so a record it builds carries the real provenance.
+    """
+
+    def __init__(self, replies: dict[str, Any] | None = None, *, job_id: str = "job-1") -> None:
+        from contextlib import contextmanager
+
+        from tests.unit.test_sam_count_route import ScriptedConcepts
+
+        self.client = ScriptedConcepts(replies or {})
+        self.job_id = job_id
+        client = self.client
+
+        @contextmanager
+        def owned() -> Any:
+            yield client
+
+        self.factory = owned
+
+    def __call__(self, keys: Any) -> Any:
+        return concepts_for(
+            keys,
+            job_id=self.job_id,
+            concept_client=self.factory,
+            vlm_identity_sha256=TRANSLATOR,
+            owner_run_id="count-source-concept.test",
+            timeout_seconds=30.0,
+            verbatim_languages=EN,
+        )
+
+
 def record(**changes: Any) -> CountSourceRecord:
-    """A test-only stored SAM source count (counted, M = 3) of requirement q1."""
+    """A test-only stored SAM source count (counted, M = 3) of requirement q1.
+
+    It holds the verbatim English concept of its entity text (the claim is read in English)
+    unless the test passes its own ``concept`` (``None``: a record without one).
+    """
 
     values: dict[str, Any] = {
         "schema_version": COUNT_SOURCE_SCHEMA,
@@ -126,8 +184,15 @@ def record(**changes: Any) -> CountSourceRecord:
         "count": 3,
         "reused": False,
         "elapsed_seconds": 0.5,
-    }
-    return CountSourceRecord.model_validate(values | changes)
+    } | changes
+    if "concept" not in changes:
+        values["concept"] = verbatim_concept(
+            job_id=values["job_id"],
+            entity=values["entity_text"],
+            languages=EN,
+            verbatim_languages=EN,
+        )
+    return CountSourceRecord.model_validate(values)
 
 
 # --- configuration (decision 304) ------------------------------------------------------------
@@ -242,6 +307,9 @@ def test_the_coordinator_method_has_no_default() -> None:
     # is refused rather than given a hidden default; the source counter defaults to none.
     fields = CandidateCoordinatorSettings.__dataclass_fields__
     assert fields["relative_count_method"].default is dataclasses.MISSING
+    # G9b: the count route and the editor-placed enforcement are profile values too.
+    assert fields["count_route"].default is dataclasses.MISSING
+    assert fields["editor_placed_count"].default is dataclasses.MISSING
     assert fields["source_counter"].default is None
 
 
@@ -298,52 +366,69 @@ def test_property_method_a_never_passes_and_b_needs_the_sam_m(
     merged: int | None,
 ) -> None:
     # Pre-mortem 2.5: method A never passes, whatever the reading and the reference.
-    observation = observe_count(text, CountBound.RELATIVE, requested, observed, CUPS, source)
-    binding = CountBinding(CUPS, True, merged_change=merged)
+    observation = observe_count(
+        text, CountBound.RELATIVE, requested, observed, CUPS, source, reading=ADDED_TWO
+    )
+    binding = CountBinding(CUPS, True, merged_change=merged, fields=True, reading=ADDED_TWO)
     assert relative_attested(UNVERIFIED, text, observation, binding, reference) is False
     passed = relative_attested(SAM_CROSS_CHECK, text, observation, binding, reference)
     if passed:
-        change = application_change(text, CUPS)
+        change = application_change(text, CUPS, reading=ADDED_TWO)
         assert merged is None and change is not None and observation.typed
         assert reference == observation.source and reference is not None and reference >= 1
         assert observation.observed == reference + change
 
 
 @pytest.mark.parametrize(
-    ("case", "text", "source", "observed", "reference", "passes"),
+    ("case", "text", "source", "observed", "reference", "passes", "reading"),
     [
-        ("agree", ADD_MORE, 3, 5, 3, True),
+        ("agree", ADD_MORE, 3, 5, 3, True, ADDED_TWO),
         # Pre-mortem 2.1: the verifier and SAM disagree on M.
-        ("sam_says_four", ADD_MORE, 3, 5, 4, False),
-        ("verifier_says_four", ADD_MORE, 4, 6, 3, False),
+        ("sam_says_four", ADD_MORE, 3, 5, 4, False, ADDED_TWO),
+        ("verifier_says_four", ADD_MORE, 4, 6, 3, False, ADDED_TWO),
         # Pre-mortem 2.6: C = M + k exactly; M - k, M + k - 1 and M + k + 1 refuse.
-        ("c_is_m_plus_k_minus_one", ADD_MORE, 3, 4, 3, False),
-        ("c_is_m_plus_k_plus_one", ADD_MORE, 3, 6, 3, False),
-        ("c_is_m_minus_k", ADD_MORE, 3, 1, 3, False),
+        ("c_is_m_plus_k_minus_one", ADD_MORE, 3, 4, 3, False, ADDED_TWO),
+        ("c_is_m_plus_k_plus_one", ADD_MORE, 3, 6, 3, False, ADDED_TWO),
+        ("c_is_m_minus_k", ADD_MORE, 3, 1, 3, False, ADDED_TWO),
         # Pre-mortem 2.3: SAM found none; M = 0 never attests "more".
-        ("sam_found_none", ADD_MORE, 0, 2, 0, False),
-        ("no_reference", ADD_MORE, 3, 5, None, False),
+        ("sam_found_none", ADD_MORE, 0, 2, 0, False, ADDED_TWO),
+        ("no_reference", ADD_MORE, 3, 5, None, False, ADDED_TWO),
         # Pre-mortem 2.2: no typed k.
-        ("a_couple", "add a couple more cups", 3, 5, 3, False),
-        ("a_few", "add a few more cups", 3, 5, 3, False),
-        ("several", "add several more cups", 3, 5, 3, False),
-        ("more", "add more cups", 3, 4, 3, False),
-        ("another_entity", "add two more mugs", 3, 5, 3, False),
+        ("a_couple", "add a couple more cups", 3, 5, 3, False, None),
+        ("a_few", "add a few more cups", 3, 5, 3, False, None),
+        ("several", "add several more cups", 3, 5, 3, False, None),
+        ("more", "add more cups", 3, 4, 3, False, None),
+        ("another_entity", "add two more mugs", 3, 5, 3, False, None),
     ],
 )
 def test_a_relative_reading_attests_only_the_typed_cross_checked_target(
-    case: str, text: str, source: int, observed: int, reference: int | None, passes: bool
+    case: str,
+    text: str,
+    source: int,
+    observed: int,
+    reference: int | None,
+    passes: bool,
+    reading: CountReading | None,
 ) -> None:
-    observation = observe_count(text, CountBound.RELATIVE, 2, observed, CUPS, source)
-    binding = CountBinding(CUPS, True)
+    observation = observe_count(
+        text, CountBound.RELATIVE, 2, observed, CUPS, source, reading=reading
+    )
+    binding = CountBinding(CUPS, True, fields=True, reading=reading)
     assert relative_attested(SAM_CROSS_CHECK, text, observation, binding, reference) is passes, case
     assert relative_attested(UNVERIFIED, text, observation, binding, reference) is False
 
 
 def test_a_total_or_missing_reading_never_attests_a_relative_count() -> None:
-    total = observe_count("5 cups", CountBound.EXACT, 5, 5, CUPS)
+    total = observe_count(
+        "5 cups",
+        CountBound.EXACT,
+        5,
+        5,
+        CUPS,
+        reading=CountReading("total", 5, None, "single", False, "cups"),
+    )
     assert total.typed
-    binding = CountBinding(CUPS, True)
+    binding = CountBinding(CUPS, True, fields=True, reading=ADDED_TWO)
     assert relative_attested(SAM_CROSS_CHECK, ADD_MORE, total, binding, 3) is False
     assert relative_attested(SAM_CROSS_CHECK, ADD_MORE, None, binding, 3) is False
 
@@ -504,6 +589,9 @@ def count(
         "max_plural_candidates": 4,
         "timeout_seconds": 30.0,
         "deadline_monotonic": clock.now + 60.0,
+        "languages": EN,
+        "basis": BASIS,
+        "convert": ConceptUse(),
         "monotonic": clock,
     }
     return run_count_sources(**(values | changes))
@@ -753,7 +841,10 @@ def test_property_a_record_is_reused_only_for_its_whole_key(
         and all(stored[key] == asked[key] for key in ("job_id", "source_sha256", "requirement_id"))
         and folded(stored["entity_text"]) == folded(asked["entity_text"])
     )
-    assert reusable(earlier, provenance=provenance, **asked) is expected
+    assert (
+        reusable(earlier, provenance=provenance, languages=EN, verbatim_languages=EN, **asked)
+        is expected
+    )
 
 
 # --- F1: the verification lift ----------------------------------------------------------------
@@ -770,7 +861,11 @@ def relative_reply(**fields: Any) -> dict[str, Any]:
 
 def lifted(reply: dict[str, Any], references: Any, **changes: Any) -> str:
     (check,) = assemble_source(
-        reply, requirements=RELATIVE_ROW, count_source_references=references, **changes
+        reply,
+        requirements=RELATIVE_ROW,
+        count_source_references=references,
+        count_readings={"q1": CountReading("added", 2, None, "single", False, "cups")},
+        **changes,
     )["checks"]
     return str(check["status"])
 
@@ -798,22 +893,43 @@ def test_a_lift_never_turns_a_refusal_into_a_pass(answer: str, status: str) -> N
 
 
 @pytest.mark.parametrize(
-    ("rows", "references", "changes"),
+    ("rows", "references", "changes", "reading"),
     [
-        (RELATIVE_ROW, {"q9": 3}, {}),
+        (RELATIVE_ROW, {"q9": 3}, {}, CountReading("added", 2, None, "single", False, "cups")),
         # A T2 removal row keeps its own stored-selection check.
-        ((("q1", REMOVE, True, True, RequirementKind.ATTRIBUTE),), {"q1": 3}, {}),
+        (
+            (("q1", REMOVE, True, True, RequirementKind.ATTRIBUTE),),
+            {"q1": 3},
+            {},
+            CountReading("removed", 1, None, "single", False, "cups"),
+        ),
         # A merged removal member reads the plan's summed change, never a SAM M.
-        (RELATIVE_ROW, {"q1": 3}, {"count_merged_changes": {"q1": -3}}),
-        (RELATIVE_ROW, {"q1": 3}, {"count_sources": frozenset()}),
+        (
+            RELATIVE_ROW,
+            {"q1": 3},
+            {"count_merged_changes": {"q1": -3}},
+            CountReading("added", 2, None, "single", False, "cups"),
+        ),
+        (
+            RELATIVE_ROW,
+            {"q1": 3},
+            {"count_sources": frozenset()},
+            CountReading("added", 2, None, "single", False, "cups"),
+        ),
     ],
 )
 def test_a_reference_for_anything_but_a_relative_count_row_is_refused(
-    rows: Any, references: dict[str, int], changes: dict[str, Any]
+    rows: Any, references: dict[str, int], changes: dict[str, Any], reading: CountReading
 ) -> None:
     reply = relative_reply() if rows is RELATIVE_ROW else source_reply()
     with pytest.raises(ObservationVerifyError):
-        assemble_source(reply, requirements=rows, count_source_references=references, **changes)
+        assemble_source(
+            reply,
+            requirements=rows,
+            count_source_references=references,
+            count_readings={"q1": reading},
+            **changes,
+        )
 
 
 def relative_input(**changes: Any) -> VerificationRequirementInput:
@@ -822,7 +938,16 @@ def relative_input(**changes: Any) -> VerificationRequirementInput:
         "kind": RequirementKind.COUNT,
         "text": ADD_MORE,
         "mandatory": True,
-        **_count_fields({"q1": CountBinding(CUPS, True)}, {"q1": ADD_MORE}, "q1", ADD_MORE),
+        **_count_fields(
+            {
+                "q1": fielded_binding(
+                    CountBinding(CUPS, True, fields=True, reading=ADDED_TWO), ADD_MORE
+                )
+            },
+            {"q1": ADD_MORE},
+            "q1",
+            ADD_MORE,
+        ),
     }
     return VerificationRequirementInput(**(values | changes))
 
@@ -897,13 +1022,24 @@ def stored_evidence(*records: CountSourceRecord, **changes: Any) -> dict[str, An
         "reviewed_by": AUTOMATIC_REVIEWER_ID,
         "source_sha256": records[0].source_sha256 if records else SOURCE,
         "count_sources": [item.model_dump(mode="json") for item in records],
+        "count_languages": ["en"],
     }
     return evidence | changes
 
 
 def relative_result(*, source: int = 3, observed: int = 5, provenance: Any = None) -> Any:
-    reading = observe_count(APPLES, CountBound.RELATIVE, 2, observed, ("apples",), source)
-    return counted_result("j", count=reading, provenance=V06 if provenance is None else provenance)
+    reading = observe_count(
+        APPLES,
+        CountBound.RELATIVE,
+        2,
+        observed,
+        ("apples",),
+        source,
+        reading=CountReading("added", 2, None, "single", False, "apples"),
+    )
+    return counted_result(
+        "j", count=reading, provenance=V06 if provenance is None else provenance, model_reading=None
+    )
 
 
 def visual_source(result: Any) -> str:
@@ -922,12 +1058,18 @@ async def run_b(
 ) -> tuple[Any, Any]:
     """The count-attestation run with the relative method and a provenance-bound plan."""
 
+    chosen_plan = plan or count_plan(text=APPLES)
     request = {
         "reviewed_plan": {
-            "plan": plan or count_plan(text=APPLES),
+            "plan": chosen_plan,
             "provenance": {"source_sha256": plan_source or visual_source(result)},
         },
-        "evidence": evidence,
+        "evidence": with_english_carrier(
+            evidence,
+            chosen_plan,
+            ("en",),
+            readings={"q1": CountReading("added", 2, None, "single", False, "apples")},
+        ),
     }
     store = job_store(project_tmp)
     job = queue_candidate(
@@ -947,7 +1089,10 @@ async def run_b(
         store=store,
         routes=(route(SERVICE, execute, lambda: None),),
         settings=automatic_settings(
-            SERVICE, automatic_count_pass="count_verified", relative_count_method=method
+            SERVICE,
+            automatic_count_pass="count_verified",
+            relative_count_method=method,
+            source_concept_basis=BASIS,
         ),
     )
     final = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
@@ -1051,6 +1196,7 @@ def _doubt(name: str, job_id: str) -> tuple[Any, Any, dict[str, Any]]:
                     "add a few more apples", CountBound.RELATIVE, 2, 5, ("apples",), 3
                 ),
                 provenance=V06,
+                model_reading=None,
             ),
             stored_evidence(good),
             {"plan": count_plan(text="add a few more apples")},
@@ -1118,6 +1264,7 @@ def test_stored_records_refuse_a_malformed_set_and_a_persons_evidence() -> None:
         "source_sha256": SOURCE,
         "automatic_reviewer_id": "automatic-mode",
         "method": SAM_CROSS_CHECK,
+        "basis": BASIS,
     }
     assert stored_count_source(evidence, "q1", binding, **kwargs) == 3
     # Method A, or method B of another counter, never reads a SAM record.
@@ -1142,15 +1289,29 @@ REAL_PROMPT = "add two more cups, the red cup on the table"
 
 
 def real_plan() -> Any:
-    return audit_count_plan(t1_ledger(REAL_PROMPT, "add two more cups"), REAL_PROMPT)
+    ledger = t1_ledger(REAL_PROMPT, "add two more cups")
+    ledger = fielded_ledger(
+        ledger, ("en",), readings={ledger.requirements[0].id: ADDED_TWO}, max_quote_characters=64
+    )
+    return audit_count_plan(ledger, REAL_PROMPT)
 
 
 def test_references_come_only_from_bound_counted_records_under_method_b() -> None:
     plan = real_plan()
-    ((requirement_id, entity),) = plan_relative_targets(plan)
+    readings = model_readings(plan)
+    ((requirement_id, entity),) = plan_relative_targets(plan, readings)
     assert entity == "cups"
+    # Without the carried readings no count states a change, so nothing is a relative target.
+    assert plan_relative_targets(plan) == ()
     good = record(requirement_id=requirement_id)
-    kwargs = {"job_id": "job-1", "source_sha256": SOURCE, "plan": plan}
+    kwargs = {
+        "job_id": "job-1",
+        "source_sha256": SOURCE,
+        "plan": plan,
+        "languages": ["en"],
+        "basis": BASIS,
+        "readings": readings,
+    }
     assert count_source_references(SAM_CROSS_CHECK, (good,), **kwargs) == {requirement_id: 3}
     assert count_source_references(UNVERIFIED, (good,), **kwargs) == {}
     for doubt in (
@@ -1174,8 +1335,16 @@ def test_a_vlm_or_claude_reference_reads_only_its_own_counter_identity() -> None
     )
 
     plan = real_plan()
-    ((requirement_id, entity),) = plan_relative_targets(plan)
-    kwargs = {"job_id": "job-1", "source_sha256": SOURCE, "plan": plan}
+    readings = model_readings(plan)
+    ((requirement_id, entity),) = plan_relative_targets(plan, readings)
+    kwargs = {
+        "job_id": "job-1",
+        "source_sha256": SOURCE,
+        "plan": plan,
+        "languages": ["en"],
+        "basis": BASIS,
+        "readings": readings,
+    }
     for method, identity in ((VLM_CROSS_CHECK, VLM), (CLAUDE_CROSS_CHECK, CLAUDE)):
         good = counter_record((requirement_id, entity), identity=identity, source_sha256=SOURCE)
         assert count_source_references(method, (good,), **kwargs, counter=identity) == {
@@ -1199,6 +1368,7 @@ def test_a_vlm_or_claude_reference_reads_only_its_own_counter_identity() -> None
             "source_sha256": SOURCE,
             "automatic_reviewer_id": "automatic-mode",
             "method": method,
+            "basis": BASIS,
         }
         assert (
             stored_count_source(evidence, requirement_id, binding, **stored, counter=identity) == 2
@@ -1232,11 +1402,13 @@ async def planned_b(project_tmp: Path, project_root: Path, monkeypatch: pytest.M
     inner = fork_module._resolved
     bound: dict[Path, RuntimeSettings] = {}
 
-    def resolved(root: Path) -> Any:
+    def resolved(root: Path, language_fields: dict[str, Any] | None = None) -> Any:
         # R-073: count_verified with a bound report of a labelled double run (no live
         # verifier), written once per root so every resolution shares one config digest.
         if root not in bound:
-            bound[root] = bound_settings(inner(root).settings, root)
+            bound[root] = bound_settings(
+                inner(root, language_fields=language_fields).settings, root
+            )
         return resolve_runtime_settings(bound[root], root)
 
     monkeypatch.setitem(fork_module._planned_parent.__globals__, "_resolved", resolved)
@@ -1253,7 +1425,9 @@ async def planned_b(project_tmp: Path, project_root: Path, monkeypatch: pytest.M
 def _inject_target(monkeypatch: pytest.MonkeyPatch, requirement_id: str = "q-rel") -> None:
     # Labelled: the harness plan has no relative COUNT, so one target is injected.
     monkeypatch.setattr(
-        operator_module, "plan_relative_targets", lambda _plan: ((requirement_id, "cups"),)
+        operator_module,
+        "plan_relative_targets",
+        lambda _plan, _readings=None: ((requirement_id, "cups"),),
     )
 
 
@@ -1263,12 +1437,21 @@ def _mint(h: Any, sam: Any) -> Any:
     )
 
 
+def _claim_read_in(monkeypatch: pytest.MonkeyPatch, tags: tuple[str, ...]) -> None:
+    # Labelled: the harness ledger carries no language record (``language_fields`` off), so the
+    # planner's tags of the claim are supplied as the real carrier type.
+    monkeypatch.setattr(
+        operator_module, "carrier_from_ledger", lambda _ledger: CountReadingCarrier((), tags)
+    )
+
+
 @pytest.mark.asyncio
 async def test_method_b_stores_one_sam_count_in_the_hash_bound_grant(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     h = await planned_b(project_tmp, project_root, monkeypatch)
     _inject_target(monkeypatch)
+    _claim_read_in(monkeypatch, ("en",))
     sam = SamDouble(count=1)
     try:
         result = _mint(h, sam)
@@ -1311,9 +1494,160 @@ async def test_method_b_stores_one_sam_count_in_the_hash_bound_grant(
             routes=(ROUTE,),
             sam_executor=sam,
             evaluated_at=datetime.now(UTC),
+            tags=("en",),
+            readings={},
         )
         assert [(entry.reused, entry.count) for entry in reused] == [(True, 1)]
         assert sam.calls == 2
+    finally:
+        await h.runtime.close()
+
+
+class RecordingSam(SamDouble):
+    """Labelled SAM double that keeps the text of every query it was asked."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.texts: list[list[str]] = []
+
+    def segment(self, work_item: Any, *, timeout_seconds: float) -> Any:
+        self.texts.append([query.text for query in work_item.request.queries])
+        return super().segment(work_item, timeout_seconds=timeout_seconds)
+
+
+def _concepts_in(monkeypatch: pytest.MonkeyPatch, replies: dict[str, Any]) -> ConceptUse:
+    # Labelled: the translator client is a scripted double; the conversion itself is the real one.
+    use = ConceptUse(replies, job_id="")
+    monkeypatch.setattr(operator_module, "sam_concept_client", lambda _resolved: use.factory)
+    return use
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tags",
+    [("vi",), ("ru",), ("zh",), ("de",), ("vi", "en"), ("und",)],
+    ids=["vi", "ru", "zh", "de", "mixed-vi-en", "und"],
+)
+async def test_method_b_asks_sam_in_english_whatever_the_claims_language(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, tags: tuple[str, ...]
+) -> None:
+    # G2j: the claim's tags are the planner's; a claim not read as exactly English is converted by
+    # the same conversion the sam route uses, and SAM is asked the English phrase, never the claim.
+    h = await planned_b(project_tmp, project_root, monkeypatch)
+    _inject_target(monkeypatch)
+    _claim_read_in(monkeypatch, tags)
+    use = _concepts_in(monkeypatch, {"cups": "mugs"})
+    use.job_id = h.parent_id
+    sam = RecordingSam(count=1)
+    try:
+        result = _mint(h, sam)
+        assert sam.calls == 2 and sam.texts[-1] == ["mugs"]
+        assert use.client.calls == [("cups", tuple(sorted(set(tags))))]
+        stored = h.composition.registry.resolve(result.authorization_ids[0], actor_id="actor-1")
+        evidence = stored.support_request.evidence
+        assert evidence is not None
+        (item,) = evidence.count_sources
+        assert (item.status, item.count) == ("counted", 1)
+        concept = item.concept
+        assert concept is not None and concept.phrase == "mugs" and item.entity_text == "cups"
+        # The provenance record the sam route writes: the model call, its prompt and its reply.
+        basis = source_concept_basis(h.composition.resolved.settings)
+        assert basis is not None
+        assert concept.concept_source == "vlm_english_v1"
+        assert concept.vlm_identity_sha256 == basis.translator_sha256
+        assert concept.prompt_revision == "SAM_CONCEPT_EN_V02" and concept.response_sha256
+        assert concept.languages == tuple(sorted(set(tags)))
+        assert evidence.count_languages == tags
+    finally:
+        await h.runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("replies", "refusal"),
+    [
+        ({"cups": None}, "sam_concept_unavailable"),
+        ({"cups": "cup\u0000"}, "sam_concept_phrase_refused"),
+    ],
+)
+async def test_method_b_with_no_accepted_english_concept_goes_to_review(
+    project_tmp: Path,
+    project_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    replies: dict[str, Any],
+    refusal: str,
+) -> None:
+    # No provenance record with a phrase means refused: SAM is never asked, the grant stores the
+    # refusal and the form stays unverifiable (the job goes to review).
+    h = await planned_b(project_tmp, project_root, monkeypatch)
+    _inject_target(monkeypatch)
+    _claim_read_in(monkeypatch, ("vi",))
+    use = _concepts_in(monkeypatch, replies)
+    use.job_id = h.parent_id
+    sam = RecordingSam(count=1)
+    try:
+        result = _mint(h, sam)
+        assert sam.calls == 1
+        stored = h.composition.registry.resolve(result.authorization_ids[0], actor_id="actor-1")
+        evidence = stored.support_request.evidence
+        assert evidence is not None
+        (item,) = evidence.count_sources
+        assert item.status == "concept_refused"
+        assert item.count is None and item.sam_response_sha256 is None
+        assert item.concept is not None and item.concept.phrase is None
+        assert item.concept.refusal == refusal
+    finally:
+        await h.runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_method_b_with_no_translator_client_never_asks_sam_in_the_claims_language(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h = await planned_b(project_tmp, project_root, monkeypatch)
+    _inject_target(monkeypatch)
+    _claim_read_in(monkeypatch, ("vi",))
+
+    def unavailable(_resolved: Any) -> Any:
+        raise RuntimeError("labelled injected translator start failure")
+
+    monkeypatch.setattr(operator_module, "sam_concept_client", unavailable)
+    sam = RecordingSam(count=1)
+    try:
+        result = _mint(h, sam)
+        assert sam.calls == 1
+        stored = h.composition.registry.resolve(result.authorization_ids[0], actor_id="actor-1")
+        evidence = stored.support_request.evidence
+        assert evidence is not None
+        (item,) = evidence.count_sources
+        assert item.status == "concept_refused" and item.concept is not None
+        assert item.concept.refusal == "sam_concept_vlm_failed"
+    finally:
+        await h.runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_under_language_fields_off_an_untagged_english_claim_still_counts(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Open item 2 of G2i: ``off`` carries no tag, and its grammar reads English only, so an
+    # untagged claim is its own concept (no model call), as before the concept record existed.
+    h = await planned_b(project_tmp, project_root, monkeypatch)
+    _inject_target(monkeypatch)
+    _claim_read_in(monkeypatch, ())
+    use = _concepts_in(monkeypatch, {})
+    use.job_id = h.parent_id
+    sam = RecordingSam(count=1)
+    try:
+        result = _mint(h, sam)
+        assert sam.calls == 2 and sam.texts[-1] == ["cups"] and use.client.calls == []
+        stored = h.composition.registry.resolve(result.authorization_ids[0], actor_id="actor-1")
+        evidence = stored.support_request.evidence
+        assert evidence is not None
+        (item,) = evidence.count_sources
+        assert item.status == "counted" and item.concept is not None
+        assert item.concept.concept_source == "verbatim_en" and item.concept.languages == ("en",)
+        assert evidence.count_languages == ()
     finally:
         await h.runtime.close()
 
@@ -1367,6 +1701,8 @@ async def test_a_vlm_source_counter_stores_its_record_and_f1_reads_only_its_iden
             "routes": (ROUTE,),
             "sam_executor": sam,
             "evaluated_at": datetime.now(UTC),
+            "tags": ("en",),
+            "readings": {},
         }
         assert operator_module._relative_count_sources(h.composition, job, **common) == ()
         # Decision 305.3: the same counter reuses the stored record with no call.
@@ -1434,6 +1770,8 @@ def test_a_count_without_validated_settings_is_refused_before_any_call() -> None
             routes=(ROUTE,),
             sam_executor=sam,
             evaluated_at=datetime.now(UTC),
+            tags=("en",),
+            readings=model_readings(real_plan()),
         )
     assert sam.calls == 0
 
@@ -1506,3 +1844,7 @@ def test_support_evidence_keeps_count_records_owned_and_automatic() -> None:
         with pytest.raises(ValueError, match=message):
             replace(base, **values)
     assert SupportAssemblyEvidence.__dataclass_fields__["count_sources"].default == ()
+
+
+# The synthetic ledger builder registers explicit model fields by requirement ID.
+pytestmark = pytest.mark.usefixtures("explicit_count_models")

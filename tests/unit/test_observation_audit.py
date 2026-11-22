@@ -68,27 +68,38 @@ def ledger(raw: str = PROMPT) -> RequirementLedger:
     )
     payload = RequirementPlannerPayload.model_validate(
         {
-            "contract_version": "2",
+            "contract_version": "3",
+            "coverage_complete": True,
             "stage": "requirement_planning",
             "requirements": [
-                {"segment": 0, "kind": "entity", "excerpt": "fox"},
-                {"segment": 0, "kind": "attribute", "excerpt": "a red fox"},
-                {"segment": 0, "kind": "negative", "excerpt": "no hat"},
-                {"segment": 0, "kind": "global", "excerpt": "twilight"},
+                {"segment": 0, "kind": "entity", "excerpt": "fox", "atomic": True},
+                {
+                    "segment": 0,
+                    "kind": "attribute",
+                    "excerpt": "a red fox",
+                    "atomic": True,
+                    "depends_on": [0],
+                },
+                {
+                    "segment": 0,
+                    "kind": "negative",
+                    "excerpt": "no hat",
+                    "atomic": True,
+                    "depends_on": [],
+                },
+                {"segment": 0, "kind": "global", "excerpt": "twilight", "atomic": True},
             ],
         }
     )
     result = ledger_from_planner_payload(
         edit_instruction=False,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
+        order_verdicts=None,
         original=original,
         enhanced=None,
         payload=payload,
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
-        max_atomic_excerpt_units=4,
     )
     assert [item.text for item in result.requirements] == ["a red fox", "fox", "no hat", "twilight"]
     return result
@@ -158,15 +169,13 @@ def test_action_kinds_keep_the_inferred_relation_answers() -> None:
     )
     trusted = ledger_from_planner_payload(
         edit_instruction=False,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
+        order_verdicts=None,
         original=original,
         enhanced=None,
         payload=payload,
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
-        max_atomic_excerpt_units=4,
     )
     kinds = {item.text: index for index, item in enumerate(trusted.requirements)}
     schema = observation_schema(trusted)["properties"]

@@ -37,7 +37,6 @@ from image_correction.wait_limits import bounded_int32, bounded_wait, millisecon
 # planner and reference-evidence logical call limits, diagnostic ``max_paid_calls``, generator
 # ``max_calls_total``; decisions 314(1), 315; R-254, R-223), never a source constant.
 GEMINI_CALL_LIMIT_STORAGE_BOUND = 2**63 - 1
-_WAL_BUSY_POLL_SECONDS = 0.01  # Bounded SQLite bootstrap polling, not a transport retry.
 
 
 class GeminiCallRole(StrEnum):
@@ -110,7 +109,7 @@ class GeminiCallLedger:
         image_edit_limit: int | None,
         planner_limit: int | None,
         allow_inactive_planner_history: bool = False,
-        busy_timeout_ms: int = 5_000,
+        busy_timeout_ms: int,
         diagnostic_limit: int | None = None,
         reference_evidence_limit: int | None = None,
         generation_limit: int | None = None,
@@ -725,7 +724,9 @@ class GeminiCallLedger:
                     raise GeminiCallLedgerError(
                         "Gemini call ledger WAL bootstrap is busy"
                     ) from error
-                time.sleep(min(_WAL_BUSY_POLL_SECONDS, remaining))
+                # Yield to the scheduler; SQLite and the configured absolute deadline own
+                # the wait budget. No second source-selected polling duration is imposed.
+                time.sleep(0)
             else:
                 if row is None or str(row[0]).lower() != "wal":
                     raise GeminiCallLedgerError("Gemini call ledger WAL bootstrap failed")

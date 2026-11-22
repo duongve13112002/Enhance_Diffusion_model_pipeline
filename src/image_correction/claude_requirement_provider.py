@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-from typing import Literal
+from collections.abc import Mapping
+from typing import Any, Literal
 
 from image_correction.claude_call_ledger import ClaudeLedgerError
 from image_correction.claude_capabilities import ClaudeSetupError
@@ -14,6 +15,7 @@ from image_correction.claude_settings import (
     CLAUDE_RUNTIME_REVISION,
     ClaudeFallbackTrigger,
 )
+from image_correction.fold_order_check import ORDER_CHECK_STAGE, RenderedOrderCheck
 from image_correction.requirement_ledger import (
     PlannerAttemptKind,
     PlannerAttemptOutcome,
@@ -27,9 +29,16 @@ from image_correction.requirement_planner import (
     PlannerProviderKind,
     RenderedPlannerPrompt,
     RequirementPlanningInvocation,
+    provider_failure_detail,
     require_prompt_source_image,
 )
 from image_correction.secrets import SecretLoadError
+
+
+def planner_call_id_prefix(request_id: str) -> str:
+    """Every Claude planner call id of one request starts with this (the attempt follows it)."""
+
+    return f"claude-planner:{hashlib.sha256(request_id.encode()).hexdigest()}:"
 
 
 def claude_planner_descriptor(model_id: str) -> PlannerProviderDescriptor:
@@ -40,6 +49,11 @@ def claude_planner_descriptor(model_id: str) -> PlannerProviderDescriptor:
         runtime_revision=CLAUDE_RUNTIME_REVISION,
         deployment_mode=PlannerDeploymentMode.CLOUD_HOSTED,
         production_eligible=True,
+        # A Claude primary keeps its first reply for one repair and stands first whatever the
+        # request's cloud permission (its attempts are budgeted by the Claude ledger).
+        structured_repair=True,
+        cloud_first=False,
+        local_runtime=False,
         credential_ref="claude-api-key",
     )
 
@@ -68,10 +82,9 @@ class ClaudeRequirementPlannerProvider:
         )
         if not invocation.allow_cloud or attempt not in permitted:
             raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
-        request_identity = hashlib.sha256(invocation.request_id.encode()).hexdigest()
         request = ClaudeStageRequest(
             role="planner",
-            call_id=f"claude-planner:{request_identity}:{attempt.value}",
+            call_id=f"{planner_call_id_prefix(invocation.request_id)}{attempt.value}",
             prompt_revision=prompt.prompt_revision,
             system_text=prompt.system_text,
             user_text=prompt.user_text,
@@ -85,14 +98,74 @@ class ClaudeRequirementPlannerProvider:
                 RequirementPlannerPayload.model_validate,
                 deadline=work_deadline or deadline,
             )
-        except (ClaudeSetupError, ClaudeLedgerError, SecretLoadError):
-            raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
+        except (ClaudeSetupError, ClaudeLedgerError, SecretLoadError) as error:
+            # The class name tells a refused reservation (a call id already in the ledger, no
+            # request sent) from a transport failure; no text of the error is kept.
+            raise PlannerProviderError(
+                PlannerAttemptOutcome.PROVIDER_FAILURE,
+                provider_detail=provider_failure_detail(error),
+            ) from None
         return PlannerProviderCompletion(
             provider_id=self.descriptor.provider_id,
             model_id=self.descriptor.model_id,
             content=completion.content,
             sha256=completion.sha256,
         )
+
+    async def check_order(
+        self,
+        *,
+        request_id: str,
+        allow_cloud: bool,
+        attempt: str,
+        prompt: RenderedOrderCheck,
+        deadline: float,
+        work_deadline: float,
+    ) -> PlannerProviderCompletion:
+        """The fold order check (T-FOLD-RISKS): one text-only Claude call, counted in the ledger.
+
+        It passes through the same client, admission and call ledger as the planner call, under
+        the ``planner`` role with its own prompt revision and call id, so the arm's window counts
+        it. Only a primary planner serves it: a fallback or escalation planner has its own caps.
+        """
+
+        if (
+            not allow_cloud
+            or not self._client.settings.roles.planner_primary.enabled
+            or prompt.stage != ORDER_CHECK_STAGE
+        ):
+            raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
+        request = ClaudeStageRequest(
+            role="planner",
+            call_id=f"{planner_call_id_prefix(request_id)}fold-order-{attempt}",
+            prompt_revision=prompt.prompt_revision,
+            system_text=prompt.system_text,
+            user_text=prompt.user_text,
+            schema=prompt.response_schema,
+            images=(),
+            attempt="first",
+        )
+        try:
+            completion = await self._client.complete(
+                request, _reply_object, deadline=work_deadline or deadline
+            )
+        except (ClaudeSetupError, ClaudeLedgerError, SecretLoadError) as error:
+            raise PlannerProviderError(
+                PlannerAttemptOutcome.PROVIDER_FAILURE,
+                provider_detail=provider_failure_detail(error),
+            ) from None
+        return PlannerProviderCompletion(
+            provider_id=self.descriptor.provider_id,
+            model_id=self.descriptor.model_id,
+            content=completion.content,
+            sha256=completion.sha256,
+        )
+
+
+def _reply_object(payload: Mapping[str, Any]) -> dict[str, object]:
+    """The checker reply is parsed strictly by ``fold_order_check``; the client needs an object."""
+
+    return dict(payload)
 
 
 def _source_images(
@@ -170,8 +243,11 @@ class ClaudeEscalationPlannerProvider:
                 trigger=self._trigger,
                 deadline=work_deadline or deadline,
             )
-        except (ClaudeSetupError, ClaudeLedgerError, SecretLoadError):
-            raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
+        except (ClaudeSetupError, ClaudeLedgerError, SecretLoadError) as error:
+            raise PlannerProviderError(
+                PlannerAttemptOutcome.PROVIDER_FAILURE,
+                provider_detail=provider_failure_detail(error),
+            ) from None
         return PlannerProviderCompletion(
             provider_id=self.descriptor.provider_id,
             model_id=self.descriptor.model_id,

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,6 @@ from image_correction.generation_request_images import (
     USER_REFERENCE_ROLE,
     RequestImageError,
     is_user_reference,
-    landmark_named,
     place_label_document,
     prepare_edit_source,
     select_canvas,
@@ -46,8 +46,6 @@ from image_correction.reference_downscale import (
     planned_reference_size,
 )
 from image_correction.references import ReferenceAsset, ReferenceRole
-from image_correction.variant_selection import select_variant, tag_key
-from image_correction.word_boundaries import contains_whole, fold_text, word_tokens
 from tests.unit.generation_pipeline_doubles import pipeline_settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -150,12 +148,16 @@ def test_the_profile_long_side_accepts_another_value() -> None:
     assert other.reference_long_side == 640
 
 
-def test_an_omitted_long_side_means_none_and_leaves_the_dump_key_out() -> None:
+def test_an_omitted_long_side_is_refused_and_explicit_none_is_preserved() -> None:
     values = pipeline_settings().reference_send.model_dump()
     values.pop("reference_long_side")
-    parsed = GenerationReferenceSendSettings.model_validate(values)
+    with pytest.raises(
+        ValidationError, match="reference_send must declare every setting explicitly"
+    ):
+        GenerationReferenceSendSettings.model_validate(values)
+    parsed = GenerationReferenceSendSettings.model_validate({**values, "reference_long_side": None})
     assert parsed.reference_long_side is None
-    assert "reference_long_side" not in parsed.model_dump()
+    assert parsed.model_dump()["reference_long_side"] is None
 
 
 @pytest.mark.parametrize("bad", [0, -4, True, 1.5, "1536", 8])
@@ -183,12 +185,13 @@ def test_a_user_reference_becomes_a_synthetic_record_that_judges_nothing() -> No
 
 
 def test_a_label_that_names_an_image_index_or_is_unsafe_falls_back_to_the_neutral_noun() -> None:
-    for label in (None, "", "   ", "Image 1", "picture 2 of a dog", "a" * 300):
+    for label in (None, "", "   ", "Image 1", "a" * 300):
         assert user_reference_subject(label) == (NEUTRAL_SUBJECT, False)
+    assert user_reference_subject("picture 2 of a dog") == ("picture 2 of a dog", True)
 
 
-def test_a_usable_label_is_nfc_and_single_spaced() -> None:
-    assert user_reference_subject("red   cat") == ("red cat", True)
+def test_a_usable_label_preserves_nfc_text_and_spacing() -> None:
+    assert user_reference_subject("red   cat") == ("red   cat", True)
     assert user_reference_subject("cafe" + ACUTE) == ("caf\xe9", True)
 
 
@@ -432,7 +435,6 @@ def place_block(**updates: Any) -> GenerationPlaceIdentitySettings:
     values: dict[str, Any] = {
         "mode": "label",
         "reference_roles": ["placement_guide"],
-        "landmark_names": ["Landmark 81"],
     }
     values.update(updates)
     return GenerationPlaceIdentitySettings.model_validate(values)
@@ -551,57 +553,12 @@ def test_a_place_reference_without_a_named_landmark_is_consistent_with_and_label
     assert document["reference_asset_ids"] == ["a-1"]
 
 
-def test_a_named_landmark_keeps_the_normal_verification() -> None:
-    records = [kb_record("placement_guide", 1, "a-1")]
-    spaced = place_label_document("a man in front of LANDMARK  81", records, place_block())
-    assert spaced is not None and spaced["label"] == LABEL_PLACE_IDENTITY_UNVERIFIED
-    exact = place_label_document("a man in front of LANDMARK 81", records, place_block())
-    assert exact is not None and exact["label"] is None and exact["landmarks_named"] == 1
-
-
 def test_no_annotation_when_off_absent_or_no_place_reference() -> None:
     records = [kb_record("illustration", 1, "a-1")]
     assert place_label_document("x", records, place_block()) is None
     off = place_block(mode="off", reference_roles=[])
     assert place_label_document("x", [kb_record("placement_guide", 1, "a-1")], off) is None
     assert place_label_document("x", records, None) is None
-
-
-@pytest.mark.parametrize(
-    ("prompt", "names", "hits"),
-    [
-        ("the Tower of l\xe1t", ["l\xe1"], 0),
-        ("c\xe2y l\xe1 xanh", ["l\xe1"], 1),
-        ("東京タワーの前", ["東京タワー"], 1),
-        ("東京タワーの前", ["京タ"], 1),
-        ("e" + ACUTE + "cole", ["\xe9cole"], 1),
-        ("ECOLE", ["\xe9cole"], 0),
-        ("a landmarks 81", ["landmark"], 0),
-        ("landmark-81", ["landmark"], 1),
-    ],
-)
-def test_landmarks_match_whole_nfc_casefolded_words(
-    prompt: str, names: list[str], hits: int
-) -> None:
-    assert len(landmark_named(prompt, names)) == hits
-
-
-@given(st.text(max_size=40), st.text(min_size=1, max_size=8))
-def test_property_a_name_between_spaces_in_the_prompt_text_is_found(prefix: str, name: str) -> None:
-    folded = fold_text(name)
-    if not folded or not all(character.isalnum() for character in folded):
-        return
-    assert contains_whole(f"{fold_text(prefix)} {folded} ", folded)
-
-
-def test_word_tokens_split_unspaced_scripts_per_character() -> None:
-    assert word_tokens("B\xe1nh bột-lọc 東京") == (
-        "b\xe1nh",
-        "bột",
-        "lọc",
-        "東",
-        "京",
-    )
 
 
 # --- 357: variant selection ---------------------------------------------------------------------
@@ -617,159 +574,8 @@ def refs(*tags: str | None) -> list[tuple[str, str | None]]:
     return [(f"r{i}", tag) for i, tag in enumerate(tags, start=1)]
 
 
-def test_a_named_variant_wins_even_with_fewer_references() -> None:
-    decision = select_variant(
-        refs(LEAF, LEAF, LEAF, BARE, BARE),
-        prompt=f"{BASE_PROMPT} {BARE_WORD}",
-        denied=(),
-        tie_rule="highest_ranked",
-    )
-    assert (decision.reason, decision.chosen) == ("named", BARE)
-    assert decision.keep == {"r4", "r5"}
-
-
-def test_the_variant_with_the_most_references_wins_when_none_is_named() -> None:
-    decision = select_variant(
-        refs(BARE, LEAF, LEAF, LEAF, BARE),
-        prompt=BASE_PROMPT,
-        denied=(),
-        tie_rule="drop_keyword",
-    )
-    assert (decision.reason, decision.chosen) == ("most_references", LEAF)
-    assert decision.keep == {"r2", "r3", "r4"}
-
-
-def test_a_denied_variant_is_excluded_and_the_other_one_is_sent() -> None:
-    decision = select_variant(
-        refs(LEAF, LEAF, LEAF, BARE, BARE),
-        prompt=f"{BASE_PROMPT}, kh\xf4ng {LEAF_WORD}",
-        denied=(LEAF_WORD,),
-        tie_rule="highest_ranked",
-    )
-    assert (decision.reason, decision.chosen) == ("only_remaining", BARE)
-    assert decision.keep == {"r4", "r5"}
-
-
-def test_a_tie_follows_the_profile_rule() -> None:
-    candidates = refs(BARE, LEAF, BARE, LEAF)
-    top = select_variant(candidates, prompt=BASE_PROMPT, denied=(), tie_rule="highest_ranked")
-    assert (top.reason, top.chosen) == ("tie_highest_ranked", BARE)
-    dropped = select_variant(candidates, prompt=BASE_PROMPT, denied=(), tie_rule="drop_keyword")
-    assert dropped.reason == "tie_dropped" and dropped.keep == frozenset() and dropped.ambiguous
-
-
-def test_an_unproven_negation_that_the_prompt_touches_sends_nothing() -> None:
-    decision = select_variant(
-        refs(LEAF, BARE),
-        prompt=f"{BASE_PROMPT} {LEAF_WORD}",
-        denied=None,
-        tie_rule="highest_ranked",
-    )
-    assert decision.reason == "negation_unproven" and decision.keep == frozenset()
-
-
-def test_an_unproven_negation_the_prompt_does_not_touch_is_harmless() -> None:
-    decision = select_variant(
-        refs(LEAF, LEAF, BARE), prompt=BASE_PROMPT, denied=None, tie_rule="highest_ranked"
-    )
-    assert decision.chosen == LEAF
-
-
-def test_every_variant_denied_sends_nothing() -> None:
-    decision = select_variant(
-        refs(LEAF, BARE),
-        prompt="no leaf, no bare",
-        denied=(LEAF_WORD, BARE_WORD),
-        tie_rule="highest_ranked",
-    )
-    assert decision.reason == "all_negated" and decision.keep == frozenset()
-
-
-def test_one_variant_or_untagged_references_are_left_alone() -> None:
-    for tags in ((LEAF, LEAF), (None, None), (None, LEAF), ()):
-        decision = select_variant(refs(*tags), prompt="x", denied=(), tie_rule="drop_keyword")
-        assert decision.reason == "no_variants" and len(decision.keep) == len(tags)
-
-
-def test_a_negated_variant_is_excluded_even_when_it_is_the_only_tag() -> None:
-    only = refs(LEAF, LEAF)
-    gone = select_variant(only, prompt="x", denied=(LEAF_WORD,), tie_rule="highest_ranked")
-    assert gone.reason == "all_negated" and gone.keep == frozenset() and gone.ambiguous
-    # Untagged references make no claim, so they stay when the one tag goes.
-    mixed = select_variant(
-        refs(LEAF, None, LEAF), prompt="x", denied=(LEAF_WORD,), tie_rule="highest_ranked"
-    )
-    assert (mixed.reason, mixed.chosen, mixed.keep) == ("only_remaining", None, {"r2"})
-    # A denial that does not touch the tag, no denial, or an unproven scope leaves it alone.
-    for denied in ((BARE_WORD,), ()):
-        kept = select_variant(only, prompt="x", denied=denied, tie_rule="highest_ranked")
-        assert kept.reason == "no_variants" and kept.keep == {"r1", "r2"}
-    unproven = select_variant(only, prompt=LEAF, denied=None, tie_rule="highest_ranked")
-    assert unproven.reason == "no_variants" and unproven.keep == {"r1", "r2"}
-
-
-def test_untagged_references_make_no_variant_claim_and_stay() -> None:
-    decision = select_variant(
-        refs(None, LEAF, BARE, BARE), prompt="x", denied=(), tie_rule="highest_ranked"
-    )
-    assert decision.chosen == BARE and decision.keep == {"r1", "r3", "r4"}
-
-
-def test_tags_compare_on_nfc_casefolded_single_spaced_text() -> None:
-    assert tag_key("B\xe1nh  Bột") == tag_key("b\xe1nh bột")
-    assert tag_key("Ba" + ACUTE + "nh") == tag_key("b\xe1nh")
-    decision = select_variant(
-        [("r1", "B\xe1nh bột l\xe1"), ("r2", "b\xe1nh  bột l\xe1"), ("r3", BARE)],
-        prompt="x",
-        denied=(),
-        tie_rule="drop_keyword",
-    )
-    assert decision.keep == {"r1", "r2"}
-
-
-def test_a_word_inside_another_word_is_not_a_mention() -> None:
-    decision = select_variant(
-        refs(LEAF, BARE, BARE),
-        prompt=f"{BASE_PROMPT} l\xe1t",
-        denied=(),
-        tie_rule="highest_ranked",
-    )
-    assert decision.reason == "most_references" and decision.chosen == BARE
-
-
 TAG_WORDS = st.sampled_from([LEAF_WORD, BARE_WORD, "xanh", "đỏ", "red", "blue", "base"])
 TAGS = st.lists(TAG_WORDS, min_size=1, max_size=3, unique=True).map(" ".join)
-
-
-@given(
-    tags=st.lists(st.one_of(st.none(), TAGS), min_size=0, max_size=8),
-    prompt=st.lists(TAG_WORDS, max_size=5).map(" ".join),
-    denied=st.one_of(st.none(), st.lists(TAG_WORDS, max_size=3).map(tuple)),
-    tie=st.sampled_from(["highest_ranked", "drop_keyword"]),
-)
-def test_property_selection_is_deterministic_single_variant_and_never_returns_a_denied_one(
-    tags: list[str | None], prompt: str, denied: tuple[str, ...] | None, tie: Any
-) -> None:
-    candidates = refs(*tags)
-    first = select_variant(candidates, prompt=prompt, denied=denied, tie_rule=tie)
-    assert first == select_variant(candidates, prompt=prompt, denied=denied, tie_rule=tie)
-    by_id = dict(candidates)
-    assert first.keep <= set(by_id)
-    kept_tags = {tag_key(by_id[i]) for i in first.keep if by_id[i] is not None}
-    assert len(kept_tags) <= 1  # never mixes variants
-    if first.ambiguous:
-        assert first.keep == frozenset() and first.chosen is None
-    if first.reason != "no_variants" and denied is not None:
-        denied_words = {word for text in denied for word in word_tokens(text)}
-        every = [tag_key(t) for t in by_id.values() if t is not None]
-        common = frozenset.intersection(*(frozenset(word_tokens(k)) for k in every))
-        for key in kept_tags:
-            assert not ((frozenset(word_tokens(key)) - common) & denied_words)
-    if denied is not None and len({tag_key(t) for t in by_id.values() if t is not None}) == 1:
-        (only,) = {tag_key(t) for t in by_id.values() if t is not None}
-        denied_all = {word for text in denied for word in word_tokens(text)}
-        if frozenset(word_tokens(only)) & denied_all:  # a lone negated tag is never sent
-            assert not kept_tags
 
 
 # --- 357: the import sidecar and the asset tag --------------------------------------------------
@@ -851,13 +657,8 @@ def test_an_asset_without_a_tag_keeps_its_serialized_form() -> None:
     "bad",
     [
         "",
-        " " + LEAF_WORD,
-        LEAF_WORD + " ",
-        LEAF_WORD + "  xanh",
         LEAF_WORD + ZWSP,
         LEAF_WORD + "\n",
-        FULLWIDTH_AB,
-        "e" + ACUTE,
         "x" * 129,
         5,
     ],
@@ -865,6 +666,13 @@ def test_an_asset_without_a_tag_keeps_its_serialized_form() -> None:
 def test_a_bad_variant_tag_is_refused(bad: Any) -> None:
     with pytest.raises(ValidationError):
         asset(variant_tag=bad)
+
+
+@pytest.mark.parametrize(
+    "tag", [FULLWIDTH_AB, "e" + ACUTE, " " + LEAF_WORD, LEAF_WORD + "  xanh", "東京 101", "B52"]
+)
+def test_variant_metadata_is_preserved_after_nfc_only(tag: str) -> None:
+    assert asset(variant_tag=tag).variant_tag == unicodedata.normalize("NFC", tag)
 
 
 @pytest.mark.parametrize(
@@ -911,5 +719,5 @@ def test_committed_profiles_declare_the_e1_blocks_off(profile: str) -> None:
         "off",
         (),
     )
-    assert (place.mode, place.reference_roles, place.landmark_names) == ("off", (), ())
+    assert (place.mode, place.reference_roles) == ("off", ())
     assert (variants.mode, variants.tie_rule) == ("off", "highest_ranked")

@@ -9,10 +9,8 @@ from image_correction.production_prompt_formats import build_verified_prompt_env
 from image_correction.prompt_segments import (
     PromptSegment,
     excerpt_is_ambiguous,
-    excerpt_units,
     locate_excerpt,
     segment_prompt,
-    uncovered_alnum_runs,
 )
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 
@@ -41,14 +39,14 @@ def texts(raw: str, prompt_format: PromptFormat | None = None) -> list[str]:
     ("raw", "excerpt", "ambiguous"),
     [
         ("cup cup", "cup", True),
-        # Decision 533: exact spelling wins, so a differently spelled twin is no second place.
+        # Decision 631: case and separators remain distinct under exact NFC binding.
         ("cup CUP", "cup", False),
         ("tea_cup tea cup", "tea cup", False),
-        ("tea_cup tea cup", "TEA CUP", True),
-        # Overlapping places still count; an excerpt inside a longer word is no place at all.
+        ("tea_cup tea cup", "TEA CUP", False),
+        # All exact occurrences count, including overlaps inside a longer word.
         ("a_a_a", "a_a", True),
-        ("a_a_a", "A_A", True),
-        ("aaaa", "aaa", False),
+        ("a_a_a", "A_A", False),
+        ("aaaa", "aaa", True),
         ("杯子杯子", "杯子", True),
         ("++ ++ cup", "++", True),
         ("cup plate", "cup", False),
@@ -131,25 +129,9 @@ def test_unparsed_structured_syntax_falls_back_to_raw_prose_segments() -> None:
     assert texts(raw) == [raw]
 
 
-def test_segments_without_letters_or_digits_are_dropped() -> None:
-    assert texts("... !!! ;; cat", PromptFormat.NATURAL_LANGUAGE) == ["cat"]
-    assert texts("...", PromptFormat.NATURAL_LANGUAGE) == []
-
-
-@pytest.mark.parametrize(
-    ("text", "units"),
-    [
-        ("red car", 2),
-        ("lakeside_house", 2),
-        ("màu xanh dương", 3),
-        ("蓝色", 1),
-        ("一个蓝色的陶瓷杯子", 5),
-        ("3D 渲染", 2),
-        ("", 0),
-    ],
-)
-def test_excerpt_units_are_script_neutral(text: str, units: int) -> None:
-    assert excerpt_units(text) == units
+def test_nonblank_segments_are_kept_for_model_reading() -> None:
+    assert texts("... !!! ;; cat", PromptFormat.NATURAL_LANGUAGE) == ["...", "!!!", ";;", "cat"]
+    assert texts("...", PromptFormat.NATURAL_LANGUAGE) == ["..."]
 
 
 def _segment(raw: str) -> PromptSegment:
@@ -160,8 +142,8 @@ def _segment(raw: str) -> PromptSegment:
     ("raw", "excerpt", "expected"),
     [
         ("a red car", "red car", "red car"),
-        ("A Red Car", "red car", "Red Car"),
-        ("lakeside_house", "lakeside house", "lakeside_house"),
+        ("A Red Car", "red car", None),
+        ("lakeside_house", "lakeside house", None),
         ("Một chiếc cốc sứ", "cốc sứ", "cốc sứ"),
         ("a red car", "blue car", None),
         ("a red car", "!!!", None),
@@ -172,10 +154,3 @@ def test_locate_excerpt_returns_raw_source_offsets(
 ) -> None:
     located = locate_excerpt(raw, _segment(raw), excerpt)
     assert (None if located is None else raw[located[0] : located[1]]) == expected
-
-
-def test_uncovered_runs_report_partially_covered_words() -> None:
-    raw = "lakeside house"
-    assert uncovered_alnum_runs(raw, _segment(raw), [(0, 4)]) == ("lakeside", "house")
-    assert uncovered_alnum_runs(raw, _segment(raw), [(0, 8)]) == ("house",)
-    assert uncovered_alnum_runs(raw, _segment(raw), [(0, 14)]) == ()

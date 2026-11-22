@@ -56,12 +56,15 @@ def _native_ordered_routes(payload: dict[str, Any]) -> None:
 
     for route in payload["correction"]["candidate_policy"]["ordered_service_ids"]:
         payload["correction"]["preservation"][route] = {
+            "mask_dilation_px": 0,
+            "max_resolution": None,
             "strategy": "native_only",
             "inner_feather_px": None,
             "png_compress_level": None,
             "max_feather_pixel_passes": None,
             "candidate_color_metadata": None,
             "restore_resample": None,
+            "source_resample": None,
         }
 
 
@@ -201,6 +204,7 @@ def test_external_route_cannot_claim_the_managed_flux_provider(provider: str) ->
     with pytest.raises(ValueError, match="managed FLUX provider"):
         EditorServiceSelectionSettings.model_validate(
             {
+                "verify_with_diagnostic_support": False,
                 "protocol": "project_editor_v1",
                 "backend": "external",
                 "model_id": "external-editor",

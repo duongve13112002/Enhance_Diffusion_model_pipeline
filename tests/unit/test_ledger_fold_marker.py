@@ -74,16 +74,12 @@ def event(flagged: bool) -> shapes.Row:
 
 def test_a_flagged_event_binds_as_an_edit_command_never_as_a_requested_edit() -> None:
     payload = shapes.payload(PROMPT, (*ENTITIES, event(True)))
-    bound, _issues = resolve_planner_payload(
-        shapes.envelope(PROMPT), payload, max_atomic_excerpt_units=4
-    )
+    bound, _issues = resolve_planner_payload(shapes.envelope(PROMPT), payload)
     (command,) = [item for item in bound if item.kind.value == "event"]
     assert command.edit_command and not command.requested_edit
     assert not any(item.edit_command for item in bound if item is not command)
     unflagged = shapes.payload(PROMPT, (*ENTITIES, event(False)))
-    plain, _ = resolve_planner_payload(
-        shapes.envelope(PROMPT), unflagged, max_atomic_excerpt_units=4
-    )
+    plain, _ = resolve_planner_payload(shapes.envelope(PROMPT), unflagged)
     assert not any(item.edit_command for item in plain)
 
 
@@ -97,10 +93,8 @@ def test_the_flag_on_any_kind_but_a_negative_or_an_event_is_refused(kind: str) -
 
 def test_two_items_of_one_span_with_different_event_flags_conflict() -> None:
     rows = (*ENTITIES, event(True), event(False))
-    _bound, issues = resolve_planner_payload(
-        shapes.envelope(PROMPT), shapes.payload(PROMPT, rows), max_atomic_excerpt_units=4
-    )
-    assert "change_kind_conflict" in {issue.code for issue in issues}
+    _bound, issues = resolve_planner_payload(shapes.envelope(PROMPT), shapes.payload(PROMPT, rows))
+    assert "binding_duplicate_conflict" in {issue.code for issue in issues}
 
 
 def test_the_event_flag_without_the_job_marker_changes_nothing() -> None:
@@ -167,7 +161,9 @@ def test_only_the_images_edit_entry_sets_the_marker() -> None:
     for path in sorted(SRC.rglob("*.py")):
         if path.name in {"edit_e2e_service.py", "contracts.py"}:
             continue
-        for keywords in _keywords(path.name, "CorrectionRequest"):
+        # The relative path, not the bare name: a module in a subpackage (``test_ui/app.py``)
+        # is not at ``SRC / name`` (T-INTEG-1106: the test-ui package arrived after this test).
+        for keywords in _keywords(path.relative_to(SRC).as_posix(), "CorrectionRequest"):
             assert "edit_job" not in keywords, path.name
     (generation,) = _keywords("generation_correction.py", "CorrectionRequest")
     assert "edit_job" not in generation
@@ -246,9 +242,9 @@ def test_the_flagged_event_spans_of_a_reply_are_its_flagged_events_only() -> Non
     flagged = shapes.payload(PROMPT, (*ENTITIES, event(True)))
     plain = shapes.payload(PROMPT, (*ENTITIES, event(False)))
     original = shapes.envelope(PROMPT)
-    assert flagged_event_spans(original, flagged, max_atomic_excerpt_units=4) == {(10, 18)}
-    assert flagged_event_spans(original, plain, max_atomic_excerpt_units=4) == frozenset()
-    assert flagged_event_spans(original, None, max_atomic_excerpt_units=4) == frozenset()
+    assert flagged_event_spans(original, flagged) == {(10, 18)}
+    assert flagged_event_spans(original, plain) == frozenset()
+    assert flagged_event_spans(original, None) == frozenset()
 
 
 def _bindings(events: frozenset[tuple[int, int]]) -> FirstReplyBindings:
@@ -293,9 +289,6 @@ def _planned(*, edit_instruction: bool, flagged: bool) -> Any:
         fallback=None,
         fallback_enabled=False,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=0,
         max_attempts=1,
     )
@@ -345,6 +338,5 @@ def test_the_merged_repair_hold_refuses_a_raised_event_flag(
         shapes.envelope(TRUSTED),
         first,  # type: ignore[arg-type]
         repaired,
-        max_atomic_excerpt_units=4,
     )
     assert verdict == (REPAIR_RAISED_EDIT_FLAG if refused else None)

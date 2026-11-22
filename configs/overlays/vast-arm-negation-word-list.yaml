@@ -1,14 +1,14 @@
 # Vast experiment arm (R3 batch F; decision 290(4)): negation in the reference retrieval is read from
-# the word list (the default), with the merged VLM call off (merged_vlm.mode on already folds the
-# negation judgement into the merged call and replaces the judge, so the word-list-versus-VLM
-# comparison is run on the pre-merge path). Applied after vast-edit.yaml; compared with
-# vast-arm-negation-vlm.yaml (comparison group `negation-judgement`); the merged-call result is the
-# main edit run. Not a runtime profile.
+# the planner's checked item (`ledger`, the default; the former word-list arm is retired by decisions
+# 576 and 577, the file name is kept for the flow profile that names it), with the merged VLM call off
+# (merged_vlm.mode on already folds the negation judgement into the merged call and replaces the
+# judge, so the ledger-versus-VLM comparison is run on the pre-merge path). Applied after
+# vast-edit.yaml; compared with vast-arm-negation-vlm.yaml (comparison group `negation-judgement`);
+# the merged-call result is the main edit run. Not a runtime profile.
 merged_vlm:
   mode: "off"
-  concepts: null
 correction:
   references:
     negation_judgement:
-      mode: word_list
+      mode: ledger
       timeout_seconds: null

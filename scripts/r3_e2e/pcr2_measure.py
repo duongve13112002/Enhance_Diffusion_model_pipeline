@@ -1245,7 +1245,7 @@ def _run_document_json(data: bytes) -> Any:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--project-root", default=".")
+    parser.add_argument("--project-root", required=True)
     commands = parser.add_subparsers(dest="command", required=True)
 
     def common(sub: argparse.ArgumentParser, *, runtime: bool = True) -> None:

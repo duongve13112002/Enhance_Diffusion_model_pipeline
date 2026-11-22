@@ -406,7 +406,7 @@ def test_planner_case_selection_and_ledger(tmp_path: Path) -> None:
     assert after == {"planner_primary/completed": 2, "verifier/reserved": 1}
     assert planner.calls_between({}, after) == 3
     assert planner.ledger_counts(ledger, None) == {}
-    assert planner.TASK_CLAUDE_CALL_CEILING == 15
+    assert not hasattr(planner, "TASK_CLAUDE_CALL_CEILING")
 
 
 def test_planner_only_prints_the_attempt_detail_and_reads_it_against_the_prompt() -> None:
@@ -419,7 +419,7 @@ def test_planner_only_prints_the_attempt_detail_and_reads_it_against_the_prompt(
     ledger = asyncio.run(
         run_service([valid_payload(bad_source=True), valid_payload(bad_source=True)])
     ).ledger
-    described = planner.describe(ledger, 4)
+    described = planner.describe(ledger)
     evidence = described["evidence"]
     first = evidence["attempts"][0]
     assert first["detail"]["issue_count"] >= 1 and "attribution" in evidence
@@ -772,7 +772,23 @@ def test_every_cli_value_is_required(
 def test_cli_refuses_non_positive_sizes(tmp_path: Path) -> None:
     base = ["--project-root", str(tmp_path), "--profile", "p", "--data-root", "d", "--out", "o"]
     with pytest.raises(SystemExit) as raised:
-        kb.main([*base, "--keyword-map", "m", "--backend", "qwen3", "--ks", "0"])
+        kb.main(
+            [
+                *base,
+                "--keyword-map",
+                "m",
+                "--backend",
+                "qwen3",
+                "--backend-family",
+                "fixture_family",
+                "--backend-factory",
+                "image_correction.synthetic:Factory",
+                "--encoder-api",
+                "encode",
+                "--ks",
+                "0",
+            ]
+        )
     assert raised.value.code == 2
     sizes = ["--canvas", "1536", "0", "--flux-timeout-seconds", "1"]
     sizes += ["--reference-long-side", "1536"]

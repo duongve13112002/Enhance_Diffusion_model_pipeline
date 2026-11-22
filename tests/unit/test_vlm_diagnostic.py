@@ -48,7 +48,12 @@ from image_correction.observation_verify import (
     verification_schema,
 )
 from image_correction.qwen_client import InlineImageAttachment, QwenClient
-from image_correction.requirement_ledger import LedgerStatus
+from image_correction.requirement_ledger import (
+    LanguageCountRecord,
+    LanguageFieldsRecord,
+    LanguageItemRecord,
+    LedgerStatus,
+)
 from image_correction.secrets import LoadedSecret
 from image_correction.vlm_diagnostic import (
     MAX_PROVIDER_ERROR_CHARACTERS,
@@ -187,12 +192,16 @@ def reply(body: dict[str, Any], status: int = 200) -> Callable[[httpx.Request], 
 
 
 def valid_payload(*, complete: bool = True, bad_source: bool = False) -> str:
-    """Cover all original source units with their requirements for downstream audit tests."""
+    """Explicit model coverage and atomicity for the downstream audit fixture."""
     raw = json.loads(incomplete_coverage_payload(complete=complete, bad_source=bad_source))
     raw["contract_version"] = "3"
+    raw["coverage_complete"] = complete
     # Wire v5 (R-259) requires a change kind on every item.
     change_kinds = {"entity": "object_add", "count": "count"}
-    for item in raw["requirements"]:
+    for index, item in enumerate(raw["requirements"]):
+        item["atomic"] = complete
+        if index:
+            item["depends_on"] = [0]
         item["change_kind"] = change_kinds.get(item["kind"], "attribute")
     if complete and not bad_source:
         raw["requirements"][1]["excerpt"] = "A red fox"
@@ -206,9 +215,6 @@ def planner_request() -> tuple[VlmStageRequest, Callable[[str], Any]]:
     return planner_stage(
         work,
         include_source_image=True,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
     )
 
 
@@ -229,6 +235,7 @@ def make_client(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     writer = DiagnosticEvidenceWriter(tmp_path, "runs/diagnostic", run_id=run_id)
     client = GeminiDiagnosticStageClient(
@@ -254,6 +261,7 @@ async def test_diagnostic_role_is_refused_without_a_configured_limit(tmp_path: P
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     with pytest.raises(GeminiCallLedgerError, match="no configured limit"):
         await ledger.reserve(GeminiCallRole.DIAGNOSTIC, "call")
@@ -268,6 +276,7 @@ async def test_diagnostic_role_is_refused_without_a_configured_limit(tmp_path: P
                 sqlite_policy=TEST_SQLITE_POLICY,
                 image_edit_limit=5,
                 planner_limit=6,
+                busy_timeout_ms=5_000,
             )
 
 
@@ -280,6 +289,7 @@ async def test_diagnostic_cap_holds_under_concurrency_and_across_stages(tmp_path
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     call_ids = [
         diagnostic_logical_call_id("run1", f"case{index // 3}", stage)
@@ -308,6 +318,7 @@ async def test_diagnostic_cap_holds_under_concurrency_and_across_stages(tmp_path
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         )
     reopened = GeminiCallLedger(
         tmp_path,
@@ -316,6 +327,7 @@ async def test_diagnostic_cap_holds_under_concurrency_and_across_stages(tmp_path
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     with pytest.raises(GeminiBudgetExhaustedError):
         await reopened.reserve(GeminiCallRole.DIAGNOSTIC, "another-call")
@@ -901,6 +913,7 @@ def test_client_requires_an_enabled_profile_and_a_matching_ledger(tmp_path: Path
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     writer = DiagnosticEvidenceWriter(tmp_path, "runs/diagnostic", run_id="run1")
     disabled = settings(
@@ -928,6 +941,7 @@ def test_client_requires_an_enabled_profile_and_a_matching_ledger(tmp_path: Path
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     with pytest.raises(VlmDiagnosticError, match="no diagnostic role"):
         GeminiDiagnosticStageClient(
@@ -1036,6 +1050,7 @@ async def test_cancellation_settles_the_reservation(tmp_path: Path) -> None:
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     client = GeminiDiagnosticStageClient(
         diagnostic,
@@ -1138,6 +1153,39 @@ def accepting_verify_reply(schema: dict[str, Any]) -> dict[str, Any]:
     return reply_payload
 
 
+def with_model_count(ledger, *, item_index: int, basis: str, value: int, noun: str):
+    """An explicit labelled model reading, independently of the fixture's prose."""
+    count = next(item for item in ledger.requirements if item.kind is RequirementKind.COUNT)
+    reading = LanguageCountRecord(
+        basis=basis,
+        value=value,
+        unit="single",
+        digit_bound=False,
+        noun_quote=noun,
+        start=count.source.start,
+        end=count.source.end,
+    )
+    return ledger.model_copy(
+        update={
+            "language_fields": LanguageFieldsRecord(
+                max_quote_characters=64,
+                shapes=(),
+                items=(
+                    LanguageItemRecord(
+                        item=item_index,
+                        segment=0,
+                        status="ok",
+                        count=reading,
+                        start=count.source.start,
+                        end=count.source.end,
+                        polarity="affirmative",
+                    ),
+                ),
+            )
+        }
+    )
+
+
 def test_planner_audit_and_verification_validators_share_one_contract() -> None:
     _request, validator_for = planner_request()
     parsed = json.loads(valid_payload())
@@ -1202,10 +1250,18 @@ def test_planner_audit_and_verification_validators_share_one_contract() -> None:
     # Bound by id to an ENTITY item "tails", the same reply passes; the claim must be the
     # whole text, so "with" moves to non_visual.
     bound = json.loads(valid_payload())
-    bound["requirements"].append({"segment": 0, "kind": "entity", "excerpt": "tails"})
+    bound["requirements"].append(
+        {"segment": 0, "kind": "entity", "excerpt": "tails", "atomic": True}
+    )
     bound["requirements"][2].update(excerpt="exactly two tails", depends_on=[4])
     bound_verify, bound_validator = verification_stage(
-        validator_for("qwen_thinking_off")(bound).ledger,
+        with_model_count(
+            validator_for("qwen_thinking_off")(bound).ledger,
+            item_index=2,
+            basis="total",
+            value=2,
+            noun="tails",
+        ),
         original_prompt="A red fox",
         source=source,
         candidate=candidate,
@@ -1234,21 +1290,31 @@ def test_a_relative_diagnostic_count_reads_the_source_but_never_accepts(counted:
     _request, validator_for = planner_stage(
         invocation("diag-apples", raw="Add two more apples."),
         include_source_image=True,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
     )
     plan = {
         "contract_version": "3",
         "stage": "requirement_planning",
+        "coverage_complete": True,
         "requirements": [
-            {"segment": 0, "kind": "entity", "excerpt": "apples"},
-            {"segment": 0, "kind": "count", "excerpt": "Add two more apples", "depends_on": [0]},
+            {"segment": 0, "kind": "entity", "excerpt": "apples", "atomic": True},
+            {
+                "segment": 0,
+                "kind": "count",
+                "excerpt": "Add two more apples",
+                "depends_on": [0],
+                "atomic": True,
+            },
         ],
         "non_visual": [],
     }
     verify, validator = verification_stage(
-        validator_for("qwen_thinking_off")(plan).ledger,
+        with_model_count(
+            validator_for("qwen_thinking_off")(plan).ledger,
+            item_index=1,
+            basis="added",
+            value=2,
+            noun="apples",
+        ),
         original_prompt="Add two more apples.",
         source=attachment("SOURCE", "apples-source", (200, 10, 10)),
         candidate=attachment("CANDIDATE", "apples-candidate", (10, 200, 10)),
@@ -1410,7 +1476,7 @@ def test_case_invocation_uses_the_production_format_detector(tmp_path: Path) -> 
         work = case_planning_invocation(case, source)
         assert work.original_prompt.raw_content == case.prompt
         formats[case.case_id] = work.original_prompt.declared_format.value
-        ledger = structured_case_ledger(work, max_atomic_excerpt_units=4)
+        ledger = structured_case_ledger(work)
         assert ledger.status in {LedgerStatus.COMPLETE, LedgerStatus.NEEDS_REVIEW}
     assert formats["json-lake"] == "json" and formats["xml-umbrella"] == "xml"
 
@@ -1586,6 +1652,7 @@ async def test_non_default_deadline_and_output_cap_reach_the_wire(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     client = GeminiDiagnosticStageClient(
         diagnostic,
@@ -1664,6 +1731,7 @@ async def test_dispatch_flag_is_false_when_nothing_reached_the_network(tmp_path:
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     client = GeminiDiagnosticStageClient(
         settings(),
@@ -1699,13 +1767,15 @@ async def test_dispatch_flag_is_false_when_nothing_reached_the_network(tmp_path:
     assert (result.failure_code, result.paid_call_dispatched) == ("local_transport_error", True)
 
 
-def test_deployed_diagnostic_coverage_requires_all_source_units() -> None:
+def test_deployed_diagnostic_coverage_requires_the_model_declaration() -> None:
     from image_correction.observation_audit import ObservationAuditError
     from image_correction.requirement_ledger import CoverageVerdict
 
     _, validator_for = planner_request()
     validator = validator_for("qwen_thinking_off")
-    omitted = validator(json.loads(incomplete_coverage_payload())).ledger
+    missing = json.loads(valid_payload())
+    missing.pop("coverage_complete")
+    omitted = validator(missing).ledger
     covered = validator(json.loads(valid_payload())).ledger
     assert omitted.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
     assert covered.coverage_verdict is CoverageVerdict.TRUSTED

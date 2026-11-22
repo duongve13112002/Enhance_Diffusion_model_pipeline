@@ -3,9 +3,9 @@
 Fail-closed invariant: a cloud concept provider reaches the route only through the client built for
 that provider, and the translator the route identity names is the cloud one (provider and model) at
 every site that digests it. Sites under test: the production reader (``_member_reader``), the
-library qualification runner (``run_sam_qualification``) and the qualification CLI, which has no
-registered job to bind a cloud client to and so refuses one. Every client and SAM executor here is
-a labelled double; no key is read and no socket opened.
+library qualification runner (``run_sam_qualification``, which binds a cloud client to the set's
+qualification job) and the qualification CLI (a cloud client only with ``--max-concept-calls``).
+Every client and SAM executor here is a labelled double; no key is read and no socket opened.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ import image_correction.count_source_counter as source_module
 from image_correction.config import RuntimeSettings
 from image_correction.count_qualification import (
     CountQualificationError,
+    concept_job_sha256,
     run_sam_qualification,
     sam_count_identity,
     sam_translator_identity,
@@ -123,10 +124,25 @@ def test_the_production_sam_reader_refuses_a_missing_concept_provider() -> None:
         production_module._member_reader(resolved, "sam")
 
 
-def test_the_qualification_cli_refuses_a_cloud_concept_provider() -> None:
-    for raw in (sam_raw(), sam_gemini_raw()):
-        with pytest.raises(ValueError, match="local concept provider only"):
-            script._concept_client(resolved_of(load(raw)))
+@pytest.mark.parametrize("raw", [sam_raw(), sam_gemini_raw()], ids=["claude", "gemini"])
+def test_the_qualification_cli_composes_the_cloud_client_only_with_a_call_ceiling(
+    raw: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[Any] = []
+
+    def factory(resolved: Any, *, call_ceiling: int | None = None) -> Any:
+        seen.append((resolved, call_ceiling))
+        return SENTINEL_CLIENT
+
+    monkeypatch.setattr(clients_module, "cloud_concept_client_factory", factory)
+    monkeypatch.setattr(source_module, "verification_client_context", refuse_local_client)
+    resolved = resolved_of(load(raw))
+
+    with pytest.raises(ValueError, match="needs --max-concept-calls"):
+        script._concept_client(resolved)
+    assert seen == []
+    assert script._concept_client(resolved, 7) is SENTINEL_CLIENT
+    assert seen == [(resolved, 7)]
 
 
 def test_the_qualification_cli_composes_the_local_verification_vlm(
@@ -143,6 +159,8 @@ def test_the_qualification_cli_composes_the_local_verification_vlm(
 
     assert script._concept_client(resolved) is SENTINEL_CLIENT
     assert composed == [resolved]
+    with pytest.raises(ValueError, match="cloud concept provider only"):
+        script._concept_client(resolved, 3)
 
 
 def qualifying(raw: dict[str, Any], digest: str) -> RuntimeSettings:
@@ -158,8 +176,11 @@ def test_a_qualification_run_over_a_bound_cloud_client_reports_the_cloud_transla
     count_set = registered(project_tmp, [foreign_case(0)])
     raw = sam_raw() if provider == "claude" else sam_gemini_raw()
     settings = qualifying(raw, set_digest(count_set))
-    verifier = DoubleVerifier({"tasses": "cups"}, registered=("p" * 64,))
-    bound = client(verifier, provider=provider, original="p" * 64)
+    # The run binds the client to the set's own qualification job (decision 564).
+    verifier = DoubleVerifier(
+        {"tasses": "cups"}, registered=(concept_job_sha256(set_digest(count_set)),)
+    )
+    bound = client(verifier, provider=provider, original=None)
 
     @contextmanager
     def context() -> Iterator[Any]:

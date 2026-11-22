@@ -40,7 +40,6 @@ from image_correction.knowledge_curator_review import (
     pending_groups,
 )
 from image_correction.knowledge_index import RequirementApplicabilityContext
-from image_correction.knowledge_production import ConcreteKnowledgeProductionService
 from image_correction.knowledge_runtime import (
     KnowledgeRuntimeSettings,
     assemble_knowledge_runtime_settings,
@@ -50,7 +49,6 @@ from image_correction.openai_embeddings import EmbeddingBatchResult
 from image_correction.paths import ProjectPaths
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.references import AssertionStatus, BindingDecision, RightsAction
-from image_correction.requirement_ledger import build_structured_requirement_ledger
 from tests.knowledge_curator_support import (
     CHEAP_PIN_COST,
     EXAMPLE_PROFILE,
@@ -63,6 +61,10 @@ from tests.knowledge_curator_support import (
     write_folder,
 )
 from tests.support.embedding_service_profile import managed_knowledge_dev_payload
+from tests.support.model_ledger_fixtures import annotated_model_ledger
+from tests.support.store_transfer import (
+    LabelledStoreProductionService as ConcreteKnowledgeProductionService,
+)
 
 NOW = datetime(2026, 10, 11, 9, 0, tzinfo=UTC)
 CURATOR = "local-curator"
@@ -109,12 +111,11 @@ def test_identity_gate_accepts_a_listed_human_and_matches_tokens_not_substrings(
 @pytest.mark.parametrize(
     "identity", ["codex-reviewer", "Claude", "qwen3.5-curator", "curator-gpt", "Haiku_5"]
 )
-def test_identity_gate_refuses_listed_but_agent_looking_ids(
+def test_identity_gate_uses_explicit_principal_authorization_without_name_inference(
     project_root: Path, identity: str
 ) -> None:
     listed = example_profile(project_root).model_copy(update={"curator_ids": (CURATOR, identity)})
-    with pytest.raises(CuratorIdentityError):
-        check_curator_identity(identity, listed)
+    check_curator_identity(identity, listed)
 
 
 def test_identity_gate_refuses_record_authors_and_profile_patterns(project_root: Path) -> None:
@@ -683,7 +684,7 @@ def test_pin_attempt_limit_min_length_and_file_come_from_the_profile(curator_pro
     "override",
     [
         {"pin_max_attempts": 0},
-        {"pin_max_attempts": 11},
+        {"pin_max_attempts": -1},
         {"pin_max_attempts": True},
         {"pin_min_length": 5},
         {"pin_min_length": 129},
@@ -699,6 +700,13 @@ def test_invalid_pin_profile_settings_are_refused(
 ) -> None:
     profile = _profile_variant(curator_project, "bad-pin.yaml", **override)
     assert _cli(curator_project, "pending", profile_path=profile) == EXIT_REFUSED
+
+
+def test_pin_attempt_limit_is_an_explicit_profile_value_without_a_source_ceiling(
+    curator_project: Path,
+) -> None:
+    profile = _profile_variant(curator_project, "raised-attempts.yaml", pin_max_attempts=11)
+    assert _cli(curator_project, "pending", profile_path=profile) == EXIT_OK
 
 
 @pytest.mark.parametrize("length", [65, 128])
@@ -921,7 +929,7 @@ async def test_import_approve_build_activate_retrieves_only_the_approved_asset(
             raw_content="identity:Corgi dog",
             declared_format=PromptFormat.TAGS,
         )
-        ledger = build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4)
+        ledger = annotated_model_ledger(envelope)
         requirement = ledger.requirements[0]
         request = RetrievalRequest(
             requirementId=requirement.id,
@@ -1005,7 +1013,7 @@ async def _freeze_hau_dong(root: Path, asset_id: str) -> Any:
             raw_content="identity:Hầu đồng",
             declared_format=PromptFormat.TAGS,
         )
-        ledger = build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4)
+        ledger = annotated_model_ledger(envelope)
         request = RetrievalRequest(
             requirementId=ledger.requirements[0].id,
             query="Hầu đồng",

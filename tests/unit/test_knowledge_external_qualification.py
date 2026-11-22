@@ -207,6 +207,8 @@ async def test_external_production_runtime_crosses_a_real_process_boundary(
             close_timeout_seconds=10.0,
             max_queue_requests=2,
             max_total_characters=2_048,
+            family="qwen3_embedding",
+            prompt_owner="client",
         )
         base_runtime = assemble_knowledge_runtime_settings(
             load_runtime_settings("configs/dev.yaml", project_root)

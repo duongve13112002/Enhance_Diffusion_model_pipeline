@@ -1,0 +1,13 @@
+{
+  "schema_version": "sam3-parity-fixture/1",
+  "case_id": "mugs-edge-multi",
+  "image_path": "runs/sam3-parity/fixtures/mugs-edge-multi.png",
+  "image_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "queries": [
+    {"query_id": "red-ceramic-mug", "text": "red ceramic mug", "selection": "all", "max_candidates": 32},
+    {"query_id": "blue-bowl", "text": "blue bowl", "selection": "all", "max_candidates": 32}
+  ],
+  "max_image_pixels": 16777216,
+  "score_absolute_tolerance": 0.00001,
+  "mask_iou_minimum": 0.999
+}

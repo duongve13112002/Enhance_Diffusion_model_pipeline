@@ -35,6 +35,7 @@ from image_correction.openai_images_editor import (
 
 def evidence_payload(**overrides: Any) -> dict[str, Any]:
     payload: dict[str, Any] = {
+        "reference_manifest_required": False,
         "evidence_revision": "openai_images_edit_probe_v5",
         "report_sha256": "a" * 64,
         "protocol": "openai_images_edit",
@@ -98,6 +99,7 @@ def evidence_payload(**overrides: Any) -> dict[str, Any]:
 
 def image_settings(**overrides: Any) -> OpenAIImagesEditorSettings:
     values: dict[str, Any] = {
+        "reference_manifest_required": False,
         "protocol": "openai_images_edit",
         "protocol_revision": "openai-3.13.0",
         "endpoint_route": "/images/edits",

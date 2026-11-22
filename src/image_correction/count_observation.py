@@ -4,32 +4,26 @@ The verifier VLM reads, for each COUNT requirement, how the requirement bounds t
 (``CountBound``), the number it asks for and how many instances the image shows; the
 application compares them.
 
-Fail-closed allowlist invariant (decision 130, R3-COUNT-READING attempt 3): a COUNT
-requirement is compared with an observed count, and so can stay ``satisfied``, be typed (F2
-surplus or deficit) or attest (F4), ONLY when the application reads the WHOLE requirement
-text as one total-count statement of the closed per-language grammar of
-``count_claims.read_claim``. Every other text (a verb, participle, relative or object
-marker, unknown word, unread range or second number, or no bound ledger entity) is
-``unverifiable`` on every path: strict, lenient, attestation, generation and edit. The
-count reading can only demote a ``satisfied`` answer; it never raises a status.
+Fail-closed allowlist invariant (decision 130, R3-COUNT-READING attempt 3; decisions 576, 577):
+a COUNT requirement is compared with an observed count, and so can stay ``satisfied``, be typed
+(F2 surplus or deficit) or attest (F4), ONLY when the planner's checked count reading
+(``language_fields.CountReading``) states one total of single things for it. No word of the
+requirement is read here: the old per-language grammar is gone, so a requirement that carries
+no reading (``fields`` False, or no reading) is ``unverifiable`` on every path: strict, lenient,
+attestation, generation and edit. The count reading can only demote a ``satisfied`` answer; it
+never raises a status.
 
-- I1: the application reads the form and the number. The reply's form and number must be
-  that claim (``claim_agrees``), and the application compares the observed count with the
-  claim itself; the reply can only demote. A final-count attestation (F4,
-  ``attested_match``) also needs the closed decision-278 exact count grammar
-  (``observation_audit.exact_count_total``).
-- I2: the per-language readers read every numeral of the text on their own
-  (``read_numerals``): digit and Han numerals through the 282d reader
-  (``add_counts.numeral_values``), English 1..999 through the decision-278 grammar and the
-  word numerals of ``count_numerals.SUPPORTED_LANGUAGES``. Any value they read that is not
-  a number of the claim demotes (``contradicts_claim``). A requested number is *typed* only
-  when every numeral is read and equals it, so a range is never typed.
-- I3: the counted noun is the subject that the ledger entities the COUNT item is bound to
-  (``depends_on``) name; without a bound entity nothing is compared.
+- I1: the planner states the form and the number (``reading_claim``). The reply's form and
+  number must be that claim (``claim_agrees``), and the application compares the observed
+  count with the claim itself; the reply can only demote.
+- I2: the reply is the second reader. The surface spelling
+  of the claim is not parsed. A requested number is typed only through agreement between
+  the structured readings (``reading_agrees``).
+- I3: the counted noun is the reading's explicit noun quote, bound by exact NFC
+  occurrence (``quotes_bound``). Entity-label spelling supplies no fallback or veto.
 
 A relative edit requirement (decision 302c, R-REL: "add two more mugs", "remove one of the
-cups") is never a total. The application reads its signed change itself
-(``application_change``: the closed ``count_claims.read_change`` forms plus I2), the reply
+cups") is never a total. The reading states its signed change (``reading_change``), the reply
 reads the SOURCE count M and the candidate count, and the candidate must show exactly M +
 change (``expected_total``). An unread change, a disagreeing reply, an unknown SOURCE count
 or a target outside ``0..COUNT_VALUE_MAX`` is ``unverifiable``.
@@ -43,29 +37,50 @@ member texts, never from a reply.
 
 from __future__ import annotations
 
+import unicodedata
+from dataclasses import dataclass
 from enum import StrEnum
-from typing import Final, NamedTuple, Self
+from typing import Final, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
-from image_correction.add_counts import (
-    COUNT_VALUE_MAX,
-    CountUnreadableError,
-    numeral_tokens,
-    numeral_values,
-)
+from image_correction.add_counts import COUNT_VALUE_MAX
 from image_correction.audit_plan import RequirementStatus
-from image_correction.count_claims import ClaimKind, CountClaim, read_change, read_claim
-from image_correction.count_numerals import mask_foreign_numeral_runs, read_word_numerals
-from image_correction.observation_audit import (
-    english_numeral_reading,
-    exact_count_total,
-    mask_english_numeral_runs,
-)
+from image_correction.language_fields import CountReading as FieldCountReading
 
 # Protocol-bound wire tokens for "the requirement states no number" and "I cannot count".
 NO_NUMBER: Final = "none"
 UNKNOWN_COUNT: Final = "unknown"
+
+
+class ClaimKind(StrEnum):
+    EXACT = "exact"
+    AT_LEAST = "at_least"
+    AT_MOST = "at_most"
+    RANGE = "range"
+
+
+@dataclass(frozen=True, slots=True)
+class CountClaim:
+    """The total a requirement asks for, as the planner's checked reading states it."""
+
+    kind: ClaimKind
+    low: int | None = None
+    high: int | None = None
+
+    def admits(self, observed: int) -> bool:
+        """Whether ``observed`` instances satisfy the claim."""
+
+        if self.low is not None and observed < self.low:
+            return False
+        if self.high is not None and observed > self.high:
+            return False
+        return self.low is not None or self.high is not None
+
+    def numbers(self) -> frozenset[int]:
+        """The numbers the claim cites."""
+
+        return frozenset(value for value in (self.low, self.high) if value is not None)
 
 
 class CountBound(StrEnum):
@@ -196,85 +211,6 @@ def compare_observation(
     return compare_count(bound, requested, observed)
 
 
-class NumeralReading(NamedTuple):
-    """The numerals the application read in a text (I2)."""
-
-    # Every numeral some reader read: digit and Han values, English words, other languages.
-    values: tuple[int, ...]
-    # Every numeral of the text was read; only a complete reading can type a number.
-    complete: bool
-
-
-def read_numerals(text: str) -> NumeralReading:
-    """Read every numeral of ``text``, each reader and each numeral independently (I2).
-
-    Digit and Han tokens go one by one through the 282d reader, English word spans through
-    the decision-278 grammar (``english_numeral_reading``), and every other supported
-    language through its own reader (``count_numerals.read_word_numerals``). A token or span
-    a reader cannot read is skipped and marks the reading incomplete; it never drops the
-    values of the other numerals.
-    """
-
-    values: list[int] = []
-    complete = True
-    for start, end in numeral_tokens(text):
-        try:
-            values.extend(numeral_values(text[start:end]))
-        except CountUnreadableError:
-            complete = False
-    words, words_complete = english_numeral_reading(mask_foreign_numeral_runs(text))
-    foreign = read_word_numerals(mask_english_numeral_runs(text))
-    return NumeralReading(
-        (*values, *words, *foreign.values), complete and words_complete and foreign.complete
-    )
-
-
-def text_numerals(text: str) -> tuple[int, ...] | None:
-    """The numerals ``text`` cites, or ``None`` when one of them cannot be read (typing)."""
-
-    reading = read_numerals(text)
-    return reading.values if reading.complete else None
-
-
-def application_count(text: str) -> int | None:
-    """The one number every numeral of ``text`` agrees on, read by the application only."""
-
-    values = text_numerals(text)
-    if not values or any(value != values[0] for value in values) or not _bounded(values[0]):
-        return None
-    return values[0]
-
-
-def application_change(text: str, bound_entities: tuple[str, ...]) -> int | None:
-    """The signed change of the bound entity the application reads from ``text``, else ``None``.
-
-    The closed change grammar (``count_claims.read_change``) reads the form, the number and
-    the bound subject from the whole text (I1, I3). Every numeral the readers read must be
-    that number and all of them must be read (I2; none only for an article "one" such as
-    "eine"), and a text that also reads as a total refuses.
-    """
-
-    change = read_change(text, bound_entities)
-    if change is None or read_claim(text, bound_entities) is not None:
-        return None
-    reading = read_numerals(text)
-    if not reading.complete or any(value != abs(change) for value in reading.values):
-        return None
-    return change
-
-
-def reads_target(text: str, target: str) -> bool:
-    """Whether the closed grammar reads ``text`` as a change or a total of ``target``.
-
-    R3-COUNT-SAME-TARGET: the readers match an English noun in either number ("cup" and
-    "cups", "person" and "people"), so two counted removals whose texts read against each
-    other's SAM target count one set of instances. The numerals are not checked here: any
-    reading names the target.
-    """
-
-    return read_change(text, (target,)) is not None or read_claim(text, (target,)) is not None
-
-
 def claim_agrees(claim: CountClaim, form: CountBound, requested: int | None) -> bool:
     """Whether the reply's form and number are the claim the application read (I1).
 
@@ -295,46 +231,101 @@ def claim_agrees(claim: CountClaim, form: CountBound, requested: int | None) -> 
     )
 
 
-def contradicts_claim(text: str, claim: CountClaim) -> bool:
-    """Whether a reader reads a numeral of ``text`` that is not a number of ``claim`` (I2).
+def reading_claim(reading: FieldCountReading | None) -> CountClaim | None:
+    """The total a checked model reading states, else ``None`` (T-LANG-MODEL-FIRST G2).
 
-    The readers run on their own, complete or not (``read_numerals``), so a numeral the
-    grammar took for a neutral token or a homograph of another language demotes.
+    Only a count of single things with a value of at least one reads: a pair, dozen, set, change
+    or position never reads as a total, and the range ends must be ordered and in bounds. No word
+    of the prompt is read: the model stated the form and number, the application checked them.
     """
 
-    return any(value not in claim.numbers() for value in read_numerals(text).values)
+    if reading is None or reading.unit != "single" or not _in_count_range(reading.value, 1):
+        return None
+    if reading.basis == "total":
+        return CountClaim(ClaimKind.EXACT, reading.value, reading.value)
+    if reading.basis == "at_least":
+        return CountClaim(ClaimKind.AT_LEAST, reading.value, None)
+    if reading.basis == "at_most":
+        return CountClaim(ClaimKind.AT_MOST, None, reading.value)
+    if (
+        reading.basis == "range"
+        and reading.value_high is not None
+        and _in_count_range(reading.value_high, reading.value)
+    ):
+        return CountClaim(ClaimKind.RANGE, reading.value, reading.value_high)
+    return None
 
 
-def _agreeing_claim(
-    text: str, bound: CountBound, requested: int | None, bound_entities: tuple[str, ...]
+def reading_change(reading: FieldCountReading | None) -> int | None:
+    """The signed change a checked model reading states ("two more"), else ``None``."""
+
+    if (
+        reading is None
+        or reading.unit != "single"
+        or reading.basis not in {"added", "removed"}
+        or not _in_count_range(reading.value, 1)
+    ):
+        return None
+    return reading.value if reading.basis == "added" else -reading.value
+
+
+def _in_count_range(value: int, low: int) -> bool:
+    return type(value) is int and low <= value <= COUNT_VALUE_MAX
+
+
+def noun_without_numeral(text: str, *, plain_noun_phrase: bool | None) -> bool:
+    """Use the model's noun classification; numeric names and mixed scripts are valid."""
+
+    return plain_noun_phrase is True and bool(text.strip())
+
+
+def _normalized(text: str) -> str:
+    return unicodedata.normalize("NFC", text)
+
+
+def quotes_bound(text: str, quotes: tuple[str, ...]) -> bool:
+    """Bind every model noun quote by exact NFC occurrence, without word-edge rules."""
+
+    folded = _normalized(text)
+    parts = tuple(_normalized(quote) for quote in quotes)
+    return bool(parts) and all(part.strip() and part in folded for part in parts)
+
+
+def same_quote(first: str | None, second: str | None) -> bool:
+    """Compare two source quotes by NFC equality only."""
+
+    return first is not None and second is not None and _normalized(first) == _normalized(second)
+
+
+def counted_quotes(reading: FieldCountReading | None, entities: tuple[str, ...]) -> tuple[str, ...]:
+    """Use the model noun quote; absent noun evidence grants no count authority."""
+
+    return () if reading is None or reading.noun is None else (reading.noun,)
+
+
+def count_participant_scope(
+    reading: FieldCountReading | None, participants: tuple[str, ...]
+) -> tuple[str, ...]:
+    """Keep multiple participant IDs; otherwise carry the explicit model noun."""
+
+    return participants if len(participants) > 1 else counted_quotes(reading, participants)
+
+
+def _counted_bound(text: str, quotes: tuple[str, ...], reading: FieldCountReading | None) -> bool:
+    # Callers bind target IDs structurally. Their execution labels need not spell the
+    # source noun (for example an English SAM label for a French quoted noun).
+    return quotes_bound(text, counted_quotes(reading, quotes))
+
+
+def reading_agrees(
+    reading: FieldCountReading | None, text: str, bound: CountBound, requested: int | None
 ) -> CountClaim | None:
-    """The claim the application reads from the whole ``text``, when the reply agrees (I1-I3)."""
+    """Require agreement between structured model counts; prose adds no veto."""
 
-    claim = read_claim(text, bound_entities)
-    if claim is None or not claim_agrees(claim, bound, requested) or contradicts_claim(text, claim):
+    claim = reading_claim(reading)
+    if claim is None or not claim_agrees(claim, bound, requested):
         return None
     return claim
-
-
-def is_typed(
-    text: str,
-    bound: CountBound,
-    requested: int | None,
-    bound_entities: tuple[str, ...] = (),
-) -> bool:
-    """Whether the reading's number is the application's own reading of the whole text.
-
-    The text must read as a claim the reply's form and number agree with (the form is never
-    the reply's alone), and every numeral of it must be read and equal the number; a range
-    therefore never types.
-    """
-
-    if bound not in COMPARABLE_BOUNDS or requested is None or not _bounded(requested):
-        return False
-    return (
-        _agreeing_claim(text, bound, requested, bound_entities) is not None
-        and application_count(text) == requested
-    )
 
 
 class CountObservation(BaseModel):
@@ -414,6 +405,21 @@ def _typed_relative(
     )
 
 
+def _typed_by_reading(
+    reading: FieldCountReading | None, text: str, bound: CountBound, requested: int | None
+) -> bool:
+    """A number is typed when the checked reading and the reply agree on one comparable total."""
+
+    claim = reading_agrees(reading, text, bound, requested)
+    return (
+        bound in COMPARABLE_BOUNDS
+        and _bounded(requested)
+        and claim is not None
+        and claim.kind is not ClaimKind.RANGE
+        and requested is not None
+    )
+
+
 def observe_count(
     text: str,
     bound: CountBound,
@@ -422,13 +428,20 @@ def observe_count(
     bound_entities: tuple[str, ...] = (),
     source: int | None = None,
     merged_change: int | None = None,
+    *,
+    fields: bool = False,
+    reading: FieldCountReading | None = None,
 ) -> CountObservation:
     """Build the record of one reading; the caller has validated the wire values.
 
+    ``fields`` (T-LANG-MODEL-FIRST G2k): the count is read from the model's checked ``reading``
+    (``reading_claim``/``reading_change``) and never from the words of ``text``; no reading, no
+    typing. Without ``fields`` nothing is read (the text grammar is gone) and the record is untyped.
+
     ``source`` is the reply's SOURCE count, kept for a relative form only; the change is
-    then the application's own reading of ``text`` (``application_change``), never the
-    reply's. ``merged_change`` is the plan-derived summed change of a merged removal the
-    text is a member of (decision 306a); a member that reads no fitting change is untyped.
+    then the checked reading's (``reading_change``), never the reply's. ``merged_change`` is the
+    plan-derived summed change of a merged removal the text is a member of (decision 306a); a
+    member that reads no fitting change is untyped.
     """
 
     if bound is not CountBound.RELATIVE:
@@ -437,11 +450,15 @@ def observe_count(
             form=bound,
             requested=requested,
             observed=observed,
-            typed=is_typed(text, bound, requested, bound_entities),
+            typed=(
+                fields
+                and _counted_bound(text, bound_entities, reading)
+                and _typed_by_reading(reading, text, bound, requested)
+            ),
             direction=direction,
             delta=delta,
         )
-    change = application_change(text, bound_entities)
+    change = change_of(text, bound_entities, fields=fields, reading=reading)
     if merged_change is not None and effective_change(change, merged_change) is None:
         # Not a removal member of this merged change: no change is read at all.
         change, merged_change = None, None
@@ -467,15 +484,21 @@ def count_check_status(
     observation: CountObservation,
     bound_entities: tuple[str, ...] = (),
     merged_change: int | None = None,
+    *,
+    fields: bool = False,
+    reading: FieldCountReading | None = None,
 ) -> RequirementStatus:
     """Combine the answer with the count reading; only ever demotes ``satisfied``.
 
+    The claim and the change come from the model's checked ``reading`` (the reply's agreement is
+    the second reader); without ``fields`` or a reading the count is ``unverifiable``.
+
     ``bound_entities`` are the recorded texts of the ledger entities the COUNT item is bound
     to (I3); ``merged_change`` is the plan's summed change of a merged removal (306a). A
-    satisfied answer stands only when the application reads the whole text as a claim the
-    reply agrees with and no reader contradicts, the reply's own comparison matches, and the
-    application's comparison of the observed count with the claim admits it. Everything
-    else, including every text without a bound entity, is unverifiable.
+    satisfied answer stands only when the reading's claim is one the reply agrees with and no
+    digit contradicts, the reply's own comparison matches, and the application's comparison of
+    the observed count with the claim admits it. Everything else, including every text without
+    a bound entity, is unverifiable.
     """
 
     if answer is not RequirementStatus.SATISFIED:
@@ -483,7 +506,7 @@ def count_check_status(
     observed = observation.observed
     if observation.form is CountBound.RELATIVE:
         # Decision 302c: the typed M + change, re-read here so a forged record cannot lift.
-        change = application_change(text, bound_entities)
+        change = change_of(text, bound_entities, fields=fields, reading=reading)
         effective = effective_change(change, merged_change)
         if (
             effective is None
@@ -496,7 +519,11 @@ def count_check_status(
         ):
             return RequirementStatus.UNVERIFIABLE
         return answer
-    claim = _agreeing_claim(text, observation.form, observation.requested, bound_entities)
+    claim = (
+        reading_agrees(reading, text, observation.form, observation.requested)
+        if fields and _counted_bound(text, bound_entities, reading)
+        else None
+    )
     if (
         observed is None
         or claim is None
@@ -508,33 +535,73 @@ def count_check_status(
 
 
 def attested_total(
-    text: str, bound_entities: tuple[str, ...], entity_names: tuple[str, ...] = ()
+    text: str,
+    bound_entities: tuple[str, ...],
+    *,
+    fields: bool = False,
+    reading: FieldCountReading | None = None,
 ) -> int | None:
-    """The exact total the application reads from a requirement text (I1, I3), else ``None``.
+    """The exact total of a requirement, else ``None`` (I1, I3).
 
-    ``bound_entities`` are the recorded texts of the ledger entities the COUNT item is bound
-    to; the counted noun phrase must be one of them (I3).
+    It is the model's checked ``reading`` (a total of single things) and no word of ``text`` is
+    read; ``bound_entities`` are the recorded texts of the ledger entities the COUNT item is
+    bound to and the counted noun must occur in ``text`` (I3). Without ``fields`` there is no
+    total.
     """
 
-    return exact_count_total(text, bound_entities, entity_names)
+    if not fields or not _counted_bound(text, bound_entities, reading):
+        return None
+    claim = reading_claim(reading)
+    return claim.low if claim is not None and claim.kind is ClaimKind.EXACT else None
+
+
+def change_of(
+    text: str,
+    bound_entities: tuple[str, ...],
+    *,
+    fields: bool = False,
+    reading: FieldCountReading | None = None,
+) -> int | None:
+    """The signed change of the checked reading, else ``None`` (also without ``fields``).
+
+    The change counts the reading's noun quote (``counted_quotes``), which must occur in
+    ``text``; ``bound_entities`` are read only for a reading with no noun quote.
+    """
+
+    if not fields or not _counted_bound(text, bound_entities, reading):
+        return None
+    return reading_change(reading)
+
+
+def target_read(
+    text: str, target: str, *, fields: bool = False, reading: FieldCountReading | None = None
+) -> bool:
+    """Whether the checked ``reading`` states a change or total of ``target`` in ``text``."""
+
+    return (
+        fields
+        and _counted_bound(text, (target,), reading)
+        and (reading_change(reading) is not None or reading_claim(reading) is not None)
+    )
 
 
 def attested_match(
     text: str,
     observation: CountObservation | None,
     bound_entities: tuple[str, ...],
-    entity_names: tuple[str, ...] = (),
+    *,
+    fields: bool = False,
+    reading: FieldCountReading | None = None,
 ) -> bool:
     """The F4 input: the image shows the exact total the application read from ``text`` (I1).
 
-    The bound and the number come from the closed decision-278 grammar
-    (``attested_total``), never from the reply: "fewer than 2 apples", "not two apples" or
-    "höchstens 2 Äpfel" have no total and never attest, whatever the reply says; nor does
-    a count of any noun other than a bound entity ("2 apples removed", I3). The reply can
-    only refuse: it must also be a typed exact reading of that number with a match.
+    The bound and the number come from the checked reading (``attested_total``), never from
+    the reply: a reading that is not an exact total has no total and never attests, whatever the
+    reply says; nor does a count of any noun other than a bound entity (I3). The reply can only
+    refuse: it must also be a typed exact reading of that number with a match.
     """
 
-    total = attested_total(text, bound_entities, entity_names)
+    total = attested_total(text, bound_entities, fields=fields, reading=reading)
     return (
         total is not None
         and observation is not None
@@ -550,16 +617,18 @@ def attested_change(
     observation: CountObservation | None,
     bound_entities: tuple[str, ...],
     merged_change: int | None = None,
+    *,
+    fields: bool = False,
+    reading: FieldCountReading | None = None,
 ) -> int | None:
     """The F4 input of a relative edit (decision 302c): the change the image attests, else ``None``.
 
-    The change is the application's reading of ``text`` (``application_change``), or for a
-    merged removal's member the plan's summed ``merged_change`` (decision 306a); the record
-    must be a typed relative reading of it whose candidate count is the SOURCE count plus
-    it. The reply can only refuse.
+    The change is the checked ``reading``'s (``change_of``), or for a merged removal's member
+    the plan's summed ``merged_change`` (decision 306a); the record must be a typed relative
+    reading of it whose candidate count is the SOURCE count plus it. The reply can only refuse.
     """
 
-    change = application_change(text, bound_entities)
+    change = change_of(text, bound_entities, fields=fields, reading=reading)
     effective = effective_change(change, merged_change)
     if (
         effective is None
@@ -582,26 +651,26 @@ __all__ = [
     "GENERATION_FORMS",
     "NO_NUMBER",
     "UNKNOWN_COUNT",
+    "ClaimKind",
     "CountBound",
+    "CountClaim",
     "CountDirection",
     "CountObservation",
-    "NumeralReading",
-    "application_change",
-    "application_count",
     "attested_change",
     "attested_match",
     "attested_total",
+    "change_of",
     "claim_agrees",
     "compare_count",
     "compare_observation",
-    "contradicts_claim",
     "count_check_status",
     "cross_check_attests",
     "effective_change",
     "expected_total",
-    "is_typed",
+    "noun_without_numeral",
     "observe_count",
-    "read_numerals",
-    "reads_target",
-    "text_numerals",
+    "reading_agrees",
+    "reading_change",
+    "reading_claim",
+    "target_read",
 ]

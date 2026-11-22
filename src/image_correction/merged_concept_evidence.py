@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_
 from image_correction.contracts import Sha256Digest
 
 # Protocol-bound wire version of the request and reply the record is bound to.
-MERGED_CONCEPT_CONTRACT_VERSION: Final = "merged-vlm-v1"
+MERGED_CONCEPT_CONTRACT_VERSION: Final = "merged-vlm-v4"
 
 RuleVerdict = Literal["excluded", "passed"]
 RowVerdict = Literal["wanted", "excluded", "unclear", "unavailable"]
@@ -234,7 +234,7 @@ class MergedConceptEvidence(_Model):
     digest names a stored ``merged_vlm`` reply artifact.
     """
 
-    contract_version: Literal["merged-vlm-v1"]
+    contract_version: Literal["merged-vlm-v4"]
     template_id: str = Field(pattern=_FAMILY_ID_PATTERN)
     template_sha256: Sha256Digest
     request_sha256: Sha256Digest
@@ -288,7 +288,6 @@ class MergedConceptEvidence(_Model):
                 or self.route is None
                 or self.render_sha256 is None
                 or self.response_schema_sha256 is None
-                or not self.rows
             ):
                 raise ValueError("an applied record binds its request, reply, model and route")
             if any(row.vlm_verdict == "unavailable" for row in self.rows):
@@ -296,8 +295,6 @@ class MergedConceptEvidence(_Model):
         else:
             if self.failure is None:
                 raise ValueError("an unavailable record names its failure")
-            if not self.rows:
-                raise ValueError("an unavailable record names every concept it could not judge")
             if any(row.vlm_verdict != "unavailable" for row in self.rows):
                 raise ValueError("an unavailable record has no verdict")
         return self

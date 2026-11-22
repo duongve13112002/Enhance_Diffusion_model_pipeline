@@ -1,0 +1,29 @@
+{
+  "files": {
+    "construction.jsonl": {
+      "count_slots": 202,
+      "previous_sha256": "257845b822f1db7e53f4d398c476f6d74ee07683673fd806acb18c3d26e806d8",
+      "rows": 480,
+      "semantic_sha256": "121f4e62ff2743242a16cbcf3f0a9425ebc01f05e3455b21e3e99b39ce21a38a"
+    },
+    "dev.jsonl": {
+      "count_slots": 7,
+      "previous_sha256": "78cc2e00c53f1a4e527aa0974eca008d54400215d6ff099287a8c09e47d11040",
+      "rows": 20,
+      "semantic_sha256": "e350631d2215e467f1729791552775e52ebe109a63be40a6390754f01bc647d7"
+    },
+    "heldout.jsonl": {
+      "count_slots": 27,
+      "previous_sha256": "5746b9f25ba7c54976abb412cd46c5dfd29a305f3415acb371e3985be97722a1",
+      "rows": 64,
+      "semantic_sha256": "607f27472598d0a00727664da249f8b1c8084b5d678c05cc13be69710bad3e06"
+    },
+    "second_labels_gemini.jsonl": {
+      "count_slots": 34,
+      "previous_sha256": "ff3782d6855920d525a0ff4b1c1360a91cf830daa97876b15efd18f784b80ebd",
+      "rows": 84,
+      "semantic_sha256": "0a4cbd81e63a7eea465897d6221962c89d1a2a7165e6b6528efb1023001257ce"
+    }
+  },
+  "source_head": "cb57f64c"
+}

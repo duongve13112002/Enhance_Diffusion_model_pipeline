@@ -1,3 +1,7 @@
+paths:
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  output_root: ./runs
 schema_version: "0.5"
 segmentation:
   # R-255: declared explicitly (formerly a source default).
@@ -82,6 +86,42 @@ segmentation:
   request_deadline_seconds: 120.0
   warm_pool: null
 profile: external_openai_embeddings_example
+qualification:
+  vram_return_tolerance_mib: 64
+  empty_mask_max_mae: 12.0
+  outside_mask_max_mae: 12.0
+  edit_region_min_mae: 0.5
+  fixture_plan:
+    max_concurrent_rounds: 8
+    minimum_fraction_floor: 0.5
+    minimum_ab_margin_floor: 0.2
+    partial_margin_divisor: 4
+    overflow_reference_side: 16
+    geometry_probe_multiples: [[1, 1], [1, 2]]
+    non_multiple_probe_shortfall_pixels: 1
+    uniform_probe_fill: [128, 128, 128]
+    cap_probe_fill: [96, 128, 160]
+    invalid_geometry_divisor: 2
+    reference_case_id: images-edit-reference-case
+    allowed_transfers: [color, lighting, material]
+    do_not_transfer: [identity, new objects, source layout]
+    preservation_text: Keep every part of the source outside the edited area unchanged.
+    subject: reference object
+    role_description: An operator reference image that supplies appearance cues.
+    region_description: The area the operator prompt edits.
+    reference_variants:
+      - label: mirror
+        transpose: FLIP_LEFT_RIGHT
+        role_description: Test-owned mirror derivation of the source supplies cues.
+        subject: mirror source derivation
+      - label: flip
+        transpose: FLIP_TOP_BOTTOM
+        role_description: Test-owned flip derivation of the source supplies cues.
+        subject: flip source derivation
+      - label: rotate
+        transpose: ROTATE_180
+        role_description: Test-owned rotate derivation of the source supplies cues.
+        subject: rotate source derivation
 verification:
   provider_id: local
   attesting_providers: [local]
@@ -89,6 +129,9 @@ verification:
   protocol: observation_first_v1
   timeout_seconds: 120.0
   independence_scope: trust_all
+  max_response_bytes: 1048576
+  max_prompt_bytes: 294912
+  max_images: 66
 service_profile: null
 scaling:
   max_replicas: 1
@@ -112,6 +155,13 @@ placement_planning: null
 
 # Explicit correction policy: semantic does not grant global permission.
 policy:
+  allow_cloud: false
+  allow_pose_change: false
+  allow_layout_change: false
+  placement_approval: review_required
+  require_same_size: true
+  reference_asset_paste: false
+  generated_region_reinsert: false
   preservation_mode: semantic
   allow_global_edit: false
   allow_partial_result: false
@@ -151,4 +201,3 @@ merged_vlm:
   # Cap on the whole edit rewrite check (two VLM calls) under structured_then_vlm; unmeasured, M5 sets it.
   edit_check_timeout_seconds: 15.0
   reply_excerpt_bytes: 512  # redacted reply excerpt kept with the code of a refused equivalence reply; 0 keeps the code only
-  concepts: null

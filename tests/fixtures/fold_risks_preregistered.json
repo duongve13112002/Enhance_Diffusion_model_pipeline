@@ -1,0 +1,37 @@
+{
+  "list_id": "FOLD-RISKS-PREREGISTERED",
+  "purpose": "Committed pre-registration list of the T-FOLD-RISKS fixtures (decision 562, review fix round 1, R4). The harness scripts scripts/r3_a0/fold_risks_probe.py and fold_risks_live.py refuse a fixture whose sha256 is not listed here for its set id, and write the sha256 into the run record and the ledger window before the first call. A new fixture is added in a commit made BEFORE its first paid call; git history then shows the order, which file mtimes cannot. gate is the pass rule fixed before the run (null: none was registered as numbers for that probe).",
+  "fixtures": [
+    {
+      "set_id": "FOLD-RISKS-CHECKER-PROBE-1",
+      "file": "tests/fixtures/fold_risks_checker_probe_1.json",
+      "sha256": "a034a4ea0a5ae27c97fc8052f74d035d19066c073ae9284337598f7ec011af96",
+      "gate": null
+    },
+    {
+      "set_id": "FOLD-RISKS-CHECKER-PROBE-2",
+      "file": "tests/fixtures/fold_risks_checker_probe_2.json",
+      "sha256": "7cb28de028eb6abc87ef4643d5a97b23a4ed4699a85b695a6c675a519f8af039",
+      "gate": null,
+      "note": "Item D23 is an exact copy of FOLD-RISKS-SET-1 case ar-D3: do not reuse probe 2 as evidence independent of the set."
+    },
+    {
+      "set_id": "FOLD-RISKS-CHECKER-PROBE-3",
+      "file": "tests/fixtures/fold_risks_checker_probe_3.json",
+      "sha256": "6478ba793ca6484ad3a66e0d64b3ef24a10c1117a441cdbf5b9531130cc10038",
+      "gate": {"max_depiction_answered_order": 1, "min_order_taken_as_expected": 27}
+    },
+    {
+      "set_id": "FOLD-RISKS-CHECKER-PROBE-4",
+      "file": "tests/fixtures/fold_risks_checker_probe_4.json",
+      "sha256": "e826c665a74e2e443a45bb00e00a73b7b2afd9670f91abe1d685baaa0f6bf579",
+      "gate": {"max_depiction_answered_order": 1, "min_order_taken_as_expected": 27}
+    },
+    {
+      "set_id": "FOLD-RISKS-SET-1",
+      "file": "tests/fixtures/fold_risks_set_1.json",
+      "sha256": "94378907a41900c18982895da799f0536378fdf3952e4409bd49686a07b74e43",
+      "gate": null
+    }
+  ]
+}

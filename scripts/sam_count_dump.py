@@ -34,7 +34,6 @@ def command_run(args: argparse.Namespace) -> int:
     from image_correction.config import ConfigurationError, load_runtime_settings
     from image_correction.count_qualification import CountQualificationError, load_set
     from image_correction.gpu_preflight import RunBinding, enforce_preflight
-    from image_correction.language_tables import configure_language_data_root
     from image_correction.paths import ProjectPaths
     from image_correction.sam_count_dump import DumpRunError, load_source_report, run_dump
     from image_correction.sam_count_sweep_profile import SweepProfileError, load_sweep_profile
@@ -62,7 +61,6 @@ def command_run(args: argparse.Namespace) -> int:
         )
         if refused is not None:
             return refused
-        configure_language_data_root(args.project_root)
         step = f"runtime profile {inputs.runtime_profile}"
         runtime = load_runtime_settings(inputs.runtime_profile, args.project_root)
         step = f"count set {inputs.count_set}"

@@ -24,6 +24,7 @@ from image_correction.generation_references import (
     build_generation_bundle,
 )
 from image_correction.generation_retrieval import original_prompt_envelope
+from image_correction.image_references import EnhancerImageReference
 from image_correction.merged_concept_evidence import (
     MergedConceptEvidence,
     TargetOutcome,
@@ -76,12 +77,18 @@ def test_merged_call_result_reparses_stored_reply_and_refuses_mismatched_judgeme
         dataclasses.replace(result, reply=forged)
 
 
-@pytest.mark.parametrize("field", ["prompt", "sha256"])
+@pytest.mark.parametrize("field", ["prompt", "sha256", "image_references"])
 def test_a_forged_prompt_or_digest_claim_is_refused_against_the_stored_text(field: str) -> None:
     result = result_for(make_request(("c1", "c2")), _gold())
     assert result.reply is not None
-    value = "another prompt" if field == "prompt" else "f" * 64
-    forged = dataclasses.replace(result.reply, **{field: value})
+    # The stored reply states no image number: a claim that it did (or a changed prompt or
+    # digest) is not the parse of the stored text.
+    values: dict[str, Any] = {
+        "prompt": "another prompt",
+        "sha256": "f" * 64,
+        "image_references": (EnhancerImageReference(index=1, quote="the first one"),),
+    }
+    forged = dataclasses.replace(result.reply, **{field: values[field]})
 
     with pytest.raises(ValueError):
         dataclasses.replace(result, reply=forged)
@@ -267,7 +274,6 @@ def _big_evidence(limit: int, count: int) -> MergedConceptEvidence:
         max_prompt_tokens=512,
         plan_required=False,
         limits=limits,
-        max_atomic_excerpt_units=4,
     )
     rendered = render_merged_request(request)
     text = MergedVlmDouble(gold=dict.fromkeys(request.concept_ids, "wanted"))(rendered)

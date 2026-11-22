@@ -49,6 +49,9 @@ DESCRIPTOR = PlannerProviderDescriptor(
     model_id="qwen35-2b",
     deployment_mode=PlannerDeploymentMode.MANAGED_LOCAL,
     production_eligible=True,
+    structured_repair=False,
+    cloud_first=False,
+    local_runtime=True,
 )
 CONCEPTS_CLIENT: dict[str, Any] = {
     "base_url": "http://127.0.0.1:8070",
@@ -71,16 +74,12 @@ SETTINGS: dict[str, Any] = {
     "candidate_check": "structured_only",
     "edit_check_timeout_seconds": 15.0,
     "reply_excerpt_bytes": 512,
-    "concepts": CONCEPTS_CLIENT,
 }
 PLANNING = MergedPlanningLimits(
     max_concurrent_requests=2,
     max_queue_depth=2,
     cleanup_timeout_seconds=1.0,
     max_response_bytes=65_536,
-    max_atomic_excerpt_units=4,
-    min_blocking_uncovered_run_units=1,
-    max_uncovered_unit_fraction=0.34,
 )
 FAST: dict[str, float] = {"local_timeout_seconds": 0.2, "escalation_timeout_seconds": 0.2}
 TARGET = MergedTarget(family="flux2", max_prompt_tokens=512)
@@ -99,9 +98,6 @@ def fast_planning(**updates: Any) -> MergedPlanningLimits:
         "max_queue_depth": PLANNING.max_queue_depth,
         "cleanup_timeout_seconds": 0.05,
         "max_response_bytes": PLANNING.max_response_bytes,
-        "max_atomic_excerpt_units": PLANNING.max_atomic_excerpt_units,
-        "min_blocking_uncovered_run_units": PLANNING.min_blocking_uncovered_run_units,
-        "max_uncovered_unit_fraction": PLANNING.max_uncovered_unit_fraction,
     }
     values.update(updates)
     return MergedPlanningLimits(**values)
@@ -266,6 +262,7 @@ def service_for(
         settings=settings(**updates),
         planning=planning,
         escalation=escalation,
+        order_check=None,
     )
 
 
@@ -324,7 +321,11 @@ class ConceptSourceDouble:
         return ConceptInputs(ConceptBinding(dict(self.edit_binding(ledger))), dict(self.rule_net))
 
     def generation_inputs(
-        self, *, bundle: GenerationReferenceBundle, concepts: Sequence[RetrievedConcept]
+        self,
+        *,
+        bundle: GenerationReferenceBundle,
+        concepts: Sequence[RetrievedConcept],
+        ledger: RequirementLedger,
     ) -> ConceptInputs:
         return ConceptInputs(
             ConceptBinding(dict(self.generation_binding(bundle))), dict(self.rule_net)
@@ -336,7 +337,6 @@ SUMMARY = RetrievalSummary(
     failure=None,
     identity={"snapshot_id": "snap-1"},
     sent=1,
-    withheld=2,
     seconds=0.5,
 )
 
@@ -346,7 +346,6 @@ UNBOUND = RetrievalSummary(
     failure="identity_unbound",
     identity=None,
     sent=0,
-    withheld=0,
     seconds=0.0,
 )
 

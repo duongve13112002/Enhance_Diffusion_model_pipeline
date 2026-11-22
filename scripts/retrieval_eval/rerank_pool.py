@@ -9,20 +9,14 @@ query whose pool is empty is never scored but keeps its row, counted as a miss.
 Added candidates only add: each group is appended after the pool built so far, in this
 order, and takes only the concepts the pool lacks:
 
-- ``flagged_pool_size`` (step 23): the run's ``flagged_top`` (rule-6 ambiguous windows of
-  ``concept_mentions``), marked ``flagged_only``;
 - ``whole_prompt_pool_size`` (lever (b)): the first concepts of the whole-prompt dense
-  ranking ``whole_top``, marked ``whole_only``; it reads no negation scope;
+  ranking ``whole_top``, marked ``whole_only``;
 - ``restored_pool_size`` (lever (c)): the run's ``restored_top`` (plain windows of the
   restored prompt of a ``restore-prompts`` run), marked ``restored_only``.
 
-An added candidate needs a negation check before it may be accepted
-(``negation_checks``, decision 386). The profile's ``added_candidate_checks`` names the check
-of each origin (decision 315): (a1) ``structural_check_v1`` on the original prompt
-(``whole_only`` only), (a2) ``restored_check_v1`` on the pool run's restoration, or ``none``.
-Both are planned under the pool run's window settings. Only a ``passed`` check makes an
-added candidate accept-eligible; on ``failed`` or ``not_run`` it keeps its rank slot in the
-``accept_eligible`` metrics and is never credited as gold.
+The route is negation-blind (``concept-retrieval-v2``, decisions 576, 577): no added candidate
+carries a negation check, so the report has no accept-eligible order. Whether a concept may act
+is decided after the merged call (``concept_authority``), which this offline run cannot see.
 
 ``restored_prompt_scoring`` (decision 387) chooses how the reranker reads a restored
 prompt: ``max_of_original_and_restored`` scores the pool against the original and the
@@ -72,28 +66,22 @@ from pydantic import (
     StrictInt,
     StrictStr,
     ValidationError,
-    ValidationInfo,
     field_validator,
     model_validator,
 )
 
 from image_correction.concept_pool_stack import (
     ADDED_ORIGINS,
-    PASSED,
     RESTORED_PROMPT_SCORING,
     RerankerCountError,
     RerankerTimeoutError,
-    admitted,
     assemble_pool,
-    eligible_order,
     final_scores,
     order_pool,
-    origin_checks,
     score_pairs,
     score_pool,
-    validate_added_check,
 )
-from image_correction.concept_window_stage import STAGES, WindowSettings
+from image_correction.concept_window_stage import STAGES
 from image_correction.entailment_check import (
     ENTAILMENT_PROMPT_SCORING,
     NOT_RUN,
@@ -127,15 +115,14 @@ from .vectors import concept_text
 PROFILE_KEY = "rerank_eval"
 RERANKER_MEMBER = "reranker"
 SIDE_CHOICES = ("fit", "confirm", "all")
-# The pool-run row field each added origin is read from (the origins, checks and scoring
-# names live in ``concept_pool_stack``, shared with the product).
+# The pool-run row field each added origin is read from (the origins and scoring names live
+# in ``concept_pool_stack``, shared with the product).
 _ADDED_SOURCES = {
-    "flagged_only": ("flagged_top", "flagged_pool_size"),
     "whole_only": ("whole_top", "whole_prompt_pool_size"),
     "restored_only": ("restored_top", "restored_pool_size"),
 }
 # Protocol-bound: the orders and metric families every gold row reports.
-ORDERS = ("reranked", "pool", "original", "accept_eligible", "accept_eligible_original")
+ORDERS = ("reranked", "pool", "original")
 # Wire-bound: the evaluation profile is a small YAML file.
 _MAX_PROFILE_BYTES = 65_536
 
@@ -150,21 +137,6 @@ class PoolEmbedder(BaseModel):
     revision: StrictStr = Field(min_length=1)
 
 
-class AddedCandidateChecks(BaseModel):
-    """Which negation check may attest the candidates of each added origin (decision 315)."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    flagged_only: StrictStr
-    whole_only: StrictStr
-    restored_only: StrictStr
-
-    @field_validator("flagged_only", "whole_only", "restored_only")
-    @classmethod
-    def known_check(cls, value: str, info: ValidationInfo) -> str:
-        return validate_added_check(str(info.field_name), value)
-
-
 class RerankEvalProfile(BaseModel):
     """Validated ``rerank_eval`` block; every key is required (decision 315)."""
 
@@ -174,11 +146,9 @@ class RerankEvalProfile(BaseModel):
     pool_stage: StrictStr
     pool_size: StrictInt = Field(ge=1)
     # Added candidates, appended in this order after the plain pool; 0 adds none.
-    flagged_pool_size: StrictInt = Field(ge=0)
     whole_prompt_pool_size: StrictInt = Field(ge=0)
     restored_pool_size: StrictInt = Field(ge=0)
     restored_prompt_scoring: StrictStr
-    added_candidate_checks: AddedCandidateChecks
     # (d) entailment abstention (module docstring): the second instruction, the slots it
     # scores, how it reads a restored prompt and how its floor is fitted.
     entailment_instruction: StrictStr = Field(min_length=1)
@@ -244,12 +214,7 @@ class RerankEvalProfile(BaseModel):
     def documents_per_query(self) -> int:
         """The largest pool one query can reach: the plain pool plus every added group."""
 
-        return (
-            self.pool_size
-            + self.flagged_pool_size
-            + self.whole_prompt_pool_size
-            + self.restored_pool_size
-        )
+        return self.pool_size + self.whole_prompt_pool_size + self.restored_pool_size
 
 
 def _under_configs(code_root: Path, path: Path) -> Path:
@@ -319,11 +284,6 @@ def _check_pool_run(
     kept = max(report["settings"]["ks"])
     if profile.pool_size > kept:
         raise EvaluationError("the pool run keeps fewer candidates than pool_size")
-    if profile.flagged_pool_size:
-        if report["settings"].get("unaccented_cue_spans") != "keep_flagged":
-            raise EvaluationError("flagged_pool_size needs a pool run with keep_flagged cue spans")
-        if profile.flagged_pool_size > kept:
-            raise EvaluationError("the pool run keeps fewer flagged candidates than requested")
     if profile.whole_prompt_pool_size:
         if "whole_prompt_ranking" not in report["settings"]:
             raise EvaluationError("whole_prompt_pool_size needs a pool run with whole_top rows")
@@ -352,12 +312,8 @@ def _added_summary(
     rows: Sequence[Mapping[str, Any]], gold: Sequence[Mapping[str, Any]], origin: str
 ) -> dict[str, Any]:
     first = [row for row in rows if row["top1_origin"] == origin]
-    # A top-1 from an added group is accept-eligible only when its check passed.
-    eligible = [row for row in first if row["negation_checks"].get(origin) == PASSED]
-    checked = [row["negation_checks"][origin] for row in rows if row[origin]]
     return {
         "queries_with_candidates": sum(1 for row in rows if row[origin]),
-        "checks": {value: checked.count(value) for value in sorted(set(checked))},
         # Gold queries whose every pooled gold came from this group alone.
         "gold_only_via": sum(
             1
@@ -369,10 +325,6 @@ def _added_summary(
         "top1_gold": sum(1 for row in first if row["reranked_order"][0] in row["gold"]),
         "top1_forbidden": sum(1 for row in first if row["reranked_order"][0] in row["forbid"]),
         "top1_without_gold": sum(1 for row in first if not row["gold"]),
-        "top1_accept_eligible": len(eligible),
-        "top1_accept_eligible_forbidden": sum(
-            1 for row in eligible if row["reranked_order"][0] in row["forbid"]
-        ),
     }
 
 
@@ -411,26 +363,6 @@ def _summary(rows: Sequence[Mapping[str, Any]], ks: Sequence[int]) -> dict[str, 
         "reranked": forbidden_first("reranked_order"),
         "pool": forbidden_first("pool_order"),
         "original": forbidden_first("reranked_original_order"),
-        # A forbidden top-1 acceptance could take: plain, or added with a passed check.
-        "accept_eligible": sum(
-            1
-            for row in forbidding
-            if row["reranked_order"][:1]
-            and row["reranked_order"][0] in row["forbid"]
-            and _admitted(row["reranked_order"][0], row["origins"], row["negation_checks"])
-        ),
-    }
-    flagged_top1 = [row for row in rows if row["top1_flagged_only"]]
-    summary["flagged_only"] = {
-        "queries_with_candidates": sum(1 for row in rows if row["flagged_only"]),
-        "gold_only_via_flagged": sum(1 for row in gold if row["gold_only_via_flagged"]),
-        # Every flagged-only top-1; ``added`` splits out the accept-eligible ones.
-        "top1": len(flagged_top1),
-        "top1_gold": sum(1 for row in flagged_top1 if row["reranked_order"][0] in row["gold"]),
-        "top1_forbidden": sum(
-            1 for row in flagged_top1 if row["reranked_order"][0] in row["forbid"]
-        ),
-        "top1_without_gold": sum(1 for row in flagged_top1 if not row["gold"]),
     }
     summary["added"] = {origin: _added_summary(rows, gold, origin) for origin in ADDED_ORIGINS}
     summary["restored_scored_queries"] = sum(1 for row in rows if row["restored_scored"])
@@ -473,8 +405,6 @@ class _Work:
     pool: list[str]
     origins: dict[str, str]
     documents: list[str]
-    # The negation check result per added origin for this prompt (``negation_checks``).
-    checks: Mapping[str, str]
     # The restored prompt (d) also reads (``entailment_prompt_scoring``), or None.
     entailment_restored_text: str | None = None
 
@@ -500,42 +430,6 @@ class _Entailment:
     latency: float | None
 
 
-def _pool_window_settings(report: Mapping[str, Any]) -> tuple[WindowSettings, Any]:
-    """The pool run's mention-plan settings, so the checks read the plans it scored."""
-
-    settings = report["settings"]
-    try:
-        windows = WindowSettings(
-            max_words=settings["window_max_words"],
-            max_unspaced_characters=settings["window_max_unspaced_characters"],
-            max_windows=settings["max_windows_per_prompt"],
-            include_whole_prompt=settings["include_whole_prompt"],
-            negation_scope=settings["negation_scope"],
-            unaccented_cue_spans=settings["unaccented_cue_spans"],
-        )
-        return windows, settings["uncovered_script_negation"]
-    except KeyError as missing:
-        raise EvaluationError(f"the pool run reports no window setting {missing}") from None
-
-
-def negation_checks(
-    text: str,
-    restoration: Mapping[str, Any] | None,
-    windows: WindowSettings,
-    policy: Any,
-    assignment: Mapping[str, str],
-) -> dict[str, str]:
-    """The check of each added origin for one prompt, as the profile's ``assignment`` names
-    it; ``restoration`` is its row of the pool run's restorations run (None: no run, or the
-    run did not select the prompt)."""
-
-    status = None if restoration is None else restoration["status"]
-    restored_text = (
-        restoration["restored_text"] if restoration is not None and status == "restored" else None
-    )
-    return origin_checks(text, status, restored_text, windows, policy, assignment)
-
-
 def _assemble(
     pool_row: Mapping[str, Any], profile: RerankEvalProfile
 ) -> tuple[list[str], dict[str, str]]:
@@ -551,9 +445,7 @@ def _assemble(
     return assemble_pool(plain, groups, pool_size=profile.pool_size, sizes=sizes)
 
 
-_admitted = admitted
 _order = order_pool
-_eligible = eligible_order
 _scores = final_scores
 
 
@@ -608,16 +500,8 @@ def _row(
             "gold_in_pool": any(concept in origins for concept in gold),
             "origins": dict(origins),
             **added,
-            # The check of each origin that added a candidate to this pool.
-            "negation_checks": {
-                origin: item.checks[origin] for origin in ADDED_ORIGINS if added[origin]
-            },
             "top1_origin": origins[reranked[0]] if reranked else None,
-            "top1_flagged_only": bool(reranked) and origins[reranked[0]] == "flagged_only",
             "gold_origin": {g: origins.get(g) for g in gold},
-            "gold_only_via_flagged": bool(gold)
-            and any(origins.get(g) == "flagged_only" for g in gold)
-            and not any(origins.get(g) not in ("flagged_only", None) for g in gold),
             "gold_scores": {g: final.get(g) for g in gold},
             "forbid_scores": {f: final[f] for f in pool_row["forbid"] if f in final},
             "max_pair_tokens": max(tokens, default=None),
@@ -640,12 +524,6 @@ def _row(
         row["reranked_metrics"] = rank_metrics(reranked, gold, optional, ks)
         row["pool_metrics"] = rank_metrics(pool, gold, optional, ks)
         row["original_metrics"] = rank_metrics(original_order, gold, optional, ks)
-        row["accept_eligible_metrics"] = rank_metrics(
-            _eligible(reranked, origins, optional, item.checks), gold, optional, ks
-        )
-        row["accept_eligible_original_metrics"] = rank_metrics(
-            _eligible(original_order, origins, optional, item.checks), gold, optional, ks
-        )
     return row
 
 
@@ -683,9 +561,8 @@ async def _rerank(
     async def entail(item: _Work, order: Sequence[str]) -> _Entailment:
         """(d) for one prompt: the slots of ``order``, each scored or ``not_run``."""
 
-        slots = entailment_slots(
-            order, lambda concept: _admitted(concept, item.origins, item.checks), entailment.top_k
-        )
+        # The route is negation-blind: every pooled candidate takes a slot.
+        slots = entailment_slots(order, entailment.top_k)
         if not slots:
             return _Entailment("no_slots", [], {}, None)
         restored = (
@@ -855,8 +732,6 @@ def run(
     _check_pool_run(pool_report, profile, base_manifest["sha256"], query_manifest["sha256"])
     projection = pool_report["settings"]["text_projection"]
     texts = {query.query_id: query.text for query in queries}
-    windows, policy = _pool_window_settings(pool_report)
-    assignment = profile.added_candidate_checks.model_dump()
     restorations = _restorations(
         root, pool_report, base_manifest["sha256"], query_manifest["sha256"], texts
     )
@@ -885,12 +760,7 @@ def run(
             for prompt in (text, restored or "", entailment_text or "")
         ) or any(len(document) > service.max_document_characters for document in pool_documents):
             raise EvaluationError(f"query {pool_row['query_id']} exceeds the reranker bounds")
-        checks = negation_checks(
-            text, restorations.get(pool_row["query_id"]), windows, policy, assignment
-        )
-        work.append(
-            _Work(pool_row, text, restored, pool, origins, pool_documents, checks, entailment_text)
-        )
+        work.append(_Work(pool_row, text, restored, pool, origins, pool_documents, entailment_text))
     empty = sum(1 for item in work if not item.pool)
 
     # The precision baseline must be set before anything imports Torch.

@@ -522,7 +522,17 @@ def test_the_composition_has_no_evaluation_fallback_for_a_window_that_does_not_g
     )
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
-            claude=configured, verification=SimpleNamespace(provider_id="claude")
+            claude=configured,
+            verification=SimpleNamespace(
+                provider_id="claude",
+                independence_scope="model",
+                model_id=configured.model_id,
+                protocol="observation_first_v1",
+                timeout_seconds=30.0,
+                max_response_bytes=1_048_576,
+                max_prompt_bytes=1_048_576,
+                max_images=8,
+            ),
         ),
         project_paths=SimpleNamespace(root=project_tmp),
     )
@@ -561,8 +571,12 @@ def test_the_composition_has_no_evaluation_fallback_for_a_window_that_does_not_g
 # verifier adds no ledger code, so a ledger written by the base code is read and extended by
 # exactly the same rules.
 BASE_LEDGER_STACK: Final = {
+    # T-CONCEPT-QUAL fix round 1 (decision 564, reviews A and B): ``claude_call_ledger.py`` gained
+    # the read-only ``escalation_role_reservations_under`` (one SELECT over a job-id prefix, so a
+    # qualification run counts the calls its smoke already booked); 4193f6b5... is the sha before
+    # it. No ledger table, row check or reservation rule changed.
     "src/image_correction/claude_call_ledger.py": (
-        "4193f6b5034628bf3c350b755600e4eff0e7dcb48aaf2ff6459858b353bc5ade"
+        "fdcbe75ac5efdf3df4b30237e9313e4e7588d89f5c271d588aea7ab5900d34b0"
     ),
     "src/image_correction/arm_window_store.py": (
         "c6057a03efe06733131ab9dc22e5ce56276aea8223845b3740c84181c682de65"
@@ -724,6 +738,9 @@ def _claude_runtime(*, role_enabled: bool) -> Any:
             model_id="claude-haiku-5-5",
             protocol="observation_first_v1",
             timeout_seconds=120.0,
+            max_response_bytes=2_000_000,
+            max_prompt_bytes=300_000,
+            max_images=7,
         ),
         claude=SimpleNamespace(
             enabled=True,

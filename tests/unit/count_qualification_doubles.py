@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
-from collections.abc import Callable
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,12 +19,11 @@ from PIL import Image
 
 from image_correction.audit_plan import RequirementStatus
 from image_correction.config import RuntimeSettings
-from image_correction.count_claims import claim_languages
 from image_correction.count_observation import (
     CountBound,
     CountDirection,
-    application_change,
     attested_total,
+    change_of,
     observe_count,
 )
 from image_correction.count_qualification import (
@@ -38,6 +37,7 @@ from image_correction.count_qualification import (
     set_digest,
     write_report,
 )
+from image_correction.language_fields import CountReading
 from image_correction.paths import ProjectPaths
 from image_correction.verification_contracts import (
     RequirementCheck,
@@ -56,11 +56,72 @@ from image_correction.visual_verifier import (
 # Test-only digests of the stood-in report and route.
 REPORT_SHA256 = "a" * 64
 ROUTE_SHA256 = "b" * 64
-# Test-only: the claim language sets an English-only qualification reads (a word-form claim
-# reads in English alone; a spaced digit claim in every spaced grammar alike).
-ENGLISH_SIGNATURES: frozenset[frozenset[str]] = frozenset(
-    {claim_languages("three cups", ("cups",)), claim_languages("3 cups", ("cups",))}
-)
+# Test-only: the language sets an English-only qualification measured (the primary subtag of the
+# labelled case tag), and the planner tags of a reading that lies inside it.
+ENGLISH_SIGNATURES: frozenset[frozenset[str]] = frozenset({frozenset({"en"})})
+ENGLISH_TAGS: tuple[str, ...] = ("en",)
+
+
+def fixture_carrier_fields(
+    plan: Any,
+    tags: tuple[str, ...],
+    *,
+    readings: Mapping[str, CountReading],
+) -> dict[str, Any]:
+    """Bind explicitly declared model readings to stable requirement IDs, without prose lookup."""
+    from image_correction.count_reading_carrier import (
+        CountReadingApproval,
+        CountReadingCarrier,
+        check_carrier,
+    )
+    from tests.support.field_readings import plan_readings
+
+    if not isinstance(readings, Mapping):
+        raise ValueError("explicit requirement-ID readings required")
+    declared = plan_readings(plan, readings)
+    approvals = tuple(
+        CountReadingApproval(
+            requirement_id=key,
+            basis=reading.basis,  # type: ignore[arg-type]
+            value=reading.value,
+            value_high=reading.value_high,
+            unit=reading.unit,  # type: ignore[arg-type]
+            digit_bound=reading.digit_bound,
+            noun_quote=reading.noun,
+        )
+        for key, reading in declared.items()
+    )
+    carrier = CountReadingCarrier(approvals, tags)
+    check_carrier(approvals, tags, carrier.digest(), set(declared))
+    return {
+        "count_readings": [item.model_dump(mode="json") for item in approvals],
+        "count_languages": list(tags),
+        "count_readings_sha256": carrier.digest(),
+    }
+
+
+def with_english_carrier(
+    evidence: Any, plan: Any, tags: tuple[str, ...], *, readings: Mapping[str, CountReading]
+) -> dict[str, Any]:
+    """``evidence`` (a dict or nothing) plus the carrier fields of ``plan`` (tagged ``tags``).
+
+    Carrier fields the caller already put in ``evidence`` win, so a test can store its own.
+    """
+
+    base: dict[str, Any] = dict(evidence) if isinstance(evidence, dict) else {}
+    return {**fixture_carrier_fields(plan, tags, readings=readings), **base}
+
+
+def with_english_request(
+    request: dict[str, Any], tags: tuple[str, ...], *, readings: Mapping[str, CountReading]
+) -> dict[str, Any]:
+    """``request`` with a carrier in its evidence, derived from its reviewed plan."""
+
+    plan = request.get("reviewed_plan", {}).get("plan")
+    return {
+        **request,
+        "evidence": with_english_carrier(request.get("evidence"), plan, tags, readings=readings),
+    }
 
 
 def png(gray: int, size: tuple[int, int] = (4, 4)) -> bytes:
@@ -74,8 +135,8 @@ class ScriptedVerifier:
     """A labelled double of ``VisualVerifier.verify_live``: it answers the registered truth.
 
     ``truth`` maps a candidate digest to the true ``(source, candidate)`` counts. ``lies``
-    maps a request id (``case_id.index``) or a claim to the candidate count reported instead
-    (a false reading); ``fail`` maps either to a verifier error code. ``provenance``
+    maps a request id (``case_id.index``) to the candidate count reported instead
+    (a false reading); ``fail`` maps request IDs to a verifier error code. ``provenance``
     overrides provenance fields.
     """
 
@@ -85,8 +146,12 @@ class ScriptedVerifier:
     lies: dict[str, int] = field(default_factory=dict)
     fail: dict[str, str] = field(default_factory=dict)
     provenance: dict[str, Any] = field(default_factory=dict)
-    status: Callable[[str], RequirementStatus | None] = lambda _claim: None
+    status: Mapping[str, RequirementStatus] = field(default_factory=dict)
     calls: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.status, Mapping):
+            raise ValueError("explicit request-ID status mapping required")
 
     async def verify_live(
         self, request: VisualVerificationRequest, *, deadline_monotonic: float | None = None
@@ -97,25 +162,36 @@ class ScriptedVerifier:
         self.calls.append(claim)
         await asyncio.sleep(0)
         key = request.request_id
-        code = self.fail.get(key, self.fail.get(claim))
+        code = self.fail.get(key)
         if code is not None:
             raise VisualVerifierError(code, "test-only verifier failure")
         source, observed = self.truth[request.candidate.descriptor.sha256]
-        observed = self.lies.get(key, self.lies.get(claim, observed))
+        observed = self.lies.get(key, observed)
         entities = tuple(row.count_entities)
+        # The request row carries the registered checked reading (no word of the claim is read).
+        checked = None if row.count_reading is None else row.count_reading.as_reading()
         if row.count_source:
-            change = application_change(claim, entities)
+            change = change_of(claim, entities, fields=True, reading=checked)
             assert change is not None
             reading = observe_count(
-                claim, CountBound.RELATIVE, abs(change), observed, entities, source=source
+                claim,
+                CountBound.RELATIVE,
+                abs(change),
+                observed,
+                entities,
+                source=source,
+                fields=True,
+                reading=checked,
             )
         else:
             (reference,) = request.count_source_references or (None,)
             assert reference is None
-            requested = _total(claim, entities)
-            reading = observe_count(claim, CountBound.EXACT, requested, observed, entities)
+            requested = _total(claim, entities, checked)
+            reading = observe_count(
+                claim, CountBound.EXACT, requested, observed, entities, fields=True, reading=checked
+            )
         matched = reading.typed and reading.direction is CountDirection.MATCH
-        status = self.status(claim) or (
+        status = self.status.get(key) or (
             RequirementStatus.SATISFIED if matched else RequirementStatus.VIOLATED
         )
         check = RequirementCheck(
@@ -150,8 +226,8 @@ class ScriptedVerifier:
         return VerificationReport(payload=payload, provenance=provenance)
 
 
-def _total(claim: str, entities: tuple[str, ...]) -> int:
-    total = attested_total(claim, entities, entities)
+def _total(claim: str, entities: tuple[str, ...], checked: Any) -> int:
+    total = attested_total(claim, entities, fields=True, reading=checked)
     assert total is not None
     return total
 
@@ -171,13 +247,26 @@ def write_case_images(root: Path, cases: list[dict[str, Any]]) -> dict[str, tupl
     return truth
 
 
-def cups_case(index: int, *, source: int = 2, candidate: int = 3) -> dict[str, Any]:
-    """A test-only case: totals N-1, N, N+1 and the relative claims N and N+1."""
+def label(text: str, kind: str, expected: int, noun: str) -> dict[str, Any]:
+    """One registered claim label of a ``/3`` set (test-only, labelled example data).
 
-    claims = [f"{candidate - 1} cups", f"{candidate} cups", f"{candidate + 1} cups"]
+    ``noun`` is the declared ``noun_quote`` (decision 637); every caller states it.
+    """
+
+    return {"text": text, "kind": kind, "expected_total": expected, "noun_quote": noun}
+
+
+def cups_case(index: int, *, source: int = 2, candidate: int = 3) -> dict[str, Any]:
+    """A test-only case: totals N-1, N, N+1 and the relative claims N and N+1.
+
+    The claims are registered ``/3`` labels (kind and expected total are user data, no grammar).
+    """
+
+    totals = (candidate - 1, candidate, candidate + 1)
+    claims = [label(f"{total} cups", "total", total, "cups") for total in totals]
     for total in (candidate, candidate + 1):
         if total - source > 0:
-            claims.append(f"add {total - source} more cups")
+            claims.append(label(f"add {total - source} more cups", "relative", total, "cups"))
     return {
         "case_id": f"case-{index:03d}",
         "language": "en",
@@ -210,9 +299,19 @@ def with_block(settings: RuntimeSettings, **block: Any) -> RuntimeSettings:
     assert current is not None
     dumped = current.model_dump(mode="python") | block
     document = {key: value for key, value in dumped.items() if value is not None}
-    return settings.model_copy(
-        update={"count_verification": type(current).model_validate(document)}
+    updated = type(current).model_validate(document)
+    # ``model_copy`` skips the validator that lists a cloud counter's provider as an attester
+    # (decision 537); resolve re-checks it, so the override lists what the block now needs.
+    verification = settings.verification
+    listed = tuple(verification.attesting_providers)
+    needed = tuple(
+        provider
+        for provider in ("claude", "gemini")
+        if getattr(updated, provider, None) is not None and provider not in listed
     )
+    if needed:
+        verification = verification.model_copy(update={"attesting_providers": (*listed, *needed)})
+    return settings.model_copy(update={"count_verification": updated, "verification": verification})
 
 
 def bound_settings(
@@ -227,7 +326,7 @@ def bound_settings(
     documents = [cups_case(index) for index in range(cases)]
     truth = write_case_images(root, documents)
     count_set = CountVerifierSet.model_validate(
-        {"schema_version": "count-verifier-set/1", "set_id": "test-set", "cases": documents}
+        {"schema_version": "count-verifier-set/3", "set_id": "test-set", "cases": documents}
     )
     thresholds = {"min_cases": 1, "max_false_attestations": 0, "confidence": 0.95}
     pinned = with_block(

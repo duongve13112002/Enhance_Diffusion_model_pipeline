@@ -244,6 +244,7 @@ def qwen_config(root: Path, *, name: str = "q21", **updates: Any) -> Qwen21Backe
         "source_size_multiple": 32,
         "inference_steps": 3,
         "condition_resolution": 256,
+        "condition_size_policy": "runtime_default",
         "use_kv_cache": False,
         "max_prompt_tokens": 512,
         "max_output_bytes": 1_000_000,
@@ -294,7 +295,11 @@ def request(
     from image_correction.contracts import ImageSize
 
     capabilities = _base_capabilities(
-        gguf_package_identity(QWEN21_BACKEND_ID), "a" * 64, len(references), bool(references)
+        gguf_package_identity(QWEN21_BACKEND_ID),
+        "a" * 64,
+        len(references),
+        bool(references),
+        reference_manifest_required=True,
     )
     return qwen21_request(
         request_id,

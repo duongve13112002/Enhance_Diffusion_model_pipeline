@@ -39,9 +39,9 @@ from test_r3_e2e_generation_driver import FakeClock, FakeCounter, _completed_ser
 
 from image_correction.config import ConfigurationError, RuntimeSettings, load_runtime_settings
 from image_correction.correction_jobs import CorrectionJobState
-from image_correction.count_observation import CountBound, observe_count
+from image_correction.count_observation import CountBound
 from image_correction.count_removal import CountBinding
-from image_correction.count_source import SAM_CROSS_CHECK, UNVERIFIED, relative_attested
+from image_correction.count_source import SAM_CROSS_CHECK, UNVERIFIED
 from image_correction.edit_e2e_service import (
     EditImage,
     EditJob,
@@ -52,6 +52,7 @@ from image_correction.edit_e2e_service import (
 )
 from image_correction.method_comparison import SPEC_SCHEMA, build_report, method_labels
 from image_correction.paths import ProjectPaths
+from tests.support.field_readings import observe_count, relative_attested
 
 _REPOSITORY = Path(__file__).resolve().parents[2]
 _EDIT_PLAN_EXAMPLE = _REPOSITORY / "configs" / "evaluation" / "r3-e2e-edit-plan.example.json"
@@ -213,11 +214,20 @@ class MethodEditService:
         return outputs if self.outputs_change is None else self.outputs_change(outputs)
 
     def passes(self, case_id: str) -> bool:
+        from image_correction.language_fields import CountReading
+
         scene = self.scenes[case_id]
+        reading = CountReading("added", 2, None, "single", False, "cups")
         observation = observe_count(
-            ADD_MORE, CountBound.RELATIVE, 2, scene.observed, CUPS, scene.source
+            ADD_MORE,
+            CountBound.RELATIVE,
+            2,
+            scene.observed,
+            CUPS,
+            scene.source,
+            reading=reading,
         )
-        binding = CountBinding(CUPS, True)
+        binding = CountBinding(CUPS, True, fields=True, reading=reading)
         return relative_attested(self.method, ADD_MORE, observation, binding, scene.reference)
 
     def _state(self, job_id: str) -> _State:
@@ -774,7 +784,7 @@ def _wire(
     resolved = SimpleNamespace(project_paths=ProjectPaths(tmp_path), settings=settings)
     built: list[Any] = []
     monkeypatch.setattr(drv, "load_runtime_settings", lambda _config, _root: resolved)
-    monkeypatch.setattr(drv, "probe_gpu", lambda: None)
+    monkeypatch.setattr(drv, "probe_gpu", lambda _timeout: None)
     monkeypatch.setattr(drv, "method_labels", lambda value: {"read": str(id(value))})
     monkeypatch.setattr(
         "image_correction.reviewed_authorizations.runtime_config_sha256", lambda _resolved: "d" * 64
@@ -809,6 +819,7 @@ def _run_live(tmp_path: Path, **overrides: Any) -> tuple[int, dict[str, Any]]:
         "plan_path": Path("configs/plan.json"),
         "run_id": "live-1",
         "require_venv": False,
+        "gpu_probe_timeout_seconds": 15.0,
     }
     arguments.update(overrides)
     outcome: tuple[int, dict[str, Any]] = asyncio.run(drv.run_live(**arguments))
@@ -1039,6 +1050,8 @@ def _main_argv(tmp_path: Path) -> list[str]:
         str(tmp_path),
         "--config",
         str(tmp_path / "p.yaml"),
+        "--gpu-probe-timeout-seconds",
+        "15",
         "--plan",
         str(tmp_path / "plan.json"),
         "--preflight-profile",

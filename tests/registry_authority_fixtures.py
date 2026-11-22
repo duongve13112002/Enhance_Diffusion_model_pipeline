@@ -82,7 +82,7 @@ def request_digest(request_bytes, source_bytes, reference_bytes=b""):
 
 
 def review_bundle(plan: ReviewedPlanReplay, context=None):
-    """Complete synthetic gate evidence; never a production approval."""
+    """Complete synthetic model declarations; never a production approval."""
     context = context or review_context()
     provenance = plan.provenance
     ledger = RequirementLedger.model_validate(
@@ -93,19 +93,22 @@ def review_bundle(plan: ReviewedPlanReplay, context=None):
             "original_prompt_sha256": provenance.prompt_sha256,
             "status": "complete",
             "coverage_verdict": "trusted",
+            "model_coverage_complete": True,
             "requirements": [
                 {
                     "id": item.id,
                     "kind": item.kind,
                     "text": item.text,
                     "depends_on": item.depends_on,
+                    "model_atomic": True,
                     "source": {
                         "prompt_id": "original_prompt",
                         "prompt_sha256": provenance.prompt_sha256,
                         "locator": "test-fixture",
                         "excerpt": item.source.span,
                         "excerpt_sha256": hashlib.sha256(item.source.span.encode()).hexdigest(),
-                        "extraction_method": "structured",
+                        "extraction_method": "local",
+                        "provider_id": "local",
                     },
                 }
                 for item in plan.plan.requirements
@@ -177,6 +180,7 @@ def review_registry(
     reference_requirement_allowlist=None,
     source_bytes=None,
     reference_bindings=(),
+    resolved=None,
 ):
     context = review_context()
     context_payload = context.model_dump(mode="python")
@@ -193,7 +197,11 @@ def review_registry(
         request, frozen = request_with_references(request, review.ledger, reference_bindings)
         reference_bytes = frozen.model_dump_json().encode()
     request_bytes = request.model_dump_json().encode()
-    owned = OwnedFixtureDirectory.create(root, f"visual-registry-{uuid4().hex}")
+    from tests.fixture_cleanup import fixture_root_for
+
+    owned = OwnedFixtureDirectory.create(
+        root, f"visual-registry-{uuid4().hex}", fixture_root=fixture_root_for(root)
+    )
     directory = owned.directory
     try:
         if not register_test_cleanup(owned.cleanup):
@@ -204,6 +212,8 @@ def review_registry(
             directory / "artifacts",
             CorrectionStoreLimits(
                 busy_timeout_ms=500,
+                handoff_max_attempts=3,
+                handoff_retry_backoff_seconds=0.05,
                 max_transaction_records=3,
                 max_recovery_jobs=10,
                 retention_seconds=60,
@@ -234,7 +244,9 @@ def review_registry(
             "application/json",
             review.model_dump_json().encode(),
         )
-        registry = ReviewedExecutionRegistry(store, config_sha256=provenance.config_sha256)
+        registry = ReviewedExecutionRegistry(
+            store, config_sha256=provenance.config_sha256, resolved=resolved
+        )
         authority = registry.resolve_review_bundle(
             "job-1",
             actor_id="reviewer",

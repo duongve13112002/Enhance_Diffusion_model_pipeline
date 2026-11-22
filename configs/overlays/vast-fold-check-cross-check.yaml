@@ -1,0 +1,19 @@
+# Vast fold-check overlay (T-FOLD-ADOPT; decisions 569, 570; R-261, R-236): switches the edit
+# fragment fold's second key on in the rendered L40S flow profiles, so the local Qwen3.8-27B planner
+# also acts as the order checker. Not a runtime profile; merged by image_correction.vast_flow_profile
+# over the rendered Vast profile ONLY when `render` / `render-arm` get --fold-check. No document of
+# configs/vast/flow-profiles.json lists it, so a plain render keeps edit_fold_check.mode "off".
+#
+# Do not pass the flag before the gate: the checker is measured with Haiku only (probe 4,
+# tests/fixtures/fold_risks_checker_probe_4.json, sha256
+# e826c665a74e2e443a45bb00e00a73b7b2afd9670f91abe1d685baaa0f6bf579). The local 27B must first pass
+# the same pre-registered gate (at most 1 of 30 depictions answered "order", at least 27 of 30 orders
+# answered "order" with the expected entities), run checker-only on the rental
+# (docs/note/R3-vast-round-plan.md section 10a). A failed or missing gate keeps this off.
+#
+# timeout_seconds caps the one text-only checker call and must stay below the planner's
+# request_timeout_seconds (the loader refuses otherwise, so a refused render names the profile).
+requirement_planner:
+  edit_fold_check:
+    mode: "cross_check"  # off | cross_check; quote it (YAML reads bare off as false)
+    timeout_seconds: 60.0

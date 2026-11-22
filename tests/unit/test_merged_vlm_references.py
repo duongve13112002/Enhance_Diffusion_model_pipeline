@@ -118,7 +118,6 @@ def make_request(
         max_prompt_tokens=512,
         plan_required=False,
         limits=LIMITS,
-        max_atomic_excerpt_units=4,
     )
 
 
@@ -224,6 +223,58 @@ def test_the_evidence_contract_version_is_the_wire_contract_version() -> None:
     assert record.template_id == contract.MERGED_VLM_TEMPLATE_ID
     assert record.template_sha256 == contract.MERGED_VLM_TEMPLATE_SHA256
     assert record.max_reason_characters == LIMITS.max_reason_characters
+
+
+def test_evidence_refuses_the_retired_request_reply_version() -> None:
+    record = evidence_for({"c1": "wanted"})
+    with pytest.raises(ValidationError, match="contract_version"):
+        MergedConceptEvidence.model_validate(
+            {**record.model_dump(mode="json"), "contract_version": "merged-vlm-v3"}
+        )
+
+
+@pytest.mark.parametrize("language_fields", [False, True])
+def test_the_evidence_names_the_template_the_request_was_rendered_from(
+    language_fields: bool,
+) -> None:
+    """F1: the id and digest follow the rendered revision, not a fixed v01 constant."""
+
+    request = build_merged_request(
+        envelope("x"),
+        (RetrievedConcept("c1", "c 1"),),
+        mode="generate",
+        target_family="flux2",
+        max_prompt_tokens=512,
+        plan_required=True,
+        limits=LIMITS,
+        language_fields=language_fields,
+    )
+    rendered = render_merged_request(request)
+    assert rendered.prompt_revision == contract.merged_template_id(language_fields)
+    record = build_merged_evidence(
+        failed_result(request),
+        rule_net={},
+        binding=ConceptBinding({"c1": ("t-c1",)}),
+        ledger_sha256=SHA_A,
+    )
+    assert (record.template_id, record.template_sha256) == (
+        contract.merged_template_id(language_fields),
+        contract.merged_template_sha256(language_fields),
+    )
+    assert contract.template_identity(rendered.prompt_revision) == (
+        record.template_id,
+        record.template_sha256,
+    )
+
+
+def test_the_two_merged_templates_have_distinct_ids_and_digests() -> None:
+    assert contract.MERGED_VLM_TEMPLATE_ID != contract.MERGED_VLM_TEMPLATE_ID_V2
+    assert contract.MERGED_VLM_TEMPLATE_SHA256 != contract.MERGED_VLM_TEMPLATE_SHA256_V2
+
+
+def test_a_template_revision_that_names_no_digest_is_refused() -> None:
+    with pytest.raises(ValueError, match="template revision is unknown"):
+        contract.template_identity("merged_vlm_v99")
 
 
 # ---------------------------------------------------------------- the approved examples (407)
@@ -408,7 +459,7 @@ FORGERIES = {
     "no route": _mutate_top(route=None),
     "unknown route": _mutate_top(route="gemini"),
     "no render digest": _mutate_top(render_sha256=None),
-    "other contract version": _mutate_top(contract_version="merged-vlm-v2"),
+    "other contract version": _mutate_top(contract_version="merged-vlm-v1"),
     "short digest": _mutate_top(request_sha256="abc"),
     "reason bound of zero": _mutate_top(max_reason_characters=0),
     "extra key": _extra_key,
@@ -1268,7 +1319,6 @@ def test_the_92_frozen_spike_cases_replay_through_both_reference_paths() -> None
             max_prompt_tokens=512,
             plan_required=False,
             limits=limits,
-            max_atomic_excerpt_units=4,
         )
         binding = ConceptBinding({item: (f"t-{item}",) for item in ids})
         targets = [f"t-{item}" for item in ids]

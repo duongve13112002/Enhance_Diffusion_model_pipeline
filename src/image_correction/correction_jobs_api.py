@@ -26,9 +26,14 @@ from image_correction.auto_reference_artifacts import (
     purge_and_report,
     sweep_auto_reference_retention,
 )
-from image_correction.automatic_review import read_clarification, read_partial_result
+from image_correction.automatic_review import (
+    AUTOMATIC_DISPOSITION_SCHEMA,
+    read_clarification,
+    read_partial_result,
+)
 from image_correction.best_effort_edit import BEST_EFFORT_QUEUED
 from image_correction.candidate_coordinator import (
+    CandidateCoordinatorError,
     CandidateReviewDecision,
     RelationCandidateAttestation,
 )
@@ -58,7 +63,12 @@ from image_correction.correction_runtime import (
     DurableCorrectionRuntime,
 )
 from image_correction.deliverable_label import REASON_REQUEST_AMBIGUOUS
-from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded, require_json_depth
+from image_correction.json_depth import (
+    MAX_REQUEST_JSON_DEPTH,
+    MAX_STORED_JSON_DEPTH,
+    loads_bounded,
+    require_json_depth,
+)
 from image_correction.licence_provenance import LicenceEntry, LicenceProvenanceError
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.requirement_ledger import (
@@ -1025,11 +1035,14 @@ def create_correction_jobs_app(
     support_preview: Callable[[bytes, str, str], dict[str, object]] | None = None,
     auto_reference_retention_interval_seconds: float | None = None,
     signals: SignalContext | None = None,
+    config_sha256: str | None = None,
 ) -> FastAPI:
     """Create the bounded API without starting models or reading credentials.
 
     ``signals`` (from the loaded profile) adds the ``service-signals/1`` routes and the public
-    ``/health``; the production composition always passes it.
+    ``/health``; the production composition always passes it. ``config_sha256`` is the served
+    runtime profile's digest, reported in ``/v1/service-info`` so a client can bind a run to the
+    profile it expects (R-267); ``None`` reports ``null``, which a binding client refuses.
     """
 
     if not isinstance(runtime, DurableCorrectionRuntime):
@@ -1170,10 +1183,25 @@ def create_correction_jobs_app(
 
         @app.get("/v1/service-info")
         async def service_info() -> dict[str, Any]:
-            return {"service": "correction", "signals": served.info_block()}
+            return {
+                "service": "correction",
+                "config_sha256": config_sha256,
+                "signals": served.info_block(),
+            }
 
     @app.post("/v1/correction/jobs")
     async def submit(request: Request) -> Response:
+        return await _submit_job(request, edit_entry=False)
+
+    @app.post("/v1/correction/edit-jobs")
+    async def submit_edit(request: Request) -> Response:
+        # R-267 / decision 562: the HTTP Images Edit entry of the correction service. Same
+        # authorization, parts, bounds and error shapes as the generic route; the request must
+        # carry the ``edit-v1`` marker and the dispatcher refuses an unmarked one (and the
+        # generic route refuses a marked one), so the two entries never type a job alike.
+        return await _submit_job(request, edit_entry=True)
+
+    async def _submit_job(request: Request, *, edit_entry: bool) -> Response:
         deadline = _request_deadline(limits)
         try:
             actor_id = await operations.run(
@@ -1193,7 +1221,9 @@ def create_correction_jobs_app(
                 deadline_monotonic=deadline,
             )
             submission = await operations.run(
-                dispatcher.submit(envelope, source, actor_id, user_mask),
+                dispatcher.submit(envelope, source, actor_id, user_mask, edit_entry=True)
+                if edit_entry
+                else dispatcher.submit(envelope, source, actor_id, user_mask),
                 deadline_monotonic=deadline,
             )
             return _job_response(submission.job, 202 if submission.created else 200, limits)
@@ -1207,8 +1237,13 @@ def create_correction_jobs_app(
             return _error(429, "correction_admission_full", limits)
         except CorrectionJobConflictError:
             return _error(409, "correction_conflict", limits)
-        except Exception:
+        except ValueError:
             return _error(422, "correction_submission_invalid", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
 
     @app.get("/v1/correction/jobs/{job_id}")
     async def status(job_id: str, request: Request) -> Response:
@@ -1249,8 +1284,52 @@ def create_correction_jobs_app(
             return _error(408, "correction_request_timeout", limits)
         except CorrectionRuntimeAdmissionError:
             return _error(429, "correction_admission_full", limits)
-        except Exception:
+        except ValueError:
             return _error(422, "correction_status_invalid", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
+
+    @app.get("/v1/correction/jobs/{job_id}/details")
+    async def job_details(job_id: str, request: Request) -> Response:
+        # R-267: a read-only view of what the job already stored (the verifier verdict, the
+        # per-requirement checks, the stage timings). It adds nothing to the receipt, so every
+        # existing response keeps its bytes; an unreadable part is null, never invented.
+        deadline = _request_deadline(limits)
+        try:
+            actor_id = await operations.run(
+                run_non_abandonable_thread(_authorize, authorize_request, request),
+                deadline_monotonic=deadline,
+            )
+            job = await operations.run(
+                run_non_abandonable_thread(_owned_job, runtime, job_id, actor_id),
+                deadline_monotonic=deadline,
+            )
+            if job is None:
+                return _error(404, "correction_job_not_found", limits)
+            document = await operations.run(
+                run_non_abandonable_thread(_job_details, runtime.store, job),
+                deadline_monotonic=deadline,
+            )
+            encoded = json.dumps(document, separators=(",", ":"), allow_nan=False).encode()
+            if len(encoded) > limits.max_response_bytes:
+                return _error(500, "correction_response_too_large", limits)
+            return Response(status_code=200, content=encoded, media_type="application/json")
+        except CorrectionAuthenticationError as error:
+            return _error(error.status_code, error.code, limits)
+        except TimeoutError:
+            return _error(408, "correction_request_timeout", limits)
+        except CorrectionRuntimeAdmissionError:
+            return _error(429, "correction_admission_full", limits)
+        except ValueError:
+            return _error(422, "correction_details_invalid", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
 
     @app.get("/v1/correction/jobs/{job_id}/deliverable")
     async def serve_job_deliverable(job_id: str, request: Request) -> Response:
@@ -1294,12 +1373,19 @@ def create_correction_jobs_app(
             return _error(408, "correction_request_timeout", limits)
         except CorrectionRuntimeAdmissionError:
             return _error(429, "correction_admission_full", limits)
-        except Exception:
+        except ValueError:
             return _error(422, "correction_deliverable_invalid", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
 
     @app.post("/v1/correction/jobs/{job_id}/support-preview")
     async def preview_support(job_id: str, request: Request) -> Response:
         deadline = _request_deadline(limits)
+        from image_correction.correction_review_operator import OperatorReviewError
+
         try:
             actor_id = await operations.run(
                 run_non_abandonable_thread(_authorize, authorize_request, request),
@@ -1322,8 +1408,13 @@ def create_correction_jobs_app(
             return _error(408, "correction_request_timeout", limits)
         except SupportPreviewError as error:
             return _error(422, error.code, limits)
-        except Exception:
+        except (OperatorReviewError, ValueError):
             return _error(422, "support_preview_refused", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
 
     @app.post("/v1/correction/jobs/{job_id}/plan-review")
     async def plan_review(job_id: str, request: Request) -> Response:
@@ -1369,8 +1460,13 @@ def create_correction_jobs_app(
             return _error(429, "correction_admission_full", limits)
         except (CorrectionRuntimeError, CorrectionJobConflictError):
             return _error(409, "plan_review_conflict", limits)
-        except Exception:
+        except (ValueError, CorrectionJobIntegrityError):
             return _error(422, "plan_review_invalid", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
 
     @app.get("/v1/correction/jobs/{job_id}/plan-review-bundle")
     async def plan_review_bundle(job_id: str, request: Request) -> Response:
@@ -1405,8 +1501,13 @@ def create_correction_jobs_app(
             return _error(429, "correction_admission_full", limits)
         except CorrectionJobConflictError:
             return _error(409, "plan_review_bundle_unavailable", limits)
-        except Exception:
+        except ValueError:
             return _error(422, "plan_review_bundle_invalid", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
 
     @app.post("/v1/correction/jobs/{job_id}/reviewed-authorizations")
     async def import_reviewed_authorization(job_id: str, request: Request) -> Response:
@@ -1467,8 +1568,13 @@ def create_correction_jobs_app(
             return _error(429, "correction_admission_full", limits)
         except CorrectionJobConflictError:
             return _error(409, "reviewed_authorization_conflict", limits)
-        except Exception:
+        except ValueError:
             return _error(422, "reviewed_authorization_invalid", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
 
     @app.post("/v1/correction/jobs/{job_id}/candidate-review")
     async def candidate_review(job_id: str, request: Request) -> Response:
@@ -1505,8 +1611,13 @@ def create_correction_jobs_app(
             return _error(429, "correction_admission_full", limits)
         except (CorrectionRuntimeError, CorrectionJobConflictError):
             return _error(409, "candidate_review_conflict", limits)
-        except Exception:
+        except (CandidateCoordinatorError, ValueError):
             return _error(422, "candidate_review_invalid", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
 
     @app.post("/v1/correction/jobs/{job_id}/cancel")
     async def cancel(job_id: str, request: Request) -> Response:
@@ -1541,8 +1652,13 @@ def create_correction_jobs_app(
             return _error(429, "correction_admission_full", limits)
         except (CorrectionRuntimeError, CorrectionJobConflictError):
             return _error(409, "correction_cancel_conflict", limits)
-        except Exception:
+        except ValueError:
             return _error(422, "correction_cancel_invalid", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
 
     @app.post("/v1/correction/jobs/{job_id}/automatic-references/revoke")
     async def revoke_automatic_references(job_id: str, request: Request) -> Response:
@@ -1581,8 +1697,13 @@ def create_correction_jobs_app(
             return _error(503, "auto_reference_revocation_state_unknown", limits)
         except CorrectionJobStoreError:
             return _error(409, "auto_reference_revocation_not_committed", limits)
-        except Exception:
+        except ValueError:
             return _error(422, "auto_reference_revocation_invalid", limits)
+        except Exception as error:
+            _LOGGER.error(
+                "correction_job_request_failed", extra={"error_type": type(error).__name__}
+            )
+            return _error(500, "correction_internal_error", limits)
 
     return app
 
@@ -1672,10 +1793,12 @@ def correction_jobs_app_from_runtime(
     review_importer: ReviewedManifestImporter,
     trusted_gateway_authorizer: RequestAuthorizer | None = None,
     support_preview: Callable[[bytes, str, str], dict[str, object]] | None = None,
+    config_sha256: str | None = None,
 ) -> FastAPI:
     """Create the configured app and fail closed when gateway auth is absent.
 
-    The ``service-signals/1`` routes always come from the loaded profile's ``signals`` block.
+    The ``service-signals/1`` routes always come from the loaded profile's ``signals`` block;
+    ``config_sha256`` is the runtime profile digest that ``/v1/service-info`` reports.
     """
 
     limits = correction_api_limits_from_runtime(resolved)
@@ -1694,6 +1817,7 @@ def correction_jobs_app_from_runtime(
         authorize_request=authorizer,
         support_preview=support_preview,
         signals=SignalContext.from_runtime(resolved.settings),
+        config_sha256=config_sha256,
         auto_reference_retention_interval_seconds=(
             correction.service.auto_reference_retention_interval_seconds
             if correction is not None
@@ -1986,6 +2110,164 @@ def _deliverable_document(
         return CorrectionDeliverableDocument.model_validate(deliverable.document())
     except (CorrectionJobStoreError, OSError, ValueError):
         return None
+
+
+# Protocol-bound: the schema id of the read-only details document (R-267).
+JOB_DETAILS_SCHEMA = "correction-job-details/1"
+
+
+def _text_list(value: object) -> list[str] | None:
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return list(value)
+    return None
+
+
+def _details_verdict(store: CorrectionJobStore, job: DurableCorrectionJob) -> dict[str, Any] | None:
+    """The stored automatic disposition of the job (outcome, pass flag, verifier relation)."""
+
+    try:
+        records = [
+            item
+            for item in store.artifacts_for_job(job.job_id)
+            if item.kind is CorrectionArtifactKind.AUTOMATIC_DISPOSITION
+        ]
+        if not records:
+            return None
+        document = loads_bounded(
+            store.read_artifact(records[-1].artifact_id), max_depth=MAX_STORED_JSON_DEPTH
+        )
+    except (CorrectionJobStoreError, OSError, ValueError, TypeError):
+        return None
+    if (
+        not isinstance(document, dict)
+        or document.get("schema") != AUTOMATIC_DISPOSITION_SCHEMA
+        or document.get("job_id") != job.job_id
+    ):
+        return None
+    relation = document.get("verifier_relation")
+    return {
+        "outcome": document.get("outcome") if isinstance(document.get("outcome"), str) else None,
+        "terminal_state": job.state.value,
+        "passed_automated_checks": document.get("passed_automated_checks") is True,
+        "reason_codes": _text_list(document.get("reason_codes")),
+        "defect_reasons": _text_list(document.get("defect_reasons")),
+        "verifier_relation": dict(relation) if isinstance(relation, dict) else None,
+    }
+
+
+def _details_checks(summary: dict[str, Any]) -> tuple[list[Any], list[Any]]:
+    visual = summary.get("visual_report")
+    payload = visual.get("payload") if isinstance(visual, dict) else None
+    payload = payload if isinstance(payload, dict) else {}
+    checks = payload.get("checks")
+    preservation = payload.get("preservation_checks")
+    return (
+        checks if isinstance(checks, list) else [],
+        preservation if isinstance(preservation, list) else [],
+    )
+
+
+def _details_requirement_texts(
+    store: CorrectionJobStore, job_id: str, service_id: str
+) -> dict[str, tuple[str, str]]:
+    """``id -> (kind, text)`` of the requirement list the job's route was authorised on."""
+
+    try:
+        record = store.authorization_for_job_route(job_id, service_id)
+        if record is None:
+            return {}
+        raw = loads_bounded(
+            store.read_artifact(record.payload_artifact_id), max_depth=MAX_STORED_JSON_DEPTH
+        )
+        entries = raw["support_request"]["reviewed_plan"]["plan"]["requirements"]
+    except (CorrectionJobStoreError, OSError, ValueError, TypeError, KeyError):
+        return {}
+    found: dict[str, tuple[str, str]] = {}
+    if isinstance(entries, list):
+        for item in entries:
+            if (
+                isinstance(item, dict)
+                and isinstance(item.get("id"), str)
+                and isinstance(item.get("kind"), str)
+                and isinstance(item.get("text"), str)
+            ):
+                found[item["id"]] = (item["kind"], item["text"])
+    return found
+
+
+def _details_timings(value: object) -> list[Any] | None:
+    """The stored stage timings when every entry has finite seconds, else None."""
+
+    if not isinstance(value, list):
+        return None
+    for entry in value:
+        seconds = entry.get("seconds") if isinstance(entry, dict) else None
+        if (
+            not isinstance(seconds, int | float)
+            or isinstance(seconds, bool)
+            or not math.isfinite(seconds)
+        ):
+            return None
+    return list(value)
+
+
+def _job_details(store: CorrectionJobStore, job: DurableCorrectionJob) -> dict[str, Any]:
+    """The read-only details document of one job (R-267): everything is read from what the
+    job already stored, hash-checked against its candidate record; a part that cannot be read
+    is ``null`` (the reader says so), never filled in."""
+
+    document: dict[str, Any] = {
+        "schema": JOB_DETAILS_SCHEMA,
+        "job_id": job.job_id,
+        "state": job.state.value,
+        "verdict": _details_verdict(store, job),
+        "requirements": None,
+        "preservation": None,
+        "stage_timings": None,
+    }
+    try:
+        deliverable = store.current_deliverable(job.job_id)
+        if deliverable is None:
+            return document
+        records = [
+            item
+            for item in store.candidates_for_job(job.job_id)
+            if item.ordinal == deliverable.candidate_index
+        ]
+        if len(records) != 1:
+            return document
+        data = store.read_artifact(records[0].result_artifact_id)
+        if hashlib.sha256(data).hexdigest() != records[0].result_sha256:
+            return document
+        summary = loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)
+    except (CorrectionJobStoreError, OSError, ValueError, TypeError):
+        return document
+    if not isinstance(summary, dict) or summary.get("job_id") != job.job_id:
+        return document
+    document["stage_timings"] = _details_timings(summary.get("stage_timings"))
+    checks, preservation = _details_checks(summary)
+    texts = _details_requirement_texts(store, job.job_id, records[0].service_id)
+    document["requirements"] = [
+        {
+            "id": item["requirement_id"],
+            "kind": texts.get(item["requirement_id"], (None, None))[0],
+            "text": texts.get(item["requirement_id"], (None, None))[1],
+            "status": item.get("status") if isinstance(item.get("status"), str) else None,
+            "evidence": item.get("evidence") if isinstance(item.get("evidence"), str) else None,
+        }
+        for item in checks
+        if isinstance(item, dict) and isinstance(item.get("requirement_id"), str)
+    ]
+    document["preservation"] = [
+        {
+            "id": item["preservation_id"],
+            "status": item.get("status") if isinstance(item.get("status"), str) else None,
+            "evidence": item.get("evidence") if isinstance(item.get("evidence"), str) else None,
+        }
+        for item in preservation
+        if isinstance(item, dict) and isinstance(item.get("preservation_id"), str)
+    ]
+    return document
 
 
 def _licence_entries(

@@ -1,0 +1,122 @@
+{
+  "files": {
+    "construction.jsonl": {
+      "by_language": {
+        "ar": 23,
+        "cs": 23,
+        "de": 24,
+        "en": 70,
+        "es": 25,
+        "fr": 23,
+        "hi": 23,
+        "id": 21,
+        "it": 21,
+        "ja": 23,
+        "ko": 23,
+        "nl": 21,
+        "pl": 24,
+        "pt": 21,
+        "ru": 23,
+        "sv": 24,
+        "th": 23,
+        "tr": 24,
+        "vi": 25,
+        "zh": 26
+      },
+      "rows": 480,
+      "sha256": "257845b822f1db7e53f4d398c476f6d74ee07683673fd806acb18c3d26e806d8"
+    },
+    "dev.jsonl": {
+      "by_language": {
+        "ar": 1,
+        "cs": 1,
+        "de": 1,
+        "en": 3,
+        "es": 1,
+        "fr": 1,
+        "hi": 2,
+        "it": 1,
+        "ja": 1,
+        "ko": 1,
+        "pl": 1,
+        "pt": 1,
+        "ru": 1,
+        "sv": 1,
+        "th": 1,
+        "tr": 1,
+        "vi": 2,
+        "zh": 1
+      },
+      "rows": 20,
+      "sha256": "0244b28f344e37048e5dd17aa4c2dc4d1d0b7e0100c2746b1674b5654cb0c6b6"
+    },
+    "heldout.jsonl": {
+      "by_language": {
+        "ar": 8,
+        "cs": 8,
+        "de": 1,
+        "en": 14,
+        "es": 1,
+        "fr": 1,
+        "hi": 8,
+        "id": 1,
+        "it": 1,
+        "ja": 1,
+        "ko": 1,
+        "nl": 1,
+        "pl": 8,
+        "pt": 1,
+        "ru": 1,
+        "sv": 8,
+        "th": 1,
+        "tr": 8,
+        "vi": 2,
+        "zh": 1
+      },
+      "rows": 64,
+      "sha256": "095fda6fc4320272d0bbacac31b3d47b3ae203c4d65fc350e6133bbcceb9f10d"
+    },
+    "label_comparison.json": {
+      "agreed_rows": 84,
+      "dropped_rows": 0,
+      "sha256": "07045ff39791f951b0f8c93bd9b0a9731a322b2e017fd257586804444e538d04"
+    },
+    "second_labels_gemini.jsonl": {
+      "rows": 84,
+      "sha256": "68b21151e84d71db6ab7a8b46adede059dcac898a59aadfc93260ff196ecbbb4"
+    }
+  },
+  "frozen_by": "PM-approved decision 637 amendment, applied 2026-11-09 at source cb57f64c; PM commit pending",
+  "label_amendment": {
+    "decision": 637,
+    "gemini_reply_sha256": "a02d37df1dd3b2c9f6c07b23baff9bbcab802ef65235592b6f617b4bdd35327f",
+    "lmf_slots_agreed": 34,
+    "previous_frozen_by": "PM, 2026-11-06, after the Gemini comparison (84/84 agreed) at 4ed18350",
+    "previous_manifest_sha256": "2a31f21d3e255dd75b4e784af3b6623b5abf408ce675c81be5475eda520de565",
+    "proposal_sha256": "ff1053e952aeb560c435aebe063fb73ccf3bf73267829ea0e7f7aa8052e53d5f",
+    "reason": "Added Gemini-agreed `count.noun_quote` labels; widened four count excerpts so the quote is inside the item; count values and verdicts unchanged; 224/224 blind slots agreed."
+  },
+  "label_authors": "first: planner agent (Claude family), no native review; second: Gemini via agy (decision 578), blind to the first labels",
+  "list_negation_languages": [
+    "de",
+    "en",
+    "es",
+    "fr",
+    "id",
+    "it",
+    "nl",
+    "pt",
+    "vi",
+    "zh"
+  ],
+  "second_labels": {
+    "job": "lmf1-label-2",
+    "labeller": "Gemini via agy",
+    "model": "gemini-3.8-flash-high",
+    "received_note": "Original receipt: UTF-8 with byte-order mark, last line CRLF; tracked copy uses LF. Decision-637 noun annotations are recorded separately in the manifest.",
+    "received_sha256": "43c2697d487b8ef10f32d72839f107b05cd046c5b01cd52e5a83998fcfe82137",
+    "saw": "id, langs, prompt and LABELLING_GUIDE.md only"
+  },
+  "set": "LMF-1",
+  "status": "frozen"
+}

@@ -48,7 +48,7 @@ RUNNERS = pytest.mark.parametrize("runner", [per_request, arm], ids=["per_reques
 def item(excerpt: str, kind: str, *, flag: bool | None = None, **extra: Any) -> dict[str, Any]:
     """A plan item; ``flag`` None leaves the tag out, False tags without the flag, True flags."""
 
-    body: dict[str, Any] = {"excerpt": excerpt, "kind": kind, **extra}
+    body: dict[str, Any] = {"atomic": True, "excerpt": excerpt, "kind": kind, **extra}
     if flag is not None:
         body["change_kind"] = REMOVE
     if flag:
@@ -61,6 +61,7 @@ def reply(*items: dict[str, Any]) -> Callable[[RouteCall], str]:
         body = json.loads(oracle_reply(call, GOLD))
         segment = call.request["segments"][0]["segment"]
         body["plan"] = {
+            "coverage_complete": True,
             "requirements": [{"segment": segment, **entry} for entry in items],
             "non_visual": [],
         }

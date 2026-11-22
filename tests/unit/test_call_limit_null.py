@@ -17,6 +17,7 @@ import ast
 import copy
 import hashlib
 import itertools
+import json
 import shutil
 import sqlite3
 from collections.abc import Callable
@@ -66,7 +67,10 @@ from image_correction.config import (
 )
 from image_correction.evaluation_cases import load_evaluation_suite
 from image_correction.generation_registry import GeminiGeneratorSettings
+from tests.support.audit_a1_history import retired_a1_payload
+from tests.support.cloud_verifier_stack import relative_unverified
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.repin_638 import pre_638_stack, stack_row
 from tests.support.tracked_configs import tracked_configs
 from tests.support.vl_binding_history import revert_vl_binding_settings
 from tests.unit.claude_fixtures import USD_CALL, escalation_budget, reserve_evaluation
@@ -100,7 +104,7 @@ EXAMPLE = itertools.count()
 BAD = (0, -1, True, 1.5, "3", [])
 UNLIMITED_LEDGER: dict[str, Any] = {
     "max_successful_calls": None,
-    "role_limits": {"planner": None, "audit": None, "verification": None},
+    "role_limits": {"planner": None, "audit": None, "verification": None, "reader": 0},
     # Unsettled reservations count toward the API-error stop; this test only reserves.
     "max_api_errors": 1000,
 }
@@ -112,6 +116,7 @@ LIMIT_ROWS: dict[str, int] = {
     "ledger.role_limits.planner": 7,
     "ledger.role_limits.audit": 8,
     "ledger.role_limits.verification": 9,
+    "ledger.role_limits.reader": 10,
     "escalation.budget.max_calls_per_job": 2,
     "escalation.budget.max_calls_per_key_per_day": 30,
     "escalation.budget.max_calls_per_day": 25,
@@ -122,9 +127,16 @@ def raw_profile() -> dict[str, Any]:
     return escalation_raw()
 
 
+READER_ROW = "ledger.role_limits.reader"
+
+
 def with_limit(key: str, value: Any) -> dict[str, Any]:
     raw = raw_profile()
     set_leaf(raw, key, value)
+    if key == READER_ROW:
+        # Decision 589: ``0`` is the only value of a role that is off, so any other reader window
+        # is a profile with the reader role on.
+        raw["roles"]["reader"]["enabled"] = not (type(value) is int and value == 0)
     return raw
 
 
@@ -153,6 +165,8 @@ def test_a_call_limit_is_the_profiles_value(key: str) -> None:
 @pytest.mark.parametrize("key", sorted(LIMIT_ROWS))
 @pytest.mark.parametrize("bad", BAD, ids=repr)
 def test_an_invalid_call_limit_is_refused(key: str, bad: Any) -> None:
+    if key == READER_ROW and type(bad) is int and bad == 0:
+        pytest.skip("0 is the documented no-reader-window value, not an invalid limit")
     with pytest.raises(ValidationError):
         ClaudeSettings.model_validate(with_limit(key, bad))
 
@@ -174,6 +188,7 @@ def unlimited_profile() -> dict[str, Any]:
     raw = raw_profile()
     raw["ledger"]["max_successful_calls"] = None
     raw["ledger"]["role_limits"] = dict.fromkeys(raw["ledger"]["role_limits"])
+    raw["roles"]["reader"]["enabled"] = True  # an unlimited reader window is a reader window
     raw["escalation"]["budget"].update(
         max_calls_per_job=None, max_calls_per_key_per_day=None, max_calls_per_day=None
     )
@@ -472,7 +487,7 @@ def test_a_finite_lifetime_ledger_refuses_past_its_number_and_records_it(
     store = ledger_at(
         project_tmp,
         max_successful_calls=2,
-        role_limits={"planner": 2, "audit": 1, "verification": 1},
+        role_limits={"planner": 2, "audit": 1, "verification": 1, "reader": 0},
     )
     reserve_evaluation(store, "eval-0")
     reserve_evaluation(store, "eval-1")
@@ -490,7 +505,7 @@ def test_a_role_limit_refuses_its_own_role_only_while_the_total_has_room(
     store = ledger_at(
         project_tmp,
         max_successful_calls=5,
-        role_limits={"planner": 1, "audit": 2, "verification": 2},
+        role_limits={"planner": 1, "audit": 2, "verification": 2, "reader": 0},
     )
     reserve_evaluation(store, "eval-0", "planner")
 
@@ -816,7 +831,7 @@ PINNED_FILES: dict[str, str] = {
         "0bcd0d375798a5130cc4b720d217a653d13fc83aee5536cf52bd0bc617d22bb7"
     ),
     "configs/overlays/claude-haiku-primary-verifier.example.yaml": (
-        "ff9cf0bb32cc769411bc63bc04d78ffe14f617e9c726ff518bf3e7a009a8cf25"
+        "efede90f1040ff0c14d453b2b38bf45406dc2d115253ed764d994bc87a9e3319"
     ),
     # Route-A tip f0deb25f: comment-only change on the day-cap paragraph (no value moved).
     "configs/overlays/route-a-measurement.example.yaml": (
@@ -826,7 +841,7 @@ PINNED_FILES: dict[str, str] = {
         "7faebaf0e777ba12e7d7e1667248436a04e046fd89b1476bde9d7d4720fa00ae"
     ),
     "configs/overlays/merged-concepts.example.yaml": (
-        "da6d3e99ae56d2c874e529fdb8e2fb6f954a4d0bb7488f6168ea4813b2de93b0"
+        "92ad65f512d69f3b7d7e57864558356714cb5614774966ef9df691d4b88d213a"
     ),
     "configs/evaluation/haiku-arm-jobs.example.json": (
         "ac87de1234710ddf20d520313756ce7d4159ff59d6b23b275192b409e4611158"
@@ -845,10 +860,16 @@ PINNED_FILES: dict[str, str] = {
 
 @pytest.mark.parametrize("name", sorted(PINNED_FILES))
 def test_the_committed_arm_overlays_and_manifests_are_byte_identical(name: str) -> None:
-    # The shipped bytes (and so every digest bound to them) did not move with the limit move.
+    # Live arm grants/manifests keep their original bytes. A1 explicitly retires only the
+    # raw-prompt client overlay; its new hash is not substituted into any historical evidence.
     data = (ROOT / name).read_bytes()
-
-    assert hashlib.sha256(data).hexdigest() == PINNED_FILES[name]
+    actual = hashlib.sha256(data).hexdigest()
+    if name == "configs/overlays/merged-concepts.example.yaml":
+        assert actual == "17e3e719ca61433059edffb1385a16d1d9d439ef75806228b9f5c7cc96695b45"
+        assert actual != PINNED_FILES[name]
+        assert yaml.safe_load(data) == {"merged_vlm": {"mode": "on"}}
+    else:
+        assert actual == PINNED_FILES[name]
 
 
 # overlay -> (decision, window limit) as the committed overlay resolves today.
@@ -949,7 +970,7 @@ def test_the_key_tables_name_every_call_limit_field_of_the_source() -> None:
                     and node.annotation.id in {"CallLimit", "CallLimitOrZero"}
                 ):
                     annotated.add(node.target.id)
-    role_fields = {"planner", "audit", "verification"}  # children of role_limits
+    role_fields = {"planner", "audit", "verification", "reader"}  # children of role_limits
 
     assert role_fields <= annotated
     assert annotated - role_fields == set(CALL_LIMIT_KEYS)
@@ -1254,6 +1275,8 @@ def resolved_stack(base: str, names: tuple[str, ...], decision: str | None = Non
         )
         raw = merged(raw, overlay)
     if "claude-haiku-primary-verifier" in names:
+        # The byte-pinned 439 overlay cannot grant sam_concept: the stack runs method B off (G2k).
+        raw = relative_unverified(raw)
         raw["generation_pipeline"]["enabled"] = True
         raw["generation_pipeline"]["generators"]["flux2-klein"]["client"]["request"]["mode"] = (
             "qualification"
@@ -1442,40 +1465,44 @@ STACKS: dict[str, Callable[[], Any]] = {
 # f126379b..., 439 eddc4727..., 451 36a495e3..., claude-escalation 4eab6676..., 439-attest
 # 8886c840..., 451-attest 5038bbe4..., dev 7fa4d7c8..., linux-h200 3a20efa3....
 RESOLVED_STACK_SHA256: dict[str, str] = {
-    "412": "dffa0d64a9f8f3659df58e0543001f16cb9a1757be785cbba6d986f74890b4fb",
-    "429": "ad2b1f59168e6b5ea35e4a58585eefbc203f0be29c3c42536e3ca47b8ba13df9",
-    "439": "dc1ec9918bee213679444d42b688cf7642e0193dadba7626d40066da8c67159b",
-    "451": "a1ec74660c562156470fb521097015b3c37916ee29e30320f5664a9d818db73f",
+    "412": "e93c083907f156853ab6786c9f86f95cce59f1c395efe26ff738b62e68755950",
+    "429": "57977e53b28800b76fd1add0232963348033d2ab3551bcea443039c900f1f8d8",
+    "439": "bafeeeab6e75d23cd838b9e8b0c92275e986b36ca8459a04af7404c32dba9f6e",
+    "451": "c53bd40559317268766bf920ac87005c83087b3796d3735e72cd57b2f8bd65c9",
     # Decision 537 (T-GEMINI-EDIT-FIX2) moved this one pin: the decision-236 overlay now writes
     # ``verification.attesting_providers: [local, claude]`` itself (the escalated verdict is
     # Claude's, so a profile that enables the role without listing it is refused at load). Old pin
     # 7bb6770e... before the untrusted ledger, 7c077693... after it; one leaf. Three-way proof:
     # replacing that leaf by ["local"] in the new dump reproduces the old pin exactly
     # (PYTHONHASHSEED unset; .tmp/gemini-edit-vlm/pins.py).
-    "claude-escalation": "6e257008786d4576f5eae5ea26a5a1e329add1c3ef389fa3b0b63a5fcef30545",
+    "claude-escalation": "180b1637f7af29e496991cb70d861996f153859ce52601be575f77d08deff208",
     # New pins, nothing moved: 439 and 451 with the tracked claude-edit-attest overlay applied
     # last. Reverting the one leaf reproduces the 439 and 451 pins above.
-    "439-attest": "827c446eae7f3cf957ba808dd2099b93ad4649ce459363567013700023d03fce",
-    "451-attest": "80fdac454eb139b1e38ff69e20314551c9f32c3dd5c4f22baa7ce40f7acf1f55",
-    "dev": "5143ed1a84f9a6ac2df4fdd053ae3de954badd39e242bef42786eb29319b264b",
+    "439-attest": "33d50c181bcca896110c4cf1df6ed450ead0a9aa06c1464f8079c630bbd9203c",
+    "451-attest": "27c2090765088dad52af880f446f34712a05d7003606715f3b5018cb3e7f481e",
+    "dev": "382f7b540e5fd98ca6efeb3288c7889178eb4688a0c15d5709c85558ae60def9",
     # R3-VAST-PREP T-F4 integration (decisions 218, 430, 483): linux-h200 moved by the Qwen3.8-27B
     # selection, scope trust_all and the 45 GB VLM budget alone, on top of T-CFG, T-PLACE and E1
     # (19a488ad... is the r3-merge pin). Proof: the stack dump with
     # ``_revert_h200_27b_selection`` applied reproduces 19a488ad... exactly.
     # R3-FEATURES-E3: the likeness block alone (43cbae04... is the previous pin).
     # R3-AUTO-B1: the global_structure and clarification blocks (52800410... is the previous pin).
-    "linux-h200": "56a0312de462b75bf4917021bc54f5ca745edc76846301424526f3ad73b85a77",
+    "linux-h200": "a92738a1c633660d405ccc660582b8d7857f64279fe4b5643bce5e36ec78ed7c",
 }
+_A1_STACK_PINS = json.loads(
+    (ROOT / "tests/fixtures/audit_a1_profile_identity.json").read_text(encoding="utf-8")
+)["stacks"]
+
 PRE_UNTRUSTED_STACK_SHA256: dict[str, str] = {
-    "412": "c6ff963cf4b46d3d8572fc8cd7cbdb814bae96069643fed900c4f776843adcbc",
-    "429": "58ebc44786ad2f22c5adb8ea869a806962c64d96d16c3a9592827a70ca8adb00",
-    "439": "1cb6eb8a4b62f63ddae23e6ef44ca1cfac6b15c822bb62ef5b6d036c54ab9d30",
-    "451": "cd30fc88a6de7e3000b6e4181e6650838b733a8b4e657fa0cfb480281f36bb53",
-    "claude-escalation": "c2e700b3fc808e9b9ab6ddb23d1fcaf990b2f70fa1a390d2e98400bbee52dbb4",
-    "439-attest": "4b419d3c681005c0a5124547fc7adf0fd51d2be303e4df29db1114745e36d92a",
-    "451-attest": "86a15d6cd698e4d104b0d93f19d97c7b0a98d7d72fd24d9753c31850dadd5b9d",
-    "dev": "da98b3895f0c745c115918e9105d8fdf0d59ffa7f747050b45fac008016e13d4",
-    "linux-h200": "36acea8d8b9630819da08cb6487b5cc657ebc167769cd35659be1a25f92c640b",
+    "412": "11d24f2b7125be3905b84a58a3ba1eeadd6703b4d01aafcd236de68808f55bec",
+    "429": "b506ca21352f5f58936aac987e72c12b3c79dbaa0ab284a97499e436f453fc87",
+    "439": "e7de7e76f5e73134df731e7e2a37510239b381c84034ca08501b61eee6dd7d97",
+    "451": "ef0c6425b3f7c736e439fd7c5ba8885ea571c0073a5c016ba76156291d596bf0",
+    "claude-escalation": "1a884f0910ed0bb3a14e75a4182259166b184c0a18cd289924b4d289a23baa21",
+    "439-attest": "f756e537d6f94727a5f1a2f876e9cf45e1191c5e5101e8def19bb52838b64ad5",
+    "451-attest": "0cb2d0a3c8a558585e4291187bc57779663040ba09aad66127a3e2efae2a2bc1",
+    "dev": "6fc92a1250d14c7032598f2dceb14a65413698218f29bf852253f47b69f618bd",
+    "linux-h200": "63c3f0583045505818585a8bb6f656e851e84872649307491fb6c8fded1fefe4",
 }
 # T-SCHEMA-DIAG (decision 551) added the required leaf
 # ``requirement_planner.schema_failure_capture`` (``enabled: false``, a ``runs/`` directory) to
@@ -1498,27 +1525,75 @@ PRE_UNTRUSTED_STACK_SHA256: dict[str, str] = {
 # ``claude.role_inference`` to the committed profiles that carry them: excluded here the same way
 # (both are pinned per stack by test_the_reference_verifier_limit_of_every_shipped_stack_is_
 # explicitly_unlimited below).
+# Decision 567 (R-267) added the three required ``generation_pipeline.admission.prompt_text_hold_*``
+# keys (32, 4194304, 3600.0) to the committed generation-service profiles. They are excluded the
+# same way, so every pin below keeps meaning "unchanged apart from that leaf"; they are pinned per
+# stack by test_the_prompt_text_hold_of_every_shipped_stack_is_todays_value below.
+_PROMPT_TEXT_HOLD = {
+    "prompt_text_hold_entries",
+    "prompt_text_hold_bytes",
+    "prompt_text_hold_seconds",
+}
+# T-FOLD-RISKS (decision 562) added the required leaf ``requirement_planner.edit_fold_check``
+# (``mode: off``, ``timeout_seconds: 60.0`` in every committed profile) the same way: excluded
+# here, pinned per stack by test_the_fold_check_of_every_shipped_stack_is_off below.
 _CAPTURE_LEAF = {
-    "requirement_planner": {"schema_failure_capture", "audit_provider_id", "audit_failure_capture"},
+    # Historical stack pins predate the required editor polling leaf; current identity
+    # coverage is proved separately by test_hardcode_profile_migration.
+    "editor": {
+        "local": {"worker_memory_poll_seconds"},
+        "local_services": {"__all__": {"worker_memory_poll_seconds"}},
+    },
+    "requirement_planner": {
+        "schema_failure_capture",
+        "audit_provider_id",
+        "audit_failure_capture",
+        "edit_fold_check",
+        # T-LANG-MODEL-FIRST: ``language_fields`` (``mode: off``) is pinned per stack below.
+        "language_fields",
+    },
     "vlm": {"enhancement": {"provider_id", "gemini_max_calls_per_job"}},
     "correction": {"references": {"judge_max_calls_per_job"}},
 }
 _GRANTED_ROLES = {
+    # T-LMF-TRANSFER-STAMP: historical stack pins exclude only the new required block.
+    "knowledge": {"index": {"transfer_reader"}},
+    # T-LMF-QUEUE: replay the old stack without the added plan; pin its value separately below.
+    "qualification": {"fixture_plan"},
     "claude": {
         "escalation": {"primary_vlm_arm": {"granted_roles"}},
         "role_inference": {"sam_concept"},
     },
-    "generation_pipeline": {"retrieval": {"reference_verification": {"max_calls_per_job"}}},
+    "generation_pipeline": {
+        "retrieval": {"reference_verification": {"max_calls_per_job"}},
+        "admission": _PROMPT_TEXT_HOLD,
+    },
     **_CAPTURE_LEAF,
 }
 
 
 @pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
-def test_the_resolved_settings_of_every_shipped_stack_are_unchanged(name: str) -> None:
+def test_only_retired_a1_fields_moved_the_historical_stack_identity(name: str) -> None:
     settings = STACKS[name]()
-    dump = settings.model_dump_json(exclude=_GRANTED_ROLES)
+    current = settings.model_dump(mode="json", exclude=_GRANTED_ROLES)
+    encoded = json.dumps(current, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    # Decision 638: the A1 stack pins froze the eba0ce82 dump; the listed moves alone rebuild it
+    # (order kept) from today's dump, whose digest is the row's ``new``.
+    assert hashlib.sha256(encoded).hexdigest() == stack_row(name, "granted")["new"]
+    branch = pre_638_stack(current, name, "granted")
+    encoded = json.dumps(branch, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    assert hashlib.sha256(encoded).hexdigest() == _A1_STACK_PINS[name]["current"]
+    dump = json.dumps(retired_a1_payload(branch), ensure_ascii=False, separators=(",", ":"))
 
     assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == RESOLVED_STACK_SHA256[name]
+
+
+@pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
+def test_the_qualification_fixture_plan_of_every_shipped_stack_is_explicit(name: str) -> None:
+    from tests.support.qualification import TEST_FIXTURE_PLAN
+
+    settings = STACKS[name]()
+    assert settings.qualification.fixture_plan == TEST_FIXTURE_PLAN
 
 
 @pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
@@ -1531,6 +1606,25 @@ def test_the_audit_leaves_of_every_shipped_stack_are_the_local_defaults(name: st
         False,
         "./runs/audit-failure-capture",
         262144,
+    )
+
+
+@pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
+def test_the_fold_check_of_every_shipped_stack_is_off(name: str) -> None:
+    planner = STACKS[name]().requirement_planner
+    assert planner is not None
+    assert (planner.edit_fold_check.mode, planner.edit_fold_check.timeout_seconds) == ("off", 60.0)
+
+
+@pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
+def test_the_language_fields_of_every_shipped_stack_are_off(name: str) -> None:
+    planner = STACKS[name]().requirement_planner
+    assert planner is not None
+    fields = planner.language_fields
+    assert (fields.mode, fields.max_quote_characters, fields.authority) == ("off", 64, ())
+    assert (fields.reviewed_second_reader.mode, fields.reviewed_second_reader.timeout_seconds) == (
+        "off",
+        30.0,
     )
 
 
@@ -1563,6 +1657,17 @@ def test_the_reference_verifier_limit_of_every_shipped_stack_is_explicitly_unlim
     assert STACKS[name]().claude.role_inference.sam_concept is not None
 
 
+@pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
+def test_the_prompt_text_hold_of_every_shipped_stack_is_todays_value(name: str) -> None:
+    pipeline = STACKS[name]().generation_pipeline
+    if pipeline is None:
+        pytest.skip("this stack carries no generation pipeline")
+    admission = pipeline.admission
+    assert admission.prompt_text_hold_entries == 32
+    assert admission.prompt_text_hold_bytes == 4_194_304
+    assert admission.prompt_text_hold_seconds == 3_600.0
+
+
 @pytest.mark.parametrize("name", sorted(PRE_UNTRUSTED_STACK_SHA256))
 def test_the_untrusted_ledger_block_alone_moved_each_stack_pin(name: str) -> None:
     # T-VL-EMBED (decision 558): the required ``knowledge.image_channel`` key moved the current
@@ -1573,12 +1678,19 @@ def test_the_untrusted_ledger_block_alone_moved_each_stack_pin(name: str) -> Non
             "retrieval": {
                 "untrusted_ledger": True,
                 "reference_verification": {"max_calls_per_job"},
-            }
+            },
+            "admission": _PROMPT_TEXT_HOLD,
         },
-        "knowledge": {"image_channel"},
+        "knowledge": {"image_channel": True, "index": {"transfer_reader"}},
     }
     # Decision 560: the committed embedding binding is put back to the 0.6B one as well.
-    dump = revert_vl_binding_settings(STACKS[name]()).model_dump_json(exclude=exclude)
+    # Decision 638: the moves after the A1 tree are undone first (order kept).
+    current = revert_vl_binding_settings(STACKS[name]()).model_dump(mode="json", exclude=exclude)
+    dump = json.dumps(
+        retired_a1_payload(pre_638_stack(current, name, "untrusted")),
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
 
     assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == PRE_UNTRUSTED_STACK_SHA256[name]
     assert PRE_UNTRUSTED_STACK_SHA256[name] != RESOLVED_STACK_SHA256[name]

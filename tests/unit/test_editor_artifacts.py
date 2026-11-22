@@ -111,6 +111,8 @@ def _install_fixture(
             policy=DownloadPolicy(enabled=True),
             stale_lock_seconds=3600.0,
             lock_timeout_seconds=30.0,
+            lock_poll_seconds=0.1,
+            max_extracted_bytes=4294967296,
         )
         .ensure(manifest)
         .directory

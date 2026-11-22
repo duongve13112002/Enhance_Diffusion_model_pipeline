@@ -13,6 +13,9 @@ verification:
   protocol: observation_first_v1
   timeout_seconds: 120.0
   independence_scope: trust_all
+  max_response_bytes: 1048576
+  max_prompt_bytes: 294912
+  max_images: 66
 service_profile: knowledge
 scaling:
   max_replicas: 1
@@ -144,12 +147,20 @@ knowledge:
     server_header_enabled: null
   index:
     snapshot_path: ./data/knowledge/index/current.sqlite3
+    transfer_reader:
+      mode: 'off'
+      provider_id: local
+      role: audit
+      require_different_model: false
+      timeout_seconds: 30.0
+      max_calls: 1
+      max_envelope_bytes: 1048576
     build_timeout_seconds: 1800.0
     lexical_backend: sqlite_fts5
     # Indexed text form (N076): canonical_json_v1 is the current whole-payload JSON; semantic_text_v2
     # is the allowlist projection. Changing it needs an index rebuild; a mismatched index is refused.
     text_projection: canonical_json_v1
-    # Lexical form (R3-KB-IMPORT): unicode61_v1 is the legacy single FTS5 column; exact_folded_vi_v1
+    # Lexical form (R3-KB-IMPORT): unicode61_v1 is the legacy single FTS5 column; exact_folded_unicode_v2
     # adds a diacritic-folded column. The BM25 weights name exactly the form's columns.
     lexical_form: unicode61_v1
     lexical_column_weights: {exact: 1.0}

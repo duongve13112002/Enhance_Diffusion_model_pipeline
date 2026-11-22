@@ -18,9 +18,9 @@ import hashlib
 import io
 import unicodedata
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final, Protocol
+from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from PIL import Image, ImageOps
 
@@ -37,7 +37,9 @@ from image_correction.image_headers import (
     require_single_frame_image,
 )
 from image_correction.reference_prompt_compiler import prompt_image_indexes
-from image_correction.word_boundaries import contains_whole, fold_text
+
+if TYPE_CHECKING:
+    from image_correction.merged_vlm_contract import IdentityReading
 
 # Protocol-bound wire tokens of the synthetic user-reference record and the job-record documents.
 USER_REFERENCE_ROLE: Final = "user_reference"
@@ -95,9 +97,9 @@ def user_reference_subject(label: str | None) -> tuple[str, bool]:
 
     if label is None:
         return NEUTRAL_SUBJECT, False
-    collapsed = " ".join(unicodedata.normalize("NFC", label).split())
+    collapsed = unicodedata.normalize("NFC", label)
     if (
-        collapsed
+        collapsed.strip()
         and len(collapsed) <= _SUBJECT_LIMIT
         and not prompt_image_indexes(collapsed)
         and generation_subject_is_safe(collapsed)
@@ -321,47 +323,21 @@ def canvas_document(record: GenerationReferenceRecord, original: bytes) -> dict[
     }
 
 
-def landmark_mentioned(prompt: str, names: Sequence[str]) -> tuple[str, ...]:
-    """The configured landmark names the prompt contains, matched on NFC case-folded text with
-    word boundaries (a script written without word spaces matches on its characters)."""
-
-    text = fold_text(prompt)
-    return tuple(name for name in names if contains_whole(text, fold_text(name)))
-
-
-def landmark_named(
-    prompt: str, names: Sequence[str], denied: Sequence[str] | None = ()
-) -> tuple[str, ...]:
-    """The landmark names the prompt NAMES: mentioned, and not inside a text the prompt denies
-    (``denied``: the original ledger's negative scope; the same word-bounded match). ``None``
-    means the negative scope is unproven, so a mentioned landmark is not counted as named."""
-
-    mentioned = landmark_mentioned(prompt, names)
-    if denied is None:
-        return ()
-    folded = [fold_text(text) for text in denied]
-    return tuple(
-        name
-        for name in mentioned
-        if not any(contains_whole(text, fold_text(name)) for text in folded)
-    )
-
-
 def place_label_document(
     prompt: str,
     records: Sequence[GenerationReferenceRecord],
     settings: GenerationPlaceIdentitySettings | None,
-    denied: Sequence[str] | None = (),
+    readings: Mapping[str, IdentityReading] | None = None,
+    *,
+    reading_complete: bool = False,
 ) -> dict[str, Any] | None:
     """The place-identity annotation of a job (decision 351), else ``None``.
 
-    With mode ``label`` and at least one reference whose frozen role is a configured place role
-    (or whose concept kind is a configured place or landmark kind): the place is judged only
-    ``consistent_with`` the reference and the job carries the label ``place_identity_unverified``,
-    unless the prompt names a configured distinctive landmark outside its denied texts, or a
-    place reference's concept kind is a configured landmark kind (the reference itself names a
-    distinctive place). Then the place is named, not inferred, and no label is added. The
-    annotation never changes a verdict."""
+    Configured roles and concept kinds identify references requiring an annotation. Only
+    complete, bound model statements that affirm a named place suppress its unverified label.
+    Reference metadata never supplies the user's identity reading. Missing statements remain
+    unverified; the generation pipeline propagates that state to review.
+    """
 
     if settings is None or settings.mode != "label":
         return None
@@ -376,16 +352,35 @@ def place_label_document(
     ]
     if not places:
         return None
-    mentioned = landmark_mentioned(prompt, settings.landmark_names)
-    named = landmark_named(prompt, settings.landmark_names, denied)
-    by_kind = any(item.concept_kind in landmark_kinds for item in places)
+    frame = unicodedata.normalize("NFC", prompt)
+    bound = readings or {}
+    statements = [[bound[key] for key in item.requirement_ids if key in bound] for item in places]
+    complete = reading_complete and all(
+        len(group) == len(item.requirement_ids) and bool(group)
+        for item, group in zip(places, statements, strict=True)
+    )
+    named = [
+        bool(group)
+        and all(
+            reading.kind == "place"
+            and reading.named
+            and reading.polarity == "affirmed"
+            and bool(reading.quote)
+            and unicodedata.normalize("NFC", reading.quote) in frame
+            for reading in group
+        )
+        for group in statements
+    ]
     return {
         "schema": PLACE_IDENTITY_SCHEMA,
         "status": PLACE_CONSISTENT_WITH,
-        "label": None if named or by_kind else LABEL_PLACE_IDENTITY_UNVERIFIED,
-        "landmarks_named": len(named),
-        "landmarks_denied": len(mentioned) - len(named),
-        "named_by": "prompt" if named else ("reference_kind" if by_kind else None),
+        "label": None if complete and all(named) else LABEL_PLACE_IDENTITY_UNVERIFIED,
+        "landmarks_named": sum(named),
+        "landmarks_denied": sum(
+            any(reading.polarity == "negated" for reading in group) for group in statements
+        ),
+        "named_by": "model" if complete and all(named) else None,
+        "reading_status": "read" if complete else "unverified",
         "reference_asset_ids": [item.reference_asset_id for item in places],
     }
 
@@ -402,8 +397,6 @@ __all__ = [
     "RequestImageError",
     "canvas_document",
     "is_user_reference",
-    "landmark_mentioned",
-    "landmark_named",
     "place_label_document",
     "prepare_edit_source",
     "select_canvas",

@@ -3,8 +3,8 @@
 The step replaces the planner call of the ``plan`` stage and the enhancer's rewrite call. It owns:
 
 * the call, through ``MergedVlmService`` (the plan is bound by the planner's own authority);
-* the application of the concept verdicts to the retrieved bundle (``apply_concepts_to_bundle``,
-  the M2 survival rule), after retrieval and before the image verification;
+* fail-closed reference handling when intent is unavailable or independent image verification
+  is disabled; the merged call never claims to have judged a later, unseen catalogue;
 * the in-process observation of the stage (status, closed failure, attempts, seconds) for the job
   record. Nothing here is a ledger or a verdict by itself.
 
@@ -19,14 +19,21 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from image_correction.generation_references import GenerationReferenceBundle
-from image_correction.merged_concept_source import RetrievalSummary, RetrievedConcepts
+from image_correction.image_references import EnhancerImageReference
+from image_correction.merged_concept_source import (
+    RetrievalSummary,
+    positive_requirement_ids,
+)
 from image_correction.merged_reference_leak import REFERENCE_TEXT_LEAK, carries_reference_text
 from image_correction.merged_vlm_contract import RetrievedConcept
 from image_correction.merged_vlm_equivalence import CandidateCheck
-from image_correction.merged_vlm_references import MergedCallResult, apply_concepts_to_bundle
+from image_correction.merged_vlm_references import (
+    ConceptBinding,
+    MergedCallResult,
+    apply_concepts_to_bundle,
+)
 from image_correction.merged_vlm_service import (
     MERGED_VLM_UNAVAILABLE,
-    MergedConceptSource,
     MergedStep,
     MergedStepOutcome,
     MergedTarget,
@@ -71,6 +78,12 @@ class MergedGenerationPlan:
 
         prompt = self.outcome.prompt
         return None if prompt is None or self.leaks_reference_text(prompt) else prompt
+
+    @property
+    def candidate_image_references(self) -> tuple[EnhancerImageReference, ...]:
+        """The image numbers the model states its candidate prompt names (checked later)."""
+
+        return self.outcome.image_references
 
     @property
     def fallback_reason(self) -> str:
@@ -126,7 +139,6 @@ class MergedGenerationStep:
         self,
         *,
         service: MergedVlmService,
-        concepts: MergedConceptSource,
         candidate_check: CandidateCheck,
         leak_min_span_bytes: int,
     ) -> None:
@@ -137,7 +149,6 @@ class MergedGenerationStep:
         if type(leak_min_span_bytes) is not int or leak_min_span_bytes < 1:
             raise ValueError("leak_min_span_bytes must be a positive integer")
         self._service = service
-        self._concepts = concepts
         self._candidate_check = candidate_check
         self._leak_min_span_bytes = leak_min_span_bytes
 
@@ -164,8 +175,9 @@ class MergedGenerationStep:
         ``escalation_job_id`` the job whose caps and failure window every Claude role shares.
         """
 
-        found = await self._concepts.concepts(original=original, job_id=job_id)
-        retrieved = tuple(found)
+        # Intent precedes retrieval. The pipeline's later reference stage executes the
+        # model-derived ENTITY keywords; raw prompt scoring cannot restrict this reading.
+        retrieved: tuple[RetrievedConcept, ...] = ()
         outcome = await self._service.run(
             MergedStep(
                 mode="generate",
@@ -185,8 +197,8 @@ class MergedGenerationStep:
             concepts=retrieved,
             descriptor=self._service.authoring_descriptor(outcome.call),
             leak_min_span_bytes=self._leak_min_span_bytes,
-            retrieval=found.retrieval if isinstance(found, RetrievedConcepts) else None,
-            concepts_unbound=isinstance(found, RetrievedConcepts) and found.identity_unbound,
+            retrieval=None,
+            concepts_unbound=False,
         )
 
     def apply(
@@ -195,19 +207,28 @@ class MergedGenerationStep:
         bundle: GenerationReferenceBundle,
         route_a: Sequence[RouteAPick] | None = None,
     ) -> GenerationReferenceBundle:
-        """Drop the references whose concept is not kept; a failed call drops every one.
+        """Withhold unjudged references; a failed intent call drops every one.
 
         ``route_a`` are the experimental route-A picks (R3-ROUTE-A-W2), bound as explicit rows;
-        None keeps the merged survival rule exactly.
+        A pick is bound only when the ledger's checked
+        record proves its requirement positive (``proven_positive_requirements``); an unproven
+        pick is not bound, so its references fall to the merged rule and, with no merged verdict,
+        are dropped (fail-closed: no model said the prompt asks for it).
         """
 
-        inputs = self._concepts.generation_inputs(bundle=bundle, concepts=plan.concepts)
+        ledger = plan.outcome.ledger
+        if plan.concepts:
+            raise ValueError("pre-intent concept retrieval is retired")
+        proven = positive_requirement_ids(ledger)
+        bound_picks = (
+            None if route_a is None else [pick for pick in route_a if pick.requirement_id in proven]
+        )
         return apply_concepts_to_bundle(
             bundle,
             plan.outcome.call,
-            rule_net=inputs.rule_net,
-            binding=inputs.binding,
-            route_a=route_a,
+            rule_net={},
+            binding=ConceptBinding({}),
+            route_a=bound_picks or None,
         )
 
 

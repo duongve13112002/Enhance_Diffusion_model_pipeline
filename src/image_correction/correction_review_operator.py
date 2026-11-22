@@ -17,7 +17,7 @@ from __future__ import annotations
 import hashlib
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Self, cast
@@ -52,6 +52,10 @@ from image_correction.audit_receipt import (
     verify_audit_receipt,
 )
 from image_correction.audit_service import QwenAuditExecutionReceipt
+from image_correction.auto_reference_negation_judge import (
+    NegationJudgeCallable,
+    run_reviewed_second_reader,
+)
 from image_correction.automatic_placement import (
     AutomaticPlacementError,
     active_placement_route,
@@ -115,6 +119,7 @@ from image_correction.correction_runtime import (
     DurableCorrectionRuntime,
     correction_request_sha256,
 )
+from image_correction.count_reading_carrier import carrier_from_ledger
 from image_correction.count_removal import (
     CountRemovalError,
     CountRemovalTask,
@@ -132,7 +137,13 @@ from image_correction.count_source import (
     run_count_sources,
     stored_records,
 )
-from image_correction.count_source_counter import SourceCounter, SourceImage, run_counter_sources
+from image_correction.count_source_counter import (
+    SourceCounter,
+    SourceImage,
+    run_counter_sources,
+    sam_concept_client,
+    source_concept_basis,
+)
 from image_correction.deterministic_composite import (
     CANDIDATE_ROUTE_UNSUPPORTED,
     EDITOR_PLACED_ROUTE_MASK_BOUND,
@@ -148,7 +159,9 @@ from image_correction.evaluation_replay import (
 )
 from image_correction.image_headers import read_encoded_image_header, require_single_frame_image
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
+from image_correction.language_fields import CountReading
 from image_correction.masking import combine_masks, intersect_masks, validate_mask_png
+from image_correction.reader_judges import bound_reader_request_policy
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_bundles import _digest as reference_bundle_digest
 from image_correction.reference_pipeline import BoundReferenceContext, ReferencePipelineError
@@ -172,9 +185,11 @@ from image_correction.reviewed_authorizations import (
     runtime_config_sha256,
 )
 from image_correction.reviewed_ledger import (
+    ReviewedAuthority,
     ReviewedLedgerError,
     ReviewedLedgerProposal,
     construct_reviewed_ledger,
+    relation_reader_authority,
     request_prompt_envelopes,
     require_affirmative_relation_group,
     require_qwen_failure_proof,
@@ -193,10 +208,12 @@ from image_correction.reviewed_plan_lineage import (
     decode_lineage,
     encode_lineage,
     lineage_sha256,
+    reviewed_authority_from_lineage,
     semantic_content_sha256,
 )
 from image_correction.safe_artifact_io import read_at_most
 from image_correction.sam3_contracts import SamCandidate, SamProvenance
+from image_correction.sam_count_route import SamConceptRecord, concepts_for
 from image_correction.support_assembly import (
     CandidateApproval,
     ReferenceImageEvidence,
@@ -300,8 +317,18 @@ def _relative_count_sources(
     source_image: SourceImage | None = None,
     allow_cloud: bool = False,
     original_prompt_sha256: str | None = None,
+    tags: tuple[str, ...],
+    readings: Mapping[str, CountReading],
 ) -> tuple[CountSourceRecord, ...]:
     """Decisions 304, 317(3) method B: the source count of each relative COUNT.
+
+    ``readings`` are the ledger's carried checked counts: a COUNT is relative when its reading
+    states a change, never from the words of its text.
+
+    ``tags`` are the planner's language tags of the claim (the ledger's carried tags, never read
+    from text): the SAM counter asks SAM only the English concept of the claim, by the conversion
+    the ``sam`` route uses (``concepts_for``; verbatim for exactly English, else one counted model
+    call), and a claim with no accepted concept is a ``concept_refused`` record (G2i, G2j).
 
     The configured counter reads it: SAM (one batched request), or the vlm, claude or gemini
     counter (one single-image call per target, ``count_source_counter``; the gemini counter is
@@ -311,7 +338,7 @@ def _relative_count_sources(
     form stays unverifiable).
     """
 
-    targets = plan_relative_targets(plan)
+    targets = plan_relative_targets(plan, readings)
     if not targets:
         return ()
     resolved = composition.resolved
@@ -345,6 +372,37 @@ def _relative_count_sources(
     if sam_counter is None:
         # Unreachable: method B with the SAM source counter requires the sam block (R-256).
         raise OperatorReviewError("count_verification.sam is not configured")
+    basis = source_concept_basis(settings)
+    if basis is None or sam_counter.concept_timeout_seconds is None:
+        # No identifiable translator: nothing is asked, the form stays unverifiable.
+        return ()
+    claim = basis.languages(tags)
+    concept_owner = (
+        "count-source-concept."
+        + hashlib.sha256(f"{job.job_id}\0{plan_sha256}".encode()).hexdigest()[:40]
+    )
+    concept_timeout = float(sam_counter.concept_timeout_seconds)
+    translator = str(basis.translator_sha256)
+
+    def translator_client() -> Any:
+        # Built on entry, so a translator that cannot start fails its concepts (never the grant).
+        return sam_concept_client(resolved)()
+
+    def convert(
+        keys: Iterable[tuple[str, frozenset[str]]],
+    ) -> Mapping[tuple[str, frozenset[str]], SamConceptRecord]:
+        return concepts_for(
+            keys,
+            job_id=job.job_id,
+            concept_client=translator_client,
+            vlm_identity_sha256=translator,
+            owner_run_id=concept_owner,
+            timeout_seconds=concept_timeout,
+            verbatim_languages=frozenset(sam_counter.verbatim_languages),
+            allow_cloud=allow_cloud,
+            original_prompt_sha256=original_prompt_sha256,
+        )
+
     try:
         expected: SamProvenance | None = _preview_sam_provenance(
             settings.require_segmentation(), correction.support_preview
@@ -367,6 +425,9 @@ def _relative_count_sources(
         max_plural_candidates=sam_counter.max_count,
         timeout_seconds=sam_counter.timeout_seconds,
         deadline_monotonic=time.monotonic() + remaining,
+        languages=claim,
+        basis=basis,
+        convert=convert,
         prior=prior,
     )
 
@@ -492,6 +553,7 @@ def preview_reviewed_support(
         else None,
         max_image_pixels=correction.service.max_image_pixels,
         sam_timeout_seconds=correction.service.support_timeout_seconds,
+        sam_max_candidates=correction.service.sam_max_candidates,
         deadline_monotonic=time.monotonic()
         + min(
             correction.service.support_timeout_seconds,
@@ -616,6 +678,7 @@ def check_plan_region(
             ),
             max_image_pixels=correction.service.max_image_pixels,
             sam_timeout_seconds=correction.service.support_timeout_seconds,
+            sam_max_candidates=correction.service.sam_max_candidates,
             deadline_monotonic=min(
                 float("inf") if deadline_monotonic is None else deadline_monotonic,
                 time.monotonic() + correction.service.support_timeout_seconds,
@@ -747,6 +810,9 @@ class _SupportDecisionFile(_OperatorFileModel):
     def require_plural_region_ownership(self) -> Self:
         if any(key != value.region_id for key, value in self.plural_candidates.items()):
             raise ValueError("plural approval region binding is invalid")
+        if any(item.second_reader_ledger_sha256 is not None for item in self.relation_envelopes):
+            # The verdict is the application's own record, never a person's claim.
+            raise ValueError("a relation approval cannot carry a second reader verdict")
         return self
 
 
@@ -849,11 +915,60 @@ class OperatorReviewDecisionFile(_OperatorFileModel):
         )
 
 
+def _stored_reviewed_authority(
+    composition: CorrectionProductionComposition, job_id: str
+) -> ReviewedAuthority | None:
+    """The authority a stored reviewed child recorded; None for a job with no ledger review."""
+
+    record = _lineage_record(composition, job_id)
+    if record is None:
+        return None
+    lineage = decode_lineage(composition.runtime.store.read_artifact(record.artifact_id))
+    return reviewed_authority_from_lineage(lineage.ledger_review)
+
+
+def _live_reader_stamp(
+    composition: CorrectionProductionComposition,
+    planner: object,
+    bundle: CorrectionReviewBundle,
+    request: CorrectionRequest | CorrectionRequestV06,
+    stored: ReviewedAuthority | None,
+    *,
+    job_id: str,
+    second_reader: NegationJudgeCallable | None,
+) -> str | None:
+    """The ledger digest the configured second reader affirmed for a planner-made ledger.
+
+    A reviewed child already carries its lineage's authority, so no call is made for it. For a
+    planner-made ledger the profile's reader (``reviewed_second_reader``) is asked once; a
+    reader that is configured but missing or does not affirm every wanted requirement refuses
+    (``require_reviewed_second_reader``), and a profile with no reader returns None (the gate
+    then keeps every segment removal-only).
+    """
+
+    if stored is not None:
+        return None
+    try:
+        original, _ = request_prompt_envelopes(request)
+    except ValueError as error:
+        raise OperatorReviewError("relation envelope refused: prompt evidence invalid") from error
+    affirmed = require_reviewed_second_reader(
+        planner,
+        bundle.ledger,
+        request_text=original.raw_content,
+        parent_job_id=job_id,
+        second_reader=second_reader if second_reader is not None else composition.second_reader,
+        request_allow_cloud=request.policy.allow_cloud is True,
+    )
+    return bundle.ledger.sha256 if affirmed else None
+
+
 def _require_affirmative_relation_groups(
     bundle: CorrectionReviewBundle,
     request: CorrectionRequest | CorrectionRequestV06,
     planner: object,
     selections: tuple[RelationEnvelopeSelection, ...],
+    authority: ReviewedAuthority | None,
 ) -> None:
     """Repeat the mechanical negative gates at this authority boundary (N055 gate 2)."""
     from image_correction.config import RequirementPlannerSettings
@@ -871,6 +986,7 @@ def _require_affirmative_relation_groups(
                 selection.group_requirement_ids(),
                 original=original,
                 settings=planner,
+                authority=authority,
             )
     except ReviewedLedgerError as error:
         raise OperatorReviewError(f"relation envelope refused: {error}") from error
@@ -975,12 +1091,15 @@ def propose_relation_envelope(
     packet: RelationEnvelopeProposalRequestFile,
     *,
     evaluated_at: datetime,
+    second_reader: NegationJudgeCallable | None = None,
 ) -> RelationEnvelopeProposal:
     """Recompute the hull, exclusions and overlaps from frozen evidence; no SAM call.
 
     Every mechanical gate that approval later repeats runs here too, so a refused
     proposal never reaches a reviewer as approvable. The job, store and ETag are not
-    changed, and the report is review material only.
+    changed, and the report is review material only. On a planner-made ledger the negative
+    gate needs the configured second reader (one call; ``second_reader`` or the
+    composition's); nothing is stamped here.
     """
     resolved = composition.resolved
     if not isinstance(resolved, ResolvedRuntimeSettings) or resolved.settings.correction is None:
@@ -1030,8 +1149,22 @@ def propose_relation_envelope(
     ):
         raise OperatorReviewError("relation proposal differs from the durable request")
     settings = resolved.settings
+    stored_authority = _stored_reviewed_authority(composition, packet.job_id)
+    proposal_stamp = _live_reader_stamp(
+        composition,
+        settings.requirement_planner,
+        bundle,
+        request,
+        stored_authority,
+        job_id=packet.job_id,
+        second_reader=second_reader,
+    )
     _require_affirmative_relation_groups(
-        bundle, request, settings.requirement_planner, (packet.selection,)
+        bundle,
+        request,
+        settings.requirement_planner,
+        (packet.selection,),
+        relation_reader_authority(bundle.ledger, stored_authority, (proposal_stamp,)),
     )
     # Same planner identity derivation as the support preview; the replay is local
     # review data and is never stored or registered.
@@ -1077,6 +1210,7 @@ def propose_relation_envelope(
         ),
         max_image_pixels=correction.service.max_image_pixels,
         sam_timeout_seconds=correction.service.support_timeout_seconds,
+        sam_max_candidates=correction.service.sam_max_candidates,
         deadline_monotonic=None,
         support_preview_settings=correction.support_preview,
         object_fit_settings=correction.object_fit,
@@ -1500,8 +1634,36 @@ def register_human_reviewed_plan(
     ):
         # F2 (decision 295): a counted removal is bound only by the automatic VLM selection.
         raise OperatorReviewError("counted removal selection is automatic only")
+    stored_authority = _stored_reviewed_authority(composition, decision.job_id)
+    if evidence.relation_envelopes:
+        # The application asks the configured second reader and records its verdict on every
+        # approval, bound to this ledger; a person's file never carries one.
+        stamp = _live_reader_stamp(
+            composition,
+            settings.requirement_planner,
+            bundle,
+            request,
+            stored_authority,
+            job_id=decision.job_id,
+            second_reader=None,
+        )
+        evidence = replace(
+            evidence,
+            relation_envelopes=tuple(
+                item.model_copy(update={"second_reader_ledger_sha256": stamp})
+                for item in evidence.relation_envelopes
+            ),
+        )
     _require_affirmative_relation_groups(
-        bundle, request, settings.requirement_planner, evidence.relation_envelopes
+        bundle,
+        request,
+        settings.requirement_planner,
+        evidence.relation_envelopes,
+        relation_reader_authority(
+            bundle.ledger,
+            stored_authority,
+            tuple(item.second_reader_ledger_sha256 for item in evidence.relation_envelopes),
+        ),
     )
     provenance = ReviewedPlanProvenance(
         replay_id=decision.authorization_id,
@@ -1547,6 +1709,7 @@ def register_human_reviewed_plan(
         max_image_pixels=correction.service.max_image_pixels,
         editor_seed=decision.editor_seed,
         sam_timeout_seconds=support_timeout,
+        sam_max_candidates=correction.service.sam_max_candidates,
         deadline_monotonic=None,
         support_preview_settings=correction.support_preview,
         object_fit_settings=correction.object_fit,
@@ -1687,7 +1850,17 @@ def _count_selection_approval(
         raise AutomaticRefusal("G30", AUTOMATIC_SAM_REVIEW_REQUIRED)
     candidates = results[0].candidates
     try:
-        task = removal_task(plan, region_id, candidates, width=width, height=height)
+        # A ledger that carries the checked fields states the removal count; one that does not
+        # has no reading, so the removal count is untyped (nothing is read from the words).
+        carried = carrier_from_ledger(ledger)
+        task = removal_task(
+            plan,
+            region_id,
+            candidates,
+            width=width,
+            height=height,
+            readings=carried.by_requirement() if carried.present else None,
+        )
         outcome, evidence_sha256 = selector(task, ledger, deadline_seconds)
         if outcome.refusal is not None:
             raise _count_refusal(outcome.refusal)
@@ -2032,6 +2205,9 @@ def register_automatic_plan(
                 height=request.source_size.height,
                 min_overlap=correction.support_preview.same_instance_min_overlap,
             )
+    # T-LANG-MODEL-FIRST G2d: the ledger's checked count readings and language tags travel in the
+    # evidence (bound by a digest), never in the plan, so a later stage needs no ledger.
+    carried = carrier_from_ledger(bundle.ledger)
     count_sources: tuple[CountSourceRecord, ...] = ()
     if (
         not resumed
@@ -2066,6 +2242,8 @@ def register_automatic_plan(
             ),
             allow_cloud=request.policy.allow_cloud is True,
             original_prompt_sha256=bundle.original_prompt_sha256,
+            tags=carried.languages,
+            readings=carried.by_requirement(),
         )
     approved_global: frozenset[str] = frozenset()
     if not resumed and any(item.kind is RegionKind.GLOBAL for item in plan_regions):
@@ -2120,6 +2298,9 @@ def register_automatic_plan(
         reference_images={},
         relation_envelopes=(),
         count_sources=count_sources,
+        count_readings=carried.readings,
+        count_languages=carried.languages,
+        count_readings_sha256=carried.digest(),
     )
     authorization_ids: list[str] = []
     service_ids: list[str] = []
@@ -2187,12 +2368,57 @@ def register_automatic_plan(
     )
 
 
+def require_reviewed_second_reader(
+    planner: object,
+    ledger: RequirementLedger,
+    *,
+    request_text: str,
+    parent_job_id: str,
+    second_reader: NegationJudgeCallable | None,
+    request_allow_cloud: bool,
+) -> bool:
+    """Refuse a reviewed child whose wanted requirements no second reader affirmed.
+
+    ``request_allow_cloud`` is the request's own cloud permission: ``False`` withdraws a cloud
+    reader for this call (it can never grant what the profile forbids).
+
+    T-LANG-MODEL-FIRST: under ``language_fields.mode: required`` with
+    ``reviewed_second_reader.mode: judge`` the operator's reviewed typing is one reader and the
+    configured judge is the other. One call inside the operator path, bounded by the profile's
+    ``timeout_seconds``; no judge, or anything but a full affirmation, refuses before a write.
+    Returns whether the judge ran and affirmed (False when the profile asks for no second reader,
+    so the child keeps removal-only authority).
+    """
+
+    from image_correction.config import RequirementPlannerSettings
+
+    if not isinstance(planner, RequirementPlannerSettings):
+        raise OperatorReviewError("current requirement planner is unavailable")
+    fields = planner.language_fields
+    if fields.mode != "required" or fields.reviewed_second_reader.mode != "judge":
+        return False
+    if second_reader is None:
+        raise OperatorReviewError("reviewed_second_reader_unavailable")
+    with bound_reader_request_policy(request_allow_cloud):
+        affirmed = run_reviewed_second_reader(
+            second_reader,
+            ledger=ledger,
+            request_text=request_text,
+            timeout_seconds=fields.reviewed_second_reader.timeout_seconds,
+            owner_run_id=f"{parent_job_id}.reviewed-second-reader"[:256],
+        )
+    if not affirmed:
+        raise OperatorReviewError("reviewed_second_reader_not_affirmed")
+    return True
+
+
 def fork_reviewed_child(
     composition: CorrectionProductionComposition,
     packet: ReviewedForkPacketFile | PlacementAcceptancePacket,
     *,
     evaluated_at: datetime,
     reviewer_id: str | None = None,
+    second_reader: NegationJudgeCallable | None = None,
 ) -> ReviewedForkResult | PlacementDecisionResult:
     """Create one reviewed child job from re-verified parent evidence (create-only).
 
@@ -2268,6 +2494,7 @@ def fork_reviewed_child(
     )
     ledger = parent.ledger
     ledger_review = None
+    authority = None
     if packet.reviewed_ledger is not None:
         try:
             require_qwen_failure_proof(
@@ -2305,6 +2532,23 @@ def fork_reviewed_child(
             raise OperatorReviewError("ledger_proposal_invalid") from error
     if ledger is None:
         raise OperatorReviewError("ledger_replacement_required")
+    if ledger_review is not None:
+        affirmed = require_reviewed_second_reader(
+            planner,
+            ledger,
+            request_text=original.raw_content,
+            parent_job_id=packet.parent_job_id,
+            second_reader=second_reader if second_reader is not None else composition.second_reader,
+            request_allow_cloud=parent.assets.request.policy.allow_cloud is True,
+        )
+        required = planner.language_fields.mode == "required"
+        ledger_review = ledger_review.model_copy(
+            update={
+                "authority_basis": "fields_v1" if required else None,
+                "second_reader_affirmed": affirmed and required,
+            }
+        )
+        authority = reviewed_authority_from_lineage(ledger_review)
     if packet.plan_source is ReviewedPlanSource.QWEN_LIVE_PARENT and (
         not same_stored_identity(packet.planner_provider_id, LOCAL_PLANNER_PROVIDER_ID)
         or packet.planner_model_id != configured_planner_identity(resolved)[1]
@@ -2334,11 +2578,14 @@ def fork_reviewed_child(
         raise OperatorReviewError("reference bundle is bound to another requirement ledger")
     child_request = _child_request(parent, packet, reference_bundle, resolved=resolved)
     try:
+        from image_correction.requirement_runtime import configured_store_transfer_policy
+
         destination = DurableCorrectionRuntime.bind_references(
             child_request,
             reference_bundle,
             cloud_editor=settings.editor.route_uses_cloud_boundary(packet.service_id),
             evaluated_at=evaluated_at,
+            transfer_reader_policy=configured_store_transfer_policy(resolved, index=False),
         )
     except (CorrectionRuntimeError, ReferencePipelineError) as error:
         raise OperatorReviewError(
@@ -2363,7 +2610,9 @@ def fork_reviewed_child(
     )
     if ledger_review is not None:
         try:
-            require_reviewed_negative_operations(ledger, plan, original=original, settings=planner)
+            require_reviewed_negative_operations(
+                ledger, plan, original=original, settings=planner, authority=authority
+            )
         except ReviewedLedgerError as error:
             raise OperatorReviewError(str(error)) from error
     try:
@@ -2822,11 +3071,17 @@ def _verify_child_lineage(
             )
         except (TypeError, ValueError) as error:
             raise OperatorReviewError("ledger_reverification_failed") from error
-        if computed != bundle.ledger or computed.sha256 != review.child_ledger_sha256:
+        legacy = review.authority_basis is None
+        stored = computed.model_copy(update={"language_fields": None}) if legacy else computed
+        if stored != bundle.ledger or stored.sha256 != review.child_ledger_sha256:
             raise OperatorReviewError("ledger_lineage_binding_mismatch")
         try:
             require_reviewed_negative_operations(
-                computed, bundle.audit_plan, original=original, settings=planner
+                computed,
+                bundle.audit_plan,
+                original=original,
+                settings=planner,
+                authority=reviewed_authority_from_lineage(review),
             )
         except ReviewedLedgerError as error:
             raise OperatorReviewError(str(error)) from error

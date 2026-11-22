@@ -10,6 +10,42 @@
 # profiles").
 schema_version: '0.5'
 profile: sdxl_editor_service_example
+qualification:
+  vram_return_tolerance_mib: 64
+  empty_mask_max_mae: 12.0
+  outside_mask_max_mae: 12.0
+  edit_region_min_mae: 0.5
+  fixture_plan:
+    max_concurrent_rounds: 8
+    minimum_fraction_floor: 0.5
+    minimum_ab_margin_floor: 0.2
+    partial_margin_divisor: 4
+    overflow_reference_side: 16
+    geometry_probe_multiples: [[1, 1], [1, 2]]
+    non_multiple_probe_shortfall_pixels: 1
+    uniform_probe_fill: [128, 128, 128]
+    cap_probe_fill: [96, 128, 160]
+    invalid_geometry_divisor: 2
+    reference_case_id: images-edit-reference-case
+    allowed_transfers: [color, lighting, material]
+    do_not_transfer: [identity, new objects, source layout]
+    preservation_text: Keep every part of the source outside the edited area unchanged.
+    subject: reference object
+    role_description: An operator reference image that supplies appearance cues.
+    region_description: The area the operator prompt edits.
+    reference_variants:
+      - label: mirror
+        transpose: FLIP_LEFT_RIGHT
+        role_description: Test-owned mirror derivation of the source supplies cues.
+        subject: mirror source derivation
+      - label: flip
+        transpose: FLIP_TOP_BOTTOM
+        role_description: Test-owned flip derivation of the source supplies cues.
+        subject: flip source derivation
+      - label: rotate
+        transpose: ROTATE_180
+        role_description: Test-owned rotate derivation of the source supplies cues.
+        subject: rotate source derivation
 verification:
   provider_id: local
   attesting_providers: [local]
@@ -17,6 +53,9 @@ verification:
   protocol: observation_first_v1
   timeout_seconds: 120.0
   independence_scope: trust_all
+  max_response_bytes: 1048576
+  max_prompt_bytes: 294912
+  max_images: 66
 service_profile: editor
 scaling:
   max_replicas: 1
@@ -49,11 +88,15 @@ model_setup:
   hf_token_file: ./.secrets/huggingface.token
   bootstrap_stale_lock_seconds: 3600.0
   bootstrap_lock_timeout_seconds: 30.0
+  bootstrap_lock_poll_seconds: 0.1
+  bootstrap_max_extracted_bytes: 4294967296
+  release_download_timeout_seconds: 600.0
 editor:
   openai_images: null
   # R2 WP12-A2: per-route Images Edit bindings (none in this profile).
   openai_images_routes: {}
   gemini:
+    reference_manifest_required: false
     enabled: false
     trust_env: false
     model: gemini-3.1-flash-lite-image
@@ -70,6 +113,7 @@ editor:
     request_timeout_seconds: 180.0
     transport_retries: 0
   local:
+    reference_manifest_required: false
     backend: sdxl_inpainting
     model_package_id: null
     model_family: null
@@ -139,12 +183,14 @@ editor:
     # none, so the pipeline keeps zero negative embeddings; off in every profile.
     negative_prompt: null
     max_queue_depth: 16
+    concurrency_mode: micro_batch
     max_batch_size: 2
     max_concurrent_requests: 2
     # R2 WP12-B1: served HTTP arrival gaps measured 0-46 ms (15.6 ms Windows clock tick); 10 ms batched 1 of 6 rounds.
     batch_window_milliseconds: 100
     request_deadline_seconds: 300.0
     worker_startup_timeout_seconds: 180.0
+    worker_memory_poll_seconds: 0.2
     worker_shutdown_seconds: 5.0
     worker_kill_seconds: 5.0
     worker_max_frame_bytes: 134217728
@@ -195,6 +241,7 @@ editor:
       concurrency_evidence_sha256: 1056a4d62b2e554f36483ace6a9f08c91fe1f8b083a7e889429c29c6f496157a
   local_services:
     sdxl:
+      reference_manifest_required: false
       backend: sdxl_inpainting
       model_package_id: null
       model_family: null
@@ -264,12 +311,14 @@ editor:
       # none, so the pipeline keeps zero negative embeddings; off in every profile.
       negative_prompt: null
       max_queue_depth: 16
+      concurrency_mode: micro_batch
       max_batch_size: 2
       max_concurrent_requests: 2
       # R2 WP12-B1: served HTTP arrival gaps measured 0-46 ms (15.6 ms Windows clock tick); 10 ms batched 1 of 6 rounds.
       batch_window_milliseconds: 100
       request_deadline_seconds: 300.0
       worker_startup_timeout_seconds: 180.0
+      worker_memory_poll_seconds: 0.2
       worker_shutdown_seconds: 5.0
       worker_kill_seconds: 5.0
       worker_max_frame_bytes: 134217728
@@ -319,6 +368,7 @@ editor:
         concurrency_evidence_sha256: 1056a4d62b2e554f36483ace6a9f08c91fe1f8b083a7e889429c29c6f496157a
   services:
     sdxl:
+      verify_with_diagnostic_support: false
       protocol: project_editor_v1
       backend: sdxl_inpainting
       model_id: sdxl-inpaint-0.1

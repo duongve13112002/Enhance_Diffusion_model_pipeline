@@ -75,8 +75,6 @@ def build(prompt: str, items: list[Item], flagged: tuple[str, ...] = ()) -> Requ
     }
     result = ledger_from_planner_payload(
         edit_instruction=False,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.5,
         original=build_prompt_envelope(
             prompt_id="original_prompt",
             role=PromptRole.ORIGINAL,
@@ -88,7 +86,7 @@ def build(prompt: str, items: list[Item], flagged: tuple[str, ...] = ()) -> Requ
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
-        max_atomic_excerpt_units=4,
+        order_verdicts=None,
     )
     assert result.status is LedgerStatus.COMPLETE
     return result

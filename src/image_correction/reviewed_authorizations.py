@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, Never, Self, get_type
 from weakref import WeakKeyDictionary
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
+from image_correction.references import StoreReaderPolicy
 from image_correction.vlm_provider_ids import same_stored_identity
 from image_correction.vlm_selection import configured_planner_identity
 from image_correction.wait_limits import bounded_offset
@@ -82,6 +83,7 @@ from image_correction.correction_jobs import (
     correction_request_digest,
 )
 from image_correction.correction_pipeline import SupportStatus
+from image_correction.count_reading_carrier import CountReadingApproval
 from image_correction.count_source import CountSourceRecord
 from image_correction.evaluation_replay import (
     PlannerEvidenceSource,
@@ -104,6 +106,7 @@ from image_correction.placement_authority import (
     plan_edit_facts,
     plan_sha256_of,
 )
+from image_correction.model_text_contract import StoreTransferSetupError
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_bundles import _digest as reference_bundle_digest
 from image_correction.reference_pipeline import (
@@ -152,6 +155,11 @@ class DestinationDispatchAdmission:
 
 class ReviewedAuthorizationError(RuntimeError):
     """A trusted authorization is stale, mismatched, or cannot be reconstructed."""
+
+
+# Protocol-bound: the named refusal when a frozen bundle's store receipts do not match the
+# configured reader (reader off, or a re-stamped store); not a generic binding failure.
+STORE_TRANSFER_STALE = "store transfer reader policy is stale: explicit re-stamp required"
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,6 +285,8 @@ _EvidenceWire = _dataclass_wire(
     reference_images=dict[RegistryId, _ReferenceImageWire],
     relation_envelopes=tuple[RelationEnvelopeApproval, ...],
     count_sources=tuple[CountSourceRecord, ...],
+    count_readings=tuple[CountReadingApproval, ...],
+    count_readings_sha256=Sha256Digest | None,
 )
 _SupportWire = _dataclass_wire(
     SupportAssemblyRequest,
@@ -330,6 +340,8 @@ def _authorization_index(
 
 
 _REGISTRY_RESOLUTION_KEY = object()
+# Protocol-bound: the evidence keys of the carried count readings (omitted while empty).
+_READING_FIELDS = ("count_readings", "count_languages", "count_readings_sha256")
 
 
 class RegistryResolvedReview:
@@ -409,6 +421,15 @@ class _EvaluationScope:
 _EVALUATION_SCOPE: ContextVar[_EvaluationScope | None] = ContextVar(
     "reviewed_authorization_evaluation_scope", default=None
 )
+
+
+def _configured_transfer_policy(resolved: object) -> StoreReaderPolicy | None:
+    from image_correction.config import ResolvedRuntimeSettings
+    from image_correction.requirement_runtime import configured_store_transfer_policy
+
+    if not isinstance(resolved, ResolvedRuntimeSettings):
+        return None
+    return configured_store_transfer_policy(resolved, index=False)
 
 
 class ReviewedExecutionRegistry:
@@ -723,8 +744,8 @@ class ReviewedExecutionRegistry:
                 route_chain=job_route_chain(self._resolved, self._store, proposal.parent_job_id),
             )
             validate_placement_child_lineage(self._store, proposal)
-            # R3 (decision 148): authority exists only for a v2 proposal whose accept
-            # binds one complete, valid human attestation; rechecked at every resolution.
+            # R3 (decision 148): authority exists only for a proposal whose accept binds
+            # one complete, valid human attestation; rechecked at every resolution.
             resolve_attested_decision(self._store, proposal, decision)
         except (TypeError, ValueError) as error:
             raise ReviewedAuthorizationError("placement proposal binding changed") from error
@@ -2165,10 +2186,13 @@ class ReviewedExecutionRegistry:
                     binding["reference_bundle"],
                     cloud_editor=False,
                     evaluated_at=self._now(),
+                    transfer_reader_policy=_configured_transfer_policy(self._resolved),
                 )
                 if isinstance(request, CorrectionRequestV06)
                 else bind_schema_05_request(request)
             )
+        except StoreTransferSetupError as error:
+            raise ReviewedAuthorizationError(STORE_TRANSFER_STALE) from error
         except ValueError as error:
             raise ReviewedAuthorizationError(
                 "authorization request assets binding changed"
@@ -2190,9 +2214,11 @@ class ReviewedExecutionRegistry:
         """Recompute the relation negative gates from stored evidence on every load."""
         from image_correction.reviewed_ledger import (
             ReviewedLedgerError,
+            relation_reader_authority,
             request_prompt_envelopes,
             require_affirmative_relation_group,
         )
+        from image_correction.reviewed_plan_lineage import reviewed_authority_from_lineage
 
         if not isinstance(self._resolved, ResolvedRuntimeSettings):
             raise ReviewedAuthorizationError("relation negative-scope settings are unavailable")
@@ -2204,6 +2230,18 @@ class ReviewedExecutionRegistry:
         try:
             # Stored prompt evidence that no longer verifies refuses here too.
             original, _ = request_prompt_envelopes(binding["request"])
+            stored = binding.get("ledger_lineage")
+            lineage_authority = reviewed_authority_from_lineage(
+                None if stored is None else stored.ledger_review
+            )
+            # A planner-made ledger has no lineage authority: only the second reader's verdict the
+            # application stamped on the approval (bound to this ledger's digest) counts, and a
+            # stored approval without one stays removal-only.
+            authority = relation_reader_authority(
+                binding["ledger"],
+                lineage_authority,
+                tuple(item.second_reader_ledger_sha256 for item in evidence.relation_envelopes),
+            )
             for approval in evidence.relation_envelopes:
                 require_affirmative_relation_group(
                     binding["ledger"],
@@ -2211,6 +2249,7 @@ class ReviewedExecutionRegistry:
                     approval.group_requirement_ids(),
                     original=original,
                     settings=planner,
+                    authority=authority,
                 )
         except (ReviewedLedgerError, ValueError) as error:
             raise ReviewedAuthorizationError("relation envelope negative scope refused") from error
@@ -2305,8 +2344,14 @@ class ReviewedExecutionRegistry:
                 ):
                     raise ValueError("reference bundle reviewed ledger changed")
                 bind_schema_06_request(
-                    request, reference_bundle, cloud_editor=False, evaluated_at=self._now()
+                    request,
+                    reference_bundle,
+                    cloud_editor=False,
+                    evaluated_at=self._now(),
+                    transfer_reader_policy=_configured_transfer_policy(self._resolved),
                 )
+        except StoreTransferSetupError as error:
+            raise ReviewedAuthorizationError(STORE_TRANSFER_STALE) from error
         except (TypeError, ValueError) as error:
             raise ReviewedAuthorizationError("stored request/review binding changed") from error
         binding.update(
@@ -2421,6 +2466,20 @@ class ReviewedExecutionRegistry:
                     ),
                 }
             )
+            if (
+                bundle.auto_references is not None
+                and bundle.auto_references.model_text_reading is not None
+            ):
+                from image_correction.model_text_contract import plan_reading_matches_profile
+
+                if not plan_reading_matches_profile(
+                    bundle.auto_references.model_text_reading,
+                    self._resolved,
+                    allow_cloud=audit_context.policy.allow_cloud,
+                ):
+                    raise ReviewedAuthorizationError(
+                        "model-text reading differs from the current profile"
+                    )
             result: dict[str, Any] = {
                 "sha256": record.sha256,
                 "request_id": bundle.request_id,
@@ -2462,6 +2521,7 @@ class ReviewedExecutionRegistry:
                     result["reference_bundle"],
                     cloud_editor=False,
                     evaluated_at=self._now(),
+                    transfer_reader_policy=_configured_transfer_policy(self._resolved),
                 )
                 if isinstance(request, CorrectionRequestV06)
                 else bind_schema_05_request(request)
@@ -2495,6 +2555,8 @@ class ReviewedExecutionRegistry:
             # ledger and prompt; the route reads it only through ``edit_rewrite``.
             result["edit_rewrite"] = bundle.edit_rewrite
             return result
+        except StoreTransferSetupError as error:
+            raise ReviewedAuthorizationError(STORE_TRANSFER_STALE) from error
         except (KeyError, TypeError, ValueError, RecursionError) as error:
             raise ReviewedAuthorizationError("planning review evidence is invalid") from error
 
@@ -2510,6 +2572,7 @@ class ReviewedExecutionRegistry:
         from image_correction.correction_review_operator import _PARENT_NEEDS_REVIEW_REASON
         from image_correction.requirement_ledger import ExtractionMethod
         from image_correction.reviewed_ledger import (
+            ReviewedLedgerError,
             construct_reviewed_ledger,
             request_prompt_envelopes,
             require_qwen_failure_proof,
@@ -2519,6 +2582,7 @@ class ReviewedExecutionRegistry:
             LEDGER_LINEAGE_MEDIA_TYPE,
             decode_lineage,
             encode_lineage,
+            reviewed_authority_from_lineage,
             semantic_content_sha256,
         )
 
@@ -2679,11 +2743,26 @@ class ReviewedExecutionRegistry:
             policy=parent_request.policy,
             provider_id=review.planner_provider_id,
         )
-        if computed != bundle.ledger:
+        # A legacy review (no authority_basis) stored a ledger without the checked record.
+        legacy = review.authority_basis is None
+        if (computed.model_copy(update={"language_fields": None}) if legacy else computed) != (
+            bundle.ledger
+        ):
             raise ReviewedAuthorizationError("ledger lineage recomputation changed")
-        require_reviewed_negative_operations(
-            computed, bundle.audit_plan, original=original, settings=planner
-        )
+        try:
+            require_reviewed_negative_operations(
+                computed,
+                bundle.audit_plan,
+                original=original,
+                settings=planner,
+                authority=reviewed_authority_from_lineage(review),
+            )
+        except ReviewedLedgerError as error:
+            if legacy and str(error) == "ledger_negative_operation_not_allowed":
+                raise ReviewedAuthorizationError(
+                    "legacy_bundle_authority_retired: re-review with fields_v1"
+                ) from error
+            raise
         return lineage
 
     def _placement_metadata_limit(self, job_id: str) -> int | None:
@@ -2799,6 +2878,7 @@ def _validate_destination_references(
             or actual.conflicting_facts != full.conflicting_facts
             or actual.unknown_facts != full.unknown_facts
             or dict(actual.retrieval_scores) != dict(full.retrieval_scores)
+            or actual.store_transfer_proof != full.store_transfer_proof
         ):
             raise ReviewedAuthorizationError(
                 "authorization reference binding changed destination rights"
@@ -2855,6 +2935,12 @@ def _encode_authorization(
     if isinstance(evidence, dict) and not evidence.get("count_sources"):
         # Decision 304: without SAM source counts the payload bytes are unchanged.
         evidence.pop("count_sources", None)
+    if isinstance(evidence, dict) and not (
+        evidence.get("count_readings") or evidence.get("count_languages")
+    ):
+        # T-LANG-MODEL-FIRST G2d: without a carried reading the payload bytes are unchanged.
+        for name in ("count_readings", "count_languages", "count_readings_sha256"):
+            evidence.pop(name, None)
     # R3-A3: the route-attempt field is never stored, so authorization bytes are
     # unchanged by it.
     support.pop("auto_references", None)
@@ -2866,6 +2952,13 @@ def _encode_authorization(
     if not _object_fit_enabled(authorization.support_request):
         # R3-OBJECT-FIT: an off profile leaves the stored bytes unchanged.
         support.pop("object_fit_settings", None)
+    encoded_support = _encode_bytes(support)
+    encoded_evidence = encoded_support.get("evidence")
+    if isinstance(encoded_evidence, dict) and relation:
+        # An approval no reader stamped keeps its pre-stamp bytes (the key is never null).
+        for approval in encoded_evidence.get("relation_envelopes", ()):
+            if approval.get("second_reader_ledger_sha256", 0) is None:
+                del approval["second_reader_ledger_sha256"]
     payload = {
         "schema_version": (
             "reviewed-execution-authorization-v3"
@@ -2884,7 +2977,7 @@ def _encode_authorization(
         "expires_at": (
             None if authorization.expires_at is None else authorization.expires_at.isoformat()
         ),
-        "support_request": _encode_bytes(support),
+        "support_request": encoded_support,
         "visual_context": authorization.visual_context.model_dump(mode="json"),
         "audit_context": authorization.audit_context.model_dump(mode="json"),
         "created_at": authorization.created_at.isoformat(),
@@ -2935,6 +3028,14 @@ def _decode_authorization(
         if wire.schema_version == "reviewed-execution-authorization-v3":
             if not has_relation_field or not relation_field:
                 raise ValueError("a v3 authorization requires relation envelope approvals")
+            # ``relation_field`` is truthy here; a non-list holds no stored envelope to check.
+            for stored in relation_field if isinstance(relation_field, list) else ():
+                if (
+                    isinstance(stored, dict)
+                    and stored.get("second_reader_ledger_sha256", 0) is None
+                ):
+                    # Written only when stamped; a null is a second byte form of "no stamp".
+                    raise ValueError("a null reader stamp is not canonical")
         elif has_relation_field:
             # Older versions never carried the field, not even empty or null.
             raise ValueError("relation envelope approvals require the v3 authorization")
@@ -2945,6 +3046,15 @@ def _decode_authorization(
         ):
             # Written only when non-empty, and never by a v1 grant.
             raise ValueError("count source records are invalid")
+        evidence_fields = raw_evidence if isinstance(raw_evidence, dict) else {}
+        carried = [name for name in _READING_FIELDS if name in evidence_fields]
+        if carried and (
+            legacy
+            or not (evidence_fields.get("count_readings") or evidence_fields.get("count_languages"))
+            or not evidence_fields.get("count_readings_sha256")
+        ):
+            # Written only with a reading or a tag and its digest, never by a v1 grant.
+            raise ValueError("count readings are invalid")
         audit_context = validate_json_bounded(
             AuditPlanValidationContext,
             _canonical_json(wire.audit_context),
@@ -2979,7 +3089,12 @@ def _decode_authorization(
                 key: ReferenceImageEvidence(**_wire_values(value))
                 for key, value in evidence_values["reference_images"].items()
             }
-            support_values["evidence"] = SupportAssemblyEvidence(**evidence_values)
+            built = SupportAssemblyEvidence(**evidence_values)
+            if not {item.requirement_id for item in built.count_readings} <= {
+                item.id for item in replay.plan.requirements
+            }:
+                raise ValueError("a count reading names a requirement the plan lacks")
+            support_values["evidence"] = built
         support = SupportAssemblyRequest(**support_values)
         visual_raw = raw["visual_context"]
         if not isinstance(visual_raw, dict):

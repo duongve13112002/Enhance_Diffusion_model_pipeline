@@ -1,8 +1,8 @@
 """CPU tests of the WP8 C2 placement grounding gate (plan section 7, decisions 124b/126).
 
 Proposals, annotations and visual reviews here are test-owned typed inputs; no model,
-planner or editor runs. The merged C2 code (PLACEMENT_REFINE_V08) is required: the gate's
-protocol copies are compared with ``observation_audit``, and one chain runs the real V08
+planner or editor runs. The merged C2 code (PLACEMENT_REFINE_V09) is required: the gate's
+protocol copies are compared with ``observation_audit``, and one chain runs the real V09
 audit service and correction gate under the WP8 policy. In that chain only the Qwen
 replies (C2's labelled ``ScriptedTransport``) and the requirement planner are doubles.
 """
@@ -54,7 +54,7 @@ from image_correction.wp8_grounding import (
     ASSESSMENT_FAILED,
     CONTINUATION_SEPARATE_FREEZE,
     MAX_GROUNDING_INPUT_BYTES,
-    NO_V08_PROPOSAL,
+    NO_PLACEMENT_PROPOSAL,
     PLACEMENT_NOT_PERMITTED,
     PLACEMENT_WIRE_CODES,
     VISUAL_REVIEW_MISSING,
@@ -79,7 +79,7 @@ from tests.config_factories import make_requirement_planner_service
 PROPERTY = settings(database=None, derandomize=True, deadline=None, max_examples=200)
 ACCEPTED = C2Settings(
     disposition="accepted",
-    accepted_revision="PLACEMENT_REFINE_V08",
+    accepted_revision="PLACEMENT_REFINE_V09",
     initial_placement_policy="review_required",
 )
 BLOCKED = C2Settings(
@@ -126,7 +126,7 @@ def proposal(**changes: Any) -> PlacementProposal:
     # A cup resting on the table: it overlaps the table host only.
     payload: dict[str, Any] = {
         "case_id": "C02",
-        "revision": "PLACEMENT_REFINE_V08",
+        "revision": "PLACEMENT_REFINE_V09",
         "relation": "on",
         "host_box": TABLE,
         "instance_boxes": [[0.3, 0.4, 0.4, 0.55]],
@@ -160,8 +160,11 @@ def criteria(prop: PlacementProposal, note: GroundingAnnotation) -> dict[str, An
 
 def test_protocol_copies_equal_the_merged_c2_code() -> None:
     assert tuple(item.value for item in PlacementCode) == PLACEMENT_WIRE_CODES
-    assert observation_audit.PLACEMENT_REVISION == ACCEPTED_PLACEMENT_REVISION
-    assert wp8_grounding.c2_code_revision() == ACCEPTED_PLACEMENT_REVISION
+    # Decision 638: cbebd5be advanced the running contract to V10; the accepted V09 stays as
+    # recorded and is registered stale (tests/fixtures/stale_evidence_638.json), never re-pinned.
+    assert ACCEPTED_PLACEMENT_REVISION == "PLACEMENT_REFINE_V09"
+    assert wp8_grounding.c2_code_revision() == observation_audit.PLACEMENT_REVISION
+    assert observation_audit.PLACEMENT_REVISION == "PLACEMENT_REFINE_V10"
 
 
 class TrustedLedgerPlanner(RequirementPlannerService):
@@ -180,16 +183,16 @@ def dev_placement_limits() -> PlacementLimits:
 
     settings_ = load_runtime_settings("configs/dev.yaml", placement_tests.ROOT).settings
     limits = placement_limits_from_settings(settings_.placement_planning)
-    # These are the F4 limits: without count reading they place one object kind (I1),
-    # whatever the automatic ADD kind count of the profile (decision 282b).
-    assert limits is not None and limits.count_reading is False
+    # These are the F4 limits: human review places one object kind (I1), whatever the
+    # automatic ADD kind count of the profile (decision 282b).
+    assert limits is not None and limits.automatic is False
     return limits
 
 
 async def v08_planning_evidence(
     root: Path, policy: CorrectionPolicy, limits: PlacementLimits
 ) -> tuple[PreEditorOutcome, bytes, int]:
-    """Run the merged V08 audit service and correction gate for one review-required job.
+    """Run the merged V09 audit service and correction gate for one review-required job.
 
     Returns the gate outcome, the exact bytes the correction runtime stores as the job's
     planning evidence, and the number of Qwen calls the scripted transport answered.
@@ -229,10 +232,7 @@ async def v08_planning_evidence(
     coordinator = RequirementAuditCoordinator(
         planner=make_requirement_planner_service(
             TrustedLedgerPlanner,
-            min_blocking_uncovered_run_units=1,
-            max_uncovered_unit_fraction=0.34,
             include_source_image=False,
-            max_atomic_excerpt_units=4,
             qwen=placement_tests.gate_tests.UnusedQwenProvider(),
             primary_repair_attempts=0,
             max_attempts=4,
@@ -271,7 +271,7 @@ def test_the_wp8_policy_stops_v08_grouping_before_any_placement_call(approval: s
         "limits": dev_placement_limits(),
     }
     if approval == "approved_scope":
-        # Positive control: the case's own approval would reach the V08 placement call.
+        # Positive control: the case's own approval would reach the V09 placement call.
         assert observation_audit.placement_groups(policy=case_policy, **arguments).groups
     plan = observation_audit.placement_groups(policy=wp8_policy(case_policy), **arguments)
     assert not plan.groups
@@ -291,18 +291,17 @@ async def test_real_v08_review_evidence_makes_the_accepted_gate_unreachable(
     assert PLACEMENT_NOT_PERMITTED in outcome.reason_codes
     codes = placement_codes_from_evidence(data, max_bytes=MAX_PLAN_BUNDLE_BYTES)
     assert codes == (PLACEMENT_NOT_PERMITTED,)
-    record = evaluate_gate(
-        ACCEPTED,
-        [case(codes=codes)],
-        expected_case_ids=["C02"],
-        code_revision=wp8_grounding.c2_code_revision(),
-    )
-    assert (record["status"], record["reason_code"]) == ("not_passed", C2_GATE_NOT_PASSED)
-    assert record["case_reasons"] == [PLACEMENT_NOT_PERMITTED]
-    assert [item["status"] for item in record["cases"]] == ["unreachable"]
-    assert record["code_revision"] == ACCEPTED_PLACEMENT_REVISION
-    assert record["approved_scope_enabled"] is False
-    assert record["continuation_reason"] == C2_GATE_NOT_PASSED
+    # Decision 638: the accepted V09 is stale on the V10 code (cbebd5be), so the accepted gate
+    # refuses it. The gate record of an accepted C2 needs re-qualification (live GPU, not_run).
+    with pytest.raises(
+        GroundingError, match=r"^the accepted C2 revision is not the running code's revision$"
+    ):
+        evaluate_gate(
+            ACCEPTED,
+            [case(codes=codes)],
+            expected_case_ids=["C02"],
+            code_revision=wp8_grounding.c2_code_revision(),
+        )
 
 
 def test_code_revision_is_none_without_a_string_revision(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -590,10 +589,10 @@ def test_accepted_review_required_placement_is_unreachable_never_passed() -> Non
         ACCEPTED,
         [case(codes=(PLACEMENT_NOT_PERMITTED,)), case("C05")],
         expected_case_ids=["C02", "C05"],
-        code_revision="PLACEMENT_REFINE_V08",
+        code_revision="PLACEMENT_REFINE_V09",
     )
     assert (record["status"], record["reason_code"]) == ("not_passed", C2_GATE_NOT_PASSED)
-    assert record["case_reasons"] == [PLACEMENT_NOT_PERMITTED, NO_V08_PROPOSAL]
+    assert record["case_reasons"] == [PLACEMENT_NOT_PERMITTED, NO_PLACEMENT_PROPOSAL]
     assert [item["status"] for item in record["cases"]] == ["unreachable", "unreachable"]
     assert record["continuation_reason"] == C2_GATE_NOT_PASSED
 
@@ -629,7 +628,7 @@ def test_accepted_cases_need_annotation_assessment_and_bound_visual_pass(
         ACCEPTED,
         [case(prop=prop, note=notes[note], review=reviews[review])],
         expected_case_ids=["C02"],
-        code_revision="PLACEMENT_REFINE_V08",
+        code_revision="PLACEMENT_REFINE_V09",
     )
     assert record["status"] == "not_passed" and record["case_reasons"] == [reason]
     assert record["cases"][0]["status"] == status
@@ -641,7 +640,7 @@ def test_a_full_pass_still_never_enables_approved_scope() -> None:
         ACCEPTED,
         [case(prop=prop, note=annotation(), review=visual(prop))],
         expected_case_ids=["C02"],
-        code_revision="PLACEMENT_REFINE_V08",
+        code_revision="PLACEMENT_REFINE_V09",
     )
     assert (record["status"], record["reason_code"]) == ("passed", None)
     assert record["approved_scope_enabled"] is False
@@ -664,14 +663,14 @@ def test_gate_refuses_a_revision_mismatch_and_case_drift() -> None:
             ACCEPTED,
             [case(prop=proposal(case_id="C05"))],
             expected_case_ids=["C02"],
-            code_revision="PLACEMENT_REFINE_V08",
+            code_revision="PLACEMENT_REFINE_V09",
         )
     with pytest.raises(GroundingError, match="another case"):
         evaluate_gate(
             ACCEPTED,
             [case(prop=proposal(), note=annotation(case_id="C05"))],
             expected_case_ids=["C02"],
-            code_revision="PLACEMENT_REFINE_V08",
+            code_revision="PLACEMENT_REFINE_V09",
         )
 
 

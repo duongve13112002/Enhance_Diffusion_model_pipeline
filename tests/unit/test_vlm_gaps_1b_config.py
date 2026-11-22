@@ -6,7 +6,8 @@ provider is spelled exactly, the role's stage (``gemini``) or arm role (``claude
 the window that books it, the cloud policy holds, an image-bearing role has image transport with
 room, the role's per-job limit fits every limit above it (``null`` fits only an unlimited one), a
 verdict-bearing role lists its provider in ``verification.attesting_providers`` (decision 537) and
-a count route that attests never names a cloud translator. Every other state is refused at load
+a count route that attests through a cloud translator lists that translator's provider too
+(decision 564). Every other state is refused at load
 with its own message; ``local`` needs none of that. CPU only: no key is read, no socket opened.
 """
 
@@ -385,8 +386,8 @@ def sam_raw(provider: str = "claude", cap: int | None = 2, **sam: Any) -> dict[s
         sam={
             "max_count": 32,
             "timeout_seconds": 60.0,
+            "verbatim_languages": ["en"],
             "concept_timeout_seconds": 30.0,
-            "concept_copy_max_distance": 1,
             "concept_provider_id": provider,
             "concept_max_calls_per_job": cap,
             **sam,
@@ -495,15 +496,47 @@ def test_a_local_concept_provider_needs_no_cloud_and_no_limit() -> None:
     assert (sam.concept_provider_id, sam.concept_max_calls_per_job) == ("local", None)
 
 
-@pytest.mark.parametrize("provider", ["claude", "gemini"])
-def test_a_cloud_concept_provider_is_refused_under_use_attest(provider: str) -> None:
+def attesting(provider: str, *, listed: bool) -> dict[str, Any]:
+    """The cloud sam profile under ``use: attest`` with a (test-only) bound report digest.
+
+    Decision 564: the model validator needs the provider listed as an attester; whether the
+    report really names this translator is checked at load (``test_concept_qualification.py``).
+    """
+
     raw = sam_raw() if provider == "claude" else sam_gemini_raw()
     raw["count_verification"]["use"] = "attest"
-    # A bound report keeps the report gate quiet, so only the concept gate can refuse.
     raw["count_verification"]["qualification"].update(
         report_path="runs/count-qualification/report.json", report_sha256="2" * 64
     )
-    refused(raw, "must be local under use: attest")
+    raw["verification"]["attesting_providers"] = ["local", provider] if listed else ["local"]
+    return raw
+
+
+@pytest.mark.parametrize("provider", ["claude", "gemini"])
+def test_a_cloud_concept_provider_under_use_attest_needs_its_provider_listed(
+    provider: str,
+) -> None:
+    refused(
+        attesting(provider, listed=False),
+        f"{provider} sam concept provider under use: attest needs {provider} listed",
+    )
+    block = load(attesting(provider, listed=True)).count_verification
+    assert block is not None and block.use == "attest"
+    assert block.sam is not None and block.sam.concept_provider_id == provider
+
+
+@pytest.mark.parametrize("provider", ["claude", "gemini"])
+def test_listing_the_other_cloud_provider_does_not_admit_attestation(provider: str) -> None:
+    other = "gemini" if provider == "claude" else "claude"
+    raw = attesting(provider, listed=False)
+    raw["verification"]["attesting_providers"] = ["local", other]
+    refused(raw, f"under use: attest needs {provider} listed")
+
+
+def test_a_qualify_only_cloud_concept_provider_needs_no_attesting_entry() -> None:
+    for raw in (sam_raw(), sam_gemini_raw()):
+        raw["verification"]["attesting_providers"] = ["local"]
+        assert load(raw).count_verification is not None
 
 
 def test_the_concept_keys_belong_exactly_with_the_concept_timeout() -> None:

@@ -111,6 +111,17 @@ def compile_flux_plan_prompt(
                 for item in references.destination_bindings
                 if item.reference_asset_id == asset_id
             )
+            from image_correction.model_text_contract import certified_store_binding
+
+            if references.transfer_reader_policy is None:
+                raise ValueError("store_transfer_reader_policy_stale: explicit re-stamp required")
+            projected = tuple(
+                certified_store_binding(item, references.transfer_reader_policy)
+                for item in bindings
+            )
+            if any(item is None for item in projected):
+                raise ValueError("reference_transfer_unsafe")
+            bindings = tuple(item for item in projected if item is not None)
             if not bindings or any(item.decision.value != "accepted" for item in bindings):
                 raise ValueError("reference plan lacks accepted destination bindings")
             binding = bindings[0]
@@ -144,6 +155,7 @@ def compile_flux_plan_prompt(
                     role=binding.reference_role,
                     role_description=f"Approved {binding.reference_role.value.replace('_', ' ')}.",
                     allowed_transfers=tuple(sorted(binding.allowed_transfers)),
+                    store_transfer_proof=binding.store_transfer_proof,
                     do_not_transfer=tuple(
                         dict.fromkeys(
                             (*sorted(binding.prohibited_transfers), _DEFAULT_DENY_TRANSFER)

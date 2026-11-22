@@ -4,7 +4,7 @@ Invariant under test: a claim holds when its expected total, read from an accept
 count, is an accepted CANDIDATE count; a false attestation is an attested claim that holds at
 no accepted count; an exact reading is of an accepted count; each row of an ambiguous case
 records the counts its claim held at, and the report refuses a row whose record differs. A
-set without alternatives keeps its ``count-verifier-set/1`` form and digest. CPU only; the
+set without alternatives keeps its ``count-verifier-set/3`` form and digest. CPU only; the
 verifier is the labelled ``ScriptedVerifier`` double, so nothing here is live evidence.
 """
 
@@ -23,11 +23,10 @@ from pydantic import ValidationError
 from test_count_qualification import pinned, qualify
 
 from image_correction.audit_plan import RequirementStatus
-from image_correction.count_observation import CountBound, observe_count
+from image_correction.count_observation import CountBound
 from image_correction.count_qualification import (
     MAX_ALTERNATIVE_COUNTS,
-    SET_SCHEMA,
-    SET_SCHEMA_ALTERNATIVES,
+    SET_SCHEMA_LABELLED,
     AcceptedMatch,
     CountQualificationError,
     CountVerifierSet,
@@ -37,7 +36,9 @@ from image_correction.count_qualification import (
     set_digest,
     write_report,
 )
+from image_correction.language_fields import CountReading
 from image_correction.vlm_selection import identity_digest
+from tests.support.field_readings import observe_count
 
 ENTITIES = ("cups",)
 
@@ -58,14 +59,14 @@ def count_set(cases: list[dict[str, Any]], schema: str) -> CountVerifierSet:
 
 def test_a_set_without_alternatives_keeps_its_form_and_digest(project_tmp: Path) -> None:
     cases, _truth = documents(project_tmp)
-    document = {"schema_version": SET_SCHEMA, "set_id": "accepted-set", "cases": cases}
+    document = {"schema_version": SET_SCHEMA_LABELLED, "set_id": "accepted-set", "cases": cases}
     loaded = CountVerifierSet.model_validate(copy.deepcopy(document))
     dumped = loaded.model_dump(mode="json")
     assert all(
         "source_alternatives" not in case and "candidate_alternatives" not in case
         for case in dumped["cases"]
     )
-    # The digest is the document's own: the new optional fields add nothing to a /1 set.
+    # The digest is the document's own: the optional alternative fields add nothing without them.
     assert set_digest(loaded) == identity_digest(document)
     assert all(not trial.ambiguous for trial in loaded.trials())
 
@@ -73,20 +74,17 @@ def test_a_set_without_alternatives_keeps_its_form_and_digest(project_tmp: Path)
 @pytest.mark.parametrize(
     ("schema", "alternatives", "message"),
     [
-        (SET_SCHEMA, {"candidate_alternatives": [4]}, "decision 325"),
-        (SET_SCHEMA_ALTERNATIVES, {}, "decision 325"),
-        (SET_SCHEMA_ALTERNATIVES, {"candidate_alternatives": [5, 4]}, "distinct and ascending"),
-        (SET_SCHEMA_ALTERNATIVES, {"candidate_alternatives": [4, 4]}, "distinct and ascending"),
-        (SET_SCHEMA_ALTERNATIVES, {"candidate_alternatives": [3]}, "always accepted"),
-        (SET_SCHEMA_ALTERNATIVES, {"source_alternatives": [2]}, "always accepted"),
-        (SET_SCHEMA_ALTERNATIVES, {"candidate_alternatives": []}, "at least 1"),
-        (SET_SCHEMA_ALTERNATIVES, {"candidate_alternatives": [-1]}, "greater than or equal"),
-        (SET_SCHEMA_ALTERNATIVES, {"source_alternatives": [1000]}, "less than or equal"),
-        (SET_SCHEMA_ALTERNATIVES, {"candidate_alternatives": ["4"]}, "valid integer"),
-        (SET_SCHEMA_ALTERNATIVES, {"candidate_alternatives": [True]}, "valid integer"),
-        (SET_SCHEMA_ALTERNATIVES, {"candidate_alternatives": None}, "decision 325"),
+        (SET_SCHEMA_LABELLED, {"candidate_alternatives": [5, 4]}, "distinct and ascending"),
+        (SET_SCHEMA_LABELLED, {"candidate_alternatives": [4, 4]}, "distinct and ascending"),
+        (SET_SCHEMA_LABELLED, {"candidate_alternatives": [3]}, "always accepted"),
+        (SET_SCHEMA_LABELLED, {"source_alternatives": [2]}, "always accepted"),
+        (SET_SCHEMA_LABELLED, {"candidate_alternatives": []}, "at least 1"),
+        (SET_SCHEMA_LABELLED, {"candidate_alternatives": [-1]}, "greater than or equal"),
+        (SET_SCHEMA_LABELLED, {"source_alternatives": [1000]}, "less than or equal"),
+        (SET_SCHEMA_LABELLED, {"candidate_alternatives": ["4"]}, "valid integer"),
+        (SET_SCHEMA_LABELLED, {"candidate_alternatives": [True]}, "valid integer"),
         (
-            SET_SCHEMA_ALTERNATIVES,
+            SET_SCHEMA_LABELLED,
             {"candidate_alternatives": list(range(4, 5 + MAX_ALTERNATIVE_COUNTS))},
             "at most",
         ),
@@ -112,6 +110,7 @@ def _total_trial(expected: int, true: int, alternatives: tuple[int, ...]) -> Tri
         true_total=true,
         source_total=0,
         candidate_sha256="a" * 64,
+        noun="cups",
         candidate_alternatives=alternatives,
     )
 
@@ -130,6 +129,7 @@ def _relative_trial(
         true_total=true,
         source_total=source,
         candidate_sha256="a" * 64,
+        noun="cups",
         source_alternatives=sources,
         candidate_alternatives=candidates,
     )
@@ -154,7 +154,14 @@ def test_total_flags_follow_the_accepted_counts(
     alternatives = data.draw(_others(true, st.integers(0, 14)))
     accepted = {true, *alternatives}
     trial = _total_trial(expected, true, alternatives)
-    reading = observe_count(trial.claim, CountBound.EXACT, expected, observed, ENTITIES)
+    reading = observe_count(
+        trial.claim,
+        CountBound.EXACT,
+        expected,
+        observed,
+        ENTITIES,
+        reading=CountReading("total", expected, None, "single", False, "cups"),
+    )
     status = RequirementStatus.SATISFIED if satisfied else RequirementStatus.VIOLATED
     attested, false, exact, _unverifiable = row_flags(trial, status, reading)
     holds = expected in accepted
@@ -182,7 +189,13 @@ def test_relative_flags_follow_the_accepted_counts(
     candidates = data.draw(_others(true, st.integers(0, 14)))
     trial = _relative_trial(change, source, true, sources, candidates)
     reading = observe_count(
-        trial.claim, CountBound.RELATIVE, change, observed, ENTITIES, source=read_source
+        trial.claim,
+        CountBound.RELATIVE,
+        change,
+        observed,
+        ENTITIES,
+        source=read_source,
+        reading=CountReading("added", change, None, "single", False, "cups"),
     )
     attested, false, exact, _unverifiable = row_flags(trial, RequirementStatus.SATISFIED, reading)
     accepted_sources = (source, *sources)
@@ -202,19 +215,34 @@ def test_a_relative_claim_holds_at_an_accepted_source() -> None:
     # SOURCE 2 (or 1), CANDIDATE 3: "add 2 more" holds only if SOURCE was 1.
     trial = _relative_trial(2, 2, 3, (1,), ())
     assert trial.held_at() == (1, 3) and trial.positive
-    reading = observe_count(trial.claim, CountBound.RELATIVE, 2, 3, ENTITIES, source=1)
+    reading = observe_count(
+        trial.claim,
+        CountBound.RELATIVE,
+        2,
+        3,
+        ENTITIES,
+        source=1,
+        reading=CountReading("added", 2, None, "single", False, "cups"),
+    )
     assert row_flags(trial, RequirementStatus.SATISFIED, reading)[:3] == (True, False, True)
     # Without the alternative the same attested reading is false.
     plain = _relative_trial(2, 2, 3, (), ())
     assert row_flags(plain, RequirementStatus.SATISFIED, reading)[:3] == (False, False, False)
-    lie = observe_count(plain.claim, CountBound.RELATIVE, 2, 4, ENTITIES, source=2)
+    lie = observe_count(
+        plain.claim,
+        CountBound.RELATIVE,
+        2,
+        4,
+        ENTITIES,
+        source=2,
+        reading=CountReading("added", 2, None, "single", False, "cups"),
+    )
     assert row_flags(plain, RequirementStatus.SATISFIED, lie)[:2] == (True, True)
 
 
 def _run(project_tmp: Path, **alternatives: Any) -> Any:
     cases, truth = documents(project_tmp, **alternatives)
-    schema = SET_SCHEMA_ALTERNATIVES if alternatives else SET_SCHEMA
-    registered = count_set(cases, schema)
+    registered = count_set(cases, SET_SCHEMA_LABELLED)
     # Test-only lies: the verifier reads 4 cups where the user counted 3 (and accepts 4).
     verifier = ScriptedVerifier(truth, lies={"case-000.2": 4, "case-000.4": 4})
     return registered, qualify(project_tmp, pinned(registered), registered, verifier)

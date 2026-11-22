@@ -129,11 +129,14 @@ def test_picks_are_derived_from_the_pre_registered_relations_in_pool_order() -> 
     assert both.reason == "the query names a ritual" and both.relations["C2"] == "narrower"
 
 
-@pytest.mark.parametrize("relation", ["broader", "sibling", "unrelated"])
-def test_a_broader_sibling_or_unrelated_candidate_is_never_a_pick(relation: str) -> None:
-    for pick_set in prompts.PICK_RELATION_SETS:
-        parsed = PC.parse(_reply(_relations(C2=relation)), IDS, 40, pick_set)
-        assert parsed is not None and parsed.picks == ()
+@pytest.mark.parametrize("relation", prompts.RELATIONS)
+def test_a_relation_is_a_pick_only_when_the_input_selects_it(relation: str) -> None:
+    content = _reply(_relations(C1="same", C2=relation, C3="same"))
+    selected = PC.parse(content, IDS, 40, (relation,))
+    assert selected is not None and "C2" in selected.picks
+    other = next(value for value in prompts.RELATIONS if value != relation)
+    excluded = PC.parse(content, IDS, 40, (other,))
+    assert excluded is not None and "C2" not in excluded.picks
 
 
 def test_the_relation_reply_has_no_pick_field_of_its_own() -> None:
@@ -194,7 +197,10 @@ def test_a_picks_prompt_parses_exactly_like_version_one() -> None:
 relation_maps = st.fixed_dictionaries({wire: st.sampled_from(prompts.RELATIONS) for wire in IDS})
 
 
-@given(relation_maps, st.sampled_from(prompts.PICK_RELATION_SETS))
+@given(
+    relation_maps,
+    st.lists(st.sampled_from(prompts.RELATIONS), min_size=1, unique=True).map(tuple),
+)
 def test_property_a_pick_exists_if_and_only_if_its_relation_is_a_pick_relation(
     relations: dict[str, str], pick_set: tuple[str, ...]
 ) -> None:
@@ -202,7 +208,6 @@ def test_property_a_pick_exists_if_and_only_if_its_relation_is_a_pick_relation(
     assert parsed is not None
     assert parsed.picks == tuple(w for w in IDS if relations[w] in pick_set)
     assert set(parsed.picks) <= set(IDS) and dict(parsed.relations) == relations
-    assert all(relations[w] not in {"broader", "sibling", "unrelated"} for w in parsed.picks)
 
 
 @given(
@@ -255,9 +260,9 @@ def test_resolve_returns_the_registered_prompt_and_its_pick_relations() -> None:
         ({"prompt_id": ["x"]}, "unregistered"),
         ({"prompt_sha256": "0" * 64}, "prompt changed"),
         ({"prompt_contract_sha256": "0" * 64}, "contract changed"),
-        ({"pick_relations": ["same", "broader"]}, "must be one of"),
-        ({"pick_relations": ["narrower"]}, "must be one of"),
-        ({"pick_relations": []}, "must be one of"),
+        ({"pick_relations": ["unknown"]}, "pick_relations_invalid"),
+        ({"pick_relations": ["same", "same"]}, "pick_relations_invalid"),
+        ({"pick_relations": []}, "pick_relations_invalid"),
         ({"pick_relations": "same"}, "must be a list"),
     ],
 )
@@ -383,8 +388,8 @@ def test_preregister_stores_a_non_default_gate_and_the_guard_prompt(tmp_path: Pa
         ({"gate_classes": []}, "gate classes"),
         ({"gate_classes": ["neg_easy"]}, "gate classes"),
         ({"prompt_id": "nope"}, "not a registered"),
-        ({"prompt_id": PC.prompt_id, "pick_relations": ()}, "must be one of"),
-        ({"prompt_id": PC.prompt_id, "pick_relations": ("broader",)}, "must be one of"),
+        ({"prompt_id": PC.prompt_id, "pick_relations": ()}, "pick_relations_invalid"),
+        ({"prompt_id": PC.prompt_id, "pick_relations": ("invalid",)}, "pick_relations_invalid"),
         ({"pick_relations": ("same",)}, "takes no pick relations"),
     ],
 )

@@ -345,7 +345,7 @@ class WorkerChild:
                 }:
                     allocator = int(release["allocator_bytes"])
                     reserved = int(release["reserved_bytes"])
-            self.process.wait(timeout=bounded_wait(max(timeout, 1.0)))
+            self.process.wait(timeout=bounded_wait(timeout))
         except (OcrError, subprocess.TimeoutExpired):
             pass
         finally:

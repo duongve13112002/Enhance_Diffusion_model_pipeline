@@ -1,0 +1,254 @@
+"""Decision 655 laptop demo overlay: the 649 Haiku store transfer reader over the 8 GB profiles.
+
+CPU only: schema validation of composed dictionaries and file hashes. No provider call, no network.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from image_correction.config import RuntimeSettings, references_without_store_reader
+from image_correction.vast_flow_profile import merge_overlay
+from tests.support.tracked_profiles import is_partial_overlay
+
+ROOT = Path(__file__).resolve().parents[2]
+OVERLAY = ROOT / "configs/overlays/demo-8gb-store-reader.yaml"
+VAST_OVERLAYS = tuple(
+    ROOT / f"configs/overlays/vast-{name}.yaml" for name in ("edit", "generation")
+)
+BASES = {
+    "r3-gen-8gb": "f5cf2075c67ec9411ff08f07c0b86bcd50e04d47606102440029467d7fb3e136",
+    "r3-gen-8gb-correction": "702f423944345b3faf0b73d3be440d9e2cdee7d5a9ac209642a294ab192ce64a",
+}
+
+
+def _load(path: Path) -> dict[str, Any]:
+    loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert isinstance(loaded, dict)
+    return loaded
+
+
+def _base(name: str) -> dict[str, Any]:
+    return _load(ROOT / f"configs/evaluation/{name}.example.yaml")
+
+
+def _composed(name: str, *, overlay: dict[str, Any] | None = None) -> dict[str, Any]:
+    document = _base(name)
+    merge_overlay(document, copy.deepcopy(overlay if overlay is not None else _load(OVERLAY)))
+    return document
+
+
+def _with_auto_references(settings: RuntimeSettings) -> RuntimeSettings:
+    """An unvalidated copy with every present automatic reference path on (labelled)."""
+
+    update: dict[str, Any] = {}
+    if settings.correction is not None and settings.correction.references is not None:
+        references = settings.correction.references.model_copy(update={"mode": "auto"})
+        update["correction"] = settings.correction.model_copy(update={"references": references})
+    if settings.generation_pipeline is not None:
+        retrieval = settings.generation_pipeline.retrieval.model_copy(update={"mode": "auto"})
+        update["generation_pipeline"] = settings.generation_pipeline.model_copy(
+            update={"retrieval": retrieval}
+        )
+    assert update, "the profile has no reference path to turn on"
+    return settings.model_copy(update=update)
+
+
+@pytest.mark.parametrize("name", sorted(BASES))
+def test_the_committed_8gb_profile_bytes_are_unchanged(name: str) -> None:
+    path = ROOT / f"configs/evaluation/{name}.example.yaml"
+
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == BASES[name]
+
+
+def test_the_overlay_is_a_labelled_fragment_that_adds_only_the_reader() -> None:
+    raw = _load(OVERLAY)
+    text = OVERLAY.read_text(encoding="utf-8")
+
+    assert "schema_version" not in raw and "profile" not in raw
+    assert set(raw) == {"requirement_planner", "claude", "knowledge"}
+    assert "decision 655" in text and "decision 649" in text
+    assert is_partial_overlay("configs/overlays/demo-8gb-store-reader.yaml")
+    # The USD figure is the user's: the committed value refuses every call until it is given.
+    assert raw["claude"]["escalation"]["budget"]["usd"]["monthly_credit_usd"] == {"2026-11": 0.0}
+
+
+@pytest.mark.parametrize("name", sorted(BASES))
+def test_the_overlay_composes_on_each_8gb_profile_with_the_649_window(name: str) -> None:
+    settings = RuntimeSettings.model_validate(_composed(name))
+
+    claude = settings.claude
+    assert claude is not None and claude.enabled and settings.policy.allow_cloud
+    assert claude.ledger.reader_window == "store-transfer-649"
+    assert claude.ledger.max_successful_calls == 5000
+    assert claude.ledger.role_limits.reader == 5000
+    assert claude.roles.reader.enabled
+    assert not claude.escalation.enabled  # the named window is dedicated to the reader role
+    planner = settings.requirement_planner
+    assert planner is not None and planner.language_fields.mode == "required"
+    consumer = planner.language_fields.model_text_reader
+    assert (consumer.mode, consumer.provider_id) == ("judge", "claude")
+    assert settings.knowledge is not None
+    index = settings.knowledge.index.transfer_reader
+    assert (index.mode, index.provider_id) == ("judge", "claude")
+    assert claude.escalation.budget.usd.monthly_credit_usd["2026-11"] == 0.0
+    # No second paid role: only the reader is on.
+    assert not claude.escalation.roles.planner.enabled
+    assert not any(role.enabled for role in (claude.roles.audit, claude.roles.verification))
+
+
+@pytest.mark.parametrize("name", sorted(BASES))
+def test_the_window_matches_the_vast_overlays_and_the_predicate_follows_the_reader(
+    name: str,
+) -> None:
+    for path in VAST_OVERLAYS:
+        window = _load(path)["claude"]["ledger"]
+        ledger = _load(OVERLAY)["claude"]["ledger"]
+        assert {key: ledger[key] for key in window} == window
+
+    bare = RuntimeSettings.model_validate(_base(name))
+    composed = RuntimeSettings.model_validate(_composed(name))
+    # Both committed 8 GB profiles keep every automatic reference path off, so neither trips the
+    # predicate; turning the paths on shows the reader is what keeps the composed profile valid.
+    assert references_without_store_reader(bare) is False
+    assert references_without_store_reader(composed) is False
+    assert references_without_store_reader(_with_auto_references(bare)) is True
+    assert references_without_store_reader(_with_auto_references(composed)) is False
+
+
+@pytest.mark.parametrize("name", sorted(BASES))
+def test_a_profile_without_the_window_name_or_its_ceiling_is_refused(name: str) -> None:
+    for drop in ("reader_window", "role_limits"):
+        overlay = _load(OVERLAY)
+        if drop == "reader_window":
+            del overlay["claude"]["ledger"]["reader_window"]
+        else:
+            overlay["claude"]["ledger"]["role_limits"]["reader"] = 0
+        with pytest.raises(ValueError, match=r"reader_window|role_limits\.reader"):
+            RuntimeSettings.model_validate(_composed(name, overlay=overlay))
+
+
+@pytest.mark.parametrize("name", sorted(BASES))
+def test_the_store_policy_must_match_the_consumer_reader(name: str) -> None:
+    overlay = _load(OVERLAY)
+    overlay["knowledge"]["index"]["transfer_reader"]["timeout_seconds"] = 31.0
+
+    with pytest.raises(ValueError, match="transfer_reader must match"):
+        RuntimeSettings.model_validate(_composed(name, overlay=overlay))
+
+
+FLOWS = {
+    "r3-gen-8gb": ROOT / "configs/overlays/demo-8gb-generation-flow.yaml",
+    "r3-gen-8gb-correction": ROOT / "configs/overlays/demo-8gb-edit-flow.yaml",
+}
+
+
+def _flow(name: str, *, flow_overlay: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Base 8 GB profile, then the reader overlay, then the flow companion (the recipe order)."""
+
+    document = _composed(name)
+    merge_overlay(document, copy.deepcopy(flow_overlay or _load(FLOWS[name])))
+    return document
+
+
+@pytest.mark.parametrize("name", sorted(FLOWS))
+def test_the_flow_companions_are_labelled_registered_fragments(name: str) -> None:
+    raw = _load(FLOWS[name])
+    text = FLOWS[name].read_text(encoding="utf-8")
+
+    assert "schema_version" not in raw and "profile" not in raw
+    assert "decision 655" in text and "R-261" in text
+    assert is_partial_overlay(f"configs/overlays/{FLOWS[name].name}")
+    # No new paid role, window, budget or model: the companions never touch these blocks.
+    assert not {"claude", "vlm", "policy", "requirement_planner", "verification"} & set(raw)
+
+
+def test_the_generation_flow_turns_generation_enhancement_references_and_merged_vlm_on() -> None:
+    bare = RuntimeSettings.model_validate(_base("r3-gen-8gb"))
+    settings = RuntimeSettings.model_validate(_flow("r3-gen-8gb"))
+
+    assert bare.generation_pipeline is not None and not bare.generation_pipeline.enabled
+    assert bare.merged_vlm is not None and bare.merged_vlm.mode == "off"
+    pipeline = settings.generation_pipeline
+    assert pipeline is not None and pipeline.enabled
+    assert pipeline.enhancement.mode == "vlm"
+    assert pipeline.retrieval.mode == "auto"
+    assert pipeline.retrieval.knowledge is not None
+    assert pipeline.retrieval.knowledge.base_url == "http://127.0.0.1:8092"
+    assert settings.merged_vlm is not None and settings.merged_vlm.mode == "on"
+    assert settings.knowledge is not None and settings.knowledge.auto_bundle.enabled
+    # The reader stays the only paid role and the 8 GB VLM stays the managed local Qwen3.5 2B.
+    assert settings.claude is not None and not settings.claude.escalation.enabled
+    assert settings.verification.provider_id == "local"
+    assert list(settings.verification.attesting_providers) == ["local"]
+    assert references_without_store_reader(settings) is False
+
+
+def test_the_edit_flow_turns_references_and_merged_vlm_on_and_keeps_generation_off() -> None:
+    settings = RuntimeSettings.model_validate(_flow("r3-gen-8gb-correction"))
+
+    assert settings.generation_pipeline is not None and not settings.generation_pipeline.enabled
+    correction = settings.correction
+    assert correction is not None and correction.service.enabled
+    assert correction.review.mode == "automatic"
+    assert correction.references.mode == "auto"
+    assert correction.references.knowledge is not None
+    assert correction.references.knowledge.base_url == "http://127.0.0.1:8092"
+    assert settings.merged_vlm is not None and settings.merged_vlm.mode == "on"
+    assert settings.claude is not None and not settings.claude.escalation.enabled
+    assert references_without_store_reader(settings) is False
+
+
+@pytest.mark.parametrize(
+    ("name", "drop"),
+    [
+        ("r3-gen-8gb", ("generation_pipeline", "retrieval", "knowledge")),
+        ("r3-gen-8gb-correction", ("correction", "references", "knowledge")),
+    ],
+)
+def test_a_flow_without_its_knowledge_client_is_refused(name: str, drop: tuple[str, ...]) -> None:
+    overlay = _load(FLOWS[name])
+    node = overlay
+    for key in drop[:-1]:
+        node = node[key]
+    del node[drop[-1]]
+
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate(_flow(name, flow_overlay=overlay))
+
+
+@pytest.mark.parametrize("name", sorted(FLOWS))
+def test_a_flow_without_the_service_key_files_is_refused(name: str) -> None:
+    overlay = _load(FLOWS[name])
+    del overlay["knowledge"]["auto_bundle"]["principals"]
+
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate(_flow(name, flow_overlay=overlay))
+
+
+@pytest.mark.parametrize("name", sorted(FLOWS))
+def test_the_flow_without_the_reader_overlay_is_refused(name: str) -> None:
+    # The merged VLM replaces the planner chain, which must be exactly local_vlm: only the reader
+    # overlay's chain (the base minus its claude_escalation member) satisfies it, so the companion
+    # alone over a base profile is refused.
+    document = _base(name)
+    merge_overlay(document, copy.deepcopy(_load(FLOWS[name])))
+
+    with pytest.raises(ValueError, match="replaces the planner chain"):
+        RuntimeSettings.model_validate(document)
+
+
+@pytest.mark.parametrize("name", sorted(FLOWS))
+def test_a_flow_value_override_is_carried_through(name: str) -> None:
+    overlay = _load(FLOWS[name])
+    overlay["merged_vlm"]["mode"] = "off"
+
+    settings = RuntimeSettings.model_validate(_flow(name, flow_overlay=overlay))
+
+    assert settings.merged_vlm is not None and settings.merged_vlm.mode == "off"

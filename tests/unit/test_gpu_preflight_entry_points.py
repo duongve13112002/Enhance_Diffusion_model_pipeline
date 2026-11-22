@@ -299,6 +299,8 @@ def test_wp8_collects_the_selected_route_profiles_and_refuses_a_failed_preflight
     assert seen[0][1].runtime_profiles == ("a", "b") and seen[0][1].run_kind == (
         "wp8_editor_comparison"
     )
+    # Decision 636 / PM Q4: unloadable profiles bind no GPU list; their rows name the failure.
+    assert seen[0][1].gpu_ids is None
     arguments.preflight_profile = "bad"
     with pytest.raises(script.WP8EvaluationError, match="GPU preflight failed"):
         script._require_preflight(arguments, ROOT, run)
@@ -342,7 +344,7 @@ def test_the_count_set_generator_continues_an_existing_output_only_under_resume(
     with pytest.raises(script.PlanError, match="pass --resume"):
         refuse(paths, layout, SimpleNamespace(resume=False))
     refuse(paths, layout, SimpleNamespace(resume=True))
-    required = ["--project-root", ".", "--plan", "plan.csv"]
+    required = ["--project-root", ".", "--plan", "plan.csv", "--resource-config", "resources.yaml"]
     parser = script._parser()
     assert parser.parse_args(required).resume is False
     assert parser.parse_args([*required, "--resume"]).resume is True

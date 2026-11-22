@@ -3,8 +3,8 @@
 The step replaces the planner call of the correction gate. It owns three things only:
 
 * the call (through ``MergedVlmService``), whose plan is bound by the planner's own authority;
-* the concept input of the automatic reference stage (``build_merged_input``), built from the
-  injected ``MergedConceptSource`` after the ledger is known;
+* the model-first ordering: the later automatic reference stage owns its independent model
+  evidence; the merged call makes no claim about catalogue entries it has not seen;
 * the edit rewrite (M3b, M3c). The editor instruction stays a deterministic template of the plan
   (``edit_compiler``); an admitted model-written prompt is added to it as one section
   (``EditRequest.rewritten_intent``). The candidate passes, in this order, the text-safety
@@ -43,7 +43,6 @@ from image_correction.editor_contracts import (
     RewrittenIntent,
     normalize_rewrite_text,
 )
-from image_correction.merged_concept_source import RetrievedConcepts
 from image_correction.merged_reference_leak import REFERENCE_TEXT_LEAK, carries_reference_text
 from image_correction.merged_vlm_contract import RetrievedConcept
 from image_correction.merged_vlm_equivalence import (
@@ -62,9 +61,12 @@ from image_correction.merged_vlm_equivalence import (
     render_equivalence_request,
     structure_refusal,
 )
-from image_correction.merged_vlm_references import MergedConceptInput, build_merged_input
+from image_correction.merged_vlm_references import (
+    ConceptBinding,
+    MergedConceptInput,
+    build_merged_input,
+)
 from image_correction.merged_vlm_service import (
-    MergedConceptSource,
     MergedStep,
     MergedStepOutcome,
     MergedTarget,
@@ -260,7 +262,6 @@ class MergedEditPlanner:
         self,
         *,
         service: MergedVlmService,
-        concepts: MergedConceptSource,
         target: MergedTarget,
         leak_min_span_bytes: int,
         candidate_check: CandidateCheck,
@@ -281,7 +282,6 @@ class MergedEditPlanner:
                 "complete a text-only request"
             )
         self._service = service
-        self._concepts = concepts
         self._target = target
         self._leak_min_span_bytes = leak_min_span_bytes
         self._candidate_check = candidate_check
@@ -297,10 +297,9 @@ class MergedEditPlanner:
     async def plan(self, planning: RequirementPlanningInvocation) -> MergedEditPlan:
         """Run the merged call for ``planning``; raises the contract's closed ``ValueError``."""
 
-        found = await self._concepts.concepts(
-            original=planning.original_prompt, job_id=planning.request_id
-        )
-        retrieved = tuple(found)
+        # Read the complete request first. The existing post-plan reference/audit stages
+        # execute the model's bound requirements, without a raw-prompt lexical shortlist.
+        retrieved: tuple[RetrievedConcept, ...] = ()
         outcome = await self._service.run(
             MergedStep(
                 mode="edit",
@@ -319,19 +318,27 @@ class MergedEditPlanner:
             planning=outcome.planning,
             outcome=outcome,
             concepts=retrieved,
-            concepts_unbound=isinstance(found, RetrievedConcepts) and found.identity_unbound,
+            concepts_unbound=False,
         )
 
-    def concept_input(self, plan: MergedEditPlan, ledger: RequirementLedger) -> MergedConceptInput:
-        """The reference stage input: verdicts, rule net and binding for the trusted ledger."""
+    def concept_input(
+        self, plan: MergedEditPlan, ledger: RequirementLedger
+    ) -> MergedConceptInput | None:
+        """Leave later reference admission to its model evidence; refuse legacy catalogue data."""
 
-        inputs = self._concepts.edit_inputs(ledger=ledger, concepts=plan.concepts)
-        return build_merged_input(
-            plan.outcome.call,
-            rule_net=inputs.rule_net,
-            binding=inputs.binding,
-            ledger_sha256=ledger.sha256,
-        )
+        if not plan.concepts:
+            if plan.outcome.call.reply is None:
+                # An unavailable intent call cannot become an ordinary successful reference path.
+                return build_merged_input(
+                    plan.outcome.call,
+                    rule_net={},
+                    binding=ConceptBinding({}),
+                    ledger_sha256=ledger.sha256,
+                )
+            # No concept catalogue was shown: this call makes no reference-identity claim.
+            # The ordinary model-audited reference path owns those later image decisions.
+            return None
+        raise ValueError("pre-intent concept retrieval is retired")
 
     def rewrite(
         self,
@@ -379,13 +386,14 @@ class MergedEditPlanner:
             min_span_bytes=self._leak_min_span_bytes,
         ):
             return refused(REFERENCE_TEXT_LEAK)
-        if prompt_image_indexes(text):
+        # A number the model states for its own rewrite refuses it like a tag does: the code owns
+        # the image roles of an edit. No number word is read.
+        if prompt_image_indexes(text) or plan.outcome.image_references:
             return refused(REWRITE_IMAGE_INDEX)
         admitted, reason = check_structured_edit_candidate(
             prompt,
             original=original_text,
             ledger=ledger,
-            max_atomic_excerpt_units=self._service.planning_limits.max_atomic_excerpt_units,
             original_format=original_format,
         )
         text_sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -533,7 +541,10 @@ class MergedEditPlanner:
             source_image=None,
             attempt=PlannerAttemptKind.NORMAL,
             previous_content=None,
-            max_atomic_excerpt_units=limits.max_atomic_excerpt_units,
+            # Under ``off`` the candidate extraction is the v7 protocol and
+            # ``candidate_ledger_from_reply`` refuses any language field; under ``required`` it
+            # asks for the fields and the candidate ledger carries the record.
+            language_fields=limits.language_fields,
         )
         try:
             calls[0] += 1
@@ -548,13 +559,11 @@ class MergedEditPlanner:
                 first.content,
                 response_sha256=first.sha256,
                 max_response_bytes=limits.max_response_bytes,
-                max_atomic_excerpt_units=limits.max_atomic_excerpt_units,
-                min_blocking_uncovered_run_units=_CANDIDATE_MIN_BLOCKING_RUN_UNITS,
-                max_uncovered_unit_fraction=_CANDIDATE_MAX_UNCOVERED_FRACTION,
                 provider_id=descriptor.provider_id,
                 model_id=descriptor.model_id,
                 runtime_revision=descriptor.runtime_revision,
                 method=service.extraction_method,
+                language_fields_max_quote_characters=limits.language_fields_max_quote_characters,
             )
             if candidate is None:
                 return reason

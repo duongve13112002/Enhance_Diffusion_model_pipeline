@@ -58,7 +58,10 @@ set_host_profile() {
     VAST_EMBEDDING_PROFILE_OUT="configs/evaluation/vast-${base%-host}-embedding.local.yaml"
   fi
 }
-set_host_profile "${HOST_PROFILE:-configs/vast/l40s-host.json}"
+HOST_PROFILE="${HOST_PROFILE:-}"
+VAST_PROFILE_OUT="${VAST_PROFILE_OUT_FIXED}"
+VAST_EMBEDDING_PROFILE_OUT="${VAST_EMBEDDING_PROFILE_OUT_FIXED}"
+if [ -n "${HOST_PROFILE}" ]; then set_host_profile "${HOST_PROFILE}"; fi
 STATE_DIR="${ROOT}/.tmp/vast/state"
 RESULT_DIR="${ROOT}/.tmp/vast/results"
 LOG_DIR="${ROOT}/.tmp/vast/logs"
@@ -161,7 +164,7 @@ layout_dirs() {
 # --- completion markers: bound to the checkout commit and the host profile bytes -------------
 
 current_commit() { git -C "${ROOT}" rev-parse HEAD 2>/dev/null || printf 'unknown'; }
-profile_digest() { sha256sum "${ROOT}/${HOST_PROFILE}" | cut -d' ' -f1; }
+profile_digest() { sha256sum "${ROOT}/${HOST_PROFILE:?--host-profile is required}" | cut -d' ' -f1; }
 marker_binding() { printf 'commit=%s profile=%s' "$(current_commit)" "$(profile_digest)"; }
 
 # A step counts as done only when its marker names the current commit and profile digest, so a
@@ -285,11 +288,11 @@ vast_host_cmd() {
 }
 
 # One host profile value by dotted key, or one list element per line.
-host_get() { vast_host_capture get --project-root "${ROOT}" --host-profile "${HOST_PROFILE}" "$1"; }
-host_get_lines() { vast_host_capture get --project-root "${ROOT}" --host-profile "${HOST_PROFILE}" --lines "$1"; }
+host_get() { vast_host_capture get --project-root "${ROOT}" --host-profile "${HOST_PROFILE:?--host-profile is required}" "$1"; }
+host_get_lines() { vast_host_capture get --project-root "${ROOT}" --host-profile "${HOST_PROFILE:?--host-profile is required}" --lines "$1"; }
 # Option (b) remote-service profile (service ids, proxy ports, identities, service key files).
-REMOTE_PROFILE="${REMOTE_PROFILE:-configs/vast/l40s-remote.json}"
-remote_get() { vast_host_capture json-get --project-root "${ROOT}" --file "${REMOTE_PROFILE}" "$1"; }
+REMOTE_PROFILE="${REMOTE_PROFILE:-}"
+remote_get() { vast_host_capture json-get --project-root "${ROOT}" --file "${REMOTE_PROFILE:?--remote-profile is required}" "$1"; }
 host_flag_true() { case "$(host_get "$1")" in true|True) return 0 ;; *) return 1 ;; esac; }
 
 # The rental deadline guard: refuse a step whose profile estimate exceeds the remaining time.

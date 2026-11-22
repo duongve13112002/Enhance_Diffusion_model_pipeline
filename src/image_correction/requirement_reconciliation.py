@@ -118,8 +118,13 @@ class ObservationReconciliation(ReconciliationModel):
 def replaced_entity_ids(
     rows: Iterable[tuple[str, RequirementKind, RequirementStatus, tuple[str, ...]]],
     edit_ids: Collection[str],
+    *,
+    edit_job: bool,
 ) -> frozenset[str]:
     """Entity rows that a violated, edited negative takes away (decision 562).
+
+    Only on an edit job (``edit_job``, the ledger or plan marker ``edit-v1``): a generation job
+    that happens to carry a flagged negative exempts nothing (T-FOLD-RISKS open point 1).
 
     ``rows`` are ``(id, kind, status, depends_on)`` of a ledger or of a plan, ``edit_ids`` the
     requirement ids an edit is bound to, so every site that derives a preserve list or the frozen
@@ -137,6 +142,8 @@ def replaced_entity_ids(
     checked, a faithful removal goes to review). Structure only.
     """
 
+    if not edit_job:
+        return frozenset()
     items = tuple(rows)
     edits = frozenset(edit_ids)
     entity_ids = {identifier for identifier, kind, _, _ in items if kind is RequirementKind.ENTITY}
@@ -165,6 +172,7 @@ def plan_replaced_entity_ids(plan: Any) -> frozenset[str]:
     return replaced_entity_ids(
         ((item.id, item.kind, item.status, tuple(item.depends_on)) for item in plan.requirements),
         {identifier for edit in plan.edits for identifier in edit.requirement_ids},
+        edit_job=getattr(plan, "edit_job", None) == "edit-v1",
     )
 
 

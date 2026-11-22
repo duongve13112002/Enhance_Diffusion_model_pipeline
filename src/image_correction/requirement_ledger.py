@@ -6,7 +6,6 @@ import hashlib
 import json
 import re
 import unicodedata
-from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -26,14 +25,12 @@ from pydantic_core import PydanticCustomError
 from image_correction.audit_plan import RequirementKind
 from image_correction.change_kinds import ALLOWED_NEGATIVE_CHANGE_KINDS, ChangeKind
 from image_correction.contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT, RegistryId, Sha256Digest
+from image_correction.fold_order_types import OrderCheckVerdicts, Span
 from image_correction.prompt_segments import (
     PromptSegment,
     excerpt_is_ambiguous,
-    excerpt_occurrences,
-    excerpt_units,
     locate_excerpt,
     segment_prompt,
-    uncovered_alnum_spans,
 )
 from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat, PromptRole
 from image_correction.text_carriers import (
@@ -41,7 +38,6 @@ from image_correction.text_carriers import (
     Polarity,
     carrier_role,
     join_carriers,
-    quoted_spans,
 )
 from image_correction.vlm_provider_ids import (
     PROVIDER_CLAUDE,
@@ -219,6 +215,8 @@ _PARSED_OUTCOMES: Final = frozenset(
     }
 )
 NoDetailReason = Literal["no_plan_requested", "identity_mismatch", "provider_reported"]
+# Protocol-bound grammar of ``provider_failure_detail``: a class name, then an optional HTTP status.
+PROVIDER_FAILURE_DETAIL_PATTERN: Final = r"^[A-Za-z][A-Za-z0-9]{0,47}(:[1-5][0-9]{2})?$"
 
 
 class PlannerDetailItem(LedgerModel):
@@ -246,6 +244,9 @@ class PlannerDetailItem(LedgerModel):
     depends_on: tuple[StrictInt, ...] | None = Field(
         default=None, max_length=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: value is None
     )
+    covered_by: tuple[StrictInt, ...] | None = Field(
+        default=None, max_length=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: value is None
+    )
     duplicate_of: StrictInt | None = Field(
         default=None, ge=0, exclude_if=lambda value: value is None
     )
@@ -266,6 +267,13 @@ class PlannerDetailItem(LedgerModel):
             or any(a >= b for a, b in zip(self.depends_on, self.depends_on[1:], strict=False))
         ):
             raise ValueError("detail item dependencies must be sorted, unique and non-negative")
+        if self.covered_by is not None and (
+            self.kind is not RequirementKind.EVENT
+            or not self.requested_edit
+            or any(value < 0 or value == self.index for value in self.covered_by)
+            or len(set(self.covered_by)) != len(self.covered_by)
+        ):
+            raise ValueError("detail command coverage must contain distinct non-self indices")
         if self.duplicate_of is not None and self.duplicate_of >= self.index:
             raise ValueError("a duplicate points at an earlier item")
         return self
@@ -368,6 +376,10 @@ class PlannerAttemptDetail(LedgerModel):
             raise ValueError("detail blocking count is out of range")
         if any(a.index >= b.index for a, b in zip(self.items, self.items[1:], strict=False)):
             raise ValueError("detail items must be in reply order")
+        if any(
+            target >= self.item_count for item in self.items for target in item.covered_by or ()
+        ):
+            raise ValueError("detail command coverage index exceeds the reply item count")
         keys = [item.sort_key() for item in self.issues]
         if keys != sorted(keys):
             raise ValueError("detail issues must be in canonical order")
@@ -384,6 +396,50 @@ class PlannerEvidenceIncompleteError(ValueError):
 class LedgerDiagnostic(LedgerModel):
     code: RegistryId
     message: Annotated[str, Field(min_length=1, max_length=256)]
+
+
+OrderCheckOutcome = Literal[
+    "completed",
+    "response_refused",
+    "provider_failure",
+    "deadline_exceeded",
+    "too_many_candidates",
+    "provider_unsupported",
+]
+# The checker prompt revisions a record can name (``fold_order_check`` keeps the texts and
+# asserts it offers exactly these names).
+OrderCheckRevision = Literal["FOLD_ORDER_CHECK_V01", "FOLD_ORDER_CHECK_V02", "FOLD_ORDER_CHECK_V03"]
+
+
+class OrderCheckEvidence(LedgerModel):
+    """What the second key of the edit-fragment fold did for one reply (T-FOLD-RISKS).
+
+    Counts, a digest, the prompt revision and the time the check added; never prompt text or
+    reply text. Absent when the profile's ``edit_fold_check`` is ``off`` or the reply flagged no
+    event. ``prompt_revision`` is omitted while absent (a record written before V02, or a check
+    that ended before a prompt was rendered), so stored evidence keeps its bytes.
+    """
+
+    outcome: OrderCheckOutcome
+    candidates: StrictInt = Field(ge=1)
+    confirmed: StrictInt = Field(ge=0)
+    response_sha256: Sha256Digest | None = None
+    elapsed_ms: StrictInt = Field(ge=0)
+    prompt_revision: OrderCheckRevision | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def counts_follow_the_outcome(self) -> Self:
+        if self.confirmed > self.candidates:
+            raise ValueError("an order check cannot confirm more events than it was asked about")
+        if self.outcome != "completed" and self.confirmed:
+            raise ValueError("only a completed order check confirms an event")
+        if (self.outcome in {"completed", "response_refused"}) != (
+            self.response_sha256 is not None
+        ):
+            raise ValueError("an order check names the reply it read exactly when it read one")
+        return self
 
 
 class PlannerAttemptEvidence(LedgerModel):
@@ -427,9 +483,22 @@ class PlannerAttemptEvidence(LedgerModel):
     schema_failure_capture: PlannerCaptureLabel | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # T-FOLD-RISKS: the second key of the edit-fragment fold. Omitted while absent (switch off or
+    # no flagged event), so stored attempts keep their bytes.
+    order_check: OrderCheckEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # Part 6: what kind of failure a call that returned no reply was, so two ``provider_failure``
+    # attempts can be told apart: the exception class name and, for an HTTP status error, its
+    # status (``APIStatusError:529``). Never a body, URL or message; omitted while absent.
+    provider_failure_detail: (
+        Annotated[str, Field(pattern=PROVIDER_FAILURE_DETAIL_PATTERN)] | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_detail_evidence(self) -> Self:
+        if self.provider_failure_detail is not None and self.outcome in _PARSED_OUTCOMES:
+            raise ValueError("a provider failure detail needs a failed attempt")
         if self.detail is not None:
             if self.outcome not in _PARSED_OUTCOMES or self.no_detail_reason is not None:
                 raise ValueError("planner detail needs a parsed outcome and no absence reason")
@@ -575,6 +644,7 @@ class RequirementSourceSpan(LedgerModel):
 
 
 class LedgerRequirement(LedgerModel):
+    model_atomic: StrictBool | None = Field(default=None, exclude_if=lambda value: value is None)
     id: RegistryId
     kind: RequirementKind
     text: Annotated[str, Field(min_length=1, max_length=MAX_LEDGER_TEXT)]
@@ -622,7 +692,13 @@ class LedgerRequirement(LedgerModel):
         return value
 
 
-FoldReason = Literal["edit_verb_event", "requested_edit_negative_respan"]
+FoldReason = Literal["edit_verb_event", "requested_edit_negative_respan", "edit_connective"]
+# Protocol-bound: the kinds each fold reason may name on the wire.
+_FOLDED_KINDS_BY_REASON: Final[dict[str, frozenset[RequirementKind]]] = {
+    "edit_verb_event": frozenset({RequirementKind.EVENT}),
+    "requested_edit_negative_respan": frozenset({RequirementKind.NEGATIVE}),
+    "edit_connective": frozenset({RequirementKind.RELATION, RequirementKind.EVENT}),
+}
 
 
 class FoldedFragment(LedgerModel):
@@ -632,6 +708,8 @@ class FoldedFragment(LedgerModel):
     nothing leaves the ledger silently and no prompt text is repeated. ``edit_verb_event``: a
     verb-only event dropped; its words stay covered. ``requested_edit_negative_respan``: a flagged
     negative narrowed from ``[start, end)`` to the one entity it names, ``[kept_start, kept_end)``.
+    ``edit_connective``: the unflagged relation or event that links the taken object to the
+    replacement of a flagged replace order ("thành", "into") dropped; its words stay covered.
     """
 
     reason: FoldReason
@@ -641,13 +719,26 @@ class FoldedFragment(LedgerModel):
     kept_start: StrictInt | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     kept_end: StrictInt | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
     change_kind: ChangeKind
+    # V13: IDs of the retained obligations the model explicitly named as carriers.
+    model_carriers: tuple[RegistryId, ...] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_LEDGER_REQUIREMENTS,
+        exclude_if=lambda value: value is None,
+    )
+    # T-FOLD-RISKS: digest of the checker reply whose ``order`` verdict let this fold happen;
+    # omitted while the fold ran on the planner's flag alone, so every earlier ledger keeps its
+    # bytes.
+    order_check_sha256: Sha256Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def span_follows_the_reason(self) -> Self:
         if self.end <= self.start:
             raise ValueError("folded fragment offsets must identify a non-empty span")
         respan = self.reason == "requested_edit_negative_respan"
-        if self.kind is not (RequirementKind.NEGATIVE if respan else RequirementKind.EVENT):
+        if self.kind not in _FOLDED_KINDS_BY_REASON[self.reason]:
             raise ValueError("the folded kind must be the one the reason folds")
         if respan != (self.kept_start is not None and self.kept_end is not None) or (
             (self.kept_start is None) != (self.kept_end is None)
@@ -713,6 +804,144 @@ class PlannerClarification(LedgerModel):
         return value
 
 
+# Protocol-bound vocabularies of the structure check recorded on a ledger (T-LANG-MODEL-FIRST). They
+# mirror ``language_fields.FieldStatus`` and ``SegmentShape`` as plain strings so this module needs
+# no import of the checker; a test pins both sides to the same values.
+#
+# Parser limits, not deployment choices: a JSON-safe integer bound for a count, the number of input
+# images one request can carry and the number of language tags a payload may name.
+MAX_FIELD_COUNT_VALUE: Final = 1_000_000
+MAX_FIELD_IMAGE_INDEX: Final = 64
+MAX_PAYLOAD_LANGUAGES: Final = 8
+# Protocol-bound shape of a language tag (BCP 47 subset: ``und`` or 2-3 letters plus subtags). The
+# tag is data about the prompt, never a list of languages the code knows. Plain groups, not
+# ``(?:``: the local grammar converter of the pinned llama.cpp does not read a non-capturing group.
+LANGUAGE_TAG_PATTERN: Final = r"^(und|[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,3})$"
+CountBasisName = Literal["total", "added", "removed", "at_least", "at_most", "range", "ordinal"]
+CountUnitName = Literal["single", "pair", "dozen", "set", "group", "other"]
+FieldStatusName = Literal["ok", "absent", "unknown", "mixed", "refused"]
+SegmentShapeName = Literal["affirmative", "removal_only", "unproven", "refused"]
+# Protocol-bound: the polarity enum of the wire-v8 planner fields (see ``_OptionalQuote`` below).
+PolarityName = Literal["affirmative", "negative", "mixed", "unknown"]
+# Protocol-bound: the closed relation enum of the wire-v12 planner fields (G7b). The first seven
+# values are the geometry vocabulary of ``observation_audit.PlacementRelation`` (a test keeps them
+# equal); ``other`` is the model's statement that the relation is none of them, which a placement
+# refuses. The model reads the relation in the prompt's own language; no word of any language
+# maps to a value in source.
+RelationTypeName = Literal["on", "in", "above", "below", "left of", "right of", "next to", "other"]
+# Safety-bound: one record never lists more reasons per item than the checker has distinct checks.
+MAX_FIELD_REASONS: Final = 16
+_REASON_CODE: Final = r"^[a-z][a-z0-9_]{0,63}$"
+
+
+class LanguageCountRecord(LedgerModel):
+    """A checked count a planner item stated (T-LANG-MODEL-FIRST G2): the model's reading.
+
+    ``digit_bound`` is retained historical metadata and grants no authority. The model supplies
+    the integer; independent-reader policy comes from configuration. ``start``/``end`` bind the
+    item to its exact source span. ``noun_quote`` is the model's source quote of the thing counted
+    (wire-v11), retained for edit-side readers that do not hold the ledger. Missing noun evidence
+    stays unverified; entity labels and the legacy digit flag cannot replace it.
+    """
+
+    noun_quote: Annotated[str, Field(min_length=1, max_length=MAX_LEDGER_TEXT)] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    basis: CountBasisName
+    value: StrictInt = Field(ge=0, le=MAX_FIELD_COUNT_VALUE)
+    value_high: StrictInt | None = Field(
+        default=None, ge=0, le=MAX_FIELD_COUNT_VALUE, exclude_if=lambda value: value is None
+    )
+    unit: CountUnitName
+    digit_bound: StrictBool
+    start: StrictInt = Field(ge=0)
+    end: StrictInt = Field(ge=0)
+
+
+class LanguageImageRecord(LedgerModel):
+    """A checked image number a planner item stated (T-LANG-MODEL-FIRST G3): the model's reading.
+
+    ``index`` is the 1-based position of an input image the item's text refers to; its quote was
+    located in the prompt and its digits (when it has any) equal ``index``. ``start``/``end`` are
+    the item's span in the original prompt, as for ``LanguageCountRecord``. The quote is not stored.
+    """
+
+    index: StrictInt = Field(ge=1, le=MAX_FIELD_IMAGE_INDEX)
+    start: StrictInt = Field(ge=0)
+    end: StrictInt = Field(ge=0)
+
+
+class LanguageRelationRecord(LedgerModel):
+    """A checked relation a RELATION item stated (T-LANG-MODEL-FIRST G7b): the model's reading.
+
+    ``relation`` is the closed enum value the model chose. ``anchor_start``/``anchor_end`` are the
+    span in the original prompt of the ENTITY item the model named as the anchor (an index inside
+    the item's ``depends_on``), so a later stage binds the anchor to the ledger entity that covers
+    the same text, by position, as a count reading is bound. No text is stored.
+    """
+
+    relation: RelationTypeName
+    anchor_start: StrictInt = Field(ge=0)
+    anchor_end: StrictInt = Field(ge=0)
+
+
+class LanguageItemRecord(LedgerModel):
+    """The structure verdict of one planner item (index in reply order); no text, no quotes."""
+
+    item: StrictInt = Field(ge=0, le=MAX_LEDGER_REQUIREMENTS)
+    segment: StrictInt = Field(ge=0)
+    status: FieldStatusName
+    reasons: tuple[Annotated[str, Field(pattern=_REASON_CODE)], ...] = Field(
+        default=(), max_length=MAX_FIELD_REASONS
+    )
+    # Omitted while None, so a ledger minted before the carrier keeps its bytes and carries no
+    # reading (a word-bound count of such a ledger is unverifiable, never read from words).
+    count: LanguageCountRecord | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Same rule for the image number: a record minted before this carrier keeps its bytes.
+    image_index: LanguageImageRecord | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The model-stated polarity and the item's span in the original prompt, so a keyword is
+    # admitted by the item that covers it, not by its whole segment (T-LANG-MODEL-FIRST G5e).
+    # Omitted while None: a record minted before this carrier keeps its bytes and grants no
+    # per-item authority.
+    polarity: PolarityName | None = Field(default=None, exclude_if=lambda value: value is None)
+    start: StrictInt | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    end: StrictInt | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    # The model's statement that the item's noun phrase holds no spelled number (G2d); the edit
+    # path reads it through ``noun_without_numeral``. Omitted while None, so stored bytes stay.
+    plain_noun_phrase: StrictBool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # The checked relation of a RELATION item (G7b); omitted while None, so stored bytes stay.
+    relation: LanguageRelationRecord | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class LanguageShapeRecord(LedgerModel):
+    segment: StrictInt = Field(ge=0)
+    shape: SegmentShapeName
+
+
+class LanguageFieldsRecord(LedgerModel):
+    """What the structure check said about the reply the ledger was minted from.
+
+    Carried only under ``requirement_planner.language_fields.mode: required`` and omitted while
+    absent, so every ``off`` ledger keeps its bytes. ``max_quote_characters`` is the bound the check
+    ran with, so a stored ledger says which profile value judged its quotes. The record grants
+    nothing: authority also needs a listed identity and a second reader
+    (``language_fields.segment_authority``).
+    """
+
+    max_quote_characters: StrictInt = Field(ge=1)
+    language: tuple[Annotated[str, Field(pattern=LANGUAGE_TAG_PATTERN)], ...] | None = Field(
+        default=None, max_length=MAX_PAYLOAD_LANGUAGES, exclude_if=lambda value: value is None
+    )
+    items: tuple[LanguageItemRecord, ...] = Field(max_length=MAX_LEDGER_REQUIREMENTS)
+    shapes: tuple[LanguageShapeRecord, ...] = Field(max_length=MAX_LEDGER_REQUIREMENTS)
+
+
 class RequirementLedger(LedgerModel):
     """Canonical mandatory obligations whose IDs are application-owned and stable."""
 
@@ -733,6 +962,9 @@ class RequirementLedger(LedgerModel):
     enhanced_prompt_sha256: Sha256Digest | None = None
     status: LedgerStatus
     coverage_verdict: CoverageVerdict
+    model_coverage_complete: StrictBool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     upgraded_from_version: Literal["1", "2"] | None = None
     requirements: Annotated[
         tuple[LedgerRequirement, ...], Field(max_length=MAX_LEDGER_REQUIREMENTS)
@@ -759,6 +991,49 @@ class RequirementLedger(LedgerModel):
     folded_fragments: tuple[FoldedFragment, ...] = Field(
         default=(), max_length=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: not value
     )
+    # T-FOLD-RISKS (open point 1 of T-LEDGER-FOLD): ``edit-v1`` says this ledger was minted for an
+    # Images Edit job, the only job whose planner-flagged negative may exempt the entity it takes
+    # away. Omitted while None (every generation ledger and stored digest keeps its bytes). A
+    # protocol-bound wire literal like ``CorrectionRequest.edit_job``, never a deployment choice.
+    edit_job: Literal["edit-v1"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # T-LANG-MODEL-FIRST: the structure verdict of a ``language_fields: required`` reply, omitted
+    # while None (every ``off`` ledger and stored digest keeps its bytes); part of ``sha256`` once
+    # present, so a later stage reads the verdict the ledger was minted with.
+    language_fields: LanguageFieldsRecord | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def old_intent_evidence_requires_review(cls, value: Any) -> Any:
+        if isinstance(value, dict) and value.get("coverage_verdict") == "trusted":
+            requirements = value.get("requirements")
+            fragments = value.get("folded_fragments", ())
+            if (
+                value.get("model_coverage_complete") is not True
+                or not isinstance(requirements, (list, tuple))
+                or not isinstance(fragments, (list, tuple))
+                or any(
+                    (
+                        item.model_atomic is not True
+                        if isinstance(item, LedgerRequirement)
+                        else not isinstance(item, dict) or item.get("model_atomic") is not True
+                    )
+                    for item in requirements
+                )
+                or any(
+                    not (
+                        item.model_carriers
+                        if isinstance(item, FoldedFragment)
+                        else isinstance(item, dict) and item.get("model_carriers")
+                    )
+                    for item in fragments
+                )
+            ):
+                return {**value, "coverage_verdict": CoverageVerdict.NEEDS_REVIEW}
+        return value
 
     @model_validator(mode="before")
     @classmethod
@@ -778,18 +1053,22 @@ class RequirementLedger(LedgerModel):
         if isinstance(value, dict) and value.get("contract_version") == "1":
             v1_fields = set(cls.model_fields) - {
                 "coverage_verdict",
+                "model_coverage_complete",
                 "upgraded_from_version",
                 "planner_payload_version",
                 "reviewed_proposal_sha256",
                 "clarification",
                 "unbound_text_items",
                 "folded_fragments",
+                "edit_job",
+                "language_fields",
             }
             if set(value) - v1_fields:
                 raise ValueError("v1 ledger contains fields outside the v1 schema")
             legacy_requirements = value.get("requirements")
             if isinstance(legacy_requirements, (list, tuple)) and any(
-                isinstance(item, dict) and ("binding_evidence" in item or "change_kind" in item)
+                isinstance(item, dict)
+                and ("binding_evidence" in item or "change_kind" in item or "model_atomic" in item)
                 for item in legacy_requirements
             ):
                 raise ValueError("v1 ledger requirement contains fields outside the v1 schema")
@@ -837,14 +1116,9 @@ class RequirementLedger(LedgerModel):
                 raise ValueError("explicit binding evidence requires planner payload v3")
             if item.kind not in _DEPENDENT_KINDS:
                 raise ValueError("explicit binding evidence requires a dependent kind")
-            segment_locator = item.source.locator.rpartition("[")[0]
             targets = [by_id[target] for target in item.depends_on]
-            if any(
-                target.kind is not RequirementKind.ENTITY
-                or target.source.locator.rpartition("[")[0] != segment_locator
-                for target in targets
-            ):
-                raise ValueError("explicit binding evidence requires same-segment entity targets")
+            if any(target.kind is not RequirementKind.ENTITY for target in targets):
+                raise ValueError("explicit binding evidence requires entity targets")
             if (
                 item.source.start is None
                 or item.source.end is None
@@ -853,24 +1127,6 @@ class RequirementLedger(LedgerModel):
                 )
             ):
                 raise ValueError("explicit binding evidence requires exact source offsets")
-            inferred = {
-                other.id
-                for other in self.requirements
-                if other.kind is RequirementKind.ENTITY
-                and other.source.locator.rpartition("[")[0] == segment_locator
-                and other.source.start is not None
-                and other.source.end is not None
-                and item.source.start <= other.source.start < other.source.end <= item.source.end
-                and (item.source.start, item.source.end) != (other.source.start, other.source.end)
-            }
-            if (not inferred <= set(item.depends_on)) or (
-                (item.binding_evidence == "explicit_agrees") != bool(inferred)
-            ):
-                raise ValueError("explicit binding evidence conflicts with span inference")
-            if item.kind in _SINGLE_SUBJECT_KINDS and _fans_out(
-                len(item.depends_on), len(inferred), set(item.depends_on) == inferred
-            ):
-                raise ValueError("explicit binding names more subjects than its excerpt describes")
         if self.status is LedgerStatus.COMPLETE:
             if not self.requirements:
                 raise ValueError("a complete ledger requires at least one requirement")
@@ -881,6 +1137,24 @@ class RequirementLedger(LedgerModel):
         attempt_pairs = [(item.provider_id, item.attempt) for item in self.planner_attempts]
         if len(attempt_pairs) != len(set(attempt_pairs)):
             raise ValueError("planner attempts must be unique per provider and attempt kind")
+        # T-FOLD-RISKS (fix round 1): a fold names the checker reply it relied on, and the attempt
+        # evidence must hold that reply, so a digest cannot be typed in or left out.
+        completed_checks = {
+            item.order_check.response_sha256
+            for item in self.planner_attempts
+            if item.order_check is not None and item.order_check.outcome == "completed"
+        }
+        for fragment in self.folded_fragments:
+            if fragment.model_carriers is not None and (
+                len(fragment.model_carriers) != len(set(fragment.model_carriers))
+                or not set(fragment.model_carriers) <= known
+            ):
+                raise ValueError("fold model carriers must name distinct retained requirements")
+            if fragment.order_check_sha256 is not None:
+                if fragment.order_check_sha256 not in completed_checks:
+                    raise ValueError("a folded fragment names an order check no attempt completed")
+            elif completed_checks and fragment.reason == "edit_verb_event":
+                raise ValueError("an event dropped after a completed order check must name it")
         return self
 
     @property
@@ -900,6 +1174,28 @@ class RequirementLedger(LedgerModel):
 
 PLANNER_PAYLOAD_CONTRACT_VERSION: Literal["3"] = "3"
 
+# Protocol-bound closed vocabularies of the wire-v8 language fields (T-LANG-MODEL-FIRST). They are
+# the enums the grammar offers the model; the profile chooses whether the fields are asked for
+# (``requirement_planner.language_fields.mode``), never which values exist.
+_OptionalQuote = Annotated[
+    str | None,
+    Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_LEDGER_TEXT,
+        repr=False,
+        exclude_if=lambda value: value is None,
+    ),
+]
+_OptionalCountValue = Annotated[
+    StrictInt | None,
+    Field(default=None, ge=0, le=MAX_FIELD_COUNT_VALUE, exclude_if=lambda value: value is None),
+]
+_OptionalImageIndex = Annotated[
+    StrictInt | None,
+    Field(default=None, ge=1, le=MAX_FIELD_IMAGE_INDEX, exclude_if=lambda value: value is None),
+]
+
 
 # Protocol-bound: the two kinds the wire flag ``requested_edit`` may sit on (decision 561).
 _FLAGGABLE_KINDS: Final = frozenset({RequirementKind.NEGATIVE, RequirementKind.EVENT})
@@ -909,11 +1205,16 @@ class PlannerRequirementItem(LedgerModel):
     """One model-proposed obligation bound to an application-owned segment index."""
 
     segment: StrictInt = Field(ge=0)
+    atomic: StrictBool | None = Field(default=None, exclude_if=lambda value: value is None)
     kind: RequirementKind
     excerpt: Annotated[str, Field(min_length=1, max_length=MAX_LEDGER_TEXT, repr=False)]
     # Protocol-bound zero-based references into this reply's requirements array.
-    # None means inference; an explicit empty tuple is cross-checked as an assertion.
+    # Missing means unverified; [] explicitly declares no entity participant.
     depends_on: tuple[StrictInt, ...] | None = Field(
+        default=None, max_length=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: value is None
+    )
+    # V13: only a flagged command event may name retained obligations covering its intent.
+    covered_by: tuple[StrictInt, ...] | None = Field(
         default=None, max_length=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: value is None
     )
     # R-259: a closed enum chosen by the planner for this excerpt; the grammar requires it, the
@@ -924,6 +1225,34 @@ class PlannerRequirementItem(LedgerModel):
     # (the command, not an action the image must show); on an event only the edit-fragment fold
     # reads it (``BoundRequirement.edit_command``), and only on an edit job.
     requested_edit: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+    # T-LANG-MODEL-FIRST (wire-v8, prompt V23): the model's reading of this item, all optional so
+    # a v7 reply parses as untagged and authorises nothing from these fields. Omitted from dumps
+    # while absent. Shape only here; ``language_fields.evaluate_fields`` is the structural check
+    # (exact NFC quote binding, structured fields and model polarity consistency).
+    polarity: PolarityName | None = Field(default=None, exclude_if=lambda value: value is None)
+    negation_quote: _OptionalQuote = None
+    count_basis: CountBasisName | None = Field(default=None, exclude_if=lambda value: value is None)
+    count_value: _OptionalCountValue = None
+    count_value_high: _OptionalCountValue = None
+    count_unit: CountUnitName | None = Field(default=None, exclude_if=lambda value: value is None)
+    count_quote: _OptionalQuote = None
+    # Wire-v11 (prompt V25): the thing the number counts, copied from this item's own excerpt.
+    count_noun_quote: _OptionalQuote = None
+    image_index: _OptionalImageIndex = None
+    image_index_quote: _OptionalQuote = None
+    plain_noun_phrase: StrictBool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # Wire-v12 (prompt V26, G7b): on a RELATION item, the relation the model reads in the item's own
+    # words (closed enum) and the ENTITY item that is its anchor, by reply position; the anchor
+    # must also be listed in ``depends_on``. Shape only here; ``language_fields.evaluate_fields``
+    # checks the position (in ``depends_on``, an entity, located).
+    relation_type: RelationTypeName | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    relation_anchor: StrictInt | None = Field(
+        default=None, ge=0, lt=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: value is None
+    )
 
     @field_validator("excerpt")
     @classmethod
@@ -952,10 +1281,13 @@ class PlannerNonVisualItem(LedgerModel):
 class RequirementPlannerPayload(LedgerModel):
     """Strict planner reply shared by local and external planner providers.
 
-    The application owns offsets and durable IDs. V3 permits reply-local entity
-    references; v2 keeps historical span-containment inference.
+    The application owns offsets and durable IDs. V3 carries explicit bindings and
+    semantic declarations. V2 remains decodable as historical, unverified evidence.
     """
 
+    coverage_complete: StrictBool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     contract_version: Literal["2", "3"] = "2"
     stage: Literal["requirement_planning"] = "requirement_planning"
     requirements: Annotated[
@@ -968,49 +1300,117 @@ class RequirementPlannerPayload(LedgerModel):
     clarification: PlannerClarification | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Wire-v8: the language tags of the prompt as the model reads them (``und`` allowed), shape
+    # only. Data about the prompt for the restorer trigger, never a decision about the request.
+    language: (
+        Annotated[
+            tuple[Annotated[str, Field(pattern=LANGUAGE_TAG_PATTERN)], ...],
+            Field(min_length=1, max_length=MAX_PAYLOAD_LANGUAGES),
+        ]
+        | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def validate_bindings(self) -> Self:
+        if self.contract_version == "2" and (
+            "coverage_complete" in self.model_fields_set
+            or any("atomic" in item.model_fields_set for item in self.requirements)
+        ):
+            raise PydanticCustomError(
+                "planner_binding_version", "semantic declarations require payload v3"
+            )
         if self.contract_version == "2" and self.clarification is not None:
             raise PydanticCustomError(
                 "planner_binding_version", "clarification requires payload v3"
             )
         if self.contract_version == "2" and any(
-            "depends_on" in item.model_fields_set for item in self.requirements
+            {"depends_on", "covered_by"}.intersection(item.model_fields_set)
+            for item in self.requirements
         ):
             raise PydanticCustomError("planner_binding_version", "bindings require payload v3")
-        graph: dict[str, tuple[str, ...]] = {}
+        failures = planner_binding_failures(self.requirements)
+        if failures:
+            # The first failure in rule order is the one error (and fixed code) of the refusal.
+            code, _item, _target = failures[0]
+            raise PydanticCustomError(code, _BINDING_MESSAGES[code])
         for index, item in enumerate(self.requirements):
-            dependencies = item.depends_on or ()
-            if len(dependencies) != len(set(dependencies)):
-                raise PydanticCustomError("planner_binding_duplicate", "duplicate binding index")
-            if index in dependencies:
-                raise PydanticCustomError("planner_binding_self", "self binding is forbidden")
-            if any(target < 0 or target >= len(self.requirements) for target in dependencies):
-                raise PydanticCustomError("planner_binding_range", "binding index is out of range")
-            graph[str(index)] = tuple(str(target) for target in dependencies)
+            carriers = item.covered_by
+            if carriers is None:
+                continue
+            if item.kind is not RequirementKind.EVENT or not item.requested_edit:
+                raise PydanticCustomError(
+                    "planner_binding_kind", "only command events declare covered_by"
+                )
+            if len(carriers) != len(set(carriers)):
+                raise PydanticCustomError("planner_binding_duplicate", "duplicate coverage index")
+            if index in carriers:
+                raise PydanticCustomError("planner_binding_self", "command cannot cover itself")
+            if any(target < 0 or target >= len(self.requirements) for target in carriers):
+                raise PydanticCustomError("planner_binding_range", "coverage index is out of range")
+            if any(
+                self.requirements[target].kind is RequirementKind.EVENT
+                and self.requirements[target].requested_edit
+                for target in carriers
+            ):
+                raise PydanticCustomError(
+                    "planner_binding_target_kind", "coverage must name retained visual obligations"
+                )
+        return self
+
+
+_BINDING_MESSAGES: Final = {
+    "planner_binding_duplicate": "duplicate binding index",
+    "planner_binding_self": "self binding is forbidden",
+    "planner_binding_range": "binding index is out of range",
+    "planner_binding_cycle": "binding cycle is forbidden",
+    "planner_binding_kind": "dependent kind cannot bind entities",
+    "planner_binding_target_kind": "binding target must be an entity",
+}
+
+
+def planner_binding_failures(
+    requirements: Sequence[PlannerRequirementItem],
+) -> tuple[tuple[str, int | None, int | None], ...]:
+    """Every binding rule the reply breaks, as ``(error type, item position, target position)``.
+
+    The single source of the binding rules: ``RequirementPlannerPayload.validate_bindings`` raises
+    the first entry (rule order: per-item duplicate/self/range, the cycle, then per-item kind,
+    target kind), and the repair of a refused reply names all of them by position
+    because a model validator has no item location of its own. ``None`` marks "no single item".
+    """
+
+    found: list[tuple[str, int | None, int | None]] = []
+    graph: dict[str, tuple[str, ...]] = {}
+    count = len(requirements)
+    for index, item in enumerate(requirements):
+        dependencies = item.depends_on or ()
+        if len(dependencies) != len(set(dependencies)):
+            found.append(("planner_binding_duplicate", index, None))
+        if index in dependencies:
+            found.append(("planner_binding_self", index, index))
+        if any(target < 0 or target >= count for target in dependencies):
+            found.append(("planner_binding_range", index, None))
+        # A self edge is already its own failure; the cycle rule names only longer loops.
+        graph[str(index)] = tuple(
+            str(target)
+            for target in dict.fromkeys(dependencies)
+            if 0 <= target < count and target != index
+        )
+    if not any(code == "planner_binding_range" for code, _i, _t in found):
         try:
             _require_acyclic(graph)
-        except ValueError as error:
-            raise PydanticCustomError(
-                "planner_binding_cycle", "binding cycle is forbidden"
-            ) from error
-        for item in self.requirements:
-            if item.depends_on and item.kind not in _DEPENDENT_KINDS:
-                raise PydanticCustomError(
-                    "planner_binding_kind", "dependent kind cannot bind entities"
-                )
-            for target_index in item.depends_on or ():
-                target = self.requirements[target_index]
-                if target.kind is not RequirementKind.ENTITY:
-                    raise PydanticCustomError(
-                        "planner_binding_target_kind", "binding target must be an entity"
-                    )
-                if target.segment != item.segment:
-                    raise PydanticCustomError(
-                        "planner_binding_segment", "cross-segment binding is unsupported"
-                    )
-        return self
+        except ValueError:
+            found.append(("planner_binding_cycle", None, None))
+    for index, item in enumerate(requirements):
+        if item.depends_on and item.kind not in _DEPENDENT_KINDS:
+            found.append(("planner_binding_kind", index, None))
+        for target_index in dict.fromkeys(item.depends_on or ()):
+            if not 0 <= target_index < count:
+                continue
+            target = requirements[target_index]
+            if target.kind is not RequirementKind.ENTITY:
+                found.append(("planner_binding_target_kind", index, target_index))
+    return tuple(found)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1044,51 +1444,23 @@ class BoundRequirement:
     change_kind: ChangeKind | None = None
     requested_edit: bool = False
     edit_command: bool = False
+    atomic: bool = False
+    explicit_carriers: tuple[tuple[int, int, RequirementKind], ...] | None = None
 
 
-# Protocol-bound ceiling shared with RequirementPlannerSettings.max_atomic_excerpt_units.
-MAX_ATOMIC_EXCERPT_UNITS_CEILING = 64
+def planner_segments(original: PromptEnvelope) -> tuple[PromptSegment, ...]:
+    """Expose every prompt segment to the model; declared keys never replace intent reading."""
 
-
-def _require_atomic_limit(value: int) -> None:
-    if type(value) is not int or not 1 <= value <= MAX_ATOMIC_EXCERPT_UNITS_CEILING:
-        raise ValueError(
-            "atomic excerpt unit limit must be an integer in "
-            f"[1, {MAX_ATOMIC_EXCERPT_UNITS_CEILING}]"
-        )
-
-
-def planner_segments(
-    original: PromptEnvelope,
-    *,
-    max_atomic_excerpt_units: int,
-) -> tuple[PromptSegment, ...]:
-    """Segment the prompt; a declared kind binds only an atomic segment.
-
-    A declared segment longer than the atomic limit (for example one typed tag or
-    JSON value holding a whole sentence) is handed to the planner for decomposition,
-    so an explicit catch-all cannot bypass the atomicity rule.
-    """
-
-    _require_atomic_limit(max_atomic_excerpt_units)
-    return tuple(
-        item
-        if item.declared_kind is None or excerpt_units(item.text) <= max_atomic_excerpt_units
-        else replace(item, declared_kind=None)
-        for item in segment_prompt(original)
-    )
+    return tuple(replace(item, declared_kind=None) for item in segment_prompt(original))
 
 
 def build_structured_requirement_ledger(
-    original: PromptEnvelope,
-    enhanced: PromptEnvelope | None = None,
-    *,
-    max_atomic_excerpt_units: int,
+    original: PromptEnvelope, enhanced: PromptEnvelope | None = None
 ) -> RequirementLedger:
     """Bind explicitly typed atomic segments; any other segment requires the planner."""
 
     _validate_prompt_roles(original, enhanced)
-    segments = planner_segments(original, max_atomic_excerpt_units=max_atomic_excerpt_units)
+    segments = planner_segments(original)
     requirements = [
         BoundRequirement(item, item.declared_kind, item.start, item.end, False)
         for item in segments
@@ -1099,7 +1471,7 @@ def build_structured_requirement_ledger(
         diagnostics.append(
             LedgerDiagnostic(
                 code="prompt_has_no_content",
-                message="The authoritative prompt contains no alphanumeric content.",
+                message="The authoritative prompt contains no nonblank content.",
             )
         )
     elif original.parse_status is not ParseStatus.PARSED:
@@ -1139,18 +1511,10 @@ def build_structured_requirement_ledger(
     )
 
 
-def untyped_planner_segments(
-    original: PromptEnvelope,
-    *,
-    max_atomic_excerpt_units: int,
-) -> tuple[PromptSegment, ...]:
+def untyped_planner_segments(original: PromptEnvelope) -> tuple[PromptSegment, ...]:
     """Return the segments a planner provider must classify."""
 
-    return tuple(
-        item
-        for item in planner_segments(original, max_atomic_excerpt_units=max_atomic_excerpt_units)
-        if item.declared_kind is None
-    )
+    return tuple(item for item in planner_segments(original) if item.declared_kind is None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1172,388 +1536,183 @@ CreditedSpan = tuple[int, int, int]
 
 
 def resolve_planner_payload(
-    original: PromptEnvelope,
-    payload: RequirementPlannerPayload,
-    *,
-    max_atomic_excerpt_units: int,
+    original: PromptEnvelope, payload: RequirementPlannerPayload
 ) -> tuple[tuple[BoundRequirement, ...], tuple[PlannerIssue, ...]]:
     """Bind a planner reply to source spans; see ``_resolve_planner_reply`` for the contract."""
 
-    bound, issues, _credited, _trace = _resolve_planner_reply(
-        original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
-    )
+    bound, issues, _credited, _trace = _resolve_planner_reply(original, payload)
     return bound, issues
 
 
 def resolve_planner_payload_traced(
-    original: PromptEnvelope,
-    payload: RequirementPlannerPayload,
-    *,
-    max_atomic_excerpt_units: int,
+    original: PromptEnvelope, payload: RequirementPlannerPayload
 ) -> tuple[tuple[BoundRequirement, ...], tuple[PlannerIssue, ...], PlannerReplyTrace]:
     """The binding of ``resolve_planner_payload`` plus where each reply item landed (offsets)."""
 
-    bound, issues, _credited, trace = _resolve_planner_reply(
-        original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
-    )
+    bound, issues, _credited, trace = _resolve_planner_reply(original, payload)
     return bound, issues, trace
 
 
 def resolve_planner_credit(
-    original: PromptEnvelope,
-    payload: RequirementPlannerPayload,
-    *,
-    max_atomic_excerpt_units: int,
+    original: PromptEnvelope, payload: RequirementPlannerPayload
 ) -> tuple[tuple[BoundRequirement, ...], tuple[PlannerIssue, ...], tuple[CreditedSpan, ...]]:
     """The binding of ``resolve_planner_payload`` plus the spans of the texts it left unbound."""
 
-    bound, issues, credited, _trace = _resolve_planner_reply(
-        original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
-    )
+    bound, issues, credited, _trace = _resolve_planner_reply(original, payload)
     return bound, issues, credited
 
 
 def _resolve_planner_reply(
-    original: PromptEnvelope,
-    payload: RequirementPlannerPayload,
-    *,
-    max_atomic_excerpt_units: int,
+    original: PromptEnvelope, payload: RequirementPlannerPayload
 ) -> tuple[
     tuple[BoundRequirement, ...],
     tuple[PlannerIssue, ...],
     tuple[CreditedSpan, ...],
     PlannerReplyTrace,
 ]:
-    """Bind a planner reply to exact source spans and check language-neutral coverage.
+    """Bind model-declared atomic obligations and dependencies by exact NFC evidence.
 
-    Every untyped segment must contain at least one atomic requirement, meaning an
-    excerpt of at most ``max_atomic_excerpt_units`` script-neutral units (see
-    ``excerpt_units``); otherwise the segment was omitted or collapsed into one
-    catch-all and the issue blocks the ledger. Excerpts that do not occur in their
-    segment are never bound, and words outside every atomic or non-visual excerpt
-    are reported; both are advisory. Explicitly typed segments are bound by the
-    application and never re-labelled. The third value lists the spans of a present text that
-    matched several places and so bound no requirement: the words stay accounted for in the
-    coverage verdict (``assess_coverage``), and only the text result is unverified.
+    Completeness and atomicity are model statements, never inferred from text width, words,
+    containment, identity spelling or overlap. Legacy replies remain readable but review.
     """
 
-    _require_atomic_limit(max_atomic_excerpt_units)
     raw = original.raw_content
-    segments = planner_segments(original, max_atomic_excerpt_units=max_atomic_excerpt_units)
+    segments = planner_segments(original)
     by_index = {item.index: item for item in segments}
-    credited: list[CreditedSpan] = []
     issues: list[PlannerIssue] = []
-    bound: dict[tuple[int, int, RequirementKind], BoundRequirement] = {}
-    atomic: dict[int, list[tuple[int, int]]] = {item.index: [] for item in segments}
-    covering: dict[int, list[tuple[int, int]]] = {item.index: [] for item in segments}
-    for segment in segments:
-        if segment.declared_kind is not None:
-            bound[(segment.start, segment.end, segment.declared_kind)] = BoundRequirement(
-                segment, segment.declared_kind, segment.start, segment.end, False
-            )
-            atomic[segment.index].append((segment.start, segment.end))
-            covering[segment.index].append((segment.start, segment.end))
-    reply_spans: dict[int, tuple[int, int, RequirementKind]] = {}
-    item_spans: dict[int, tuple[int, int]] = {}
-    first_by_key: dict[tuple[int, int, RequirementKind], int] = {}
-    duplicate_of: dict[int, int] = {}
-    uncovered_spans: list[tuple[int, int, int]] = []
-    # Reply items left out on purpose (a present text that matched several places) and the
-    # places they could be: later passes over the reply must read a skip as a skip, never as a
-    # binding the planner lost (bug class: a skip in one pass read as missing in the next).
-    skipped_text: set[int] = set()
-    text_spans: list[tuple[int, int, int]] = []
-    binding_endpoints = {
-        endpoint
-        for index, requirement in enumerate(payload.requirements)
-        if requirement.depends_on is not None
-        for endpoint in (index, *requirement.depends_on)
-    }
-    chosen = _carrier_places(raw, by_index, payload)
-    pooled = _repeated_places(raw, by_index, payload, binding_endpoints)
-    for index, requirement in enumerate(payload.requirements):
-        # T-E2d: an identity or flagged negative the planner tagged ``text`` carries the text the
-        # image must show or lose. It must bind to exactly one place of the prompt: an item that
-        # cannot is counted on the ledger (never silently dropped) and one that matches several
-        # places is not guessed. A ``text`` tag on any other kind (a plain negative apart) is a
-        # text the planner meant, so it is counted when it does not bind either.
-        role = carrier_role(
-            kind=requirement.kind,
-            change_kind=requirement.change_kind,
-            requested_edit=requirement.requested_edit,
-        )
-        carrier = role in _CARRIER_ROLES
-        # Exact spelling never tells two places apart for a binding endpoint (decision 535):
-        # a model that lowercases "Red" would bind it to another word, so an endpoint is
-        # unique only when one whole word matches in any case, as before decision 533.
-        endpoint = not carrier and index in binding_endpoints
-        exact_places = not carrier and not endpoint
-        tagged = role != "not_text" and (
-            requirement.kind is not RequirementKind.NEGATIVE or requirement.requested_edit
-        )
-        located = _locate(
-            raw,
-            by_index,
-            requirement.segment,
-            requirement.excerpt,
-            issues,
-            index,
-            exact=exact_places,
-        )
+    places: dict[int, tuple[int, int]] = {}
+    keys: dict[int, tuple[int, int, RequirementKind]] = {}
+    represented: set[int] = set()
+    for index, item in enumerate(payload.requirements):
+        located = _locate(raw, by_index, item.segment, item.excerpt, issues, index)
         if located is None:
-            if tagged:
-                issues.append(_text_unbound(requirement.segment, index))
+            issues.append(
+                PlannerIssue("binding_unbound", item.segment, "Model quote is unbound.", index)
+            )
             continue
         segment, start, end = located
-        ambiguous = excerpt_is_ambiguous(
-            raw, segment, requirement.excerpt, prefer_exact=exact_places, any_case=endpoint
-        )
-        place = chosen.get(index)
-        if carrier and ambiguous and place is not None:
-            # The other occurrences lie inside another text of this reply (the new text
-            # contains the old one): the one place left is this text.
-            start, end = place
-            ambiguous = False
-        elif not carrier:
-            ambiguous = index in binding_endpoints and ambiguous
-            if index in pooled:
-                # A repeated word no binding names: the reply lists each place in prompt
-                # order. More items than places has no reading, so it is refused.
-                pooled_place = pooled[index]
-                if pooled_place is None:
-                    item_spans[index] = (start, end)
-                    issues.append(
-                        PlannerIssue(
-                            "binding_ambiguous",
-                            requirement.segment,
-                            "More items name this repeated excerpt than the segment has places.",
-                            index,
-                        )
-                    )
-                    if tagged:
-                        issues.append(_text_unbound(requirement.segment, index))
-                    continue
-                start, end = pooled_place
-        if ambiguous and role == "present":
-            # Only the text result is in doubt: no requirement is bound, the other
-            # requirements keep their trust, and the words the planner accounted for stay
-            # covered. An absent text authorises an edit, so that one stays blocking below. The
-            # item has no single place, so the attempt detail keeps it unlocated (no span).
-            issues.append(_text_unbound(requirement.segment, index))
-            skipped_text.add(index)
-            for found_start, found_end in excerpt_occurrences(
-                raw, segment, requirement.excerpt, prefer_exact=False
-            ):
-                text_spans.append((segment.index, found_start, found_end))
-                covering[segment.index].append((found_start, found_end))
-                if excerpt_units(raw[found_start:found_end]) <= max_atomic_excerpt_units:
-                    atomic[segment.index].append((found_start, found_end))
-                    credited.append((segment.index, found_start, found_end))
+        if excerpt_is_ambiguous(raw, segment, item.excerpt):
+            issues.append(
+                PlannerIssue("binding_ambiguous", item.segment, "Model quote is ambiguous.", index)
+            )
             continue
-        item_spans[index] = (start, end)
-        if ambiguous:
+        places[index] = (start, end)
+        keys[index] = (start, end, item.kind)
+        if item.atomic is not True:
             issues.append(
                 PlannerIssue(
-                    "binding_ambiguous",
-                    requirement.segment,
-                    "Explicit binding endpoint matches multiple source occurrences.",
+                    "segment_not_atomic",
+                    item.segment,
+                    "Model atomicity is missing or incomplete.",
                     index,
                 )
             )
-            if tagged:
-                issues.append(_text_unbound(requirement.segment, index))
-            continue
-        # A negative requirement authorises no change kind (R-259) unless the planner flagged it
-        # as an instruction to edit with a removal-type kind (F-REMOVAL); any other flagged or
-        # kind-bearing negative keeps neither, so it can only lose authority here.
-        change_kind: ChangeKind | None = requirement.change_kind
-        # An event's flag is the edit command (decision 561): it never reaches the ledger
-        # requirement, only the fold reads it.
-        edit_command = requirement.requested_edit and requirement.kind is RequirementKind.EVENT
-        requested_edit = requirement.requested_edit and not edit_command
-        if requirement.kind is RequirementKind.NEGATIVE:
-            lifted = requested_edit and change_kind in ALLOWED_NEGATIVE_CHANGE_KINDS
-            change_kind = change_kind if lifted else None
-            requested_edit = lifted
-        existing = bound.get((start, end, requirement.kind))
-        first_index = first_by_key.setdefault((start, end, requirement.kind), index)
-        if first_index != index:
-            duplicate_of[index] = first_index
-        if (
-            existing is not None
-            and existing.provider_authored
-            and (
-                existing.change_kind != change_kind
-                or existing.requested_edit != requested_edit
-                or existing.edit_command != edit_command
-            )
-        ):
+        else:
+            represented.add(item.segment)
+        if item.kind in _DEPENDENT_KINDS and item.depends_on is None:
             issues.append(
                 PlannerIssue(
-                    "change_kind_conflict",
-                    requirement.segment,
-                    "Duplicate obligation names two different change kinds or edit flags.",
-                    index,
+                    "binding_unbound", item.segment, "Model dependencies are missing.", index
                 )
             )
-            if tagged:
-                issues.append(_text_unbound(requirement.segment, index))
-            continue
-        reply_spans[index] = (start, end, requirement.kind)
-        # Identical duplicates describe the same obligation and are merged.
-        bound.setdefault(
-            (start, end, requirement.kind),
-            BoundRequirement(
-                segment,
-                requirement.kind,
-                start,
-                end,
-                True,
-                change_kind=change_kind,
-                requested_edit=requested_edit,
-                edit_command=edit_command,
-            ),
-        )
-        covering[segment.index].append((start, end))
-        if excerpt_units(raw[start:end]) <= max_atomic_excerpt_units:
-            atomic[segment.index].append((start, end))
-    declared_bindings: dict[
-        tuple[int, int, RequirementKind], tuple[tuple[int, int, RequirementKind], ...] | None
-    ] = {}
-    for index, requirement in enumerate(payload.requirements):
-        targets = requirement.depends_on
-        if index in skipped_text:
-            # Its own binding goes with it; no payload names it as a target (targets must be
-            # entities, and a text is an identity or a negative).
-            continue
-        if targets is not None and (
-            index not in reply_spans or any(target not in reply_spans for target in targets)
-        ):
+        if item.kind is RequirementKind.EVENT and item.requested_edit and not item.covered_by:
             issues.append(
                 PlannerIssue(
                     "binding_unbound",
-                    requirement.segment,
-                    "Explicit binding lacks an exact source-bound item.",
+                    item.segment,
+                    "Model command coverage evidence is missing or empty.",
                     index,
                 )
             )
-            continue
-        if index not in reply_spans:
-            continue
-        key = reply_spans[index]
-        dependencies = (
-            None if targets is None else tuple(sorted({reply_spans[target] for target in targets}))
-        )
-        if key in declared_bindings and declared_bindings[key] != dependencies:
-            issues.append(
-                PlannerIssue(
-                    "binding_duplicate_conflict",
-                    requirement.segment,
-                    "Duplicate obligation has contradictory binding declarations.",
-                    index,
-                )
-            )
-            continue
-        declared_bindings[key] = dependencies
-        item = bound[key]
-        if dependencies is None or item.kind not in _DEPENDENT_KINDS:
-            continue
-        # Compare every structurally inferred entity, including partial relation scopes.
-        inferred = tuple(
-            other_key
-            for other_key, other in bound.items()
-            if other.kind is RequirementKind.ENTITY
-            and other.segment.index == item.segment.index
-            and item.start <= other.start
-            and other.end <= item.end
-            and (other.start, other.end) != (item.start, item.end)
-        )
-        # Superset rule: the targets must include every contained entity. Extra
-        # same-segment targets are a participant list, which only relation, event and
-        # negative items have; an attribute, count or identity describes the entities
-        # its excerpt contains or, when it contains none, exactly one subject.
-        if not set(inferred) <= set(dependencies):
-            issues.append(
-                PlannerIssue(
-                    "binding_inference_conflict",
-                    requirement.segment,
-                    "Explicit binding disagrees with span-contained entities.",
-                    index,
-                )
-            )
-        elif item.kind in _SINGLE_SUBJECT_KINDS and _fans_out(
-            len(dependencies), len(inferred), set(dependencies) == set(inferred)
+    for nonvisual in payload.non_visual:
+        located = _locate(raw, by_index, nonvisual.segment, nonvisual.excerpt, issues)
+        if located is None or excerpt_is_ambiguous(
+            raw, by_index[nonvisual.segment], nonvisual.excerpt
         ):
             issues.append(
-                PlannerIssue(
-                    "binding_fan_out",
-                    requirement.segment,
-                    "Explicit binding names more subjects than the excerpt describes.",
-                    index,
-                )
+                PlannerIssue("binding_unbound", nonvisual.segment, "Nonvisual evidence is unbound.")
             )
-        bound[key] = replace(
-            item,
-            explicit_dependencies=dependencies,
-            binding_evidence="explicit_agrees" if inferred else "explicit_no_inference",
+        else:
+            represented.add(nonvisual.segment)
+    if payload.coverage_complete is not True:
+        issues.append(
+            PlannerIssue("segment_uncovered", 0, "Model coverage is missing or incomplete.")
         )
-    # Identity text (a name, a quoted sign) is not a scene: an object extracted from
-    # inside it would become a physical requirement the prompt never made.
-    # A text left unbound for ambiguity is identity text at each of its places.
-    refused_identity: set[tuple[int, int]] = set()
-    identities = [
-        (identity.segment.index, identity.start, identity.end)
-        for identity in bound.values()
-        if identity.kind is RequirementKind.IDENTITY
-    ] + text_spans
-    for identity_segment, identity_start, identity_end in identities:
-        for other in bound.values():
-            if (
-                other.kind is RequirementKind.ENTITY
-                and other.segment.index == identity_segment
-                and identity_start <= other.start
-                and other.end <= identity_end
-                and (other.start, other.end) != (identity_start, identity_end)
-                and (identity_start, identity_end) not in refused_identity
-            ):
-                refused_identity.add((identity_start, identity_end))
-                issues.append(
-                    PlannerIssue(
-                        "binding_entity_in_identity",
-                        identity_segment,
-                        "An entity lies inside identity text.",
-                    )
-                )
-    # Non-visual excerpts are located for advisory issues only; they never excuse
-    # uncovered words, so the advisory list agrees with the coverage verdict.
-    for declared in payload.non_visual:
-        _locate(raw, by_index, declared.segment, declared.excerpt, issues)
     for segment in segments:
-        if not atomic[segment.index]:
-            code: PlannerIssueCode = (
-                "segment_not_atomic" if covering[segment.index] else "segment_uncovered"
+        if segment.index not in represented:
+            issues.append(
+                PlannerIssue("segment_uncovered", segment.index, "No model coverage evidence.")
             )
-            issues.append(PlannerIssue(code, segment.index, segment.text))
+    bound: dict[tuple[int, int, RequirementKind], BoundRequirement] = {}
+    first: dict[tuple[int, int, RequirementKind], int] = {}
+    duplicate: dict[int, int] = {}
+    for index, item in enumerate(payload.requirements):
+        if index not in keys:
             continue
-        missing = uncovered_alnum_spans(raw, segment, atomic[segment.index])
-        if missing:
+        dependencies = item.depends_on
+        if dependencies is not None and any(target not in keys for target in dependencies):
+            issues.append(
+                PlannerIssue("binding_unbound", item.segment, "Model dependency is unbound.", index)
+            )
+            continue
+        if item.covered_by is not None and any(target not in keys for target in item.covered_by):
             issues.append(
                 PlannerIssue(
-                    "words_uncovered", segment.index, " ".join(raw[a:b] for a, b in missing)
+                    "binding_unbound", item.segment, "Model command carrier is unbound.", index
                 )
             )
-            uncovered_spans.extend((segment.index, a, b) for a, b in missing)
+            continue
+        explicit = None if dependencies is None else tuple(keys[target] for target in dependencies)
+        start, end = places[index]
+        edit_command = item.requested_edit and item.kind is RequirementKind.EVENT
+        change = item.change_kind
+        requested_edit = item.requested_edit and not edit_command
+        if item.kind is RequirementKind.NEGATIVE:
+            requested_edit = requested_edit and change in ALLOWED_NEGATIVE_CHANGE_KINDS
+            change = change if requested_edit else None
+        value = BoundRequirement(
+            by_index[item.segment],
+            item.kind,
+            start,
+            end,
+            True,
+            explicit_dependencies=explicit,
+            binding_evidence="explicit_no_inference"
+            if explicit is not None and item.kind in _DEPENDENT_KINDS
+            else None,
+            change_kind=change,
+            requested_edit=requested_edit,
+            edit_command=edit_command,
+            atomic=item.atomic is True,
+            explicit_carriers=None
+            if item.covered_by is None
+            else tuple(dict.fromkeys(keys[target] for target in item.covered_by)),
+        )
+        key = keys[index]
+        if key in bound:
+            duplicate[index] = first[key]
+            if bound[key] != value:
+                issues.append(
+                    PlannerIssue(
+                        "binding_duplicate_conflict",
+                        item.segment,
+                        "Duplicate model declarations disagree.",
+                        index,
+                    )
+                )
+        else:
+            bound[key] = value
+            first[key] = index
     ordered = tuple(
         sorted(bound.values(), key=lambda item: (item.start, item.end, item.kind.value))
     )
-    count = len(payload.requirements)
     trace = PlannerReplyTrace(
-        item_spans=tuple(item_spans.get(index) for index in range(count)),
-        duplicate_of=tuple(duplicate_of.get(index) for index in range(count)),
+        item_spans=tuple(places.get(index) for index in range(len(payload.requirements))),
+        duplicate_of=tuple(duplicate.get(index) for index in range(len(payload.requirements))),
         segment_spans=tuple((item.index, item.start, item.end) for item in segments),
-        uncovered=tuple(uncovered_spans),
+        uncovered=(),
     )
-    return ordered, tuple(issues), tuple(credited), trace
+    return ordered, tuple(issues), (), trace
 
 
 def _locate(
@@ -1610,10 +1769,7 @@ class PlannerReplyAnalysis:
 
 
 def analyse_planner_reply(
-    original: PromptEnvelope,
-    payload: RequirementPlannerPayload,
-    *,
-    max_atomic_excerpt_units: int,
+    original: PromptEnvelope, payload: RequirementPlannerPayload
 ) -> PlannerReplyAnalysis:
     """Resolve a planner reply once and record where each finding sits (offsets, no text).
 
@@ -1622,9 +1778,7 @@ def analyse_planner_reply(
     raises; a bound overrun is recorded as ``truncation`` and the outcome becomes a domain failure.
     """
 
-    bound, issues, trace = resolve_planner_payload_traced(
-        original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
-    )
+    bound, issues, trace = resolve_planner_payload_traced(original, payload)
     raw = original.raw_content
     segment_spans = {index: (start, end) for index, start, end in trace.segment_spans}
     items: list[PlannerDetailItem] = []
@@ -1650,6 +1804,7 @@ def analyse_planner_reply(
                     if requirement.depends_on is None
                     else tuple(sorted(set(requirement.depends_on)))
                 ),
+                covered_by=requirement.covered_by,
                 duplicate_of=trace.duplicate_of[index],
                 **located,
             )
@@ -1674,7 +1829,11 @@ def analyse_planner_reply(
     entries.sort(key=PlannerDetailIssue.sort_key)
     runs = [
         PlannerDetailUncovered(
-            segment=segment, start=start, end=end, units=max(1, excerpt_units(raw[start:end]))
+            # One model-declared uncovered obligation; no prose measurement.
+            segment=segment,
+            start=start,
+            end=end,
+            units=1,
         )
         for segment, start, end in sorted(trace.uncovered)
     ]
@@ -1738,99 +1897,6 @@ def unparsed_domain_reason(outcome: PlannerAttemptOutcome) -> NoDetailReason | N
     return "provider_reported" if outcome in _PARSED_OUTCOMES else None
 
 
-_CARRIER_ROLES: Final = frozenset({"present", "absent"})
-
-
-def _carrier_places(
-    raw: str,
-    by_index: Mapping[int, PromptSegment],
-    payload: RequirementPlannerPayload,
-) -> dict[int, tuple[int, int] | None]:
-    """The one place of each carrier whose excerpt matches several, or None when still unclear.
-
-    A text that occurs inside a longer text of the same reply (``OPEN`` inside the new
-    ``OPEN NOW``) is not ambiguous: the occurrences inside another, uniquely placed carrier
-    are the other text's. Of what is left, the one occurrence spelled exactly as the excerpt
-    is the text (``CAFE`` the sign, not the plain word ``cafe``), else the one occurrence
-    inside a quoted span. Two equal texts at two places, or any doubt, stay ambiguous.
-    """
-
-    places: dict[int, tuple[tuple[int, int], ...]] = {}
-    for index, requirement in enumerate(payload.requirements):
-        segment = by_index.get(requirement.segment)
-        role = carrier_role(
-            kind=requirement.kind,
-            change_kind=requirement.change_kind,
-            requested_edit=requirement.requested_edit,
-        )
-        if segment is not None and segment.declared_kind is None and role in _CARRIER_ROLES:
-            places[index] = excerpt_occurrences(
-                raw, segment, requirement.excerpt, prefer_exact=False
-            )
-    anchors = {index: spans[0] for index, spans in places.items() if len(spans) == 1}
-    quoted = quoted_spans(raw)
-    chosen: dict[int, tuple[int, int] | None] = {}
-    for index, spans in places.items():
-        if len(spans) < 2:
-            continue
-        left = [
-            span
-            for span in spans
-            if not any(
-                other != index and anchor != span and anchor[0] <= span[0] and span[1] <= anchor[1]
-                for other, anchor in anchors.items()
-            )
-        ]
-        exact = [
-            span for span in left if raw[span[0] : span[1]] == payload.requirements[index].excerpt
-        ]
-        inside = [
-            span
-            for span in left
-            if any(open_ <= span[0] and span[1] <= close for open_, close in quoted)
-        ]
-        chosen[index] = next((found[0] for found in (left, exact, inside) if len(found) == 1), None)
-    return chosen
-
-
-def _repeated_places(
-    raw: str,
-    by_index: Mapping[int, PromptSegment],
-    payload: RequirementPlannerPayload,
-    endpoints: set[int],
-) -> dict[int, tuple[int, int] | None]:
-    """The place of each item that names a word the segment repeats and no binding names.
-
-    Such an item only covers words, so its place is read from the reply order: of the items
-    that share one set of places, the first takes the first place, the second the second, and
-    so on, in one pool across kinds. An item past the last place maps to None (refused). A
-    binding endpoint never takes part (its place must be unique, or it is ambiguous), and a
-    text carrier has its own rule (``_carrier_places``). Fewer items than places leave the
-    later places uncovered, which the coverage verdict reports.
-    """
-
-    groups: dict[tuple[int, tuple[tuple[int, int], ...]], list[int]] = {}
-    for index, requirement in enumerate(payload.requirements):
-        segment = by_index.get(requirement.segment)
-        if segment is None or segment.declared_kind is not None or index in endpoints:
-            continue
-        role = carrier_role(
-            kind=requirement.kind,
-            change_kind=requirement.change_kind,
-            requested_edit=requirement.requested_edit,
-        )
-        if role in _CARRIER_ROLES:
-            continue
-        places = excerpt_occurrences(raw, segment, requirement.excerpt)
-        if len(places) > 1:
-            groups.setdefault((segment.index, places), []).append(index)
-    pooled: dict[int, tuple[int, int] | None] = {}
-    for (_segment, places), indexes in groups.items():
-        for position, index in enumerate(indexes):
-            pooled[index] = places[position] if position < len(places) else None
-    return pooled
-
-
 def _text_unbound(segment: int, item: int | None = None) -> PlannerIssue:
     return PlannerIssue("text_unbound", segment, "A text item did not bind to the prompt.", item)
 
@@ -1868,10 +1934,7 @@ class TextBaseline(NamedTuple):
 
 
 def text_baseline(
-    original: PromptEnvelope,
-    payload: RequirementPlannerPayload | None,
-    *,
-    max_atomic_excerpt_units: int,
+    original: PromptEnvelope, payload: RequirementPlannerPayload | None
 ) -> TextBaseline | None:
     """The text baseline of a reply, read through the ledger's own binding.
 
@@ -1881,9 +1944,7 @@ def text_baseline(
 
     if payload is None:
         return None
-    bound, issues = resolve_planner_payload(
-        original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
-    )
+    bound, issues = resolve_planner_payload(original, payload)
     carriers = _carrier_keys(
         original.raw_content,
         (
@@ -1904,14 +1965,11 @@ def text_baseline(
 
 
 def text_carrier_spans(
-    original: PromptEnvelope,
-    payload: RequirementPlannerPayload | None,
-    *,
-    max_atomic_excerpt_units: int,
+    original: PromptEnvelope, payload: RequirementPlannerPayload | None
 ) -> frozenset[CarrierKey] | None:
     """The joined text carrier spans of a reply (``text_baseline`` without the unbound count)."""
 
-    baseline = text_baseline(original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units)
+    baseline = text_baseline(original, payload)
     return None if baseline is None else baseline.carriers
 
 
@@ -1962,10 +2020,7 @@ def repair_changes_text(
 
 
 def flagged_negative_spans(
-    original: PromptEnvelope,
-    payload: RequirementPlannerPayload | None,
-    *,
-    max_atomic_excerpt_units: int,
+    original: PromptEnvelope, payload: RequirementPlannerPayload | None
 ) -> frozenset[tuple[int, int]]:
     """The source spans of the payload's negative items that carry ``requested_edit``.
 
@@ -1975,9 +2030,7 @@ def flagged_negative_spans(
 
     if payload is None:
         return frozenset()
-    bound, _ = resolve_planner_payload(
-        original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
-    )
+    bound, _ = resolve_planner_payload(original, payload)
     return frozenset(
         (item.start, item.end)
         for item in bound
@@ -1986,10 +2039,7 @@ def flagged_negative_spans(
 
 
 def flagged_event_spans(
-    original: PromptEnvelope,
-    payload: RequirementPlannerPayload | None,
-    *,
-    max_atomic_excerpt_units: int,
+    original: PromptEnvelope, payload: RequirementPlannerPayload | None
 ) -> frozenset[tuple[int, int]]:
     """The source spans of the payload's event items that carry ``edit_command``.
 
@@ -1999,9 +2049,7 @@ def flagged_event_spans(
 
     if payload is None:
         return frozenset()
-    bound, _ = resolve_planner_payload(
-        original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
-    )
+    bound, _ = resolve_planner_payload(original, payload)
     return frozenset(
         (item.start, item.end)
         for item in bound
@@ -2012,16 +2060,22 @@ def flagged_event_spans(
 def repair_raises_edit_command(
     flagged: frozenset[tuple[int, int]], folded: Iterable[FoldedFragment]
 ) -> bool:
-    """True when a repaired ledger folds an event the first reply did not flag ``edit_command``.
+    """True when a repaired ledger folds on an event flag the first reply did not set.
 
-    The fold drops only a flagged event, so a dropped event outside every first-reply flagged
-    span means the repair turned the flag on (decision 561), the same hold as the edit flag of a
-    negative. ``flagged`` is empty when the first reply was unreadable or had no plan.
+    ``edit_verb_event`` drops a flagged event, so a dropped event outside every first-reply
+    flagged span means the repair turned the flag on (decision 561), the same hold as the edit
+    flag of a negative. ``edit_connective`` rests on a flagged event it does not drop (the order
+    naming the taken or added object), so any connective fold with no first-reply flagged event
+    at all is a raise (decision 568; conservative, a miss ends in review, never in a fold).
+    ``flagged`` is empty when the first reply was unreadable or had no plan.
     """
 
     return any(
-        fragment.reason == "edit_verb_event"
-        and not any(start <= fragment.start and fragment.end <= end for start, end in flagged)
+        (
+            fragment.reason == "edit_verb_event"
+            and not any(start <= fragment.start and fragment.end <= end for start, end in flagged)
+        )
+        or (fragment.reason == "edit_connective" and not flagged)
         for fragment in folded
     )
 
@@ -2058,10 +2112,8 @@ def ledger_from_planner_payload(
     extraction_method: ExtractionMethod,
     provider_id: str,
     attempts: tuple[PlannerAttemptEvidence, ...],
-    max_atomic_excerpt_units: int,
-    min_blocking_uncovered_run_units: int,
-    max_uncovered_unit_fraction: float,
     edit_instruction: bool,
+    order_verdicts: OrderCheckVerdicts | None,
 ) -> RequirementLedger:
     """Bind a provider reply to exact source spans and mint stable application IDs.
 
@@ -2069,6 +2121,9 @@ def ledger_from_planner_payload(
     an existing image, not a description of one; required, no default, so a caller that cannot
     know passes ``False`` and keeps the unfolded ledger. Only an edit instruction folds
     (``fold_edit_fragments``): a generation or described-image ledger is built exactly as before.
+    ``order_verdicts`` (T-FOLD-RISKS) is the second key of the fold: ``None`` when the profile's
+    ``edit_fold_check`` is ``off``, else the checker's verdicts (possibly none); required, no
+    default. An edit instruction also marks the ledger ``edit_job`` (exemption authority).
     """
 
     _validate_prompt_roles(original, enhanced)
@@ -2076,24 +2131,21 @@ def ledger_from_planner_payload(
         raise ValueError("provider payloads require a provider extraction method")
     if type(edit_instruction) is not bool:
         raise ValueError("edit_instruction must be a boolean")
-    requirements, issues, credited = resolve_planner_credit(
-        original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
-    )
+    requirements, issues, credited = resolve_planner_credit(original, payload)
     folded: tuple[FoldedFragment, ...] = ()
     if edit_instruction:
         requirements, credited, folded = fold_edit_fragments(
             original,
             requirements,
             credited,
-            max_atomic_excerpt_units=max_atomic_excerpt_units,
+            order_verdicts=order_verdicts,
         )
-    coverage_verdict = assess_coverage(
-        original,
-        requirements,
-        credited=credited,
-        max_atomic_excerpt_units=max_atomic_excerpt_units,
-        min_blocking_uncovered_run_units=min_blocking_uncovered_run_units,
-        max_uncovered_unit_fraction=max_uncovered_unit_fraction,
+    coverage_verdict = (
+        CoverageVerdict.TRUSTED
+        if payload.coverage_complete is True
+        and all(item.atomic for item in requirements)
+        and not any(item.blocking for item in issues)
+        else CoverageVerdict.NEEDS_REVIEW
     )
     diagnostics = [
         LedgerDiagnostic(
@@ -2124,6 +2176,7 @@ def ledger_from_planner_payload(
         provider_id=provider_id,
         extraction_method=extraction_method,
         coverage_verdict=coverage_verdict,
+        model_coverage_complete=payload.coverage_complete,
         planner_payload_version="3" if payload.contract_version == "3" else None,
         clarification=payload.clarification,
         unbound_text_items=sum(item.code == "text_unbound" for item in issues),
@@ -2132,111 +2185,31 @@ def ledger_from_planner_payload(
     )
 
 
-# Protocol-bound: the change kinds that mark an event as a verb ordering an object-level edit
-# ("replace", "add", "remove" in any language). A subset of ``ChangeKind``, the same class as
-# ``ALLOWED_NEGATIVE_CHANGE_KINDS``; not a deployment choice.
-_EDIT_VERB_CHANGE_KINDS: Final = frozenset(
-    {ChangeKind.OBJECT_ADD, ChangeKind.OBJECT_REMOVE, ChangeKind.OBJECT_REPLACE}
-)
-
-
-# Protocol-bound: the kinds that qualify an entity (a number, a property, a relation, a name). A
-# negative holding one of them states more than "this object": narrowing it would loosen or change
-# the check ("no more than two dogs"), so such a negative keeps its span.
-_QUALIFYING_KINDS: Final = frozenset(
-    {
-        RequirementKind.COUNT,
-        RequirementKind.ATTRIBUTE,
-        RequirementKind.RELATION,
-        RequirementKind.IDENTITY,
-    }
-)
-
-
-def _order_has_carrier(event: BoundRequirement, requirements: tuple[BoundRequirement, ...]) -> bool:
-    """True when a flagged command event's order is still carried by a retained requirement.
-
-    Dropping the event is safe only when a requirement tied to THIS event's own objects still
-    states the edit (decision 562). Tied means the event's declared dependency entities, never
-    just the segment: a second order next to it ("... and remove the hat") has its own objects.
-
-    * ``object_add``: a retained non-event ``object_add`` requirement that is one of the event's
-      declared dependencies (the entity to add).
-    * ``object_remove`` and ``object_replace``: a provider-authored flagged negative whose span
-      contains or equals one of the event's dependency entities, or that declares one of them as
-      its dependency (a negative is never dropped, and a re-span keeps its entity).
-    * ``object_replace`` whose dependencies are only the incoming (``object_add``) entities, as in
-      a reply that links "into Y" to Y alone: carried by a flagged negative of the segment only
-      when every entity the segment takes away (``object_remove``/``object_replace``) is covered
-      by such a negative, so no second removal is left without its carrier.
-
-    Otherwise the event is the only carrier of the order and stays, so the job goes to review.
-    """
-
-    same = [item for item in requirements if item.segment.index == event.segment.index]
-    by_key = {(item.start, item.end, item.kind): item for item in same}
-    linked = [by_key[key] for key in event.explicit_dependencies or () if key in by_key]
-    if event.change_kind is ChangeKind.OBJECT_ADD:
-        return any(
-            item.kind is not RequirementKind.EVENT and item.change_kind is ChangeKind.OBJECT_ADD
-            for item in linked
-        )
-    negatives = [
-        item
-        for item in same
-        if item.provider_authored and item.kind is RequirementKind.NEGATIVE and item.requested_edit
-    ]
-
-    def takes(negative: BoundRequirement, target: BoundRequirement) -> bool:
-        return (negative.start <= target.start and target.end <= negative.end) or (
-            target.start,
-            target.end,
-            target.kind,
-        ) in (negative.explicit_dependencies or ())
-
-    entities = [item for item in linked if item.kind is RequirementKind.ENTITY]
-    if any(takes(negative, entity) for negative in negatives for entity in entities):
-        return True
-    if event.change_kind is not ChangeKind.OBJECT_REPLACE or not negatives:
-        return False
-    if not entities or any(entity.change_kind is not ChangeKind.OBJECT_ADD for entity in entities):
-        return False
-    outgoing = [
-        item
-        for item in same
-        if item.kind is RequirementKind.ENTITY
-        and item.change_kind in {ChangeKind.OBJECT_REMOVE, ChangeKind.OBJECT_REPLACE}
-    ]
-    return bool(outgoing) and all(
-        any(takes(negative, item) for negative in negatives) for item in outgoing
-    )
-
-
-def _only_command_words_remain(
-    raw: str,
-    negative: BoundRequirement,
-    target: BoundRequirement,
-    requirements: Iterable[BoundRequirement],
+def _model_command_carried(
+    command: BoundRequirement,
+    requirements: tuple[BoundRequirement, ...],
+    order_verdicts: OrderCheckVerdicts | None,
 ) -> bool:
-    """True when every letter or digit of ``negative`` outside ``target`` is a flagged command.
+    """Validate explicit model coverage IDs; never infer which obligation carries intent."""
 
-    The residue of a re-span ("Đổi" in "Đổi bát mì") must be the planner's own flagged command
-    event; an exception ("except the cat") or a new object ("with a dog") is unflagged text and
-    keeps the span. Characters, not words: no word list, any script.
-    """
-
-    covered = [(target.start, target.end)] + [
-        (item.start, item.end)
-        for item in requirements
-        if item.provider_authored
-        and item.kind is RequirementKind.EVENT
-        and item.edit_command
-        and item.segment.index == negative.segment.index
-    ]
-    return all(
-        any(start <= position < end for start, end in covered) or not raw[position].isalnum()
-        for position in range(negative.start, negative.end)
-    )
+    carriers = command.explicit_carriers
+    if not carriers:
+        return False
+    by_key = {(item.start, item.end, item.kind): item for item in requirements}
+    if any(
+        key not in by_key or not by_key[key].atomic or by_key[key].edit_command for key in carriers
+    ):
+        return False
+    if order_verdicts is not None:
+        verdict = order_verdicts.verdicts.get((command.start, command.end))
+        if order_verdicts.response_sha256 is None or verdict is None or verdict.role != "order":
+            return False
+        entities = {
+            (item.start, item.end) for item in requirements if item.kind is RequirementKind.ENTITY
+        }
+        if not set(verdict.taken) <= entities:
+            return False
+    return True
 
 
 def fold_edit_fragments(
@@ -2244,148 +2217,115 @@ def fold_edit_fragments(
     requirements: tuple[BoundRequirement, ...],
     credited: tuple[CreditedSpan, ...],
     *,
-    max_atomic_excerpt_units: int,
+    order_verdicts: OrderCheckVerdicts | None,
 ) -> tuple[tuple[BoundRequirement, ...], tuple[CreditedSpan, ...], tuple[FoldedFragment, ...]]:
-    """Keep edit-instruction fragments that name no visible thing out of the audited ledger.
+    """Fold only explicit model edit-command events; never narrow negative obligations."""
 
-    Only structure decides (kind, change kind, declared bindings, spans), never a word list, so
-    it holds in every language. Two fail-closed classes, each matched exactly, any miss keeps
-    the item as it is:
-
-    * ``edit_verb_event``: a provider event the planner flagged ``requested_edit`` (bound as
-      ``edit_command``, decision 561: the event IS the edit operation, not an action the image
-      shows; it never reaches the ledger requirement), tagged
-      with an object-level change kind, with a declared non-empty ``depends_on``, overlapping
-      no entity span, sharing its span with no other item, and whose order survives in a
-      retained carrier of its segment (``_order_has_carrier``, decision 562). Dropped; its span
-      is credited so the words stay covered. An event without the flag is kept: a depicted
-      action ("add a dog catching a ball") is never dropped, on an edit job or any other.
-    * ``requested_edit_negative_respan``: a provider negative flagged ``requested_edit`` whose
-      only dependency (declared, else the entities inside its span) is one entity strictly
-      inside its span, whose span holds no count, attribute, relation or identity item, and
-      whose every other word lies inside a flagged command-event span of its segment (the
-      verb of the order, never an exception or a new object; decision 562).
-      Narrowed to that entity's span (kind, flag and change kind unchanged, no explicit
-      binding, as the planner's own clean form); the original span is credited. It stays an
-      audited requirement; nothing is exempted (F1, decision 516).
-
-    A fold that would leave no requirement is not applied. Everything is decided on the input
-    list, never on earlier folds, so the result does not depend on order.
-    """
-
-    raw = original.raw_content
-    entities = [item for item in requirements if item.kind is RequirementKind.ENTITY]
-    occupied = Counter((item.start, item.end) for item in requirements)
-    keys = {(item.start, item.end, item.kind) for item in requirements}
-    # An item another item declares a dependency on keeps its key: dropping or re-spanning it
-    # would leave that declared binding pointing at nothing.
-    referenced = {key for item in requirements for key in item.explicit_dependencies or ()}
-
-    def inside(item: BoundRequirement) -> list[BoundRequirement]:
-        return [
-            entity
-            for entity in entities
-            if entity.segment.index == item.segment.index
-            and item.start <= entity.start
-            and entity.end <= item.end
-            and (entity.start, entity.end) != (item.start, item.end)
-        ]
-
-    dropped: list[BoundRequirement] = []
-    respanned: dict[BoundRequirement, BoundRequirement] = {}
-    change_of: dict[BoundRequirement, ChangeKind] = {}
-    new_keys: set[tuple[int, int, RequirementKind]] = set()
-    for item in requirements:
-        change = item.change_kind
-        if (
-            not item.provider_authored
-            or change is None
-            or (item.start, item.end, item.kind) in referenced
-        ):
-            continue
-        change_of[item] = change
-        contained = inside(item)
-        if (
-            item.kind is RequirementKind.EVENT
-            and item.edit_command
-            and change in _EDIT_VERB_CHANGE_KINDS
-            and item.explicit_dependencies
-            and not item.requested_edit
-            and not any(
-                entity.segment.index == item.segment.index
-                and entity.start < item.end
-                and item.start < entity.end
-                for entity in entities
-            )
-            and occupied[(item.start, item.end)] == 1
-            and _order_has_carrier(item, requirements)
-        ):
-            dropped.append(item)
-        elif (
-            item.kind is RequirementKind.NEGATIVE
-            and item.requested_edit
-            and len(contained) == 1
-            and not any(
-                other.kind in _QUALIFYING_KINDS
-                and other.segment.index == item.segment.index
-                and item.start <= other.start
-                and other.end <= item.end
-                for other in requirements
-            )
-        ):
-            target = contained[0]
-            target_key = (target.start, target.end, RequirementKind.ENTITY)
-            declared = item.explicit_dependencies
-            new_key = (target.start, target.end, RequirementKind.NEGATIVE)
-            if (
-                (declared is not None and set(declared) != {target_key})
-                or (new_key in keys or new_key in new_keys)
-                or not _only_command_words_remain(raw, item, target, requirements)
-            ):
-                continue
-            new_keys.add(new_key)
-            respanned[item] = replace(
-                item,
-                start=target.start,
-                end=target.end,
-                explicit_dependencies=None,
-                binding_evidence=None,
-            )
-    if not dropped and not respanned:
+    declared = {(item.start, item.end, item.kind) for item in requirements}
+    dropped = [
+        item
+        for item in requirements
+        if item.provider_authored
+        and item.atomic
+        and item.kind is RequirementKind.EVENT
+        and item.edit_command
+        and item.change_kind is not None
+        and item.explicit_dependencies is not None
+        and set(item.explicit_dependencies) <= declared
+        and not any(
+            (item.start, item.end, item.kind) in (other.explicit_dependencies or ())
+            for other in requirements
+        )
+        and _model_command_carried(item, requirements, order_verdicts)
+    ]
+    if not dropped or len(dropped) == len(requirements):
         return requirements, credited, ()
-    if len(dropped) >= len(requirements):
-        return requirements, credited, ()
-    folded: list[FoldedFragment] = []
-    extra: list[CreditedSpan] = []
+    fragments: list[FoldedFragment] = []
+    by_key = {(item.start, item.end, item.kind): item for item in requirements}
     for item in dropped:
-        folded.append(
+        assert item.change_kind is not None
+        fragments.append(
             FoldedFragment(
                 reason="edit_verb_event",
                 kind=item.kind,
                 start=item.start,
                 end=item.end,
-                change_kind=change_of[item],
+                change_kind=item.change_kind,
+                model_carriers=tuple(
+                    _requirement_id(
+                        original.sha256,
+                        f"{by_key[key].segment.locator}[{key[0]}:{key[1]}]",
+                        key[2],
+                        original.raw_content[key[0] : key[1]],
+                    )
+                    for key in item.explicit_carriers or ()
+                ),
+                order_check_sha256=None
+                if order_verdicts is None
+                else order_verdicts.response_sha256,
             )
         )
-    for item, kept in respanned.items():
-        folded.append(
-            FoldedFragment(
-                reason="requested_edit_negative_respan",
-                kind=item.kind,
+    return (
+        tuple(item for item in requirements if item not in dropped),
+        (*credited, *((item.segment.index, item.start, item.end) for item in dropped)),
+        tuple(fragments),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class OrderCandidate:
+    """One flagged command event the order check may confirm (source spans and prompt text)."""
+
+    start: int
+    end: int
+    excerpt: str
+    segment_index: int
+    segment_text: str
+    # All model-declared entities, in prompt order: (start, end, excerpt).
+    entities: tuple[tuple[int, int, str], ...]
+
+
+def planner_order_candidates(
+    original: PromptEnvelope, payload: RequirementPlannerPayload | None
+) -> tuple[OrderCandidate, ...]:
+    """The flagged provider events of a reply, bound like a ledger, for the order check.
+
+    Every event the planner flagged ``requested_edit`` (bound as ``edit_command``) is a
+    candidate, ordered by span; an unreadable reply or none flagged has none. The check can only
+    keep events, so a candidate the fold would not drop anyway costs nothing but a verdict.
+    """
+
+    if payload is None:
+        return ()
+    bound, _ = resolve_planner_payload(original, payload)
+    raw = original.raw_content
+    candidates: list[OrderCandidate] = []
+    seen: set[Span] = set()
+    for item in sorted(bound, key=lambda value: (value.start, value.end)):
+        if (
+            not (
+                item.provider_authored and item.kind is RequirementKind.EVENT and item.edit_command
+            )
+            or (item.start, item.end) in seen
+        ):
+            continue
+        seen.add((item.start, item.end))
+        entities = tuple(
+            (other.start, other.end, raw[other.start : other.end])
+            for other in sorted(bound, key=lambda value: (value.start, value.end))
+            if other.kind is RequirementKind.ENTITY
+        )
+        candidates.append(
+            OrderCandidate(
                 start=item.start,
                 end=item.end,
-                kept_start=kept.start,
-                kept_end=kept.end,
-                change_kind=change_of[item],
+                excerpt=raw[item.start : item.end],
+                segment_index=item.segment.index,
+                segment_text=raw,
+                entities=entities,
             )
         )
-    for item in (*dropped, *respanned):
-        if excerpt_units(raw[item.start : item.end]) <= max_atomic_excerpt_units:
-            extra.append((item.segment.index, item.start, item.end))
-    kept_items = [respanned.get(item, item) for item in requirements if item not in dropped]
-    ordered = tuple(sorted(kept_items, key=lambda item: (item.start, item.end, item.kind.value)))
-    folded.sort(key=lambda fragment: (fragment.start, fragment.end, fragment.reason))
-    return ordered, (*credited, *extra), tuple(folded)
+    return tuple(candidates)
 
 
 def assess_coverage(
@@ -2393,70 +2333,10 @@ def assess_coverage(
     requirements: tuple[BoundRequirement, ...],
     *,
     credited: Sequence[CreditedSpan] = (),
-    max_atomic_excerpt_units: int,
-    min_blocking_uncovered_run_units: int,
-    max_uncovered_unit_fraction: float,
 ) -> CoverageVerdict:
-    """Measure atomic source spans without a language-specific vocabulary.
+    """Legacy source-only assessment cannot certify semantic coverage without a model reply."""
 
-    Only application-typed segments and planner excerpts of at most
-    ``max_atomic_excerpt_units`` units cover words; a long span would otherwise
-    excuse every word it contains, which is the hole this measure closes. ``credited``
-    adds the already-atomic spans of an ambiguous present text (it binds no requirement,
-    so its words must not distrust the rest of the ledger).
-    """
-
-    _require_atomic_limit(max_atomic_excerpt_units)
-    if type(min_blocking_uncovered_run_units) is not int or min_blocking_uncovered_run_units < 1:
-        raise ValueError("minimum blocking uncovered run must be a positive integer")
-    if type(max_uncovered_unit_fraction) is not float or not 0 <= max_uncovered_unit_fraction < 1:
-        raise ValueError("maximum uncovered fraction must be a float in [0, 1)")
-    total = 0
-    uncovered = 0
-    longest = 0
-    raw = original.raw_content
-    for segment in segment_prompt(original):
-        total += excerpt_units(segment.text)
-        cursor = segment.start
-        spans = sorted(
-            (item.start, item.end)
-            for item in requirements
-            if item.segment.index == segment.index
-            and (
-                not item.provider_authored
-                or excerpt_units(raw[item.start : item.end]) <= max_atomic_excerpt_units
-            )
-        ) + sorted((start, end) for index, start, end in credited if index == segment.index)
-        spans.sort()
-        for start, end in spans:
-            if start > cursor:
-                units = excerpt_units(raw[cursor:start])
-                uncovered += units
-                longest = max(longest, units)
-            cursor = max(cursor, end)
-        if cursor < segment.end:
-            units = excerpt_units(raw[cursor : segment.end])
-            uncovered += units
-            longest = max(longest, units)
-    if (
-        total == 0
-        or longest >= min_blocking_uncovered_run_units
-        or uncovered / total > max_uncovered_unit_fraction
-    ):
-        return CoverageVerdict.NEEDS_REVIEW
-    return CoverageVerdict.TRUSTED
-
-
-# Kinds with one subject: they bind the entities their excerpt contains, else one entity.
-_SINGLE_SUBJECT_KINDS = frozenset(
-    {RequirementKind.ATTRIBUTE, RequirementKind.COUNT, RequirementKind.IDENTITY}
-)
-
-
-def _fans_out(targets: int, contained: int, same_set: bool) -> bool:
-    """Return whether a single-subject item names subjects beyond its excerpt."""
-
-    return not same_set if contained else targets > 1
+    return CoverageVerdict.NEEDS_REVIEW
 
 
 # Kinds that state a property of, relation between or fact about entities.
@@ -2482,6 +2362,7 @@ def _ledger(
     provider_id: str | None,
     extraction_method: ExtractionMethod,
     coverage_verdict: CoverageVerdict,
+    model_coverage_complete: bool | None = None,
     planner_payload_version: Literal["3"] | None = None,
     clarification: PlannerClarification | None = None,
     unbound_text_items: int = 0,
@@ -2497,31 +2378,15 @@ def _ledger(
     ledger_requirements: list[LedgerRequirement] = []
     minted_ids = {(item.start, item.end, item.kind): item_id for item, _, item_id in minted}
     for item, locator, requirement_id in minted:
-        # A dependent requirement relies on each entity whose span it strictly contains
-        # in the same segment: a structural derivation that needs no vocabulary. On an edit job
-        # a flagged removal order also relies on the entity it names with the SAME span (the
-        # re-spanned or planner-clean form of "remove the hat"): the link tells the post-edit
-        # rules which entity the order takes away (decision 562) and is the one the wider,
-        # un-narrowed span already had. Other jobs keep their ledger bytes.
-        names_its_entity = (
-            edit_job and item.kind is RequirementKind.NEGATIVE and item.requested_edit
-        )
+        # Execute only the model's explicit entity references, never span-containment inference.
         depends_on = tuple(
-            other_id
-            for other, _other_locator, other_id in minted
-            if item.kind in _DEPENDENT_KINDS
-            and other.kind is RequirementKind.ENTITY
-            and other.segment.index == item.segment.index
-            and item.start <= other.start
-            and other.end <= item.end
-            and (names_its_entity or (other.start, other.end) != (item.start, item.end))
+            dict.fromkeys(minted_ids[key] for key in item.explicit_dependencies or ())
         )
-        if item.explicit_dependencies is not None:
-            depends_on = tuple(dict.fromkeys(minted_ids[key] for key in item.explicit_dependencies))
         text = raw[item.start : item.end]
         ledger_requirements.append(
             LedgerRequirement(
                 id=requirement_id,
+                model_atomic=item.atomic if item.provider_authored else None,
                 kind=item.kind,
                 text=text,
                 source=_source(
@@ -2552,12 +2417,14 @@ def _ledger(
         enhanced_prompt_sha256=None if enhanced is None else enhanced.sha256,
         status=LedgerStatus.COMPLETE if complete else LedgerStatus.NEEDS_REVIEW,
         coverage_verdict=coverage_verdict if complete else CoverageVerdict.NEEDS_REVIEW,
+        model_coverage_complete=model_coverage_complete,
         requirements=tuple(ledger_requirements),
         diagnostics=tuple(diagnostics),
         planner_attempts=attempts,
         clarification=clarification,
         unbound_text_items=unbound_text_items,
         folded_fragments=folded_fragments,
+        edit_job="edit-v1" if edit_job else None,
     )
 
 

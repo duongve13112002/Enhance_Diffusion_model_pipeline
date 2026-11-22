@@ -11,9 +11,9 @@ creates a keyword).
 
 Pre-mortem map (``gen-w2-premortem-gemini-20261010.md``, section 1):
 
-- ATK-RET-UNI-01: test_a_mixed_script_caller_prompt_admits_no_keyword
-- ATK-RET-UNI-02: test_a_query_that_grows_past_the_bound_after_casefolding_is_unsupported
-- ATK-RET-UNI-03: test_a_caller_keyword_equal_after_normalization_is_a_duplicate
+- ATK-RET-UNI-01: test_model_declared_mixed_script_queries_are_preserved
+- ATK-RET-UNI-02: test_query_wire_length_is_checked_without_casefold_expansion
+- ATK-RET-UNI-03: test_caller_queries_preserve_case_and_spaces_and_dedupe_only_exact_nfc
 - ATK-RET-NEG-01: test_caller_keywords_never_name_an_object_the_original_negates
 - ATK-RET-NEG-02: test_zero_count_entities_yield_no_keyword_from_either_prompt
 - ATK-RET-NEG-03: tests/unit/test_generation_references.py (over-cap allocation)
@@ -80,21 +80,28 @@ from image_correction.generation_retrieval import (
     plan_caller_enhanced_keywords,
     retrieve_generation_references,
 )
-from image_correction.knowledge_auto_bundles import AutoBundleRequest
+from image_correction.knowledge_auto_bundles import (
+    AutoBundleRequest,
+    auto_bundle_request_sha256,
+    normalize_auto_bundle_request,
+)
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
     CoverageVerdict,
     LedgerStatus,
     PlannerAttemptOutcome,
     RequirementLedger,
-    build_structured_requirement_ledger,
 )
 from image_correction.requirement_planner import PlannerBusyError, PlannerProviderError
+from tests.support.generation_polarity import required_planner, stated_ledger
+from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.unit.auto_reference_doubles import JOB_ID, NOW, Ref, build_bundle
 from tests.unit.generation_retrieval_doubles import GENERATION
 from tests.unit.test_reviewed_ledger_simulation import _settings as planner_settings
 
-PLANNER = planner_settings()
+# ``required`` listing the labelled planner double (tests/support/generation_polarity.py): the
+# keyword path admits nothing without the checked polarity record of a listed identity (G5).
+PLANNER = required_planner(planner_settings())
 DUMMY_KEY = "test-owned-dummy-generation-key-0123456789"
 PREFIX = "/knowledge-v1/auto-bundles"
 
@@ -108,7 +115,10 @@ def _tags(
         raw_content=text,
         declared_format=PromptFormat.TAGS,
     )
-    return envelope, build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4)
+    # Labelled double: a caller-typed tags ledger earns no keyword, so it carries the checked
+    # item record a served planner would state (decisions 576, 589).
+    ledger = annotated_model_ledger(envelope)
+    return envelope, stated_ledger(ledger)
 
 
 KNOWLEDGE: dict[str, Any] = {
@@ -149,13 +159,7 @@ UNTRUSTED_LEDGER: dict[str, Any] = {
     "mode": "on",
     "max_keywords": 1,
     "windows": {
-        "max_words": 4,
-        "max_unspaced_characters": 6,
         "max_windows": 256,
-        "include_whole_prompt": False,
-        "negation_scope": "phrase_v1",
-        "unaccented_cue_spans": "exclude",
-        "uncovered_script_negation": "keep_flagged",
     },
     "negation_judge": {"timeout_seconds": 20, "unknown_policy": "exclude"},
 }
@@ -171,8 +175,6 @@ def retrieval_settings(**updates: Any) -> GenerationRetrievalSettings:
         "enhanced_keyword_budget_calls": 0,
         "pre_check": "off",
         "max_keyword_characters": 128,
-        "keyword_scripts": ("latin",),
-        "name_numerals": "record_match",
         "knowledge": KNOWLEDGE,
         # Pre-existing retrieval tests stay unverified; R3-REF-VERIFY tests opt in.
         "reference_verification": {**REFERENCE_VERIFICATION, "mode": "off"},
@@ -212,7 +214,7 @@ def _queries(keyword_set: Any, *, source: str | None = None) -> list[str]:
 
 
 def test_keywords_come_from_the_original_ledger_by_default() -> None:
-    keyword_set = _keyword_set("entity:cat, entity:police officer, scene:park")
+    keyword_set = _keyword_set("entity:cat, entity:police officer, global:park")
     assert [(item.keyword_id, item.query, item.source) for item in keyword_set.keywords] == [
         ("G1", "cat", "original"),
         ("G2", "police officer", "original"),
@@ -222,7 +224,7 @@ def test_keywords_come_from_the_original_ledger_by_default() -> None:
     assert keyword_set.enhanced_planner_calls == 0
     assert keyword_set.enhanced_prompt_sha256 is None
     assert keyword_set.failure is None and keyword_set.cap_reasons == ()
-    original, ledger = _tags("entity:cat, entity:police officer, scene:park")
+    original, ledger = _tags("entity:cat, entity:police officer, global:park")
     assert keyword_set.ledger_sha256 == ledger.sha256
     assert keyword_set.original_prompt_sha256 == original.sha256
     assert all(item.mandatory for item in keyword_set.keywords)
@@ -332,50 +334,38 @@ def test_the_keyword_limit_cuts_the_lowest_ranked_and_records_it() -> None:
     ]
 
 
-def test_a_caller_keyword_equal_after_normalization_is_a_duplicate() -> None:
-    # ATK-RET-UNI-03: the dedupe compares the normalized query, not the raw text.
+def test_caller_queries_preserve_case_and_spaces_and_dedupe_only_exact_nfc() -> None:
     keyword_set = _keyword_set("entity:Red Hat", enhanced_tags="entity:red  hat")
-    assert _queries(keyword_set) == ["red hat"]
-    assert [(item.source, item.reason) for item in keyword_set.excluded] == [
-        ("caller_enhanced", "duplicate_of_original")
-    ]
-    # A decomposed spelling of an admitted word is never a second keyword: it is either
-    # the same query or outside the supported vocabulary (fail closed).
+    assert _queries(keyword_set) == ["Red Hat", "red  hat"]
+    assert keyword_set.excluded == ()
     composed = "m" + chr(0xE8) + "o"
     decomposed = "me" + chr(0x300) + "o"
-    assert composed != decomposed
     accents = _keyword_set(f"entity:{composed}", enhanced_tags=f"entity:{decomposed}")
     assert _queries(accents) == [composed]
-    # A blank filler inside a word is outside the vocabulary: the caller prompt admits
-    # nothing and the original keyword is untouched.
+    assert [(item.source, item.reason) for item in accents.excluded] == [
+        ("caller_enhanced", "duplicate_of_original")
+    ]
     filler = chr(0x3164)
     padded = _keyword_set("entity:wooden chair", enhanced_tags=f"entity:wooden{filler}chair")
-    assert _queries(padded) == ["wooden chair"]
-    assert padded.enhanced_keywords_source == "caller_enhanced_untrusted"
+    assert _queries(padded) == ["wooden chair", f"wooden{filler}chair"]
+    assert padded.excluded == ()
 
 
-def test_a_mixed_script_caller_prompt_admits_no_keyword() -> None:
-    # ATK-RET-UNI-01: a homoglyph keyword never reaches the request; the original stays.
+def test_model_declared_mixed_script_queries_are_preserved() -> None:
     medal = "m" + chr(0x435) + "d" + chr(0x430) + "l"
     keyword_set = _keyword_set(
         "entity:red dog", enhanced_tags=f"entity:red dog, entity:red {medal}"
     )
-    assert _queries(keyword_set) == ["red dog"]
-    assert keyword_set.enhanced_keywords_source == "caller_enhanced_untrusted"
-    request = build_retrieval_request(keyword_set, job_id=JOB_ID)
-    assert [item.query for item in request.keywords] == ["red dog"]
+    assert [item.query for item in keyword_set.requested] == ["red dog", f"red {medal}"]
     assert keyword_set.cap_reasons == ()
-    # In the ORIGINAL prompt the same attack fails the whole prompt closed and caps.
-    attacked = _keyword_set(f"entity:red dog, entity:red {medal}")
-    assert attacked.keywords == () and attacked.cap_reasons == ("negation_scope_unproven",)
+    original = _keyword_set(f"entity:red dog, entity:red {medal}")
+    assert [item.query for item in original.requested] == ["red dog", f"red {medal}"]
+    assert original.cap_reasons == ()
 
 
-def test_a_query_over_the_bound_is_unsupported_and_never_requested(
+def test_query_wire_length_is_checked_without_casefold_expansion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # ATK-RET-UNI-02: the bound is applied to the NORMALIZED query. A casefold expansion
-    # such as the capital sharp S (one character, two after folding) is measured after
-    # folding; a query longer than the (here lowered) bound is unsupported.
     monkeypatch.setattr(keywords_module, "KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS", 8)
     original = _keyword_set("entity:wooden chair")
     assert [item.status for item in original.keywords] == ["query_unsupported"]
@@ -385,36 +375,38 @@ def test_a_query_over_the_bound_is_unsupported_and_never_requested(
         ("original", "request"),
         ("caller_enhanced", "query_unsupported"),
     ]
-    # An unsupported OPTIONAL keyword never caps the job.
     assert optional.cap_reasons == ()
-    assert [item.query for item in build_retrieval_request(optional, job_id=JOB_ID).keywords] == [
-        "cat"
+    at_bound = _keyword_set("entity:" + chr(0x1E9E) * 8)
+    assert [(item.query, item.status) for item in at_bound.keywords] == [
+        (chr(0x1E9E) * 8, "request")
     ]
-    at_bound = _keyword_set("entity:" + chr(0x1E9E) * 4)
-    assert [(item.query, item.status) for item in at_bound.keywords] == [("s" * 8, "request")]
-    expanding = _keyword_set("entity:" + chr(0x1E9E) * 5)
-    assert [item.status for item in expanding.keywords] == ["query_unsupported"]
-    assert expanding.requested == () and expanding.cap_reasons == ("query_unsupported",)
+    over_bound = _keyword_set("entity:" + chr(0x1E9E) * 9)
+    assert [item.status for item in over_bound.keywords] == ["query_unsupported"]
+    assert over_bound.requested == () and over_bound.cap_reasons == ("query_unsupported",)
 
 
 @pytest.mark.parametrize("caller", ["entity:dog", "entity:dogs", "entity:red dog"])
 def test_caller_keywords_never_name_an_object_the_original_negates(caller: str) -> None:
+    # G5: the model types the denial NEGATIVE (the structural form). ``entity:no dog`` held the
+    # denial inside an entity text, which a cue table used to read; that form reaches the second
+    # reader now (``test_generation_polarity_judge_migration``).
     keyword_set = _keyword_set(
-        "entity:table, entity:no dog", enhanced_tags=f"entity:table, {caller}, entity:bird"
+        "entity:table, negative:dog", enhanced_tags=f"entity:table, {caller}, entity:bird"
     )
-    assert _queries(keyword_set) == ["table", "bird"]
+    # The original denies something, so no extra of the caller's prompt is admitted at all.
+    assert _queries(keyword_set) == ["table"]
     reasons = {(item.source, item.reason) for item in keyword_set.excluded}
-    assert ("original", "negated") in reasons
     assert ("caller_enhanced", NEGATED_IN_ORIGINAL) in reasons
     assert all("dog" not in query for query in _queries(keyword_set))
 
 
-def test_zero_count_entities_yield_no_keyword_from_either_prompt() -> None:
+def test_a_zero_count_the_model_states_as_a_removal_yields_no_keyword_from_either_prompt() -> None:
+    # G5: ``entity:zero dogs`` is no typed denial and no cue is read; the stated removal is.
     keyword_set = _keyword_set(
-        "entity:tree, entity:zero dogs", enhanced_tags="entity:tree, entity:dogs, entity:bird"
+        "entity:tree, negative:zero dogs", enhanced_tags="entity:tree, entity:dogs, entity:bird"
     )
-    assert _queries(keyword_set) == ["tree", "bird"]
-    assert {item.reason for item in keyword_set.excluded} >= {"negated", NEGATED_IN_ORIGINAL}
+    assert _queries(keyword_set) == ["tree"]
+    assert {item.reason for item in keyword_set.excluded} >= {NEGATED_IN_ORIGINAL}
 
 
 @pytest.mark.parametrize(
@@ -423,7 +415,7 @@ def test_zero_count_entities_yield_no_keyword_from_either_prompt() -> None:
         "entity:table, negative:dog",
         "negative:dog, entity:table",
         "entity:table, negative:dogs",
-        "entity:table, scene:park, negative:dog",
+        "entity:table, global:park, negative:dog",
     ],
 )
 @pytest.mark.parametrize("caller", ["entity:dog", "entity:dogs", "entity:red dog"])
@@ -432,7 +424,7 @@ def test_a_negative_kind_requirement_blocks_the_same_object_from_the_caller_prom
 ) -> None:
     # F1: the negative scope holds requirements of every kind, not only ENTITY ones.
     keyword_set = _keyword_set(original, enhanced_tags=f"entity:table, {caller}, entity:bird")
-    assert _queries(keyword_set) == ["table", "bird"]
+    assert _queries(keyword_set) == ["table"]
     assert ("caller_enhanced", NEGATED_IN_ORIGINAL) in {
         (item.source, item.reason) for item in keyword_set.excluded
     }
@@ -515,23 +507,53 @@ def test_a_hand_built_plan_with_an_untrusted_caller_ledger_admits_nothing(
     assert keyword_set.cap_reasons == () and keyword_set.ledger_sha256 == ledger.sha256
 
 
+def _without_record(ledger: Any) -> Any:
+    """A ledger whose language record is missing: the polarity of its segments is unproven.
+
+    Natural-language ledgers need a record (a TAGS ledger is typed by structure and needs none),
+    so the callers below build them with the labelled planner double ``_prose``."""
+
+    return ledger.model_copy(update={"language_fields": None})
+
+
+def _prose_ledger(text: str, prompt_id: str = "original-prompt") -> tuple[Any, Any]:
+    from tests.unit.test_generation_retrieval_attacks import _prose
+
+    return _prose(
+        text, [("entity", "A cup", None), ("relation", "on a mat", [])], prompt_id=prompt_id
+    )
+
+
 def test_an_unproven_caller_scope_admits_nothing_and_never_caps() -> None:
-    # Gemini F-01: the caller prompt's own failure returns before any candidate is read.
-    keyword_set = _keyword_set("entity:cat", enhanced_tags="entity:cup, entity:lacking hat")
-    assert _queries(keyword_set) == ["cat"]
-    assert keyword_set.enhanced_keywords_source == "caller_enhanced_untrusted"
-    assert keyword_set.excluded == () and keyword_set.cap_reasons == ()
-    assert keyword_set.ledger_sha256 == _tags("entity:cat")[1].sha256
+    # G5: ``lacking hat`` was a cue; the unproven scope is now a caller ledger with no language
+    # record (no decision, so nothing is admitted from it). The original stays untouched.
+    original, ledger = _tags("entity:cat")
+    envelope, enhanced_ledger = _prose_ledger("A cup on a mat.", "caller-enhanced")
+    plan = EnhancedKeywordPlan("caller_enhanced", 1, _without_record(enhanced_ledger), envelope)
+    keyword_set = build_generation_keyword_set(
+        ledger,
+        original=original,
+        planner_settings=PLANNER,
+        settings=retrieval_settings(**ENHANCED_OPTION),
+        enhanced=plan,
+    )
+    assert [item.query for item in keyword_set.requested] == ["cat"]
+    assert keyword_set.cap_reasons == ()
 
 
 def test_an_unproven_original_scope_yields_no_keyword_and_ignores_the_caller_prompt() -> None:
-    keyword_set = _keyword_set(
-        "entity:cat, entity:lacking hat", enhanced_tags="entity:cat, entity:cup"
+    original, ledger = _prose_ledger("A cup on a mat.")
+    envelope, enhanced_ledger = _tags("entity:cat, entity:cup", "caller-enhanced")
+    keyword_set = build_generation_keyword_set(
+        _without_record(ledger),
+        original=original,
+        planner_settings=PLANNER,
+        settings=retrieval_settings(**ENHANCED_OPTION),
+        enhanced=EnhancedKeywordPlan("caller_enhanced", 1, enhanced_ledger, envelope),
     )
-    assert keyword_set.keywords == () and keyword_set.failure == "negation_scope_unproven"
+    assert keyword_set.requested == ()
+    assert keyword_set.excluded == ()
     assert keyword_set.cap_reasons == ("negation_scope_unproven",)
-    assert keyword_set.enhanced_keywords_source == "none"
-    assert keyword_set.enhanced_prompt_sha256 is None
 
 
 def test_an_unbound_ledger_or_plan_is_refused() -> None:
@@ -564,8 +586,10 @@ _NOUNS = ("cat", "dog", "hat", "cup", "bird", "horse", "table", "chair", "coat",
 @settings(max_examples=40, deadline=None)
 @given(
     st.sampled_from([item for item in _NOUNS if item != "bird"]),
-    st.sampled_from(["negative:{n}", "entity:no {n}"]),
-    st.sampled_from(["", ", scene:park", ", attribute:red"]),
+    # G5: ``entity:no {n}`` is a cue word inside a typed entity; the second reader owns it
+    # (``test_generation_polarity_judge_migration``). Only the structural denial is a property.
+    st.sampled_from(["negative:{n}"]),
+    st.sampled_from(["", ", global:park", ", attribute:red"]),
     st.sampled_from(["{n}", "red {n}"]),
 )
 def test_no_requirement_kind_of_a_denial_lets_the_object_return_through_the_caller_prompt(
@@ -576,7 +600,8 @@ def test_no_requirement_kind_of_a_denial_lets_the_object_return_through_the_call
         f"entity:{other}, {form.format(n=denied)}{bystander}",
         enhanced_tags=f"entity:{caller_form.format(n=denied)}, entity:bird",
     )
-    assert _queries(keyword_set, source="caller_enhanced") == ["bird"]
+    # Beside any denial the caller's prompt adds nothing (the whole extra set is dropped).
+    assert _queries(keyword_set, source="caller_enhanced") == []
     assert _queries(keyword_set, source="original") == [other]
     assert (
         "caller_enhanced",
@@ -595,7 +620,7 @@ def test_keyword_ranking_and_budget_properties(
 ) -> None:
     keyword_set = _keyword_set(
         ", ".join(f"entity:{item}" for item in originals),
-        enhanced_tags=", ".join(f"entity:{item}" for item in enhanced) or "scene:park",
+        enhanced_tags=", ".join(f"entity:{item}" for item in enhanced) or "global:park",
         source_settings=retrieval_settings(**ENHANCED_OPTION, max_keywords=limit),
     )
     sources = [item.source for item in keyword_set.keywords]
@@ -775,11 +800,15 @@ class Service:
             return httpx.Response(self.status, json={"error": {"code": "x", "message": "x"}})
         if request.method == "POST" and request.url.path == PREFIX:
             parsed = AutoBundleRequest.model_validate(json.loads(request.content))
+            normalized = normalize_auto_bundle_request(
+                parsed,
+                max_keywords=len(parsed.keywords),
+                max_query_characters=retrieval_settings().max_keyword_characters,
+            )
             specs = [
-                (item.requirement_id, item.query, self.refs.get(item.requirement_id, []))
-                for item in parsed.keywords
+                (item.requirement_id, item.query_text, self.refs.get(item.requirement_id, []))
+                for item in normalized
             ]
-            v2 = parsed.request_version == "auto-bundle-request-v2"
             self.built = build_bundle(
                 specs,
                 job_id=parsed.job_id,
@@ -787,9 +816,9 @@ class Service:
                 principal_id=self.signer,
                 min_cosine=self.min_cosine,
                 per_keyword=3,
-                name_keys={item.requirement_id: item.name_key for item in parsed.keywords}
-                if v2
-                else None,
+                facets={item.requirement_id: item.facets for item in normalized},
+                destination=parsed.destination,
+                request_digest=auto_bundle_request_sha256(self.signer, parsed, normalized),
             )
             return httpx.Response(
                 200,
@@ -825,12 +854,15 @@ def _retrieve(
     config: GenerationRetrievalSettings | None = None,
     **kwargs: Any,
 ) -> GenerationRetrievalOutcome:
+    from tests.support.store_transfer import fixture_store_policy
+
     values: dict[str, Any] = {
         "job_id": JOB_ID,
         "now": NOW,
         "horizon": NOW,
         "generator_max_reference_images": 8,
         "cloud_route": False,
+        "transfer_reader_policy": fixture_store_policy(),
     }
     values.update(kwargs)
     return retrieve_generation_references(
@@ -1046,7 +1078,7 @@ def test_no_requested_keyword_is_text_only_without_a_service_call_and_not_capped
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(keywords_module, "KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS", 8)
-    keyword_set = _keyword_set("scene:park, entity:wooden chair")
+    keyword_set = _keyword_set("global:park, entity:wooden chair")
     assert keyword_set.requested == ()
     calls: list[int] = []
 
@@ -1059,14 +1091,20 @@ def test_no_requested_keyword_is_text_only_without_a_service_call_and_not_capped
     assert outcome.bundle.retrieval_failure is None
     # An unsupported ORIGINAL keyword is a verification gap and caps, but never retrieves.
     assert outcome.bundle.cap_reasons == ("query_unsupported",)
-    empty = _keyword_set("scene:park")
+    empty = _keyword_set("global:park")
     assert _retrieve(empty, factory).bundle.cap_reasons == ()
     with pytest.raises(GenerationReferenceError, match="no keyword"):
         build_retrieval_request(empty, job_id=JOB_ID)
 
 
 def test_an_unproven_negative_scope_caps_and_never_retrieves() -> None:
-    keyword_set = _keyword_set("entity:cat, entity:lacking hat")
+    original, ledger = _prose_ledger("A cup on a mat.")
+    keyword_set = build_generation_keyword_set(
+        _without_record(ledger),
+        original=original,
+        planner_settings=PLANNER,
+        settings=retrieval_settings(),
+    )
     outcome = _retrieve(keyword_set, lambda: pytest.fail("no client may be built"))
     assert outcome.bundle.status == "text_only"
     assert outcome.bundle.cap_reasons == ("negation_scope_unproven",)

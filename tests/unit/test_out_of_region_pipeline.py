@@ -178,9 +178,16 @@ def run(
 
     capability = _capabilities()
     route = CorrectionEditorRoute(
+        verify_with_diagnostic_support=False,
         capabilities=capability,
         editor=adapt_contract_editor(editor),
         technical_profile=TechnicalVerificationProfile(
+            preservation_metric=None,
+            fixed_canvas_width=None,
+            fixed_canvas_height=None,
+            max_outside_support_change_ratio=0.0,
+            max_protected_change_ratio=0.0,
+            pixel_change_threshold=0,
             outside_support_mode="gate",
             max_candidate_bytes=1024 * 1024,
             max_image_pixels=64,

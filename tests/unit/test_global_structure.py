@@ -395,6 +395,9 @@ async def test_both_verifier_protocols_capture_global_comparison(
             independence_scope="trust_all",
             protocol=protocol,
             verifier_model_id="qwen-model",
+            max_response_bytes=1048576,
+            max_prompt_bytes=294912,
+            max_images=66,
         ),
     )
     report = await instance.verify_live(request)

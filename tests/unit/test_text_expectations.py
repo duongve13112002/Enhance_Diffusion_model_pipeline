@@ -168,6 +168,7 @@ def test_an_untrusted_ledger_is_never_none_and_its_text_items_are_not_read() -> 
     prompt = 'The sign says "OPEN NOW" above the door.'
     untrusted = ledger_from_planner_payload(
         edit_instruction=False,
+        order_verdicts=None,
         original=env(prompt),
         enhanced=None,
         payload=RequirementPlannerPayload.model_validate(
@@ -176,9 +177,6 @@ def test_an_untrusted_ledger_is_never_none_and_its_text_items_are_not_read() -> 
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
     )
     result = plan_text_expectations(ledger=untrusted, prompt=prompt, **LIMITS)
     assert result.status == "planner_unavailable" and result.planner == "untrusted"
@@ -259,18 +257,19 @@ def test_overlapping_texts_of_one_polarity_are_a_conflict() -> None:
     assert both_removed.problems == ("text_expectation_conflict",)
 
 
-def test_a_text_inside_another_of_the_same_polarity_is_a_conflict() -> None:
+def test_distinct_literals_are_not_merged_or_rejected_by_substring() -> None:
     prompt = 'One sign says "OPEN" and the other "OPEN NOW"\nbeside it'
     result = plan(
         prompt, [written("OPEN NOW"), entry("beside it", "entity", segment=1)], request=("OPEN",)
     )
-    assert result.problems == ("text_expectation_conflict",)
+    assert result.problems == ()
+    assert kinds(result) == [("present", "OPEN NOW"), ("present", "OPEN")]
 
 
-def test_a_planner_quote_edge_that_is_not_a_whole_pair_is_refused() -> None:
+def test_a_model_literal_keeps_its_exact_delimiter_characters() -> None:
     prompt = "招牌写着“营业中”"
     result = plan(prompt, [written("“营业中")])
-    assert result.status == "problems" and result.problems == ("text_invalid_expected",)
+    assert kinds(result) == [("present", "“营业中")]
 
 
 def test_a_ledger_of_another_prompt_is_refused() -> None:
@@ -342,15 +341,13 @@ def test_a_request_text_on_an_untrusted_ledger_is_checked_and_the_planner_is_nam
     prompt = 'The sign says "OPEN NOW" above the door.'
     untrusted = ledger_from_planner_payload(
         edit_instruction=False,
+        order_verdicts=None,
         original=env(prompt),
         enhanced=None,
         payload=RequirementPlannerPayload.model_validate(body([entry("The sign", "entity")])),
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
     )
     result = plan_text_expectations(
         ledger=untrusted, prompt=prompt, request_texts=("OPEN NOW",), **LIMITS
@@ -378,15 +375,14 @@ def test_a_request_text_equal_to_a_planner_absent_text_is_a_conflict() -> None:
     assert result.status == "problems" and result.problems == ("text_expectation_conflict",)
 
 
-def test_a_request_text_contained_in_a_planner_text_is_a_conflict() -> None:
+def test_a_distinct_request_literal_is_preserved_even_when_it_is_a_substring() -> None:
     prompt = 'The sign says "OPEN NOW" and a tag says OPEN'
     result = plan(prompt, [written("OPEN NOW")], request=("OPEN",))
-    assert result.problems == ("text_expectation_conflict",)
+    assert result.problems == ()
+    assert kinds(result) == [("present", "OPEN NOW"), ("present", "OPEN")]
 
 
-def test_a_request_text_that_differs_only_by_case_from_a_planner_text_is_merged() -> None:
-    # Gemini F-02: two present texts with one lenient key are one expectation, so the cap and the
-    # judge see it once; the request spelling is kept and the provenance says both asked for it.
+def test_case_distinct_literals_remain_distinct_obligations() -> None:
     prompt = 'The sign says "open".\nA tag says OPEN.'
     result = plan(
         prompt,
@@ -394,25 +390,23 @@ def test_a_request_text_that_differs_only_by_case_from_a_planner_text_is_merged(
         request=("OPEN",),
     )
     assert result.status == "expectations" and result.problems == ()
-    (only,) = result.expectations
-    assert only.provenance == "both" and only.expectation.text == "OPEN"
+    assert kinds(result) == [("present", "open"), ("present", "OPEN")]
+    assert [item.provenance for item in result.expectations] == ["planner", "request"]
 
 
-def test_opposite_polarities_with_the_same_lenient_key_are_a_conflict() -> None:
-    # "open" must be gone and "OPEN" must show: the judge cannot tell the two apart in lenient mode,
-    # and the replacement exemption covers a longer new text only, never an equal one.
+def test_opposite_polarities_with_distinct_nfc_literals_are_not_conflated() -> None:
     prompt = 'Remove the word "open" from the door.\nThe window says "OPEN".'
     result = plan(
         prompt,
         [removal("open", segment=0), written("OPEN", segment=1)],
     )
-    assert result.status == "problems" and result.problems == ("text_expectation_conflict",)
+    assert kinds(result) == [("absent", "open"), ("present", "OPEN")]
     swapped = plan(
         prompt,
         [removal("open", segment=0), entry("window", "entity", segment=1)],
         request=("OPEN",),
     )
-    assert swapped.problems == ("text_expectation_conflict",)
+    assert kinds(swapped) == [("absent", "open"), ("present", "OPEN")]
 
 
 def test_a_request_text_may_contain_the_planner_absent_text_of_a_replacement() -> None:
@@ -432,9 +426,8 @@ def test_a_request_text_may_contain_the_planner_absent_text_of_a_replacement() -
         ("CLOSED", "text_invalid_expected"),
         ("MỞ CỬA!", "text_invalid_expected"),
         ("", "text_expected_empty"),
-        ("   ", "text_expected_empty"),
-        ('""', "text_expected_empty"),
-        ('"OPEN', "text_invalid_expected"),
+        ("   ", "text_invalid_expected"),
+        ('""', "text_invalid_expected"),
         ("OPEN\u202e", "text_invalid_expected"),
         (5, "text_invalid_expected"),
         (None, "text_invalid_expected"),
@@ -458,8 +451,8 @@ def test_a_request_text_in_nfd_matches_a_prompt_in_nfc_and_is_kept_in_nfc() -> N
     assert kinds(plan(nfd_prompt, None, request=("PHỞ BÒ",))) == [("present", "PHỞ BÒ")]
 
 
-def test_the_same_request_text_twice_is_one_expectation() -> None:
-    result = plan('Sign says "OPEN"', None, request=("OPEN", '"OPEN"'))
+def test_only_exact_nfc_duplicates_merge() -> None:
+    result = plan('Sign says "OPEN"', None, request=("OPEN", "OPEN"))
     assert kinds(result) == [("present", "OPEN")]
 
 

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hypothesis import example, given, settings
+from hypothesis import given, settings
 from hypothesis import strategies as st
 from PIL import Image
 from pydantic import ValidationError
@@ -27,12 +27,7 @@ from image_correction.audit_plan import (
     RequirementStatus,
 )
 from image_correction.audit_service import UNGATED_CHANGE_KINDS, AuditInvocation, QwenAuditService
-from image_correction.count_observation import (
-    CountBound,
-    CountDirection,
-    count_check_status,
-    observe_count,
-)
+from image_correction.count_observation import CountBound, CountDirection
 from image_correction.count_removal import (
     COUNT_REMOVAL_SELECT_REVISION,
     CountRemovalError,
@@ -40,13 +35,14 @@ from image_correction.count_removal import (
     CountRemovalTask,
     bind_selection,
     parse_selection,
-    removal_task,
     render_selection_prompt,
     selection_schema,
 )
+from image_correction.language_fields import CountReading as ModelCountReading
 from image_correction.masking import combine_masks, validate_mask_png
 from image_correction.observation_audit import (
     COUNT_REMOVAL_EDIT_REVISION,
+    COUNT_REMOVAL_QUOTE_REVISION,
     OBSERVATION_AUDIT_REVISION,
     EditProposal,
     assemble_audit_plan,
@@ -59,6 +55,18 @@ from image_correction.sam3_contracts import PixelBox, SamCandidate
 from image_correction.vlm_prompts import ImageManifestEntry, VlmPromptRenderer
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 from tests.integration.test_qwen_audit_service import request_and_source
+from tests.support.count_model_context import (
+    explicit_count_models,  # noqa: F401
+    remember_model_ledger,
+    removal_task,
+)
+from tests.support.field_readings import (
+    change_reading,
+    count_check_status,
+    fielded_ledger,
+    observe_count,
+    total_reading,
+)
 from tests.unit.test_edit_batching import examples
 from tests.unit.test_missing_object_placement import (
     SAT,
@@ -72,6 +80,7 @@ from tests.unit.test_observation_audit import ScriptedTransport
 from tests.unit.test_support_assembly import _mask
 
 ROOT = Path(__file__).resolve().parents[2]
+pytestmark = pytest.mark.usefixtures("explicit_count_models")
 SIDE = 8
 T1_PROMPT = "two cups, the red cup on the table"
 T2_PROMPT = "Remove one of the cups, the red cup on the table"
@@ -106,12 +115,43 @@ def sam_candidates(
     return tuple(result)
 
 
-def t1_ledger(prompt: str = T1_PROMPT, count: str = "two cups") -> RequirementLedger:
-    return make_ledger(prompt, [("count", count), ("entity", "cups"), KEEP], max_excerpt_units=8)
+def t1_ledger(
+    prompt: str = T1_PROMPT, count: str = "two cups", *, total: int = 2
+) -> RequirementLedger:
+    ledger = make_ledger(
+        prompt,
+        [("count", count), ("entity", "cups"), KEEP],
+        max_excerpt_units=8,
+        participants={0: (1,)},
+    )
+    result = fielded_ledger(
+        ledger,
+        ("en",),
+        readings={
+            ledger.requirements[0].id: ModelCountReading(
+                "total", total, None, "single", False, "cups"
+            )
+        },
+        max_quote_characters=64,
+    )
+    remember_model_ledger(result)
+    return result
 
 
 def t2_ledger(prompt: str = T2_PROMPT, text: str = "Remove one of the cups") -> RequirementLedger:
-    return make_ledger(prompt, [("attribute", text), KEEP], max_excerpt_units=8)
+    ledger = make_ledger(prompt, [("attribute", text), KEEP], max_excerpt_units=8)
+    result = fielded_ledger(
+        ledger,
+        ("en",),
+        readings={
+            ledger.requirements[0].id: ModelCountReading(
+                "removed", 1, None, "single", False, "cups"
+            )
+        },
+        max_quote_characters=64,
+    )
+    remember_model_ledger(result)
+    return result
 
 
 def count_plan(
@@ -122,8 +162,14 @@ def count_plan(
     target: str = "cups",
 ) -> AuditPlan:
     states = (WRONG, *([SAT] * (len(ledger.requirements) - 1)))
+    remember_model_ledger(ledger)
     proposal = EditProposal(
-        "existing_object", target, EditOperationKind.REMOVE, "Remove the extra cup.", k
+        "existing_object",
+        target,
+        EditOperationKind.REMOVE,
+        "Remove the extra cup.",
+        k,
+        target_quote=target,
     )
     payload = assemble_audit_plan(
         ledger=ledger, verdicts=verdicts(*states), proposals={0: proposal}
@@ -160,7 +206,12 @@ def test_t1_exact_surplus_derives_k_labels_and_a_stable_request_digest() -> None
 
 
 COUNTED = EditProposal(
-    "existing_object", "cups", EditOperationKind.REMOVE, "Remove the extra cup.", 1
+    "existing_object",
+    "cups",
+    EditOperationKind.REMOVE,
+    "Remove the extra cup.",
+    1,
+    target_quote="cups",
 )
 
 
@@ -189,7 +240,12 @@ def test_a_counted_removal_shares_the_plan_with_another_edit(target: str) -> Non
 
 PAIR_PROMPT = "two cups, two plates, the red cup on the table"
 PLATES = EditProposal(
-    "existing_object", "plates", EditOperationKind.REMOVE, "Remove the extra plate.", 1
+    "existing_object",
+    "plates",
+    EditOperationKind.REMOVE,
+    "Remove the extra plate.",
+    1,
+    target_quote="plates",
 )
 
 
@@ -197,10 +253,22 @@ def pair_ledger(
     prompt: str = PAIR_PROMPT,
     second: tuple[str, str] = ("count", "two plates"),
 ) -> RequirementLedger:
-    return make_ledger(
+    ledger = make_ledger(
         prompt,
         [("count", "two cups"), ("entity", "cups"), second, ("entity", "plates"), KEEP],
         max_excerpt_units=8,
+        participants={0: (1,), 2: (3,)},
+    )
+    return fielded_ledger(
+        ledger,
+        ("en",),
+        readings={
+            ledger.requirements[0].id: ModelCountReading("total", 2, None, "single", False, "cups"),
+            ledger.requirements[2].id: ModelCountReading(
+                "total", 2, None, "single", False, "plates"
+            ),
+        },
+        max_quote_characters=64,
     )
 
 
@@ -212,6 +280,7 @@ def pair_plan(
     """Decision 303b: two counted removals of different targets, each its own plan edit."""
 
     ledger = ledger or pair_ledger()
+    remember_model_ledger(ledger)
     payload = assemble_audit_plan(
         ledger=ledger,
         verdicts=verdicts(WRONG, SAT, WRONG, SAT, SAT),
@@ -247,7 +316,28 @@ def test_two_counted_removals_of_different_targets_are_two_plan_edits() -> None:
 def test_a_counted_removal_keeps_another_removal_of_any_kind() -> None:
     # Decision 303b: a GLOBAL item is no keep kind, but as another removal it is kept.
     prompt = "two cups, Remove one of the plates, the red cup on the table"
-    ledger = pair_ledger(prompt, ("global", "Remove one of the plates"))
+    ledger = make_ledger(
+        prompt,
+        [
+            ("count", "two cups"),
+            ("entity", "cups"),
+            ("global", "Remove one of the plates"),
+            ("entity", "plates"),
+            KEEP,
+        ],
+        participants={0: (1,)},
+    )
+    ledger = fielded_ledger(
+        ledger,
+        ("en",),
+        readings={
+            ledger.requirements[0].id: ModelCountReading("total", 2, None, "single", False, "cups"),
+            ledger.requirements[2].id: ModelCountReading(
+                "removed", 1, None, "single", False, "plates"
+            ),
+        },
+        max_quote_characters=64,
+    )
     plan = pair_plan(ledger, prompt)
     assert pair_task(plan, COUNT_REGION).payload["keep_requirements"] == [
         "Remove one of the plates",
@@ -257,6 +347,7 @@ def test_a_counted_removal_keeps_another_removal_of_any_kind() -> None:
     assert pair_task(plan, "region_count_2").payload["keep_requirements"] == [
         "two cups",
         "cups",
+        "plates",  # No model declaration excludes this separate preservation obligation.
         KEEP[1],
     ]
 
@@ -271,8 +362,9 @@ def _shared_entity_ledger() -> RequirementLedger:
     # Labelled setup: the planner bound both counts to the one cups ENTITY item.
     ledger = make_ledger(
         "two cups, 3 cups, the red cup on the table",
-        [("count", "two cups"), ("entity", "cups"), ("count", "3 cups"), KEEP],
+        [("count", "two cups"), ("entity", "two cups"), ("count", "3 cups"), KEEP],
         max_excerpt_units=8,
+        participants={0: (1,)},
     )
     items = list(ledger.requirements)
     items[2] = items[2].model_copy(update={"depends_on": items[0].depends_on})
@@ -324,13 +416,14 @@ def test_only_the_removals_of_one_target_are_named() -> None:
         prompt,
         [
             ("count", "two cups"),
-            ("entity", "cups"),
+            ("entity", "two cups"),
             ("count", "two plates"),
             ("entity", "plates"),
             ("count", "3 cups"),
             KEEP,
         ],
         max_excerpt_units=8,
+        participants={0: (1,), 2: (3,), 4: (1,)},
     )
     third = EditProposal("existing_object", "cups", EditOperationKind.REMOVE, "Remove.", 1)
     payload = assemble_audit_plan(
@@ -372,7 +465,7 @@ def test_overlapping_removals_each_bind_their_own_selection(
 
 def test_t1_digit_total_and_a_larger_surplus_are_typed() -> None:
     prompt = "3 cups, the red cup on the table"
-    plan = count_plan(t1_ledger(prompt, "3 cups"), prompt, k=2)
+    plan = count_plan(t1_ledger(prompt, "3 cups", total=3), prompt, k=2)
     assert task_for(plan, 5).selection_count == 2
 
 
@@ -393,24 +486,45 @@ def test_every_other_mandatory_requirement_is_kept(kind: str, text: str) -> None
     # the ENTITY item that names the removal target ("cups") are not.
     prompt = f"two cups, {text}"
     ledger = make_ledger(
-        prompt, [("count", "two cups"), ("entity", "cups"), (kind, text)], max_excerpt_units=8
+        prompt,
+        [("count", "two cups"), ("entity", "cups"), (kind, text)],
+        max_excerpt_units=8,
+        participants={0: (1,)},
+    )
+    ledger = fielded_ledger(
+        ledger,
+        ("en",),
+        readings={
+            ledger.requirements[0].id: ModelCountReading("total", 2, None, "single", False, "cups"),
+        },
+        max_quote_characters=64,
     )
     assert task_for(count_plan(ledger, prompt)).payload["keep_requirements"] == [text]
 
 
-def test_target_entities_are_not_kept_but_a_casefold_twin_is_the_target() -> None:
-    # T2: the ENTITY bound to the removal item ("the cups") and an unbound ENTITY whose
-    # NFKC-casefold text is the SAM target ("CUPS") only name what goes.
+def test_only_model_bound_target_entities_are_removed_from_keep_obligations() -> None:
+    # A spelling match cannot remove the unbound CUPS obligation from preservation.
     prompt = "Remove one of the cups, CUPS, the red cup on the table"
     ledger = make_ledger(
         prompt,
         [("attribute", "Remove one of the cups"), ("entity", "the cups"), ("entity", "CUPS"), KEEP],
         max_excerpt_units=8,
+        participants={0: (1,)},
+    )
+    ledger = fielded_ledger(
+        ledger,
+        ("en",),
+        readings={
+            ledger.requirements[0].id: ModelCountReading(
+                "removed", 1, None, "single", False, "cups"
+            ),
+        },
+        max_quote_characters=64,
     )
     plan = count_plan(ledger, prompt)
     removal = plan.requirements[0]
     assert [plan.requirements[1].id] == list(removal.depends_on)
-    assert task_for(plan).payload["keep_requirements"] == ["the red cup on the table"]
+    assert task_for(plan).payload["keep_requirements"] == ["CUPS", "the red cup on the table"]
 
 
 def test_selection_prompt_lists_keep_requirements() -> None:
@@ -455,22 +569,6 @@ def test_trigger_reads_ledger_text_only() -> None:
         (T1_PROMPT, "two cups", 1, "cups", 1, "count_removal_not_surplus"),
         (T1_PROMPT, "two cups", 1, "cups", 0, "count_removal_not_surplus"),
         (T1_PROMPT, "two cups", 1, "mugs", 3, "count_removal_count_mismatch"),
-        (
-            "at least two cups, the red cup on the table",
-            "at least two cups",
-            1,
-            "cups",
-            3,
-            "count_removal_count_untyped",
-        ),
-        (
-            "two or three cups, the red cup on the table",
-            "two or three cups",
-            1,
-            "cups",
-            4,
-            "count_removal_count_untyped",
-        ),
     ],
 )
 def test_trigger_refuses_unquantified_negative_lenient(
@@ -485,6 +583,14 @@ def test_t1_without_a_bound_entity_is_untyped() -> None:
     # I3: a COUNT item the ledger binds to no entity has no attested total.
     prompt = "two cups, the red cup on the table"
     ledger = make_ledger(prompt, [("count", "two cups"), KEEP], max_excerpt_units=8)
+    ledger = fielded_ledger(
+        ledger,
+        ("en",),
+        readings={
+            ledger.requirements[0].id: ModelCountReading("total", 2, None, "single", False, "cups"),
+        },
+        max_quote_characters=64,
+    )
     assert refusal(count_plan(ledger, prompt)) == "count_removal_count_untyped"
 
 
@@ -497,68 +603,62 @@ def test_t2_edit_form_removes_the_named_number_of_a_larger_set() -> None:
 
 
 @pytest.mark.parametrize(
-    "text",
+    "text,noun",
     [
-        "delete 1 cups",
-        "Take away one of cups",
-        "get rid of one of the cups",
-        "ERASE 1 OF THE CUPS.",
+        ("delete 1 cups", "cups"),
+        ("Take away one of cups", "cups"),
+        ("get rid of one of the cups", "cups"),
+        ("ERASE 1 OF THE CUPS.", "CUPS"),
     ],
 )
-def test_t2_accepts_only_the_closed_removal_form(text: str) -> None:
+def test_t2_takes_its_k_from_a_removed_reading_whatever_the_wording(text: str, noun: str) -> None:
+    # Decisions 576, 577: no wording is matched; the planner's ``removed`` reading is the k.
     prompt = f"{text}, the red cup on the table"
-    assert task_for(count_plan(t2_ledger(prompt, text), prompt)).selection_count == 1
+    ledger = make_ledger(prompt, [("attribute", text), KEEP])
+    proposal = EditProposal(
+        "existing_object", "cups", EditOperationKind.REMOVE, "Remove.", 1, target_quote=noun
+    )
+    plan = validate_plan(
+        assemble_audit_plan(ledger=ledger, verdicts=verdicts(WRONG, SAT), proposals={0: proposal}),
+        prompt,
+    )
+    readings = {
+        plan.requirements[0].id: ModelCountReading("removed", 1, None, "single", False, noun)
+    }
+    task = removal_task(
+        plan,
+        COUNT_REGION,
+        sam_candidates(column_masks(3)),
+        width=SIDE,
+        height=SIDE,
+        readings=readings,
+    )
+    assert task.selection_count == 1
 
 
 @pytest.mark.parametrize(
-    "text,target",
+    "reading",
     [
-        # Disagreeing, missing and other-language numerals.
-        ("Remove two of the 5 cups", "cups"),
-        ("Remove some of the cups", "cups"),
-        ("Remove zwei of the cups", "cups"),
-        # A numeral that may state a total, not how many go (wrong-authorization class).
-        ("Keep 1 cup only", "cup"),
-        ("make it 1 cups", "cups"),
-        ("leave one of the cups", "cups"),
-        ("remove all but one of the cups", "cups"),
-        # Another target, a wider noun phrase or trailing words.
-        ("remove one of the mugs", "cups"),
-        ("remove one of the two cups", "cups"),
-        ("remove one of the cups on the left", "cups"),
-        ("remove of the 1 cups", "cups"),
-        # One numeral, but the phrase narrows the SAM target: never a subset of "cups".
-        ("remove one of the red cups", "cups"),
+        pytest.param(None, id="no_reading"),
+        pytest.param(total_reading(1), id="a_total_not_a_removal"),
+        pytest.param(change_reading(1), id="an_addition"),
+        pytest.param(change_reading(-2), id="another_amount_than_the_plan_k"),
     ],
 )
-def test_t2_refuses_every_other_wording(text: str, target: str) -> None:
-    prompt = f"{text}, the red cup on the table"
-    plan = count_plan(t2_ledger(prompt, text), prompt, target=target)
-    assert refusal(plan) == "count_removal_count_untyped"
-
-
-_WORDS = ("remove", "take", "away", "get", "rid", "of", "the", "one", "1", "cups", "keep", "all")
-
-
-@given(words=st.lists(st.sampled_from(_WORDS), min_size=1, max_size=7))
-# Pinned near-misses: a non-numeral in the numeral slot and words before the target.
-@example(words=["remove", "all", "of", "the", "cups"])
-@example(words=["remove", "the", "cups"])
-@example(words=["remove", "one", "the", "cups"])
-@example(words=["take", "away", "1", "all", "cups"])
-def test_t2_grammar_is_a_closed_allowlist_property(words: list[str]) -> None:
-    # Decision 130: the T2 grammar (the closed removal forms ``application_change`` reads
-    # with a negative change) accepts exactly the enumerated forms.
-    from image_correction.count_observation import application_change
-
-    forms = {
-        (*verb, numeral, *partitive, "cups")
-        for verb in (("remove",), ("take", "away"), ("get", "rid", "of"))
-        for numeral in ("one", "1")
-        for partitive in (("of", "the"), ("of",), ())
-    }
-    change = application_change(" ".join(words), ("cups",))
-    assert (change is not None and change < 0) is (tuple(words) in forms)
+def test_t2_refuses_a_reading_that_does_not_state_its_removal(reading: Any) -> None:
+    # Wrong-authorization class: only a removed reading of exactly the plan's k may authorize.
+    plan = count_plan(t2_ledger(), T2_PROMPT)
+    readings = {} if reading is None else {plan.requirements[0].id: reading}
+    with pytest.raises(CountRemovalError) as caught:
+        removal_task(
+            plan,
+            COUNT_REGION,
+            sam_candidates(column_masks(3)),
+            width=SIDE,
+            height=SIDE,
+            readings=readings,
+        )
+    assert caught.value.code in {"count_removal_count_untyped", "count_removal_count_mismatch"}
 
 
 def test_task_refuses_invalid_plan_state_and_inputs() -> None:
@@ -591,6 +691,15 @@ def test_remove_count_is_offered_only_for_a_readable_non_negative_number() -> No
     ledger = make_ledger(
         "two cups, no spoons, some plates",
         [("count", "two cups"), ("negative", "no spoons"), ("count", "some plates")],
+        negation_quotes={1: "no spoons"},
+    )
+    ledger = fielded_ledger(
+        ledger,
+        ("en",),
+        readings={
+            ledger.requirements[0].id: ModelCountReading("total", 2, None, "single", False, "cups"),
+        },
+        max_quote_characters=64,
     )
     assert remove_count_offered(ledger, 0, count_removal=True)
     assert not remove_count_offered(ledger, 0, count_removal=False)
@@ -758,12 +867,15 @@ def test_overlap_with_kept_instance_binds_and_a_lost_kept_instance_fails() -> No
     assert binding.selected_candidate_ids == ("cand-01",)
     assert binding.union_mask_sha256 == combine_masks((masks[0],), width=SIDE, height=SIDE).sha256
     # The touched kept instance lost in the edit leaves 1 of the 2 cups: never a match.
-    lost = observe_count("two cups", CountBound.EXACT, 2, 1, ("cups",))
+    reading = ModelCountReading("total", 2, None, "single", False, "cups")
+    lost = observe_count("two cups", CountBound.EXACT, 2, 1, ("cups",), reading=reading)
     assert lost.typed and lost.direction is CountDirection.DEFICIT
     satisfied = RequirementStatus.SATISFIED
-    assert count_check_status(satisfied, "two cups", lost, ("cups",)) is not satisfied
-    kept = observe_count("two cups", CountBound.EXACT, 2, 2, ("cups",))
-    assert count_check_status(satisfied, "two cups", kept, ("cups",)) is satisfied
+    assert (
+        count_check_status(satisfied, "two cups", lost, ("cups",), reading=reading) is not satisfied
+    )
+    kept = observe_count("two cups", CountBound.EXACT, 2, 2, ("cups",), reading=reading)
+    assert count_check_status(satisfied, "two cups", kept, ("cups",), reading=reading) is satisfied
 
 
 def _pixels(png: bytes) -> set[tuple[int, int]]:
@@ -786,7 +898,7 @@ def test_approval_is_exactly_k_and_edits_nothing_outside_property(
     masks = column_masks(instances)
     candidates = sam_candidates(masks)
     task = removal_task(
-        count_plan(t1_ledger(prompt, f"{total} cups"), prompt, k=surplus),
+        count_plan(t1_ledger(prompt, f"{total} cups", total=total), prompt, k=surplus),
         COUNT_REGION,
         candidates,
         width=SIDE,
@@ -862,6 +974,7 @@ def _invocation(root: Path, name: str, extra_calls: int = 1) -> AuditInvocation:
         request=request,
         source_image=source,
         change_kind_ceiling=UNGATED_CHANGE_KINDS,
+        # Test-only: a ledger minted with the planner's checked count of "two cups".
         trusted_requirement_ledger=t1_ledger(),
     )
 
@@ -888,6 +1001,8 @@ def _audit_calls(remove_count: object = 1) -> list[str]:
             "target": "cups",
             "operation": "remove",
             "remove_count": remove_count,
+            # A fielded ledger asks the target's source words with the number (G2h).
+            "target_quote": "cups",
         }
     }
     return [json.dumps(observed), json.dumps(proposed)]
@@ -898,7 +1013,8 @@ def test_service_audit_offers_remove_count_and_assembles_a_count_plan(project_tm
     execution = _service(project_tmp, transport, LIMITS).audit(_invocation(project_tmp, "f2-audit"))
     assert len(transport.calls) == 2  # no placement call rides with a counted removal
     edit_call = json.dumps(transport.calls[1]["messages"])
-    assert COUNT_REMOVAL_EDIT_REVISION in edit_call and "remove_count" in edit_call
+    # A fielded ledger asks the number with the target's quote: the quote revision.
+    assert COUNT_REMOVAL_QUOTE_REVISION in edit_call and "remove_count" in edit_call
     region = next(item for item in execution.plan.regions if item.id == COUNT_REGION)
     assert (region.selection.value, region.selection_count) == ("count", 1)
     assert execution.plan.schema_version == "0.7"
@@ -907,7 +1023,7 @@ def test_service_audit_offers_remove_count_and_assembles_a_count_plan(project_tm
 def test_service_audit_without_f2_keeps_the_v01_edit_call(project_tmp: Path) -> None:
     calls = _audit_calls()
     proposed = json.loads(calls[1])
-    del proposed["r0"]["remove_count"]
+    del proposed["r0"]["remove_count"], proposed["r0"]["target_quote"]
     transport = ScriptedTransport([calls[0], json.dumps(proposed)])
     execution = _service(project_tmp, transport, None).audit(_invocation(project_tmp, "f2-off"))
     edit_call = json.dumps(transport.calls[1]["messages"])

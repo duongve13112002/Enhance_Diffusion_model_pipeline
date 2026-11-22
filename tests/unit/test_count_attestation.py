@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from count_qualification_doubles import bound_settings, suite_route
+from count_qualification_doubles import bound_settings, suite_route, with_english_carrier
 from test_automatic_config import AUTOMATIC_PROFILES, ROOT
 from test_automatic_coordinator import automatic_settings
 from test_automatic_mode import disposition
@@ -42,7 +42,9 @@ from image_correction.config import (
 )
 from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
 from image_correction.correction_pipeline import CorrectionPipelineResult
-from image_correction.count_observation import CountBound, CountObservation, observe_count
+from image_correction.count_observation import CountBound, CountObservation
+from image_correction.language_fields import CountReading
+from tests.support.field_readings import observe_count
 
 SERVICE = "route0"
 
@@ -93,12 +95,13 @@ def count_plan(
     }
 
 
-def payload_for(plan: dict[str, Any], evidence: Any = None):
+def payload_for(plan: dict[str, Any], evidence: Any = None, *, readings: dict[str, CountReading]):
     """A test-only stored authorization; ``evidence`` stands for ``support_request.evidence``."""
 
-    request: dict[str, Any] = {"reviewed_plan": {"plan": plan}}
-    if evidence is not None:
-        request["evidence"] = evidence
+    request: dict[str, Any] = {
+        "reviewed_plan": {"plan": plan},
+        "evidence": with_english_carrier(evidence, plan, ("en",), readings=readings),
+    }
 
     def build(service_id: str) -> bytes:
         return json.dumps({"service": service_id, "support_request": request}).encode()
@@ -109,6 +112,7 @@ def payload_for(plan: dict[str, Any], evidence: Any = None):
 def counted_result(
     job_id: str,
     *,
+    model_reading: CountReading | None,
     text: str = "2 apples",
     bound: CountBound = CountBound.EXACT,
     requested: int | None = 2,
@@ -131,7 +135,11 @@ def counted_result(
     base = passed_result(job_id)
     visual = base.visual_report
     assert visual is not None
-    reading = observe_count(text, bound, requested, observed, entities) if count is True else count
+    reading = (
+        observe_count(text, bound, requested, observed, entities, reading=model_reading)
+        if count is True
+        else count
+    )
     checks = tuple(
         check.model_copy(update={"count": reading}) if check.requirement_id == "q1" else check
         for check in visual.payload.checks
@@ -166,6 +174,7 @@ async def run(
     job_id: str,
     result: CorrectionPipelineResult,
     *,
+    readings: dict[str, CountReading],
     plan: dict[str, Any] | None = None,
     count_pass: str | None = "count_verified",
     automatic: bool = True,
@@ -184,7 +193,7 @@ async def run(
         store,
         job_id,
         SERVICE,
-        authorization_payload=payload_for(plan or count_plan(), evidence),
+        authorization_payload=payload_for(plan or count_plan(), evidence, readings=readings),
         candidate_review_mode="automatic" if automatic else None,
     )
     if placement:
@@ -227,7 +236,13 @@ async def test_a_typed_match_on_a_count_verified_route_passes(
     # the independent post-edit verification, so that row moved to
     # test_placement_verification_coordinator (E1 with real stored placement evidence).
     store, final = await run(
-        project_tmp, f"f4-pass-{placement}", counted_result("j"), placement=placement
+        project_tmp,
+        f"f4-pass-{placement}",
+        counted_result(
+            "j", model_reading=CountReading("total", 2, None, "single", False, "apples")
+        ),
+        placement=placement,
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
     )
     assert final.state is CorrectionJobState.COMPLETED
     assert final.reason_code == "candidate_accepted_automatically"
@@ -250,7 +265,13 @@ async def test_a_typed_match_on_a_count_verified_route_passes(
 @pytest.mark.parametrize("count_pass", [None, "completed_unverified_only"])
 async def test_an_undeclared_route_keeps_g17(project_tmp: Path, count_pass: str | None) -> None:
     store, final = await run(
-        project_tmp, f"f4-off-{count_pass}", counted_result("j"), count_pass=count_pass
+        project_tmp,
+        f"f4-off-{count_pass}",
+        counted_result(
+            "j", model_reading=CountReading("total", 2, None, "single", False, "apples")
+        ),
+        count_pass=count_pass,
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
     )
     assert_g17(store, final)
 
@@ -271,14 +292,20 @@ async def test_route_none_and_qualify_only_never_attest_an_add_count(
         store,
         f"f4-route-{count_route}-{placement}",
         SERVICE,
-        authorization_payload=payload_for(count_plan(), None),
+        authorization_payload=payload_for(
+            count_plan(),
+            None,
+            readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
+        ),
         candidate_review_mode="automatic",
     )
     if placement:
         store.add_artifact(
             job.job_id, CorrectionArtifactKind.AUTOMATIC_PLACEMENT, "application/json", b"{}"
         )
-    result = counted_result("j")
+    result = counted_result(
+        "j", model_reading=CountReading("total", 2, None, "single", False, "apples")
+    )
     coordinator = CandidateCoordinator(
         store=store,
         routes=(route(SERVICE, lambda ctx: _with_job(result, ctx.job_id), lambda: None),),
@@ -293,52 +320,111 @@ async def test_route_none_and_qualify_only_never_attest_an_add_count(
 
 @pytest.mark.asyncio
 async def test_a_manual_reviewer_still_counts_by_hand(project_tmp: Path) -> None:
-    _, final = await run(project_tmp, "f4-manual", counted_result("j"), automatic=False)
+    _, final = await run(
+        project_tmp,
+        "f4-manual",
+        counted_result(
+            "j", model_reading=CountReading("total", 2, None, "single", False, "apples")
+        ),
+        automatic=False,
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
+    )
     assert final.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
     assert final.reason_code == PLACEMENT_FINAL_COUNT_REQUIRED
 
 
 RESULTS = {
     # A word numeral of another language has no reader: a match, but untyped.
-    "untyped": lambda: counted_result("j", text="zwei Äpfel"),
+    "untyped": lambda: counted_result("j", text="zwei Äpfel", model_reading=None),
     # Finding B: a lenient bound the reply chose never attests (surplus and deficit).
     "at_least_surplus": lambda: counted_result(
-        "j", bound=CountBound.AT_LEAST, requested=2, observed=5
+        "j",
+        bound=CountBound.AT_LEAST,
+        requested=2,
+        observed=5,
+        model_reading=CountReading("total", 2, None, "single", False, "apples"),
     ),
     "at_most_deficit": lambda: counted_result(
-        "j", bound=CountBound.AT_MOST, requested=2, observed=1
+        "j",
+        bound=CountBound.AT_MOST,
+        requested=2,
+        observed=1,
+        model_reading=CountReading("total", 2, None, "single", False, "apples"),
     ),
     "unquantified": lambda: counted_result(
-        "j", text="apples", bound=CountBound.UNQUANTIFIED, requested=None
+        "j", text="apples", bound=CountBound.UNQUANTIFIED, requested=None, model_reading=None
     ),
-    "relative": lambda: counted_result("j", bound=CountBound.RELATIVE),
-    "no_count": lambda: counted_result("j", count=None),
+    "relative": lambda: counted_result(
+        "j",
+        bound=CountBound.RELATIVE,
+        model_reading=CountReading("total", 2, None, "single", False, "apples"),
+    ),
+    "no_count": lambda: counted_result("j", count=None, model_reading=None),
     # RequirementCheck refuses SATISFIED with a surplus or no observed count.
     "surplus": lambda: counted_result(
-        "j", count=observe_count("2 apples", CountBound.EXACT, 2, 4, ("apples",))
+        "j",
+        count=observe_count(
+            "2 apples",
+            CountBound.EXACT,
+            2,
+            4,
+            ("apples",),
+            reading=CountReading("total", 2, None, "single", False, "apples"),
+        ),
+        model_reading=None,
     ),
     "unknown": lambda: counted_result(
-        "j", count=observe_count("2 apples", CountBound.EXACT, 2, None, ("apples",))
+        "j",
+        count=observe_count(
+            "2 apples",
+            CountBound.EXACT,
+            2,
+            None,
+            ("apples",),
+            reading=CountReading("total", 2, None, "single", False, "apples"),
+        ),
+        model_reading=None,
     ),
-    # Attempt 3 (I3): a reading without the bound entity is untyped and never attests.
-    "no_bound_entity": lambda: counted_result("j", entities=()),
-    "v02": lambda: counted_result("j", provenance={"prompt_revision": "OBSERVATION_VERIFY_V02"}),
-    "v06": lambda: counted_result("j", provenance={"prompt_revision": "V06"}),
+    "v02": lambda: counted_result(
+        "j",
+        provenance={"prompt_revision": "OBSERVATION_VERIFY_V02"},
+        model_reading=CountReading("total", 2, None, "single", False, "apples"),
+    ),
+    "v06": lambda: counted_result(
+        "j",
+        provenance={"prompt_revision": "V06"},
+        model_reading=CountReading("total", 2, None, "single", False, "apples"),
+    ),
     "replay": lambda: counted_result(
-        "j", provenance={"evidence_source": "reviewed_replay", "replay_reviewed": True}
+        "j",
+        provenance={"evidence_source": "reviewed_replay", "replay_reviewed": True},
+        model_reading=CountReading("total", 2, None, "single", False, "apples"),
     ),
     "same_model": lambda: counted_result(
-        "j", provenance={"verifier_provider_id": "qwen", "verifier_model_id": "qwen3.5-2b"}
+        "j",
+        provenance={"verifier_provider_id": "qwen", "verifier_model_id": "qwen3.5-2b"},
+        model_reading=CountReading("total", 2, None, "single", False, "apples"),
     ),
-    "other_candidate": lambda: counted_result("j", provenance={"candidate_sha256": "f" * 64}),
-    "multipass": lambda: counted_result("j", multipass=True),
+    "other_candidate": lambda: counted_result(
+        "j",
+        provenance={"candidate_sha256": "f" * 64},
+        model_reading=CountReading("total", 2, None, "single", False, "apples"),
+    ),
+    "multipass": lambda: counted_result(
+        "j", multipass=True, model_reading=CountReading("total", 2, None, "single", False, "apples")
+    ),
 }
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", sorted(RESULTS))
 async def test_any_doubtful_reading_or_provenance_keeps_g17(project_tmp: Path, name: str) -> None:
-    store, final = await run(project_tmp, f"f4-{name}", RESULTS[name]())
+    store, final = await run(
+        project_tmp,
+        f"f4-{name}",
+        RESULTS[name](),
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
+    )
     assert_g17(store, final)
 
 
@@ -366,8 +452,6 @@ PLANS = {
     "unbound_count": lambda: count_plan(depends_on=()),
     "bound_to_unknown_id": lambda: count_plan(depends_on=("q7",)),
     "bound_to_a_count": lambda: count_plan(depends_on=("q1",)),
-    "bound_to_another_noun": lambda: count_plan(entity="pears"),
-    "bound_to_another_modifier": lambda: count_plan(entity="red apples"),
     "bound_as_string": lambda: count_plan(depends_on="q0"),
     "no_binding_field": lambda: {
         **count_plan(),
@@ -384,26 +468,83 @@ PLANS = {
 }
 
 
+PLAN_READINGS = {
+    key: {"q1": CountReading("total", 2, None, "single", False, "apples")} for key in PLANS
+}
+PLAN_READINGS.update(
+    {
+        "text_asks_another_number": {
+            "q1": CountReading("total", 3, None, "single", False, "apples")
+        },
+        "text_states_no_number": {},
+        "text_unreadable": {},
+    }
+)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", sorted(PLANS))
 async def test_a_plan_the_reading_does_not_cover_keeps_g17(project_tmp: Path, name: str) -> None:
     store, final = await run(
-        project_tmp, f"f4-plan-{name}", counted_result("j"), plan=PLANS[name]()
+        project_tmp,
+        f"f4-plan-{name}",
+        counted_result(
+            "j", model_reading=CountReading("total", 2, None, "single", False, "apples")
+        ),
+        plan=PLANS[name](),
+        readings=PLAN_READINGS[name],
     )
     assert_g17(store, final)
 
 
 @pytest.mark.asyncio
 async def test_an_english_word_numeral_attests_like_digits(project_tmp: Path) -> None:
-    # Finding A: "two" is read by the application (decision-278 grammar), so it is typed.
+    # A labelled model reading supplies the integer and noun; source words add no gate.
     store, final = await run(
         project_tmp,
         "f4-word",
-        counted_result("j", text="two apples"),
+        counted_result(
+            "j",
+            text="two apples",
+            model_reading=CountReading("total", 2, None, "single", False, "apples"),
+        ),
         plan=count_plan(text="two apples"),
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
     )
     assert final.state is CorrectionJobState.COMPLETED
     assert FINAL_COUNT_VERIFIER_ATTESTED in disposition(store, final.job_id)["reason_codes"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entity", ["pears", "red apples"])
+async def test_entity_label_text_cannot_override_the_checked_noun(
+    project_tmp: Path, entity: str
+) -> None:
+    _store, final = await run(
+        project_tmp,
+        "model-noun-label",
+        counted_result(
+            "j", model_reading=CountReading("total", 2, None, "single", False, "apples")
+        ),
+        plan=count_plan(entity=entity),
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
+    )
+    assert final.state is CorrectionJobState.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_the_model_noun_does_not_need_a_verifier_entity_label(project_tmp: Path) -> None:
+    _store, final = await run(
+        project_tmp,
+        "model-noun-only",
+        counted_result(
+            "j",
+            entities=(),
+            model_reading=CountReading("total", 2, None, "single", False, "apples"),
+        ),
+        readings={"q1": CountReading("total", 2, None, "single", False, "apples")},
+    )
+    assert final.state is CorrectionJobState.COMPLETED
 
 
 @pytest.mark.asyncio
@@ -424,16 +565,24 @@ async def test_an_english_word_numeral_attests_like_digits(project_tmp: Path) ->
         )
     ),
 )
-async def test_a_text_outside_the_exact_count_grammar_keeps_g17(
+async def test_a_text_without_a_registered_model_reading_keeps_g17(
     project_tmp: Path, index: int, text: str
 ) -> None:
-    # Attempt 3: the allowlist grammar already leaves the honest reading untyped ...
-    assert not observe_count(text, CountBound.EXACT, 2, 2, ("apples",)).typed
-    # ... and a forged typed reading still meets the exact count grammar of the attestation.
-    forged = observe_count("2 apples", CountBound.EXACT, 2, 2, ("apples",))
+    # A forged typed reading still meets the attestation: the plan carries no planner reading of
+    # this text (the ledger has no count fields), so no total is attested from its words.
+    forged = observe_count(
+        "2 apples",
+        CountBound.EXACT,
+        2,
+        2,
+        ("apples",),
+        reading=CountReading("total", 2, None, "single", False, "apples"),
+    )
     assert forged.typed and forged.form is CountBound.EXACT
-    result = counted_result("j", count=forged)
-    store, final = await run(project_tmp, f"f4-g1-{index}", result, plan=count_plan(text=text))
+    result = counted_result("j", count=forged, model_reading=None)
+    store, final = await run(
+        project_tmp, f"f4-g1-{index}", result, plan=count_plan(text=text), readings={}
+    )
     assert_g17(store, final)
 
 
@@ -457,30 +606,36 @@ async def test_a_text_outside_the_exact_count_grammar_keeps_g17(
 async def test_a_count_of_another_noun_than_the_bound_entity_keeps_g17(
     project_tmp: Path, index: int, text: str
 ) -> None:
-    # Attempt 3: the allowlist grammar already leaves the honest reading untyped ...
-    assert not observe_count(text, CountBound.EXACT, 2, 2, ("apples",)).typed
-    # ... and a forged typed reading still meets the bound-noun rule of the attestation.
-    forged = observe_count("2 apples", CountBound.EXACT, 2, 2, ("apples",))
+    # A forged typed reading still meets the attestation (no planner reading of this text).
+    forged = observe_count(
+        "2 apples",
+        CountBound.EXACT,
+        2,
+        2,
+        ("apples",),
+        reading=CountReading("total", 2, None, "single", False, "apples"),
+    )
     assert forged.typed and forged.form is CountBound.EXACT
-    result = counted_result("j", count=forged)
-    store, final = await run(project_tmp, f"f4-h1-{index}", result, plan=count_plan(text=text))
+    result = counted_result("j", count=forged, model_reading=None)
+    store, final = await run(
+        project_tmp, f"f4-h1-{index}", result, plan=count_plan(text=text), readings={}
+    )
     assert_g17(store, final)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("both", [False, True])
 async def test_a_location_tail_no_longer_attests(project_tmp: Path, both: bool) -> None:
-    # Attempt 3 (PM decision pending user review): the allowlist grammar has no location
-    # tail, so "2 apples on the table" reads no claim and is untyped, with the place bound
-    # too (two subjects) or as a ledger entity only.
+    # This complete fixture has no registered model reading, with the place bound too
+    # or as a ledger entity only. Location words cannot provide missing evidence.
     text = "2 apples on the table"
     table = {"id": "q5", "kind": "entity", "text": "a table", "depends_on": []}
     entities = ("a table", "apples") if both else ("apples",)
     plan = count_plan(
         text=text, depends_on=("q5", "q0") if both else ("q0",), extra_requirements=(table,)
     )
-    result = counted_result("j", text=text, entities=entities)
-    store, final = await run(project_tmp, f"f4-location-{both}", result, plan=plan)
+    result = counted_result("j", text=text, entities=entities, model_reading=None)
+    store, final = await run(project_tmp, f"f4-location-{both}", result, plan=plan, readings={})
     assert_g17(store, final)
 
 
@@ -489,7 +644,12 @@ async def test_a_location_tail_no_longer_attests(project_tmp: Path, both: bool) 
 async def test_every_count_check_must_attest(project_tmp: Path, second_typed: bool) -> None:
     # Finding E: one typed and one untyped COUNT check never attest together.
     second = observe_count(
-        "2 pears" if second_typed else "zwei Birnen", CountBound.EXACT, 2, 2, ("pears",)
+        "2 pears" if second_typed else "zwei Birnen",
+        CountBound.EXACT,
+        2,
+        2,
+        ("pears",),
+        reading=CountReading("total", 2, None, "single", False, "pears") if second_typed else None,
     )
     assert second.typed is second_typed
     plan = count_plan(
@@ -501,8 +661,16 @@ async def test_every_count_check_must_attest(project_tmp: Path, second_typed: bo
     store, final = await run(
         project_tmp,
         f"f4-mixed-{second_typed}",
-        counted_result("j", extra_checks=(("q2", second),)),
+        counted_result(
+            "j",
+            extra_checks=(("q2", second),),
+            model_reading=CountReading("total", 2, None, "single", False, "apples"),
+        ),
         plan=plan,
+        readings={
+            "q1": CountReading("total", 2, None, "single", False, "apples"),
+            "q2": CountReading("total", 2, None, "single", False, "pears"),
+        },
     )
     if second_typed:
         assert final.state is CorrectionJobState.COMPLETED
@@ -681,8 +849,11 @@ async def test_a_t2_counted_removal_never_passes_automatically(
     store, final = await run(
         project_tmp,
         f"f2-t2-{unrelated_count}",
-        counted_result("j"),
+        counted_result(
+            "j", model_reading=CountReading("total", 2, None, "single", False, "apples")
+        ),
         plan=removal_plan(named="q2", unrelated_count=unrelated_count),
+        readings={},
     )
     assert_g17(store, final)
 
@@ -692,7 +863,15 @@ async def test_a_t1_counted_removal_keeps_its_ordinary_pass(project_tmp: Path) -
     # T1 is verified by F1 against its own COUNT item inside the result gate; the
     # coordinator adds no final count for a removal of visible instances.
     store, final = await run(
-        project_tmp, "f2-t1", counted_result("j", text="2 cups"), plan=removal_plan(named="q1")
+        project_tmp,
+        "f2-t1",
+        counted_result(
+            "j",
+            text="2 cups",
+            model_reading=CountReading("total", 2, None, "single", False, "cups"),
+        ),
+        plan=removal_plan(named="q1"),
+        readings={"q1": CountReading("total", 2, None, "single", False, "cups")},
     )
     assert final.state is CorrectionJobState.COMPLETED
     assert disposition(store, final.job_id)["passed_automated_checks"] is True
@@ -705,7 +884,11 @@ DIGEST = "0" * 64
 
 
 def t2_plan(
-    *, sam_text: str | None = "cups", selection_count: Any = 1, text: str = REMOVE_ONE
+    *,
+    sam_text: str | None = "cups",
+    selection_count: Any = 1,
+    text: str = REMOVE_ONE,
+    target_quotes: tuple[str, ...] = ("cups",),
 ) -> dict[str, Any]:
     """A test-only stored T2 plan: the REMOVE on a ``count`` region names the ATTRIBUTE q1.
 
@@ -720,6 +903,7 @@ def t2_plan(
     ]
     region = plan["regions"][0]
     region["selection_count"] = selection_count
+    region["target_quotes"] = list(target_quotes)
     if sam_text is not None:
         region["sam_text"] = sam_text
     return plan
@@ -767,8 +951,18 @@ def removal_result(
     text: str = REMOVE_ONE,
     k: int = 1,
 ) -> CorrectionPipelineResult:
-    reading = observe_count(text, CountBound.RELATIVE, k, observed, ("cups",), source)
-    return counted_result("j", count=reading, provenance=V06 if provenance is None else provenance)
+    reading = observe_count(
+        text,
+        CountBound.RELATIVE,
+        k,
+        observed,
+        ("cups",),
+        source,
+        reading=CountReading("removed", k, None, "single", False, "cups"),
+    )
+    return counted_result(
+        "j", count=reading, provenance=V06 if provenance is None else provenance, model_reading=None
+    )
 
 
 @pytest.mark.asyncio
@@ -785,11 +979,28 @@ async def test_a_typed_t2_reading_of_the_stored_m_minus_k_attests(
         removal_result(source=stored, observed=observed, text=text, k=k),
         plan=t2_plan(selection_count=k, text=text),
         evidence=t2_evidence(stored, k),
+        readings={"q1": CountReading("removed", k, None, "single", False, "cups")},
     )
     assert final.state is CorrectionJobState.COMPLETED
     record = disposition(store, final.job_id)
     assert record["passed_automated_checks"] is True
     assert FINAL_COUNT_VERIFIER_ATTESTED in record["reason_codes"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label", ["mugs", "東京15"])
+async def test_t2_uses_model_source_quote_instead_of_execution_label_spelling(
+    project_tmp: Path, label: str
+) -> None:
+    _store, final = await run(
+        project_tmp,
+        "model-t2-label",
+        removal_result(),
+        plan=t2_plan(sam_text=label),
+        evidence=t2_evidence(),
+        readings={"q1": CountReading("removed", 1, None, "single", False, "cups")},
+    )
+    assert final.state is CorrectionJobState.COMPLETED
 
 
 T2_DOUBTS = {
@@ -801,20 +1012,37 @@ T2_DOUBTS = {
     "untyped_source": lambda: (removal_result(source=None), t2_plan()),
     "k_differs_from_the_text": lambda: (removal_result(), t2_plan(selection_count=2)),
     "no_sam_target": lambda: (removal_result(), t2_plan(sam_text=None)),
-    "another_sam_target": lambda: (removal_result(), t2_plan(sam_text="mugs")),
-    # A record forged in memory: the application re-reads the change (-1) from the text.
+    "another_model_target_quote": lambda: (
+        removal_result(),
+        t2_plan(sam_text="mugs", target_quotes=("mugs",)),
+    ),
+    # A record forged in memory: the application checks the stored model change (-1).
     "forged_change": lambda: (
         counted_result(
             "j",
-            count=observe_count(REMOVE_ONE, CountBound.RELATIVE, 1, 2, ("cups",), 3).model_copy(
-                update={"change": -2}
-            ),
+            count=observe_count(
+                REMOVE_ONE,
+                CountBound.RELATIVE,
+                1,
+                2,
+                ("cups",),
+                3,
+                reading=CountReading("removed", 1, None, "single", False, "cups"),
+            ).model_copy(update={"change": -2}),
             provenance=V06,
+            model_reading=None,
         ),
         t2_plan(),
     ),
     "total_form": lambda: (
-        counted_result("j", text=REMOVE_ONE, observed=2, entities=("cups",), provenance=V06),
+        counted_result(
+            "j",
+            text=REMOVE_ONE,
+            observed=2,
+            entities=("cups",),
+            provenance=V06,
+            model_reading=CountReading("total", 2, None, "single", False, "cups"),
+        ),
         t2_plan(),
     ),
 }
@@ -828,7 +1056,12 @@ async def test_a_t2_reading_short_of_typed_m_minus_k_keeps_g17(
     # The stored M (3, k = 1) is the fixture's own, so only the named doubt refuses.
     result, plan = T2_DOUBTS[name]()
     store, final = await run(
-        project_tmp, f"f4-t2-{name}", result, plan=plan, evidence=t2_evidence()
+        project_tmp,
+        f"f4-t2-{name}",
+        result,
+        plan=plan,
+        evidence=t2_evidence(),
+        readings={"q1": CountReading("removed", 1, None, "single", False, "cups")},
     )
     assert_g17(store, final)
 
@@ -879,7 +1112,12 @@ async def test_a_t2_reading_without_the_same_stored_m_keeps_g17(
     # stored the same M for the same requirement, region and k.
     result, evidence = STORED_DOUBTS[name]()
     store, final = await run(
-        project_tmp, f"f4-t2s-{name}", result, plan=t2_plan(), evidence=evidence
+        project_tmp,
+        f"f4-t2s-{name}",
+        result,
+        plan=t2_plan(),
+        evidence=evidence,
+        readings={"q1": CountReading("removed", 1, None, "single", False, "cups")},
     )
     assert_g17(store, final)
 
@@ -896,25 +1134,47 @@ async def test_a_relative_count_never_attests(
     # count bound to its ids, so even M = 3 with 5 in CANDIDATE keeps G17. Stored T2
     # evidence of the same id never stands in for one.
     text = "add two more apples"
-    reading = observe_count(text, CountBound.RELATIVE, 2, observed, ("apples",), 3)
-    result = counted_result("j", count=reading, provenance={"prompt_revision": revision})
+    reading = observe_count(
+        text,
+        CountBound.RELATIVE,
+        2,
+        observed,
+        ("apples",),
+        3,
+        reading=CountReading("added", 2, None, "single", False, "apples"),
+    )
+    result = counted_result(
+        "j", count=reading, provenance={"prompt_revision": revision}, model_reading=None
+    )
     store, final = await run(
         project_tmp,
         f"f4-rel-{observed}-{revision}",
         result,
         plan=count_plan(text=text),
         evidence=t2_evidence(3, 2),
+        readings={"q1": CountReading("added", 2, None, "single", False, "apples")},
     )
     assert_g17(store, final)
 
 
 @pytest.mark.asyncio
 async def test_an_exact_record_never_attests_a_relative_count(project_tmp: Path) -> None:
-    forged = observe_count("5 apples", CountBound.EXACT, 5, 5, ("apples",))
+    forged = observe_count(
+        "5 apples",
+        CountBound.EXACT,
+        5,
+        5,
+        ("apples",),
+        reading=CountReading("total", 5, None, "single", False, "apples"),
+    )
     assert forged.typed
-    result = counted_result("j", count=forged, provenance=V06)
+    result = counted_result("j", count=forged, provenance=V06, model_reading=None)
     store, final = await run(
-        project_tmp, "f4-rel-exact", result, plan=count_plan(text="add two more apples")
+        project_tmp,
+        "f4-rel-exact",
+        result,
+        plan=count_plan(text="add two more apples"),
+        readings={"q1": CountReading("added", 2, None, "single", False, "apples")},
     )
     assert_g17(store, final)
 
@@ -930,12 +1190,14 @@ def test_an_unreadable_removal_plan_needs_the_final_count(damage: str) -> None:
     elif damage == "unknown_requirement":
         plan["edits"][0]["requirement_ids"] = ["q9"]
     expected = damage != "none"
-    assert authorization_requires_final_count(payload_for(plan)(SERVICE)) is expected
+    assert authorization_requires_final_count(payload_for(plan, readings={})(SERVICE)) is expected
 
 
 def test_the_status_of_the_counted_check_is_satisfied() -> None:
     # Guards the positive fixture: the passing case is a real SATISFIED, typed match.
-    visual = counted_result("j").visual_report
+    visual = counted_result(
+        "j", model_reading=CountReading("total", 2, None, "single", False, "apples")
+    ).visual_report
     assert visual is not None
     (check,) = [item for item in visual.payload.checks if item.requirement_id == "q1"]
     assert check.status is RequirementStatus.SATISFIED

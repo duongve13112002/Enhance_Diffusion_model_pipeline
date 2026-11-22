@@ -12,7 +12,7 @@ from image_correction.reference_bundles import (
     FrozenReferenceBundle,
     FrozenReferenceEntry,
 )
-from image_correction.references import ReferenceBinding
+from image_correction.references import ReferenceBinding, StoreReaderPolicy
 
 
 class InputRefusalCode(StrEnum):
@@ -62,6 +62,7 @@ class BoundReferenceContext:
     automatic_retrieval_used: bool
     destination_bindings: tuple[ReferenceBinding, ...] = ()
     expires_at: datetime | None = None
+    transfer_reader_policy: StoreReaderPolicy | None = None
 
 
 def bind_schema_05_request(request: CorrectionRequest) -> BoundReferenceContext:
@@ -87,6 +88,7 @@ def bind_schema_06_request(
     *,
     cloud_editor: bool,
     evaluated_at: datetime,
+    transfer_reader_policy: StoreReaderPolicy | None = None,
 ) -> BoundReferenceContext:
     """Validate exact bundle identity and expose only its approved projections."""
 
@@ -160,6 +162,23 @@ def bind_schema_06_request(
             reason_code=InputRefusalCode.EXPLICIT_REFERENCE_REFUSED,
         )
     editor = bundle.cloud_editor_projection if cloud_editor else bundle.editor_projection
+    from image_correction.model_text_contract import require_store_reader_policy
+
+    policies = {
+        batch.policy
+        for binding in bundle.evaluated_bindings
+        if binding.store_transfer_proof is not None
+        for batch in binding.store_transfer_proof.batches
+    }
+    actual_policy = next(iter(policies)) if len(policies) == 1 else None
+    require_store_reader_policy(
+        actual_policy,
+        transfer_reader_policy,
+        has_phrases=any(
+            binding.allowed_transfers or binding.prohibited_transfers
+            for binding in bundle.evaluated_bindings
+        ),
+    )
     destination_binding_ids = {item.binding_id for item in editor}
     return BoundReferenceContext(
         correction_request=_to_schema_05(request),
@@ -171,6 +190,7 @@ def bind_schema_06_request(
             bundle.cloud_verifier_projection if cloud_editor else bundle.verifier_projection
         ),
         automatic_retrieval_used=True,
+        transfer_reader_policy=transfer_reader_policy,
         destination_bindings=tuple(
             item for item in bundle.evaluated_bindings if item.binding_id in destination_binding_ids
         ),

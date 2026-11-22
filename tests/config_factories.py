@@ -27,8 +27,10 @@ from image_correction.config import (
     GpuSharingSettings,
     ManagedServiceApiSettings,
     RuntimeSettings,
+    ScalingSettings,
     SegmentationSettings,
     ServiceTlsSettings,
+    SignalsSettings,
     VisionSettings,
 )
 from image_correction.correction_api import CorrectionApiLimits, create_correction_app
@@ -38,6 +40,7 @@ from image_correction.editor_package_identity import (
     EditorPackageIdentity,
     configured_package_identity,
 )
+from image_correction.editor_process import EditorProcessConfig
 from image_correction.editor_safetensors import (
     SAFETENSORS_PROVIDER_ID,
     SAFETENSORS_RUNTIME_REVISION,
@@ -80,6 +83,9 @@ def verification_settings(scope: str = "model", **overrides: object) -> dict[str
         "protocol": "observation_first_v1",
         "timeout_seconds": 120.0,
         "independence_scope": scope,
+        "max_response_bytes": 1048576,
+        "max_prompt_bytes": 294912,
+        "max_images": 66,
     }
     block.update(overrides)
     return block
@@ -288,6 +294,10 @@ def make_editor_external_client_config(**kwargs: Any) -> EditorExternalClientCon
     )
 
 
+def make_editor_process_config(**kwargs: Any) -> EditorProcessConfig:
+    return EditorProcessConfig(**_filled(kwargs, {"memory_poll_seconds": 0.2}))
+
+
 def make_editor_service_config(**kwargs: Any) -> EditorServiceConfig:
     return EditorServiceConfig(
         **_filled(kwargs, {"shutdown_timeout_seconds": 5.0, **_REFERENCE_FREE})
@@ -356,6 +366,7 @@ def make_gemini_editor_settings(**kwargs: Any) -> GeminiEditorSettings:
         **_filled(
             kwargs,
             {
+                "reference_manifest_required": False,
                 "model_id": GEMINI_FLASH_LITE_IMAGE_MODEL,
                 "secret_path": ".secrets/gemini.api-key",
                 "thinking_level": "minimal",
@@ -409,6 +420,10 @@ def make_requirement_planner_service[PlannerT: RequirementPlannerService](
                 "timeout_seconds": 120.0,
                 "cleanup_timeout_seconds": 25.0,
                 "max_response_bytes": 1_048_576,
+                # The fold's second key is off unless a test turns it on.
+                "order_check_timeout_seconds": None,
+                # T-LANG-MODEL-FIRST: the v7 protocol unless a test turns the fields on.
+                "language_fields_mode": "off",
             },
         )
     )
@@ -644,7 +659,38 @@ def make_execution_settings(**kwargs: Any) -> ExecutionSettings:
 def make_runtime_settings(**kwargs: Any) -> RuntimeSettings:
     """Build a full single-host profile that declares ``execution`` like a committed one."""
 
+    from tests.support.qualification import TEST_QUALIFICATION
+
+    kwargs.setdefault("qualification", TEST_QUALIFICATION)
+    # Explicit role of the synthetic full-runtime fixture.
+    kwargs.setdefault("service_profile", None)
+    # Explicit unit-only configuration; production schemas never select these values.
+    kwargs.setdefault(
+        "paths", {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"}
+    )
+    kwargs.setdefault(
+        "policy",
+        {
+            "allow_cloud": False,
+            "allow_pose_change": False,
+            "allow_layout_change": False,
+            "allow_global_edit": False,
+            "allow_partial_result": False,
+            "change_kind_ceiling": (),
+            "placement_approval": "review_required",
+            "preservation_mode": "semantic",
+            "require_same_size": True,
+            "reference_asset_paste": False,
+            "generated_region_reinsert": False,
+        },
+    )
     kwargs.setdefault("execution", make_execution_settings())
+    # Test-owned values: the type has no defaults (G9b); a committed profile declares both.
+    kwargs.setdefault("scaling", ScalingSettings(max_replicas=1))
+    kwargs.setdefault(
+        "signals",
+        SignalsSettings(retry_after_seconds=5, metrics_enabled=False, ready_public=False),
+    )
     return RuntimeSettings(**kwargs)
 
 
@@ -744,6 +790,7 @@ def generation_store_payload(**overrides: object) -> dict[str, object]:
     """Return the explicit ``generation_pipeline.store`` block (project-relative paths)."""
 
     block: dict[str, object] = {
+        "max_resumes_bound": 10,
         "sqlite_driver": "stdlib",
         "sqlite_minimum_version": "3.40.0",
         "sqlite_accepted_risk": "test-owned store; WAL-reset fix not required for unit tests",
@@ -771,6 +818,9 @@ def generation_admission_payload(**overrides: object) -> dict[str, object]:
         "generator_busy_backoff_seconds": 5.0,
         "max_prompt_characters": 8_192,
         "default_allow_cloud": False,
+        "prompt_text_hold_entries": 32,
+        "prompt_text_hold_bytes": 4_194_304,
+        "prompt_text_hold_seconds": 3600.0,
     }
     block.update(overrides)
     return block

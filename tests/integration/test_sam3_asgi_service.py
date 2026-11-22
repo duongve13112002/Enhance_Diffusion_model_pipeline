@@ -72,7 +72,13 @@ def request(index: int) -> SamRequest:
         image_sha256=hashlib.sha256(data).hexdigest(),
         image_width=4,
         image_height=3,
-        queries=(SamQuery(query_id=f"query-{index}", text="cup"),),
+        queries=(
+            SamQuery(
+                query_id=f"query-{index}",
+                text="cup",
+                max_candidates=32,
+            ),
+        ),
         timeout_seconds=2.0,
     )
 
@@ -136,6 +142,8 @@ def managed_service(adapter: FakeAdapter) -> Sam3ManagedService:
             batch_window_seconds=0.05,
             request_deadline_seconds=2.0,
             worker_startup_timeout_seconds=2.0,
+            max_image_pixels=16_777_216,
+            shutdown_timeout_seconds=5.0,
         ),
         lambda _: adapter,
         provenance=PROVENANCE,
@@ -187,7 +195,13 @@ def request_for_image(
         image_sha256=hashlib.sha256(data).hexdigest(),
         image_width=width,
         image_height=height,
-        queries=(SamQuery(query_id=f"query-{index}", text="cup"),),
+        queries=(
+            SamQuery(
+                query_id=f"query-{index}",
+                text="cup",
+                max_candidates=32,
+            ),
+        ),
         timeout_seconds=2.0,
     )
 
@@ -533,6 +547,8 @@ async def test_chunked_overflow_stops_receiving_at_total_bound() -> None:
             batch_window_seconds=0.01,
             request_deadline_seconds=2.0,
             worker_startup_timeout_seconds=2.0,
+            max_image_pixels=16_777_216,
+            shutdown_timeout_seconds=5.0,
         ),
         lambda _: FakeAdapter(),
         provenance=PROVENANCE,
@@ -810,6 +826,8 @@ def _single_admission_service(adapter: FakeAdapter, deadline: float) -> Sam3Mana
             request_deadline_seconds=deadline,
             # Negligible startup share: the endpoint budget (startup + inference) ~= deadline.
             worker_startup_timeout_seconds=0.001,
+            max_image_pixels=16_777_216,
+            shutdown_timeout_seconds=5.0,
         ),
         lambda _: adapter,
         provenance=PROVENANCE,
@@ -1021,6 +1039,8 @@ async def test_endpoint_reports_worker_startup_timeout_separately(
             batch_window_seconds=0.01,
             request_deadline_seconds=3.0,
             worker_startup_timeout_seconds=4.0,
+            max_image_pixels=16_777_216,
+            shutdown_timeout_seconds=5.0,
         ),
         lambda _: FakeAdapter(),
         provenance=PROVENANCE,

@@ -22,6 +22,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 import image_correction.generation_pipeline_runtime as runtime_module
+from image_correction.claude_call_ledger import StoreTransferWindowError
 from image_correction.dino_identity_client import DinoIdentityClientError
 from image_correction.generation_acceptance import candidate_request_id
 from image_correction.generation_pipeline import (
@@ -151,6 +152,7 @@ def stages(
     transport: Any = None,
     planner: Any = None,
     verifier_source: Any = None,
+    transfer_window_check: Any = None,
 ) -> tuple[ProductionGenerationStages, FakeText, FakeReference]:
     text = text or FakeText()
     reference = reference or FakeReference()
@@ -167,6 +169,7 @@ def stages(
         judge=judge,
         dino_factory=dino,
         prompt_budgets=word_budget_factory(chosen),
+        transfer_window_check=transfer_window_check,
     )
     return built, text, reference
 
@@ -180,6 +183,20 @@ def context(
         deadline_monotonic=1e12,
         cancelled=lambda: False,
     )
+
+
+@pytest.mark.asyncio
+async def test_spent_transfer_window_refuses_generation_before_planning(monkeypatch) -> None:
+    def spent_window_double() -> None:
+        raise StoreTransferWindowError("store_transfer_window_spent")
+
+    async def unexpected_planner(*args, **kwargs):
+        pytest.fail("planning ran after the store transfer window was refused")
+
+    monkeypatch.setattr(runtime_module, "plan_generation_prompt", unexpected_planner)
+    built, _, _ = stages(transfer_window_check=spent_window_double)
+    with pytest.raises(StageFailureError, match="store_transfer_window_spent"):
+        await built.plan(context())
 
 
 def parsed_evidence(outcome: PlannerAttemptOutcome) -> dict[str, Any]:
@@ -203,7 +220,11 @@ def ledger_with_planner() -> Any:
         outcome=PlannerAttemptOutcome.SUCCEEDED,
         **parsed_evidence(PlannerAttemptOutcome.SUCCEEDED),
     )
-    return ledger.model_copy(update={"planner_attempts": (attempt,)})
+    requirements = tuple(
+        item.model_copy(update={"source": item.source.model_copy(update={"provider_id": "qwen"})})
+        for item in ledger.requirements
+    )
+    return ledger.model_copy(update={"requirements": requirements, "planner_attempts": (attempt,)})
 
 
 # --- facts -------------------------------------------------------------------------------
@@ -256,8 +277,12 @@ def test_no_byte_or_character_estimate_budget_remains_in_the_runtime() -> None:
 
     assert not hasattr(runtime_module, "Utf8UpperBoundBudget")
     assert "Utf8UpperBoundBudget" not in runtime_module.__all__
-    source = inspect.getsource(runtime_module)
-    assert ".encode(" not in source and "len(prompt)" not in source
+    # UTF-8 encoding inside SHA bindings is legitimate; token budgeting is still delegated.
+    for name in ("prepare_prompt", "_budget"):
+        method = getattr(runtime_module.ProductionGenerationStages, name, None)
+        if method is not None:
+            method_source = inspect.getsource(method)
+            assert ".encode(" not in method_source and "len(prompt)" not in method_source
 
 
 # --- planning (ES-01, FT-26, FT-27) ----------------------------------------------------------
@@ -292,7 +317,7 @@ async def test_es01_every_planner_call_carries_the_job_id_as_the_escalation_id(
 async def test_a_tag_style_prompt_is_planned_by_the_model_and_names_its_planner() -> None:
     """Decision 247 (R-244): the planner-less shortcut would leave no identity and fail the job."""
 
-    provider = EchoProvider()
+    provider = EchoProvider(((0, PROMPT_TAGS),))
     built, _, _ = stages(planner=planner_service(provider))
     outcome = await built.plan(context(PROMPT_TAGS))
     assert provider.calls and provider.original_texts[0] == PROMPT_TAGS
@@ -322,6 +347,17 @@ LOCAL = ("qwen", "qwen-planner")
 CLAUDE = ("claude-api", "claude-haiku-5-5")
 
 
+@pytest.mark.parametrize("field", ["provider_id", "model_id"])
+@pytest.mark.parametrize("value", [None, ""])
+def test_corrupted_planner_identity_cannot_become_a_string(field, value):
+    ledger = ledger_with_planner()
+    attempt = ledger.planner_attempts[0].model_copy(update={field: value})
+    malformed = ledger.model_copy(update={"planner_attempts": (attempt,)})
+    with pytest.raises(StageFailureError) as raised:
+        runtime_module._planner_identity(malformed)
+    assert raised.value.code == "planner_identity_missing"
+
+
 def produced_ledger(
     producers: Sequence[str],
     *attempts: tuple[tuple[str, str], PlannerAttemptOutcome],
@@ -334,7 +370,10 @@ def produced_ledger(
     """
 
     _, base = tags_ledger()
-    requirements = base.requirements
+    requirements = tuple(
+        item.model_copy(update={"source": item.source.model_copy(update={"provider_id": None})})
+        for item in base.requirements
+    )
     if producers:
         requirements = tuple(
             item.model_copy(
@@ -1114,11 +1153,12 @@ def test_retrieval_passes_the_job_id_the_cancel_flag_and_never_a_cloud_route(
 
     monkeypatch.setattr(runtime_module, "retrieve_generation_references", retrieve)
     built, _, _ = stages()
-    plan = PlanOutcome(ledger_with_planner(), "keywords", "qwen", "m")  # type: ignore[arg-type]
+    keywords = SimpleNamespace(requested=())  # Labelled empty keyword-set shape.
+    plan = PlanOutcome(ledger_with_planner(), keywords, "qwen", "m")  # type: ignore[arg-type]
     result = built.retrieve(context(), plan, now=NOW, horizon=NOW, generator_max_reference_images=4)
     assert result is outcome and seen["job_id"] == JOB
     assert seen["cloud_route"] is False and seen["generator_max_reference_images"] == 4
-    assert seen["cancelled"]() is False and seen["keyword_set"] == "keywords"
+    assert seen["cancelled"]() is False and seen["keyword_set"] is keywords
     with pytest.raises(StageFailureError):
         built.retrieve(
             context(),

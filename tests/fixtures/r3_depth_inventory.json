@@ -622,6 +622,16 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
+    "file": "correction_http_client.py",
+    "function": "load_correction_http_client_settings",
+    "parser": "yaml.load",
+    "ordinal": 1,
+    "call": "yaml.load(encoded.decode('utf-8'), Loader=UniqueKeySafeLoader)",
+    "bounded": false,
+    "class": "YAML-separate",
+    "reason": "Operator-owned client configuration; UniqueKeySafeLoader rejects duplicates, caps container depth at 64 and refuses cycles; the reader takes at most MAX_CONFIG_BYTES + 1 and refuses above MAX_CONFIG_BYTES."
+  },
+  {
     "file": "correction_jobs.py",
     "function": "_plan_candidate_deliverable",
     "parser": "loads_bounded",
@@ -707,6 +717,36 @@
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(data, parse_constant=reject_constant, object_pairs_hook=unique_object, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_jobs_api.py",
+    "function": "_details_verdict",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(store.read_artifact(records[-1].artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_jobs_api.py",
+    "function": "_details_requirement_texts",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(store.read_artifact(record.payload_artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "correction_jobs_api.py",
+    "function": "_job_details",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
@@ -870,6 +910,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point at MAX_STORED_JSON_DEPTH; the caller reads at most the per-document byte cap + 1 first and refuses duplicate keys and non-finite numbers (count-verifier set and qualification report)."
+  },
+  {
+    "file": "count_reading_carrier.py",
+    "function": "stored_carrier",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(CountReadingApproval, json.dumps(item, allow_nan=False), max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "T-LANG-MODEL-FIRST G2d: one stored count reading of the authorization evidence (already inside the bounded authorization read), re-validated at the stored-artifact ceiling MAX_STORED_JSON_DEPTH like every other stored read."
   },
   {
     "file": "count_removal.py",
@@ -1398,6 +1448,16 @@
   },
   {
     "file": "gemini_reference_smoke.py",
+    "function": "load_reference_run_plan",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw, object_pairs_hook=_unique_object, parse_constant=_reject_constant, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Required run plan: bounded artifact bytes, stored JSON depth ceiling, duplicate/non-finite refusal, then complete options validation."
+  },
+  {
+    "file": "gemini_reference_smoke.py",
     "function": "_binding",
     "parser": "loads_bounded",
     "ordinal": 1,
@@ -1870,14 +1930,14 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
-    "file": "knowledge_name_match.py",
-    "function": "concept_name_keys",
+    "file": "knowledge_index.py",
+    "function": "stamp_prepared_knowledge_index",
     "parser": "loads_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(evidence_document, max_depth=MAX_STORED_JSON_DEPTH)",
+    "call": "loads_bounded(document.evidence_document, max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
-    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+    "reason": "Frozen evidence uses the existing stored-JSON depth guard before typed payload validation; receipt bytes stay outside this payload."
   },
   {
     "file": "knowledge_production.py",
@@ -2000,24 +2060,14 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
-    "file": "language_tables.py",
-    "function": "_read_json",
+    "file": "language_fields.py",
+    "function": "verify_authority_entries",
     "parser": "loads_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(raw.decode('utf-8'), max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=refuse_duplicates)",
+    "call": "loads_bounded(data, max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
-    "reason": "Bounded by loads_bounded(max_depth=MAX_STORED_JSON_DEPTH); tracked language data file read at most _MAX_FILE_BYTES; depth, duplicate-key and digest refusals map to LanguageTablesError."
-  },
-  {
-    "file": "language_tables.py",
-    "function": "seal_file",
-    "parser": "loads_bounded",
-    "ordinal": 1,
-    "call": "loads_bounded(text, max_depth=MAX_STORED_JSON_DEPTH)",
-    "bounded": true,
-    "class": "BOUNDED",
-    "reason": "Bounded by loads_bounded(max_depth=MAX_STORED_JSON_DEPTH); maintainer re-seal of a tracked language data file."
+    "reason": "Bounded by loads_bounded(max_depth=MAX_STORED_JSON_DEPTH); pinned-sha256 report read at most MAX_AUTHORITY_REPORT_BYTES; a depth refusal is a ValueError mapped to LanguageFieldsAuthorityError."
   },
   {
     "file": "linux_process_ownership.py",
@@ -2109,6 +2159,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "A confirmer's reply is untrusted model output: the length cap (4096 characters) and MAX_REQUEST_JSON_DEPTH bound the parse, the duplicate-key hook rejects an ambiguous object, and any failure is a non-confirmation."
+  },
+  {
+    "file": "model_text_contract.py",
+    "function": "parse_reply",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(content, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_unique_object, parse_constant=_reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Reader reply or stored receipt: configured max_envelope_bytes before parsing, stored JSON depth, duplicate/non-finite refusal and complete binding/coverage validation; no truncation."
   },
   {
     "file": "ocr_client.py",
@@ -2355,6 +2415,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Explicit MAX_STORED_JSON_DEPTH guard before parsing role snapshots, enhancement replies or original ledger evidence."
+  },
+  {
+    "file": "prompt_enhancement.py",
+    "function": "verify_model_text_reading",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(self._identity_json, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Configured role snapshot is already byte-bounded and parsed with the stored JSON depth guard before receipt replay."
   },
   {
     "file": "prompt_enhancement.py",
@@ -2915,26 +2985,6 @@
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
   },
   {
-    "file": "reviewed_ledger.py",
-    "function": "_json_tree",
-    "parser": "CUSTOM-JSON",
-    "ordinal": 1,
-    "call": "require_json_depth(raw, max_depth=_JSON_MAX_DEPTH)",
-    "bounded": true,
-    "class": "BOUNDED",
-    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
-  },
-  {
-    "file": "reviewed_ledger.py",
-    "function": "_json_tree.string",
-    "parser": "decode_string_token",
-    "ordinal": 1,
-    "call": "decode_string_token(_JSON_DECODER, raw, index)",
-    "bounded": true,
-    "class": "STRING-TOKEN",
-    "reason": "decode_string_token asserts the token begins with a quote before raw_decode; containers cannot enter."
-  },
-  {
     "file": "reviewed_placement.py",
     "function": "strict_placement_json",
     "parser": "loads_bounded",
@@ -2980,16 +3030,6 @@
     "parser": "validate_json_bounded",
     "ordinal": 1,
     "call": "validate_json_bounded(PlacementFinalCountAttestation, canonical, strict=True, max_depth=MAX_STORED_JSON_DEPTH)",
-    "bounded": true,
-    "class": "BOUNDED",
-    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
-  },
-  {
-    "file": "reviewed_placement.py",
-    "function": "_json_structure_problems",
-    "parser": "loads_bounded",
-    "ordinal": 1,
-    "call": "loads_bounded(raw, object_pairs_hook=_JsonMembers, max_depth=MAX_SEGMENT_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
@@ -3073,6 +3113,16 @@
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "sam3_parity.py",
+    "function": "_load_plan",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(raw, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_unique_keys)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Explicit fixture plan: worker frame-byte budget before parsing, stored-artifact depth ceiling, duplicate-key refusal and strict typed fields."
   },
   {
     "file": "sam3_service.py",

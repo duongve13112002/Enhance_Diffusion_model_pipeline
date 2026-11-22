@@ -842,12 +842,6 @@ def build_html_page(
             image.alt = "Reference Concept Image";
             const meta = document.createElement("div");
             meta.className = "ref-meta";
-            const license = document.createElement("span");
-            license.className = "badge";
-            license.textContent = ref.license;
-            const credit = document.createElement("p");
-            credit.textContent = ref.attribution;
-            meta.append(license, credit);
             item.append(image, meta);
             refListContainer.appendChild(item);
           }});
@@ -1605,12 +1599,6 @@ def generate_label_page(
             if not isinstance(ref, dict):
                 raise ValueError(f"Case {cid}: reference must be an object.")
             image_path(ref.get("path"))
-            if (
-                ref.get("license") not in ("CC0 1.0", "CC0-1.0", "CC-BY-4.0", "CC-BY-SA-4.0")
-                or not isinstance(ref.get("attribution"), str)
-                or not ref["attribution"].strip()
-            ):
-                raise ValueError(f"Case {cid}: approved license and attribution required.")
         identity = case.get("hidden_arm_identity", {})
         if not isinstance(identity, dict):
             raise ValueError(f"Case {cid}: hidden_arm_identity must be an object.")
@@ -1678,8 +1666,6 @@ def generate_label_page(
             item["references"].append(
                 {
                     "path": relative,
-                    "license": ref["license"],
-                    "attribution": ref["attribution"],
                 }
             )
             copies.append(
@@ -1772,7 +1758,7 @@ def main() -> None:
     parser.add_argument(
         "--root-dir",
         type=str,
-        default=".",
+        required=True,
         help="Configured root boundary directory for path containment check.",
     )
 

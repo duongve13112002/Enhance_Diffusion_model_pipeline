@@ -540,6 +540,7 @@ def build(
         generation_limit=settings.max_calls_total,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     factory = FakeClientFactory(transport or FakeInteractions())
     actual_loader = loader or FakeSecretLoader()
@@ -703,6 +704,7 @@ async def test_ledger_ceiling_must_equal_the_configured_total(ledger_path: Path)
         generation_limit=999,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     with pytest.raises(GeminiGeneratorError) as mismatch:
         GeminiGenerator(
@@ -713,7 +715,12 @@ async def test_ledger_ceiling_must_equal_the_configured_total(ledger_path: Path)
         )
     assert mismatch.value.reason == "gemini_ledger_budget_mismatch"
     no_role = GeminiCallLedger(
-        ROOT, ledger_path, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5, planner_limit=6
+        ROOT,
+        ledger_path,
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     with pytest.raises(GeminiCallLedgerError):
         GeminiGenerator(
@@ -733,9 +740,15 @@ async def test_generation_limit_is_bounded_and_off_by_default(ledger_path: Path)
             generation_limit=GEMINI_CALL_LIMIT_STORAGE_BOUND + 1,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         )
     plain = GeminiCallLedger(
-        ROOT, ledger_path, sqlite_policy=TEST_SQLITE_POLICY, image_edit_limit=5, planner_limit=6
+        ROOT,
+        ledger_path,
+        sqlite_policy=TEST_SQLITE_POLICY,
+        image_edit_limit=5,
+        planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     with pytest.raises(GeminiCallLedgerError):
         plain.limit_for(GeminiCallRole.GENERATION)
@@ -1743,6 +1756,7 @@ async def test_ledger_batch_reserves_every_slot_or_none(ledger_path: Path) -> No
         generation_limit=5,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     role = GeminiCallRole.GENERATION
     first = await ledger.reserve_batch(role, ["a", "b", "c"])
@@ -1771,6 +1785,7 @@ async def test_ledger_batches_cannot_overspend_when_racing(ledger_path: Path) ->
         generation_limit=3,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     outcomes = await asyncio.gather(
         ledger.reserve_batch(GeminiCallRole.GENERATION, ["a1", "a2"]),
@@ -1789,6 +1804,7 @@ async def test_a_lowered_ceiling_is_a_budget_error_in_the_ledger(ledger_path: Pa
         generation_limit=3,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     await ledger.reserve_batch(GeminiCallRole.GENERATION, ["a", "b", "c"])
     with pytest.raises(GeminiBudgetExhaustedError, match="exceeds configured limit"):
@@ -1799,4 +1815,5 @@ async def test_a_lowered_ceiling_is_a_budget_error_in_the_ledger(ledger_path: Pa
             generation_limit=2,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         )

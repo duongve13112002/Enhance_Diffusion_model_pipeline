@@ -27,7 +27,6 @@ from image_correction.requirement_ledger import (
     CoverageVerdict,
     PlannerClarification,
     RequirementLedger,
-    build_structured_requirement_ledger,
 )
 from image_correction.requirement_planner import (
     PlannerAttemptKind,
@@ -38,6 +37,7 @@ from image_correction.requirement_planner import (
     render_requirement_planner_prompt,
 )
 from tests.config_factories import make_requirement_planner_service
+from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.test_merged_vlm_escalation_service import run as merged_run
 from tests.unit.test_merged_vlm_repair_edit_flag import (
@@ -141,9 +141,7 @@ class FlaggedPlanner(ClarifyingPlanner):
     """Labelled double: every requirement of the structured ledger is a flagged removal."""
 
     async def plan(self, invocation: RequirementPlanningInvocation) -> RequirementPlanningResult:
-        ledger = build_structured_requirement_ledger(
-            invocation.original_prompt, max_atomic_excerpt_units=4
-        )
+        ledger = annotated_model_ledger(invocation.original_prompt)
         removal = {
             "kind": RequirementKind.NEGATIVE,
             "change_kind": ChangeKind.OBJECT_REMOVE,
@@ -166,9 +164,6 @@ def flagged_gate(
         type("ScriptedFlaggedPlanner", (FlaggedPlanner,), {"clarification": clarification}),
         qwen=UnusedQwenProvider(),
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=0,
         max_attempts=4,
     )
@@ -261,7 +256,6 @@ def test_the_one_v17_prompt_carries_both_instructions_in_the_agreed_order() -> N
         attempt=PlannerAttemptKind.NORMAL,
         previous_content=None,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
     )
     text = rendered.system_text
     removal = text.index("set requested_edit true with change_kind")

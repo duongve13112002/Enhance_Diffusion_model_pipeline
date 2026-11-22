@@ -44,6 +44,7 @@ from image_correction.prompt_enhancement import (
 from image_correction.prompts import PromptFormat
 from image_correction.requirement_ledger import ExtractionMethod
 from image_correction.secrets import SecretLoader
+from tests.support.model_text import clear_reader, fixture_reading_job
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.tracked_configs import tracked_configs
 from tests.unit import gemini_vlm_fixtures as fx
@@ -404,9 +405,11 @@ def enhancer_for(
         limits=LIMITS,
         cleanup_timeout_seconds=1.0,
         gemini=GeminiEnhancerRoute(provider, allow_cloud),
+        model_text_reader=clear_reader(),
     )
 
 
+@fixture_reading_job
 async def run(
     enhancer: PromptEnhancer,
     original: str = ORIGINAL,

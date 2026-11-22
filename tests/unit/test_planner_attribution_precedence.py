@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import hashlib
+import json
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -132,10 +133,7 @@ class _Hanging(ScriptedProvider):
 
 def _queue_service(qwen: ScriptedProvider) -> RequirementPlannerService:
     return make_requirement_planner_service(
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
         qwen=qwen,
         max_concurrency=1,
         max_queue_size=1,
@@ -172,10 +170,7 @@ class _Silent(ScriptedProvider):
 async def test_a_planner_timeout_is_a_system_failure() -> None:
     qwen = _Silent(PlannerProviderKind.LOCAL, [])
     service = make_requirement_planner_service(
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
         qwen=qwen,
         timeout_seconds=0.3,
         cleanup_timeout_seconds=0.1,
@@ -208,10 +203,7 @@ def _short_service(
     qwen: ScriptedProvider, *, escalation: ClaudePlannerEscalation | None = None
 ) -> RequirementPlannerService:
     return make_requirement_planner_service(
-        min_blocking_uncovered_run_units=2,
-        max_uncovered_unit_fraction=0.34,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
         qwen=qwen,
         escalation=escalation,
         timeout_seconds=0.5,
@@ -273,9 +265,21 @@ class _SlowRepairEscalation(ClaudePlannerEscalation):
             "planner_segment_not_atomic",
             "model",
         ),
-        # A readable reply with untrusted coverage names no failure of its own: its diagnostics
-        # went with the timeout ledger, so the reason stays open, never the deadline wrapper.
-        (MISSING_COUNT, "succeeded", None, "unclassified"),
+        # An explicit model refusal of atomicity stays the cause through the repair deadline.
+        (
+            json.dumps(
+                {
+                    **json.loads(MISSING_COUNT),
+                    "requirements": [
+                        {**item, "atomic": False}
+                        for item in json.loads(MISSING_COUNT)["requirements"]
+                    ],
+                }
+            ),
+            "incomplete_coverage",
+            "planner_segment_not_atomic",
+            "model",
+        ),
     ],
 )
 async def test_a_deadline_after_an_escalation_attempt_keeps_that_attempts_cause(
@@ -325,9 +329,7 @@ def _structured_ledger(
     raw: str = "A red fox with exactly two tails and no hat.",
 ) -> RequirementLedger:
     case = invocation("sweep", raw=raw)
-    return build_structured_requirement_ledger(
-        case.original_prompt, case.enhanced_prompt, max_atomic_excerpt_units=4
-    )
+    return build_structured_requirement_ledger(case.original_prompt, case.enhanced_prompt)
 
 
 def _with(

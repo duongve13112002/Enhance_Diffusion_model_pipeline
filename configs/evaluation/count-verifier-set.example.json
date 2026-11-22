@@ -1,5 +1,5 @@
 {
-  "schema_version": "count-verifier-set/1",
+  "schema_version": "count-verifier-set/3",
   "set_id": "count-verifier-example",
   "cases": [
     {
@@ -12,7 +12,13 @@
       "candidate_image": "data/count-verifier/candidates/en-cups-001.png",
       "candidate_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "candidate_count": 3,
-      "claims": ["2 cups", "3 cups", "4 cups", "add one more cup", "add two more cups"]
+      "claims": [
+        {"text": "2 cups", "kind": "total", "expected_total": 2, "noun_quote": "cups"},
+        {"text": "3 cups", "kind": "total", "expected_total": 3, "noun_quote": "cups"},
+        {"text": "4 cups", "kind": "total", "expected_total": 4, "noun_quote": "cups"},
+        {"text": "add one more to the cups", "kind": "relative", "expected_total": 3, "noun_quote": "cups"},
+        {"text": "add two more cups", "kind": "relative", "expected_total": 4, "noun_quote": "cups"}
+      ]
     },
     {
       "case_id": "de-tassen-001",
@@ -24,7 +30,11 @@
       "candidate_image": "data/count-verifier/candidates/de-tassen-001.png",
       "candidate_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "candidate_count": 3,
-      "claims": ["2 Tassen", "3 Tassen", "4 Tassen"]
+      "claims": [
+        {"text": "2 Tassen", "kind": "total", "expected_total": 2, "noun_quote": "Tassen"},
+        {"text": "3 Tassen", "kind": "total", "expected_total": 3, "noun_quote": "Tassen"},
+        {"text": "4 Tassen", "kind": "total", "expected_total": 4, "noun_quote": "Tassen"}
+      ]
     },
     {
       "case_id": "vi-coc-001",
@@ -36,7 +46,9 @@
       "candidate_image": "data/count-verifier/candidates/vi-coc-001.png",
       "candidate_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "candidate_count": 0,
-      "claims": ["loại bỏ 2 cốc"]
+      "claims": [
+        {"text": "loại bỏ 2 cốc", "kind": "relative", "expected_total": 1, "noun_quote": "cốc"}
+      ]
     },
     {
       "case_id": "es-tazas-001",
@@ -48,7 +60,11 @@
       "candidate_image": "data/count-verifier/candidates/es-tazas-001.png",
       "candidate_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "candidate_count": 4,
-      "claims": ["añade 1 tazas más", "añade 2 tazas más", "añade 3 tazas más"]
+      "claims": [
+        {"text": "añade 1 tazas más", "kind": "relative", "expected_total": 3, "noun_quote": "tazas"},
+        {"text": "añade 2 tazas más", "kind": "relative", "expected_total": 4, "noun_quote": "tazas"},
+        {"text": "añade 3 tazas más", "kind": "relative", "expected_total": 5, "noun_quote": "tazas"}
+      ]
     }
   ]
 }

@@ -201,7 +201,27 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
     with pytest.raises(ValueError, match="main GPU"):
         RuntimeSettings.model_validate(
             {
+                "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+                "policy": {
+                    "allow_cloud": False,
+                    "allow_pose_change": False,
+                    "allow_layout_change": False,
+                    "allow_global_edit": False,
+                    "allow_partial_result": False,
+                    "change_kind_ceiling": (),
+                    "placement_approval": "review_required",
+                    "preservation_mode": "semantic",
+                    "require_same_size": True,
+                    "reference_asset_paste": False,
+                    "generated_region_reinsert": False,
+                },
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "profile": "tensor-main-gpu",
                 "segmentation": managed_segmentation_settings().model_dump(mode="python"),
                 "vlm": _profile_payload("configs/dev.yaml")["vlm"],
@@ -215,6 +235,7 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
                 "execution": make_execution_settings(gpu_ids=(0, 1), max_gpu_workers=2).model_dump(
                     mode="python"
                 ),
+                "service_profile": None,
             }
         )
     for key, value in (
@@ -229,18 +250,59 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
     with pytest.raises(ValueError, match="execution GPU IDs"):
         RuntimeSettings.model_validate(
             {
+                "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+                "policy": {
+                    "allow_cloud": False,
+                    "allow_pose_change": False,
+                    "allow_layout_change": False,
+                    "allow_global_edit": False,
+                    "allow_partial_result": False,
+                    "change_kind_ceiling": (),
+                    "placement_approval": "review_required",
+                    "preservation_mode": "semantic",
+                    "require_same_size": True,
+                    "reference_asset_paste": False,
+                    "generated_region_reinsert": False,
+                },
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "device-mismatch",
                 "segmentation": managed_segmentation_settings().model_dump(mode="python"),
                 "vlm": _profile_payload("configs/dev.yaml")["vlm"],
                 "vision": _vision_on_gpus(managed_vision_payload(), (0, 1)),
+                "service_profile": None,
             }
         )
     with pytest.raises(ValueError, match="collides"):
         RuntimeSettings.model_validate(
             {
+                "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+                "policy": {
+                    "allow_cloud": False,
+                    "allow_pose_change": False,
+                    "allow_layout_change": False,
+                    "allow_global_edit": False,
+                    "allow_partial_result": False,
+                    "change_kind_ceiling": (),
+                    "placement_approval": "review_required",
+                    "preservation_mode": "semantic",
+                    "require_same_size": True,
+                    "reference_asset_paste": False,
+                    "generated_region_reinsert": False,
+                },
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "profile": "port-collision",
                 "segmentation": managed_segmentation_settings().model_dump(mode="python"),
                 "vlm": _profile_payload("configs/dev.yaml")["vlm"],
@@ -248,6 +310,7 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
                 "execution": make_execution_settings(
                     gpu_ids=tuple(range(11)), max_gpu_workers=11
                 ).model_dump(mode="python"),
+                "service_profile": None,
             }
         )
 
@@ -447,12 +510,12 @@ def test_flux_dtype_defaults_to_bfloat16_and_rejects_float16() -> None:
     with pytest.raises(ValueError, match="dtype"):
         RuntimeSettings.model_validate(payload)
 
-    # The kept WeeLLM floors (budget >= 1 GiB, reserve > 0) still refuse.
+    # Explicit budgets are validated as configured; real admission checks model fit.
     for key, value in (("gpu_vram_budget_bytes", {0: (1 << 30) - 1}), ("gpu_reserve_bytes", 0)):
         payload = defaults.model_dump(mode="python")
         payload["editor"]["local"]["resources"][key] = value
-        with pytest.raises(ValueError, match="WeeLLM"):
-            RuntimeSettings.model_validate(payload)
+        configured = type(defaults.editor.local).model_validate(payload["editor"]["local"])
+        assert getattr(configured.resources, key) == value
 
 
 @pytest.mark.parametrize(
@@ -584,7 +647,7 @@ def test_config_rejects_path_outside_project(project_root: Path) -> None:
     settings = make_runtime_settings(
         verification=verification_settings("model"),
         profile="bad",
-        paths=PathSettings(cache_root="C:/outside"),
+        paths=PathSettings(temp_root="./.tmp", output_root="./runs", cache_root="C:/outside"),
         segmentation=managed_segmentation_settings(),
     )
 
@@ -595,13 +658,30 @@ def test_config_rejects_path_outside_project(project_root: Path) -> None:
 def test_config_rejects_component_model_path_outside_project(project_root: Path) -> None:
     settings = RuntimeSettings.model_validate(
         {
+            "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+            "policy": {
+                "allow_cloud": False,
+                "allow_pose_change": False,
+                "allow_layout_change": False,
+                "allow_global_edit": False,
+                "allow_partial_result": False,
+                "change_kind_ceiling": (),
+                "placement_approval": "review_required",
+                "preservation_mode": "semantic",
+                "require_same_size": True,
+                "reference_asset_paste": False,
+                "generated_region_reinsert": False,
+            },
             "verification": verification_settings("model"),
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
             "execution": make_execution_settings(),
             "profile": "bad-component",
             "segmentation": {
                 **managed_segmentation_settings().model_dump(mode="python"),
                 "model_snapshot_path": "C:/outside/sam3",
             },
+            "service_profile": None,
         }
     )
     with pytest.raises(ValueError):
@@ -609,8 +689,11 @@ def test_config_rejects_component_model_path_outside_project(project_root: Path)
 
 
 def test_config_rejects_download_without_network_permission() -> None:
-    with pytest.raises(ValueError):
-        ModelSetupSettings(download_missing=True, allow_network=False)
+    values = _profile_payload("configs/dev.yaml")["model_setup"]
+    with pytest.raises(ValueError, match="download_missing requires allow_network"):
+        ModelSetupSettings.model_validate(
+            values | {"download_missing": True, "allow_network": False}
+        )
 
 
 def test_config_rejects_worker_count_mismatch() -> None:
@@ -642,11 +725,32 @@ def test_model_rejects_unknown_fields() -> None:
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(
             {
+                "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+                "policy": {
+                    "allow_cloud": False,
+                    "allow_pose_change": False,
+                    "allow_layout_change": False,
+                    "allow_global_edit": False,
+                    "allow_partial_result": False,
+                    "change_kind_ceiling": (),
+                    "placement_approval": "review_required",
+                    "preservation_mode": "semantic",
+                    "require_same_size": True,
+                    "reference_asset_paste": False,
+                    "generated_region_reinsert": False,
+                },
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "schema_version": "0.5",
                 "profile": "test",
                 "unknown": True,
+                "service_profile": None,
             }
         )
 
@@ -681,39 +785,115 @@ def test_resolved_path_maps_are_immutable(project_root: Path) -> None:
     "payload",
     [
         {
+            "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
             "verification": verification_settings("model"),
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
             "execution": make_execution_settings(),
             "profile": "strict",
             "policy": {"allow_cloud": "yes"},
+            "service_profile": None,
         },
         {
+            "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
             "verification": verification_settings("model"),
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
             "execution": make_execution_settings(),
             "profile": "strict",
             "policy": {"allow_global_edit": 1},
+            "service_profile": None,
         },
         {
+            "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+            "policy": {
+                "allow_cloud": False,
+                "allow_pose_change": False,
+                "allow_layout_change": False,
+                "allow_global_edit": False,
+                "allow_partial_result": False,
+                "change_kind_ceiling": (),
+                "placement_approval": "review_required",
+                "preservation_mode": "semantic",
+                "require_same_size": True,
+                "reference_asset_paste": False,
+                "generated_region_reinsert": False,
+            },
             "verification": verification_settings("model"),
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
             "profile": "strict",
             "execution": {"max_gpu_workers": True},
+            "service_profile": None,
         },
         {
+            "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+            "policy": {
+                "allow_cloud": False,
+                "allow_pose_change": False,
+                "allow_layout_change": False,
+                "allow_global_edit": False,
+                "allow_partial_result": False,
+                "change_kind_ceiling": (),
+                "placement_approval": "review_required",
+                "preservation_mode": "semantic",
+                "require_same_size": True,
+                "reference_asset_paste": False,
+                "generated_region_reinsert": False,
+            },
             "verification": verification_settings("model"),
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
             "profile": "strict",
             "execution": {"allow_warm_pool": 0},
+            "service_profile": None,
         },
         {
+            "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+            "policy": {
+                "allow_cloud": False,
+                "allow_pose_change": False,
+                "allow_layout_change": False,
+                "allow_global_edit": False,
+                "allow_partial_result": False,
+                "change_kind_ceiling": (),
+                "placement_approval": "review_required",
+                "preservation_mode": "semantic",
+                "require_same_size": True,
+                "reference_asset_paste": False,
+                "generated_region_reinsert": False,
+            },
             "verification": verification_settings("model"),
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
             "execution": make_execution_settings(),
             "profile": "strict",
             "vlm": _profile_payload("configs/dev.yaml")["vlm"],
             "vision": {"thinking": 0},
+            "service_profile": None,
         },
         {
+            "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+            "policy": {
+                "allow_cloud": False,
+                "allow_pose_change": False,
+                "allow_layout_change": False,
+                "allow_global_edit": False,
+                "allow_partial_result": False,
+                "change_kind_ceiling": (),
+                "placement_approval": "review_required",
+                "preservation_mode": "semantic",
+                "require_same_size": True,
+                "reference_asset_paste": False,
+                "generated_region_reinsert": False,
+            },
             "verification": verification_settings("model"),
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
             "execution": make_execution_settings(),
             "profile": "strict",
             "segmentation": {"allow_tf32": 1},
+            "service_profile": None,
         },
     ],
 )
@@ -1157,7 +1337,23 @@ def test_segmentation_rejects_frame_smaller_than_one_maximum_micro_batch() -> No
     )
     settings = RuntimeSettings.model_validate(
         {
+            "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+            "policy": {
+                "allow_cloud": False,
+                "allow_pose_change": False,
+                "allow_layout_change": False,
+                "allow_global_edit": False,
+                "allow_partial_result": False,
+                "change_kind_ceiling": (),
+                "placement_approval": "review_required",
+                "preservation_mode": "semantic",
+                "require_same_size": True,
+                "reference_asset_paste": False,
+                "generated_region_reinsert": False,
+            },
             "verification": verification_settings("model"),
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
             "execution": make_execution_settings(),
             "profile": "sam3-frame-boundary",
             "segmentation": {
@@ -1165,19 +1361,41 @@ def test_segmentation_rejects_frame_smaller_than_one_maximum_micro_batch() -> No
                 "worker_max_frame_bytes": required,
                 "worker_max_response_bytes": required,
             },
+            "service_profile": None,
         }
     )
     assert settings.segmentation.worker_max_frame_bytes == required
     with pytest.raises(ValueError, match="maximum micro-batch"):
         RuntimeSettings.model_validate(
             {
+                "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+                "policy": {
+                    "allow_cloud": False,
+                    "allow_pose_change": False,
+                    "allow_layout_change": False,
+                    "allow_global_edit": False,
+                    "allow_partial_result": False,
+                    "change_kind_ceiling": (),
+                    "placement_approval": "review_required",
+                    "preservation_mode": "semantic",
+                    "require_same_size": True,
+                    "reference_asset_paste": False,
+                    "generated_region_reinsert": False,
+                },
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "sam3-frame-unsafe",
                 "segmentation": {
                     **managed_segmentation_settings().model_dump(mode="python"),
                     "worker_max_frame_bytes": required - 1,
                 },
+                "service_profile": None,
             }
         )
 
@@ -1186,7 +1404,27 @@ def test_segmentation_rejects_unsafe_batch_growth_without_lowering_concurrency()
     with pytest.raises(ValueError, match="maximum micro-batch"):
         RuntimeSettings.model_validate(
             {
+                "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+                "policy": {
+                    "allow_cloud": False,
+                    "allow_pose_change": False,
+                    "allow_layout_change": False,
+                    "allow_global_edit": False,
+                    "allow_partial_result": False,
+                    "change_kind_ceiling": (),
+                    "placement_approval": "review_required",
+                    "preservation_mode": "semantic",
+                    "require_same_size": True,
+                    "reference_asset_paste": False,
+                    "generated_region_reinsert": False,
+                },
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "sam3-unsafe-batch",
                 "segmentation": {
@@ -1194,6 +1432,7 @@ def test_segmentation_rejects_unsafe_batch_growth_without_lowering_concurrency()
                     "max_batch_size": 3,
                     "max_concurrent_requests": 3,
                 },
+                "service_profile": None,
             }
         )
 
@@ -1202,7 +1441,27 @@ def test_segmentation_rejects_response_budget_larger_than_its_frame() -> None:
     with pytest.raises(ValueError, match="response budget exceeds"):
         RuntimeSettings.model_validate(
             {
+                "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+                "policy": {
+                    "allow_cloud": False,
+                    "allow_pose_change": False,
+                    "allow_layout_change": False,
+                    "allow_global_edit": False,
+                    "allow_partial_result": False,
+                    "change_kind_ceiling": (),
+                    "placement_approval": "review_required",
+                    "preservation_mode": "semantic",
+                    "require_same_size": True,
+                    "reference_asset_paste": False,
+                    "generated_region_reinsert": False,
+                },
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "sam3-response-frame-conflict",
                 "segmentation": {
@@ -1210,6 +1469,7 @@ def test_segmentation_rejects_response_budget_larger_than_its_frame() -> None:
                     "worker_max_frame_bytes": 134_217_728,
                     "worker_max_response_bytes": 134_217_729,
                 },
+                "service_profile": None,
             }
         )
 
@@ -1238,7 +1498,27 @@ def test_external_qwen_profile_rejects_insecure_or_unpinned_local_claims() -> No
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(
             {
+                "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+                "policy": {
+                    "allow_cloud": False,
+                    "allow_pose_change": False,
+                    "allow_layout_change": False,
+                    "allow_global_edit": False,
+                    "allow_partial_result": False,
+                    "change_kind_ceiling": (),
+                    "placement_approval": "review_required",
+                    "preservation_mode": "semantic",
+                    "require_same_size": True,
+                    "reference_asset_paste": False,
+                    "generated_region_reinsert": False,
+                },
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "bad-external",
                 "vlm": _profile_payload("configs/dev.yaml")["vlm"],
@@ -1246,6 +1526,7 @@ def test_external_qwen_profile_rejects_insecure_or_unpinned_local_claims() -> No
                 | {
                     "base_url": "http://qwen.internal.example:8080/v1",
                 },
+                "service_profile": None,
             }
         )
 
@@ -1305,10 +1586,31 @@ def test_editor_profiles_reject_implicit_operational_defaults(section: str) -> N
     with pytest.raises(ValueError, match="declare every setting explicitly"):
         RuntimeSettings.model_validate(
             {
+                "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+                "policy": {
+                    "allow_cloud": False,
+                    "allow_pose_change": False,
+                    "allow_layout_change": False,
+                    "allow_global_edit": False,
+                    "allow_partial_result": False,
+                    "change_kind_ceiling": (),
+                    "placement_approval": "review_required",
+                    "preservation_mode": "semantic",
+                    "require_same_size": True,
+                    "reference_asset_paste": False,
+                    "generated_region_reinsert": False,
+                },
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "implicit-editor",
                 "editor": {section: {}},
+                "service_profile": None,
             }
         )
 
@@ -1357,10 +1659,31 @@ def test_editor_profiles_reject_unapproved_or_sequential_settings(
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(
             {
+                "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+                "policy": {
+                    "allow_cloud": False,
+                    "allow_pose_change": False,
+                    "allow_layout_change": False,
+                    "allow_global_edit": False,
+                    "allow_partial_result": False,
+                    "change_kind_ceiling": (),
+                    "placement_approval": "review_required",
+                    "preservation_mode": "semantic",
+                    "require_same_size": True,
+                    "reference_asset_paste": False,
+                    "generated_region_reinsert": False,
+                },
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "invalid-editor",
                 "editor": editor,
+                "service_profile": None,
             }
         )
 
@@ -1369,7 +1692,27 @@ def test_external_editor_rejects_local_execution_claims() -> None:
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(
             {
+                "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+                "policy": {
+                    "allow_cloud": False,
+                    "allow_pose_change": False,
+                    "allow_layout_change": False,
+                    "allow_global_edit": False,
+                    "allow_partial_result": False,
+                    "change_kind_ceiling": (),
+                    "placement_approval": "review_required",
+                    "preservation_mode": "semantic",
+                    "require_same_size": True,
+                    "reference_asset_paste": False,
+                    "generated_region_reinsert": False,
+                },
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "invalid-external-editor",
                 "editor": {
@@ -1380,6 +1723,7 @@ def test_external_editor_rejects_local_execution_claims() -> None:
                         "service_api_key_file": ".secrets/editor-service.api-key",
                     }
                 },
+                "service_profile": None,
             }
         )
 
@@ -1401,10 +1745,31 @@ def test_requirement_planner_rejects_sequential_or_unbounded_settings(
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(
             {
+                "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+                "policy": {
+                    "allow_cloud": False,
+                    "allow_pose_change": False,
+                    "allow_layout_change": False,
+                    "allow_global_edit": False,
+                    "allow_partial_result": False,
+                    "change_kind_ceiling": (),
+                    "placement_approval": "review_required",
+                    "preservation_mode": "semantic",
+                    "require_same_size": True,
+                    "reference_asset_paste": False,
+                    "generated_region_reinsert": False,
+                },
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "invalid-planner",
                 "requirement_planner": planner,
+                "service_profile": None,
             }
         )
 
@@ -1634,10 +1999,27 @@ def _segmentation_settings(
         segmentation["resources"].update(copy.deepcopy(resources))
     return RuntimeSettings.model_validate(
         {
+            "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+            "policy": {
+                "allow_cloud": False,
+                "allow_pose_change": False,
+                "allow_layout_change": False,
+                "allow_global_edit": False,
+                "allow_partial_result": False,
+                "change_kind_ceiling": (),
+                "placement_approval": "review_required",
+                "preservation_mode": "semantic",
+                "require_same_size": True,
+                "reference_asset_paste": False,
+                "generated_region_reinsert": False,
+            },
             "verification": verification_settings("model"),
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
             "execution": make_execution_settings(),
             "profile": "invalid-sam3",
             "segmentation": segmentation,
+            "service_profile": None,
         }
     )
 
@@ -1723,11 +2105,32 @@ def test_vision_profile_rejects_invalid_runtime_invariants(
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(
             {
+                "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+                "policy": {
+                    "allow_cloud": False,
+                    "allow_pose_change": False,
+                    "allow_layout_change": False,
+                    "allow_global_edit": False,
+                    "allow_partial_result": False,
+                    "change_kind_ceiling": (),
+                    "placement_approval": "review_required",
+                    "preservation_mode": "semantic",
+                    "require_same_size": True,
+                    "reference_asset_paste": False,
+                    "generated_region_reinsert": False,
+                },
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "invalid-vision",
                 "vlm": _profile_payload("configs/dev.yaml")["vlm"],
                 "vision": managed_vision_payload() | vision,
+                "service_profile": None,
             }
         )
 
@@ -1735,7 +2138,23 @@ def test_vision_profile_rejects_invalid_runtime_invariants(
 def test_cpu_vision_placement_is_authoritative() -> None:
     settings = RuntimeSettings.model_validate(
         {
+            "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+            "policy": {
+                "allow_cloud": False,
+                "allow_pose_change": False,
+                "allow_layout_change": False,
+                "allow_global_edit": False,
+                "allow_partial_result": False,
+                "change_kind_ceiling": (),
+                "placement_approval": "review_required",
+                "preservation_mode": "semantic",
+                "require_same_size": True,
+                "reference_asset_paste": False,
+                "generated_region_reinsert": False,
+            },
             "verification": verification_settings("model"),
+            "scaling": {"max_replicas": 1},
+            "signals": {"retry_after_seconds": 5, "metrics_enabled": False, "ready_public": False},
             "execution": make_execution_settings(),
             "profile": "cpu-qwen",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
@@ -1746,6 +2165,7 @@ def test_cpu_vision_placement_is_authoritative() -> None:
                 "mmproj_offload": False,
                 **gpu_resource_overrides(ram=4 << 30, cpu_threads=4),
             },
+            "service_profile": None,
         }
     )
     assert settings.vision.server_gpu_layers == 0
@@ -1758,12 +2178,33 @@ def test_cpu_vision_placement_is_authoritative() -> None:
     with pytest.raises(ValueError, match="cannot allocate GPU"):
         RuntimeSettings.model_validate(
             {
+                "paths": {"cache_root": "./.cache", "temp_root": "./.tmp", "output_root": "./runs"},
+                "policy": {
+                    "allow_cloud": False,
+                    "allow_pose_change": False,
+                    "allow_layout_change": False,
+                    "allow_global_edit": False,
+                    "allow_partial_result": False,
+                    "change_kind_ceiling": (),
+                    "placement_approval": "review_required",
+                    "preservation_mode": "semantic",
+                    "require_same_size": True,
+                    "reference_asset_paste": False,
+                    "generated_region_reinsert": False,
+                },
                 "verification": verification_settings("model"),
+                "scaling": {"max_replicas": 1},
+                "signals": {
+                    "retry_after_seconds": 5,
+                    "metrics_enabled": False,
+                    "ready_public": False,
+                },
                 "execution": make_execution_settings(),
                 "profile": "bad-cpu-qwen",
                 "vlm": _profile_payload("configs/dev.yaml")["vlm"],
                 "vision": managed_vision_payload()
                 | gpu_resource_overrides(ram=4 << 30, cpu_threads=4),
+                "service_profile": None,
             }
         )
 
@@ -1973,16 +2414,12 @@ def test_managed_service_runner_rejects_identity_evidence_and_bind_mismatch() ->
     "field",
     [
         "include_source_image",
-        "max_atomic_excerpt_units",
-        "min_blocking_uncovered_run_units",
-        "max_uncovered_unit_fraction",
         "audit_protocol",
     ],
 )
 def test_language_neutral_planner_settings_are_explicit_and_validated(field: str) -> None:
     payload = _profile_payload("configs/dev.yaml")
     assert payload["requirement_planner"]["include_source_image"] is False
-    assert payload["requirement_planner"]["max_atomic_excerpt_units"] == 4
     assert payload["requirement_planner"]["audit_protocol"] == "observation_first_v1"
     del payload["requirement_planner"][field]
     with pytest.raises(ValueError, match="planner profile must declare every setting explicitly"):
@@ -1990,9 +2427,6 @@ def test_language_neutral_planner_settings_are_explicit_and_validated(field: str
 
     invalid_values: dict[str, tuple[object, ...]] = {
         "include_source_image": ("false", 0, None),
-        "max_atomic_excerpt_units": (0, True, 4.0),
-        "min_blocking_uncovered_run_units": (0, True, 2.0),
-        "max_uncovered_unit_fraction": (-0.1, 1.0, True, "0.34"),
         "audit_protocol": ("free_form", "", None),
     }
     for invalid in invalid_values[field]:
@@ -2003,9 +2437,6 @@ def test_language_neutral_planner_settings_are_explicit_and_validated(field: str
 
     overrides: dict[str, object] = {
         "include_source_image": True,
-        "max_atomic_excerpt_units": 7,
-        "min_blocking_uncovered_run_units": 3,
-        "max_uncovered_unit_fraction": 0.5,
         "audit_protocol": "full_audit_plan_v06",
     }
     payload = _profile_payload("configs/dev.yaml")
@@ -2038,9 +2469,11 @@ def test_every_tracked_planner_profile_declares_the_language_neutral_settings(
         if not planner:
             continue
         assert planner["include_source_image"] is False, path
-        assert planner["max_atomic_excerpt_units"] == 4, path
-        assert planner["min_blocking_uncovered_run_units"] == 1, path
-        assert planner["max_uncovered_unit_fraction"] == 0.34, path
+        assert not {
+            "max_atomic_excerpt_units",
+            "min_blocking_uncovered_run_units",
+            "max_uncovered_unit_fraction",
+        }.intersection(planner), path
         assert planner["audit_protocol"] == "observation_first_v1", path
 
 

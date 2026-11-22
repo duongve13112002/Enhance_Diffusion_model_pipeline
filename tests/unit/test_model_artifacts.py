@@ -156,6 +156,8 @@ def _enabled_bootstrapper(
     # tracked-profile value unless they override it.
     kwargs.setdefault("stale_lock_seconds", TEST_STALE_LOCK_SECONDS)
     kwargs.setdefault("lock_timeout_seconds", TEST_LOCK_TIMEOUT_SECONDS)
+    kwargs.setdefault("lock_poll_seconds", 0.1)
+    kwargs.setdefault("max_extracted_bytes", 4294967296)
     return ArtifactBootstrapper(
         paths=ProjectPaths(root),
         downloader=downloader,
@@ -169,14 +171,24 @@ def test_acquisition_without_configured_stale_lock_age_fails_closed(project_tmp:
     payloads = {"model.gguf": b"model", "projector.gguf": b"projector"}
     downloader = RecordingDownloader(payloads)
     bootstrapper = ArtifactBootstrapper(
-        ProjectPaths(root), downloader, policy=DownloadPolicy(enabled=True)
+        ProjectPaths(root),
+        downloader,
+        policy=DownloadPolicy(enabled=True),
+        lock_poll_seconds=0.1,
+        max_extracted_bytes=4294967296,
     )
 
     with pytest.raises(ArtifactBootstrapError, match="configured lock age"):
         bootstrapper.ensure(_manifest(payloads))
     assert downloader.requests == []
     with pytest.raises(ValueError, match="timing values"):
-        ArtifactBootstrapper(ProjectPaths(root), downloader, stale_lock_seconds=float("inf"))
+        ArtifactBootstrapper(
+            ProjectPaths(root),
+            downloader,
+            stale_lock_seconds=float("inf"),
+            lock_poll_seconds=0.1,
+            max_extracted_bytes=4294967296,
+        )
 
 
 def test_configured_stale_lock_age_reaches_the_acquisition_lock(
@@ -211,13 +223,21 @@ def test_configured_lock_wait_reaches_the_lock_and_is_required(
         downloader,
         policy=DownloadPolicy(enabled=True),
         stale_lock_seconds=TEST_STALE_LOCK_SECONDS,
+        lock_poll_seconds=0.1,
+        max_extracted_bytes=4294967296,
     )
     with pytest.raises(ArtifactBootstrapError, match="configured lock wait"):
         missing.ensure(_manifest(payloads))
     assert downloader.requests == []
     for invalid in (-1.0, float("inf"), True):
         with pytest.raises(ValueError, match="timing values"):
-            ArtifactBootstrapper(ProjectPaths(root), downloader, lock_timeout_seconds=invalid)
+            ArtifactBootstrapper(
+                ProjectPaths(root),
+                downloader,
+                lock_timeout_seconds=invalid,
+                lock_poll_seconds=0.1,
+                max_extracted_bytes=4294967296,
+            )
     seen: list[float] = []
     original = model_artifacts.InterProcessArtifactLock.__init__
 
@@ -348,7 +368,12 @@ def test_download_policy_requires_explicit_and_consistent_auth_configuration() -
 
 def test_missing_artifacts_fail_when_download_is_disabled(project_tmp: Path) -> None:
     root = _test_root(project_tmp)
-    bootstrapper = ArtifactBootstrapper(ProjectPaths(root), FailingDownloader())
+    bootstrapper = ArtifactBootstrapper(
+        ProjectPaths(root),
+        FailingDownloader(),
+        lock_poll_seconds=0.1,
+        max_extracted_bytes=4294967296,
+    )
 
     with pytest.raises(ArtifactDownloadDisabledError, match="disabled"):
         bootstrapper.ensure(_manifest())
@@ -510,9 +535,12 @@ def test_bootstrap_downloads_anonymously_verifies_and_reuses_complete_set(
     )
     assert not list((root / ".tmp" / "model-bootstrap" / "staging").glob("*.part"))
 
-    reused = ArtifactBootstrapper(ProjectPaths(root), FailingDownloader()).ensure(
-        _manifest(payloads)
-    )
+    reused = ArtifactBootstrapper(
+        ProjectPaths(root),
+        FailingDownloader(),
+        lock_poll_seconds=0.1,
+        max_extracted_bytes=4294967296,
+    ).ensure(_manifest(payloads))
     assert not reused.downloaded
 
 
@@ -533,6 +561,8 @@ def test_authenticated_bootstrap_loads_only_the_explicit_token(project_tmp: Path
         secret_loader=secret_loader,  # type: ignore[arg-type]
         stale_lock_seconds=TEST_STALE_LOCK_SECONDS,
         lock_timeout_seconds=30.0,
+        lock_poll_seconds=0.1,
+        max_extracted_bytes=4294967296,
     )
 
     bootstrapper.ensure(_manifest(payloads))
@@ -880,7 +910,7 @@ def _manual_lock(lock_path: Path, clock: _ManualClock) -> InterProcessArtifactLo
         lock_path,
         timeout_seconds=0.0,
         stale_after_seconds=3.0,
-        poll_interval_seconds=0.01,
+        poll_interval_seconds=1.0,
         monotonic=clock,
     )
     # The test drives each heartbeat tick itself instead of a background thread.
@@ -1069,7 +1099,7 @@ def test_lock_still_held_reports_loss_without_raising(
         assert lock.lost
 
 
-@pytest.mark.parametrize("stale_after_seconds", [0.0, 0.01, 0.029])
+@pytest.mark.parametrize("stale_after_seconds", [0.0, 0.005, 0.01])
 def test_lock_rejects_a_stale_age_without_a_positive_refresh_budget(
     project_tmp: Path,
     stale_after_seconds: float,
@@ -1094,7 +1124,7 @@ def test_lock_rejects_a_stale_age_without_a_positive_refresh_budget(
     minimum = InterProcessArtifactLock(
         lock_path,
         timeout_seconds=0.0,
-        stale_after_seconds=InterProcessArtifactLock.MIN_STALE_AFTER_SECONDS,
+        stale_after_seconds=0.011,
         poll_interval_seconds=0.01,
     )
     assert minimum._refresh_budget > 0
@@ -1360,13 +1390,24 @@ def test_github_release_downloader_streams_exact_verified_asset(
             return Response()
 
     downloader = GitHubReleaseDownloader(
-        "b123", module_loader=lambda: SimpleNamespace(Client=Client)
+        "b123",
+        module_loader=lambda: SimpleNamespace(Client=Client),
+        timeout_seconds=600.0,
     )
     assert downloader.download(request) == request.destination_file
     assert request.destination_file.read_bytes() == payload
     assert calls == [
         ("GET", "https://github.com/owner/repository/releases/download/b123/runtime.zip")
     ]
+
+
+def test_github_release_downloader_timeout_has_no_source_ceiling() -> None:
+    # Decision 315: the former one-hour ceiling is gone; only a non-finite or non-positive
+    # value is refused.
+    assert GitHubReleaseDownloader("b123", timeout_seconds=7_200.0).timeout_seconds == 7_200.0
+    for invalid in (0, -1.0, float("nan"), float("inf"), True):
+        with pytest.raises(ValueError, match="download timeout"):
+            GitHubReleaseDownloader("b123", timeout_seconds=invalid)  # type: ignore[arg-type]
 
 
 def test_github_release_downloader_rejects_unapproved_redirect(
@@ -1424,7 +1465,9 @@ def test_github_release_downloader_rejects_unapproved_redirect(
             return Response()
 
     downloader = GitHubReleaseDownloader(
-        "b123", module_loader=lambda: SimpleNamespace(Client=Client)
+        "b123",
+        module_loader=lambda: SimpleNamespace(Client=Client),
+        timeout_seconds=600.0,
     )
     with pytest.raises(ArtifactBootstrapError, match="approved origins"):
         downloader.download(request)

@@ -206,9 +206,10 @@ class Sam3ServiceConfig:
     request_deadline_seconds: float
     # Spawn-to-ready budget of one transient worker; callers get startup plus inference.
     worker_startup_timeout_seconds: float
-    max_image_pixels: int = 16_777_216
+    # Required (profile values, decision 315): no source default for a pixel cap or a deadline.
+    max_image_pixels: int
+    shutdown_timeout_seconds: float
     worker_count: int = 1
-    shutdown_timeout_seconds: float = 5.0
     warm: Sam3WarmPolicy | None = None
 
     def __post_init__(self) -> None:

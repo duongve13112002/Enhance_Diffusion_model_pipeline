@@ -13,7 +13,6 @@ import html
 import importlib.util
 import io
 import json
-import re
 import socket
 import subprocess
 import sys
@@ -27,13 +26,34 @@ from hypothesis import strategies as st
 from PIL import Image
 from pydantic import ValidationError
 
-import image_correction.language_tables as language_tables
-from image_correction.count_qualification import load_set, read_claim, set_digest
+from image_correction.count_qualification import (
+    ClaimLabel,
+    load_set,
+    noun_binding_problem,
+    registered_label,
+    set_digest,
+)
 from image_correction.image_generation import GenerationError
 from image_correction.paths import ProjectPaths
 from tests.support.tracked_configs import copy_tracked_tree
 
 _SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
+
+
+def registered(item: Any, spec: Any, source: int) -> tuple[str, int]:
+    """The kind and total a ladder item registers as a /3 label (structure only, no grammar),
+    with the case's plan-authored noun quote (decision 637)."""
+
+    return registered_label(
+        ClaimLabel(
+            text=item.text,
+            kind=item.kind,
+            expected_total=item.expected_total,
+            noun_quote=spec.noun_quote,
+        ),
+        spec.entity,
+        source,
+    )
 
 
 def _load(name: str, path: Path) -> Any:
@@ -63,10 +83,96 @@ GENERATOR = gen.GeneratorBinding(
     },
 )
 PLAN_PATH = "configs/evaluation/plan.json"
+RESOURCE_PATH = "scripts/r3_e2e/count_resources.example.json"
 
 
 def example_document() -> dict[str, Any]:
-    return json.loads(EXAMPLE_PLAN.read_text(encoding="utf-8"))
+    return {
+        **json.loads(EXAMPLE_PLAN.read_text(encoding="utf-8")),
+        "resources": resource_settings().model_dump(),
+    }
+
+
+def resource_settings():
+    return gen.GeneratorResources.model_validate_json(
+        (_SCRIPTS.parent / RESOURCE_PATH).read_text(encoding="utf-8")
+    )
+
+
+@pytest.mark.parametrize("key", ["max_image_bytes", "max_seed", "max_validation_errors"])
+def test_every_generator_resource_value_is_required_and_overridable(key):
+    raw = resource_settings().model_dump()
+    raw[key] = 5_000_000_000
+    assert getattr(gen.GeneratorResources.model_validate(raw), key) == raw[key]
+    del raw[key]
+    with pytest.raises(ValueError):
+        gen.GeneratorResources.model_validate(raw)
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("max_image_bytes", 0),
+        ("max_image_bytes", True),
+        ("max_seed", -1),
+        ("max_seed", False),
+        ("max_validation_errors", 0),
+    ],
+)
+def test_invalid_generator_resource_values_refuse(key, value):
+    with pytest.raises(ValueError):
+        gen.GeneratorResources.model_validate({**resource_settings().model_dump(), key: value})
+
+
+def test_generator_cli_requires_resource_profile_before_any_action(monkeypatch):
+    monkeypatch.setattr(
+        gen, "run", lambda *_: pytest.fail("missing resource profile must refuse first")
+    )
+    with pytest.raises(SystemExit) as caught:
+        gen.main(["--project-root", ".", "--plan", "not-read.json", "--dry-run"])
+    assert caught.value.code == 2
+
+
+def test_validation_report_limit_is_effective():
+    args = gen._parser().parse_args(
+        [
+            "--project-root",
+            ".",
+            "--plan",
+            "unused.json",
+            "--resource-config",
+            "unused.json",
+            "--size",
+            "invalid-size",
+            "--chunk-size",
+            "0",
+        ]
+    )
+    messages = []
+    for limit in (1, 3):
+        resources = gen.GeneratorResources.model_validate(
+            {**resource_settings().model_dump(), "max_validation_errors": limit}
+        )
+        with pytest.raises(gen.PlanError) as error:
+            gen._override(
+                gen.Defaults.model_validate(example_document()["defaults"]),
+                args,
+                resources=resources,
+            )
+        messages.append(str(error.value))
+    assert len(messages[1]) > len(messages[0])
+
+
+def test_resource_file_is_required_contained_and_bound_to_the_plan(project):
+    paths = ProjectPaths(project)
+    assert gen.load_resources(paths, RESOURCE_PATH) == resource_settings()
+    with pytest.raises(gen.PlanError):
+        gen.load_resources(paths, "../outside.json")
+    changed = gen.GeneratorResources.model_validate(
+        {**resource_settings().model_dump(), "max_image_bytes": 1}
+    )
+    with pytest.raises(gen.PlanError, match="generator_resources_mismatch"):
+        gen.load_plan(paths, PLAN_PATH, resources=changed)
 
 
 def make_png(seed: int, size: str = TEST_SIZE) -> bytes:
@@ -96,13 +202,16 @@ def project(tmp_path: Path) -> Path:
     target = tmp_path / PLAN_PATH
     target.parent.mkdir(parents=True)
     target.write_text(json.dumps(document, ensure_ascii=False), encoding="utf-8")
+    resource_path = tmp_path / RESOURCE_PATH
+    resource_path.parent.mkdir(parents=True, exist_ok=True)
+    resource_path.write_text(resource_settings().model_dump_json(), encoding="utf-8")
     # A project root holds its language tables; the scripts read them from there.
     copy_tracked_tree(_SCRIPTS.parent, tmp_path, "configs/languages")
     return tmp_path
 
 
 def load_plan(project: Path) -> Any:
-    return gen.load_plan(ProjectPaths(project), PLAN_PATH)
+    return gen.load_plan(ProjectPaths(project), PLAN_PATH, resources=resource_settings())
 
 
 def generate_everything(project: Path, *, include_edit: tuple[str, ...] = ()) -> Any:
@@ -216,10 +325,27 @@ def test_languages_and_claim_kinds_are_covered_and_every_claim_reads() -> None:
     assert {case.spec.language for case in cases} == {"en", "vi", "de", "fr", "es", "ja"}
     kinds: set[str] = set()
     for case in cases:
-        for claim in case.spec.claims:
-            kind, _ = read_claim(claim, case.spec.entity, case.source.planned_count)
+        ladder = gen.claim_ladder(
+            case.spec, plan.claim_forms, case.source.planned_count, case.candidate.planned_count
+        )
+        assert [item.text for item in ladder] == list(case.spec.claims)
+        for item in ladder:
+            kind, _ = registered(item, case.spec, case.source.planned_count)
             kinds.add(kind)
     assert kinds == {"total", "relative"}
+    gen.check_claims_readable(plan)
+
+
+def test_the_example_has_a_hand_authored_noun_unlike_its_entity() -> None:
+    # Decision 644 (P3-2): no equality between ``noun_quote`` and ``entity``. The example data
+    # carries one case whose noun differs from its entity; both stay plan-authored values and the
+    # noun is one exact NFC span of every claim (the load-time ``ClaimLabel`` check).
+    plan = gen.Plan.model_validate(example_document())
+    unlike = [case for case in gen.plan_cases(plan) if case.spec.noun_quote != case.spec.entity]
+    assert [case.candidate.image_id for case in unlike] == ["cups-07"]
+    spec = unlike[0].spec
+    assert (spec.entity, spec.noun_quote) == ("red cups", "cups")
+    assert all(noun_binding_problem(claim, spec.noun_quote) is None for claim in spec.claims)
     gen.check_claims_readable(plan)
 
 
@@ -249,7 +375,7 @@ def test_the_eleven_edit_entries_and_their_reuse() -> None:
         (lambda d: d["cycles"][0]["images"].pop(), "below min_candidate_images"),
         (lambda d: d["cycles"][0]["images"][1].update(planned_count=3), "consecutive counts"),
         (lambda d: d["cycles"][0]["images"][2]["case"]["claims"].append("9 cups"), "claims differ"),
-        (lambda d: d["cycles"][0]["images"][2]["case"].update(language="xx"), "grammar language"),
+        (lambda d: d["cycles"][0]["images"][2]["case"].update(language="xx"), "no claim forms"),
         (
             lambda d: d["cycles"][0]["images"][2]["case"].update(entity=""),
             "String should have at least",
@@ -311,11 +437,16 @@ def test_run_values_refuse_invalid_numbers_and_a_missing_value(field: str) -> No
         gen.Defaults.model_validate(defaults)
 
 
-def test_the_protocol_bound_run_values_keep_their_range() -> None:
-    defaults = example_document()["defaults"]
-    for field, value in (("cool_below_celsius", 101), ("reseed_stride", gen.MAX_SEED + 1)):
-        with pytest.raises(Exception, match="less than or equal"):
-            gen.Defaults.model_validate({**defaults, field: value})
+def test_seed_budget_comes_from_the_explicit_resource_profile() -> None:
+    document = example_document()
+    original = gen.Plan.model_validate(document)
+    document["resources"]["max_seed"] = max(
+        image.seed for cycle in original.cycles for image in cycle.images
+    )
+    with pytest.raises(ValueError, match="seed range"):
+        gen.Plan.model_validate(document)
+    document["resources"]["max_seed"] = 5_000_000_000
+    assert gen.Plan.model_validate(document).resources.max_seed == 5_000_000_000
 
 
 def test_two_reusers_need_two_distinct_images() -> None:
@@ -341,9 +472,12 @@ def test_a_total_claim_needs_a_language_with_a_total_form() -> None:
         gen.Plan.model_validate(document)
 
 
-def test_an_unreadable_claim_is_caught_by_the_grammar_check() -> None:
+def test_a_claim_that_does_not_quote_its_entity_is_caught_by_the_label_check() -> None:
     document = example_document()
-    document["claim_forms"]["en"]["total"] = "{n} {noun} on the table"
+    # A combining mark glued to the noun composes under NFC ("cups" + U+0301 reads "cupś"), so
+    # the entity is no exact-NFC quote of the claim (binding has no word-edge rule, so a plain
+    # suffix such as "cupsish" still quotes "cups").
+    document["claim_forms"]["en"]["total"] = "{n} {noun}́"
     new_forms = {
         name: gen.ClaimForm.model_validate(form) for name, form in document["claim_forms"].items()
     }
@@ -356,7 +490,7 @@ def test_an_unreadable_claim_is_caught_by_the_grammar_check() -> None:
             )
             image["case"]["claims"] = [item.text for item in ladder]
     plan = gen.Plan.model_validate(document)
-    with pytest.raises(gen.PlanError, match="unreadable"):
+    with pytest.raises(gen.PlanError, match="does not quote the entity"):
         gen.check_claims_readable(plan)
 
 
@@ -364,7 +498,9 @@ def test_plan_loader_refuses_a_path_outside_the_project(tmp_path: Path) -> None:
     (tmp_path / "root").mkdir()
     (tmp_path / "plan.json").write_text("{}", encoding="utf-8")
     with pytest.raises(gen.PlanError, match="refused"):
-        gen.load_plan(ProjectPaths(tmp_path / "root"), "../plan.json")
+        gen.load_plan(
+            ProjectPaths(tmp_path / "root"), "../plan.json", resources=resource_settings()
+        )
 
 
 def test_plan_json_duplicate_keys_and_non_finite_numbers_are_refused(project: Path) -> None:
@@ -384,6 +520,8 @@ def _spec(**changes: Any) -> Any:
     values: dict[str, Any] = {
         "language": "en",
         "entity": "cups",
+        # Test-only plan data: the author's noun quote (a caller changing entity states its own).
+        "noun_quote": "cups",
         "numerals": "digits",
         "claim_kinds": ["total", "relative"],
         "claims": ["x"],
@@ -410,16 +548,109 @@ def test_ladder_matches_the_documented_example() -> None:
     ]
 
 
+def test_word_numerals_are_explicit_case_records_in_any_language() -> None:
+    spec = _spec(
+        numerals="words",
+        claim_kinds=["total"],
+        claim_numerals=[
+            {"value": 2, "quote": "duo"},
+            {"value": 3, "quote": "три"},
+            {"value": 4, "quote": "四"},
+        ],
+    )
+    ladder = gen.claim_ladder(spec, forms(), 2, 3)
+    assert [item.text for item in ladder] == ["duo cups", "три cups", "四 cups"]
+    assert [item.expected_total for item in ladder] == [2, 3, 4]
+
+
+def test_a_words_case_needs_exact_numeric_records_instead_of_a_dictionary() -> None:
+    document = example_document()
+    case = next(
+        image["case"]
+        for cycle in document["cycles"]
+        for image in cycle["images"]
+        if image["case"]["numerals"] == "words"
+    )
+    del case["claim_numerals"]
+    with pytest.raises(ValueError, match="explicit claim_numerals"):
+        gen.Plan.model_validate(document)
+    form = {**example_document()["claim_forms"]["en"], "number_words": ["zero", "one"]}
+    with pytest.raises(ValueError, match="Extra inputs"):
+        gen.ClaimForm.model_validate(form)
+
+
+@pytest.mark.parametrize("quote", ["", " one", "one ", "{n}", "a}"])
+def test_a_claim_numeral_quote_is_exact_and_not_a_template(quote: str) -> None:
+    with pytest.raises(ValueError):
+        gen.ClaimNumeral(value=2, quote=quote)
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        [],
+        [{"value": 9, "quote": "two"}],
+        [{"value": 2, "quote": "two"}, {"value": 3, "quote": "three"}],
+        [
+            {"value": 2, "quote": "two"},
+            {"value": 3, "quote": "three"},
+            {"value": 4, "quote": "four"},
+            {"value": 5, "quote": "five"},
+        ],
+    ],
+)
+def test_claim_numeral_bindings_refuse_missing_wrong_or_unused_records(records: list[Any]) -> None:
+    spec = _spec(numerals="words", claim_kinds=["total"], claim_numerals=records)
+    with pytest.raises(ValueError, match="claim_numerals"):
+        gen.claim_ladder(spec, forms(), 2, 3)
+
+
+@given(index=st.integers(0, 2), delta=st.integers(1, 100))
+def test_property_each_authored_span_binds_its_own_numeric_value(index: int, delta: int) -> None:
+    records = [
+        {"value": value, "quote": quote}
+        for value, quote in zip((2, 3, 4), ("甲", "β", "Ж"), strict=True)
+    ]
+    records[index]["value"] = (2, 3, 4)[index] + delta
+    spec = _spec(numerals="words", claim_kinds=["total"], claim_numerals=records)
+    with pytest.raises(ValueError, match="bind each claim"):
+        gen.claim_ladder(spec, forms(), 2, 3)
+
+
+def _model_numerals(spec: Any, source: int, target: int) -> Any:
+    if spec.numerals != "words":
+        return spec
+    digits = spec.model_copy(update={"numerals": "digits", "claim_numerals": None})
+    records = []
+    for item in gen.claim_ladder(digits, forms(), source, target):
+        value = item.expected_total if item.kind == "total" else abs(item.expected_total - source)
+        records.append(gen.ClaimNumeral(value=value, quote=f"spoken-{value}"))
+    return spec.model_copy(update={"claim_numerals": tuple(records)})
+
+
 def test_ladder_edges() -> None:
     zero_target = gen.claim_ladder(_spec(), forms(), 3, 0)
     assert [item.text for item in zero_target] == ["1 cups", "remove 2 cups"]
     zero_source = gen.claim_ladder(_spec(), forms(), 0, 4)
     assert all(item.kind == "total" for item in zero_source)
     assert gen.claim_ladder(_spec(claim_kinds=["relative"]), forms(), 0, 4) == ()
-    words = gen.claim_ladder(_spec(numerals="words", claim_kinds=["total"]), forms(), 1, 2)
+    words = gen.claim_ladder(
+        _spec(
+            numerals="words",
+            claim_kinds=["total"],
+            claim_numerals=[
+                {"value": 1, "quote": "one"},
+                {"value": 2, "quote": "two"},
+                {"value": 3, "quote": "three"},
+            ],
+        ),
+        forms(),
+        1,
+        2,
+    )
     assert [item.text for item in words] == ["one cups", "two cups", "three cups"]
     top = gen.claim_ladder(_spec(claim_kinds=["total"]), forms(), 1, 999)
-    assert [item.expected_total for item in top] == [998, 999]
+    assert [item.expected_total for item in top] == [998, 999, 1000]
 
 
 _NOUNS = {
@@ -443,20 +674,25 @@ def test_every_ladder_claim_reads_back_as_the_ladder_intends(
     spec = _spec(
         language=language,
         entity=_NOUNS[language],
+        noun_quote=_NOUNS[language],
         numerals="words" if words and language == "en" else "digits",
     )
-    for item in gen.claim_ladder(spec, forms(), source, candidate):
-        assert read_claim(item.text, spec.entity, source) == (item.kind, item.expected_total)
+    for item in gen.claim_ladder(
+        _model_numerals(spec, source, candidate), forms(), source, candidate
+    ):
+        assert registered(item, spec, source) == (item.kind, item.expected_total)
         if item.kind == "relative":
             assert item.expected_total != source
 
 
 @given(candidate=st.integers(0, 40), source=st.integers(1, 40))
 def test_japanese_ladder_is_relative_only_and_readable(candidate: int, source: int) -> None:
-    spec = _spec(language="ja", entity="コップ", claim_kinds=["relative"])
-    for item in gen.claim_ladder(spec, forms(), source, candidate):
+    spec = _spec(language="ja", entity="コップ", noun_quote="コップ", claim_kinds=["relative"])
+    for item in gen.claim_ladder(
+        _model_numerals(spec, source, candidate), forms(), source, candidate
+    ):
         assert item.kind == "relative"
-        assert read_claim(item.text, spec.entity, source) == ("relative", item.expected_total)
+        assert registered(item, spec, source) == ("relative", item.expected_total)
 
 
 # Counts typed by the user ---------------------------------------------------------------------
@@ -474,7 +710,7 @@ def test_parse_count_accepts_exactly_ascii_digits_up_to_999(text: str) -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["", " ", "-1", "+3", "3.0", "1e1", "1,000", "\u0663", "\uff11", "three", "1000", "0x3", "3 "],
+    ["", " ", "-1", "+3", "3.0", "1e1", "1,000", "\u0663", "\uff11", "three", "0x3", "3 "],
 )
 def test_parse_count_refusals(text: str) -> None:
     with pytest.raises(gen.PlanError):
@@ -500,6 +736,26 @@ def test_generation_writes_every_image_and_a_manifest(project: Path) -> None:
     assert (project / layout.edit_image("edit-rel-007")).is_file()
     assert not (project / layout.edit_image("edit-rel-001")).exists()
     assert not list(project.rglob(".*.partial"))
+
+
+def test_configured_image_read_limit_has_an_effect(project: Path):
+    generate_everything(project)
+    plan = load_plan(project)
+    constrained = plan.model_copy(
+        update={
+            "resources": gen.GeneratorResources(
+                max_image_bytes=1, max_seed=plan.resources.max_seed, max_validation_errors=3
+            )
+        }
+    )
+    with pytest.raises(gen.PlanError):
+        gen.classify_jobs(
+            constrained,
+            gen.layout_of(constrained),
+            ProjectPaths(project),
+            gen.jobs_of(constrained, gen.layout_of(constrained)),
+            size=TEST_SIZE,
+        )
 
 
 def test_resume_skips_done_images_and_continues_after_an_interruption(project: Path) -> None:
@@ -859,19 +1115,30 @@ def test_defaults_can_be_overridden_from_the_command_line(project: Path) -> None
             "1",
             "--listener-start-timeout-seconds",
             "45",
+            "--resource-config",
+            RESOURCE_PATH,
         ]
     )
-    defaults = gen._override(load_plan(project).defaults, args)
+    defaults = gen._override(load_plan(project).defaults, args, resources=resource_settings())
     assert defaults.size == "512x768" and defaults.chunk_size == 4
     assert defaults.image_timeout_seconds == 12.5 and defaults.image_retries == 0
     assert defaults.cool_below_celsius is None and defaults.cool_max_wait_seconds == 9
     assert defaults.cool_poll_seconds == 3 and defaults.gpu_index == 1
     assert defaults.listener_start_timeout_seconds == 45
     bad = parser.parse_args(
-        ["--project-root", str(project), "--plan", PLAN_PATH, "--chunk-size", "0"]
+        [
+            "--project-root",
+            str(project),
+            "--plan",
+            PLAN_PATH,
+            "--chunk-size",
+            "0",
+            "--resource-config",
+            RESOURCE_PATH,
+        ]
     )
     with pytest.raises(gen.PlanError, match="option is invalid"):
-        gen._override(load_plan(project).defaults, bad)
+        gen._override(load_plan(project).defaults, bad, resources=resource_settings())
 
 
 # Review CSV and page --------------------------------------------------------------------------
@@ -996,7 +1263,7 @@ def test_build_set_round_trips_through_load_set_and_the_digest_command(
     # With matching counts the claims equal the planned claims.
     cases = {case.case_id: case for case in gen.plan_cases(plan)}
     for case in loaded.cases:
-        assert list(case.claims) == list(cases[case.case_id].spec.claims)
+        assert [claim.text for claim in case.claims] == list(cases[case.case_id].spec.claims)
     capsys.readouterr()
     code = qualification.main(["digest", "--project-root", str(project), "--set", summary["set"]])
     out = capsys.readouterr().out
@@ -1014,9 +1281,9 @@ def test_the_true_counts_come_only_from_the_csv(reviewed: tuple[Path, Any]) -> N
     loaded = load_set(ProjectPaths(project), summary["set"])
     case = next(case for case in loaded.cases if case.case_id == "cups-05")
     assert case.candidate_count == 1
-    assert case.claims[0] == "1 tazas"  # totals 1 and 2: 0 is not a claimable total
+    assert case.claims[0].text == "1 tazas"  # totals 1 and 2: 0 is not a claimable total
     planned = next(item for item in gen.plan_cases(plan) if item.case_id == "cups-05")
-    assert list(case.claims) != list(planned.spec.claims)
+    assert [claim.text for claim in case.claims] != list(planned.spec.claims)
 
 
 def _rewrite(project: Path, plan: Any, name: str, edit: Any) -> str:
@@ -1036,7 +1303,7 @@ def _rewrite(project: Path, plan: Any, name: str, edit: Any) -> str:
         (lambda rows: rows[3].update(candidate_count="-1"), "not a whole number"),
         (lambda rows: rows[3].update(candidate_count="2.5"), "not a whole number"),
         (lambda rows: rows[3].update(candidate_count="three"), "not a whole number"),
-        (lambda rows: rows[3].update(candidate_count="1000"), "not a whole number"),
+        (lambda rows: rows[3].update(candidate_count="1e3"), "not a whole number"),
         (lambda rows: rows.pop(), "exactly the plan's cases"),
         (lambda rows: rows.reverse(), "exactly the plan's cases"),
         (lambda rows: rows[0].update(entity="Tassen"), "differs from the plan"),
@@ -1099,7 +1366,7 @@ def test_build_set_writes_accepted_alternatives_per_image(reviewed: tuple[Path, 
     filled, first, second = _with_alternatives(project, plan, "accepted.csv", _accept_one_less)
     summary = gen.build_set(plan, ProjectPaths(project), project / filled, None)
     loaded = load_set(ProjectPaths(project), summary["set"])
-    assert loaded.schema_version == "count-verifier-set/2"
+    assert loaded.schema_version == "count-verifier-set/3"
     cases = {case.case_id: case for case in loaded.cases}
     accepted = (cases[first].candidate_count - 1,)
     assert cases[first].candidate_alternatives == accepted
@@ -1108,9 +1375,9 @@ def test_build_set_writes_accepted_alternatives_per_image(reviewed: tuple[Path, 
     assert cases[second].candidate_alternatives is None
     others = [case for case in loaded.cases if case.case_id not in {first, second}]
     assert all(c.source_alternatives is c.candidate_alternatives is None for c in others)
-    # The claims and the plain set are unchanged; only the alternatives and the schema differ.
+    # The claims and the plain set are unchanged; only the alternatives differ (one /3 form).
     plain_loaded = load_set(ProjectPaths(project), plain_set["set"])
-    assert plain_loaded.schema_version == "count-verifier-set/1"
+    assert plain_loaded.schema_version == "count-verifier-set/3"
     assert [c.claims for c in plain_loaded.cases] == [c.claims for c in loaded.cases]
     assert summary["set_sha256"] != plain_set["set_sha256"]
 
@@ -1176,20 +1443,13 @@ def test_build_set_needs_both_alternative_columns(reviewed: tuple[Path, Any]) ->
         gen.build_set(plan, ProjectPaths(project), path, None)
 
 
-def _forget_language_root(monkeypatch: pytest.MonkeyPatch) -> None:
-    # As a fresh process: no root configured and no tables loaded.
-    for name in ("_ROOT", "_KEYWORD_GATE", "_NUMERALS"):
-        monkeypatch.setattr(language_tables, name, None)
-
-
-def test_the_entry_points_read_the_project_language_tables(
-    reviewed: tuple[Path, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_the_entry_points_build_the_set_and_print_its_digest(
+    reviewed: tuple[Path, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """``--build-set`` and ``digest`` load no profile, so each names the root itself."""
+    """``--build-set`` and ``digest`` load no profile and need no language data."""
 
     project, plan = reviewed
     filled = write_filled_csv(project, plan, planned_counts(plan))
-    _forget_language_root(monkeypatch)
     arguments = [
         "--project-root",
         str(project),
@@ -1198,9 +1458,10 @@ def test_the_entry_points_read_the_project_language_tables(
         "--build-set",
         "--csv",
         filled,
+        "--resource-config",
+        RESOURCE_PATH,
     ]
     assert gen.main(arguments) == 0
-    _forget_language_root(monkeypatch)
     set_file = gen.layout_of(plan).set_file
     capsys.readouterr()
     assert qualification.main(["digest", "--project-root", str(project), "--set", set_file]) == 0
@@ -1362,7 +1623,17 @@ def test_generated_edit_sources_need_the_users_tick(reviewed: tuple[Path, Any]) 
 def test_cli_dry_run_reports_the_plan_and_needs_no_gpu(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    code = gen.main(["--project-root", str(project), "--plan", PLAN_PATH, "--dry-run"])
+    code = gen.main(
+        [
+            "--project-root",
+            str(project),
+            "--plan",
+            PLAN_PATH,
+            "--dry-run",
+            "--resource-config",
+            RESOURCE_PATH,
+        ]
+    )
     summary = json.loads(capsys.readouterr().out)
     assert code == 0 and summary["status"] == "valid"
     assert summary["count_images"] == 60 and summary["jobs"]["pending"] == 62
@@ -1374,7 +1645,9 @@ def test_cli_dry_run_reports_the_plan_and_needs_no_gpu(
 def test_cli_generate_refuses_without_confirm_live_and_a_profile(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    code = gen.main(["--project-root", str(project), "--plan", PLAN_PATH])
+    code = gen.main(
+        ["--project-root", str(project), "--plan", PLAN_PATH, "--resource-config", RESOURCE_PATH]
+    )
     assert code == 2 and "confirm-live" in capsys.readouterr().err
     assert not (project / "runs").exists()
 
@@ -1386,7 +1659,17 @@ def test_cli_refuses_conflicts_and_unknown_ids(
     layout = gen.layout_of(load_plan(project))
     (project / layout.image("cups-01")).write_bytes(make_png(3))
     # Without a profile the generator cannot be compared, so only the file conflict is reported.
-    code = gen.main(["--project-root", str(project), "--plan", PLAN_PATH, "--confirm-live"])
+    code = gen.main(
+        [
+            "--project-root",
+            str(project),
+            "--plan",
+            PLAN_PATH,
+            "--confirm-live",
+            "--resource-config",
+            RESOURCE_PATH,
+        ]
+    )
     assert code == 2 and "never overwritten" in capsys.readouterr().err
     code = gen.main(
         [
@@ -1397,11 +1680,23 @@ def test_cli_refuses_conflicts_and_unknown_ids(
             "--confirm-live",
             "--config",
             "x.yaml",
+            "--resource-config",
+            RESOURCE_PATH,
         ]
     )
     assert code == 2 and "profile refused" in capsys.readouterr().err
     code = gen.main(
-        ["--project-root", str(project), "--plan", PLAN_PATH, "--dry-run", "--regenerate", "nope"]
+        [
+            "--project-root",
+            str(project),
+            "--plan",
+            PLAN_PATH,
+            "--dry-run",
+            "--regenerate",
+            "nope",
+            "--resource-config",
+            RESOURCE_PATH,
+        ]
     )
     assert code == 2 and "unknown image" in capsys.readouterr().err
 
@@ -1411,7 +1706,7 @@ def test_cli_review_and_build_set_and_resolve(
 ) -> None:
     generate_everything(project)
     plan = load_plan(project)
-    base = ["--project-root", str(project), "--plan", PLAN_PATH]
+    base = ["--project-root", str(project), "--plan", PLAN_PATH, "--resource-config", RESOURCE_PATH]
     assert gen.main([*base, "--review"]) == 0
     review = json.loads(capsys.readouterr().out)
     assert review["cases"] == 60
@@ -1428,7 +1723,18 @@ def test_cli_review_and_build_set_and_resolve(
 
 def test_cli_modes_are_exclusive(project: Path) -> None:
     with pytest.raises(SystemExit) as raised:
-        gen.main(["--project-root", str(project), "--plan", PLAN_PATH, "--dry-run", "--review"])
+        gen.main(
+            [
+                "--project-root",
+                str(project),
+                "--plan",
+                PLAN_PATH,
+                "--dry-run",
+                "--review",
+                "--resource-config",
+                RESOURCE_PATH,
+            ]
+        )
     assert raised.value.code == 2
 
 
@@ -1452,10 +1758,26 @@ def _free_port() -> int:
 
 def _alive(pid: int) -> bool:
     if sys.platform == "win32":
-        done = subprocess.run(
-            ["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True, check=False
-        )
-        return str(pid) in done.stdout
+        # Query the recorded PID directly; tasklist can return no listing in a restricted host.
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        try:
+            code = wintypes.DWORD()
+            if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
+                raise OSError("owned test process exit code unavailable")
+            return code.value == 259  # STILL_ACTIVE: the Windows process-query protocol.
+        finally:
+            kernel.CloseHandle(handle)
     try:
         import os
 
@@ -1563,6 +1885,8 @@ def test_the_example_plan_is_json_the_cli_can_dry_run_from_the_repository(
             str(root),
             "--plan",
             "configs/evaluation/" + EXAMPLE_PLAN.name,
+            "--resource-config",
+            RESOURCE_PATH,
             "--dry-run",
         ]
     )
@@ -1713,7 +2037,9 @@ def test_a_reuse_record_resolves_exactly_when_all_three_bindings_hold(
     count = edit.start_count if same_count else edit.start_count + 1
     confirmed = gen.Confirmed({image.image_id: count}, {image.image_id: current})
     record = {"origin": "reused", "from_image": image.image_id, "sha256": digest}
-    result = gen._rebound_reuse(edit, record, copy, confirmed, by_kind)
+    result = gen._rebound_reuse(
+        edit, record, copy, confirmed, by_kind, max_image_bytes=plan.resources.max_image_bytes
+    )
     assert (result["status"] == "resolved") == (same_digest and same_copy and same_count)
     if result["status"] != "resolved":
         assert result["status"] == "stale" and "--edit-fallback" in result["note"]
@@ -1734,7 +2060,17 @@ def test_cli_refuses_a_limit_outside_one_to_the_number_of_jobs(
     project: Path, capsys: pytest.CaptureFixture[str], limit: str
 ) -> None:
     code = gen.main(
-        ["--project-root", str(project), "--plan", PLAN_PATH, "--dry-run", "--limit", limit]
+        [
+            "--project-root",
+            str(project),
+            "--plan",
+            PLAN_PATH,
+            "--dry-run",
+            "--limit",
+            limit,
+            "--resource-config",
+            RESOURCE_PATH,
+        ]
     )
     assert code == 2 and "--limit must be from 1 to 62" in capsys.readouterr().err
     assert not (project / "runs").exists()
@@ -1744,7 +2080,17 @@ def test_cli_accepts_a_limit_inside_the_range(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     for limit in ("1", "62"):
-        base = ["--project-root", str(project), "--plan", PLAN_PATH, "--dry-run", "--limit", limit]
+        base = [
+            "--project-root",
+            str(project),
+            "--plan",
+            PLAN_PATH,
+            "--dry-run",
+            "--limit",
+            limit,
+            "--resource-config",
+            RESOURCE_PATH,
+        ]
         assert gen.main(base) == 0
         assert json.loads(capsys.readouterr().out)["status"] == "valid"
 
@@ -1844,53 +2190,52 @@ def test_a_gpu_exactly_at_the_threshold_still_waits() -> None:
 # Claim number agreement --------------------------------------------------------------------------
 
 
-def test_the_singular_noun_is_used_for_the_numeral_one_only() -> None:
-    spec = _spec(singular="cup")
-    texts = [item.text for item in gen.claim_ladder(spec, forms(), 3, 1)]
-    assert texts == ["1 cup", "2 cups", "remove 2 cups", "remove 1 cup"]
-    words = _spec(singular="cup", numerals="words", claim_kinds=["total"])
+def test_the_ladder_quotes_the_case_entity_for_every_numeral() -> None:
+    # No grammar reads a claim, so no singular form is derived: the entity is quoted as registered.
+    texts = [item.text for item in gen.claim_ladder(_spec(), forms(), 3, 1)]
+    assert texts == ["1 cups", "2 cups", "remove 2 cups", "remove 1 cups"]
+    words = _spec(
+        numerals="words",
+        claim_kinds=["total"],
+        claim_numerals=[
+            {"value": 1, "quote": "one"},
+            {"value": 2, "quote": "two"},
+            {"value": 3, "quote": "three"},
+        ],
+    )
     assert [item.text for item in gen.claim_ladder(words, forms(), 1, 2)] == [
-        "one cup",
+        "one cups",
         "two cups",
         "three cups",
     ]
-    added = _spec(singular="cup", claim_kinds=["relative"])
+    added = _spec(claim_kinds=["relative"])
     assert [item.text for item in gen.claim_ladder(added, forms(), 2, 3)] == [
-        "add 1 more cup",
+        "add 1 more cups",
         "add 2 more cups",
     ]
-    assert gen.claim_ladder(_spec(), forms(), 3, 1)[0].text == "1 cups"  # no singular given
 
 
-def test_a_singular_noun_is_for_english_only() -> None:
-    with pytest.raises(ValueError, match="English only"):
-        _spec(language="de", entity="Tassen", singular="Tasse")
-    with pytest.raises(ValueError):
-        _spec(singular="{cup}")
+def test_a_singular_noun_key_is_refused_as_an_extra_input() -> None:
+    with pytest.raises(ValueError, match="Extra inputs"):
+        _spec(singular="cup")
 
 
 @given(source=st.integers(0, 30), candidate=st.integers(0, 30), words=st.booleans())
-def test_every_english_singular_claim_reads_back_as_the_ladder_intends(
+def test_every_ladder_claim_registers_as_the_ladder_intends(
     source: int, candidate: int, words: bool
 ) -> None:
-    spec = _spec(singular="cup", numerals="words" if words else "digits")
-    for item in gen.claim_ladder(spec, forms(), source, candidate):
-        assert read_claim(item.text, spec.entity, source) == (item.kind, item.expected_total)
+    spec = _spec(numerals="words" if words else "digits")
+    for item in gen.claim_ladder(
+        _model_numerals(spec, source, candidate), forms(), source, candidate
+    ):
+        assert registered(item, spec, source) == (item.kind, item.expected_total)
 
 
-def test_the_example_plan_never_says_one_with_a_plural_noun() -> None:
+def test_every_claim_of_the_example_plan_quotes_its_case_entity() -> None:
     plan = gen.Plan.model_validate(example_document())
-    english = [case for case in gen.plan_cases(plan) if case.spec.language == "en"]
-    assert english and all(case.spec.singular for case in english)
-    for case in english:
-        noun = re.escape(case.spec.entity)
+    for case in gen.plan_cases(plan):
         for claim in case.spec.claims:
-            assert re.search(rf"(?<!\d)1 {noun}|\bone {noun}", claim) is None
-    assert any(
-        re.search(rf"(?<!\d)1 {re.escape(case.spec.singular)}\b", claim)
-        for case in english
-        for claim in case.spec.claims
-    )
+            assert case.spec.entity in claim
 
 
 # Command line and listener edges -----------------------------------------------------------------
@@ -1899,11 +2244,21 @@ def test_the_example_plan_never_says_one_with_a_plural_noun() -> None:
 def test_cli_refuses_a_bad_cool_down_value_with_exit_two(
     project: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    base = ["--project-root", str(project), "--plan", PLAN_PATH, "--dry-run"]
-    for value in ("abc", "6.5", "10", "101"):
+    base = [
+        "--project-root",
+        str(project),
+        "--plan",
+        PLAN_PATH,
+        "--dry-run",
+        "--resource-config",
+        RESOURCE_PATH,
+    ]
+    for value in ("abc", "6.5"):
         assert gen.main([*base, "--cool-below-celsius", value]) == 2
         assert "refused" in capsys.readouterr().err
     assert gen.main([*base, "--cool-below-celsius", "off"]) == 0
+    for value in ("10", "101"):
+        assert gen.main([*base, "--cool-below-celsius", value]) == 0
 
 
 def test_managed_listener_refuses_a_port_that_is_already_served(tmp_path: Path) -> None:

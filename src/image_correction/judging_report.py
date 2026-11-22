@@ -504,6 +504,20 @@ def _digest(rows: Iterable[tuple[str, bytes | None]]) -> str:
     return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
+def report_digest(run_dir: Path, cases_data: bytes | None = None) -> str:
+    """The digest a user-verdict file must name: the same one ``build_report`` binds.
+
+    The R3 test UI exports its labels against it (R-267), so a label can only be read back
+    for the exact ``terminal.json`` bytes it was given for."""
+
+    listed = _case_list(run_dir, cases_data)
+    if not listed:
+        raise ReportError("no_cases")
+    return _digest(
+        (case_id, _read_case_file(run_dir, case_id, "terminal.json")) for case_id, _ in listed
+    )
+
+
 def build_report(
     run_dir: Path,
     profile: JudgingProfile,

@@ -47,7 +47,7 @@ def _unlink_link(link: Path) -> None:
 
 
 def _owned(root: Path, name: str = "owned") -> OwnedFixtureDirectory:
-    return OwnedFixtureDirectory.create(root, name)
+    return OwnedFixtureDirectory.create(root, name, fixture_root=root / ".tmp/tests")
 
 
 def test_project_tmp_pass_and_readonly_tree(project_root, request):
@@ -119,8 +119,8 @@ def test_f3_registry_internal_setup_error_is_owned_before_setup(project_tmp, mon
     allocated = []
     create = OwnedFixtureDirectory.create
 
-    def allocate(root, name):
-        owned = create(root, name)
+    def allocate(root, name, *, fixture_root):
+        owned = create(root, name, fixture_root=fixture_root)
         allocated.append(owned.directory)
         return owned
 
@@ -466,6 +466,7 @@ def _child_env(project_root, scratch):
 
 def test_real_pytest_pass_failure_and_setup_errors_are_finalized(project_root, project_tmp):
     """F3 lifecycle probe: deliberate failures belong to a bounded child pytest run."""
+    (project_tmp / "synthetic").mkdir()
     module = project_tmp / "test_lifecycle.py"
     module.write_text(
         """import os
@@ -512,6 +513,13 @@ def test_registry_setup(registry_error):
     )
     command = [
         sys.executable,
+        "-B",
+        str(Path(sys.executable).parents[2] / "tools/agent-workflow/test_slot.py"),
+        "--",
+        sys.executable,
+        "-B",
+        "-X",
+        "faulthandler",
         "-m",
         "pytest",
         "-p",
@@ -519,7 +527,9 @@ def test_registry_setup(registry_error):
         str(module),
         "-n",
         "2",
-        f"--basetemp={project_tmp / 'child-base'}",
+        f"--basetemp={project_tmp / 'synthetic/child-base'}",
+        "-o",
+        f"pythonpath={(project_root / 'src').as_posix()}",
         "-o",
         f"cache_dir={project_tmp / 'child-cache'}",
         "-q",
@@ -535,7 +545,8 @@ def test_registry_setup(registry_error):
     )
     assert result.returncode == 1, result.stdout + result.stderr
     assert "1 failed, 1 passed, 2 errors" in result.stdout, result.stdout + result.stderr
-    assert not list((project_tmp / "synthetic/.tmp/tests").iterdir())
+    assert not list((project_tmp / "synthetic/child-base").rglob("visual-registry-*"))
+    assert not (project_tmp / "synthetic/.tmp/tests").exists()
 
 
 def test_registry_atexit_fallback_without_active_tracker(project_root, project_tmp):
@@ -543,18 +554,23 @@ def test_registry_atexit_fallback_without_active_tracker(project_root, project_t
     script = """import os
 from pathlib import Path
 import image_correction
-from test_visual_composition import _editor_inputs
 from tests.conftest import _CURRENT_TEST_CLEANUPS
 from tests.registry_authority_fixtures import review_registry
+from tests.fixture_cleanup import fixture_root_scope
 assert not _CURRENT_TEST_CLEANUPS
 assert Path(image_correction.__file__).resolve().is_relative_to(
     Path(os.environ['PYTHONPATH'].split(os.pathsep)[0]).resolve())
-_, request, _, _, plan = _editor_inputs()
-result = review_registry(Path.cwd(), plan, source_bytes=request.source.data)
+with fixture_root_scope(Path(os.environ['PYTHONPATH'].split(os.pathsep)[0]).parent,
+                        fixture_root=Path(os.environ['TEMP'])):
+    from test_visual_composition import _editor_inputs
+    _, request, _, _, plan = _editor_inputs()
+    result = review_registry(Path.cwd(), plan, source_bytes=request.source.data)
 print(result.directory.name)
 """
+    script_file = project_tmp / "registry_child.py"
+    script_file.write_text(script, encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, "-c", script],
+        [sys.executable, "-B", "-X", "faulthandler", str(script_file)],
         cwd=project_tmp,
         env={
             **_child_env(project_root, project_tmp),
@@ -569,4 +585,4 @@ print(result.directory.name)
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.strip().startswith("visual-registry-")
-    assert not list((project_tmp / ".tmp/tests").iterdir())
+    assert not list(project_tmp.glob("visual-registry-*"))

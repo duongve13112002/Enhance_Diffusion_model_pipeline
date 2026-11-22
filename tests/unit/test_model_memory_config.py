@@ -96,7 +96,8 @@ def test_the_example_overlay_is_a_fragment_that_validates() -> None:
     fragment = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))
 
     # Decision 537: the overlay also lists the cloud confirmer as an attester.
-    assert set(fragment) == {"generation_pipeline", "verification"}
+    assert set(fragment) == {"generation_pipeline", "verification", "qualification"}
+    assert "fixture_plan" in fragment["qualification"]
     assert fragment["verification"] == {"attesting_providers": ["local", "claude"]}
     assert "schema_version" not in fragment and "profile" not in fragment
     configured = parse()

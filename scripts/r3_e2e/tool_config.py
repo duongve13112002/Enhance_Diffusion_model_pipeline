@@ -22,10 +22,6 @@ from pydantic import (
 
 from image_correction.auto_reference_safety import transfer_text_is_safe
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
-from image_correction.language_tables import (
-    configure_language_data_root_if_present,
-    language_data_root_configured,
-)
 from image_correction.references import (
     EDITOR_INPUT_ROLES,
     STANDARD_PROHIBITED_TRANSFERS,
@@ -49,14 +45,6 @@ OPENVERSE_ANONYMOUS_MAX_DEPTH = 240
 # Protocol-bound signed 64-bit backend seed envelope and parser budget.
 SEED_MAX = (1 << 63) - 1
 CONFIG_BYTES = 1 << 20
-LICENSES = frozenset(
-    {"CC0-1.0"}
-    | {
-        f"CC-{kind}-{version}"
-        for kind in ("BY", "BY-SA")
-        for version in ("1.0", "2.0", "2.5", "3.0", "4.0")
-    }
-)
 
 
 class ToolError(ValueError):
@@ -77,7 +65,7 @@ def project_path(root: Path, value: str | Path, *, area: Path | None = None) -> 
     root = root.absolute()
     text = str(value)
     parts = text.replace("\\", "/").split("/")
-    if not text.strip() or any(p in {"..", ".secrets"} for p in parts):
+    if not text.strip() or any(p.casefold() in {"..", ".secrets"} for p in parts):
         raise ToolError("unsafe_path")
     if text.startswith(("\\\\", "//")) or "\x00" in text:
         raise ToolError("unsafe_path")
@@ -141,9 +129,8 @@ class CollectorConfig(StrictModel):
     # Long side requested from the source API (Commons iiurlwidth/iiurlheight). Commons may
     # round a request up to a pregenerated size (T360589), so the accepted delivered long
     # side has its own ceiling. Both are user storage/quality choices, declared in every profile.
-    rendition_long_side: StrictInt = Field(ge=512)
-    rendition_max_long_side: StrictInt = Field(ge=512)
-    accepted_licenses: list[StrictStr] = Field(min_length=1)
+    rendition_long_side: StrictInt = Field(ge=1)
+    rendition_max_long_side: StrictInt = Field(ge=1)
     request_timeout: StrictFloat = Field(gt=0)
     retries: StrictInt = Field(ge=0)
     backoff_seconds: StrictFloat = Field(gt=0)
@@ -153,7 +140,7 @@ class CollectorConfig(StrictModel):
     output_directory: StrictStr
     # Directory of --metadata-only reports: each run writes one new file inside it (N-6).
     report_directory: StrictStr
-    network_enabled: StrictBool = False  # Safety-bound opt-in, also explicit in example.
+    network_enabled: StrictBool
 
     @model_validator(mode="after")
     def consistency(self) -> Self:
@@ -172,11 +159,6 @@ class CollectorConfig(StrictModel):
             raise ToolError("invalid_backoff")
         if self.rendition_max_long_side < self.rendition_long_side:
             raise ToolError("invalid_rendition_bounds")
-        if (
-            len(set(self.accepted_licenses)) != len(self.accepted_licenses)
-            or not set(self.accepted_licenses) <= LICENSES
-        ):
-            raise ToolError("invalid_license_allowlist")
         return self
 
 
@@ -253,6 +235,7 @@ class HardCaseConfig(StrictModel):
 
 
 class AddReviewConfig(StrictModel):
+    false_pass_target_rate: StrictFloat = Field(ge=0, le=1, allow_inf_nan=False)
     manifest_file: StrictStr
     page_directory: StrictStr
     binding_directory: StrictStr
@@ -292,11 +275,9 @@ class KnowledgeExportConfig(StrictModel):
     jsonl_file: StrictStr
     assets_file: StrictStr
     report_file: StrictStr
-    # Only these licence ids may be exported; a record outside the list is refused.
-    accepted_licenses: list[StrictStr] = Field(min_length=1)
     # Publisher id to the publisher name recorded in the knowledge store.
     publishers: dict[StrictStr, StrictStr] = Field(min_length=1)
-    # Source host (lowercase, from the manifest source URL) to a publisher id: the publisher is
+    # Original download host (lowercase) to a publisher id: the publisher is
     # the real source, not the discovery API that listed it (Openverse lists Commons files).
     publisher_hosts: dict[StrictStr, StrictStr] = Field(min_length=1)
     authority_tier: StrictStr = Field(min_length=1, max_length=128)
@@ -311,10 +292,6 @@ class KnowledgeExportConfig(StrictModel):
 
     @model_validator(mode="after")
     def valid_mapping(self) -> Self:
-        if len(set(self.accepted_licenses)) != len(self.accepted_licenses) or any(
-            not item or item != item.strip() for item in self.accepted_licenses
-        ):
-            raise ToolError("invalid_accepted_licenses")
         if any(
             not re.fullmatch(REGISTRY_ID, api) or not name.strip() or len(name) > 1_024
             for api, name in self.publishers.items()
@@ -351,6 +328,7 @@ class KnowledgeExportConfig(StrictModel):
 
 
 class EvaluationConfig(StrictModel):
+    confidence_alpha: StrictFloat = Field(gt=0, lt=1, allow_inf_nan=False)
     collector: CollectorConfig
     generator: GeneratorConfig
     review: ReviewConfig
@@ -509,10 +487,6 @@ def strict_json(payload: bytes | str) -> Any:
 
 
 def load_config(root: Path, filename: str) -> EvaluationConfig:
-    # The export-text safety check reads the language data while the config validates. A
-    # fresh CLI process has no root; name this project's, never replacing a configured one.
-    if not language_data_root_configured():
-        configure_language_data_root_if_present(root)
     path = project_path(root, filename, area=Path("configs"))
 
     # Refuse duplicate YAML keys rather than accepting a hidden last-value override.
@@ -567,7 +541,19 @@ def parse_prompts(data: bytes) -> list[dict[str, Any]]:
         ):
             raise ToolError("invalid_reference_queries")
         seen.add(row["id"])
+        prompt_annotations(row)
     return rows
+
+
+def prompt_annotations(row: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """Require explicit hard-case evidence; absence must not remove a selection reason."""
+    for key in ("classes", "checkable_requirements"):
+        values = row.get(key)
+        if not isinstance(values, list) or any(
+            not isinstance(value, str) or not value.strip() for value in values
+        ):
+            raise ToolError("invalid_prompt_annotations")
+    return row["classes"], row["checkable_requirements"]
 
 
 def configured_prompts(
@@ -591,8 +577,9 @@ def hard_case_selection(
     """Explicit class OR requirement-count rule; seeded hash-ranked references."""
     selected = {}
     for row in prompts:
-        reasons = sorted(set(row.get("classes", [])) & set(config.classes))
-        if len(row.get("checkable_requirements", [])) >= config.minimum_requirements:
+        classes, requirements = prompt_annotations(row)
+        reasons = sorted(set(classes) & set(config.classes))
+        if len(requirements) >= config.minimum_requirements:
             reasons.append("requirement_count")
         if reasons:
             candidates = [h for h, m in assets.items() if row["id"] in m.prompt_ids_requested]

@@ -11,6 +11,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from pathlib import Path
 
 import pytest
 from test_correction_pipeline import (
@@ -71,11 +72,13 @@ from image_correction.technical_verifier import (
 
 def job_store(project_tmp) -> CorrectionJobStore:
     return CorrectionJobStore(
-        project_tmp.parents[2],
+        Path(__file__).resolve().parents[2],
         project_tmp / "candidate-jobs.sqlite3",
         project_tmp / "candidate-artifacts",
         CorrectionStoreLimits(
             busy_timeout_ms=500,
+            handoff_max_attempts=3,
+            handoff_retry_backoff_seconds=0.05,
             max_transaction_records=3,
             max_recovery_jobs=20,
             retention_seconds=60,
@@ -206,6 +209,8 @@ def settings(
         max_gpu_workers=1,
         placement_fallback="primary_only",
         relative_count_method="unverified",
+        count_route="none",
+        editor_placed_count="qualified_route",
     )
 
 
@@ -451,7 +456,10 @@ async def test_candidate_editor_prompt_evidence_binds_the_sent_request(
         ({"support_timeout_seconds": 5.0}, "fit inside"),
         ({"max_editor_logical_calls": 2}, "cloud editor logical-call count 2 is not supported"),
         ({"max_editor_logical_calls": 0}, "positive integer"),
-        ({"max_safe_transport_attempts": 0}, "transport-attempt count"),
+        (
+            {"max_safe_transport_attempts": 0},
+            "transport-attempt count",
+        ),
         ({"retry_ambiguous_outcomes": True}, "cannot be retried"),
         ({"gpu_ids": (0, 0)}, "GPU identities"),
         ({"gpu_ids": (-1,)}, "GPU identities"),

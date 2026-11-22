@@ -23,9 +23,11 @@ from hypothesis import strategies as st
 from image_correction.generation_references import MERGED_VLM_UNAVAILABLE
 from image_correction.merged_concept_evidence import MergedConceptEvidence
 from image_correction.merged_vlm_contract import (
+    MergedReplyError,
     MergedVlmLimits,
     RetrievedConcept,
     build_merged_request,
+    parse_merged_reply,
     render_merged_request,
 )
 from image_correction.merged_vlm_references import ConceptBinding, build_merged_evidence
@@ -182,7 +184,7 @@ def test_stage_deadline_aborts_hanging_transport_and_releases_resources() -> Non
     assert not outcome.ledger_trusted and outcome.plan_requested
 
 
-@pytest.mark.parametrize("kind", sorted(MALFORMED_CODES))
+@pytest.mark.parametrize("kind", sorted(set(MALFORMED_CODES) - {"plan_unexpected"}))
 def test_malformed_replies_map_to_all_11_closed_parser_codes(kind: MalformedKind) -> None:
     transport = TransportDouble(default=MergedVlmDouble.malformed(GOLD, kind))
     # ``plan_unexpected`` is only malformed when no plan was asked for.
@@ -199,6 +201,28 @@ def test_malformed_replies_map_to_all_11_closed_parser_codes(kind: MalformedKind
     assert [item.outcome for item in outcome.attempts] == [PlannerAttemptOutcome.SCHEMA_FAILURE]
     # The received text is kept as evidence (digest-bound), never interpreted.
     assert len(outcome.call.replies) == 1
+
+
+def test_an_unexpected_plan_is_refused_by_the_explicit_without_plan_contract() -> None:
+    # Typed prompt syntax no longer gives the service a model-free trusted ledger.
+    # Exercise the without-plan parser directly with its explicit application contract.
+    rendered = render_merged_request(
+        build_merged_request(
+            tags(),
+            (CAT, HAT),
+            mode="generate",
+            target_family="flux2",
+            max_prompt_tokens=512,
+            plan_required=False,
+            limits=MergedVlmLimits(
+                max_concepts_per_call=8, description_max_characters=40, max_reason_characters=60
+            ),
+        )
+    )
+    content = MergedVlmDouble.malformed(GOLD, "plan_unexpected")(rendered)
+    with pytest.raises(MergedReplyError) as caught:
+        parse_merged_reply(content, rendered.request, max_response_bytes=65_536)
+    assert caught.value.code == "plan_unexpected"
 
 
 def test_partial_concept_reply_fails_closed_with_concept_missing_id() -> None:
@@ -274,7 +298,8 @@ def test_a_single_local_attempt_makes_one_call_and_no_retry() -> None:
 def test_stale_plan_from_failed_attempt_never_bleeds_into_retry_outcome() -> None:
     # Attempt 1: a valid reply whose plan is not trusted (phantom excerpt). Attempt 2: a defect.
     phantom = {
-        "requirements": [{"segment": 0, "excerpt": "blue dog", "kind": "entity"}],
+        "coverage_complete": True,
+        "requirements": [{"atomic": True, "segment": 0, "excerpt": "blue dog", "kind": "entity"}],
         "non_visual": [],
     }
     transport = TransportDouble(steps=[oracle(GOLD, plan=phantom), RuntimeError("socket closed")])
@@ -306,15 +331,14 @@ def test_plan_required_failure_causes_planner_incomplete_block() -> None:
     assert any(item.code == LEDGER_CODE for item in outcome.ledger.diagnostics)
 
 
-def test_structured_trusted_failure_preserves_plan_and_caps_references() -> None:
+def test_structured_prompt_outage_keeps_the_ledger_untrusted_and_caps_references() -> None:
     transport = TransportDouble(default=MergedVlmDouble.outage())
     service = service_for(transport, planning=fast_planning(), **FAST)
 
     outcome = run(service.run(step_for(TAG_PROMPT, original=tags(), concepts=[CAT, HAT])))
 
-    # The structured ledger was already trusted: the plan stands, only the verdicts are lost.
-    assert not outcome.plan_requested and outcome.ledger_trusted
-    assert outcome.ledger.status is LedgerStatus.COMPLETE
+    assert outcome.plan_requested and not outcome.ledger_trusted
+    assert outcome.ledger.status is not LedgerStatus.COMPLETE
     assert outcome.failure == "provider_failure" and outcome.reply is None
     evidence = _evidence(outcome, ["cat_c", "hat_c"], ledger_sha=outcome.ledger.sha256)
     assert evidence.status == "unavailable" and evidence.failure == "provider_failure"
@@ -331,10 +355,9 @@ def test_telemetry_keeps_planner_incomplete_and_merged_vlm_unavailable_distinct(
     )
 
     assert (required.plan_requested, required.ledger_trusted) == (True, False)
-    assert (shortcut.plan_requested, shortcut.ledger_trusted) == (False, True)
-    # The ledger of the first carries the merged diagnostic; the second keeps the structured one.
+    assert (shortcut.plan_requested, shortcut.ledger_trusted) == (True, False)
     assert any(item.code == LEDGER_CODE for item in required.ledger.diagnostics)
-    assert all(item.code != LEDGER_CODE for item in shortcut.ledger.diagnostics)
+    assert any(item.code == LEDGER_CODE for item in shortcut.ledger.diagnostics)
 
 
 def _evidence(
@@ -498,7 +521,6 @@ def _rendered(text: str = GEN_PROMPT, *, mode: Any = "generate", image: Any = No
         max_prompt_tokens=512,
         plan_required=False,
         limits=MergedVlmLimits(8, 600, 160),
-        max_atomic_excerpt_units=4,
         source_image=image,
     )
     return render_merged_request(request)

@@ -141,7 +141,7 @@ class StoredReviewProbe(CorrectionJobStore):
         return authorization
 
 
-def _stored_review_probe(support=None, *, frozen_references=None):
+def _stored_review_probe(support=None, *, frozen_references=None, resolved=None):
     support = support or _request()
     scope = {}
     for edit in support.reviewed_plan.plan.edits:
@@ -184,7 +184,7 @@ def _stored_review_probe(support=None, *, frozen_references=None):
     store.records["source"] = replace(store.records["source"], media_type="image/png")
     store.refresh_request_digest()
     registry = ReviewedExecutionRegistry(
-        store, config_sha256=support.reviewed_plan.provenance.config_sha256
+        store, config_sha256=support.reviewed_plan.provenance.config_sha256, resolved=resolved
     )
     authority = registry.resolve_review_bundle(
         "job-1",
@@ -305,8 +305,25 @@ def test_stored_review_legacy_version_never_resolves(ledger_version) -> None:
     store, registry, authorization, raw = _stored_review_probe()
     if ledger_version == "v1":
         raw["ledger"]["contract_version"] = "1"
-        raw["ledger"].pop("coverage_verdict")
-        raw["ledger"].pop("upgraded_from_version")
+        for key in (
+            "coverage_verdict",
+            "model_coverage_complete",
+            "upgraded_from_version",
+            "planner_payload_version",
+            "reviewed_proposal_sha256",
+            "clarification",
+            "unbound_text_items",
+            "folded_fragments",
+            "edit_job",
+            "language_fields",
+        ):
+            raw["ledger"].pop(key, None)
+        for item in raw["ledger"]["requirements"]:
+            for key in ("binding_evidence", "change_kind", "model_atomic"):
+                item.pop(key, None)
+        from image_correction.requirement_ledger import RequirementLedger
+
+        assert RequirementLedger.model_validate(raw["ledger"]).upgraded_from_version == "1"
     else:
         raw["ledger"]["upgraded_from_version"] = "1"
         raw["ledger"]["coverage_verdict"] = "needs_review"
@@ -412,11 +429,13 @@ def test_reference_scope_requires_every_edit_requirement_right() -> None:
 
 def test_registry_round_trip_binds_actor_route_config_and_review(project_tmp) -> None:
     store = CorrectionJobStore(
-        project_tmp.parents[2],
+        Path(__file__).resolve().parents[2],
         project_tmp / "authorization.sqlite3",
         project_tmp / "authorization-artifacts",
         CorrectionStoreLimits(
             busy_timeout_ms=500,
+            handoff_max_attempts=3,
+            handoff_retry_backoff_seconds=0.05,
             max_transaction_records=3,
             max_recovery_jobs=10,
             retention_seconds=60,

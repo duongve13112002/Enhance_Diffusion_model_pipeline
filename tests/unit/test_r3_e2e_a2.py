@@ -20,6 +20,7 @@ from test_r3_e2e_collector import (
 
 from scripts.r3_e2e import collect_references as c
 from scripts.r3_e2e import review_references as r
+from tests.support.reference_model import model_config, model_session
 
 
 def test_total_stored_cap_before_write(tmp_path: Path) -> None:
@@ -32,7 +33,7 @@ def test_total_stored_cap_before_write(tmp_path: Path) -> None:
     cfg = config().collector.model_copy(update={"max_total_bytes": 4000})
     # The API SHA1 of the fixture names these exact bytes, so the cap is the deciding check.
     client = ReplayClient(records=[commons(data=buffer.getvalue())], data=buffer.getvalue())
-    report = c.collect(tmp_path, cfg, prompts(), client)
+    report = c.collect(tmp_path, cfg, prompts(), client, rights_model=model_session())
     assert report["total_images"] == 0
     assert any(x["reason"] == "total_byte_cap_exceeded" for x in report["rejections"])
     assert not list((tmp_path / cfg.output_directory).glob("*/image.png"))
@@ -60,7 +61,13 @@ async def test_failed_review_is_resumable_without_synthetic_records(tmp_path: Pa
     client = ClaudeDouble(fail=True)
     with pytest.raises(ValueError, match="fixture_failure"):
         await r.review(
-            tmp_path, cfg, prompts(), claude_resolved(cfg), lambda _: client, lambda _: 2
+            tmp_path,
+            cfg,
+            prompts(),
+            claude_resolved(cfg),
+            lambda _: client,
+            lambda _: 2,
+            rights_model=model_session(),
         )
     assert r.read_records(tmp_path, cfg) == {}
     assert (
@@ -80,7 +87,9 @@ def test_incomplete_categories_do_not_fail_concept(tmp_path: Path) -> None:
 
     rows = prompts()
     rows[0]["reference_queries"] = ["bad", "good"]
-    report = c.collect(tmp_path, config().collector, rows, IncompleteReplay())
+    report = c.collect(
+        tmp_path, config().collector, rows, IncompleteReplay(), rights_model=model_session()
+    )
     assert report["concepts"][0]["status"] == "complete"
     assert any(x["reason"] == "incomplete_categories" for x in report["rejections"])
 
@@ -89,23 +98,36 @@ def test_incomplete_categories_do_not_fail_concept(tmp_path: Path) -> None:
 async def test_approved_asset_new_concept_no_redownload(tmp_path: Path) -> None:
     cfg, assets = reviewed_assets(tmp_path)
     await r.review(
-        tmp_path, cfg, prompts(), claude_resolved(cfg), lambda _: ClaudeDouble(), lambda _: 1
+        tmp_path,
+        cfg,
+        prompts(),
+        claude_resolved(cfg),
+        lambda _: ClaudeDouble(),
+        lambda _: 1,
+        rights_model=model_session(),
     )
-    r.promote(tmp_path, cfg)
+    r.promote(tmp_path, cfg, rights_model=model_session())
     rows = prompts()
     rows[0]["id"] = "new-concept"
     replay = ReplayClient(
         records=[commons(url="https://upload.wikimedia.org/wikipedia/commons/a/ab/0.png")]
     )
-    report = c.collect(tmp_path, cfg.collector, rows, replay, cfg.review.approved_directory)
+    report = c.collect(
+        tmp_path,
+        cfg.collector,
+        rows,
+        replay,
+        cfg.review.approved_directory,
+        rights_model=model_session(),
+    )
     assert report["concepts"][0]["status"] == "complete"
     assert replay.downloads == 0
     assert not list((tmp_path / cfg.collector.output_directory).glob("*/image.png"))
     assert len(assets) == report["total_images"] == 1
 
 
-def test_committed_licenses_exclude_pdm() -> None:
-    assert "PDM-1.0" not in config().collector.accepted_licenses
+def test_committed_collector_has_no_licence_allowlist() -> None:
+    assert "accepted_licenses" not in config().collector.model_dump()
 
 
 @pytest.mark.parametrize(
@@ -157,7 +179,7 @@ def test_normalized_bytes_not_download_bytes(tmp_path: Path) -> None:
         def get(self, url, *, image=False, source=None):
             return {"content-type": "image/jpeg"}, data
 
-    report = c.collect(tmp_path, cfg, prompts(), JpegReplay())
+    report = c.collect(tmp_path, cfg, prompts(), JpegReplay(), rights_model=model_session())
     assert report["total_images"] == 0
     assert c.storage_bytes(tmp_path, [tmp_path / cfg.output_directory]) <= cfg.max_total_bytes
 
@@ -170,7 +192,7 @@ def test_storage_includes_approved_and_existing_reports(tmp_path: Path) -> None:
     small = cfg.collector.model_copy(update={"max_total_bytes": stored - 1})
     replay = ReplayClient()
     with pytest.raises(ValueError, match="total_byte_cap"):
-        c.collect(tmp_path, small, prompts(), replay)
+        c.collect(tmp_path, small, prompts(), replay, rights_model=model_session())
     assert not replay.searches
 
 
@@ -194,9 +216,11 @@ def test_openverse_client_side_source_filter_and_unverified_query(monkeypatch):
     raw = openverse()
     raw["source"] = "flickr"
     with pytest.raises(ValueError, match="source"):
-        c.openverse_candidate(raw, config().collector)
+        c.openverse_candidate(raw, config().collector, rights_model=model_session())
     seen = []
-    client = c.OfficialClient(config().collector)
+    client = c.OfficialClient(
+        config().collector, transfer_chunk_bytes=model_config().asset_chunk_bytes
+    )
 
     def get(url, *, source=None):
         seen.append(url)
@@ -213,7 +237,7 @@ def test_commons_all_queries_before_openverse(tmp_path):
     rows = prompts()
     rows[0]["reference_queries"] = ["first", "second"]
     replay = ReplayClient(records=[])
-    c.collect(tmp_path, config().collector, rows, replay)
+    c.collect(tmp_path, config().collector, rows, replay, rights_model=model_session())
     assert [(s[0], s[1]) for s in replay.searches] == [
         ("wikimedia", "first"),
         ("wikimedia", "second"),
@@ -226,13 +250,26 @@ def test_commons_all_queries_before_openverse(tmp_path):
 async def test_approved_pixel_alias_not_stored_twice(tmp_path):
     cfg, assets = reviewed_assets(tmp_path)
     await r.review(
-        tmp_path, cfg, prompts(), claude_resolved(cfg), lambda _: ClaudeDouble(), lambda _: 1
+        tmp_path,
+        cfg,
+        prompts(),
+        claude_resolved(cfg),
+        lambda _: ClaudeDouble(),
+        lambda _: 1,
+        rights_model=model_session(),
     )
-    r.promote(tmp_path, cfg)
+    r.promote(tmp_path, cfg, rights_model=model_session())
     rows = prompts()
     rows[0]["id"] = "other-concept"
     replay = ReplayClient()  # Different URL, same decoded pixels.
-    report = c.collect(tmp_path, cfg.collector, rows, replay, cfg.review.approved_directory)
+    report = c.collect(
+        tmp_path,
+        cfg.collector,
+        rows,
+        replay,
+        cfg.review.approved_directory,
+        rights_model=model_session(),
+    )
     assert replay.downloads == 1
     assert report["total_images"] == 1
     assert not list((tmp_path / cfg.collector.output_directory).glob("*/image.png"))
@@ -245,25 +282,24 @@ async def test_approved_pixel_alias_not_stored_twice(tmp_path):
     assert report["concepts"][0]["approved_cache_matches"][0]["requires_concept_review"] is True
 
 
-def test_pdm_rejected_in_schema_and_both_sources():
+def test_obsolete_allowlist_refuses_but_source_legal_metadata_is_not_a_gate():
     from test_r3_e2e_collector import openverse
 
     from scripts.r3_e2e.tool_config import EvaluationConfig
 
     raw = config().model_dump()
-    raw["collector"]["accepted_licenses"].append("PDM-1.0")
+    raw["collector"]["accepted_licenses"] = ["PDM-1.0"]
     with pytest.raises(ValueError):
         EvaluationConfig.model_validate(raw)
-    with pytest.raises(ValueError):
-        c.license_identity("PDM-1.0", "https://creativecommons.org/publicdomain/mark/1.0/")
     raw = openverse()
     raw.update(
         license="pdm",
         license_version="1.0",
         license_url="https://creativecommons.org/publicdomain/mark/1.0/",
     )
-    with pytest.raises(ValueError):
-        c.openverse_candidate(raw, config().collector)
+    assert c.openverse_candidate(
+        raw, config().collector, rights_model=model_session()
+    ).policy_assessment.output.policy_allowed
 
 
 def test_stratified_sample_full_pool_deterministic(tmp_path):
@@ -298,7 +334,15 @@ async def test_sample_is_not_replenished_on_resume(tmp_path):
         update={"review": cfg.review.model_copy(update={"sample_size": 1, "max_claude_calls": 1})}
     )
     client = ClaudeDouble()
-    await r.review(tmp_path, cfg, prompts(), claude_resolved(cfg), lambda _: client, lambda _: 1)
+    await r.review(
+        tmp_path,
+        cfg,
+        prompts(),
+        claude_resolved(cfg),
+        lambda _: client,
+        lambda _: 1,
+        rights_model=model_session(),
+    )
     assert len(r.read_records(tmp_path, cfg)) == 1
     assert len(r.needs_user_manifest(tmp_path, cfg, assets, r.read_records(tmp_path, cfg))) == 1
     await r.review(
@@ -308,6 +352,7 @@ async def test_sample_is_not_replenished_on_resume(tmp_path):
         claude_resolved(cfg),
         lambda _: pytest.fail("new sample"),
         lambda _: 1,
+        rights_model=model_session(),
     )
     assert client.calls == 1
     selected = json.loads((tmp_path / cfg.review.selection_file).read_text(encoding="utf-8"))
@@ -321,6 +366,7 @@ async def test_sample_is_not_replenished_on_resume(tmp_path):
             claude_resolved(cfg),
             lambda _: pytest.fail("client"),
             lambda _: 1,
+            rights_model=model_session(),
         )
 
 
@@ -336,11 +382,25 @@ async def test_partial_failure_only_records_evaluated_images(tmp_path):
 
     with pytest.raises(ValueError, match="second_batch"):
         await r.review(
-            tmp_path, cfg, prompts(), claude_resolved(cfg), lambda _: PartialDouble(), lambda _: 2
+            tmp_path,
+            cfg,
+            prompts(),
+            claude_resolved(cfg),
+            lambda _: PartialDouble(),
+            lambda _: 2,
+            rights_model=model_session(),
         )
     assert len(r.read_records(tmp_path, cfg)) == 1
     client = ClaudeDouble()
-    await r.review(tmp_path, cfg, prompts(), claude_resolved(cfg), lambda _: client, lambda _: 1)
+    await r.review(
+        tmp_path,
+        cfg,
+        prompts(),
+        claude_resolved(cfg),
+        lambda _: client,
+        lambda _: 1,
+        rights_model=model_session(),
+    )
     assert client.calls == 1 and len(r.read_records(tmp_path, cfg)) == len(assets)
 
 
@@ -353,7 +413,13 @@ async def test_review_profile_budget_ceiling_refusal(tmp_path, setting, value):
     setattr(resolved.settings.claude.ledger, setting, value)
     with pytest.raises(ValueError, match="profile"):
         await r.review(
-            tmp_path, cfg, prompts(), resolved, lambda _: pytest.fail("client"), lambda _: 1
+            tmp_path,
+            cfg,
+            prompts(),
+            resolved,
+            lambda _: pytest.fail("client"),
+            lambda _: 1,
+            rights_model=model_session(),
         )
 
 
@@ -374,7 +440,13 @@ async def test_review_profile_budget_ceiling_follows_the_config(tmp_path, settin
     raised = cfg.model_copy(update={"review": cfg.review.model_copy(update={key: 61})})
     with pytest.raises(pytest.fail.Exception):
         await r.review(
-            tmp_path, raised, prompts(), resolved, lambda _: pytest.fail("client"), lambda _: 1
+            tmp_path,
+            raised,
+            prompts(),
+            resolved,
+            lambda _: pytest.fail("client"),
+            lambda _: 1,
+            rights_model=model_session(),
         )
 
 
@@ -529,6 +601,7 @@ async def test_review_network_opt_in_before_client(tmp_path):
             claude_resolved(cfg),
             lambda _: pytest.fail("client"),
             lambda _: 1,
+            rights_model=model_session(),
         )
 
 
@@ -538,16 +611,29 @@ async def test_preexisting_approved_quarantine_duplicate_refuses(tmp_path):
 
     cfg, assets = reviewed_assets(tmp_path)
     await r.review(
-        tmp_path, cfg, prompts(), claude_resolved(cfg), lambda _: ClaudeDouble(), lambda _: 1
+        tmp_path,
+        cfg,
+        prompts(),
+        claude_resolved(cfg),
+        lambda _: ClaudeDouble(),
+        lambda _: 1,
+        rights_model=model_session(),
     )
-    r.promote(tmp_path, cfg)
+    r.promote(tmp_path, cfg, rights_model=model_session())
     digest = next(iter(assets))
     shutil.copytree(
         tmp_path / cfg.review.approved_directory / digest,
         tmp_path / cfg.review.quarantine_directory / digest,
     )
     with pytest.raises(ValueError, match="duplicate_quarantined"):
-        c.collect(tmp_path, cfg.collector, prompts(), ReplayClient(), cfg.review.approved_directory)
+        c.collect(
+            tmp_path,
+            cfg.collector,
+            prompts(),
+            ReplayClient(),
+            cfg.review.approved_directory,
+            rights_model=model_session(),
+        )
 
 
 @pytest.mark.parametrize("cancel", [False, True])
@@ -578,7 +664,13 @@ async def test_review_preserves_original_failure_when_export_fails(tmp_path, mon
     client = FailingDouble()
     with pytest.raises(type(original)) as caught:
         await r.review(
-            tmp_path, cfg, prompts(), claude_resolved(cfg), lambda _: client, lambda _: 1
+            tmp_path,
+            cfg,
+            prompts(),
+            claude_resolved(cfg),
+            lambda _: client,
+            lambda _: 1,
+            rights_model=model_session(),
         )
     assert caught.value is original
     assert "review_outputs_not_persisted" in original.__notes__

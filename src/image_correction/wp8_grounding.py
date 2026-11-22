@@ -7,12 +7,12 @@ model, enables ``approved_scope``, dispatches an editor or writes a receipt.
 
 The branch is selected by ``WP8Settings.c2.disposition``:
 
-- ``blocked``: no V08 evidence is expected. The gate is ``not_passed`` with
+- ``blocked``: no placement evidence is expected. The gate is ``not_passed`` with
   ``c2_blocked_no_continuation`` and C02/C05 keep their actual review/unsupported stops.
-- ``accepted`` (``PLACEMENT_REFINE_V08``): every placement case needs an actual V08
+- ``accepted`` (``PLACEMENT_REFINE_V09``): every placement case needs an actual
   proposal, measured before any editor dispatch, plus the pre-registered annotation and
   an independent visual verdict. Under ``review_required`` F4 may retain a non-executable
-  V08 proposal, but ``placement_not_permitted`` still records the absence of exact
+  proposal, but ``placement_not_permitted`` still records the absence of exact
   human acceptance. A pending proposal never makes this gate pass.
 
 Even a passed gate never enables ``approved_scope`` here: dev continuation is a separate
@@ -58,11 +58,10 @@ from image_correction.wp8_contracts import (
 ANNOTATION_SCHEMA = "r2-wp8-grounding-annotation-v1"
 VISUAL_REVIEW_SCHEMA = "r2-wp8-grounding-visual-v1"
 # Artifact-bound identity of the accepted C2 placement contract.
-ACCEPTED_PLACEMENT_REVISION = "PLACEMENT_REFINE_V08"
-# Protocol-bound copy of observation_audit.PlacementCode at PLACEMENT_REFINE_V08, including
-# the N1 code ``placement_modifier_uncertified`` (decision 137), which N1 added without a
-# revision bump. A test on the merged C2 code asserts equality. An unknown ``placement_``
-# code is protocol drift and fails closed instead of being ignored.
+ACCEPTED_PLACEMENT_REVISION = "PLACEMENT_REFINE_V09"
+# Protocol-bound copy of observation_audit.PlacementCode at PLACEMENT_REFINE_V09. A test on the
+# merged C2 code asserts equality. An unknown ``placement_`` code is protocol drift and fails
+# closed instead of being ignored.
 PLACEMENT_WIRE_CODES: tuple[str, ...] = (
     "placement_not_configured",
     "placement_not_permitted",
@@ -74,7 +73,6 @@ PLACEMENT_WIRE_CODES: tuple[str, ...] = (
     "placement_target_unbound",
     "placement_target_ambiguous",
     "placement_count_unestablished",
-    "placement_modifier_uncertified",
     "placement_relation_unestablished",
     "placement_relation_unsupported",
     "placement_response_invalid",
@@ -82,7 +80,6 @@ PLACEMENT_WIRE_CODES: tuple[str, ...] = (
     "placement_box_invalid",
     "placement_keep_evidence_missing",
     "placement_count_inconsistent",
-    "placement_count_beyond_grammar",
     "placement_reply_bounds",
     "placement_conflicts_with_negation",
     "placement_size_out_of_bounds",
@@ -103,7 +100,7 @@ PLACEMENT_NOT_PERMITTED = "placement_not_permitted"
 # covered area still counts toward occlusion.
 ANCHOR_RELATIONS = frozenset({"on", "in"})
 # Protocol-bound reason codes of this gate.
-NO_V08_PROPOSAL = "no_v08_proposal"
+NO_PLACEMENT_PROPOSAL = "no_placement_proposal"
 ANNOTATION_MISSING = "grounding_annotation_missing"
 VISUAL_REVIEW_MISSING = "grounding_visual_review_missing"
 ASSESSMENT_FAILED = "grounding_assessment_failed"
@@ -294,10 +291,10 @@ class GroundingAnnotation(_Strict):
 
 
 class PlacementProposal(_Strict):
-    """One V08 placement proposal for a case, as the accepted C2 code reported it."""
+    """One placement proposal for a case, as the accepted C2 code reported it."""
 
     case_id: RegistryId
-    revision: Literal["PLACEMENT_REFINE_V08"]
+    revision: Literal["PLACEMENT_REFINE_V09"]
     relation: PlacementRelation | None
     host_box: BoxField | None
     instance_boxes: Annotated[
@@ -504,7 +501,7 @@ def placement_codes_from_evidence(data: bytes, *, max_bytes: int) -> tuple[str, 
     """The ordered placement reason codes of one planning job's gate evidence.
 
     The evidence is the durable ``planning_evidence`` artifact (a PreEditorOutcome).
-    Only ``reason_codes`` is read; any ``placement_`` code outside the V08 vocabulary is
+    Only ``reason_codes`` is read; any ``placement_`` code outside the V09 vocabulary is
     refused as protocol drift.
     """
 
@@ -559,16 +556,16 @@ def _case_record(case: CaseGrounding, *, accepted: bool) -> tuple[dict[str, obje
     if not accepted:
         return {**base, "status": "not_assessed"}, C2_BLOCKED_REASON
     if case.proposal is None:
-        # Review-required placement under accepted C2 makes no V08 call: reachability
+        # Review-required placement under accepted C2 makes no placement call: reachability
         # failure, recorded with the actual codes, never a pass.
         reason = (
             PLACEMENT_NOT_PERMITTED
             if PLACEMENT_NOT_PERMITTED in case.placement_codes
-            else NO_V08_PROPOSAL
+            else NO_PLACEMENT_PROPOSAL
         )
         return {**base, "status": "unreachable"}, reason
     if case.proposal.case_id != case.case_id:
-        raise GroundingError("a V08 proposal names another case")
+        raise GroundingError("a placement proposal names another case")
     if case.annotation is None:
         return {**base, "status": "failed"}, ANNOTATION_MISSING
     if case.annotation.case_id != case.case_id:
@@ -662,7 +659,7 @@ __all__ = [
     "ASSESSMENT_FAILED",
     "CONTINUATION_SEPARATE_FREEZE",
     "MAX_GROUNDING_INPUT_BYTES",
-    "NO_V08_PROPOSAL",
+    "NO_PLACEMENT_PROPOSAL",
     "PLACEMENT_NOT_PERMITTED",
     "PLACEMENT_WIRE_CODES",
     "VISUAL_REVIEW_MISSING",

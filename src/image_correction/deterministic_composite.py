@@ -35,18 +35,12 @@ COMPOSITE_VERIFICATION_SCHEMA: Literal["decoded_composite_verification_v1"] = (
 )
 # Bounded validation limit of zlib/PNG compression levels (protocol-bound).
 MAX_PNG_COMPRESS_LEVEL = 9
-# Floor of a route's longest sent side (R2 WP12-A2 decision 35). The feather and dilation
-# widths have no ceiling: every pass is costed against ``max_feather_pixel_passes``.
-MIN_ROUTE_RESOLUTION = 64
 # Resampling filters (R2 WP12-A2 decision 35; Pillow 12.3.0, N039). The route's
 # ``restore_resample`` (R3-EXPLICIT-CONFIG, decision 314) names the filter that restores a
 # downscaled candidate: the allowlist is the Pillow ``Resampling`` members that interpolate
 # without a mode-specific caveat (protocol-bound names); profiles state ``bicubic``, the
-# decision 35 value. The downscale of the sent source stays bicubic because the sent-source
-# digest binds it; masks use nearest so they stay binary.
+# decision 35 value. Masks use nearest so they stay binary.
 RestoreResample = Literal["bilinear", "bicubic", "lanczos"]
-# Protocol-bound: the sent-source digest binds the downscale filter (decision 35).
-SENT_SOURCE_RESAMPLE: RestoreResample = "bicubic"
 RESTORE_RESAMPLE_FILTERS: dict[str, Image.Resampling] = {
     "bilinear": Image.Resampling.BILINEAR,
     "bicubic": Image.Resampling.BICUBIC,
@@ -109,12 +103,13 @@ class PreservationStrategy:
     # R3-EXPLICIT-CONFIG: the filter that restores a downscaled candidate; null for
     # ``native_only``, required for ``deterministic_composite`` (no source default).
     restore_resample: RestoreResample | None
+    source_resample: RestoreResample | None
     # R2 WP12-A2 decision 30: square (chessboard) dilation of the reviewed support mask
     # for both the editor mask and the composite; the band is edit-permitted only here.
-    mask_dilation_px: int = 0
+    mask_dilation_px: int
     # R2 WP12-A2 decision 35: the longest side sent to the editor; None sends the source
     # size. The candidate is resized back and composited inside the mask only.
-    max_resolution: int | None = None
+    max_resolution: int | None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, PreservationStrategyName):
@@ -129,7 +124,7 @@ class PreservationStrategy:
         if type(self.mask_dilation_px) is not int or self.mask_dilation_px < 0:
             raise ValueError("composite mask dilation is out of bounds")
         if self.max_resolution is not None and (
-            type(self.max_resolution) is not int or self.max_resolution < MIN_ROUTE_RESOLUTION
+            type(self.max_resolution) is not int or self.max_resolution < 1
         ):
             raise ValueError("route max resolution is out of bounds")
         if self.name is PreservationStrategyName.NATIVE_ONLY:
@@ -137,6 +132,7 @@ class PreservationStrategy:
                 any(value is not None for value in values)
                 or self.candidate_color_metadata is not None
                 or self.restore_resample is not None
+                or self.source_resample is not None
                 or self.mask_dilation_px
                 or self.max_resolution is not None
             ):
@@ -148,6 +144,8 @@ class PreservationStrategy:
             raise ValueError("deterministic composite requires a candidate colour declaration")
         if self.restore_resample not in RESTORE_RESAMPLE_FILTERS:
             raise ValueError("deterministic composite requires a restore resample filter")
+        if self.source_resample not in RESTORE_RESAMPLE_FILTERS:
+            raise ValueError("deterministic composite requires a source resample filter")
         assert self.inner_feather_px is not None
         assert self.png_compress_level is not None
         assert self.max_final_bytes is not None
@@ -176,6 +174,9 @@ NATIVE_ONLY_PRESERVATION = PreservationStrategy(
     max_feather_pixel_passes=None,
     candidate_color_metadata=None,
     restore_resample=None,
+    source_resample=None,
+    mask_dilation_px=0,
+    max_resolution=None,
 )
 
 
@@ -722,16 +723,25 @@ class CompositeResize:
     size_multiple: int
     max_resolution: int
     sent_source_sha256: str
+    source_resample: RestoreResample
 
 
-def downscaled_png(image: CanonicalImage, size: tuple[int, int], compress_level: int) -> bytes:
-    """Bicubic downscale of opaque pixels, encoded with the image's own colour metadata.
+def downscaled_png(
+    image: CanonicalImage,
+    size: tuple[int, int],
+    compress_level: int,
+    *,
+    source_resample: RestoreResample,
+) -> bytes:
+    """Configured downscale of opaque pixels with the image's own colour metadata.
 
     Deterministic for one Pillow build, so re-verification re-derives the exact sent
     source bytes from the reviewed source and binds the raw candidate to them.
     """
 
-    resized = resize_rgb(image.rgba, size, SENT_SOURCE_RESAMPLE)
+    if source_resample not in RESTORE_RESAMPLE_FILTERS:
+        raise ValueError("source resample filter is invalid")
+    resized = resize_rgb(image.rgba, size, source_resample)
     if image.decoded_mode == "RGBA":
         resized = resized.convert("RGBA")
     return encode_color_png(resized, image.color, compress_level)
@@ -744,6 +754,7 @@ def _restored_candidate(
     max_resolution: int | None,
     compress_level: int,
     restore_resample: RestoreResample | None,
+    source_resample: RestoreResample | None,
 ) -> tuple[CanonicalImage, str | None]:
     """Return the candidate on the source canvas, resized back when it was downscaled.
 
@@ -761,9 +772,12 @@ def _restored_candidate(
     expected = sent_geometry(*source.size, resize.max_resolution, resize.size_multiple)
     if (
         max_resolution != resize.max_resolution
+        or source_resample != resize.source_resample
         or expected != (resize.sent_width, resize.sent_height)
         or expected == source.size
-        or hashlib.sha256(downscaled_png(source, expected, compress_level)).hexdigest()
+        or hashlib.sha256(
+            downscaled_png(source, expected, compress_level, source_resample=resize.source_resample)
+        ).hexdigest()
         != resize.sent_source_sha256
     ):
         raise CompositeRefusalError(CompositeCode.VERIFICATION_FAILED)
@@ -929,11 +943,13 @@ class CompositeProvenance(BaseModel):
     sent_height: StrictInt | None = Field(default=None, gt=0)
     sent_scale_x: StrictFloat | None = Field(default=None, gt=0, lt=1)
     sent_scale_y: StrictFloat | None = Field(default=None, gt=0, lt=1)
-    max_resolution: StrictInt | None = Field(default=None, ge=MIN_ROUTE_RESOLUTION)
+    max_resolution: StrictInt | None = Field(default=None, ge=1)
     size_multiple: StrictInt | None = Field(default=None, ge=1)
     sent_source_sha256: Sha256Digest | None = None
     restored_candidate_sha256: Sha256Digest | None = None
     restore_resample: RestoreResample | None = None
+    # Required configuration binding, including when the source already fits.
+    source_resample: RestoreResample
     inner_feather_px: StrictInt = Field(ge=0)
     png_compress_level: StrictInt = Field(ge=0, le=MAX_PNG_COMPRESS_LEVEL)
     support_pixels: StrictInt = Field(ge=0)
@@ -1162,6 +1178,7 @@ def deterministic_composite(
     assert strategy.png_compress_level is not None
     assert strategy.max_final_bytes is not None
     assert strategy.max_image_pixels is not None
+    assert strategy.source_resample is not None
     expected = (
         inputs.expected_source_sha256,
         inputs.expected_raw_candidate_sha256,
@@ -1198,6 +1215,7 @@ def deterministic_composite(
         strategy.max_resolution,
         strategy.png_compress_level,
         strategy.restore_resample,
+        strategy.source_resample,
     )
     interpretation = candidate_color_interpretation(source.color, candidate.color)
     if interpretation is None:
@@ -1274,6 +1292,7 @@ def deterministic_composite(
         sent_source_sha256=None if resize is None else resize.sent_source_sha256,
         restored_candidate_sha256=restored_sha256,
         restore_resample=None if resize is None else strategy.restore_resample,
+        source_resample=strategy.source_resample,
         inner_feather_px=strategy.inner_feather_px,
         png_compress_level=strategy.png_compress_level,
         support_pixels=measurements.support_pixels,
@@ -1314,6 +1333,7 @@ def _resize_from_provenance(provenance: CompositeProvenance) -> CompositeResize 
         size_multiple=provenance.size_multiple,
         max_resolution=provenance.max_resolution,
         sent_source_sha256=provenance.sent_source_sha256,
+        source_resample=provenance.source_resample,
     )
 
 
@@ -1363,6 +1383,7 @@ def verify_composite_outcome(
         provenance.max_resolution,
         provenance.png_compress_level,
         provenance.restore_resample,
+        provenance.source_resample,
     )
     final = canonical_rgba8(outcome.final_png, max_image_pixels=max_image_pixels, role="final")
     interpretation = candidate_color_interpretation(source.color, candidate.color)
@@ -1409,10 +1430,8 @@ __all__ = [
     "COMPOSITE_PRECALL_REFUSALS",
     "COMPOSITE_PROVENANCE_SCHEMA",
     "MAX_PNG_COMPRESS_LEVEL",
-    "MIN_ROUTE_RESOLUTION",
     "NATIVE_ONLY_PRESERVATION",
     "RESTORE_RESAMPLE_FILTERS",
-    "SENT_SOURCE_RESAMPLE",
     "CandidateColorInterpretation",
     "CandidateColorMetadata",
     "CanonicalImage",

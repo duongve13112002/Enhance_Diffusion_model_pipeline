@@ -103,8 +103,8 @@ from image_correction.gemini_smoke import (
     _write_new_json,
 )
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, JsonDepthError, loads_bounded
-from image_correction.language_tables import language_data_bindings
-from image_correction.paths import resolve_project_path
+from image_correction.paths import resolve_project_path, resolve_project_root
+from image_correction.qualification_settings import qualification_from_runtime
 from image_correction.reference_prompt_compiler import compile_gemini_instruction
 from image_correction.references import ReferenceRole
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
@@ -147,10 +147,6 @@ _MIN_COLOR_SEPARATION = min(
     for b in (*VETTED_PALETTE, _GRAY)[i + 1 :]
 )
 MAX_COLOR_DISTANCE = _MIN_COLOR_SEPARATION / 2
-# Safety-bound acceptance floor. Half the smallest normalized fixture colour separation
-# (the same factor as the tolerance cap) is a conservative fixture-scaled floor on the
-# expected-minus-counterfactual pixel fraction. It is not derived from pixel statistics.
-MIN_AB_MARGIN = _MIN_COLOR_SEPARATION / 2
 # Safety-bound accounting namespace: cannot follow a CLI or profile ledger switch.
 _BINDING_DIRECTORY = ".tmp/gemini-reference-evidence-v2"
 # Safety-bound separate, non-renewable experiment accounting; never resets D2 witnesses.
@@ -182,6 +178,7 @@ _HOST_CHECK_DISTANCE = 0.08
 
 # Exact project-import closure of this entry point, independently tested.
 IMPLEMENTATION_FILES = (
+    "qualification_settings.py",
     "flux2_image_backend.py",
     "flux2_operations.py",
     "owned_service_diagnostics.py",
@@ -201,10 +198,9 @@ IMPLEMENTATION_FILES = (
     "automatic_add_review_page.py",
     "add_counts.py",
     # R3-COUNT-FIX: the verifier count observation and comparison.
-    "count_claims.py",
-    "count_numerals.py",
-    "language_tables.py",
     "count_observation.py",
+    # G2d: the checked count readings the edit path carries in its evidence.
+    "count_reading_carrier.py",
     # R3-COUNT-REMOVE: the automatic REMOVE-k selection task and binding (decision 295 F2).
     "count_removal.py",
     # R3-METHOD-METRICS: the relative COUNT SAM source count and cross-check (decision 304).
@@ -221,9 +217,6 @@ IMPLEMENTATION_FILES = (
     "ocr_identity.py",
     "ocr_settings.py",
     "ocr_worker_wire.py",
-    # R3-NAME-IDENTITY: the keyword gate and auto-bundle client key numeral names.
-    "knowledge_name_match.py",
-    "number_words.py",
     "method_comparison.py",
     "verifier_switch.py",
     "automatic_placement.py",
@@ -236,7 +229,6 @@ IMPLEMENTATION_FILES = (
     # R3-ALWAYS-IMAGE B4a/B4b and the concept/merged-VLM modules the import closure reaches.
     "concept_decision.py",
     "concept_mentions.py",
-    "generation_index_heads.py",
     "generation_keyword_gate.py",
     "generation_references.py",
     "merged_concept_evidence.py",
@@ -268,8 +260,6 @@ IMPLEMENTATION_FILES = (
     "concept_window_stage.py",
     "diacritics_restoration.py",
     "diacritics_restorer_backend.py",
-    "merged_concept_source.py",
-    "negation_checks.py",
     "pool_member_resources.py",
     "qwen_reranker_artifacts.py",
     "qwen_reranker_backend.py",
@@ -285,7 +275,7 @@ IMPLEMENTATION_FILES = (
     "auto_reference_evidence.py",
     "auto_reference_execution.py",
     "auto_reference_keywords.py",
-    "auto_reference_negation.py",
+    "polarity_authority.py",
     "auto_reference_negation_judge.py",
     "auto_reference_safety.py",
     "auto_reference_stage.py",
@@ -377,7 +367,6 @@ IMPLEMENTATION_FILES = (
     "call_limits.py",
     "language_tag.py",
     "licence_provenance.py",
-    "likeness_block.py",
     "method_registry.py",
     "images_edit_endpoint.py",
     "images_edit_served_evidence.py",
@@ -395,6 +384,7 @@ IMPLEMENTATION_FILES = (
     "knowledge_text_projection.py",
     "sqlite_driver.py",
     "knowledge_unicode.py",
+    "unicode_folding.py",
     "linux_process_ownership.py",
     "llama_build.py",
     "local_editor.py",
@@ -451,6 +441,10 @@ IMPLEMENTATION_FILES = (
     "reference_retrieval.py",
     "references.py",
     "reply_failure_evidence.py",
+    "fold_order_check.py",
+    "fold_order_types.py",
+    "image_references.py",
+    "language_fields.py",
     "requirement_ledger.py",
     "requirement_planner.py",
     "requirement_reconciliation.py",
@@ -557,6 +551,9 @@ IMPLEMENTATION_FILES = (
     "auto_reference_judge_receipt.py",
     "capture_directory_guard.py",
     "reference_judge_providers.py",
+    "reader_judges.py",
+    "model_text_contract.py",
+    "model_text_reader.py",
     # Decision 555 (1B): the provider-neutral reference verifier, memory confirmers, concept call.
     "claude_reference_verifier.py",
     "concept_provider_clients.py",
@@ -702,15 +699,15 @@ def _codec_drift_note(recorded: ImageCodecIdentity) -> str:
 
 
 class GeminiReferenceOptions(_StrictModel):
-    """Explicit, recorded CLI choices; defaults live in the CLI parser."""
+    """Required, recorded run-plan choices; no inference or acceptance defaults."""
 
-    experiment: Literal["diagonal-two"] | None = None
+    experiment: Literal["diagonal-two"] | None
     max_calls: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     allow_cloud: StrictBool
     output_directory: str = Field(min_length=1, max_length=512)
     color_distance: StrictFloat = Field(gt=0.0, le=MAX_COLOR_DISTANCE)
-    minimum_fraction: StrictFloat = Field(gt=0.5, le=1.0)
-    minimum_ab_margin: StrictFloat = Field(ge=MIN_AB_MARGIN, le=1.0)
+    minimum_fraction: StrictFloat = Field(gt=0.0, le=1.0)
+    minimum_ab_margin: StrictFloat = Field(gt=0.0, le=1.0)
     diagnostic_only: StrictBool
     diagnostics: tuple[tuple[Literal["baseline", "slot-1", "slot-2", "slot-3", "slot-4"], str], ...]
 
@@ -734,6 +731,38 @@ class GeminiReferenceOptions(_StrictModel):
         if any(not reason.strip() or len(reason) > 512 for _, reason in self.diagnostics):
             raise ValueError("every diagnostic requires a bounded recorded reason")
         return self
+
+
+def load_reference_run_plan(project_root: str | Path, value: str | Path) -> GeminiReferenceOptions:
+    """Read one bounded project-local plan; missing/duplicate/invalid choices refuse."""
+
+    root = resolve_project_root(project_root)
+    path = resolve_project_path(root, value, approved_directories={"configs"}, require_exists=True)
+    with path.open("rb") as stream:
+        raw = read_at_most(stream, _MAX_REPORT_BYTES + 1)
+    if len(raw) > _MAX_REPORT_BYTES:
+        raise GeminiReferenceError("reference run plan exceeds the artifact parser bound")
+    return GeminiReferenceOptions.model_validate(
+        loads_bounded(
+            raw,
+            object_pairs_hook=_unique_object,
+            parse_constant=_reject_constant,
+            max_depth=MAX_STORED_JSON_DEPTH,
+        )
+    )
+
+
+def _require_options_policy(
+    resolved: ResolvedRuntimeSettings, options: GeminiReferenceOptions
+) -> None:
+    """A report cannot choose acceptance criteria below the authoritative profile's floors."""
+
+    policy = qualification_from_runtime(resolved).fixture_plan
+    if (
+        options.minimum_fraction <= policy.minimum_fraction_floor
+        or options.minimum_ab_margin < policy.minimum_ab_margin_floor
+    ):
+        raise GeminiReferenceError("reference acceptance choices are below the configured floors")
 
 
 def _slot_of(case: str) -> int | None:
@@ -1388,7 +1417,6 @@ def _implementation_hash() -> str:
                 name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
                 for name in IMPLEMENTATION_FILES
             },
-            **language_data_bindings(IMPLEMENTATION_FILES),
         }
     )
 
@@ -1800,6 +1828,7 @@ async def run_reference_qualification(
     options = GeminiReferenceOptions.model_validate(options.model_dump(mode="python"))
     if not options.allow_cloud:
         raise GeminiReferenceError("reference qualification requires --allow-cloud")
+    _require_options_policy(resolved, options)
     settings = gemini_adapter_settings_from_runtime(resolved)
     required_count = len(_DIAGONAL_QUADRANTS) if options.experiment else SLOT_COUNT
     if settings.max_reference_images < required_count or settings.max_safe_transport_attempts != 1:
@@ -1831,6 +1860,7 @@ async def _run_reference_qualification(
     options = GeminiReferenceOptions.model_validate(options.model_dump(mode="python"))
     if not options.allow_cloud:
         raise GeminiReferenceError("reference qualification requires --allow-cloud")
+    _require_options_policy(resolved, options)
     if options.max_calls > _reference_limit(resolved):
         raise GeminiReferenceError("reference call options exceed the configured ceiling")
     paths = resolved.project_paths
@@ -2316,6 +2346,7 @@ def load_gemini_reference_evidence(
         )
     except (ValueError, TypeError) as error:
         raise GeminiReferenceError("Gemini reference report schema is invalid") from error
+    _require_options_policy(resolved, report.options)
     planner = resolved.settings.requirement_planner
     if planner is None:
         raise GeminiReferenceError("SQLite ledger policy is unavailable")
@@ -2516,15 +2547,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
     )
     parser.add_argument("--config")
+    parser.add_argument(
+        "--run-plan", help="Required project-local JSON options for a qualification run"
+    )
     parser.add_argument("--project-root", default=".")
     parser.add_argument("--output")
     parser.add_argument("--provision-ledger", action="store_true")
     parser.add_argument("--experiment", choices=("diagonal-two",))
     parser.add_argument("--max-calls", type=int)
     parser.add_argument("--allow-cloud", action="store_true")
-    parser.add_argument("--color-distance", type=float, default=0.08)
-    parser.add_argument("--minimum-fraction", type=float, default=0.6)
-    parser.add_argument("--minimum-ab-margin", type=float, default=0.4)
+    parser.add_argument("--color-distance", type=float)
+    parser.add_argument("--minimum-fraction", type=float)
+    parser.add_argument("--minimum-ab-margin", type=float)
     parser.add_argument(
         "--diagnostic-only",
         action="store_true",
@@ -2533,9 +2567,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "ledger; never mints capability"
         ),
     )
-    parser.add_argument(
-        "--diagnostic", nargs=2, action="append", default=[], metavar=("CASE", "REASON")
-    )
+    parser.add_argument("--diagnostic", nargs=2, action="append", metavar=("CASE", "REASON"))
     args = parser.parse_args(raw_arguments)
     if args.host_check:
         if raw_arguments != ["--host-check"]:
@@ -2547,7 +2579,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--config is required unless --host-check is given")
     try:
         if args.provision_ledger:
-            if args.allow_cloud or args.output or args.diagnostic or args.diagnostic_only:
+            if (
+                args.allow_cloud
+                or args.output
+                or args.diagnostic
+                or args.diagnostic_only
+                or args.run_plan
+                or args.max_calls is not None
+                or args.color_distance is not None
+                or args.minimum_fraction is not None
+                or args.minimum_ab_margin is not None
+            ):
                 raise GeminiReferenceError("provisioning is a separate no-cloud step")
             instance = provision_reference_ledger(
                 load_runtime_settings(args.config, args.project_root), experiment=args.experiment
@@ -2559,25 +2601,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if not args.allow_cloud:
             raise GeminiReferenceError("reference qualification requires --allow-cloud")
-        options = GeminiReferenceOptions(
-            experiment=args.experiment,
-            max_calls=(
-                args.max_calls
-                if args.max_calls is not None
-                else (
-                    len(EXPERIMENT_CASE_IDS)
-                    if args.experiment
-                    else _reference_limit(load_runtime_settings(args.config, args.project_root))
-                )
-            ),
-            allow_cloud=args.allow_cloud,
-            output_directory=args.output,
-            color_distance=args.color_distance,
-            minimum_fraction=args.minimum_fraction,
-            minimum_ab_margin=args.minimum_ab_margin,
-            diagnostic_only=args.diagnostic_only,
-            diagnostics=tuple(tuple(item) for item in args.diagnostic),
+        if args.run_plan is None:
+            raise GeminiReferenceError("reference qualification requires --run-plan")
+        # Legacy option names remain recognizable so mixed host-check/provision invocations
+        # refuse clearly; a run's experiment choices come only from its validated plan.
+        legacy = (
+            "--output",
+            "--experiment",
+            "--max-calls",
+            "--color-distance",
+            "--minimum-fraction",
+            "--minimum-ab-margin",
+            "--diagnostic-only",
+            "--diagnostic",
         )
+        if any(argument.split("=", 1)[0] in legacy for argument in raw_arguments):
+            raise GeminiReferenceError("qualification choices belong in --run-plan")
+        options = load_reference_run_plan(args.project_root, args.run_plan)
+        if not options.allow_cloud:
+            raise GeminiReferenceError("reference run plan forbids cloud calls")
         resolved = load_runtime_settings(args.config, args.project_root)
         report = asyncio.run(run_reference_qualification(resolved, options))
     except (ValueError, OSError, RuntimeError):

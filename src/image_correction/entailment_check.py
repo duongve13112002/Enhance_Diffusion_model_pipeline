@@ -2,9 +2,10 @@
 
 A second reranker pass asks whether the prompt asks for a candidate concept to appear in
 the image (the profile's ``entailment_instruction``). Fail-closed invariant: (d) only
-vetoes. It scores the admitted candidates among the first ``top_k`` slots of the
-accept-eligible order, never reorders them and never admits a candidate the negation
-checks (a1)/(a2) refused. A candidate is accepted only on a finite, untruncated score
+vetoes. It scores the candidates among the first ``top_k`` slots of the reranked order and
+never reorders them. The route holds no negation check (decisions 576, 577): whether a
+concept may act for a prompt is the merged model call's verdict and the ledger's, never a
+word list. A candidate is accepted only on a finite, untruncated score
 strictly above the fitted floor; a template marker or special token in the text, a
 truncated pair, a non-finite score, a candidate beyond ``top_k`` or a missing score is
 ``not_run`` and never accepted.
@@ -22,7 +23,7 @@ from __future__ import annotations
 
 import math
 import unicodedata
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal, get_args
 
@@ -75,16 +76,13 @@ def template_marker(text: str, special_tokens: Collection[str]) -> bool:
     )
 
 
-def entailment_slots(
-    order: Sequence[str], admitted: Callable[[str], bool], top_k: int
-) -> list[str]:
-    """The candidates (d) scores: the admitted ones among the first ``top_k`` slots of
-    ``order``, in that order. An ineligible candidate still takes its slot, so the
-    accepted set is always inside the accept-eligible top ``top_k``."""
+def entailment_slots(order: Sequence[str], top_k: int) -> list[str]:
+    """The candidates (d) scores: the first ``top_k`` slots of ``order``, in that order,
+    so the accepted set is always inside the top ``top_k``."""
 
     if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < 1:
         raise ValueError("top_k must be a positive integer")
-    return [concept for concept in order[:top_k] if admitted(concept)]
+    return list(order[:top_k])
 
 
 @dataclass(frozen=True, slots=True)

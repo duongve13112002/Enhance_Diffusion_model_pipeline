@@ -70,9 +70,9 @@ def test_identical_rows_get_an_ordinal_and_keys_are_unique(tmp_path: Path) -> No
     ]
 
 
-def test_keyword_other_than_le_is_not_a_cap(tmp_path: Path) -> None:
+def test_length_bound_is_inventoried_beside_other_keywords(tmp_path: Path) -> None:
     text = "class A:\n    x: int = Field(ge=0, lt=5, lte=5, max_length=5)\n"
-    assert scan.scan(_tree(tmp_path, text)) == []
+    assert [row.value for row in scan.scan(_tree(tmp_path, text))] == ["max_length=5"]
 
 
 def test_maximum_keyword_and_positional_le_are_caps(tmp_path: Path) -> None:

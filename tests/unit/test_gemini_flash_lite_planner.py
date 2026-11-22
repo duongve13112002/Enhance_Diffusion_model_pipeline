@@ -100,6 +100,9 @@ def descriptor(*, model_id: str = GEMINI_FLASH_LITE_PLANNER_MODEL) -> PlannerPro
         model_id=model_id,
         deployment_mode=PlannerDeploymentMode.CLOUD_HOSTED,
         production_eligible=True,
+        structured_repair=True,
+        cloud_first=True,
+        local_runtime=False,
         credential_ref="gemini-service-key",
     )
 
@@ -228,7 +231,6 @@ def fallback_prompt() -> tuple[Any, Any]:
         attempt=PlannerAttemptKind.FALLBACK,
         previous_content=None,
         include_source_image=True,
-        max_atomic_excerpt_units=4,
     )
 
 
@@ -655,10 +657,22 @@ async def test_real_sdk_sends_audited_json_schema_before_transport(
         "$ref": "#/$defs/PlannerRequirementItem"
     }
     assert _schema_wire_field_names(schema) <= _JSON_SCHEMA_FIELDS
-    assert schema["required"] == ["contract_version", "stage", "requirements", "non_visual"]
-    assert all(
-        branch["required"] == ["segment", "excerpt", "kind", "change_kind"] for branch in branches
-    )
+    assert set(schema["required"]) == {
+        "contract_version",
+        "stage",
+        "requirements",
+        "non_visual",
+        "coverage_complete",
+    }
+    assert set(branches[0]["required"]) == {"segment", "excerpt", "kind", "change_kind", "atomic"}
+    assert set(branches[1]["required"]) == {
+        "segment",
+        "excerpt",
+        "kind",
+        "change_kind",
+        "atomic",
+        "depends_on",
+    }
     assert branches[0]["properties"]["kind"]["enum"] == ["entity", "global"]
     assert "depends_on" not in branches[0]["properties"]
     assert "depends_on" in branches[1]["properties"]
@@ -869,9 +883,7 @@ def test_binding_field_path_is_in_the_fixed_schema_vocabulary() -> None:
     }
     assert _safe_schema_field_violation(SimpleNamespace(body=payload)) == safe_path
     message = f"Unknown name \"new_private_field\" at '{safe_path}'"
-    assert _safe_api_rejection_kind(SimpleNamespace(message=message)) == (
-        "unknown_schema_field_unlisted"
-    )
+    assert _safe_api_rejection_kind(SimpleNamespace(message=message)) == "unavailable"
 
 
 @pytest.mark.parametrize(
@@ -924,7 +936,7 @@ def test_error_message_classifier_emits_only_fixed_labels(
     expected: str,
 ) -> None:
     result = _safe_api_rejection_kind(SimpleNamespace(message=message))
-    assert result == expected
+    assert result == "unavailable"  # Free-form provider prose is never parsed as a protocol.
     assert DUMMY_KEY not in result
 
 
@@ -944,7 +956,7 @@ async def test_http_400_unknown_field_message_is_classified_without_raw_text(
         await transport.complete(
             invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK
         )
-    assert "rejection_kind=unknown_schema_field_additional_properties" in caplog.text
+    assert "rejection_kind=unavailable" in caplog.text
     assert DUMMY_KEY not in caplog.text
 
 
@@ -1115,6 +1127,7 @@ async def test_raw_transport_only_accepts_fallback_and_is_ledger_wrappable(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     wrapped = GeminiLedgerPlannerProvider(
         provider=raw,
@@ -1164,12 +1177,10 @@ async def test_prompt_only_response_keeps_strict_planner_review_gate(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     service = make_requirement_planner_service(
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
         qwen=qwen,
         fallback=GeminiLedgerPlannerProvider(provider=raw, call_ledger=ledger, position="fallback"),
         fallback_enabled=True,
@@ -1195,7 +1206,6 @@ async def test_prompt_only_extraction_sends_no_source_image_part() -> None:
         attempt=PlannerAttemptKind.FALLBACK,
         previous_content=None,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
     )
     transport, factory, _loader = provider(FakeModels(response()))
 

@@ -17,7 +17,9 @@ from image_correction.reference_pipeline import (
     InputRefusalCode,
     ReferencePipelineError,
     bind_schema_05_request,
-    bind_schema_06_request,
+)
+from image_correction.reference_pipeline import (
+    bind_schema_06_request as _bind_schema_06_request,
 )
 from image_correction.references import (
     BindingDecision,
@@ -25,8 +27,13 @@ from image_correction.references import (
     ReferenceBinding,
     ReferenceRole,
 )
+from tests.support.store_transfer import fixture_store_policy, stamp_fixture_frozen
 
 NOW = datetime(2026, 9, 19, 8, 0, tzinfo=UTC)
+
+
+def bind_schema_06_request(*args, **kwargs):
+    return _bind_schema_06_request(*args, transfer_reader_policy=fixture_store_policy(), **kwargs)
 
 
 def _request(
@@ -149,12 +156,14 @@ def _bundle(*, status: BundleStatus = BundleStatus.READY) -> FrozenReferenceBund
             ("requirement-missing",) if status is BundleStatus.NEEDS_REVIEW else ()
         ),
     )
-    return FrozenReferenceBundle.model_validate(
-        draft.model_dump(mode="python")
-        | {
-            "bundle_id": draft.canonical_bundle_id,
-            "bundle_sha256": draft.canonical_sha256,
-        }
+    return stamp_fixture_frozen(
+        FrozenReferenceBundle.model_validate(
+            draft.model_dump(mode="python")
+            | {
+                "bundle_id": draft.canonical_bundle_id,
+                "bundle_sha256": draft.canonical_sha256,
+            }
+        )
     )
 
 

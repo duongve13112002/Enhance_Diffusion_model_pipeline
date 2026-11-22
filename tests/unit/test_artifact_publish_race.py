@@ -43,11 +43,13 @@ _PUBLISH_PRIMITIVES = ("replace", "link", "rename")
 
 def _store(project_tmp: Path, name: str = "publish-race") -> CorrectionJobStore:
     return CorrectionJobStore(
-        project_tmp.parents[2],
+        Path(__file__).resolve().parents[2],
         project_tmp / f"{name}.sqlite3",
         project_tmp / f"{name}.artifacts",
         CorrectionStoreLimits(
             busy_timeout_ms=10_000,
+            handoff_max_attempts=3,
+            handoff_retry_backoff_seconds=0.05,
             max_transaction_records=3,
             max_recovery_jobs=5,
             retention_seconds=60,

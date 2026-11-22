@@ -691,7 +691,9 @@ class OpenAIImagesCorrectionRouteExecutor:
                         technical_profile=self._technical_profile,
                         visual_verifier=visual,
                         cancel_and_cleanup=owned.cancel,
-                        verify_with_diagnostic_support=True,
+                        verify_with_diagnostic_support=self._resolved.settings.editor.services[
+                            self._service_id
+                        ].verify_with_diagnostic_support,
                         source_geometry=self._source_geometry,
                         reference_cap=self._reference_cap,
                         compiler=self._compile_instruction,

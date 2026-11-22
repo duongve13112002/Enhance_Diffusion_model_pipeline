@@ -172,6 +172,16 @@ class GeminiGenerationVerifier:
         self._admit(original_prompt_sha256)
         return None
 
+    def booked_calls(self, job_prefix: str) -> int:
+        """Read-only: the window's rows of this stage under jobs starting ``job_prefix``."""
+
+        return self._provider.booked_calls_under(job_prefix)
+
+    def window_remaining(self) -> int | None:
+        """Read-only: the calls the window still admits (``None``: no limit)."""
+
+        return self._provider.window_remaining()
+
     def __call__(
         self,
         *,

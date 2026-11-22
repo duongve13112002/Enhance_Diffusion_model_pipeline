@@ -49,7 +49,11 @@ from image_correction.auto_reference_audit import (
     run_identity_judgement,
 )
 from image_correction.config import GenerationAcceptanceSettings
-from image_correction.count_observation import CountDirection, CountObservation
+from image_correction.count_observation import (
+    CountDirection,
+    CountObservation,
+    count_participant_scope,
+)
 from image_correction.dino_identity_client import (
     DinoIdentityClient,
     DinoIdentityClientError,
@@ -58,6 +62,7 @@ from image_correction.dino_identity_client import (
 from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.generation_planning import is_trusted_generation_ledger
 from image_correction.image_generation import MAX_CANDIDATES_PER_JOB
+from image_correction.language_fields import ledger_count_readings
 from image_correction.qwen_client import InlineImageAttachment
 from image_correction.requirement_ledger import PlannerEscalationFailureCode, RequirementLedger
 from image_correction.result_gate import FinalResultStatus
@@ -74,6 +79,7 @@ from image_correction.visual_verifier import (
     GenerationVerificationProvenance,
     GenerationVerificationReport,
     GenerationVerificationRequest,
+    VerificationCountReading,
     VerificationReference,
     VerificationRequirementInput,
     VisualVerifierError,
@@ -335,16 +341,33 @@ def _count_row_attested(
         target in entity_texts for target in requirement.depends_on
     ):
         return False
-    bound = tuple(entity_texts[target] for target in requirement.depends_on)
+    # T-LANG-MODEL-FIRST G2: a ledger that carries the checked fields attests only the total its
+    # position-bound reading states; a ledger without them keeps the grammar until the cutover.
+    reading = ledger_count_readings(ledger).get(requirement_id)
+    bound = count_participant_scope(
+        reading, tuple(entity_texts[target] for target in requirement.depends_on)
+    )
     if observation is None or not attested_match(
-        requirement.text, observation, bound, tuple(entity_texts.values())
+        requirement.text,
+        observation,
+        bound,
+        fields=ledger.language_fields is not None,
+        reading=reading,
     ):
         return False
     return qualification.admits(
         provenance,
         (
             CountReading(
-                kind="total", observed=observation.observed, text=requirement.text, entities=bound
+                kind="total",
+                observed=observation.observed,
+                text=requirement.text,
+                entities=bound,
+                languages=(
+                    ()
+                    if ledger.language_fields is None
+                    else (ledger.language_fields.language or ())
+                ),
             ),
         ),
     )
@@ -729,22 +752,30 @@ def candidate_request_id(job_id: str, candidate_index: int) -> str:
     return f"{job_id}-c{candidate_index}"
 
 
+# Registered prompt value ``GENERATION_REQUIREMENT_SUBJECT_V01`` (prompts/README.md): the one
+# connector the verifier reads between a dependent requirement and the entities it is about.
+# Part of every judged row's text, so a new revision changes ``requirements_sha256``.
+SUBJECT_CONNECTOR_REVISION: Final = "GENERATION_REQUIREMENT_SUBJECT_V01"
+SUBJECT_CONNECTOR: Final = "(about: {subjects})"
+# Protocol-bound: separates the entities of one dependent requirement inside the connector.
+_SUBJECT_SEPARATOR: Final = "; "
+
+
 def _requirement_label(text: str, depends_on: Sequence[str], texts: dict[str, str]) -> str:
     """The text a verifier judges: the requirement plus the entities it is about.
 
     A bare "two" or "no spoon" would be judged without its subject, so a dependent
-    requirement names the entities it depends on unless its own text already does. The
-    test is on whole words (an optional plural ending allowed), so "Scarlet" does not
-    name a "car".
+    requirement always names the entities the ledger says it depends on (``depends_on``
+    ids, in ledger order). Whether the requirement's own wording already names them is not
+    decided from spelling in any language: the repeat costs the verifier nothing, a missed
+    subject would change what it judges.
     """
 
-    folded = text.casefold()
-    subjects = [
-        texts[item]
-        for item in depends_on
-        if re.search(rf"(?<!\w){re.escape(texts[item].casefold())}(?:e?s)?(?!\w)", folded) is None
-    ]
-    return f"{text} (about: {'; '.join(subjects)})" if subjects else text
+    subjects = [texts[item] for item in depends_on]
+    if not subjects:
+        return text
+    connector = SUBJECT_CONNECTOR.format(subjects=_SUBJECT_SEPARATOR.join(subjects))
+    return f"{text} {connector}"
 
 
 def _ledger_rows(ledger: RequirementLedger) -> tuple[tuple[str, RequirementKind, str], ...]:
@@ -825,8 +856,17 @@ def build_generation_verification_request(
     entity_texts = {
         item.id: item.text for item in ledger.requirements if item.kind is RequirementKind.ENTITY
     }
+    # T-LANG-MODEL-FIRST G2: a ledger that carries the model's checked fields reads its counts from
+    # them (a count with no bound reading is unverifiable); a ledger without them keeps the grammar
+    # until the cutover removes it. A reading binds by span overlap, so it also overlaps the ENTITY
+    # requirement inside a "3 cats" item: only the COUNT row below carries it.
+    from_fields = ledger.language_fields is not None
+    readings = ledger_count_readings(ledger)
     bound_entities = {
-        item.id: tuple(entity_texts[target] for target in item.depends_on if target in entity_texts)
+        item.id: count_participant_scope(
+            readings.get(item.id),
+            tuple(entity_texts[target] for target in item.depends_on if target in entity_texts),
+        )
         for item in ledger.requirements
         if item.kind is RequirementKind.COUNT
     }
@@ -839,6 +879,20 @@ def build_generation_verification_request(
             applicable=True,
             count_text=raw_texts[requirement_id] if kind is RequirementKind.COUNT else None,
             count_entities=bound_entities.get(requirement_id, ()),
+            count_fields=from_fields and kind is RequirementKind.COUNT,
+            count_reading=(
+                VerificationCountReading(
+                    basis=reading.basis,  # type: ignore[arg-type]
+                    value=reading.value,
+                    value_high=reading.value_high,
+                    unit=reading.unit,  # type: ignore[arg-type]
+                    digit_bound=reading.digit_bound,
+                    noun_quote=reading.noun,
+                )
+                if kind is RequirementKind.COUNT
+                and (reading := readings.get(requirement_id)) is not None
+                else None
+            ),
         )
         for requirement_id, kind, text in _ledger_rows(ledger)
     )

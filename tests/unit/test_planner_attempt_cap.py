@@ -28,12 +28,12 @@ from tests.unit.claude_fixtures import message
 from tests.unit.test_claude_escalation import (
     PLAN_JOB,
     controller_for,
-    dropped_negation_payload,
     escalation_raw,
     outcomes,
     plain,
     record_window,
 )
+from tests.unit.test_generation_planner_identity import incomplete_model_payload
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
 
 
@@ -47,9 +47,6 @@ def capped_service(
         timeout_seconds=180.0,
         cleanup_timeout_seconds=25.0,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=2,
-        max_uncovered_unit_fraction=0.34,
         escalation=None if controller is None else ClaudePlannerEscalation(controller),
         primary_repair_attempts=0,
         max_attempts=max_attempts,
@@ -93,7 +90,7 @@ async def test_cap_of_two_skips_the_escalation_after_the_local_retry(tmp_path: P
 async def test_cap_of_three_runs_the_escalation_but_not_its_repair(tmp_path: Path) -> None:
     controller, _, factory = controller_for(
         tmp_path,
-        message(dropped_negation_payload()),
+        message(incomplete_model_payload()),
         message(valid_payload()),
         configured=repair_settings(),
     )
@@ -109,7 +106,7 @@ async def test_cap_of_three_runs_the_escalation_but_not_its_repair(tmp_path: Pat
 async def test_cap_of_four_runs_the_escalation_and_its_repair(tmp_path: Path) -> None:
     controller, _, factory = controller_for(
         tmp_path,
-        message(dropped_negation_payload()),
+        message(incomplete_model_payload()),
         message(valid_payload()),
         configured=repair_settings(),
     )
@@ -156,9 +153,6 @@ def fallback_service(
         timeout_seconds=180.0,
         cleanup_timeout_seconds=25.0,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=2,
-        max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=0,
         max_attempts=max_attempts,
     )
@@ -193,9 +187,6 @@ async def test_cap_gates_the_claude_primary_repair(cap: int, repairs: int) -> No
         timeout_seconds=180.0,
         cleanup_timeout_seconds=25.0,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=2,
-        max_uncovered_unit_fraction=0.34,
         primary_repair_attempts=1,
         max_attempts=cap,
     )
@@ -221,8 +212,5 @@ def test_service_requires_the_cap_keyword() -> None:
             timeout_seconds=180.0,
             cleanup_timeout_seconds=25.0,
             include_source_image=False,
-            max_atomic_excerpt_units=4,
-            min_blocking_uncovered_run_units=2,
-            max_uncovered_unit_fraction=0.34,
             primary_repair_attempts=0,
         )

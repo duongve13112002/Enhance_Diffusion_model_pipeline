@@ -115,6 +115,7 @@ from image_correction.qwen21_editor import QWEN21_MODEL_ID
 from image_correction.resource_settings import ResourceSettings
 from image_correction.runtime_pins import DIFFUSERS_RUNTIME_LABEL
 from tests.config_factories import copy_gguf_package_manifests, make_editor_service_config
+from tests.support.qualification import TEST_FIXTURE_PLAN, TEST_QUALIFICATION
 from tests.support.resource_profiles import resource_block
 
 pytestmark = pytest.mark.usefixtures("stub_served_runtime_metadata")
@@ -164,7 +165,7 @@ def _never_spawn(monkeypatch) -> Any:
 
 def _source() -> bytes:
     image = Image.new("RGB", (WIDTH, HEIGHT), OUTSIDE)
-    image.paste(INSIDE, partial_box(WIDTH, HEIGHT))
+    image.paste(INSIDE, partial_box(WIDTH, HEIGHT, fixture_plan=TEST_FIXTURE_PLAN))
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     return buffer.getvalue()
@@ -172,6 +173,7 @@ def _source() -> bytes:
 
 def _probe(base_url: str, **changes: Any) -> EndpointProbe:
     values: dict[str, Any] = {
+        "fixture_plan": TEST_FIXTURE_PLAN,
         "base_url": f"{base_url}/v1",
         "model": SDXL_MODEL_ID,
         "source": _source(),
@@ -370,7 +372,12 @@ def _exercise(
                 calls[0] += 1
                 return info if fetch_hook is None else fetch_hook(calls[0], info)
 
-            result = exercise_images_edit_endpoint(probe, tmp_path, fetch=fetch)
+            result = exercise_images_edit_endpoint(
+                probe,
+                tmp_path,
+                fetch=fetch,
+                qualification=TEST_QUALIFICATION,
+            )
     finally:
         managed.close()
     return result, record
@@ -609,8 +616,8 @@ def test_maskless_route_with_references_derives_weellm_evidence(tmp_path: Path, 
     assert "Paint the mug cobalt blue." in sent_prompt
     # Each sent reference is named by its position tag and the bound subject noun.
     assert "Edit <image1>." in sent_prompt
-    assert "<image2> shows the first reference object." in sent_prompt
-    assert "<image3> shows the second reference object." in sent_prompt
+    assert "<image2> shows the reference object (1)." in sent_prompt
+    assert "<image3> shows the reference object (2)." in sent_prompt
     (instruction_request,) = record["batches"][0]
     assert instruction_request.transport_prompt == "Paint the mug cobalt blue."
     # QA P3-2: each edit records its own serving batch, and passed its candidate check.
@@ -723,10 +730,10 @@ def test_native_mask_route_sends_ordered_references_with_its_mask(tmp_path: Path
     assert "The native mask marks the only area that may change." in sent_prompt
     # R3-A1: the indexed projection names each reference by its subject and position.
     assert (
-        "Use the first reference object from image 2 and the second reference object"
+        "Use the reference object (1) from image 2 and the reference object (2)"
         " from image 3." in sent_prompt
     )
-    assert "Image 3 shows the second reference object." in sent_prompt
+    assert "Image 3 shows the reference object (2)." in sent_prompt
     assert "images-edit-reference-case" not in sent_prompt
     served = dev.settings.editor.openai_images_routes[FLUX_ROUTE]
     # A FLUX.2 Klein reference route carries its cap and raw ceiling (WP12-B2c).
@@ -797,15 +804,39 @@ def test_candidate_checks_follow_the_route_mask() -> None:
     solid = io.BytesIO()
     Image.new("RGB", (WIDTH, HEIGHT), OUTSIDE).save(solid, format="PNG")
     maskless = _probe("http://127.0.0.1:1", mask_encoding="none")
-    assert set(check_candidate(maskless, solid.getvalue())) == {"overall_mae"}
+    assert set(
+        check_candidate(
+            maskless,
+            solid.getvalue(),
+            qualification=TEST_QUALIFICATION,
+        )
+    ) == {"overall_mae"}
     native = _probe("http://127.0.0.1:1")
-    assert check_candidate(native, solid.getvalue())["outside_mae"] == 0.0
-    full = check_candidate(native, solid.getvalue(), full_mask=True)
+    assert (
+        check_candidate(
+            native,
+            solid.getvalue(),
+            qualification=TEST_QUALIFICATION,
+        )["outside_mae"]
+        == 0.0
+    )
+    full = check_candidate(
+        native,
+        solid.getvalue(),
+        full_mask=True,
+        qualification=TEST_QUALIFICATION,
+    )
     assert full["inside_mae"] == full["overall_mae"]
-    require_visible_edit({"overall_mae": 0.5})
+    require_visible_edit(
+        {"overall_mae": 0.5},
+        qualification=TEST_QUALIFICATION,
+    )
     with pytest.raises(ImagesEditQualificationError, match="did not change"):
-        require_visible_edit({"overall_mae": 0.49})
-    with Image.open(io.BytesIO(overflow_reference())) as tiny:
+        require_visible_edit(
+            {"overall_mae": 0.49},
+            qualification=TEST_QUALIFICATION,
+        )
+    with Image.open(io.BytesIO(overflow_reference(TEST_FIXTURE_PLAN))) as tiny:
         assert (tiny.format, tiny.size) == ("PNG", (16, 16))
 
 
@@ -822,6 +853,7 @@ def test_exercise_refuses_a_service_that_is_not_fresh(tmp_path: Path) -> None:
                     _probe(base),
                     tmp_path,
                     fetch=lambda: fetch_service_info(f"{base}/v1", 5.0),
+                    qualification=TEST_QUALIFICATION,
                 )
     finally:
         managed.close()
@@ -860,6 +892,7 @@ def test_dead_owned_server_stops_the_exercise(tmp_path: Path) -> None:
                 tmp_path,
                 fetch=lambda: fetch_service_info(f"{base}/v1", 5.0),
                 check_alive=dead,
+                qualification=TEST_QUALIFICATION,
             )
     finally:
         managed.close()
@@ -894,7 +927,7 @@ def test_exercise_refuses_a_refusal_that_reached_the_scheduler(tmp_path: Path) -
 
 def _source_with_outside(color: tuple[int, int, int]) -> bytes:
     image = Image.new("RGB", (WIDTH, HEIGHT), color)
-    image.paste(INSIDE, partial_box(WIDTH, HEIGHT))
+    image.paste(INSIDE, partial_box(WIDTH, HEIGHT, fixture_plan=TEST_FIXTURE_PLAN))
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     return buffer.getvalue()
@@ -938,7 +971,9 @@ def test_round_candidates_are_locality_checked(tmp_path: Path, monkeypatch) -> N
         _exercise(tmp_path, window=0.5, rounds=1)
     assert (tmp_path / "candidate-partial_strength.png").is_file()
     round_candidate = (tmp_path / "candidate-round0-caller0.png").read_bytes()
-    metrics = difference_metrics(_source(), round_candidate, partial_box(WIDTH, HEIGHT))
+    metrics = difference_metrics(
+        _source(), round_candidate, partial_box(WIDTH, HEIGHT, fixture_plan=TEST_FIXTURE_PLAN)
+    )
     assert metrics["outside_mae"] > 12.0
 
 
@@ -1000,19 +1035,25 @@ def test_round_analysis_refuses_incomplete_batches(batches: list[dict]) -> None:
 
 def test_mask_locality_bounds_and_metrics() -> None:
     source = _source()
-    box = partial_box(WIDTH, HEIGHT)
+    box = partial_box(WIDTH, HEIGHT, fixture_plan=TEST_FIXTURE_PLAN)
     solid = io.BytesIO()
     Image.new("RGB", (WIDTH, HEIGHT), OUTSIDE).save(solid, format="PNG")
     metrics = difference_metrics(source, solid.getvalue(), box)
     assert metrics["outside_mae"] == 0.0 and metrics["inside_mae"] > 50
-    require_mask_locality(metrics)
+    require_mask_locality(
+        metrics,
+        qualification=TEST_QUALIFICATION,
+    )
     for bad in (
         {"inside_mae": 0.1, "outside_mae": 0.0},  # the box did not change
         {"inside_mae": 40.0, "outside_mae": 20.0},  # outside exceeds its bound
         {"inside_mae": 5.0, "outside_mae": 6.0},  # inverted polarity
     ):
         with pytest.raises(ImagesEditQualificationError, match="local"):
-            require_mask_locality(bad)
+            require_mask_locality(
+                bad,
+                qualification=TEST_QUALIFICATION,
+            )
     tiny = io.BytesIO()
     Image.new("RGB", (8, 8)).save(tiny, format="PNG")
     with pytest.raises(ImagesEditQualificationError, match="geometry"):
@@ -1168,6 +1209,7 @@ def _plan(dev: Any, tmp_path: Path, port: int) -> ImagesEditQualificationPlan:
         teardown_timeout_seconds=1.0,
         gpu_ids=(0,),
         probe=_probe(f"http://127.0.0.1:{port}"),
+        qualification=TEST_QUALIFICATION,
     )
 
 
@@ -1538,7 +1580,7 @@ def _qwen_source(side: int = 256) -> bytes:
     """A source inside the Qwen-Image listener envelope (minimum side 256, multiple 32)."""
 
     image = Image.new("RGB", (side, side), OUTSIDE)
-    image.paste(INSIDE, partial_box(side, side))
+    image.paste(INSIDE, partial_box(side, side, fixture_plan=TEST_FIXTURE_PLAN))
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     return buffer.getvalue()
@@ -1732,12 +1774,28 @@ def test_plan_derives_every_bound_from_the_profile(dev, tmp_path: Path) -> None:
     assert not (resolved.project_paths.root / "runs" / "out").exists()
 
 
+def test_plan_round_budget_is_selected_by_the_profile(dev, tmp_path: Path) -> None:
+    resolved, sha256 = _tmp_project(dev, tmp_path)
+    fixture = TEST_FIXTURE_PLAN.model_validate(
+        {**TEST_FIXTURE_PLAN.model_dump(mode="json"), "max_concurrent_rounds": 10}
+    )
+    criteria = TEST_QUALIFICATION.model_copy(update={"fixture_plan": fixture})
+    resolved = dataclasses.replace(
+        resolved, settings=resolved.settings.model_copy(update={"qualification": criteria})
+    )
+    plan = plan_images_edit_qualification(resolved, **_plan_inputs(sha256, concurrent_rounds=10))
+    assert plan.probe.rounds == 10
+    assert plan.qualification.fixture_plan.max_concurrent_rounds == 10
+    with pytest.raises(ImagesEditQualificationError, match="round count"):
+        plan_images_edit_qualification(resolved, **_plan_inputs(sha256, concurrent_rounds=11))
+
+
 @pytest.mark.parametrize(
     ("changes", "message"),
     [
         ({"concurrent_rounds": 0}, "round count"),
         ({"concurrent_rounds": 9}, "round count"),
-        ({"poll_milliseconds": 49}, "poll interval"),
+        ({"poll_milliseconds": 0}, "poll interval"),
         ({"seed": -1}, "seed"),
         ({"strength": None}, "strength"),
         ({"strength": 1.5}, "strength"),
@@ -2224,15 +2282,23 @@ def test_sampler_tracks_peaks_and_summarizes_cpu(monkeypatch) -> None:
     readings = iter([[dict(_BOARD, memory_used_mib=100)], [dict(_BOARD, memory_used_mib=40)]])
     monkeypatch.setattr(driver, "_gpu_memory_snapshot", lambda ids: next(readings))
     monkeypatch.setattr(driver, "_process_tree_rss_bytes", lambda ids: 1234)
-    sampler = driver._Sampler((0,), lambda: (1,), 0.05)
+    sampler = driver._Sampler((0,), lambda: (1,), 0.05, stop_timeout_seconds=0.7)
     sampler.sample_once()
     sampler.sample_once()
     assert sampler.gpu_peak_mib == {0: 100} and sampler.rss_peak_bytes == 1234
     assert sampler.samples == 2
     summary = sampler.cpu_summary()
     assert summary["samples"] == len(sampler.cpu_percent)
-    assert driver._gpu_returned([_BOARD], [dict(_BOARD, memory_used_mib=0)])
-    assert not driver._gpu_returned([_BOARD], [dict(_BOARD, name="other")])
+    assert driver._gpu_returned(
+        [_BOARD],
+        [dict(_BOARD, memory_used_mib=0)],
+        qualification=TEST_QUALIFICATION,
+    )
+    assert not driver._gpu_returned(
+        [_BOARD],
+        [dict(_BOARD, name="other")],
+        qualification=TEST_QUALIFICATION,
+    )
     monkeypatch.setattr(driver, "_gpu_memory_snapshot", lambda ids: [])
     with pytest.raises(ImagesEditQualificationError, match="GPU sample"):
         driver._gpu_boards((0,))
@@ -2625,8 +2691,8 @@ def test_reference_case_prompt_projects_the_test_owned_request() -> None:
     )
     assert compact != qwen
     assert probe.prompt in compact and probe.prompt in qwen
-    assert "Image 2 shows the first reference object." in compact
-    assert "<image2> shows the first reference object." in qwen
+    assert "Image 2 shows the reference object (1)." in compact
+    assert "<image2> shows the reference object (1)." in qwen
     assert "<image" not in compact
     # A Qwen projection without its tag style cannot be projected.
     with pytest.raises(ImagesEditQualificationError, match="cannot be projected"):
@@ -2765,7 +2831,7 @@ def test_sampler_attributes_peaks_to_the_running_case(monkeypatch) -> None:
     readings = iter([[dict(_BOARD, memory_used_mib=value)] for value in (10, 300, 200, 50, 70)])
     monkeypatch.setattr(driver, "_gpu_memory_snapshot", lambda ids: next(readings))
     monkeypatch.setattr(driver, "_process_tree_rss_bytes", lambda ids: None)
-    sampler = driver._Sampler((0,), lambda: (), 0.05)
+    sampler = driver._Sampler((0,), lambda: (), 0.05, stop_timeout_seconds=0.7)
     sampler.sample_once()
     with sampler.case("reference"):
         sampler.sample_once()

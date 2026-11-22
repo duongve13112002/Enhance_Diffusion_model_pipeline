@@ -17,6 +17,30 @@ from scripts import wp13_qwen_live as runner
 from tests.unit.gpu_preflight_support import DOUBLE_PROFILE, preflight_gate_passes
 
 
+def plan_document(cases: str = "tests/fixtures/planner_tuning_wp13.json") -> dict[str, Any]:
+    return {
+        "schema_version": "wp13-run-plan/1",
+        "base_profile": "configs/dev.yaml",
+        "cases": cases,
+        "case_schema": "planner-gold-wp13-v2",
+        "request_timeout_seconds": 900.0,
+        "max_input_bytes": 1048576,
+        "max_source_pixels": 4096,
+        "max_planner_attempts": 2,
+        "gpu_probe_timeout_seconds": 5.0,
+        "synthetic_source": {"width": 64, "height": 64, "fill": [128, 128, 128]},
+    }
+
+
+def write_run_plan(root: Path, cases: str, *, timeout: float = 900.0) -> str:
+    path = root / "configs/evaluation/test-run-plan.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({**plan_document(cases), "request_timeout_seconds": timeout}), encoding="utf-8"
+    )
+    return path.relative_to(root).as_posix()
+
+
 @pytest.fixture(autouse=True)
 def no_live_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
     def forbidden(*_args: Any, **_kwargs: Any) -> Any:
@@ -70,7 +94,14 @@ def test_real_profile_request_seed_and_manifest_contract(
         json.dumps(
             {
                 "schema": "planner-gold-wp13-v2",
-                "cases": [{"id": "cpu", "prompt": "A mug.", "format": "natural_language"}],
+                "cases": [
+                    {
+                        "evaluation_path": "qwen_path",
+                        "id": "cpu",
+                        "prompt": "A mug.",
+                        "format": "natural_language",
+                    }
+                ],
             }
         ),
         encoding="utf-8",
@@ -81,7 +112,7 @@ def test_real_profile_request_seed_and_manifest_contract(
         (project_root / "src/image_correction/requirement_planner.py").read_bytes()
     )
     snapshot = {"status": "ok", "rows": ["0, CPU test double, 0 MiB, 8192 MiB"]}
-    monkeypatch.setattr(runner, "_gpu_snapshot", lambda: snapshot)
+    monkeypatch.setattr(runner, "_gpu_snapshot", lambda _timeout: snapshot)
     monkeypatch.setattr(
         runner,
         "requirement_audit_runtime_from_settings",
@@ -89,6 +120,7 @@ def test_real_profile_request_seed_and_manifest_contract(
     )
 
     async def stop_before_model(_runtime: Any, _invocation: Any, _timeout: float) -> Any:
+        assert _timeout == 13.5
         raise RuntimeError("CPU model boundary")
 
     monkeypatch.setattr(runner, "_plan", stop_before_model)
@@ -100,6 +132,9 @@ def test_real_profile_request_seed_and_manifest_contract(
                 gpu_memory_tolerance_mib=64,
                 config=config.relative_to(project_tmp).as_posix(),
                 cases=cases.relative_to(project_tmp).as_posix(),
+                run_plan=write_run_plan(
+                    project_tmp, cases.relative_to(project_tmp).as_posix(), timeout=13.5
+                ),
                 label="cpu-contract",
                 output_root=output_root.relative_to(project_tmp).as_posix(),
             )
@@ -123,15 +158,24 @@ def test_profile_refuses_stale_or_modified_dev_derivation(
     base_path.write_text(yaml.safe_dump(base), encoding="utf-8")
     output = project_tmp / "runs/wp13-planner"
     profile = runner.profile_payload(base, seed=73, label="cpu", output_root=output)
-    runner._verify_fresh_profile(profile, label="cpu", output_root=output)
+    runner._verify_fresh_profile(
+        profile, label="cpu", output_root=output, base_path="configs/dev.yaml"
+    )
     profile["vision"]["sampling_temperature"] = 0.7
-    with pytest.raises(runner.RunnerError, match=r"fresh configs/dev\.yaml"):
-        runner._verify_fresh_profile(profile, label="cpu", output_root=output)
+    with pytest.raises(runner.RunnerError, match="fresh selected-base"):
+        runner._verify_fresh_profile(
+            profile, label="cpu", output_root=output, base_path="configs/dev.yaml"
+        )
 
 
 def test_record_keeps_exact_segments_dependencies_and_one_repair() -> None:
-    case = {"id": "case", "format": "natural_language", "prompt": "Two cups."}
-    _invocation, segments = runner._invocation(case)
+    case = {
+        "evaluation_path": "qwen_path",
+        "id": "case",
+        "format": "natural_language",
+        "prompt": "Two cups.",
+    }
+    _invocation, segments = runner._invocation(case, runner.RunPlan.model_validate(plan_document()))
     requirement = SimpleNamespace(
         id="r1",
         kind=SimpleNamespace(value="count"),
@@ -151,7 +195,7 @@ def test_record_keeps_exact_segments_dependencies_and_one_repair() -> None:
         diagnostics=[],
         planner_attempts=[attempt("normal"), attempt("repair")],
     )
-    row = runner._record(case, ledger, segments, 4)
+    row = runner._record(case, ledger, segments, 2)
     assert row["repair_used"] is True
     assert row["requirements"] == [
         {
@@ -166,10 +210,10 @@ def test_record_keeps_exact_segments_dependencies_and_one_repair() -> None:
     ]
     # F-REMOVAL: the flag is recorded only when the planner set it.
     requirement.requested_edit = True
-    assert runner._record(case, ledger, segments, 4)["requirements"][0]["requested_edit"] is True
+    assert runner._record(case, ledger, segments, 2)["requirements"][0]["requested_edit"] is True
     ledger.planner_attempts.append(attempt("repair"))
-    with pytest.raises(runner.RunnerError, match="one-repair"):
-        runner._record(case, ledger, segments, 4)
+    with pytest.raises(runner.RunnerError, match="configured attempt"):
+        runner._record(case, ledger, segments, 2)
 
 
 def test_heldout_sha_refusal(project_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -177,7 +221,7 @@ def test_heldout_sha_refusal(project_tmp: Path, monkeypatch: pytest.MonkeyPatch)
     path = project_tmp / runner.HELDOUT_NAME
     path.write_text('{"schema":"planner-gold-wp13-v2","cases":[{}]}', encoding="utf-8")
     with pytest.raises(runner.RunnerError, match="SHA-256 changed"):
-        runner._cases(path)
+        runner._cases(path, schema="planner-gold-wp13-v2", max_bytes=1048576)
 
 
 def test_live_confirmation_and_failed_plan_cleanup() -> None:
@@ -241,7 +285,13 @@ def test_run_writes_scorer_record_and_closes_owned_runtime(
             {
                 "schema": "planner-gold-wp13-v2",
                 "cases": [
-                    {"id": "cpu", "prompt": "Cup.", "format": "natural_language", "gold": []}
+                    {
+                        "evaluation_path": "qwen_path",
+                        "id": "cpu",
+                        "prompt": "Cup.",
+                        "format": "natural_language",
+                        "gold": [],
+                    }
                 ],
             }
         ),
@@ -264,7 +314,6 @@ def test_run_writes_scorer_record_and_closes_owned_runtime(
     planner = SimpleNamespace(
         gemini_fallback=SimpleNamespace(enabled=False),
         request_timeout_seconds=30,
-        max_atomic_excerpt_units=4,
     )
     settings = SimpleNamespace(
         require_vision=lambda: vision,
@@ -291,7 +340,7 @@ def test_run_writes_scorer_record_and_closes_owned_runtime(
     if scenario == "after_probe_failure":
         after = {"status": "unavailable", "error": "CPU_test_double_probe_failure"}
     snapshots = iter([before, after])
-    monkeypatch.setattr(runner, "_gpu_snapshot", lambda: next(snapshots))
+    monkeypatch.setattr(runner, "_gpu_snapshot", lambda _timeout: next(snapshots))
     monkeypatch.setattr(runner, "_verify_fresh_profile", lambda *_args, **_kwargs: None)
     runtime_state = {"closed": False, "created": False}
 
@@ -315,16 +364,15 @@ def test_run_writes_scorer_record_and_closes_owned_runtime(
     monkeypatch.setattr(
         runner, "requirement_audit_runtime_from_settings", lambda _settings: FakeRuntime()
     )
-    monkeypatch.setattr(runner, "_invocation", lambda _case: ("fake-invocation", ()))
+    monkeypatch.setattr(runner, "_invocation", lambda _case, _plan: ("fake-invocation", ()))
     monkeypatch.setattr(
         runner,
         "_record",
-        lambda case, _ledger, _segments, limit: {
+        lambda case, _ledger, _segments, _max_attempts: {
             "id": case["id"],
             "ledger_status": "complete",
             "issue_codes": [],
             "repair_used": False,
-            "max_atomic_excerpt_units": limit,
             "requirements": [],
             "evaluation_path": "qwen_path",
             "path_check": "unexpected_no_qwen"
@@ -336,6 +384,7 @@ def test_run_writes_scorer_record_and_closes_owned_runtime(
     args = argparse.Namespace(
         config="configs/evaluation/wp13-cpu.local.yaml",
         cases="tests/fixtures/planner_tuning_wp13.json",
+        run_plan=write_run_plan(project_tmp, "tests/fixtures/planner_tuning_wp13.json"),
         label="cpu",
         output_root="runs",
         confirm_live=True,
@@ -374,7 +423,7 @@ def test_run_writes_scorer_record_and_closes_owned_runtime(
     args.output_root = "runs/another-root"
     args.config = "configs/evaluation/wp13-retry.local.yaml"
     (project_tmp / args.config).write_bytes(config.read_bytes())
-    monkeypatch.setattr(runner, "_cases", lambda _path: ([{"id": "cpu"}], True))
+    monkeypatch.setattr(runner, "_cases", lambda _path, **_kwargs: ([{"id": "cpu"}], True))
     with pytest.raises(runner.RunnerError, match="already invoked"):
         runner.command_run(args)
 
@@ -440,6 +489,7 @@ def test_changed_heldout_refused_before_config_or_gpu(
                 label="changed",
                 config="configs/evaluation/wp13-changed.local.yaml",
                 cases=path.relative_to(project_tmp).as_posix(),
+                run_plan=write_run_plan(project_tmp, path.relative_to(project_tmp).as_posix()),
                 output_root="runs/changed",
             )
         )
@@ -461,7 +511,7 @@ def test_nvidia_smi_failure_test_double(
         raise failure
 
     monkeypatch.setattr(runner.subprocess, "run", fail)
-    snapshot = runner._gpu_snapshot()
+    snapshot = runner._gpu_snapshot(5.0)
     assert snapshot["status"] == "unavailable"
     with pytest.raises(runner.RunnerError, match="unavailable"):
         runner._gpu_memory(snapshot)
@@ -497,31 +547,12 @@ def test_invalid_gpu_tolerance_refused_before_any_work(value: Any) -> None:
         runner.command_run(argparse.Namespace(confirm_live=True, gpu_memory_tolerance_mib=value))
 
 
-def test_fixture_path_metadata_matches_real_structured_prepass() -> None:
-    from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
-    from image_correction.requirement_ledger import build_structured_requirement_ledger
-
-    deterministic = []
+def test_unlabelled_historical_fixtures_are_refused_before_planning() -> None:
     for filename in (runner.HELDOUT_NAME, "planner_tuning_wp13.json"):
-        cases, _heldout = runner._cases(runner.ROOT / "tests/fixtures" / filename)
-        for case in cases:
-            original = build_prompt_envelope(
-                prompt_id=case["id"],
-                role=PromptRole.ORIGINAL,
-                raw_content=case["prompt"],
-                declared_format=PromptFormat(case["format"]),
+        with pytest.raises(runner.RunnerError) as error:
+            runner._cases(
+                runner.ROOT / "tests/fixtures" / filename,
+                schema="planner-gold-wp13-v2",
+                max_bytes=1048576,
             )
-            ledger = build_structured_requirement_ledger(original, max_atomic_excerpt_units=4)
-            row = runner._record(case, ledger, runner.segment_prompt(original), 4)
-            if ledger.status.value == "complete":
-                deterministic.append(case["id"])
-                assert row["complete_without_qwen"] and row["qwen_call_count"] == 0
-                assert row["path_check"] == "expected_deterministic"
-                unmarked = {key: value for key, value in case.items() if key != "evaluation_path"}
-                assert (
-                    runner._record(unmarked, ledger, runner.segment_prompt(original), 4)[
-                        "path_check"
-                    ]
-                    == "unexpected_no_qwen"
-                )
-    assert deterministic == ["tags-portrait", "json-nested-escaped"]
+        assert str(error.value) == "invalid case evaluation path"

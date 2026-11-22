@@ -123,12 +123,8 @@ EDIT_PLAN_SCHEMA: Final = "r3-e2e-edit-plan/1"
 ACTOR_ID: Final = "r3-e2e-driver"
 # Protocol-bound parser limits: a plan, a prompt or a case count outside these is not a plan.
 MAX_PLAN_BYTES: Final = 1_048_576
-MAX_CASES: Final = 100
 MAX_PROMPT_CHARACTERS: Final = 65_536
-MAX_IMAGES_PER_CASE: Final = 16
 MAX_SEED: Final = 2_147_483_647
-MAX_DEADLINE_SECONDS: Final = 7 * 86_400
-MAX_BUDGET: Final = 1_000
 # Protocol-bound: the job store's identifier limit (``generation_jobs._IDENTIFIER``).
 MAX_IDEMPOTENCY_KEY_CHARACTERS: Final = 128
 # Protocol-bound marker (decision 483 batch C): a job set the user has not approved carries it in
@@ -193,7 +189,6 @@ _TIMING_FIELDS: Final = (
     "rewrite_call_seconds",
     "local_total_seconds",
 )
-_GPU_PROBE_TIMEOUT_SECONDS: Final = 15.0
 
 
 class E2EError(RuntimeError):
@@ -333,22 +328,20 @@ def _reject_constant(_name: str) -> Any:
     raise E2EError("plan_not_json")
 
 
-def _number(value: object, code: str, *, low: float, high: float, allow_low: bool) -> float:
+def _number(value: object, code: str, *, low: float, allow_low: bool) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise E2EError(code)
-    number = float(value)
-    if (
-        not math.isfinite(number)
-        or number > high
-        or number < low
-        or (number == low and not allow_low)
-    ):
+    try:
+        number = float(value)
+    except OverflowError as error:
+        raise E2EError(code) from error
+    if not math.isfinite(number) or number < low or (number == low and not allow_low):
         raise E2EError(code)
     return number
 
 
-def _integer(value: object, code: str, *, low: int, high: int) -> int:
-    if type(value) is not int or not low <= value <= high:
+def _integer(value: object, code: str, *, low: int, high: int | None = None) -> int:
+    if type(value) is not int or value < low or (high is not None and value > high):
         raise E2EError(code)
     return value
 
@@ -376,7 +369,7 @@ def _parse_case(raw: object) -> CaseSpec:
         raise E2EError("plan_case_keys_invalid")
     case_id, prompt = _case_text(raw)
     n = raw["n"]
-    count = None if n is None else _integer(n, "plan_n_invalid", low=1, high=MAX_IMAGES_PER_CASE)
+    count = None if n is None else _integer(n, "plan_n_invalid", low=1)
     seed = raw["seed"]
     seed_value = None if seed is None else _integer(seed, "plan_seed_invalid", low=0, high=MAX_SEED)
     allow_cloud = raw["allow_cloud"]
@@ -461,7 +454,7 @@ def _plan_cases(
     raw: Mapping[str, Any], parse: Callable[[object], CaseSpec | EditCaseSpec]
 ) -> tuple[CaseSpec | EditCaseSpec, ...]:
     cases_raw = raw["cases"]
-    if not isinstance(cases_raw, list) or not 1 <= len(cases_raw) <= MAX_CASES:
+    if not isinstance(cases_raw, list) or not cases_raw:
         raise E2EError("plan_cases_invalid")
     cases = tuple(parse(item) for item in cases_raw)
     if len({case.case_id for case in cases}) != len(cases):
@@ -502,7 +495,7 @@ def parse_plan(raw: object) -> RunPlan:
         output_root=output_root,
         **_plan_numbers(raw),
         gemini_success_budget=_integer(
-            raw["gemini_success_budget"], "plan_gemini_budget_invalid", low=0, high=MAX_BUDGET
+            raw["gemini_success_budget"], "plan_gemini_budget_invalid", low=0
         ),
         cases=cases,
     )
@@ -522,35 +515,30 @@ def _plan_numbers(raw: Mapping[str, Any]) -> _PlanNumbers:
             raw["job_deadline_seconds"],
             "plan_job_deadline_invalid",
             low=0.0,
-            high=MAX_DEADLINE_SECONDS,
             allow_low=False,
         ),
         "run_deadline_seconds": _number(
             raw["run_deadline_seconds"],
             "plan_run_deadline_invalid",
             low=0.0,
-            high=MAX_DEADLINE_SECONDS,
             allow_low=False,
         ),
         "cancel_grace_seconds": _number(
             raw["cancel_grace_seconds"],
             "plan_cancel_grace_invalid",
             low=0.0,
-            high=3_600.0,
             allow_low=False,
         ),
         "poll_interval_seconds": _number(
             raw["poll_interval_seconds"],
             "plan_poll_interval_invalid",
             low=0.0,
-            high=60.0,
             allow_low=False,
         ),
         "inter_job_cooldown_seconds": _number(
             raw["inter_job_cooldown_seconds"],
             "plan_cooldown_invalid",
             low=0.0,
-            high=3_600.0,
             allow_low=True,
         ),
     }
@@ -1210,9 +1198,10 @@ def edit_job_document(job: EditJob) -> dict[str, Any]:
         "state": job.state.value,
         "reason_code": job.reason_code,
         "version": job.version,
-        "created_at": _iso(job.created_at),
-        "updated_at": _iso(job.updated_at),
-        "deadline_at": _iso(job.deadline_at),
+        # An HTTP-read job has no row facts (``EditJob``): null, never a made-up time.
+        "created_at": None if job.created_at is None else _iso(job.created_at),
+        "updated_at": None if job.updated_at is None else _iso(job.updated_at),
+        "deadline_at": None if job.deadline_at is None else _iso(job.deadline_at),
         "cancel_requested": job.cancel_requested,
         "request_sha256": job.request_sha256,
         "candidate_review_mode": job.candidate_review_mode,
@@ -1659,7 +1648,7 @@ def _plan_document(plan: RunPlan) -> dict[str, Any]:
 # --- production wiring -----------------------------------------------------------------
 
 
-def probe_gpu() -> list[str] | None:
+def probe_gpu(timeout_seconds: float) -> list[str] | None:
     """Best-effort ``nvidia-smi`` inventory (name, memory, driver); ``None`` when absent."""
 
     try:
@@ -1671,7 +1660,7 @@ def probe_gpu() -> list[str] | None:
             ],
             capture_output=True,
             text=True,
-            timeout=_GPU_PROBE_TIMEOUT_SECONDS,
+            timeout=timeout_seconds,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
@@ -1844,6 +1833,7 @@ async def _run_http(
     run_id: str,
     client_path: Path,
     *,
+    gpu_probe_timeout_seconds: float,
     correction: Any,
     config_path: Path,
     config_sha256: str,
@@ -1860,7 +1850,11 @@ async def _run_http(
     )
     try:
         # Only a loopback server shares this host's GPU.
-        gpu = await asyncio.to_thread(probe_gpu) if loopback_endpoint(settings.base_url) else None
+        gpu = (
+            await asyncio.to_thread(probe_gpu, gpu_probe_timeout_seconds)
+            if loopback_endpoint(settings.base_url)
+            else None
+        )
         environment = environment_document(
             resolved,
             config_path=config_path,
@@ -1988,6 +1982,7 @@ async def run_live(
     config_path: Path,
     plan_path: Path,
     run_id: str,
+    gpu_probe_timeout_seconds: float,
     require_venv: bool = True,
     service_client: Path | None = None,
     source_approval: Path | None = None,
@@ -2001,6 +1996,9 @@ async def run_live(
     any service starts; the command line makes it mandatory for an edit plan.
     ``approved_subset`` lets a derived plan name only the first cases of the approved set."""
 
+    gpu_probe_timeout_seconds = _number(
+        gpu_probe_timeout_seconds, "gpu_probe_timeout_invalid", low=0.0, allow_low=False
+    )
     resolved = load_runtime_settings(config_path, project_root)
     paths = resolved.project_paths
     if require_venv:
@@ -2047,7 +2045,7 @@ async def run_live(
                     config_path=resolved_config.relative_to(paths.root),
                     config_sha256=config_sha256,
                     runtime_config_sha256=runtime_sha256,
-                    gpu=await asyncio.to_thread(probe_gpu),
+                    gpu=await asyncio.to_thread(probe_gpu, gpu_probe_timeout_seconds),
                     methods=methods,
                 ),
                 "source_approval_sha256": approval_sha256,
@@ -2062,6 +2060,7 @@ async def run_live(
             run_id,
             service_client,
             correction=correction,
+            gpu_probe_timeout_seconds=gpu_probe_timeout_seconds,
             config_path=resolved_config.relative_to(paths.root),
             config_sha256=config_sha256,
             runtime_sha256=runtime_sha256,
@@ -2076,7 +2075,7 @@ async def run_live(
         config_path=resolved_config.relative_to(paths.root),
         config_sha256=config_sha256,
         runtime_config_sha256=runtime_sha256,
-        gpu=await asyncio.to_thread(probe_gpu),
+        gpu=await asyncio.to_thread(probe_gpu, gpu_probe_timeout_seconds),
         methods=methods,
     )
     runtime = requirement_audit_runtime_from_settings(resolved)
@@ -2193,6 +2192,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--project-root", type=Path, required=True)
     parser.add_argument("--config", type=Path, required=True, help="runtime profile under configs/")
     parser.add_argument("--plan", type=Path, required=True, help="generation or edit plan JSON")
+    parser.add_argument("--gpu-probe-timeout-seconds", type=float, required=True)
     parser.add_argument("--run-id", default=None, help="evidence folder name (default: UTC stamp)")
     parser.add_argument(
         "--service-client",
@@ -2252,6 +2252,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 config_path=args.config,
                 plan_path=args.plan,
                 run_id=run_id,
+                gpu_probe_timeout_seconds=args.gpu_probe_timeout_seconds,
                 service_client=args.service_client,
                 source_approval=args.source_approval,
                 approved_subset=args.approved_subset,

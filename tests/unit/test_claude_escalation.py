@@ -107,6 +107,7 @@ from image_correction.visual_verifier import (
     VisualVerifierSettings,
 )
 from tests.config_factories import make_requirement_planner_service, verification_settings
+from tests.support.model_text import clear_reader, reading_job
 from tests.support.partial_off import without_partial_results
 from tests.unit.claude_fixtures import (
     ROOT,
@@ -785,7 +786,7 @@ def test_call_counts_have_no_source_ceiling() -> None:
     raw["ledger"].update(
         max_successful_calls=500,
         max_api_errors=90,
-        role_limits={"planner": 500, "audit": 400, "verification": 300},
+        role_limits={"planner": 500, "audit": 400, "verification": 300, "reader": 0},
     )
     configured = ClaudeSettings.model_validate(raw)
     assert configured.escalation.budget.max_calls_per_job == 40
@@ -1365,9 +1366,6 @@ def planner_service(controller: ClaudeEscalationController | None, qwen: Scripte
         timeout_seconds=180.0,
         cleanup_timeout_seconds=25.0,
         include_source_image=False,
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=2,
-        max_uncovered_unit_fraction=0.34,
         escalation=None if controller is None else ClaudePlannerEscalation(controller),
         primary_repair_attempts=0,
         max_attempts=4,
@@ -1396,6 +1394,7 @@ def routes(store: ClaudeCallLedger) -> list[tuple[str, ...]]:
 
 def dropped_negation_payload() -> str:
     payload = json.loads(valid_payload())
+    payload["coverage_complete"] = False
     payload["requirements"] = [
         item for item in payload["requirements"] if item["kind"] != "negative"
     ]
@@ -1466,13 +1465,14 @@ async def test_schema_valid_claude_plan_that_drops_a_negation_stays_untrusted(
     controller, store, _ = controller_for(tmp_path, message(dropped_negation_payload()))
     qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
     result = await planner_service(controller, qwen).plan(plain())
-    # The same coverage analysis as for a local plan: schema validity is not trust.
+    # The model explicitly declares incomplete coverage; schema validity grants no trust.
     assert not is_trusted_generation_ledger(result.ledger)
     assert result.ledger.coverage_verdict is not CoverageVerdict.TRUSTED
     assert "no hat" not in {item.source.excerpt for item in result.ledger.requirements}
     claude = result.ledger.planner_attempts[-1]
     assert claude.escalation_trigger == "per_request" and claude.provider_id == "claude"
-    assert claude.uncovered_word_segment_count == 1
+    assert claude.uncovered_word_segment_count == 0
+    assert claude.outcome is PlannerAttemptOutcome.INCOMPLETE_COVERAGE
     assert store.escalation_counts()["successful_24h"] == 1  # Spent, but never trusted.
 
 
@@ -1560,9 +1560,6 @@ def test_planner_escalation_owns_the_single_fallback_slot(tmp_path: Path) -> Non
             fallback=fallback,
             fallback_enabled=True,
             include_source_image=False,
-            max_atomic_excerpt_units=4,
-            min_blocking_uncovered_run_units=2,
-            max_uncovered_unit_fraction=0.1,
             escalation=hook,
             primary_repair_attempts=0,
             max_attempts=4,
@@ -1601,7 +1598,7 @@ class LocalEnhancerDouble:
         step = self.script[kwargs["stage"]].pop(0)
         if isinstance(step, BaseException):
             raise step
-        return SimpleNamespace(content=step, sha256=digest(step))
+        return SimpleNamespace(content=step, sha256=digest(step), model_identity="qwen35-2b")
 
 
 async def enhance(
@@ -1624,16 +1621,18 @@ async def enhance(
         limits=LIMITS,
         cleanup_timeout_seconds=1.0,
         escalation=controller,
+        model_text_reader=clear_reader(),
     )
-    return await enhancer.enhance(
-        ORIGINAL,
-        ledger=trusted_ledger(ORIGINAL),
-        budget=GeneratorTokenizerDouble(),
-        generator_identity=GeneratorTokenizerDouble.identity,
-        generator_limit=GENERATOR_LIMIT,
-        request_id="enh-1",
-        escalation_job_id=job,
-    )
+    with reading_job(ORIGINAL):
+        return await enhancer.enhance(
+            ORIGINAL,
+            ledger=trusted_ledger(ORIGINAL),
+            budget=GeneratorTokenizerDouble(),
+            generator_identity=GeneratorTokenizerDouble.identity,
+            generator_limit=GENERATOR_LIMIT,
+            request_id="enh-1",
+            escalation_job_id=job,
+        )
 
 
 @pytest.mark.asyncio
@@ -1681,7 +1680,7 @@ async def test_enhancer_escalation_runs_the_same_checks_and_labels_lineage(
         (  # Hallucinated identity (attack 7.3).
             "Iron Man as a red fox, no hat, twilight",
             (*FOX_ITEMS, ("identity", "Iron Man")),
-            "candidate_ledger_untrusted",
+            "candidate_requirements_differ",
         ),
         (  # Added entity, fully covered: the equivalence check itself refuses it.
             "a red fox, no hat, twilight, snowing",
@@ -1797,6 +1796,9 @@ def qwen_settings() -> VisualVerifierSettings:
         independence_scope="model",
         protocol="full_payload_v06",
         verifier_model_id="qwen-model",
+        max_response_bytes=1048576,
+        max_prompt_bytes=294912,
+        max_images=66,
     )
 
 
@@ -1808,6 +1810,9 @@ def claude_verifier_settings() -> VisualVerifierSettings:
         timeout_seconds=90.0,
         independence_scope="model",
         protocol="full_payload_v06",
+        max_response_bytes=1048576,
+        max_prompt_bytes=294912,
+        max_images=66,
     )
 
 

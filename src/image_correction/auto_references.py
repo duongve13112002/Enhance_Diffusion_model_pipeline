@@ -54,7 +54,6 @@ from image_correction.auto_reference_evidence import (
     ReferenceConsistency,
 )
 from image_correction.auto_reference_keywords import KeywordCandidate
-from image_correction.auto_reference_safety import transfer_text_is_safe
 
 # Re-exported for callers of the attempt-1 names; the decision now lives in synthesis.
 from image_correction.auto_reference_synthesis import (
@@ -82,6 +81,7 @@ from image_correction.knowledge_auto_bundles import (
     AutoProjectionEntry,
     AutoReferenceBundle,
     bundle_lapse,
+    certified_transfer_entry,
 )
 from image_correction.licence_provenance import LicenceEntry, licence_entry
 from image_correction.qwen_client import InlineImageAttachment, QwenClientError
@@ -91,6 +91,8 @@ from image_correction.references import (
     BindingStrength,
     ReferenceBinding,
     ReferenceRole,
+    StoreReaderPolicy,
+    StoreTransferPhraseDrop,
 )
 from image_correction.result_gate import FinalResultDecision, FinalResultStatus
 
@@ -403,6 +405,7 @@ def allocate_references(
     selected_edit_ids: frozenset[str] | None = None,
     selected_reference_ids: frozenset[str] | None = None,
     reserved_slots: int = 0,
+    transfer_reader_policy: StoreReaderPolicy | None = None,
 ) -> PreparedAutoReferences:
     """Allocate the frozen bundle to one route attempt (decision D14).
 
@@ -487,6 +490,8 @@ def allocate_references(
             outcome.requirement_id,
         )
 
+    phrase_drops: dict[str, tuple[StoreTransferPhraseDrop, ...]] = {}
+
     def record(outcome: AutoKeywordOutcome, entry: AutoBundleEntry, result: str) -> None:
         allocations[(outcome.keyword_id, entry.record_id)] = AutoReferenceAllocation(
             keyword_id=outcome.keyword_id,
@@ -496,6 +501,7 @@ def allocate_references(
             blob_id=entry.blob.blob_id,
             rank=entry.rank,
             outcome=result,  # type: ignore[arg-type]
+            transfer_phrase_drops=phrase_drops.get(entry.record_id, ()),
         )
 
     def try_send(outcome: AutoKeywordOutcome, entry: AutoBundleEntry) -> str:
@@ -514,8 +520,21 @@ def allocate_references(
             or binding.reference_sha256 != entry.blob.blob_id
         ):
             return "dropped_binding_conflict"
-        if not all(transfer_text_is_safe(text) for text in binding.allowed_transfers):
+        assert bundle is not None
+        certified = certified_transfer_entry(
+            entry, bundle.transfer_reader_policy, transfer_reader_policy
+        )
+        if certified is None:
             return "dropped_unsafe_transfer_text"
+        phrase_drops[entry.record_id] = tuple(
+            StoreTransferPhraseDrop(
+                phrase_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                transfer_role="allowed",
+                outcome="dropped_unsafe_transfer_text",
+            )
+            for text in sorted(binding.allowed_transfers - certified.binding.allowed_transfers)
+        )
+        binding = certified.binding
         subject = " ".join(
             (reference_subject(plan.requirements, (outcome.requirement_id,)) or "").split()
         ).casefold()

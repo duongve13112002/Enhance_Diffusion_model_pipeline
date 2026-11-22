@@ -1,4 +1,4 @@
-"""D4 (decision 282, F3): a ``count_reading`` kind adds more than one reply's boxes by chunks.
+"""D4 (decision 282, F3): an automatic kind adds more than one reply's boxes by chunks.
 
 Every placement reply here is a labelled CPU double of the placement VLM; nothing here is
 live VLM, SAM or editor evidence.

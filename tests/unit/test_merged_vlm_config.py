@@ -31,7 +31,6 @@ from image_correction.merged_vlm_contract import (
 )
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from tests.support.tracked_configs import tracked_configs
-from tests.unit.merged_vlm_service_doubles import CONCEPTS_CLIENT
 from tests.unit.test_auto_reference_config import _references as reference_block
 from tests.unit.test_auto_reference_config import _with_references
 
@@ -94,9 +93,8 @@ def test_the_loader_reads_the_block_of_a_committed_profile(path: str) -> None:
     settings = load_runtime_settings(path, ROOT).settings
     raw = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
 
-    # A null ``concepts`` is declared in the file and omitted from dumps (digests stay put).
-    declared = {key: value for key, value in raw["merged_vlm"].items() if key != "concepts"}
-    assert raw["merged_vlm"]["concepts"] is None
+    declared = raw["merged_vlm"]
+    assert "concepts" not in declared
     assert settings.merged_vlm is not None
     assert settings.merged_vlm.model_dump(mode="python") == declared
     assert MergedVlmLimits.from_settings(settings.merged_vlm).max_concepts_per_call == 8
@@ -184,7 +182,6 @@ def test_the_three_limits_change_what_the_contract_does() -> None:
             max_prompt_tokens=512,
             plan_required=False,
             limits=limits,
-            max_atomic_excerpt_units=4,
         )
 
     one = build((RetrievedConcept("car", "Car", "0123456789"),))
@@ -263,12 +260,12 @@ VLM_JUDGE = {"mode": "vlm", "timeout_seconds": 30}
 
 
 def _on(payload: dict[str, Any], **updates: Any) -> dict[str, Any]:
-    payload["merged_vlm"] = {**BASE, "mode": "on", "concepts": CONCEPTS_CLIENT, **updates}
+    payload["merged_vlm"] = {**BASE, "mode": "on", **updates}
     return payload
 
 
 def test_the_block_accepts_mode_on_and_derives_the_stage_budget_from_three_keys() -> None:
-    block = MergedVlmSettings.model_validate({**BASE, "mode": "on", "concepts": CONCEPTS_CLIENT})
+    block = MergedVlmSettings.model_validate({**BASE, "mode": "on"})
 
     assert block.mode == "on"
     # Derived, no key of its own: every local attempt, the escalation share, the cleanup reserve.
@@ -284,7 +281,7 @@ def test_the_block_accepts_mode_on_and_derives_the_stage_budget_from_three_keys(
     assert wider.stage_seconds(0.5) == 2 * 7.5 + 1.5 + 0.5
 
 
-def test_a_runtime_profile_accepts_mode_on_with_the_word_list_judge() -> None:
+def test_a_runtime_profile_accepts_mode_on_with_the_ledger_judge() -> None:
     settings = RuntimeSettings.model_validate(_on(_payload("configs/dev.yaml")))
 
     assert settings.merged_vlm is not None and settings.merged_vlm.mode == "on"
@@ -300,7 +297,7 @@ def test_a_runtime_profile_refuses_mode_on_next_to_the_vlm_negation_judge() -> N
     RuntimeSettings.model_validate(
         _on(
             _with_references(
-                reference_block(negation_judgement={"mode": "word_list", "timeout_seconds": None})
+                reference_block(negation_judgement={"mode": "ledger", "timeout_seconds": None})
             )
         )
     )
@@ -321,12 +318,7 @@ def test_a_runtime_profile_refuses_a_stage_budget_over_the_planning_deadlines() 
     base = _payload("configs/dev.yaml")
     planning = base["generation_pipeline"]["deadlines"]["planning_seconds"]
     cleanup = base["requirement_planner"]["cleanup_timeout_seconds"]
-    exact = (
-        float(planning)
-        - cleanup
-        - BASE["escalation_timeout_seconds"]
-        - CONCEPTS_CLIENT["retrieval_seconds"]
-    )
+    exact = float(planning) - cleanup - BASE["escalation_timeout_seconds"]
 
     RuntimeSettings.model_validate(_on(_payload("configs/dev.yaml"), local_timeout_seconds=exact))
     with pytest.raises(ValueError, match=r"generation_pipeline\.deadlines\.planning_seconds"):
@@ -342,12 +334,11 @@ def test_a_runtime_profile_refuses_a_stage_budget_over_the_planning_deadlines() 
 
 
 def test_the_rewrite_check_cap_adds_to_the_edit_stage_only_under_the_vlm_check() -> None:
-    only = MergedVlmSettings.model_validate({**BASE, "mode": "on", "concepts": CONCEPTS_CLIENT})
+    only = MergedVlmSettings.model_validate({**BASE, "mode": "on"})
     checked = MergedVlmSettings.model_validate(
         {
             **BASE,
             "mode": "on",
-            "concepts": CONCEPTS_CLIENT,
             "candidate_check": "structured_then_vlm",
             "edit_check_timeout_seconds": 4.5,
         }
@@ -364,11 +355,8 @@ def test_a_runtime_profile_bounds_the_rewrite_check_by_the_correction_planning_d
     wide = _payload("configs/dev.yaml")
     wide["generation_pipeline"]["deadlines"].update(planning_seconds=1_500, job_seconds=14_400)
     ceiling = float(wide["correction"]["service"]["planning_timeout_seconds"])
-    stage = MergedVlmSettings.model_validate(
-        {**BASE, "mode": "on", "concepts": CONCEPTS_CLIENT}
-    ).stage_seconds(cleanup)
-    # The concept retrieval deadline runs before the merged call inside the same planning deadline.
-    exact = ceiling - stage - cleanup - CONCEPTS_CLIENT["retrieval_seconds"]
+    stage = MergedVlmSettings.model_validate({**BASE, "mode": "on"}).stage_seconds(cleanup)
+    exact = ceiling - stage - cleanup
 
     ok = _on(wide, candidate_check="structured_then_vlm", edit_check_timeout_seconds=exact)
     assert RuntimeSettings.model_validate(ok).merged_vlm is not None
@@ -420,7 +408,7 @@ def test_property_the_stage_budget_is_accepted_exactly_when_it_fits_both_deadlin
         payload["generation_pipeline"]["deadlines"]["planning_seconds"],
         payload["correction"]["service"]["planning_timeout_seconds"],
     )
-    fits = attempts * local + escalation + cleanup + CONCEPTS_CLIENT["retrieval_seconds"] <= ceiling
+    fits = attempts * local + escalation + cleanup <= ceiling
 
     candidate = _on(
         payload,

@@ -200,13 +200,15 @@ def test_no_spoon_maps_absence_to_satisfied_and_presence_to_violated(
 
 
 def _observation_settings(**changes: Any) -> VisualVerifierSettings:
+    fields = {"max_response_bytes": 262_144, "max_prompt_bytes": 262_144, "max_images": 4}
+    fields.update(changes)
     return VisualVerifierSettings(
         verifier_provider_id="local",
         timeout_seconds=90.0,
         independence_scope="model",
         protocol="observation_first_v1",
         verifier_model_id="qwen-model",
-        **changes,
+        **fields,
     )
 
 
@@ -270,6 +272,9 @@ def test_verification_protocol_is_explicit_validated_and_overridable(project_roo
             verifier_provider_id="local",
             verifier_model_id="qwen-model",
             timeout_seconds=90.0,
+            max_response_bytes=1048576,
+            max_prompt_bytes=294912,
+            max_images=66,
         )
     resolved = load_runtime_settings("configs/dev.yaml", project_root)
     assert resolved.settings.verification.protocol == "observation_first_v1"

@@ -36,6 +36,7 @@ from image_correction.paths import ProjectPaths
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
 from tests.config_factories import make_sdxl_backend_config
 from tests.support.precision import labelled_owner_marker
+from tests.support.qualification import TEST_QUALIFICATION
 
 
 def _resource_probe(_timeout: float, _include_gpus: bool) -> ResourceInventory:
@@ -136,7 +137,10 @@ def _resolved(project_tmp: Path) -> tuple[object, Path]:
     assert local is not None
     resolved = SimpleNamespace(
         project_paths=ProjectPaths(project_tmp),
-        settings=SimpleNamespace(editor=SimpleNamespace(local=local)),
+        settings=SimpleNamespace(
+            editor=SimpleNamespace(local=local),
+            qualification=TEST_QUALIFICATION,
+        ),
     )
     return resolved, snapshot
 
@@ -368,6 +372,24 @@ def test_only_same_runtime_report_mints_bound_capabilities(
         capabilities.mask_execution_evidence.binding.report_sha256
         == hashlib.sha256((output / "sdxl-editor-qualification.json").read_bytes()).hexdigest()
     )
+
+
+@pytest.mark.parametrize("key", list(TEST_QUALIFICATION.model_fields))
+def test_capability_loader_refuses_each_changed_profile_criterion(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    original_loader = load_sdxl_editor_capabilities
+    resolved, output, identity = _successful_run(project_tmp, monkeypatch)
+    settings = cast(Any, resolved).settings
+    settings.qualification = TEST_QUALIFICATION.model_copy(
+        update={key: getattr(TEST_QUALIFICATION, key) + 1}
+    )
+    with pytest.raises(EditorLiveSmokeError, match="criteria differ"):
+        original_loader(
+            resolved,
+            output / "sdxl-editor-qualification.json",
+            runtime_identity_provider=lambda _config: identity,
+        )
 
 
 def test_qualification_owner_cannot_substitute_configured_policy(project_tmp, monkeypatch):

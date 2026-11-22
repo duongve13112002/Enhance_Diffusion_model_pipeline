@@ -85,6 +85,11 @@ CLOUD_OPT_IN_FILES = frozenset(
         "configs/overlays/gemini-edit-vlm.example.yaml",
         "configs/overlays/gemini-generator.example.yaml",
         "configs/overlays/gemini-vlm.example.yaml",
+        "configs/overlays/haiku-planner-fold-check.example.yaml",
+        # Existing, separately budgeted LMF arms; this inventory grants no runtime cloud access.
+        "configs/overlays/haiku-planner-lmf1.example.yaml",
+        "configs/overlays/haiku-planner-lmf2.example.yaml",
+        "configs/overlays/haiku-planner-lmf3.example.yaml",
         "configs/overlays/planner-effort-ab.example.yaml",
         "configs/r1-c06-three-route-evaluation.example.yaml",
         "configs/r1-gemini-planner-e2e.example.yaml",

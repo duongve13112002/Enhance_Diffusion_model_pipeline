@@ -34,6 +34,7 @@ from image_correction.count_observation import (
     cross_check_attests,
     observe_count,
 )
+from image_correction.language_fields import CountReading as FieldCountReading
 from image_correction.observation_audit import EVIDENCE_PATTERN, MAX_EVIDENCE_CHARACTERS
 from image_correction.verification_contracts import (
     NewIssueSeverity,
@@ -535,6 +536,8 @@ def _counted(
     canonical_restatement: bool,
     source: bool = False,
     merged_change: int | None = None,
+    fields: bool = False,
+    reading: FieldCountReading | None = None,
 ) -> tuple[RequirementStatus, str, CountObservation]:
     item = payload.get(key)
     keys = _SOURCE_COUNT_KEYS if source else _COUNT_KEYS
@@ -557,9 +560,17 @@ def _counted(
         count_entities,
         _wire_count(item["source_counted"], UNKNOWN_COUNT, key) if source else None,
         merged_change,
+        fields=fields,
+        reading=reading,
     )
     status = count_check_status(
-        _REQUIREMENT_ANSWERS[answer], count_text, observation, count_entities, merged_change
+        _REQUIREMENT_ANSWERS[answer],
+        count_text,
+        observation,
+        count_entities,
+        merged_change,
+        fields=fields,
+        reading=reading,
     )
     return status, _evidence(item), observation
 
@@ -574,6 +585,7 @@ def assemble_verification_payload(
     generation: bool = False,
     count_texts: Mapping[str, str] | None = None,
     count_entities: Mapping[str, tuple[str, ...]] | None = None,
+    count_readings: Mapping[str, FieldCountReading | None] | None = None,
     count_sources: frozenset[str] = frozenset(),
     count_merged_changes: Mapping[str, int] | None = None,
     count_source_references: Mapping[str, int] | None = None,
@@ -585,8 +597,8 @@ def assemble_verification_payload(
     ``requirements`` holds ``(requirement_id, text, mandatory, applicable, kind)`` and
     ``preservation_goals`` holds ``(preservation_id, text, mandatory)``.
     ``canonical_restatement`` (generation only) compares the restated text after NFC.
-    ``count_texts`` names, per COUNT requirement id, the text whose numerals type the
-    requested number (default: the judged text). ``count_entities`` names, per COUNT
+    ``count_texts`` names, per COUNT requirement id, the source text binding the model's
+    count reading (default: the judged text). ``count_entities`` names, per COUNT
     requirement id, the recorded texts of the ledger entities the item is bound to (I3); a
     count form is read only when its counted noun phrase is one of them. ``count_sources``
     names the requirement ids whose count item also reads the SOURCE count (decision 302c);
@@ -629,6 +641,9 @@ def assemble_verification_payload(
     )
     count_texts = count_texts or {}
     count_entities = count_entities or {}
+    # A key present means the row is read from the planner's checked fields (a ``None`` value is
+    # no reading, so the count is unverifiable); an absent key reads nothing from the words.
+    count_readings = count_readings or {}
     # Missing structural evidence is unknown, never an implicit pass.
     allowed = set(schema["properties"])
     actual = set(payload) if isinstance(payload, Mapping) else set()
@@ -662,6 +677,8 @@ def assemble_verification_payload(
                 canonical_restatement=canonical_restatement,
                 source=index in sources,
                 merged_change=merged_changes.get(requirement_id),
+                fields=requirement_id in count_readings,
+                reading=count_readings.get(requirement_id),
             )
             # F-A4-1: the reply's own M never passes a relative COUNT row ("add two more
             # mugs"); only method B's independent SAM M equal to it does (decision 304). A
@@ -764,6 +781,7 @@ def assemble_generation_verification_payload(
     requirements: tuple[tuple[str, str, bool, bool, RequirementKind], ...],
     count_texts: Mapping[str, str] | None = None,
     count_entities: Mapping[str, tuple[str, ...]] | None = None,
+    count_readings: Mapping[str, FieldCountReading | None] | None = None,
 ) -> dict[str, Any]:
     """Map one generation reply (no preservation goals, no structure) to the wire shape."""
 
@@ -776,4 +794,5 @@ def assemble_generation_verification_payload(
         generation=True,
         count_texts=count_texts,
         count_entities=count_entities,
+        count_readings=count_readings,
     )

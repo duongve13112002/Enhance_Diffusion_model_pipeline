@@ -40,12 +40,51 @@ merged_vlm:
   local_attempts: null  # the Gemini route makes no local call
   local_timeout_seconds: null
   candidate_check: structured_only
+qualification:
+  vram_return_tolerance_mib: 64
+  empty_mask_max_mae: 12.0
+  outside_mask_max_mae: 12.0
+  edit_region_min_mae: 0.5
+  fixture_plan:
+    max_concurrent_rounds: 8
+    minimum_fraction_floor: 0.5
+    minimum_ab_margin_floor: 0.2
+    partial_margin_divisor: 4
+    overflow_reference_side: 16
+    geometry_probe_multiples: [[1, 1], [1, 2]]
+    non_multiple_probe_shortfall_pixels: 1
+    uniform_probe_fill: [128, 128, 128]
+    cap_probe_fill: [96, 128, 160]
+    invalid_geometry_divisor: 2
+    reference_case_id: images-edit-reference-case
+    allowed_transfers: [color, lighting, material]
+    do_not_transfer: [identity, new objects, source layout]
+    preservation_text: Keep every part of the source outside the edited area unchanged.
+    subject: reference object
+    role_description: An operator reference image that supplies appearance cues.
+    region_description: The area the operator prompt edits.
+    reference_variants:
+      - label: mirror
+        transpose: FLIP_LEFT_RIGHT
+        role_description: Test-owned mirror derivation of the source supplies cues.
+        subject: mirror source derivation
+      - label: flip
+        transpose: FLIP_TOP_BOTTOM
+        role_description: Test-owned flip derivation of the source supplies cues.
+        subject: flip source derivation
+      - label: rotate
+        transpose: ROTATE_180
+        role_description: Test-owned rotate derivation of the source supplies cues.
+        subject: rotate source derivation
 verification:
   provider_id: gemini
   model_id: gemini-3.1-flash-lite  # must equal gemini_vlm.model
   protocol: observation_first_v1
   timeout_seconds: 120.0  # at least gemini_vlm.timeout_seconds
   independence_scope: trust_all  # model | provider make a same-model verifier untrusted
+  max_response_bytes: 1048576
+  max_prompt_bytes: 294912
+  max_images: 66
   attesting_providers: [local, gemini]  # Gemini attests an ordinary edit only when listed
 gemini_vlm:
   enabled: false  # flip to true for a paid run, with the user's go (decision 365)
@@ -56,7 +95,9 @@ gemini_vlm:
   # `stage_limits.audit`, at least 2 calls for observation_first_v1 and room in max_calls_per_job
   # for the audit beside the other stages) and set requirement_planner.audit_provider_id: gemini
   # to run the audit stage on Gemini; the stage is listed exactly when that key says gemini.
-  stages: [edit_planner, edit_verifier]
+  # G2k: `sam_concept` is the English-concept call of method B's SAM source counter (see
+  # `count_verification.sam` below); text only, booked inside this window, no new budget.
+  stages: [edit_planner, edit_verifier, sam_concept]
   send_images: true
   images:
     image_transfer: {max_transfer_bytes: 4194304, max_edge_px: 1024, min_edge_px: 256, max_aspect_error: 0.01}
@@ -76,6 +117,7 @@ gemini_vlm:
   stage_limits:  # exactly the listed stages; at most the per-day cap
     edit_planner: 100
     edit_verifier: 100
+    sam_concept: 100  # at most the window's own ceiling: it adds no calls to the window
   max_api_errors: 5  # stop after this many API errors held in the day window
   day_window_seconds: 86400
   transport:
@@ -103,3 +145,13 @@ gemini_vlm:
     sqlite_accepted_risk: null
     path: .tmp/gemini-edit-vlm-call-ledger.sqlite3  # under runs/ or .tmp/
     busy_timeout_ms: 5000
+# G2k: SAM takes English only, so method B's SAM source counter converts a claim that is not read
+# as English with a model call (the `sam` block of the base profile names it). With the Gemini
+# verifier the local verification VLM is not the verifier, so the call goes to the same provider and
+# counts inside this window's own `sam_concept` stage (text only, no image). The per-job limit is
+# one call, which fits the window's per-job, stage and window limits above; load refuses a limit
+# the window cannot hold. A call refused or failed leaves the relative COUNT unverified.
+count_verification:
+  sam:
+    concept_provider_id: gemini
+    concept_max_calls_per_job: 1

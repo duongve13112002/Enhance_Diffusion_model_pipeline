@@ -76,7 +76,13 @@ def item(index: int = 1, timeout: float = 2.0) -> SamWorkItem:
             image_sha256=hashlib.sha256(data).hexdigest(),
             image_width=1,
             image_height=1,
-            queries=(SamQuery(query_id="query", text="cup"),),
+            queries=(
+                SamQuery(
+                    query_id="query",
+                    text="cup",
+                    max_candidates=32,
+                ),
+            ),
             timeout_seconds=timeout,
         ),
         image_bytes=data,
@@ -90,6 +96,9 @@ class FixtureAdapter(Sam3ProcessAdapter):
                 project_root=root,
                 adapter=Sam3AdapterConfig(
                     allow_tf32=False,
+                    instance_threshold=0.5,
+                    mask_threshold=0.5,
+                    max_response_bytes=128 * 1024 * 1024,
                     snapshot_path=root / "models/sam3",
                     device="cpu",
                     dtype="float32",
@@ -437,6 +446,8 @@ def test_service_short_deadline_cannot_kill_valid_sibling_and_drain_is_reaped(
             # runner can take more than 2 s to do; the short request (0.15 s) still expires.
             request_deadline_seconds=10.0,
             worker_startup_timeout_seconds=10.0,
+            max_image_pixels=16_777_216,
+            shutdown_timeout_seconds=5.0,
         ),
         lambda _: adapter,
     )
@@ -544,6 +555,8 @@ def test_close_prevents_launch_after_slot_admission_race(venv_root: Path) -> Non
             batch_window_seconds=0,
             request_deadline_seconds=2.0,
             worker_startup_timeout_seconds=2.0,
+            max_image_pixels=16_777_216,
+            shutdown_timeout_seconds=5.0,
         ),
         lambda _: adapter,
     )
@@ -591,6 +604,8 @@ async def test_a_real_worker_start_reaches_the_cold_start_block_of_the_real_app(
             batch_window_seconds=0,
             request_deadline_seconds=CI_CHILD_DEADLINE_SECONDS,
             worker_startup_timeout_seconds=CI_CHILD_DEADLINE_SECONDS,
+            max_image_pixels=16_777_216,
+            shutdown_timeout_seconds=5.0,
         ),
         lambda _: adapter,
         counts_worker_loads=True,
@@ -604,7 +619,13 @@ async def test_a_real_worker_start_reaches_the_cold_start_block_of_the_real_app(
         image_sha256=hashlib.sha256(data).hexdigest(),
         image_width=3,
         image_height=2,
-        queries=(SamQuery(query_id="query", text="cup"),),
+        queries=(
+            SamQuery(
+                query_id="query",
+                text="cup",
+                max_candidates=32,
+            ),
+        ),
         timeout_seconds=CI_CHILD_DEADLINE_SECONDS,
     )
     app = create_sam3_app(
@@ -672,6 +693,8 @@ def test_close_kills_active_hung_child_and_joins_scheduler(venv_root: Path) -> N
             batch_window_seconds=0,
             request_deadline_seconds=2.0,
             worker_startup_timeout_seconds=2.0,
+            max_image_pixels=16_777_216,
+            shutdown_timeout_seconds=5.0,
         ),
         lambda _: adapter,
     )
@@ -749,6 +772,9 @@ def _config_arguments(root: Path) -> dict[str, object]:
         "project_root": root,
         "adapter": Sam3AdapterConfig(
             allow_tf32=False,
+            instance_threshold=0.5,
+            mask_threshold=0.5,
+            max_response_bytes=128 * 1024 * 1024,
             snapshot_path=root / "models/sam3",
             device="cpu",
             dtype="float32",

@@ -32,6 +32,7 @@ if TYPE_CHECKING or __package__:
         output_lock,
         storage_bytes,
     )
+    from .licence_model import RightsSession, load_session
     from .tool_config import (
         PRIVATE_AREA,
         EvaluationConfig,
@@ -52,6 +53,7 @@ else:
         output_lock,
         storage_bytes,
     )
+    from licence_model import RightsSession, load_session
     from tool_config import (
         PRIVATE_AREA,
         EvaluationConfig,
@@ -215,11 +217,18 @@ def validate_review_binding(
         raise ToolError("stale_review_binding")
 
 
-def validated_approved(root: Path, config: EvaluationConfig) -> dict[str, ReferenceManifest]:
+def validated_approved(
+    root: Path,
+    config: EvaluationConfig,
+    *,
+    rights_model: RightsSession,
+) -> dict[str, ReferenceManifest]:
     directory = project_path(root, config.review.approved_directory, area=PRIVATE_AREA)
     if not directory.exists():
         return {}
-    assets = cached_assets(root, directory, config.collector, require_approval=True)
+    assets = cached_assets(
+        root, directory, config.collector, require_approval=True, rights_model=rights_model
+    )
     records = read_records(root, config)
     for digest, manifest in assets.items():
         record = ReviewRecord.model_validate(
@@ -352,6 +361,7 @@ def bound_selection(
     prompts: list[dict[str, Any]],
     *,
     persist: bool,
+    rights_model: RightsSession,
 ) -> dict[str, Any]:
     if prompts != configured_prompts(root, config.prompt_set):
         raise ToolError("review_prompt_context_mismatch")
@@ -360,7 +370,7 @@ def bound_selection(
     )
     pool = dict(assets)
     if approved.exists():
-        for h, m in validated_approved(root, config).items():
+        for h, m in validated_approved(root, config, rights_model=rights_model).items():
             if h in pool:
                 raise ToolError("duplicate_quarantined_approved_asset")
             pool[h] = m
@@ -562,6 +572,8 @@ async def review(
     resolved: Any,
     client_factory: Any = claude_stage_client_from_settings,
     remaining_probe: Any = budget_remaining,
+    *,
+    rights_model: RightsSession,
 ) -> list[ReviewRecord]:
     if not config.collector.network_enabled:
         raise ToolError("network_disabled")
@@ -569,9 +581,11 @@ async def review(
         root, config.review.quarantine_directory, area=PRIVATE_AREA / "references"
     )
     with output_lock(root, quarantine):
-        assets = cached_assets(root, quarantine, config.collector)
+        assets = cached_assets(root, quarantine, config.collector, rights_model=rights_model)
         records = read_records(root, config)
-        selection = bound_selection(root, config, assets, prompts, persist=False)
+        selection = bound_selection(
+            root, config, assets, prompts, persist=False, rights_model=rights_model
+        )
         max_images, max_bytes = image_limits(resolved, config)
         requests = requests_for_review(
             root,
@@ -611,7 +625,7 @@ async def review(
             raise ToolError("review_profile_mismatch")
         # The client retains the shared ledger and its atomic per-call reservations.
         # Prepare every batch before any provider call so local errors cannot waste spend.
-        bound_selection(root, config, assets, prompts, persist=True)
+        bound_selection(root, config, assets, prompts, persist=True, rights_model=rights_model)
         client = client_factory(resolved) if requests else None
         if client is not None:
             for request in requests:
@@ -682,7 +696,12 @@ async def review(
         return list(records.values())
 
 
-def promote(root: Path, config: EvaluationConfig) -> list[str]:
+def promote(
+    root: Path,
+    config: EvaluationConfig,
+    *,
+    rights_model: RightsSession,
+) -> list[str]:
     quarantine = project_path(
         root, config.review.quarantine_directory, area=PRIVATE_AREA / "references"
     )
@@ -691,9 +710,9 @@ def promote(root: Path, config: EvaluationConfig) -> list[str]:
     )
     promoted = []
     with output_lock(root, quarantine):
-        assets = cached_assets(root, quarantine, config.collector)
+        assets = cached_assets(root, quarantine, config.collector, rights_model=rights_model)
         records = read_records(root, config)
-        existing_approved = validated_approved(root, config)
+        existing_approved = validated_approved(root, config, rights_model=rights_model)
         for digest, manifest in assets.items():
             record = records.get(digest)
             if record is not None and record.decision == "approved":
@@ -940,7 +959,12 @@ def plan_agent_review(
     return records, outcomes
 
 
-def promote_agent_review(root: Path, config: EvaluationConfig) -> dict[str, Any]:
+def promote_agent_review(
+    root: Path,
+    config: EvaluationConfig,
+    *,
+    rights_model: RightsSession,
+) -> dict[str, Any]:
     """Record the agent review plus the user overlay, then promote with the existing gates.
 
     No provider call is made. Rejected and unresolved images stay in quarantine.
@@ -957,9 +981,11 @@ def promote_agent_review(root: Path, config: EvaluationConfig) -> dict[str, Any]
         raise ToolError("agent_review_report_exists")
     prompts = configured_prompts(root, config.prompt_set)
     with output_lock(root, quarantine):
-        assets = cached_assets(root, quarantine, config.collector)
+        assets = cached_assets(root, quarantine, config.collector, rights_model=rights_model)
         existing = read_records(root, config)
-        selection = bound_selection(root, config, assets, prompts, persist=False)
+        selection = bound_selection(
+            root, config, assets, prompts, persist=False, rights_model=rights_model
+        )
         planned, outcomes = plan_agent_review(
             root, config, assets, selection, datetime.now(UTC).isoformat()
         )
@@ -972,7 +998,7 @@ def promote_agent_review(root: Path, config: EvaluationConfig) -> dict[str, Any]
             records_path,
             [row.model_dump() for row in [*existing.values(), *planned]],
         )
-    promoted = promote(root, config)
+    promoted = promote(root, config, rights_model=rights_model)
     final = [row for row in outcomes if row["final_decision"] == "approved"]
     if not {row["sha256"] for row in final} <= set(promoted):
         raise ToolError("agent_promotion_mismatch")
@@ -1005,6 +1031,7 @@ def main() -> int:
     )
     parser.add_argument("--project-root", required=True)
     parser.add_argument("--config", required=True)
+    parser.add_argument("--rights-model-config", required=True)
     parser.add_argument("--prompts")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--confirm-cloud", action="store_true")
@@ -1012,6 +1039,7 @@ def main() -> int:
     try:
         root = Path(args.project_root).absolute()
         config = load_config(root, args.config)
+        rights_model = load_session(root, args.rights_model_config, config.collector.max_api_bytes)
         if args.mode == "export-knowledge":
             if args.dry_run:
                 raise ToolError("export_knowledge_has_no_dry_run")
@@ -1019,25 +1047,28 @@ def main() -> int:
                 from .knowledge_export import export_knowledge
             else:
                 from knowledge_export import export_knowledge
-            print(json.dumps(export_knowledge(root, config), indent=2))
+            print(json.dumps(export_knowledge(root, config, rights_model=rights_model), indent=2))
             return 0
         if args.mode == "promote-agent-review":
             if args.dry_run:
                 quarantine = project_path(root, config.review.quarantine_directory)
-                assets = cached_assets(root, quarantine, config.collector)
+                assets = cached_assets(
+                    root, quarantine, config.collector, rights_model=rights_model
+                )
                 selection = bound_selection(
                     root,
                     config,
                     assets,
                     configured_prompts(root, config.prompt_set, args.prompts),
                     persist=False,
+                    rights_model=rights_model,
                 )
                 _, outcomes = plan_agent_review(
                     root, config, assets, selection, datetime.now(UTC).isoformat()
                 )
                 print(json.dumps(outcomes, indent=2))
             else:
-                report = promote_agent_review(root, config)
+                report = promote_agent_review(root, config, rights_model=rights_model)
                 print(json.dumps({k: v for k, v in report.items() if k != "outcomes"}, indent=2))
             return 0
         if args.mode == "promote":
@@ -1053,17 +1084,21 @@ def main() -> int:
                     )
                 )
             else:
-                print(json.dumps(promote(root, config)))
+                print(json.dumps(promote(root, config, rights_model=rights_model)))
             return 0
         if args.mode == "label-manifest":
             quarantine = project_path(root, config.review.quarantine_directory)
             if args.dry_run:
-                assets = cached_assets(root, quarantine, config.collector)
+                assets = cached_assets(
+                    root, quarantine, config.collector, rights_model=rights_model
+                )
                 rows = needs_user_manifest(root, config, assets, read_records(root, config))
                 print(json.dumps(rows, indent=2))
             else:
                 with output_lock(root, quarantine):
-                    assets = cached_assets(root, quarantine, config.collector)
+                    assets = cached_assets(
+                        root, quarantine, config.collector, rights_model=rights_model
+                    )
                     rows = needs_user_manifest(root, config, assets, read_records(root, config))
                     write_review_json(
                         root, config, quarantine / "needs-user-label-manifest.json", rows
@@ -1072,9 +1107,11 @@ def main() -> int:
         prompts = configured_prompts(root, config.prompt_set, args.prompts)
         resolved = load_runtime_settings(config.review.model_profile, root)
         quarantine = project_path(root, config.review.quarantine_directory)
-        assets = cached_assets(root, quarantine, config.collector)
+        assets = cached_assets(root, quarantine, config.collector, rights_model=rights_model)
         records = read_records(root, config)
-        selection = bound_selection(root, config, assets, prompts, persist=False)
+        selection = bound_selection(
+            root, config, assets, prompts, persist=False, rights_model=rights_model
+        )
         max_images, max_bytes = image_limits(resolved, config)
         planned = len(
             requests_for_review(
@@ -1116,7 +1153,7 @@ def main() -> int:
             raise ToolError("network_disabled")
         if not args.confirm_cloud:
             raise ToolError("confirm_cloud_required")
-        asyncio.run(review(root, config, prompts, resolved))
+        asyncio.run(review(root, config, prompts, resolved, rights_model=rights_model))
         return 0
     except (ValueError, OSError, KeyError) as error:
         print(f"review/promotion refused: {type(error).__name__}")

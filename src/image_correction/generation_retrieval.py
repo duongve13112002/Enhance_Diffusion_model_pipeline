@@ -26,7 +26,6 @@ from __future__ import annotations
 import bisect
 import hashlib
 import re
-import unicodedata
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -39,16 +38,14 @@ from image_correction.auto_reference_client import (
     AutoReferenceKnowledgeClient,
     RetrievedBundle,
 )
-from image_correction.auto_reference_keywords import KeywordCandidate
-from image_correction.auto_reference_negation import ENGLISH_FUNCTION_WORDS
+from image_correction.auto_reference_keywords import KeywordCandidate, KeywordExtraction
 from image_correction.config import (
     GenerationAcceptanceSettings,
     GenerationRetrievalSettings,
     RequirementPlannerSettings,
 )
-from image_correction.generation_keyword_gate import KeywordGate, skeleton_text
+from image_correction.generation_keyword_gate import KeywordGate
 from image_correction.generation_keywords import (
-    GenerationKeywordExtraction,
     NegationScopeUnprovenError,
     extract_generation_keywords,
     ledger_negative_scope,
@@ -79,7 +76,6 @@ from image_correction.generation_references import (
 )
 from image_correction.knowledge_auto_bundles import (
     AUTO_BUNDLE_REQUEST_VERSION,
-    AUTO_BUNDLE_REQUEST_VERSION_V2,
     AUTO_BUNDLE_REQUEST_VERSION_V3,
     GENERATION_PRINCIPAL_ID,
     AutoBundleFacet,
@@ -87,9 +83,9 @@ from image_correction.knowledge_auto_bundles import (
     AutoBundleRequest,
 )
 from image_correction.knowledge_contracts import canonical_json_bytes
-from image_correction.language_tables import active_keyword_gate_tables
 from image_correction.prompts import PromptEnvelope, PromptFormat, PromptRole
 from image_correction.reference_prompt_compiler import reference_subject
+from image_correction.references import StoreReaderPolicy
 from image_correction.requirement_ledger import LedgerRequirement, RequirementLedger
 from image_correction.requirement_planner import (
     PlannerBusyError,
@@ -123,11 +119,6 @@ ROUTE_A_BINDING_REFUSALS: Final = frozenset(
         "concept_assets_not_indexed",
     }
 )
-# Safety-bound heuristic: English function words (articles, prepositions, pronouns) are
-# ignored, so "of" never makes two texts overlap. The plural-strip and affix minima are
-# configurable (R-255, ``configs/languages/keyword_gate.json`` ``retrieval``).
-_IGNORED_WORDS = ENGLISH_FUNCTION_WORDS
-_WORD = re.compile(r"\w+")
 # Protocol-bound code of a client whose principal is not the generation principal.
 CLIENT_PRINCIPAL_INVALID = "client_principal_invalid"
 CLIENT_SETUP_FAILED = "client_setup_failed"
@@ -222,6 +213,9 @@ class GenerationRetrievalOutcome:
     # Decision 531: the payload-free evidence of an untrusted-ledger job (segments and the
     # negation judge); ``None`` for every trusted job, so its record keeps its keys.
     untrusted_record: Mapping[str, Any] | None = None
+    # T-LANG-MODEL-FIRST G5: the payload-free evidence of the second-reader call over a trusted
+    # job's keywords; ``None`` for an untrusted job (it has ``untrusted_record``).
+    keyword_judge_record: Mapping[str, Any] | None = None
 
 
 def original_prompt_envelope(request_id: str, prompt: str) -> PromptEnvelope:
@@ -296,7 +290,6 @@ def _candidate_keyword(
     *,
     keyword_id: str,
     source: GenerationKeywordSource,
-    extraction: GenerationKeywordExtraction,
 ) -> GenerationKeyword:
     if source == "original":
         requirement_id = candidate.requirement_id
@@ -317,10 +310,6 @@ def _candidate_keyword(
         subject=_subject(ledger, candidate.requirement_id),
         stated_attributes=candidate.stated_attributes,
         facets=candidate.facets,
-        waived_numbers=extraction.waived_numbers.get(candidate.requirement_id, frozenset()),
-        waived_cues=extraction.waived_cues.get(candidate.requirement_id, frozenset()),
-        name_key=extraction.name_keys.get(candidate.requirement_id),
-        waived_digits=extraction.waived_digits.get(candidate.requirement_id, frozenset()),
         source_span=_source_span(ledger, candidate.requirement_id),
     )
 
@@ -376,7 +365,6 @@ def build_generation_keyword_set(
         planner_settings=planner_settings,
         gate=gate,
         max_keywords=k,
-        name_numerals=settings.name_numerals,
     )
     keywords: list[GenerationKeyword] = []
     excluded: list[GenerationExcludedRecord] = [
@@ -392,7 +380,6 @@ def build_generation_keyword_set(
                 ledger,
                 keyword_id=f"G{len(keywords) + 1}",
                 source="original",
-                extraction=base,
             )
         )
     used_source: EnhancedKeywordsSource = "none"
@@ -403,8 +390,8 @@ def build_generation_keyword_set(
         plan = enhanced if enhanced is not None else EnhancedKeywordPlan("none", 0)
         calls = plan.calls
         used_source = plan.source
-        negated = _negated_texts(ledger, original, planner_settings)
-        if negated is None:
+        denied = original_denied_texts(ledger, original=original, planner_settings=planner_settings)
+        if denied is None:
             # The negative scope was proven by the extraction above; losing it here is
             # fail-closed: no keyword of the caller prompt is admitted.
             used_source = "caller_enhanced_untrusted"
@@ -419,12 +406,11 @@ def build_generation_keyword_set(
                 planner_settings=planner_settings,
                 gate=gate,
                 max_keywords=k,
-                name_numerals=settings.name_numerals,
             )
             if extra.failure is not None:
                 used_source = "caller_enhanced_untrusted"
             else:
-                _admit_caller_keywords(plan.ledger, extra, negated, keywords, excluded, k)
+                _admit_caller_keywords(plan.ledger, extra, denied, keywords, excluded, k)
                 if any(
                     item.source == "caller_enhanced" and item.status == "request"
                     for item in keywords
@@ -448,8 +434,8 @@ def build_generation_keyword_set(
 
 def _admit_caller_keywords(
     plan_ledger: RequirementLedger,
-    extra: GenerationKeywordExtraction,
-    negated: tuple[frozenset[str], tuple[str, ...]],
+    extra: KeywordExtraction,
+    denied: tuple[str, ...],
     keywords: list[GenerationKeyword],
     excluded: list[GenerationExcludedRecord],
     k: int,
@@ -467,9 +453,11 @@ def _admit_caller_keywords(
             )
         )
     for candidate in extra.candidates:
-        if _overlaps_negated(candidate.query, negated):
-            # ATK-RET-NEG-01: an object the ORIGINAL prompt negates never returns
-            # through the caller's prompt.
+        if denied:
+            # ATK-RET-NEG-01 (decisions 576, 577): no word overlap decides which extra may
+            # return, so when the ORIGINAL prompt denies anything at all no extra of the
+            # caller's prompt is admitted (the rule of ``prompt_enhancement``: nothing is
+            # added beside a negation).
             excluded.append(
                 GenerationExcludedRecord(
                     source="caller_enhanced",
@@ -493,7 +481,6 @@ def _admit_caller_keywords(
             plan_ledger,
             keyword_id=f"G{len(keywords) + 1}",
             source="caller_enhanced",
-            extraction=extra,
         )
         if keyword.status == "request":
             if used >= k:
@@ -508,91 +495,6 @@ def keyword_gate(settings: GenerationRetrievalSettings) -> KeywordGate:
 
     return KeywordGate(
         max_characters=settings.max_keyword_characters,
-        scripts=frozenset(settings.keyword_scripts),
-    )
-
-
-def _negated_texts(
-    ledger: RequirementLedger,
-    original: PromptEnvelope,
-    planner_settings: RequirementPlannerSettings,
-) -> tuple[frozenset[str], tuple[str, ...]] | None:
-    """Folded words and folded texts of every requirement the ORIGINAL prompt denies.
-
-    ``original_denied_texts`` takes them from the ledger: NEGATIVE requirements of every
-    kind and their dependency paths, requirements inside a NEGATIVE span or carrying a cue,
-    and whole segments whose cues the ledger does not account for (N1: a bystander such as
-    "kitchen" in "a kitchen with no microwave" is no longer denied). ``None`` when the
-    negative scope cannot be proven (the caller admits no extra then).
-    """
-
-    denied = original_denied_texts(ledger, original=original, planner_settings=planner_settings)
-    if denied is None:
-        return None
-    texts = tuple(view for text in denied for view in _views(text))
-    words = frozenset(word for text in texts for word in _words(text))
-    return words, texts
-
-
-def _fold(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
-
-
-def _views(text: str) -> tuple[str, ...]:
-    """The case-folded text, the gate's skeleton of it and that skeleton without spaces.
-
-    Both sides of the overlap test use every view, so "pinata" meets "piñata", "dög" meets
-    "dog" and "d-o-g" or "do g" meets "dog" in either direction, while CJK text keeps its
-    own view. The space-free view is a joined form read in addition to the split words.
-    """
-
-    skeleton = skeleton_text(text)
-    return tuple(view for view in (_fold(text), skeleton, skeleton.replace(" ", "")) if view)
-
-
-def _words(folded: str) -> frozenset[str]:
-    """Content words of a folded text; plural -s is stripped, function words are ignored."""
-
-    return frozenset(
-        word[:-1]
-        if len(word) > active_keyword_gate_tables().min_plural_word and word.endswith("s")
-        else word
-        for word in _WORD.findall(folded)
-        if word not in _IGNORED_WORDS
-    )
-
-
-def _overlaps_negated(query: str, negated: tuple[frozenset[str], tuple[str, ...]]) -> bool:
-    """Fail-closed overlap test (optional extras may be over-excluded, never admitted)."""
-
-    words, texts = negated
-    return any(
-        any(_word_overlaps(word, words) for word in _words(view))
-        or any(text in view or view in text for text in texts)
-        for view in _views(query)
-    )
-
-
-def _word_overlaps(word: str, denied: frozenset[str]) -> bool:
-    """Equal words overlap, and so does a word that begins or ends the other.
-
-    A denial glued to its object ("dogless", "hatfree", "nodog") must deny "red dog" too;
-    an unrelated compound ("bored" for "red") is over-excluded, which only drops an
-    optional caller keyword. Short words match exactly only.
-    """
-
-    if word in denied:
-        return True
-    minimum = active_keyword_gate_tables().min_affix_word
-    return len(word) >= minimum and any(
-        len(other) >= minimum
-        and (
-            other.startswith(word)
-            or other.endswith(word)
-            or word.startswith(other)
-            or word.endswith(other)
-        )
-        for other in denied
     )
 
 
@@ -622,8 +524,8 @@ def build_retrieval_request(
 ) -> AutoBundleRequest:
     """The knowledge request for the request-status keywords (local destination only).
 
-    ``auto-bundle-request-v2`` only when a keyword carries a name key (P3), so every other
-    request keeps its v1 bytes and digest. ``auto-bundle-request-v3`` only when a route-A pick
+    ``auto-bundle-request-v1`` (no keyword carries a name key any more: the generation client
+    never sends one, decisions 576, 577). ``auto-bundle-request-v3`` only when a route-A pick
     (``picks``, by requirement id) rides the request: the pick's keyword carries its
     ``concept_id`` and the digest of the pool it came from. A pick for a keyword that is not
     requested is a defect and is refused.
@@ -635,14 +537,7 @@ def build_retrieval_request(
     chosen = dict(picks or {})
     if not set(chosen) <= {item.requirement_id for item in requested}:
         raise GenerationReferenceError("a route-A pick names a keyword that is not requested")
-    named = any(item.name_key is not None for item in requested)
-    version = (
-        AUTO_BUNDLE_REQUEST_VERSION_V3
-        if chosen
-        else AUTO_BUNDLE_REQUEST_VERSION_V2
-        if named
-        else AUTO_BUNDLE_REQUEST_VERSION
-    )
+    version = AUTO_BUNDLE_REQUEST_VERSION_V3 if chosen else AUTO_BUNDLE_REQUEST_VERSION
     return AutoBundleRequest(
         request_version=version,
         job_id=job_id,
@@ -657,7 +552,6 @@ def build_retrieval_request(
                 facets=tuple(
                     AutoBundleFacet(name=name, value=value) for name, value in item.facets
                 ),
-                name_key=item.name_key,
                 concept_id=pick.concept_id if (pick := chosen.get(item.requirement_id)) else None,
                 pool_sha256=pick.pool_sha256 if pick else None,
             )
@@ -679,6 +573,7 @@ def retrieve_generation_references(
     cancelled: Callable[[], bool] = lambda: False,
     picks: Sequence[RouteAPick] = (),
     variants: VariantRequest | None = None,
+    transfer_reader_policy: StoreReaderPolicy | None = None,
 ) -> GenerationRetrievalOutcome:
     """Retrieve, allocate and freeze the references of one generation job.
 
@@ -738,6 +633,7 @@ def retrieve_generation_references(
             cloud_route=cloud_route,
             horizon=horizon,
             variants=variants,
+            transfer_reader_policy=transfer_reader_policy,
         )
     except GenerationReferenceError:
         return _text_only(keyword_set, settings, job_id, failure=BUNDLE_INVALID)
@@ -844,14 +740,6 @@ def _body(
     reasons = set(keyword_set.cap_reasons) | set(cap_reasons)
     if failure is not None:
         reasons.add("retrieval_unavailable")
-    if any(
-        item.mandatory
-        and item.name_key is not None
-        and resolutions.get(item.keyword_id) != "matched"
-        for item in keyword_set.keywords
-    ):
-        # P3: a lifted name digit no approved label matched is an unsupported query.
-        reasons.add("query_unsupported")
     return {
         "schema_version": "generation-reference-bundle-v1",
         "status": "references" if references else "text_only",

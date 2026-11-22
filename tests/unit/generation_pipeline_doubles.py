@@ -67,6 +67,8 @@ from image_correction.generation_untrusted_keywords import (
     judgement_record,
 )
 from tests.sqlite_support import TEST_SQLITE_POLICY
+from tests.support.model_text import fixture_enhancement_lineage, verify_fixture_enhancement
+from tests.support.store_transfer import fixture_store_policy
 from tests.unit.auto_reference_doubles import NOW
 from tests.unit.generation_acceptance_doubles import (
     LISTED_GATE,
@@ -75,7 +77,6 @@ from tests.unit.generation_acceptance_doubles import (
     ScriptedTransport,
     png_bytes,
     real_verifier,
-    tags_ledger,
 )
 from tests.unit.test_generation_retrieval import PLANNER, _tags
 
@@ -99,6 +100,7 @@ def pipeline_settings(**updates: Any) -> GenerationPipelineSettings:
 
 def build_store(root: Path, **limits: int | str) -> GenerationJobStore:
     values = {
+        "max_resumes_bound": 10,
         "busy_timeout_ms": 5_000,
         "idempotency_ttl_seconds": 86_400,
         "retention_seconds": 3_600,
@@ -223,11 +225,11 @@ class ScriptedStages:
         await self._behave(self.on_plan, context)
         if self.plan_override is not None:
             return self.plan_override
-        text, ledger = tags_ledger(self.plan_text)
+        envelope, ledger = _tags(self.plan_text)
+        text = envelope.raw_content
         assert text == context.submission.prompt
         keyword_set = None
         if self.settings.retrieval.mode == "auto":
-            envelope, _ = _tags(text)
             enhanced = None
             if self.enhanced_tags is not None:
                 caller, caller_ledger = _tags(self.enhanced_tags, "caller-enhanced")
@@ -303,11 +305,10 @@ class ScriptedStages:
         variants = None
         chosen = self.settings.variant_selection
         if chosen is not None and chosen.mode == "on":
-            # Mirrors the runtime's request: the denied texts come from the original ledger
-            # (or the scripted ``denied``, ``None`` being an unproven negative scope).
+            # Labelled model fields supplied by the test; no prompt reading in this double.
             variants = VariantRequest(
                 prompt=context.submission.prompt,
-                denied=self.denied_texts(context, plan),
+                readings=getattr(self, "variant_readings", {}),
                 tie_rule=chosen.tie_rule,
             )
         outcome = retrieve_generation_references(
@@ -322,6 +323,7 @@ class ScriptedStages:
             cancelled=context.cancelled,
             picks=() if plan.concept_selection is None else plan.concept_selection.route_a_picks(),
             variants=variants,
+            transfer_reader_policy=fixture_store_policy(),
         )
         if untrusted_record is not None:
             outcome = replace(outcome, untrusted_record=untrusted_record)
@@ -369,7 +371,17 @@ class ScriptedStages:
         self._log("prepare_prompt", context)
         await self._behave(self.on_prepare, context)
         if self.prompt_override is not None:
-            return self.prompt_override
+            prompt = self.prompt_override
+            if prompt.enhanced_prompt is not None:
+                prompt = replace(
+                    prompt,
+                    lineage=fixture_enhancement_lineage(
+                        prompt.enhanced_prompt,
+                        tuple(item.blob_id for item in references),
+                        prompt.lineage,
+                    ),
+                )
+            return prompt
         roster = "".join(
             f"\nImage {item.roster_index} shows the {item.subject}." for item in references
         )
@@ -380,6 +392,15 @@ class ScriptedStages:
             cap_reasons=(),
             enhancer_saw=(),
             lineage={"double": True},
+        )
+
+    async def validate_prompt_reading(self, context, plan, prompt, references):
+        return prompt.enhanced_prompt is None or verify_fixture_enhancement(
+            prompt.enhanced_prompt,
+            tuple(item.blob_id for item in references),
+            prompt.lineage,
+            request_sha256=hashlib.sha256(context.submission.prompt.encode()).hexdigest(),
+            allow_cloud=context.submission.allow_cloud,
         )
 
     async def fallback_prompt(

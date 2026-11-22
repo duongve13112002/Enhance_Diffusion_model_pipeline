@@ -1,3 +1,7 @@
+paths:
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  output_root: ./runs
 schema_version: "0.5"
 segmentation:
   # R-255: declared explicitly (formerly a source default).
@@ -34,6 +38,8 @@ segmentation:
   # Default loopback HTTP endpoint; no custom CA trust.
   tls_ca_bundle_file: null
   # B3: 3 GiB covers the 2,994 MiB board peak and 4 GiB RAM the 3.77 GB child RSS measured on 8 GB (docs/sam3-transformers.md).
+  # Hardware example: these GPU IDs, worker count and budgets describe that measured 8 GB host.
+  # For another host, declare its topology and budgets together; requalify resource evidence.
   resources:
     device: cuda
     gpu_ids: [0]
@@ -82,6 +88,42 @@ segmentation:
   request_deadline_seconds: 120.0
   warm_pool: null
 profile: external_qwen_example
+qualification:
+  vram_return_tolerance_mib: 64
+  empty_mask_max_mae: 12.0
+  outside_mask_max_mae: 12.0
+  edit_region_min_mae: 0.5
+  fixture_plan:
+    max_concurrent_rounds: 8
+    minimum_fraction_floor: 0.5
+    minimum_ab_margin_floor: 0.2
+    partial_margin_divisor: 4
+    overflow_reference_side: 16
+    geometry_probe_multiples: [[1, 1], [1, 2]]
+    non_multiple_probe_shortfall_pixels: 1
+    uniform_probe_fill: [128, 128, 128]
+    cap_probe_fill: [96, 128, 160]
+    invalid_geometry_divisor: 2
+    reference_case_id: images-edit-reference-case
+    allowed_transfers: [color, lighting, material]
+    do_not_transfer: [identity, new objects, source layout]
+    preservation_text: Keep every part of the source outside the edited area unchanged.
+    subject: reference object
+    role_description: An operator reference image that supplies appearance cues.
+    region_description: The area the operator prompt edits.
+    reference_variants:
+      - label: mirror
+        transpose: FLIP_LEFT_RIGHT
+        role_description: Test-owned mirror derivation of the source supplies cues.
+        subject: mirror source derivation
+      - label: flip
+        transpose: FLIP_TOP_BOTTOM
+        role_description: Test-owned flip derivation of the source supplies cues.
+        subject: flip source derivation
+      - label: rotate
+        transpose: ROTATE_180
+        role_description: Test-owned rotate derivation of the source supplies cues.
+        subject: rotate source derivation
 verification:
   provider_id: local
   attesting_providers: [local]
@@ -89,6 +131,9 @@ verification:
   protocol: observation_first_v1
   timeout_seconds: 120.0
   independence_scope: trust_all
+  max_response_bytes: 1048576
+  max_prompt_bytes: 294912
+  max_images: 66
 service_profile: null
 scaling:
   max_replicas: 1
@@ -216,6 +261,36 @@ requirement_planner:
     enabled: false
     directory: ./runs/audit-failure-capture
     max_bytes: 262144
+  # Second key of the edit-fragment fold (T-FOLD-RISKS, decision 562); see configs/dev.yaml.
+  edit_fold_check:
+    mode: "off"
+    timeout_seconds: 60.0
+  # T-LANG-MODEL-FIRST (decisions 576/577): model-structured language fields of the planner
+  # reply; off = wire-v7 / prompt V22. required needs a listed, reported identity for authority.
+  language_fields:
+    mode: "off"  # off | required; quote off (YAML reads bare off as false)
+    max_quote_characters: 64
+    authority: []
+    reviewed_second_reader:
+      mode: "off"  # off | judge
+      role: audit  # VLM stage whose configured provider and model are the second reader
+      provider_id: local  # local | claude | gemini: the provider that answers
+      require_different_model: false  # true refuses a reader that is a planner model
+      timeout_seconds: 30.0
+    image_reader:
+      mode: "off"  # off | judge
+      role: audit  # VLM stage whose configured model and provider read the image number
+      provider_id: local  # local | claude | gemini: the provider that answers
+      require_different_model: false  # true refuses a reader that is a planner model
+      timeout_seconds: 30.0
+      max_calls: 1
+    model_text_reader:
+      mode: "off"
+      role: audit
+      provider_id: local
+      require_different_model: false
+      timeout_seconds: 30.0
+      max_calls: 1
   sqlite_driver: pysqlite3
   sqlite_minimum_version: 3.51.3
   sqlite_accepted_risk: null
@@ -227,9 +302,6 @@ requirement_planner:
   cleanup_timeout_seconds: 25.0
   max_response_bytes: 1048576
   include_source_image: false
-  max_atomic_excerpt_units: 4
-  min_blocking_uncovered_run_units: 1
-  max_uncovered_unit_fraction: 0.34
   audit_protocol: observation_first_v1
   gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
   gemini_ledger_busy_timeout_ms: 5000
@@ -252,9 +324,15 @@ requirement_planner:
 # adds; the application validates it before any edit. Placement edits still need
 # exact human acceptance through the F4/W2 reviewed fork. review_required allows
 # bounded proposal-only work and never grants execution permission itself.
-# Closed-grammar and F4 placement is single-object (safety invariant I1), so
-# max_placements_per_audit accepts only 1; automatic vlm_reading has no kind count.
+# Human F4 attests one object kind (one reply, one total), so
+# max_placements_per_audit accepts only 1; automatic ADD has no kind count.
 policy:
+  allow_cloud: false
+  allow_pose_change: false
+  allow_layout_change: false
+  require_same_size: true
+  reference_asset_paste: false
+  generated_region_reinsert: false
   preservation_mode: semantic
   allow_global_edit: false
   allow_partial_result: false
@@ -270,6 +348,9 @@ policy:
 placement_planning:
   enabled: true
   max_placements_per_audit: 1
+  # D6, provisional (decision 273 style, uncalibrated): about 16 short keep and
+  # must-not-appear items; it must stay inside the VLM context of one slot.
+  max_placement_context_bytes: 4096
   min_box_area_fraction: 0.002
   max_box_area_fraction: 0.25
   max_occlusion_fraction: 0.3
@@ -282,35 +363,10 @@ placement_planning:
 # R3 (user decision 148): attested placement. Every placement addition needs the human
 # SOURCE-count and clause attestation of a v2 F4 decision, and a placement candidate
 # needs a human count of its displayed final image. null keeps attested acceptance off.
-# The table can only add vetoes: a NEGATIVE naming a listed relative of the target
-# refuses the addition, and a missing edge never proves that two words are unrelated.
+# Conflicts and anchor identity come from checked structured model fields.
+# Missing model evidence reviews; language tags declare qualification coverage.
 placement_semantic_guard:
   supported_languages: [en]
-  veto_hypernyms:
-    - term: animal
-      covers: [mammal, bird, fish, reptile, insect, pet]
-    - term: mammal
-      covers: [dog, cat, horse, cow, sheep, rabbit, mouse, bear]
-    - term: pet
-      covers: [dog, cat, puppy, kitten, rabbit, hamster]
-    - term: dog
-      covers: [puppy]
-    - term: cat
-      covers: [kitten]
-    - term: bird
-      covers: [parrot, duck, chicken, owl, pigeon]
-    - term: vehicle
-      covers: [car, truck, bus, bicycle, motorcycle, boat, train]
-    - term: person
-      covers: [man, woman, child, baby]
-    - term: furniture
-      covers: [chair, table, sofa, bed, desk, shelf]
-    - term: plant
-      covers: [tree, flower, bush, grass]
-  veto_synonyms:
-    - [car, automobile]
-    - [sofa, couch]
-    - [child, kid]
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null
 
@@ -378,4 +434,3 @@ merged_vlm:
   # Cap on the whole edit rewrite check (two VLM calls) under structured_then_vlm; unmeasured, M5 sets it.
   edit_check_timeout_seconds: 15.0
   reply_excerpt_bytes: 512  # redacted reply excerpt kept with the code of a refused equivalence reply; 0 keeps the code only
-  concepts: null

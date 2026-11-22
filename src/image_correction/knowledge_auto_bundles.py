@@ -65,13 +65,6 @@ from image_correction.knowledge_contracts import (
     knowledge_payload_sha256,
 )
 from image_correction.knowledge_index import _FACETS_BY_GATE, KnowledgeCandidateEvidence
-from image_correction.knowledge_name_match import (
-    MAX_NAME_KEY_CHARACTERS,
-    NameMatchError,
-    compact_name_text,
-    concept_name_keys,
-    is_name_key,
-)
 from image_correction.knowledge_text_projection import (
     LexicalColumn,
     LexicalForm,
@@ -97,6 +90,8 @@ from image_correction.references import (
     RightsAction,
     RightsDecision,
     RightsPolicy,
+    StoreReaderPolicy,
+    StoreTransferProof,
     evaluate_reference_binding,
 )
 from image_correction.rights_classes import (
@@ -112,18 +107,13 @@ from image_correction.wait_limits import bounded_offset
 # text-form, normalization, facet and multiplicity ids are part of the threshold digest
 # so that a semantic change invalidates every calibrated threshold.
 AUTO_BUNDLE_REQUEST_VERSION: Literal["auto-bundle-request-v1"] = "auto-bundle-request-v1"
-# v2 (R3-NAME-IDENTITY P3): a keyword may carry a ``name-key-v1`` name key; the service
-# keeps only candidates with a concept label or alias of that key. v1 stays accepted and
-# its request digest bytes are unchanged.
-AUTO_BUNDLE_REQUEST_VERSION_V2: Literal["auto-bundle-request-v2"] = "auto-bundle-request-v2"
 # v3 (R3-ROUTE-A W1): a keyword may also carry a ``concept_id`` and the ``pool_sha256`` of the
 # ``concept-pool-v1`` result that offered it. The service then resolves that keyword over the
 # assets it recorded for that concept and skips only the keyword's cosine floor; every other
-# gate still runs. v3 keeps v2's name key; v1 and v2 stay accepted with their digest bytes.
+# gate still runs. v1 stays accepted with its digest bytes. The retired v2 name key is gone:
+# no model-authored field carries it, so no version names it.
 AUTO_BUNDLE_REQUEST_VERSION_V3: Literal["auto-bundle-request-v3"] = "auto-bundle-request-v3"
-AutoBundleRequestVersion = Literal[
-    "auto-bundle-request-v1", "auto-bundle-request-v2", "auto-bundle-request-v3"
-]
+AutoBundleRequestVersion = Literal["auto-bundle-request-v1", "auto-bundle-request-v3"]
 # v3 (GEN-PIPELINE PM-1): every entry's rights block carries the licence id, the rights
 # holder and the attribution duties. A v2 peer cannot parse a v3 bundle and the reverse
 # (``extra="forbid"``), so the version names the schema and a mismatch is refused precisely.
@@ -185,7 +175,6 @@ DropReason = Literal[
     "dropped_gate_failed",
     "dropped_gate_unknown",
     "dropped_blob_too_large",
-    "dropped_name_mismatch",
 ]
 # A blob over a configured size bound drops only its candidate (decision D7); the
 # verdict names the bound, and the drop records it as its reason code.
@@ -224,13 +213,6 @@ class AutoBundleKeyword(_AutoModel):
     polarity: Literal["positive"]
     query: str = Field(min_length=1, max_length=_MAX_QUERY_INPUT_CHARACTERS)
     facets: tuple[AutoBundleFacet, ...] = Field(max_length=len(AUTO_FACET_NAMES))
-    # v2 only: absent from the serialized form when None, so a v1 body is unchanged.
-    name_key: str | None = Field(
-        default=None,
-        min_length=1,
-        max_length=MAX_NAME_KEY_CHARACTERS,
-        exclude_if=lambda value: value is None,
-    )
     # v3 only: the concept the pool route offered for this keyword and the digest of that pool
     # result. Both or neither; absent from the serialized form when None.
     concept_id: str | None = Field(
@@ -258,10 +240,6 @@ class AutoBundleRequest(_AutoModel):
 
     @model_validator(mode="after")
     def validate_version(self) -> AutoBundleRequest:
-        if self.request_version == AUTO_BUNDLE_REQUEST_VERSION and any(
-            keyword.name_key is not None for keyword in self.keywords
-        ):
-            raise ValueError("a name key needs auto-bundle-request-v2")
         if self.request_version != AUTO_BUNDLE_REQUEST_VERSION_V3 and any(
             keyword.concept_id is not None for keyword in self.keywords
         ):
@@ -276,8 +254,6 @@ class NormalizedKeyword:
     requirement_id: str
     query_text: str
     facets: tuple[tuple[str, str], ...]
-    # ``name-key-v1`` key the candidates' concept labels must equal (v2 and v3).
-    name_key: str | None = None
     # The pool-offered concept and the digest of the pool result that offered it (v3 only).
     concept_id: str | None = None
     pool_sha256: str | None = None
@@ -432,6 +408,7 @@ class AutoBundleTransfer(_AutoModel):
 
     policy_id: RegistryId
     payload_sha256: Sha256Digest
+    proof: StoreTransferProof | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -508,16 +485,8 @@ class AutoKeywordResolution(_AutoModel):
     clamped_record_ids: tuple[str, ...]
     above_threshold_count: StrictInt = Field(ge=0)
     evaluated_count: StrictInt = Field(ge=0)
-    # The requested name key, echoed: every entry's concept label or alias has it. Absent
-    # (and outside the digest) when None, so a v1 bundle keeps its digest.
-    name_key: str | None = Field(
-        default=None,
-        min_length=1,
-        max_length=MAX_NAME_KEY_CHARACTERS,
-        exclude_if=lambda value: value is None,
-    )
     # The concept this keyword was resolved over (request v3) and the pool result that offered
-    # it, echoed. Absent (and outside the digest) when None, so a v1 or v2 bundle keeps its
+    # it, echoed. Absent (and outside the digest) when None, so a v1 bundle keeps its
     # digest. For such a keyword ``above_threshold_count`` counts the concept's candidates.
     concept_id: str | None = Field(
         default=None, pattern=_CONCEPT_ID_PATTERN, exclude_if=lambda value: value is None
@@ -559,6 +528,9 @@ class AutoReferenceBundleBody(_AutoModel):
     )
     editor_projection: tuple[AutoProjectionEntry, ...]
     verifier_projection: tuple[AutoProjectionEntry, ...]
+    transfer_reader_policy: StoreReaderPolicy | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("frozen_at", "expires_at")
     @classmethod
@@ -703,28 +675,11 @@ def normalize_auto_bundle_request(
                     f"Keyword {keyword.requirement_id} has a facet that mixes letter scripts.",
                 )
             facets[facet.name] = value
-        key = keyword.name_key
-        if key is not None:
-            # A key is a ``name-key-v1`` key (``is_name_key``) and names text of its own query, so a
-            # client can never ask for a name its keyword does not hold.
-            if not is_name_key(key):
-                raise AutoBundleError(
-                    422,
-                    "name_key_invalid",
-                    f"Keyword {keyword.requirement_id} has an invalid name key.",
-                )
-            if key not in compact_name_text(query):
-                raise AutoBundleError(
-                    422,
-                    "name_key_not_in_query",
-                    f"Keyword {keyword.requirement_id} has a name key outside its query.",
-                )
         normalized.append(
             NormalizedKeyword(
                 requirement_id=keyword.requirement_id,
                 query_text=query,
                 facets=tuple(sorted(facets.items())),
-                name_key=key,
                 concept_id=keyword.concept_id,
                 pool_sha256=keyword.pool_sha256,
             )
@@ -737,9 +692,9 @@ def auto_bundle_request_sha256(
 ) -> str:
     """The request digest the service stores and the client recomputes (ATK-ID-01).
 
-    A v1 request hashes exactly the fields it always did; v2 adds each keyword's name key; v3 adds
-    the name key, the concept id and the pool digest (so a changed concept is a changed request,
-    an idempotency conflict and a different bundle).
+    A v1 request hashes exactly the fields it always did; v3 adds the concept id and the pool
+    digest (so a changed concept is a changed request, an idempotency conflict and a different
+    bundle).
     """
 
     items: list[dict[str, object]] = []
@@ -749,11 +704,6 @@ def auto_bundle_request_sha256(
             "query_text": keyword.query_text,
             "facets": [list(facet) for facet in keyword.facets],
         }
-        if request.request_version in (
-            AUTO_BUNDLE_REQUEST_VERSION_V2,
-            AUTO_BUNDLE_REQUEST_VERSION_V3,
-        ):
-            item["name_key"] = keyword.name_key
         if request.request_version == AUTO_BUNDLE_REQUEST_VERSION_V3:
             item["concept_id"] = keyword.concept_id
             item["pool_sha256"] = keyword.pool_sha256
@@ -919,7 +869,6 @@ def resolve_keyword(
         requirement_id=keyword.requirement_id,
         query_text=keyword.query_text,
         stated_facets=keyword.facets,
-        name_key=keyword.name_key,
         concept_id=keyword.concept_id,
         concept_pool_sha256=keyword.pool_sha256,
         status="matched" if entries else "no_match_above_threshold",
@@ -953,18 +902,6 @@ def _gate_candidate(
             500, "auto_bundle_snapshot_invalid", "A snapshot record has no frozen evidence."
         )
     asset = snapshot_asset(record)
-    # P3: a name-keyed keyword keeps only a record whose approved concept label or alias
-    # has exactly that key; similarity alone never binds a numeral-bearing name.
-    if keyword.name_key is not None:
-        try:
-            label_keys = concept_name_keys(record.evidence_document)
-        except NameMatchError:
-            raise AutoBundleError(
-                409, "evidence_not_current", "A snapshot record has no readable concept list."
-            ) from None
-        if keyword.name_key not in label_keys:
-            drops.append((pool_rank, _drop(item, "dropped_name_mismatch", ("name_key_mismatch",))))
-            return None
     if asset.content_type not in policy.allowed_media_types:
         drops.append((pool_rank, _drop(item, "dropped_media_type", ("media_type_not_allowed",))))
         return None
@@ -1196,6 +1133,7 @@ def build_auto_reference_bundle(
     frozen_at: datetime,
     max_age_seconds: int,
     keywords: Sequence[AutoKeywordResolution],
+    transfer_reader_policy: StoreReaderPolicy | None = None,
 ) -> AutoReferenceBundle:
     """Freeze one READY bundle; it expires at the earliest rights expiry or max age."""
 
@@ -1223,6 +1161,7 @@ def build_auto_reference_bundle(
         keywords=tuple(keywords),
         editor_projection=editor,
         verifier_projection=verifier,
+        transfer_reader_policy=transfer_reader_policy,
     )
     digest = _bundle_body_sha256(body.model_dump(mode="python"))
     return AutoReferenceBundle.model_validate(
@@ -1234,6 +1173,44 @@ def blob_ids_of(bundle: AutoReferenceBundle) -> frozenset[str]:
     """Every blob a bundle owner may read: all kept entries of every keyword."""
 
     return frozenset(entry.blob.blob_id for keyword in bundle.keywords for entry in keyword.entries)
+
+
+def certified_transfer_entry(
+    entry: AutoBundleEntry,
+    actual_policy: StoreReaderPolicy | None,
+    expected_policy: StoreReaderPolicy | None,
+) -> AutoBundleEntry | None:
+    """Offline prompt projection; callers apply rights, TTL and binding structure first."""
+    from image_correction.auto_reference_safety import transfer_text_is_safe
+    from image_correction.model_text_contract import (
+        certified_store_binding,
+        require_store_reader_policy,
+    )
+
+    if any(not transfer_text_is_safe(text) for text in entry.binding.prohibited_transfers):
+        return None
+    if expected_policy is None:
+        # No reader is configured (mode off), so no receipt can be current: the entry is a
+        # named drop, never an error. Every validated entry carries the standard prohibited
+        # phrases, so there is no phrase-free entry that could pass without a reader.
+        return None
+    require_store_reader_policy(
+        actual_policy,
+        expected_policy,
+        has_phrases=bool(entry.binding.allowed_transfers or entry.binding.prohibited_transfers),
+    )
+    proof = entry.transfer.proof
+    if (
+        proof is None
+        or proof.record_id != entry.transfer.policy_id
+        or proof.payload_sha256 != entry.transfer.payload_sha256
+        or proof != entry.binding.store_transfer_proof
+    ):
+        return None
+    binding = certified_store_binding(entry.binding, expected_policy)
+    if binding is None:
+        return None
+    return AutoBundleEntry.model_validate({**entry.model_dump(mode="python"), "binding": binding})
 
 
 def bundle_lapse(bundle: AutoReferenceBundle, horizon: datetime) -> Literal["rights", "ttl"] | None:
@@ -1462,6 +1439,7 @@ def _entry(accepted: _Accepted, blob: AutoBundleBlob, rank: int) -> AutoBundleEn
         transfer=AutoBundleTransfer(
             policy_id=authorization.transfer_policy_id,
             payload_sha256=authorization.transfer_payload_sha256,
+            proof=accepted.record.candidate.store_transfer_proof,
         ),
         blob=blob,
         variant_tag=accepted.asset.variant_tag,

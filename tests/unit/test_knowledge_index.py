@@ -52,9 +52,7 @@ from image_correction.knowledge_index import (
     KnowledgeIndexError,
     PreparedKnowledgeIndex,
     RequirementApplicabilityContext,
-    build_and_activate_knowledge_index,
 )
-from image_correction.knowledge_production import ConcreteKnowledgeProductionService
 from image_correction.knowledge_runtime import (
     ExternalEmbeddingRuntime,
     KnowledgeRuntimeConfigurationError,
@@ -97,10 +95,19 @@ from image_correction.references import (
 from image_correction.requirement_ledger import (
     LedgerRequirement,
     RequirementLedger,
-    build_structured_requirement_ledger,
 )
 from tests.sqlite_support import TEST_SQLITE_POLICY
 from tests.support.embedding_service_profile import managed_knowledge_dev_payload
+from tests.support.model_ledger_fixtures import annotated_model_ledger
+from tests.support.store_transfer import (
+    LabelledStoreProductionService as ConcreteKnowledgeProductionService,
+)
+from tests.support.store_transfer import (
+    build_test_index as build_and_activate_knowledge_index,
+)
+from tests.support.store_transfer import (
+    fixture_store_policy,
+)
 
 NOW = datetime(2026, 9, 19, 12, tzinfo=UTC)
 SHA = "a" * 64
@@ -358,7 +365,7 @@ def _requirement() -> LedgerRequirement:
         raw_content="identity:blue shoulder insignia",
         declared_format=PromptFormat.TAGS,
     )
-    return build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4).requirements[0]
+    return annotated_model_ledger(envelope).requirements[0]
 
 
 def _ledger() -> RequirementLedger:
@@ -368,7 +375,7 @@ def _ledger() -> RequirementLedger:
         raw_content="identity:blue shoulder insignia",
         declared_format=PromptFormat.TAGS,
     )
-    return build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4)
+    return annotated_model_ledger(envelope)
 
 
 def _context(**overrides: object) -> RequirementApplicabilityContext:
@@ -1020,6 +1027,7 @@ async def test_concrete_production_service_build_activate_retrieve_bundle_and_re
         bundle,
         cloud_editor=False,
         evaluated_at=NOW,
+        transfer_reader_policy=fixture_store_policy(),
     )
     assert bound.bundle_id == bundle.bundle_id
     assert bound.editor_references[0].reference_asset_id == "asset-1"
@@ -1362,6 +1370,8 @@ async def test_external_embedding_queue_and_transport_share_one_deadline() -> No
         close_timeout_seconds=0.1,
         max_queue_requests=2,
         max_total_characters=128,
+        family="qwen3_embedding",
+        prompt_owner="client",
     )
 
     class SlowClient:
@@ -1424,6 +1434,8 @@ async def test_external_close_timeout_waits_for_owned_transport_exit() -> None:
         close_timeout_seconds=0.01,
         max_queue_requests=2,
         max_total_characters=128,
+        family="qwen3_embedding",
+        prompt_owner="client",
     )
     release = asyncio.Event()
     transport_cancelled = asyncio.Event()

@@ -99,6 +99,7 @@ from .openai_images_editor import (
     ManagedListenerBudget,
     OpenAIImagesEditCapabilityEvidence,
 )
+from .qualification_settings import QualificationCriteria
 
 # Protocol-bound identities of this driver's report and summary.
 REPORT_SCHEMA_VERSION: Final = GLOBAL_EDIT_REPORT_SCHEMA_VERSION
@@ -214,10 +215,19 @@ def _run_global_refusals(
     """Send the mask-less refusal probes and require their fixed status and code."""
 
     width, height = probe.width, probe.height
-    overflow = tuple(overflow_reference() for _ in range(probe.served_reference_limit + 1))
+    overflow = tuple(
+        overflow_reference(probe.fixture_plan) for _ in range(probe.served_reference_limit + 1)
+    )
     refusals: tuple[tuple[str, dict[str, Any], str], ...] = (
         ("wrong_model", {"model": WRONG_MODEL}, "model_mismatch"),
-        ("size_mismatch", {"size": f"{width // 2}x{height // 2}"}, "size_mismatch"),
+        (
+            "size_mismatch",
+            {
+                "size": f"{width // probe.fixture_plan.invalid_geometry_divisor}x"
+                f"{height // probe.fixture_plan.invalid_geometry_divisor}"
+            },
+            "size_mismatch",
+        ),
         ("reference_overflow", {"references": overflow}, "reference_limit_exceeded"),
     )
     for name, call, expected_code in refusals:
@@ -248,6 +258,7 @@ def exercise_global_edit_endpoint(
     probe: EndpointProbe,
     output: Path,
     *,
+    qualification: QualificationCriteria,
     fetch: Callable[[], dict[str, Any]],
     check_alive: Callable[[], None] = lambda: None,
     case_scope: CaseScope = _no_case_scope,
@@ -297,7 +308,11 @@ def exercise_global_edit_endpoint(
             references=(),
             fetch=fetch,
         )
-    require_candidate(probe, metrics)
+    require_candidate(
+        probe,
+        metrics,
+        qualification=qualification,
+    )
     case["candidate_check_passed"] = True
     result.service_info_after = fetch()
     return result
@@ -348,6 +363,7 @@ def build_global_edit_evidence(
         raise ImagesEditQualificationError("a bound extension field was not exercised")
     try:
         return OpenAIImagesEditCapabilityEvidence(
+            reference_manifest_required=plan_binding.reference_manifest_required,
             evidence_revision=OPENAI_IMAGES_EDIT_EVIDENCE_REVISION,
             report_sha256=report_sha256,
             protocol=plan_binding.protocol,

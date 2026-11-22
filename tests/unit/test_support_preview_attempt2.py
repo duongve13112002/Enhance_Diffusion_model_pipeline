@@ -92,6 +92,9 @@ def test_all_cap_reaches_real_sam_parser_and_never_authorizes_truncation(project
     parser = Sam3Adapter(
         Sam3AdapterConfig(
             allow_tf32=False,
+            instance_threshold=0.5,
+            mask_threshold=0.5,
+            max_response_bytes=128 * 1024 * 1024,
             snapshot_path=project_tmp,
             device="cpu",
             dtype="float32",
@@ -395,6 +398,7 @@ def test_real_route_timeout_rewrite_reaches_real_composer_without_sam(
             cast(ImagesEditMockServer, SimpleNamespace(base_url="http://127.0.0.1:9876/v1")),
             monkeypatch,
             preservation={
+                "max_resolution": None,
                 "strategy": "native_only",
                 "candidate_color_metadata": None,
                 "restore_resample": None,
@@ -402,6 +406,7 @@ def test_real_route_timeout_rewrite_reaches_real_composer_without_sam(
                 "png_compress_level": None,
                 "max_feather_pixel_passes": None,
                 "mask_dilation_px": 0,
+                "source_resample": None,
             },
         )
         authorization = registry.for_job_route("job-1", ROUTE)

@@ -74,12 +74,32 @@ class DoubleVerifier:
         raw: str | None = None,
         error: Exception | None = None,
         registered: Sequence[str] = (ORIGINAL,),
+        prior: int = 0,
+        window: int | None = None,
+        ledger_error: Exception | None = None,
     ) -> None:
         self.phrases = dict(phrases or {})
         self.raw = raw
         self.error = error
         self.registered = frozenset(registered)
         self.calls: list[dict[str, Any]] = []
+        # The ledger side of the double: calls booked before this process (``prior``), the
+        # window's total size (``None``: unlimited) and an unreadable ledger (``ledger_error``).
+        self.prior = prior
+        self.window = window
+        self.ledger_error = ledger_error
+
+    def booked_calls(self, job_prefix: str) -> int:
+        if self.ledger_error is not None:
+            raise self.ledger_error
+        return self.prior + sum(call["job"].startswith(job_prefix) for call in self.calls)
+
+    def window_remaining(self) -> int | None:
+        if self.ledger_error is not None:
+            raise self.ledger_error
+        if self.window is None:
+            return None
+        return max(0, self.window - self.prior - len(self.calls))
 
     def admission_refusal(self, *, allow_cloud: bool, original_prompt_sha256: str) -> str | None:
         if allow_cloud is not True:
@@ -142,7 +162,7 @@ def concept(bound: CloudConceptClient | None, entity: str = "tasse") -> Any:
         vlm_identity_sha256=TRANSLATOR,
         owner_run_id="owner-1",
         timeout_seconds=30.0,
-        copy_max_distance=1,
+        verbatim_languages=frozenset({"en"}),
     )
 
 
@@ -357,13 +377,11 @@ def test_a_reply_that_does_not_validate_keeps_its_owned_raw_response(raw: str) -
 def test_a_null_or_refused_phrase_keeps_the_local_refusals() -> None:
     assert concept(client(DoubleVerifier({"tasse": None}))).refusal == "sam_concept_unavailable"
     assert (
-        concept(client(DoubleVerifier({"tasse": "Cup of tea!"}))).refusal
+        concept(client(DoubleVerifier({"tasse": "cup\u0000"}))).refusal
         == "sam_concept_phrase_refused"
     )
-    # The copy guard still refuses an untranslated entity text.
-    assert (
-        concept(client(DoubleVerifier({"tasse": "tasses"}))).refusal == "sam_concept_untranslated"
-    )
+    # Equal spelling is a valid model conversion, never a source veto.
+    assert concept(client(DoubleVerifier({"tasse": "tasses"}))).refusal is None
 
 
 def test_a_reply_whose_digest_disagrees_is_a_failed_call() -> None:
@@ -427,7 +445,7 @@ def reader_over(verifier: DoubleVerifier, *, limit: int | None = None) -> tuple[
         concept_client=factory,
         timeout_seconds=30.0,
         concept_timeout_seconds=30.0,
-        copy_max_distance=1,
+        verbatim_languages=frozenset({"en"}),
     )
     return reader, double
 
@@ -436,7 +454,12 @@ def read(reader: Any, **changes: Any) -> Any:
     source = image_payload("source", ImageRole.SOURCE, SOURCE_PNG)
     candidate = image_payload("candidate", ImageRole.CANDIDATE, CANDIDATE_PNG)
     row = CountRouteRow(
-        requirement_id="q1", kind="total", text="3 tasses", entity="tasses", source_total=None
+        requirement_id="q1",
+        kind="total",
+        text="3 tasses",
+        entity="tasses",
+        source_total=None,
+        languages=("fr",),
     )
     arguments: dict[str, Any] = {
         "job_id": "job-1",

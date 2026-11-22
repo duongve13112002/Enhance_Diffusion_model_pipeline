@@ -20,7 +20,6 @@ from pydantic import ValidationError
 
 from image_correction.knowledge_auto_bundles import (
     AUTO_BUNDLE_REQUEST_VERSION,
-    AUTO_BUNDLE_REQUEST_VERSION_V2,
     AUTO_BUNDLE_REQUEST_VERSION_V3,
     AutoBundleBlob,
     AutoBundleError,
@@ -56,7 +55,6 @@ OTHER_POOL = "b" * 64
 
 def concept_keyword(
     *,
-    allowed_name_key: str | None = None,
     facets: tuple[tuple[str, str], ...] = (),
     concept_id: str | None = "concept-1",
     pool: str | None = POOL,
@@ -65,7 +63,6 @@ def concept_keyword(
         requirement_id="req-1",
         query_text="a wholly unrelated query",
         facets=facets,
-        name_key=allowed_name_key,
         concept_id=concept_id,
         pool_sha256=pool,
     )
@@ -266,21 +263,6 @@ def test_concept_path_keeps_the_facet_gate() -> None:
 
     assert resolution.entries == ()
     assert [drop.reason for drop in resolution.drops] == ["dropped_gate_failed"]
-
-
-def test_concept_path_keeps_the_name_key_gate() -> None:
-    # The record's concept list holds no label with this key, so the name gate drops it under
-    # the concept path exactly as it does under the cosine path.
-    record = _record("g")
-    resolution = resolve_concept(
-        [_scored(record, raw=0.9)],
-        evidence_of(record),
-        frozenset({"asset-g"}),
-        keyword=concept_keyword(allowed_name_key="pho2"),
-    )
-
-    assert resolution.entries == ()
-    assert [drop.reason for drop in resolution.drops] == ["dropped_name_mismatch"]
 
 
 @pytest.mark.parametrize("verdict", ["blob_exceeds_byte_bound", "blob_exceeds_pixel_bound"])
@@ -549,9 +531,10 @@ def test_a_v3_request_with_a_concept_is_accepted_and_round_trips() -> None:
     assert "concept_id" not in plain.keywords[0].model_dump(mode="json")
 
 
-@pytest.mark.parametrize("version", [AUTO_BUNDLE_REQUEST_VERSION, AUTO_BUNDLE_REQUEST_VERSION_V2])
-def test_concept_id_needs_v3(version: str) -> None:
-    body = request_body(version, keyword_body(concept_id="concept-1", pool_sha256=POOL))
+def test_concept_id_needs_v3() -> None:
+    body = request_body(
+        AUTO_BUNDLE_REQUEST_VERSION, keyword_body(concept_id="concept-1", pool_sha256=POOL)
+    )
 
     with pytest.raises(ValidationError, match="needs auto-bundle-request-v3"):
         AutoBundleRequest.model_validate(body)
@@ -667,28 +650,40 @@ def test_v3_digest_covers_the_concept_and_the_pool_digest() -> None:
     assert digest(concept_id="concept-2") != base
     assert digest(pool_sha256=OTHER_POOL) != base
     assert digest(query="another") != base
-    assert digest(name_key="landmark|81|", query="Landmark 81") != digest(query="Landmark 81")
 
 
-def test_v3_digest_differs_from_the_same_keywords_under_v2() -> None:
+def test_v3_digest_differs_from_the_same_keywords_under_v1() -> None:
     plain = AutoBundleRequest.model_validate(request_body(AUTO_BUNDLE_REQUEST_VERSION_V3))
-    as_v2 = AutoBundleRequest.model_validate(request_body(AUTO_BUNDLE_REQUEST_VERSION_V2))
+    as_v1 = AutoBundleRequest.model_validate(request_body(AUTO_BUNDLE_REQUEST_VERSION))
     assert auto_bundle_request_sha256("p", plain, normalized(plain)) != auto_bundle_request_sha256(
-        "p", as_v2, normalized(as_v2)
+        "p", as_v1, normalized(as_v1)
     )
 
 
-def test_the_v1_and_v2_digests_are_exactly_the_previous_form() -> None:
+def test_the_retired_v2_version_and_the_name_key_field_are_refused() -> None:
+    """The name key is retired (G5i): no version names it and no keyword carries it."""
+
+    with pytest.raises(ValidationError):
+        AutoBundleRequest.model_validate(request_body("auto-bundle-request-v2"))
+    for version in (AUTO_BUNDLE_REQUEST_VERSION, AUTO_BUNDLE_REQUEST_VERSION_V3):
+        with pytest.raises(ValidationError):
+            AutoBundleRequest.model_validate(
+                request_body(version, keyword_body(name_key="landmark|81|"))
+            )
+
+
+def test_the_v1_and_v3_digests_are_exactly_the_documented_form() -> None:
     """Mode-off golden: a request without a concept hashes the fields it always did."""
 
-    def expected(version: str, with_name_key: bool) -> str:
+    def expected(version: str, with_concept: bool) -> str:
         item: dict[str, Any] = {
             "requirement_id": "req-1",
             "query_text": "blue shoulder insignia",
             "facets": [],
         }
-        if with_name_key:
-            item["name_key"] = None
+        if with_concept:
+            item["concept_id"] = None
+            item["pool_sha256"] = None
         body = {
             "principal_id": "principal",
             "request_version": version,
@@ -699,13 +694,13 @@ def test_the_v1_and_v2_digests_are_exactly_the_previous_form() -> None:
         }
         return hashlib.sha256(canonical_json_bytes(body)).hexdigest()
 
-    for version, with_name_key in (
+    for version, with_concept in (
         (AUTO_BUNDLE_REQUEST_VERSION, False),
-        (AUTO_BUNDLE_REQUEST_VERSION_V2, True),
+        (AUTO_BUNDLE_REQUEST_VERSION_V3, True),
     ):
         request = AutoBundleRequest.model_validate(request_body(version))
         assert auto_bundle_request_sha256("principal", request, normalized(request)) == expected(
-            version, with_name_key
+            version, with_concept
         )
 
 
@@ -736,7 +731,6 @@ DIGESTS = st.one_of(
 VERSIONS = st.sampled_from(
     [
         AUTO_BUNDLE_REQUEST_VERSION,
-        AUTO_BUNDLE_REQUEST_VERSION_V2,
         AUTO_BUNDLE_REQUEST_VERSION_V3,
     ]
 )

@@ -57,7 +57,6 @@ from image_correction.reference_prompt_compiler import (
     QWEN_INDEXED_PROMPT_ID,
     SDXL_CLIP_PROMPT_ID,
     ReferencePromptError,
-    _ordinal,
     compile_flux_reference_edit_instruction,
     compile_flux_reference_text,
     compile_gemini_instruction,
@@ -145,6 +144,7 @@ def _capabilities(transport: MaskTransport, references: int) -> EditorCapabiliti
         concurrency_mode=ConcurrencyMode.CAPACITY_ONE,
         max_concurrent_requests=1,
         raw_candidate_output=True,
+        reference_manifest_required=False,
         mask_execution_evidence=(
             MaskExecutionEvidence(
                 binding=binding,
@@ -554,30 +554,39 @@ def test_partial_reference_use_keeps_a_text_only_edit_without_indexes() -> None:
         assert named_indexes(compiled) == {1, 2}
 
 
-def test_colliding_subject_nouns_get_ordinal_discriminators_only_on_collision() -> None:
-    request = build_request(("hat", "Hat", "a hat", "the scarf"))
+def test_colliding_subject_nouns_get_digit_discriminators_only_on_collision() -> None:
+    request = build_request(("hat", "hat", "hat", "scarf"))
 
     compiled = compile_flux_reference_edit_instruction(request)
 
     for line in (
-        "Image 2 shows the first hat.",
-        "Image 3 shows the second Hat.",
-        "Image 4 shows the third hat.",
+        "Image 2 shows the hat (1).",
+        "Image 3 shows the hat (2).",
+        "Image 4 shows the hat (3).",
         "Image 5 shows the scarf.",
     ):
         assert line in compiled.text
     assert (
-        "Use the first hat from image 2, the second Hat from image 3, the third hat from "
+        "Use the hat (1) from image 2, the hat (2) from image 3, the hat (3) from "
         "image 4 and the scarf from image 5."
     ) in compiled.text
     unique = compile_flux_reference_edit_instruction(build_request(("hat", "scarf")))
-    assert "first" not in unique.text and "second" not in unique.text
+    assert "(1)" not in unique.text and "(2)" not in unique.text
+
+
+def test_a_colliding_image_word_noun_never_reads_as_an_image_index() -> None:
+    request = build_request(("picture", "picture"))
+
+    compiled = compile_flux_reference_edit_instruction(request)
+
+    assert "Image 2 shows the picture (1)." in compiled.text
+    assert named_indexes(compiled) == {1, 2, 3}
 
 
 def test_a_discriminated_name_that_equals_another_subject_is_refused() -> None:
     for editor in EDITORS:
         with pytest.raises(ReferencePromptError) as caught:
-            compile_for(editor, build_request(("hat", "hat", "First hat")))
+            compile_for(editor, build_request(("hat", "hat", "hat (1)")))
         assert caught.value.code == "reference_discriminator_unavailable"
 
 
@@ -587,37 +596,10 @@ def test_sixty_four_references_with_one_noun_are_all_discriminated() -> None:
     compiled = compile_flux_reference_edit_instruction(request)
 
     assert named_indexes(compiled) == set(range(1, MAX_REFERENCES + 2))
-    assert "Image 2 shows the first hat." in compiled.text
-    assert "Image 65 shows the sixty-fourth hat." in compiled.text
+    assert "Image 2 shows the hat (1)." in compiled.text
+    assert "Image 65 shows the hat (64)." in compiled.text
     gemini = compile_gemini_instruction(request)
-    assert gemini.images[-1].caption == "IMAGE 65 OF 65: reference for the sixty-fourth hat."
-
-
-@pytest.mark.parametrize(
-    ("number", "word"),
-    [
-        (1, "first"),
-        (9, "ninth"),
-        (10, "tenth"),
-        (11, "eleventh"),
-        (12, "twelfth"),
-        (19, "nineteenth"),
-        (20, "twentieth"),
-        (21, "twenty-first"),
-        (40, "fortieth"),
-        (64, "sixty-fourth"),
-        (69, "sixty-ninth"),
-    ],
-)
-def test_ordinal_words(number: int, word: str) -> None:
-    assert _ordinal(number) == word
-
-
-@pytest.mark.parametrize("number", [0, -1, 70, 100])
-def test_ordinal_refuses_out_of_range(number: int) -> None:
-    with pytest.raises(ReferencePromptError) as caught:
-        _ordinal(number)
-    assert caught.value.code == "reference_discriminator_unavailable"
+    assert gemini.images[-1].caption == "IMAGE 65 OF 65: reference for the hat (64)."
 
 
 @pytest.mark.parametrize("editor", EDITORS)
@@ -669,19 +651,8 @@ def test_an_edit_naming_an_unsent_binding_is_refused(editor: str) -> None:
 INDEXED_PLAN_TEXTS = (
     "Match image 3.",
     "Use <image2> for the hat.",
-    "Use < IMAGE 2 > for the hat.",
     "Copy the colour of Picture 2.",
-    "See reference 1 for the hat.",
-    "Style like img 4.",
-    "As shown in images 2.",
-    "Use image #2.",
-    "Use image2 here.",
-    # Fullwidth letters and digit with an ideographic space, a zero-width space and an
-    # Arabic-Indic digit: NFKC and format-character removal expose each token.
-    "Copy \uff49\uff4d\uff41\uff47\uff45\u3000\uff12 exactly.",
-    "Copy im\u200bage 2 exactly.",
-    "Copy image \u0662 exactly.",
-    "Copy IMAGE 12345678901 exactly.",
+    "IMAGE 2 OF 3: reference for the hat.",
 )
 
 
@@ -701,7 +672,7 @@ def test_plan_text_that_already_names_an_image_index_is_refused(
 )
 def test_every_plan_text_field_is_guarded(field: str) -> None:
     request = build_request(("hat",))
-    token = "the look of picture 2"
+    token = "the look of Picture 2"
     if field == "requirement":
         item = request.requirements[0].model_copy(update={"text": token})
         updated = request.model_copy(update={"requirements": (item, *request.requirements[1:])})
@@ -729,6 +700,16 @@ def test_every_plan_text_field_is_guarded(field: str) -> None:
         "A picturesque 2 metre fence.",
         "The imagery 2 pattern.",
         "Referenced 3 times.",
+        "See reference 1 for the hat.",
+        "Use < IMAGE 2 > for the hat.",
+        "Style like img 4.",
+        "As shown in images 2.",
+        "Use image #2.",
+        "Use image2 here.",
+        "Copy \uff49\uff4d\uff41\uff47\uff45\u3000\uff12 exactly.",
+        "Copy im\u200bage 2 exactly.",
+        "Copy image \u0662 exactly.",
+        "Copy IMAGE 12345678901 exactly.",
     ],
 )
 def test_plan_text_without_an_index_token_is_accepted(plan_text: str) -> None:
@@ -896,7 +877,7 @@ REQUIREMENTS = (
     ("bound", "expected"),
     [
         (("e1",), "red hat"),
-        (("e1", "e2"), "red hat"),
+        (("e1", "e2"), None),
         (("a1",), "red hat"),
         (("e1", "a1"), "red hat"),
         (("e3", "a1"), "blue scarf"),
@@ -920,7 +901,7 @@ def test_reference_subject_accepts_a_plain_string_kind() -> None:
     assert reference_subject((plain,), ("e1",)) == "green boot"
 
 
-NOUNS = ("hat", "Hat", "the hat", "a scarf", "scarf", "belt", "first hat", "glove")
+NOUNS = ("hat", "Hat", "the hat", "a scarf", "scarf", "belt", "hat (1)", "glove")
 
 
 # Region endings that are index words without digits: before a numbered change line
@@ -962,7 +943,7 @@ def test_property_compiled_text_names_exactly_the_sent_positions(
     except ReferencePromptError as error:
         # The only permitted refusal for valid plan text is an ambiguous discriminated name.
         assert error.code == "reference_discriminator_unavailable"
-        assert "first hat" in subjects
+        assert "hat (1)" in subjects
         return
 
     guide = transport is MaskTransport.VISUAL_HINT
@@ -1015,18 +996,18 @@ def test_an_index_word_before_a_numbered_change_line_is_not_a_token(
     region = base.regions[0].model_copy(update={"description": f"Upper half of {ending}"})
     request = base.model_copy(update={"regions": (region, *base.regions[1:])})
     compiled = compile_for(editor, request)
-    # A whole-text scan joins the line break into a token; the compiler does not.
+    # Exact reserved tags never join a prose word to the next numbered line.
     assert f"{ending}\n2. " in compiled.text
-    assert 2 in prompt_image_indexes(compiled.text)
+    assert 2 not in prompt_image_indexes(compiled.text)
     assert named_indexes(compiled) == expected_indexes(editor, 0, guide=False)
     assert 2 not in named_indexes(compiled)
 
 
 def test_compiled_image_indexes_still_reads_every_line() -> None:
-    text = "Edit <image1>.\nImage 2 shows the hat.\nUse the hat from picture 3"
+    text = "Edit <image1>.\nImage 2 shows the hat.\nUse the hat from Picture 3"
     assert compiled_image_indexes(text) == {1, 2, 3}
     assert compiled_image_indexes("of the picture\n2. Add") == frozenset()
-    assert compiled_image_indexes("of the picture 2. Add") == {2}
+    assert compiled_image_indexes("of the picture 2. Add") == frozenset()
 
 
 @given(

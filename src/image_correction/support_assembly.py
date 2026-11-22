@@ -36,6 +36,7 @@ from .config import ObjectFitSettings, SupportPreviewSettings
 from .contracts import CorrectionPolicy, ImageSize
 from .correction_jobs import AutoReferenceUse
 from .correction_pipeline import CorrectionPipelineInput, SupportStatus
+from .count_reading_carrier import CountReadingApproval, check_carrier
 from .count_source import CountSourceRecord
 from .deterministic_composite import PreservationStrategy, route_ineligibility
 from .editor_contracts import (
@@ -84,7 +85,6 @@ from .object_fit import (
     ObjectFitEvidence,
     fit_object,
 )
-from .observation_audit import MIN_HOST_SUPPORT_FRACTION
 from .reference_multipass import ReferencePass
 from .reference_prompt_compiler import reference_subject
 from .references import EDITOR_INPUT_ROLES, BindingDecision, ReferenceBinding
@@ -96,6 +96,7 @@ from .region_scope import (
 )
 from .requirement_reconciliation import plan_replaced_entity_ids
 from .sam3_contracts import (
+    SAM_REQUEST_MAX_QUERIES,
     NormalizedBox,
     SamCandidate,
     SamProvenance,
@@ -239,8 +240,16 @@ class SupportAssemblyEvidence:
     # Decision 304 method B: the automatic grant's SAM source counts of relative COUNT
     # requirements, one per requirement; empty keeps the stored bytes unchanged.
     count_sources: tuple[CountSourceRecord, ...] = ()
+    # T-LANG-MODEL-FIRST G2d: the ledger's checked count readings and the planner's language tags,
+    # derived at authorization time and bound by their digest (never carried by the plan, which a
+    # model replies with); empty and omitted keeps every stored byte unchanged.
+    count_readings: tuple[CountReadingApproval, ...] = ()
+    count_languages: tuple[str, ...] = ()
+    count_readings_sha256: str | None = None
 
     def __post_init__(self) -> None:
+        # A digest that does not match, a malformed reading or tag refuses (ValueError subclass).
+        check_carrier(self.count_readings, self.count_languages, self.count_readings_sha256)
         if type(self.count_sources) is not tuple:
             raise ValueError("count source records are invalid")
         sources = tuple(
@@ -347,6 +356,7 @@ class SupportAssemblyRequest:
     max_image_pixels: int
     # Set by the caller from ``correction.service.support_timeout_seconds``; no source default.
     sam_timeout_seconds: float
+    sam_max_candidates: int
     editor_seed: int | None = None
     deadline_monotonic: float | None = None
     support_preview_settings: SupportPreviewSettings | None = None
@@ -465,6 +475,12 @@ class SupportAssemblyRequest:
             or not (math.isfinite(self.sam_timeout_seconds) and self.sam_timeout_seconds > 0)
         ):
             raise ValueError("support assembly SAM timeout is invalid")
+        if (
+            isinstance(self.sam_max_candidates, bool)
+            or not isinstance(self.sam_max_candidates, int)
+            or not 1 <= self.sam_max_candidates <= _SAM_CANDIDATE_PROTOCOL_MAX
+        ):
+            raise ValueError("support assembly SAM candidate budget is invalid")
         if self.deadline_monotonic is not None and not math.isfinite(self.deadline_monotonic):
             raise ValueError("support assembly deadline is invalid")
 
@@ -580,7 +596,7 @@ def _assemble_support(
     if min_host_contact_fraction is not None and (
         isinstance(min_host_contact_fraction, bool)
         or not isinstance(min_host_contact_fraction, (int, float))
-        or not MIN_HOST_SUPPORT_FRACTION <= min_host_contact_fraction <= 1.0
+        or not 0.0 < min_host_contact_fraction <= 1.0
     ):
         raise ValueError("support assembly host contact fraction is invalid")
     strategy = preservation_strategy
@@ -999,7 +1015,8 @@ def _preflight(
         request.expected_sam_provenance is None
     ):
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_provenance_unavailable")
-    if sum(item.kind is RegionKind.EXISTING for item in plan.regions) > 64:
+    # Wire-bound: the SAM request carries at most SAM_REQUEST_MAX_QUERIES queries.
+    if sum(item.kind is RegionKind.EXISTING for item in plan.regions) > SAM_REQUEST_MAX_QUERIES:
         return _SupportFailure(SupportStatus.UNSUPPORTED, "sam_query_limit_exceeded")
     for region in plan.regions:
         if region.kind is not RegionKind.EXISTING:
@@ -1031,8 +1048,20 @@ def _count_selection_problem(
     approval = request.evidence.plural_candidates[region_id].count_selection
     assert approval is not None
     try:
+        # The carried readings were bound to the authorization at mint time (never from the plan);
+        # absent ones leave the removal count untyped (nothing is read from the words).
+        carried = request.evidence.count_readings
         task = removal_task(
-            request.reviewed_plan.plan, region_id, candidates, width=width, height=height
+            request.reviewed_plan.plan,
+            region_id,
+            candidates,
+            width=width,
+            height=height,
+            readings=(
+                {item.requirement_id: item.reading() for item in carried}
+                if carried or request.evidence.count_languages
+                else None
+            ),
         )
         if task.request_sha256 != approval.request_sha256:
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "count_selection_request_mismatch")
@@ -1722,7 +1751,7 @@ def _sam_work_item(
 ) -> SamWorkItem:
     queries: list[SamQuery] = []
     for region in regions:
-        retrieval: dict[str, int] = {}
+        retrieval: dict[str, int] = {"max_candidates": request.sam_max_candidates}
         # F2: a ``count`` region retrieves every instance like ``all``; the approval narrows it.
         plural = region.selection in PLURAL_SELECTIONS
         if plural and request.support_preview_settings is not None:
@@ -1886,6 +1915,12 @@ def _reference_bindings(
         }
         if len(shared_identity) != 1:
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_binding_conflict")
+        from image_correction.model_text_contract import certified_prompt_binding
+
+        projected = certified_prompt_binding(binding)
+        if projected is None:
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_transfer_unsafe")
+        binding = projected
         image_evidence = evidence.reference_images.get(asset_id)
         if image_evidence is None:
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_bytes_missing")
@@ -1947,6 +1982,7 @@ def _reference_bindings(
                 edit_ids=edit_ids,
                 region_ids=region_ids,
                 allowed_transfers=tuple(sorted(binding.allowed_transfers)),
+                store_transfer_proof=binding.store_transfer_proof,
                 do_not_transfer=do_not_transfer,
                 # R3-A1: the plan's ENTITY noun, or None; an indexed editor prompt then
                 # refuses the reference at compilation rather than invent a noun.

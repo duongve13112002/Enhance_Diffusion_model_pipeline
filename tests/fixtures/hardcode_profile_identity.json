@@ -1,0 +1,121 @@
+[
+ {
+  "table": "EXPECTED_PROFILE_DIGESTS",
+  "key": "configs/dev.yaml",
+  "old": "324cc2233cbe3de7bdaee75c7e47dfb4358ba9bfe0758c845194f74476eaa62d",
+  "new": "1b4b0dcd490bfaed4e3ad8b39d56f66971de9d60fe44ddaeed42975c1de15173",
+  "leaf_only_proved": true
+ },
+ {
+  "table": "EXPECTED_PROFILE_DIGESTS",
+  "key": "configs/linux-h200.yaml",
+  "old": "741c0e44145e481c25ffa09f59abb1ec1425cc38e7f5bfe0a7eb55c3e6e2b3b3",
+  "new": "8402cee9ce5b22b14b3549fdf887758568bbb19954fa49400c2c9dde79a36326",
+  "leaf_only_proved": true
+ },
+ {
+  "table": "EXPECTED_PROFILE_DIGESTS",
+  "key": "configs/services/correction.example.yaml",
+  "old": "339d77b0cc36d8c1c6249358f4597d6edf5fe23c58a868d7dd0c87fa69b6e8ca",
+  "new": "339d77b0cc36d8c1c6249358f4597d6edf5fe23c58a868d7dd0c87fa69b6e8ca",
+  "leaf_only_proved": true
+ },
+ {
+  "table": "EXPECTED_PROFILE_DIGESTS",
+  "key": "configs/external-vllm-omni-flux2-klein-9b.example.yaml",
+  "old": "82cc43e02d056c89cc9c4d4af7dc4b1113892a16972ee70cdef541668658e0ab",
+  "new": "82cc43e02d056c89cc9c4d4af7dc4b1113892a16972ee70cdef541668658e0ab",
+  "leaf_only_proved": true
+ },
+ {
+  "table": "EXPECTED_PROFILE_DIGESTS",
+  "key": "configs/external-vllm-omni-flux2-klein.example.yaml",
+  "old": "5c6b5135cc3a4420c9818645f03e0508615aa6ef53b32a2dae27bc2fea7265fd",
+  "new": "5c6b5135cc3a4420c9818645f03e0508615aa6ef53b32a2dae27bc2fea7265fd",
+  "leaf_only_proved": true
+ },
+ {
+  "table": "EXPECTED_PROFILE_DIGESTS",
+  "key": "configs/r1-c06-three-route-evaluation.example.yaml",
+  "old": "f0e483e718176b4aa52e88df7b84558ff22c521b0a76d8f32302318181307a39",
+  "new": "4a2a6f4dbd66715152efb41d036dd94aebe98db50a2a171e26f1c36d17553832",
+  "leaf_only_proved": true
+ },
+ {
+  "table": "EXPECTED_PROFILE_DIGESTS",
+  "key": "configs/r1-gemini-planner-e2e.example.yaml",
+  "old": "670e7459b9e457215c9f190aa6c00a77ca96e1d11163b0427ee83e17e065b1cd",
+  "new": "08a04c1a7d2b9f3007b71b3a7f719a2fc102236f923ed7c60d4efbf83dcc4109",
+  "leaf_only_proved": true
+ },
+ {
+  "table": "EXPECTED_PROFILE_DIGESTS",
+  "key": "configs/r1-private-flux-evaluation.example.yaml",
+  "old": "6eb1ede654a87d9c94031c7198c96c49ef7ac035ab4fb682d659148196833c49",
+  "new": "b2ecf09b69ec38e9685aae292cc3d70a353d5e1e1d63b42084f55a11e0cf1c66",
+  "leaf_only_proved": true
+ },
+ {
+  "table": "EXPECTED_PROFILE_DIGESTS",
+  "key": "configs/r1-white-mug-e2e.example.yaml",
+  "old": "d39106f49983bcfc043139b56fb818f19cb2562c7a94eea5dce7aca6001898b8",
+  "new": "74d0e8f4d6c23ac37cc7467a6188be1380a6d10453ead08c085d0154493731ce",
+  "leaf_only_proved": true
+ },
+ {
+  "table": "MERGED_DIGESTS",
+  "key": "dev+bare",
+  "old": "324cc2233cbe3de7bdaee75c7e47dfb4358ba9bfe0758c845194f74476eaa62d",
+  "new": "1b4b0dcd490bfaed4e3ad8b39d56f66971de9d60fe44ddaeed42975c1de15173",
+  "leaf_only_proved": true
+ },
+ {
+  "table": "MERGED_DIGESTS",
+  "key": "dev+arm412",
+  "old": "f960b7469cf628daa003c1a063d7f75ed6947b1799706f74c43e39735d04b98b",
+  "new": "191e70deb2e06138f7446c43602acb48795e88bb79b7bdbffc70e70b23d7efcb",
+  "leaf_only_proved": true
+ },
+ {
+  "table": "MERGED_DIGESTS",
+  "key": "dev+base439",
+  "old": "5e0dbccff2c378afe9338796b53bc365366556390fa9a7aed4f5a94a95c9cd20",
+  "new": "a8e146258aa6b07e9b5e593a392cb6b1eaf2fd7c815c6a5cb06d5bf524cef0b3",
+  "leaf_only_proved": true
+ },
+ {
+  "table": "MERGED_DIGESTS",
+  "key": "dev+pc_r1",
+  "old": "6ae76875e7be3d19ea6715b9400407ca0f192ba24a9a3114fa018e46f1ae6673",
+  "new": "7145d953305d625d23ebbd9be4620c0e920f6be410cee99f35e579a531ffaf42",
+  "leaf_only_proved": true
+ },
+ {
+  "table": "MERGED_DIGESTS",
+  "key": "dev+pc_r2",
+  "old": "242a8e632dd349fbd968c77d58c252e2064fb98828e03edfd1a34910e371c6fc",
+  "new": "e4ce50fb0806919e903c76e11218ac4267796f254635df7eeda9e51a61b64ed5",
+  "leaf_only_proved": true
+ },
+ {
+  "table": "MERGED_DIGESTS",
+  "key": "dev+local",
+  "old": "34560125e1511b8393217d9dc3754d4709c0621ce76611ef5034671ac823bbbe",
+  "new": "e71b6c1484ef0259015bfa63e5bee19cfb9ac8fde1481d1770b82bbb41fb4b9c",
+  "leaf_only_proved": true
+ },
+ {
+  "table": "MERGED_DIGESTS",
+  "key": "linux-h200+bare",
+  "old": "741c0e44145e481c25ffa09f59abb1ec1425cc38e7f5bfe0a7eb55c3e6e2b3b3",
+  "new": "8402cee9ce5b22b14b3549fdf887758568bbb19954fa49400c2c9dde79a36326",
+  "leaf_only_proved": true
+ },
+ {
+  "table": "MERGED_DIGESTS",
+  "key": "linux-h200+arm412",
+  "old": "e13408b73383b5ad2a6aac3a72183592a6bbe4f831d7fe32b3f25c6759fb5a0b",
+  "new": "1e96838d76a4ec661353e51c2733592415cae904c53ddce362712efacff6d3de",
+  "leaf_only_proved": true
+ }
+]

@@ -72,6 +72,12 @@ from image_correction.wp8_live_io import (
     WP8LiveError,
     loopback_origin,
 )
+from image_correction.wp8_residency import (
+    RESIDENCY_CAP_EXCEEDED,
+    ResidencyError,
+    ResidencyReservation,
+    spec_key,
+)
 
 # Protocol-bound record schemas owned by this module.
 BASELINE_CLAIM_SCHEMA = "r2-wp8-step-baseline-claim-v1"
@@ -948,15 +954,24 @@ class ServiceSession:
         ports: PortProbe,
         settings: ResourceSettings,
         clock: Clock,
+        reservation: ResidencyReservation,
     ) -> None:
         self._launcher = launcher
         self._ports = ports
         self._settings = settings
         self._clock = clock
+        # Decision 636: every spec launches under its residency reservation, which only a
+        # verified stop releases (an unverified tree keeps its units counted).
+        self._reservation = reservation
         self._started: list[tuple[ServiceSpec, OwnedChild]] = []
 
     def start(self, specs: Sequence[ServiceSpec], http: HttpClient) -> None:
         settings = self._settings
+        for spec in specs:
+            try:
+                self._reservation.require(spec_key(spec.command, spec.service_id))
+            except ResidencyError as error:
+                raise InfrastructureStopError(RESIDENCY_CAP_EXCEEDED, str(error)) from error
         for spec in specs:
             if not self._ports.free(spec.readiness_base_url):
                 raise InfrastructureStopError(
@@ -965,6 +980,7 @@ class ServiceSession:
         for spec in specs:
             child = self._launcher.launch(spec)
             self._started.append((spec, child))
+            self._reservation.mark_launched(spec_key(spec.command, spec.service_id))
             deadline = self._clock.monotonic() + settings.service_readiness_timeout_seconds
             while True:
                 if child.poll() is not None:
@@ -1013,6 +1029,8 @@ class ServiceSession:
                 released = False
             if not stopped or not released:
                 remaining.append((spec, child))
+            else:
+                self._reservation.release_verified(spec_key(spec.command, spec.service_id))
         self._started = list(reversed(remaining))
         if remaining:
             if self not in _UNVERIFIED_SERVICE_SESSIONS:
@@ -1035,10 +1053,12 @@ def owned_services(
     clock: Clock,
     specs: Sequence[ServiceSpec],
     http: HttpClient,
+    *,
+    reservation: ResidencyReservation,
 ) -> Iterator[ServiceSession]:
     """Start ``specs`` in order and stop every started child on every exit path."""
 
-    session = ServiceSession(launcher, ports, settings, clock)
+    session = ServiceSession(launcher, ports, settings, clock, reservation)
     try:
         session.start(specs, http)
         yield session

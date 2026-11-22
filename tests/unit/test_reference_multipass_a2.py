@@ -25,6 +25,7 @@ from image_correction.correction_pipeline import CorrectionPipelineResult, Pipel
 from image_correction.editor_contracts import ReferenceSupport
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.references import BindingStrength
+from tests.support.store_transfer import fixture_store_policy
 from tests.unit.test_auto_reference_stage import _references
 from tests.unit.test_auto_references import (
     _allocate,
@@ -114,6 +115,7 @@ def test_pass_ids_are_stable_distinct_and_real_gemini_ledger_replay_refuses(
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         )
         for call_id in ids:
             reservation = await ledger.reserve(GeminiCallRole.IMAGE_EDIT, call_id)
@@ -448,6 +450,7 @@ def test_explicit_auto_planning_exit_integrates_and_legacy_counter_refuses(
         kwargs["resolved"].settings.editor = SimpleNamespace(
             route_uses_cloud_boundary=lambda service: False
         )
+        kwargs["resolved"].settings.requirement_planner = None
         return real_run(**kwargs)
 
     monkeypatch.setattr(harness, "run_reference_passes", wrapped)
@@ -615,6 +618,8 @@ def test_enabled_auto_two_object_chain_real_scoped_allocation(
             horizon=NOW,
             selected_edit_ids=frozenset(scope.edit_ids),
             selected_reference_ids=frozenset(scope.reference_ids),
+            # The store fixtures carry the labelled-reader stamp (tests.support.store_transfer).
+            transfer_reader_policy=fixture_store_policy(),
         )
         # Explicit labelled authority seam. Real-registry rights/carrier tests run separately.
         prepared = replace(prepared, use=cast(Any, object()))

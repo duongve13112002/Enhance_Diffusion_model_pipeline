@@ -411,6 +411,7 @@ def test_f2_gemini_transport_is_not_invoked_when_encoding_crosses_the_deadline(
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
+            busy_timeout_ms=5_000,
         ),
     )
 
@@ -542,6 +543,7 @@ def test_gemini_retry_passes_the_gate_again_or_is_refused(tmp_path, expire):
         ledger=Ledger(
             tmp_path,
             tmp_path / ".tmp/retry-ledger.sqlite3",
+            busy_timeout_ms=5000,
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
             planner_limit=6,
@@ -967,6 +969,7 @@ def test_release_refusals_are_never_masked_as_consumer_failures(tmp_path, consum
                     sqlite_policy=TEST_SQLITE_POLICY,
                     image_edit_limit=5,
                     planner_limit=6,
+                    busy_timeout_ms=5_000,
                 ),
             )
             calls.append(transport.calls)
@@ -1075,7 +1078,7 @@ def test_refusal_errors_carry_no_reference_bytes(tmp_path, forgery):
     else:
         forged = replace(
             image,
-            transforms=(access.ReferenceTransform("lanczos", 1, 1, 16, 0, "0" * 64),),
+            transforms=(access.ReferenceTransform("lanczos", 1, 1, 16, 0, "0" * 64, None),),
         )
     observed = []
 

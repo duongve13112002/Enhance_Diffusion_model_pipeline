@@ -67,7 +67,7 @@ def test_a_plain_prompt_has_no_marker() -> None:
 def test_entailment_unscored_candidates_are_not_accepted() -> None:
     # Rank 20 (D3): top_k 5 and the gold at rank 6 is never a slot, so never accepted.
     order = ["a", "b", "c", "d", "e", "gold"]
-    slots = entailment_slots(order, lambda concept: True, 5)
+    slots = entailment_slots(order, 5)
     assert slots == ["a", "b", "c", "d", "e"]
     results = {concept: _scored(0.99) for concept in order}
     assert "gold" not in accepted(slots, results, 0.5)
@@ -75,15 +75,17 @@ def test_entailment_unscored_candidates_are_not_accepted() -> None:
     assert accepted(["a", "b"], {"a": _scored(0.9)}, 0.5) == ["a"]
 
 
-def test_an_ineligible_candidate_keeps_its_slot() -> None:
+def test_the_slots_are_the_first_top_k_of_the_order_whatever_the_concept() -> None:
+    # No predicate decides a slot: the route holds no negation check (decisions 576, 577).
     order = ["x", "a", "b", "c"]
-    assert entailment_slots(order, lambda concept: concept != "x", 2) == ["a"]
+    assert entailment_slots(order, 2) == ["x", "a"]
+    assert entailment_slots(order, 9) == order
 
 
 @pytest.mark.parametrize("top_k", [0, -1, 1.0, True, None])
 def test_entailment_slots_refuse_an_invalid_top_k(top_k: object) -> None:
     with pytest.raises(ValueError, match="top_k"):
-        entailment_slots(["a"], lambda concept: True, top_k)  # type: ignore[arg-type]
+        entailment_slots(["a"], top_k)  # type: ignore[arg-type]
 
 
 def test_entailment_floor_is_strict_and_non_finite_is_not_run() -> None:
@@ -114,7 +116,7 @@ def test_restored_only_is_judged_on_the_original_prompt() -> None:
     # Pre-mortem R5: the restored prompt never vouches for the candidate it produced.
     result = combine("restored_only", PairScore(0.1, False), PairScore(0.99, False), MAX)
     assert result.score == 0.1 and result.score_restored is None
-    for origin in ("plain", "flagged_only", "whole_only"):
+    for origin in ("plain", "whole_only"):
         both = combine(origin, PairScore(0.1, False), PairScore(0.99, False), MAX)
         assert both.score == 0.99 and both.score_original == 0.1 and both.score_restored == 0.99
         only = combine(origin, PairScore(0.1, False), PairScore(0.99, False), "original_only")
@@ -191,31 +193,28 @@ _candidates = st.lists(st.sampled_from("abcdefgh"), unique=True, max_size=8)
 
 @given(
     order=_candidates,
-    eligible=st.sets(st.sampled_from("abcdefgh")),
     top_k=st.integers(min_value=1, max_value=9),
     scores=st.dictionaries(st.sampled_from("abcdefgh"), st.tuples(_scores, st.booleans())),
     floor=st.floats(min_value=0.0, max_value=1.0),
-    origin=st.sampled_from(["plain", "flagged_only", "whole_only", "restored_only"]),
+    origin=st.sampled_from(["plain", "whole_only", "restored_only"]),
 )
 def test_property_entailment_only_vetoes(
     order: list[str],
-    eligible: set[str],
     top_k: int,
     scores: dict[str, tuple[float, bool]],
     floor: float,
     origin: str,
 ) -> None:
-    """Accepted is a subsequence of the eligible top k (order kept), and every accepted
-    candidate has an untruncated finite score strictly above the floor."""
+    """Accepted is a subsequence of the top k (order kept), and every accepted candidate
+    has an untruncated finite score strictly above the floor."""
 
-    slots = entailment_slots(order, lambda concept: concept in eligible, top_k)
+    slots = entailment_slots(order, top_k)
     results = {
         concept: combine(origin, PairScore(*scores[concept]), None, MAX)
         for concept in slots
         if concept in scores
     }
     kept = accepted(slots, results, floor)
-    assert all(concept in eligible for concept in kept)
     assert set(kept) <= set(order[:top_k])
     assert kept == [concept for concept in order if concept in kept]
     for concept in kept:

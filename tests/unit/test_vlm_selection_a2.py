@@ -555,8 +555,8 @@ def test_model_mismatch_response_carries_no_model_identity() -> None:
 def test_enhancer_prompt_is_a_registered_template_with_provenance() -> None:
     text, provenance = VlmPromptRenderer(ROOT).prompt_enhancer_system()
     assert text.strip()
-    assert provenance.prompt_id == "PROMPT_ENHANCER_V06"
-    assert provenance.revision == "V06"
+    assert provenance.prompt_id == "PROMPT_ENHANCER_V07"
+    assert provenance.revision == "V07"
     template = (ROOT / "prompts/vlm/prompt-enhancer.md").read_bytes()
     assert provenance.sha256 == hashlib.sha256(template).hexdigest()
     assert VlmPromptRenderer(ROOT).prompt_enhancer_system() == (text, provenance)

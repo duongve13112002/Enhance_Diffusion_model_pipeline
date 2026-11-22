@@ -1,4 +1,4 @@
-"""Exact-plus-folded Vietnamese lexical retrieval (``exact_folded_vi_v1``, R3-KB-IMPORT)."""
+"""Opaque model queries over exact/legacy snapshot columns; no prompt folding (R-261)."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from image_correction.reference_retrieval import (
 from tests.unit.test_reference_retrieval import RecordGateEvaluator, record, retrieval_settings
 
 FOLDED = {
-    "lexical_form": "exact_folded_vi_v1",
+    "lexical_form": "exact_folded_unicode_v2",
     "lexical_column_weights": {"exact": 2.0, "folded": 1.0},
 }
 VECTOR = (1.0, 0.0, 0.0)
@@ -68,7 +68,7 @@ def test_exact_accent_match_ranks_first_even_against_the_id_tiebreak(project_tmp
     result = _scores(retriever, "bò")
     assert [item.record.record_id for item in result.records][:2] == ["b-exact", "a-other-accent"]
     scores = {item.record.record_id: item.lexical_score for item in result.records}
-    assert scores["b-exact"] > scores["a-other-accent"] > scores["c-none"] == 0.0
+    assert scores["b-exact"] > scores["a-other-accent"] == scores["c-none"] == 0.0
     assert _hits(retriever, "bo") != []  # the unaccented query finds both by folding
     assert sorted(_hits(retriever, "bo")) == ["a-other-accent", "b-exact"]
 
@@ -81,7 +81,7 @@ def test_exact_accent_match_ranks_first_even_against_the_id_tiebreak(project_tmp
         ("ĐỒNG", ["hau-dong"]),
         ("hau dong", ["hau-dong"]),
         ("banh bot loc", ["banh"]),
-        ("đinh", ["dinh-plain"]),  # an accented query finds unaccented text too
+        ("đinh", []),  # The model field is never folded to bind another spelling.
     ],
 )
 def test_d_with_stroke_and_stacked_marks_fold(
@@ -115,28 +115,31 @@ def test_nfd_query_scores_like_its_nfc_form(project_tmp: Path) -> None:
         "^bò + phở",
     ],
 )
-def test_fts_operators_in_a_query_are_plain_words(
+def test_fts_operators_in_a_query_are_serialized_as_one_literal_phrase(
     project_tmp: Path, form: dict[str, object], query: str
 ) -> None:
     retriever = _retriever(
         retrieval_settings(project_tmp, **form),
         {"a": "phở bò", "b": "not near or", "c": "searchable text"},
     )
-    words = " ".join(token for token in query.replace("_", " ").split() if token)
-    assert sorted(_hits(retriever, query)) == sorted(_hits(retriever, words))
+    expression = lexical_match_expression(query, str(form.get("lexical_form", "unicode61_v1")))
+    assert expression is not None
+    assert '"' + query.replace('"', '""') + '"' in expression
+    assert _hits(retriever, query) == []
 
 
 @pytest.mark.parametrize("query", ["", "   ", "!!! ... ---", "___", "́̀"])
-def test_a_query_without_word_tokens_matches_nothing(project_tmp: Path, query: str) -> None:
-    assert lexical_match_expression(query, "exact_folded_vi_v1") is None
+def test_opaque_punctuation_is_not_classified_by_word_shape(project_tmp: Path, query: str) -> None:
+    expression = lexical_match_expression(query, "exact_folded_unicode_v2")
+    assert (expression is None) == (not query.strip())
     retriever = _retriever(_settings(project_tmp), {"a": "phở bò"})
     assert _hits(retriever, query) == []
 
 
-def test_match_expression_is_exact_then_folded_and_deduplicated() -> None:
-    assert lexical_match_expression("Phở BÒ phở", "unicode61_v1") == '"phở" OR "bò"'
-    assert lexical_match_expression("Phở BÒ pho", "exact_folded_vi_v1") == (
-        '{searchable_text} : ("phở" OR "bò" OR "pho") OR {searchable_folded} : ("pho" OR "bo")'
+def test_match_expression_preserves_the_complete_model_field() -> None:
+    assert lexical_match_expression("Phở BÒ phở", "unicode61_v1") == '"Phở BÒ phở"'
+    assert lexical_match_expression("Phở BÒ pho", "exact_folded_unicode_v2") == (
+        '{searchable_text searchable_folded} : ("Phở BÒ pho")'
     )
 
 

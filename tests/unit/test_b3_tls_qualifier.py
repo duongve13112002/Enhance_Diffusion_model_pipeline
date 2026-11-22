@@ -79,6 +79,7 @@ from image_correction.openai_images_editor import OpenAIImagesEditCapabilityEvid
 from image_correction.paths import ProjectPaths
 from image_correction.service_boundary import load_inbound_security, wrap_inbound_app
 from tests.config_factories import copy_gguf_package_manifests
+from tests.support.qualification import TEST_QUALIFICATION
 
 pytestmark = pytest.mark.usefixtures("stub_served_runtime_metadata")
 
@@ -209,6 +210,7 @@ def _validate(consumer: Any, path: Path, evidence: Any, *, route_id: str = FLUX_
         binding=binding,
         listener=listener,
         credential_context=consumer,
+        qualification=TEST_QUALIFICATION,
     )
 
 

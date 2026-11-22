@@ -422,7 +422,6 @@ def test_a_malformed_reply_drops_all_references_and_records_the_closed_failure_c
         max_prompt_tokens=512,
         plan_required=plan_required,
         limits=LIMITS,
-        max_atomic_excerpt_units=4,
     )
     double = MergedVlmDouble.malformed({"cat_c": "wanted", "hat_c": "wanted"}, cast(Any, kind))
     text = double(render_merged_request(req))
@@ -659,7 +658,6 @@ def test_the_record_bounds_have_no_source_ceiling_for_profile_values() -> None:
         max_prompt_tokens=512,
         plan_required=False,
         limits=big,
-        max_atomic_excerpt_units=4,
     )
     gold = dict.fromkeys(req.concept_ids, "wanted")
     evidence = build_merged_evidence(

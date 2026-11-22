@@ -103,7 +103,11 @@ _STRENGTH_TEXT = re.compile(r"[0-9]{0,20}\.?[0-9]{1,20}(?:[eE][-+]?[0-9]{1,3})?"
 _SIZE_TEXT = re.compile(r"([1-9][0-9]{0,4})x([1-9][0-9]{0,4})")
 _MAX_SEED = 0x7FFF_FFFF_FFFF_FFFF
 
-# Protocol-bound placeholder bindings: the Images Edit wire has no structured plan.
+# Protocol-bound placeholder bindings: the Images Edit wire has no structured plan. The four
+# sentences below are registered prompt values ``IMAGES_EDIT_PLACEHOLDER_VALUES_V01``
+# (prompts/README.md): instruction to the editor model, bound by the request digests that carry
+# them; a changed sentence is a new revision.
+PLACEHOLDER_VALUES_REVISION = "IMAGES_EDIT_PLACEHOLDER_VALUES_V01"
 _REQUIREMENT_ID = "images-edit-requirement"
 _PRESERVATION_ID = "images-edit-preservation"
 _REGION_ID = "images-edit-region"

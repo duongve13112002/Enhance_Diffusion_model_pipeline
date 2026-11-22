@@ -472,6 +472,8 @@ def test_the_cli_flag_reaches_run_live(monkeypatch: pytest.MonkeyPatch, tmp_path
         str(tmp_path),
         "--config",
         "c",
+        "--gpu-probe-timeout-seconds",
+        "15",
         "--plan",
         "p",
         "--confirm-live",

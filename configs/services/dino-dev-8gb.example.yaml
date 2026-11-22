@@ -1,4 +1,8 @@
 # PM decision pending user review: initial DINOv2-small; no quality winner selected.
+paths:
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  output_root: ./runs
 schema_version: '0.5'
 profile: dino_dev_8gb
 verification:
@@ -8,6 +12,9 @@ verification:
   protocol: observation_first_v1
   timeout_seconds: 120.0
   independence_scope: trust_all
+  max_response_bytes: 1048576
+  max_prompt_bytes: 294912
+  max_images: 66
 service_profile: dino
 scaling:
   max_replicas: 1

@@ -45,6 +45,8 @@ def store(tmp_path: Path) -> CorrectionJobStore:
         tmp_path / "artifacts",
         CorrectionStoreLimits(
             busy_timeout_ms=7000,
+            handoff_max_attempts=3,
+            handoff_retry_backoff_seconds=0.05,
             max_transaction_records=3,
             max_recovery_jobs=10,
             retention_seconds=0,
@@ -250,6 +252,8 @@ def peers(store: CorrectionJobStore) -> tuple[CorrectionJobStore, ...]:
             store.artifact_root,
             CorrectionStoreLimits(
                 busy_timeout_ms=7000,
+                handoff_max_attempts=3,
+                handoff_retry_backoff_seconds=0.05,
                 max_transaction_records=3,
                 max_recovery_jobs=10,
                 retention_seconds=0,
@@ -650,6 +654,8 @@ def test_claim_transaction_capacity_is_atomic_and_existing_key_cannot_hijack(
         store.artifact_root,
         CorrectionStoreLimits(
             busy_timeout_ms=7000,
+            handoff_max_attempts=3,
+            handoff_retry_backoff_seconds=0.05,
             max_transaction_records=2,
             max_recovery_jobs=10,
             retention_seconds=0,

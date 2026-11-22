@@ -23,11 +23,16 @@ from image_correction.correction_jobs_api import (
     CorrectionJobsApiLimits,
 )
 from image_correction.generation_jobs_api import (
+    DETAILS_SCHEMA,
     ROUTE_PREFIX,
     SERVICE_INFO_PATH,
     mount_generation_routes,
 )
-from image_correction.generation_pipeline import GenerationPipelineService, GenerationSubmission
+from image_correction.generation_pipeline import (
+    GenerationPipelineService,
+    GenerationSubmission,
+    PromptOutcome,
+)
 from tests.config_factories import make_correction_api_limits
 from tests.unit.generation_acceptance_doubles import PROMPT_TAGS
 from tests.unit.generation_pipeline_doubles import ScriptedStages, make_service, pipeline_settings
@@ -565,4 +570,121 @@ async def test_a_deliverable_exists_only_for_a_job_that_has_a_result(
         assert off.status_code == 200
         assert hashlib.sha256(off.content).hexdigest() == record["deliverable"]["sha256"]
         assert off.headers["x-image-status"] == "passed"
+    await service.aclose()
+
+
+def _scripted_text(stages: ScriptedStages, generator: str, enhanced: str | None) -> None:
+    stages.prompt_override = PromptOutcome(
+        generator_prompt=generator,
+        enhanced_prompt=enhanced,
+        send_references=False,
+        cap_reasons=(),
+        enhancer_saw=(),
+        lineage={"double": True},
+    )
+
+
+@pytest.mark.asyncio
+async def test_details_serve_the_held_text_to_the_owner_only_and_never_in_the_job_body(
+    tmp_path: Path,
+) -> None:
+    service, stages, _ = make_service(tmp_path)
+    _scripted_text(stages, "ZQX rewritten é\U0001f600", "ZQX enhanced")
+    async with client_for(build_app(service)) as client:
+        job_id = (await post(client, {"prompt": PROMPT_TAGS})).json()["job_id"]
+        await service.wait_idle()
+        response = await client.get(f"{ROUTE_PREFIX}/{job_id}/details")
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == {
+            "schema": DETAILS_SCHEMA,
+            "job_id": job_id,
+            "state": "completed",
+            "rewritten_prompt": {
+                "available": True,
+                "generator_prompt": "ZQX rewritten é\U0001f600",
+                "enhanced_prompt": "ZQX enhanced",
+            },
+        }
+        # The text is on no other route of the job.
+        for path in (f"{ROUTE_PREFIX}/{job_id}", f"{ROUTE_PREFIX}/{job_id}/deliverable"):
+            other = await client.get(path)
+            assert b"ZQX" not in other.content, path
+        # Another caller gets the 404 of an unknown job, not the text.
+        stranger = await client.get(
+            f"{ROUTE_PREFIX}/{job_id}/details", headers={"x-test-actor": "someone-else"}
+        )
+        assert (stranger.status_code, stranger.json()) == (
+            404,
+            {"error": "generation_job_not_found"},
+        )
+        assert b"ZQX" not in stranger.content
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_details_answer_not_available_after_a_restart_never_an_empty_text(
+    tmp_path: Path,
+) -> None:
+    service, stages, store = make_service(tmp_path)
+    _scripted_text(stages, "gone after restart", None)
+    async with client_for(build_app(service)) as client:
+        job_id = (await post(client, {"prompt": PROMPT_TAGS})).json()["job_id"]
+        await service.wait_idle()
+    await service.aclose()
+    restarted, _, _ = make_service(tmp_path, store=store)
+    async with client_for(build_app(restarted)) as client:
+        response = await client.get(f"{ROUTE_PREFIX}/{job_id}/details")
+        assert response.status_code == 200
+        assert response.json()["rewritten_prompt"] == {"available": False}
+        assert b"gone after restart" not in response.content
+    await restarted.aclose()
+
+
+@pytest.mark.asyncio
+async def test_details_have_the_authentication_and_id_checks_of_their_neighbours(
+    tmp_path: Path,
+) -> None:
+    service, stages, store = make_service(tmp_path)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=build_app(service)), base_url="http://testserver"
+    ) as client:
+        path = f"{ROUTE_PREFIX}/gen-{'0' * 24}/details"
+        missing = await client.get(path)
+        assert (missing.status_code, missing.json()) == (
+            401,
+            {"error": "generation_authentication_required"},
+        )
+        exploding = await client.get(path, headers={"x-test-actor": "boom"})
+        assert exploding.status_code == 401 and "exploded" not in exploding.text
+        denied = await client.get(path, headers={"x-test-actor": "forbidden"})
+        assert (denied.status_code, denied.json()) == (403, {"error": "generation_forbidden"})
+        for bad in ("gen-short", f"GEN-{'A' * 24}", f"gen-{'0' * 24}x", "gen-" + "0" * 23 + "é"):
+            response = await client.get(
+                f"{ROUTE_PREFIX}/{bad}/details", headers={"x-test-actor": ACTOR}
+            )
+            assert response.status_code == 404, bad
+            assert response.json() == {"error": "generation_job_not_found"}, bad
+        unknown = await client.get(path, headers={"x-test-actor": ACTOR})
+        assert unknown.status_code == 404
+        for method in ("POST", "PUT", "DELETE"):
+            refused = await client.request(method, path, headers={"x-test-actor": ACTOR})
+            assert refused.status_code == 405, method
+    assert stages.events == [] and store.count_open() == 0
+    await service.aclose()
+
+
+@pytest.mark.asyncio
+async def test_details_over_the_response_limit_are_refused_not_truncated(tmp_path: Path) -> None:
+    service, stages, _ = make_service(tmp_path)
+    _scripted_text(stages, "x" * 5_000, None)
+    async with client_for(build_app(service)) as client:
+        job_id = (await post(client, {"prompt": PROMPT_TAGS})).json()["job_id"]
+        await service.wait_idle()
+    async with client_for(build_app(service, limits(max_response_bytes=2_000))) as client:
+        response = await client.get(f"{ROUTE_PREFIX}/{job_id}/details")
+        assert (response.status_code, response.json()) == (
+            500,
+            {"error": "generation_response_too_large"},
+        )
     await service.aclose()

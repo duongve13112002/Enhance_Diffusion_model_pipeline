@@ -306,6 +306,7 @@ def test_one_object_named_twice_is_added_once() -> None:
     ledger = make_ledger(
         "a bench, a cat, the cat is asleep",
         [("entity", "a bench"), ("entity", "a cat"), ("attribute", "the cat is asleep")],
+        participants={2: (1,)},
     )
     payload = assemble_audit_plan(
         ledger=ledger,

@@ -843,6 +843,7 @@ def _implementation_sha256() -> str:
     # Every project module imported directly by the editor or this harness; a test
     # derives that set from the sources and fails if one is missing here.
     names = (
+        "qualification_settings.py",
         "admitted_threads.py",
         "auto_reference_access.py",
         "edit_compiler.py",

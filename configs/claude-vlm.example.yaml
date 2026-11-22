@@ -7,6 +7,42 @@ profile: claude-vlm-example
 # policy.allow_cloud true, claude.enabled true and claude.roles.verification.enabled true.
 # attesting_providers (decision 456) lists the providers whose verdicts may attest; a COUNT row
 # attests only through a bound qualification report, so listing claude is not enough on its own.
+qualification:
+  vram_return_tolerance_mib: 64
+  empty_mask_max_mae: 12.0
+  outside_mask_max_mae: 12.0
+  edit_region_min_mae: 0.5
+  fixture_plan:
+    max_concurrent_rounds: 8
+    minimum_fraction_floor: 0.5
+    minimum_ab_margin_floor: 0.2
+    partial_margin_divisor: 4
+    overflow_reference_side: 16
+    geometry_probe_multiples: [[1, 1], [1, 2]]
+    non_multiple_probe_shortfall_pixels: 1
+    uniform_probe_fill: [128, 128, 128]
+    cap_probe_fill: [96, 128, 160]
+    invalid_geometry_divisor: 2
+    reference_case_id: images-edit-reference-case
+    allowed_transfers: [color, lighting, material]
+    do_not_transfer: [identity, new objects, source layout]
+    preservation_text: Keep every part of the source outside the edited area unchanged.
+    subject: reference object
+    role_description: An operator reference image that supplies appearance cues.
+    region_description: The area the operator prompt edits.
+    reference_variants:
+      - label: mirror
+        transpose: FLIP_LEFT_RIGHT
+        role_description: Test-owned mirror derivation of the source supplies cues.
+        subject: mirror source derivation
+      - label: flip
+        transpose: FLIP_TOP_BOTTOM
+        role_description: Test-owned flip derivation of the source supplies cues.
+        subject: flip source derivation
+      - label: rotate
+        transpose: ROTATE_180
+        role_description: Test-owned rotate derivation of the source supplies cues.
+        subject: rotate source derivation
 verification:
   provider_id: local
   attesting_providers: [local]
@@ -14,6 +50,9 @@ verification:
   protocol: observation_first_v1
   timeout_seconds: 120.0
   independence_scope: trust_all
+  max_response_bytes: 1048576
+  max_prompt_bytes: 294912
+  max_images: 66
 service_profile: null
 scaling:
   max_replicas: 1
@@ -29,7 +68,10 @@ signals:
   retry_after_seconds: 5
   metrics_enabled: false
   ready_public: false
-paths: {}
+paths:
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  output_root: ./runs
 model_setup: null
 loopback_test_security: null
 # Explicit SAM 3 binding (SAM-declare); same values as vlm-llamacpp.example.yaml.
@@ -150,6 +192,7 @@ claude:
     reference_verify_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     model_memory_confirm: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     sam_concept: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
+    reader: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
   # Decision 540: stored thinking summaries (runs/<evidence_directory>/claude-<token>.thinking.json);
   # on exactly when a row above says summarized. The cap is on the stored text only.
   thinking_evidence:
@@ -183,6 +226,10 @@ claude:
       planner: 60
       audit: 60
       verification: 60
+      # Decision 589: the cloud reader's own window. 0 = no reader window (roles.reader off, the
+      # ledger hash of a ledger opened before the role); a reader on Claude needs roles.reader on
+      # and a limit of at least one request of its readers, on a fresh ledger.path.
+      reader: 0
   roles:
     planner_primary:
       enabled: false
@@ -198,6 +245,10 @@ claude:
     audit:
       enabled: false
     verification:
+      enabled: false
+    # Decision 589: on exactly when a language_fields reader names claude (any audit provider)
+    # and role_limits.reader is not 0.
+    reader:
       enabled: false
   evidence_directory: ./runs/claude-provider/evidence
   # Decision 236 escalation; see configs/overlays/claude-escalation.example.yaml.
@@ -283,6 +334,13 @@ claude:
 
 # Explicit correction policy: semantic does not grant global permission.
 policy:
+  allow_cloud: false
+  allow_pose_change: false
+  allow_layout_change: false
+  placement_approval: review_required
+  require_same_size: true
+  reference_asset_paste: false
+  generated_region_reinsert: false
   preservation_mode: semantic
   allow_global_edit: false
   allow_partial_result: false
@@ -322,4 +380,3 @@ merged_vlm:
   # Cap on the whole edit rewrite check (two VLM calls) under structured_then_vlm; unmeasured, M5 sets it.
   edit_check_timeout_seconds: 15.0
   reply_excerpt_bytes: 512  # redacted reply excerpt kept with the code of a refused equivalence reply; 0 keeps the code only
-  concepts: null

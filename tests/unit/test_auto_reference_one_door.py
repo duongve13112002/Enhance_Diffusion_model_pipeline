@@ -420,7 +420,8 @@ def test_composite_and_cap_transform_chain_recreates_each_bound_digest(tmp_path)
     reference = work.edit_request.references[0]
     strategy = replace(_strategy(), max_resolution=64, max_image_pixels=65_536)
     sent = prepared.use.dispatch(_sent_reference, reference, strategy, 1)
-    assert sent.image.transforms[0].algorithm == "bicubic"
+    assert sent.image.transforms[0].algorithm == "composite_source"
+    assert sent.image.transforms[0].composite_source_resample == strategy.source_resample
     request = work.edit_request.model_copy(update={"references": (sent,)})
     cap = ReferenceCap(
         max_pixels=1024,
@@ -431,7 +432,7 @@ def test_composite_and_cap_transform_chain_recreates_each_bound_digest(tmp_path)
     )
     capped, _ = prepared.use.dispatch(cap_request_references, request, cap)
     image = capped.references[0].image
-    assert [step.algorithm for step in image.transforms] == ["bicubic", "lanczos"]
+    assert [step.algorithm for step in image.transforms] == ["composite_source", "lanczos"]
     data = prepared.use.dispatch(gate_read, image)
     assert hashlib.sha256(data).hexdigest() == image.descriptor.sha256
     with pytest.raises(AutoReferenceRevokedError):
@@ -523,6 +524,11 @@ def test_explicit_settings_have_one_source_and_missing_settings_refuse(tmp_path)
     bare = ReviewedExecutionRegistry(
         stored.store, config_sha256=stored.authorization.config_sha256, now=lambda: NOW
     )
+    with pytest.raises(AutoReferenceRevokedError, match="stale or unregistered"):
+        bare.auto_reference_material(stored.authorization)
+    # Bind the fixture's reader policy to isolate the separate missing-lease guard.
+    assert stored.registry._resolved is not None
+    bare._resolved = stored.registry._resolved
     material = bare.auto_reference_material(stored.authorization)
     with pytest.raises(AutoReferenceRevokedError, match="explicit lease settings"):
         bare.auto_reference_use(stored.authorization, material)

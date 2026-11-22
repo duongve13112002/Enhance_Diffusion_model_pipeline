@@ -56,7 +56,6 @@ from types import SimpleNamespace
 from typing import Any, Final
 
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded, validate_json_bounded
-from image_correction.language_tables import language_data_binding_bytes
 
 from .config import (
     EDIT_EVIDENCE_PROJECTION_CONTEXT,
@@ -73,6 +72,7 @@ from .editor_contracts import EditorCapabilities
 from .openai_images_editor import OpenAIImagesEditCapabilityEvidence
 from .outbound_tls import client_verify, resolve_ca_bundle
 from .paths import ProjectPaths
+from .qualification_settings import QualificationCriteria, qualification_from_runtime
 from .qwen_client import validate_base_url
 from .safe_artifact_io import read_bounded_project_file
 from .secrets import SecretLoadError
@@ -178,6 +178,7 @@ _GPU_LEASE_CONFIG_KEYS: Final = ("mode", "lease_timeout_seconds", "slot_gpu_ids"
 # other CLI commands, services and routes); ``tests/unit/test_evidence_hash_scopes.py``
 # checks that the list equals that closure.
 MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
+    "qualification_settings.py",
     "flux2_image_backend.py",
     "flux2_operations.py",
     "image_generation.py",
@@ -196,7 +197,6 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "call_limits.py",
     "language_tag.py",
     "licence_provenance.py",
-    "likeness_block.py",
     "method_registry.py",
     "editor_contracts.py",
     "editor_process.py",
@@ -318,10 +318,9 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "automatic_add_review_page.py",
     "add_counts.py",
     # R3-COUNT-FIX: the verifier count observation and comparison.
-    "count_claims.py",
-    "count_numerals.py",
-    "language_tables.py",
     "count_observation.py",
+    # G2d: the checked count readings the edit path carries in its evidence.
+    "count_reading_carrier.py",
     # R3-COUNT-REMOVE: the automatic REMOVE-k selection task and binding (decision 295 F2).
     "count_removal.py",
     # R3-METHOD-METRICS: the relative COUNT SAM source count and cross-check (decision 304).
@@ -338,9 +337,6 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "ocr_identity.py",
     "ocr_settings.py",
     "ocr_worker_wire.py",
-    # R3-NAME-IDENTITY: the keyword gate and auto-bundle client key numeral names.
-    "knowledge_name_match.py",
-    "number_words.py",
     "method_comparison.py",
     "verifier_switch.py",
     "automatic_placement.py",
@@ -353,7 +349,6 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     # R3-ALWAYS-IMAGE B4a/B4b and the concept/merged-VLM modules the import closure reaches.
     "concept_decision.py",
     "concept_mentions.py",
-    "generation_index_heads.py",
     "generation_keyword_gate.py",
     "generation_references.py",
     "merged_concept_evidence.py",
@@ -385,8 +380,6 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "concept_window_stage.py",
     "diacritics_restoration.py",
     "diacritics_restorer_backend.py",
-    "merged_concept_source.py",
-    "negation_checks.py",
     "pool_member_resources.py",
     "qwen_reranker_artifacts.py",
     "qwen_reranker_backend.py",
@@ -402,7 +395,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "auto_reference_evidence.py",
     "auto_reference_execution.py",
     "auto_reference_keywords.py",
-    "auto_reference_negation.py",
+    "polarity_authority.py",
     "auto_reference_negation_judge.py",
     "auto_reference_safety.py",
     "auto_reference_stage.py",
@@ -449,6 +442,10 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "reference_prompt_compiler.py",
     "reference_retrieval.py",
     "reply_failure_evidence.py",
+    "fold_order_check.py",
+    "fold_order_types.py",
+    "image_references.py",
+    "language_fields.py",
     "requirement_ledger.py",
     "requirement_planner.py",
     "requirement_reconciliation.py",
@@ -519,6 +516,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "knowledge_text_projection.py",
     "sqlite_driver.py",
     "knowledge_unicode.py",
+    "unicode_folding.py",
     "llama_build.py",
     "managed_embeddings.py",
     "openai_embeddings.py",
@@ -563,6 +561,9 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "auto_reference_judge_receipt.py",
     "capture_directory_guard.py",
     "reference_judge_providers.py",
+    "reader_judges.py",
+    "model_text_contract.py",
+    "model_text_reader.py",
     # Decision 555 (1B): the provider-neutral reference verifier, memory confirmers, concept call.
     "claude_reference_verifier.py",
     "concept_provider_clients.py",
@@ -613,7 +614,12 @@ GLOBAL_EDIT_IMPLEMENTATION_FILES: Final = tuple(
     # The driver parses its own report through the shared depth guard, which the
     # capacity-one files already hash; naming it keeps the scope's static-caller check honest.
     dict.fromkeys(
-        ("flux2_global_edit_qualification.py", "json_depth.py", *CAPACITY_ONE_IMPLEMENTATION_FILES)
+        (
+            "qualification_settings.py",
+            "flux2_global_edit_qualification.py",
+            "json_depth.py",
+            *CAPACITY_ONE_IMPLEMENTATION_FILES,
+        )
     )
 )
 GLOBAL_EDIT_REPORT_KIND: Final = ServedReportKind(
@@ -993,7 +999,6 @@ def implementation_sha256(files: Sequence[str]) -> str:
     for name in files:
         digest.update(name.encode("ascii") + b"\0")
         digest.update((here / name).read_bytes() + b"\0")
-    digest.update(language_data_binding_bytes(files))
     return digest.hexdigest()
 
 
@@ -1102,6 +1107,7 @@ def validate_loopback_external_served_report(
     if evidence.managed_listener_budget != managed_listener_budget(listener):
         raise ServedReportError("its recorded listener budget differs from the evidence")
     return validate_served_report(
+        qualification=qualification_from_runtime(resolved),
         project_paths=resolved.project_paths,
         evidence_path=evidence_path,
         evidence=evidence,
@@ -1115,6 +1121,7 @@ def validate_loopback_external_served_report(
 
 def validate_served_report(
     *,
+    qualification: QualificationCriteria,
     project_paths: ProjectPaths,
     evidence_path: Path,
     evidence: OpenAIImagesEditCapabilityEvidence,
@@ -1150,6 +1157,12 @@ def validate_served_report(
     _require_current_files(report, kind)
     _require_current_runtime(report)
     _require_route_identity(report, editor, service_id, binding, test_mode=test_mode)
+    try:
+        recorded_criteria = QualificationCriteria.model_validate(report.get("qualification"))
+    except ValueError:
+        raise ServedReportError("its qualification criteria are missing or invalid") from None
+    if recorded_criteria != qualification:
+        raise ServedReportError("its qualification criteria differ from the configured profile")
     mixed_required = (
         kind.listener_mode == "micro_batch"
         and kind != GLOBAL_EDIT_REPORT_KIND

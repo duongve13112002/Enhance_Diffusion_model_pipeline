@@ -484,11 +484,13 @@ def test_deliverable_record_needs_transaction_capacity_for_all_three_records(
     project_tmp,
 ) -> None:
     small = CorrectionJobStore(
-        project_tmp.parents[2],
+        Path(__file__).resolve().parents[2],
         project_tmp / "small.sqlite3",
         project_tmp / "small-artifacts",
         CorrectionStoreLimits(
             busy_timeout_ms=500,
+            handoff_max_attempts=3,
+            handoff_retry_backoff_seconds=0.05,
             max_transaction_records=2,
             max_recovery_jobs=5,
             retention_seconds=60,

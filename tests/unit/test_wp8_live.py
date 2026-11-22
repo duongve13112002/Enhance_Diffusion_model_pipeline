@@ -36,6 +36,7 @@ from test_wp8_evaluation import (  # noqa: F401  (wp8_root fixture import)
     QWEN_PROVIDER,
     ROUTE_PROFILES,
     SDXL,
+    SETTINGS_PATH,
     decision_payload,
     main_unit,
     packet_payload,
@@ -46,7 +47,6 @@ from test_wp8_evaluation import (  # noqa: F401  (wp8_root fixture import)
     wp8_root,
     write_settings,
 )
-from test_wp8_grounding import v08_planning_evidence
 from test_wp8_live_runtime import (
     PROPERTY,
     Child,
@@ -73,13 +73,15 @@ from image_correction.correction_jobs import (
 )
 from image_correction.correction_jobs_api import correction_api_limits_from_runtime
 from image_correction.evaluation_replay import canonical_plan_sha256
-from image_correction.requirement_ledger import LEDGER_CONTRACT_VERSION, RequirementLedger
+from image_correction.requirement_ledger import (
+    LEDGER_CONTRACT_VERSION,
+    ExtractionMethod,
+    RequirementLedger,
+)
 from image_correction.requirement_reconciliation import reconcile_audit_plan
-from image_correction.requirement_runtime import placement_limits_from_settings
 from image_correction.support_assembly import policy_sha256
 from image_correction.wp8_contracts import (
     C2_BLOCKED_REASON,
-    C2_GATE_NOT_PASSED,
     CANDIDATE_STABLE_STATES,
     STEP_BASELINE_MISSING,
     TERMINAL_STATES,
@@ -88,6 +90,7 @@ from image_correction.wp8_contracts import (
     Stratum,
     WP8ContractError,
     outcome_for_state,
+    parse_wp8_settings,
 )
 from image_correction.wp8_evaluation import (
     UNMAPPED_JOB_STATE,
@@ -172,6 +175,12 @@ from image_correction.wp8_live_runtime import (
     budget_state,
     claim_baseline,
     load_baseline,
+)
+from image_correction.wp8_residency import (
+    RESIDENCY_CAP_EXCEEDED,
+    ResidencyRegistry,
+    ResidencyUnit,
+    route_residency_units,
 )
 
 WORKTREE = Path(__file__).resolve().parents[2]
@@ -532,7 +541,17 @@ def route_facts(root: Path) -> Callable[[ProfileRecord], RouteFacts]:
 
     limits = correction_api_limits_from_runtime(load_runtime_settings(ROUTE_PROFILES[SDXL], root))
 
+    residencies: dict[str, Any] = {}
+
     def facts(profile: ProfileRecord) -> RouteFacts:
+        # Residency comes from the run's own generated profile, as in production (cached).
+        residency = residencies.get(profile.relative_path)
+        if residency is None:
+            residency = route_residency_units(
+                load_runtime_settings(profile.relative_path, root),
+                parse_wp8_settings((root / SETTINGS_PATH).read_bytes()).route(profile.route_id),
+            )
+            residencies[profile.relative_path] = residency
         return RouteFacts(
             capability_id=CAPABILITY,
             qwen_provider_id=QWEN_PROVIDER,
@@ -543,6 +562,7 @@ def route_facts(root: Path) -> Callable[[ProfileRecord], RouteFacts]:
             dispatch_timeout_seconds=600.0,
             candidate_timeout_seconds=600.0,
             cleanup_timeout_seconds=5.0,
+            residency_units=residency,
         )
 
     return facts
@@ -580,6 +600,7 @@ def live(root: Path, run_id: str = "t1", *, launcher: Launcher | None = None) ->
         open_store=lambda profile: sim,
         facts=route_facts(root),
         sources=Sources(),
+        residency=ResidencyRegistry(),
     )
     return Live(root, run, inputs, sim, operator, clock, log, ctx)
 
@@ -667,6 +688,8 @@ def c03_bundle(env: Live, *, request_id: str | None = None) -> bytes:
         {
             "contract_version": LEDGER_CONTRACT_VERSION,
             "ledger_id": "test-ledger",
+            "planner_payload_version": "3",
+            "model_coverage_complete": True,
             "original_prompt_id": "original_prompt",
             "original_prompt_sha256": prompt_sha,
             "status": "complete",
@@ -674,6 +697,7 @@ def c03_bundle(env: Live, *, request_id: str | None = None) -> bytes:
             "requirements": [
                 {
                     "id": item.id,
+                    "model_atomic": True,
                     "kind": item.kind,
                     "text": item.text,
                     "depends_on": item.depends_on,
@@ -683,7 +707,8 @@ def c03_bundle(env: Live, *, request_id: str | None = None) -> bytes:
                         "locator": "test-fixture",
                         "excerpt": item.source.span,
                         "excerpt_sha256": hashlib.sha256(item.source.span.encode()).hexdigest(),
-                        "extraction_method": "structured",
+                        "extraction_method": ExtractionMethod.LOCAL,
+                        "provider_id": "labelled-c03-planner",
                     },
                 }
                 for item in plan.requirements
@@ -2515,7 +2540,9 @@ def test_candidate_accept_runs_only_correction_serve_and_records_once(
     assert env.sim.calls == []
 
 
-@pytest.mark.parametrize("cause", ["coordinator-refusal", "stale-etag", "changed-job"])
+@pytest.mark.parametrize(
+    "cause", ["coordinator-refusal", "stale-etag", "changed-job", "unexpected"]
+)
 def test_real_candidate_review_api_distinguishes_refusal_from_conflict(
     wp8_root: Path,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -2535,6 +2562,8 @@ def test_real_candidate_review_api_distinguishes_refusal_from_conflict(
     wire: list[tuple[int, dict[str, object]]] = []
 
     def coordinator_review(job_id: str, **kwargs: Any) -> DurableCorrectionJob:
+        if cause == "unexpected":
+            raise RuntimeError("test-owned unexpected coordinator failure")
         if cause == "stale-etag":
             env.sim.jobs[job_id].version += 1
         coordinator = SimpleNamespace(
@@ -2606,9 +2635,62 @@ def test_real_candidate_review_api_distinguishes_refusal_from_conflict(
     expected = (
         (409, "candidate_review_conflict")
         if cause == "stale-etag"
+        else (500, "correction_internal_error")
+        if cause == "unexpected"
         else (422, "candidate_review_invalid")
     )
     assert wire == [(expected[0], {"error": expected[1]})]
+
+
+@pytest.mark.parametrize("cause", ["refused", "unexpected"])
+def test_preview_api_distinguishes_named_refusal_from_unexpected_error(
+    project_tmp: Path, cause: str
+) -> None:
+    """Real ASGI error mapping with labelled preview errors and no editor call."""
+    from test_correction_jobs_api import api_limits
+    from test_correction_runtime import composed_runtime
+
+    from image_correction.correction_jobs_api import create_correction_jobs_app
+    from image_correction.correction_review_operator import OperatorReviewError
+
+    runtime = composed_runtime(project_tmp)
+
+    def preview(_body: bytes, _actor: str, _job: str) -> dict[str, object]:
+        if cause == "refused":
+            raise OperatorReviewError("test-owned preview refusal")
+        raise RuntimeError("test-owned unexpected preview failure")
+
+    app = create_correction_jobs_app(
+        runtime=runtime,
+        limits=api_limits(),
+        planning_factory=lambda *_: None,
+        review_resolver=lambda *_: None,
+        review_importer=lambda *_: ("unused", False),
+        authorize_request=lambda _: "test-actor",
+        support_preview=preview,
+    )
+
+    async def post() -> None:
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                response = await client.post(
+                    "/v1/correction/jobs/test-job/support-preview", json={}
+                )
+                expected = (
+                    (422, "support_preview_refused")
+                    if cause == "refused"
+                    else (500, "correction_internal_error")
+                )
+                assert (response.status_code, response.json()) == (
+                    expected[0],
+                    {"error": expected[1]},
+                )
+        finally:
+            await runtime.close()
+
+    asyncio.run(post())
 
 
 @pytest.mark.parametrize(
@@ -2932,57 +3014,15 @@ async def test_accepted_ground_phase_reads_real_v08_evidence_and_closes_continua
     wp8_root: Path,  # noqa: F811
 ) -> None:
     write_settings(wp8_root, blocked_c2=False)
-    run = prepare(wp8_root)
-    # No double: the freeze binds the merged V08 revision.
-    assert run.freeze["c2_code_revision"] == wp8_grounding.ACCEPTED_PLACEMENT_REVISION
-    inputs = load_live_inputs(run, require_verified_fixtures=False)
-    ids = placement_case_ids(run, inputs)
-    assert list(ids) == ["C02", "C05"]
-    route = load_runtime_settings(ROUTE_PROFILES[SDXL], wp8_root).settings
-    limits = placement_limits_from_settings(route.placement_planning)
-    assert limits is not None and route.policy.placement_approval == "review_required"
-    for case_id in ids:
-        # The exact policy the harness submits for this case (decisions 124b/127).
-        policy = unit_request(run, inputs, run.unit(main_unit(case_id))).policy
-        assert policy.placement_approval == "review_required" and not policy.allow_cloud
-        # The scripted C2 cat case stands in for this case's planning; the gate reads only
-        # the reason codes that the real V08 service and gate emit under this policy.
-        outcome, evidence, calls = await v08_planning_evidence(
-            wp8_root.parent / f"v08-{case_id}", policy, limits
-        )
-        assert calls == 3 and outcome.review_bundle is None
-        assert outcome.placement_proposal is not None
-        plan_unit(
-            run,
-            main_unit(case_id),
-            state="needs_review",
-            reason="planning_requires_review",
-            bundle=None,
-            audit_plan=None,
-            evidence_bytes=evidence,
-        )
-    expected = [
-        slot.key.slug
-        for slot in run.slots
-        if slot.key.experiment_stratum is Stratum.PLACEMENT
-        and not is_zero_call(slot)
-        and not receipts(run, slot.key.slug)
-    ]
-    # The accepted branch reserves one continuation per placement case and family.
-    assert len(expected) == 4
-    result: Any = run_ground_phase(run, inputs)
-    assert (result["status"], result["reason_code"]) == ("not_passed", C2_GATE_NOT_PASSED)
-    assert result["closed_rows"] == expected
-    for row in expected:
-        assert receipts(run, row)[-1].reason_code == C2_GATE_NOT_PASSED
-    record = load_ground_record(run)
-    assert record is not None
-    assert record["code_revision"] == wp8_grounding.ACCEPTED_PLACEMENT_REVISION
-    assert [item["status"] for item in record["cases"]] == ["unreachable", "unreachable"]
-    assert record["case_reasons"] == [wp8_grounding.PLACEMENT_NOT_PERMITTED] * 2
-    # approved_scope stays dev-only after V08: only a separate freeze may enable it.
-    assert record["approved_scope_enabled"] is False
-    assert record["continuation_reason"] == C2_GATE_NOT_PASSED
+    # Decision 638: the accepted V09 is stale on the V10 code (cbebd5be), so the freeze refuses
+    # it before any run root exists. The accepted ground phase needs re-qualification on the
+    # running revision (a live GPU run, not_run), never a profile that claims V10 unqualified.
+    assert wp8_grounding.c2_code_revision() != wp8_grounding.ACCEPTED_PLACEMENT_REVISION
+    with pytest.raises(
+        WP8EvaluationError, match=r"^the accepted C2 revision is not the running code's revision$"
+    ):
+        prepare(wp8_root)
+    assert not (wp8_root / "runs").exists()
 
 
 @pytest.mark.parametrize(
@@ -3173,3 +3213,88 @@ def test_pending_calibration_stays_open_with_truthful_seal(
     assert debit_for_row(env.run, next_row) is None
     module._recover_debited(env.run, env.ctx, env.run.slot(C03), receipts(env.run, C03)[-1], first)
     assert_sealed_baseline_missing(env, next_row)
+
+
+# Decision 636 residency cap at the four heavy call sites (example cap 1).
+
+
+def hold_residue(env: Live, *, same_directory: bool = False) -> None:
+    """A test-owned unverified residue on GPU 0 of this process (D6: sessions add).
+
+    ``same_directory`` puts it in the fixture routes' own lease directory (FC-3.3).
+    """
+
+    domain = "test-other-domain"
+    if same_directory:
+        units = env.ctx.facts(env.run.profile(SDXL_PROFILE)).residency_units
+        (domain,) = {item.domain for found in units.values() for item in found}
+    residue = ResidencyUnit("test-owned-residue", domain, frozenset({0}))
+    env.ctx.residency.reserve([(residue,)], 10)
+
+
+@pytest.mark.parametrize("same_directory", [True, False], ids=["same-gpu-dir", "other-dir"])
+def test_execute_at_the_residency_cap_closes_the_row_not_run_before_any_launch(
+    wp8_root: Path,  # noqa: F811
+    same_directory: bool,
+) -> None:
+    env = live(wp8_root)
+    fork_row(env, C03)
+    # Every earlier owned session released its verified reservations.
+    assert env.ctx.residency.reservation_count() == 0
+    hold_residue(env, same_directory=same_directory)
+    env.log.clear()
+    begun = phase_names(env.run).count("job-begin")
+    with pytest.raises(InfrastructureStopError) as refused:
+        run_execute_phase(env.run, env.ctx, env.inputs)
+    assert refused.value.reason_code == RESIDENCY_CAP_EXCEEDED
+    row = receipts(env.run, C03)[-1]
+    assert row.outcome is Outcome.NOT_RUN and row.reason_code == RESIDENCY_CAP_EXCEEDED
+    assert env.log == [] and debit_for_row(env.run, C03) is None
+    assert phase_names(env.run).count("job-begin") == begun
+    assert env.ctx.residency.reservation_count() == 1
+
+
+def test_plan_at_the_residency_cap_stops_before_the_job_and_any_launch(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    env = live(wp8_root)
+    preplan_except(env, "C03")
+    hold_residue(env)
+    with pytest.raises(InfrastructureStopError) as refused:
+        run_plan_phase(env.run, env.ctx, env.inputs)
+    assert refused.value.reason_code == RESIDENCY_CAP_EXCEEDED
+    assert env.log == [] and "job-begin" not in phase_names(env.run)
+    assert load_unit_plan(env.run, main_unit("C03")) is None
+    assert env.ctx.residency.reservation_count() == 1
+
+
+def test_candidate_review_at_the_residency_cap_stops_before_the_job(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    env = live(wp8_root)
+    pending_candidate(env)
+    write_candidate_review(env, "accept")
+    hold_residue(env)
+    env.log.clear()
+    before = receipts(env.run, C03)
+    begun = phase_names(env.run).count("job-begin")
+    with pytest.raises(InfrastructureStopError) as refused:
+        run_candidate_review_phase(env.run, env.ctx, env.inputs)
+    assert refused.value.reason_code == RESIDENCY_CAP_EXCEEDED
+    assert env.log == [] and receipts(env.run, C03) == before
+    assert phase_names(env.run).count("job-begin") == begun
+
+
+def test_an_unverified_plan_cleanup_keeps_its_reservation(
+    wp8_root: Path,  # noqa: F811
+) -> None:
+    log: list[str] = []
+    stuck = Child("correction-serve", log)
+    stuck.stop_result = False
+    env = live(wp8_root, launcher=Launcher(log, **{"correction-serve": stuck}))
+    preplan_except(env, "C08")
+    with pytest.raises(InfrastructureStopError) as stopped:
+        run_plan_phase(env.run, env.ctx, env.inputs)
+    assert stopped.value.reason_code == OWNED_CLEANUP_UNVERIFIED
+    # The SAM tree stopped verified; the stuck correction tree stays counted.
+    assert [item.owner for item in env.ctx.residency.held_units()] == ["correction-serve#0"]

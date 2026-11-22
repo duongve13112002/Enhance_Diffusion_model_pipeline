@@ -1,0 +1,86 @@
+# T-LANG-MODEL-FIRST overlay (decisions 563, 576, 577, 578): Claude Haiku 5.5 as the PRIMARY
+# requirement planner with requirement_planner.language_fields.mode "required" (planner prompt V23,
+# wire-v10), for the LMF-1 experiment (scripts/lmf1_experiment.py). This is the only tracked place
+# that selects "required"; every committed profile keeps "off".
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself. The harness
+# merges it over configs/evaluation/r3-gen-8gb.example.yaml (the base of the measured arms) into a
+# project-local file under .tmp/ and refuses the result unless it matches the experiment profile
+# (configs/evaluation/lmf1-experiment.example.yaml). Labelled arm: it is never Qwen 2B evidence, and
+# a 2B or 27B planner is NOT covered by anything this overlay measures (decision 344).
+#
+# The window: its own ledger file, capped at 150 successful calls in total and for the planner role
+# (the experiment's hard stop, decision 563 pool; a strict repair is one call, SDK retries are 0 so
+# billed equals counted). The authority list stays empty here: an identity is listed only by a later
+# profile that points at a passing lmf1-report of this experiment. A paid run needs the user's
+# per-run go (decision 365).
+policy:
+  allow_cloud: true
+requirement_planner:
+  chain:
+    - member: claude
+  # Decision 551: keep a reply the schema refused (model text about the LMF-1 prompt) under runs/,
+  # so a failed unit has its reply and reason on record. Evidence only; it changes no call.
+  schema_failure_capture:
+    enabled: true
+    directory: ./runs/lmf1/schema-failures
+  language_fields:
+    mode: "required"  # off | required; quote it (YAML reads bare off as false)
+    max_quote_characters: 64
+    authority: []
+    reviewed_second_reader:
+      mode: "off"
+      role: audit
+      provider_id: local
+      require_different_model: false
+      timeout_seconds: 30.0
+    image_reader:
+      mode: "off"
+      role: audit
+      provider_id: local
+      require_different_model: false
+      timeout_seconds: 30.0
+      max_calls: 1
+    model_text_reader:
+      mode: "off"
+      role: audit
+      provider_id: local
+      require_different_model: false
+      timeout_seconds: 30.0
+      max_calls: 1
+claude:
+  enabled: true
+  model_id: claude-haiku-5-5
+  approved_model_ids: [claude-haiku-5-5]
+  sdk_max_retries: 0
+  # Thinking counts toward it; 8192 cut Haiku planner replies (decision 540).
+  max_output_tokens: 16384
+  role_inference:
+    planner:
+      thinking_mode: adaptive
+      thinking_budget_tokens: null
+      thinking_display: omitted
+      effort: medium
+  thinking_evidence:
+    enabled: false
+    max_bytes_per_call: 32768
+  ledger:
+    path: ./runs/claude-provider/call-ledger-lmf1.sqlite3
+    max_successful_calls: 150
+    role_limits:
+      planner: 150
+      audit: 150
+      verification: 150
+  roles:
+    planner_primary:
+      enabled: true
+      repair_attempts: 1
+    planner_fallback:
+      enabled: false
+    audit:
+      enabled: false
+    verification:
+      enabled: false
+  evidence_directory: ./runs/claude-provider/evidence-lmf1
+  escalation:
+    enabled: false

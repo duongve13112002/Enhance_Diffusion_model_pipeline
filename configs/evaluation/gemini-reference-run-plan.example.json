@@ -1,0 +1,11 @@
+{
+  "experiment": null,
+  "max_calls": 6,
+  "allow_cloud": false,
+  "output_directory": "runs/gemini-reference-qualification",
+  "color_distance": 0.08,
+  "minimum_fraction": 0.6,
+  "minimum_ab_margin": 0.4,
+  "diagnostic_only": false,
+  "diagnostics": []
+}

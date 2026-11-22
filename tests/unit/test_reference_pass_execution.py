@@ -359,6 +359,12 @@ def execute(
     # these leakage assertions were written against. The composite final keeps its own
     # zero-tolerance gate; native-only and composite routes stay distinct.
     profile = TechnicalVerificationProfile(
+        preservation_metric=None,
+        fixed_canvas_width=None,
+        fixed_canvas_height=None,
+        max_outside_support_change_ratio=0.0,
+        max_protected_change_ratio=0.0,
+        pixel_change_threshold=0,
         max_candidate_bytes=1 << 20,
         max_image_pixels=64,
         preservation=strategy,

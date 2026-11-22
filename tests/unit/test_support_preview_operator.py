@@ -194,8 +194,8 @@ async def test_preview_zero_and_cap_never_register_or_reserve(
     # path runs with a lower configured value bound into the parent job (an override).
     original_resolved = _planned_parent.__globals__["_resolved"]
 
-    def lowered(root):
-        resolved = original_resolved(root)
+    def lowered(root, **kwargs):
+        resolved = original_resolved(root, **kwargs)
         correction = resolved.settings.correction
         preview = correction.support_preview.model_copy(update={"max_plural_candidates": 8})
         correction = correction.model_copy(update={"support_preview": preview})

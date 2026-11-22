@@ -1,26 +1,8 @@
-"""Window-stage rankings of concept retrieval (R3-CONCEPT-RETRIEVAL, moved to ``src`` by C1).
+"""Candidate rankings over explicit model-selected concept quotations.
 
-Each prompt goes through ``normalize_query`` and ``word_windows``; every window is scored
-by ``concept_window_scoring.WindowScorer``. Per concept the stage keeps the best raw cosine
-and the best lexical score over the windows, then ranks three stages:
-
-- ``dense``: concepts by best window cosine (ties by concept id);
-- ``lexical``: concepts some window matched lexically, by best lexical score;
-- ``fused``: ``rrf_fuse`` over the two channels, each cut to ``per_channel_limit`` first;
-  a channel with weight 0 is left out (at least one weight must be positive).
-
-The lexical channel reads either every window (``windows``) or the whole-prompt window plus
-the plan's kept segments (``prompt_and_segments``); the dense channel always reads windows.
-
-Under ``unaccented_cue_spans: keep_flagged`` the plan's rule-6 ambiguous windows are scored
-apart (``flagged_lexical_texts``, a separate ``WindowBest``): they never change the plain
-rankings, and only add candidates that need the pool stage's negation check. The
-whole-prompt dense ranking (``whole_prompt_ranking``, lever (b)) and the plain windows of a
-restored prompt (lever (c)) are kept apart the same way.
-
-Acceptance by a cosine floor (``accept``) is provisional and only used by the evaluation
-harness. A refused mention plan (``no_mentions``, ``window_limit_exceeded``) ranks nothing
-and accepts nothing.
+The legacy window API now binds exact NFC quotes, without tokenizing prose. Dense and
+lexical channels score those model fields; their ranks are candidate retrieval evidence,
+never an attestation of intent. Missing, unbound or over-limit readings rank nothing.
 """
 
 from __future__ import annotations
@@ -28,99 +10,57 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal, get_args
+from typing import Any
 
 from image_correction.concept_decision import rrf_fuse
-from image_correction.concept_mentions import (
-    AMBIGUOUS_UNACCENTED_CUE,
-    MentionPlan,
-    NegationScope,
-    UnaccentedCueSpans,
-    UncoveredScriptNegation,
-    normalize_query,
-    word_windows,
-)
+from image_correction.concept_mentions import MentionPlan, normalize_query, word_windows
 
 # Protocol-bound stage and channel names of the window stages.
 DENSE = "dense"
 LEXICAL = "lexical"
 FUSED = "fused"
 STAGES = (DENSE, LEXICAL, FUSED)
-NEGATION_POLICIES: tuple[UncoveredScriptNegation, ...] = get_args(UncoveredScriptNegation)
-NEGATION_SCOPES: tuple[NegationScope, ...] = get_args(NegationScope)
-UNACCENTED_CUE_POLICIES: tuple[UnaccentedCueSpans, ...] = get_args(UnaccentedCueSpans)
-LexicalInput = Literal["windows", "prompt_and_segments"]
-LEXICAL_INPUTS: tuple[LexicalInput, ...] = get_args(LexicalInput)
 
 
 @dataclass(frozen=True)
 class WindowSettings:
     """The ``word_windows`` limits; every value comes from a profile or an explicit argument."""
 
-    max_words: int
-    max_unspaced_characters: int
     max_windows: int
-    include_whole_prompt: bool
-    negation_scope: NegationScope
-    unaccented_cue_spans: UnaccentedCueSpans
 
 
 def plan_windows(
-    text: str, settings: WindowSettings, policy: UncoveredScriptNegation
+    text: str, settings: WindowSettings, *, model_quotes: Sequence[str] | None = None
 ) -> MentionPlan:
     return word_windows(
         normalize_query(text),
-        max_words=settings.max_words,
-        max_unspaced_characters=settings.max_unspaced_characters,
         max_windows=settings.max_windows,
-        include_whole_prompt=settings.include_whole_prompt,
-        uncovered_script_negation=policy,
-        negation_scope=settings.negation_scope,
-        unaccented_cue_spans=settings.unaccented_cue_spans,
+        model_quotes=model_quotes,
     )
 
 
-def lexical_texts(plan: MentionPlan, lexical_input: LexicalInput) -> list[str]:
+def lexical_texts(plan: MentionPlan) -> list[str]:
     """The texts the lexical channel scores for one plan, in order, without repeats."""
 
-    if lexical_input == "windows":
-        texts = [window.text for window in plan.windows]
-    elif lexical_input == "prompt_and_segments":
-        whole = [window.text for window in plan.windows if window.kind == "whole"]
-        texts = whole + [plan.query.text[start:end] for start, end in plan.segments]
-    else:
-        raise ValueError(f"lexical input must be one of {', '.join(LEXICAL_INPUTS)}")
-    return list(dict.fromkeys(texts))
+    return list(dict.fromkeys(window.text for window in plan.windows))
 
 
-def flagged_lexical_texts(plan: MentionPlan, lexical_input: LexicalInput) -> list[str]:
-    """The lexical texts of the rule-6 ambiguous windows: the windows themselves, or the
-    trimmed ambiguous spans that were cut into windows (``prompt_and_segments``)."""
-
-    if lexical_input == "windows":
-        texts = [window.text for window in plan.ambiguous_windows]
-    elif lexical_input == "prompt_and_segments":
-        query = plan.query.text
-        texts = [
-            query[span.start : span.end].strip()
-            for span in plan.ambiguous
-            if span.reason == AMBIGUOUS_UNACCENTED_CUE
-        ]
-        texts = [text for text in texts if any(character.isalnum() for character in text)]
-    else:
-        raise ValueError(f"lexical input must be one of {', '.join(LEXICAL_INPUTS)}")
-    return list(dict.fromkeys(texts))
-
-
-def window_texts(texts: Iterable[str], settings: WindowSettings) -> set[str]:
-    """Every window text, plain or ambiguous, of every prompt under either negation policy
-    (the embed set)."""
+def window_texts(
+    texts: Iterable[str],
+    settings: WindowSettings,
+    *,
+    model_quotes: Mapping[str, Sequence[str]],
+) -> set[str]:
+    """The embed set of explicitly supplied model quotations; missing readings refuse."""
 
     found: set[str] = set()
     for text in texts:
-        for policy in NEGATION_POLICIES:
-            plan = plan_windows(text, settings, policy)
-            found |= {window.text for window in plan.windows + plan.ambiguous_windows}
+        if text not in model_quotes:
+            raise ValueError("model reading is missing for an embedding prompt")
+        plan = plan_windows(text, settings, model_quotes=model_quotes[text])
+        if plan.refusal is not None:
+            raise ValueError(f"model mention plan refused: {plan.refusal}")
+        found |= {window.text for window in plan.windows}
     return found
 
 
@@ -166,8 +106,8 @@ def _by_score(scores: Mapping[str, float]) -> list[str]:
 
 
 def whole_prompt_ranking(cosines: Mapping[str, float]) -> list[str]:
-    """Lever (b): concepts by the whole prompt's dense cosine (ties by concept id). It reads
-    no negation scope, so its candidates only add and need a check before acceptance."""
+    """Lever (b): concepts by the whole prompt's dense cosine (ties by concept id). Its
+    candidates have no source window, so they only add and stay unbound."""
 
     return _by_score(cosines)
 
@@ -220,8 +160,8 @@ def fused_group_top(
     channel_weights: Mapping[str, float],
     keep: int,
 ) -> list[dict[str, Any]]:
-    """The first ``keep`` fused concepts of a group kept apart from the plain stages (rule 6
-    flagged windows, lever (c) restored windows), as the saved pool-row items."""
+    """The first ``keep`` fused concepts of a group kept apart from the plain stages (lever (c)
+    restored windows), as the saved pool-row items."""
 
     order = stage_rankings(
         extra,
@@ -243,17 +183,11 @@ __all__ = [
     "DENSE",
     "FUSED",
     "LEXICAL",
-    "LEXICAL_INPUTS",
-    "NEGATION_POLICIES",
-    "NEGATION_SCOPES",
     "STAGES",
-    "UNACCENTED_CUE_POLICIES",
-    "LexicalInput",
     "WindowBest",
     "WindowSettings",
     "accept",
     "check_channel_weights",
-    "flagged_lexical_texts",
     "fused_group_top",
     "lexical_texts",
     "plan_windows",

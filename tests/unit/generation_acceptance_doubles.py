@@ -23,7 +23,6 @@ from PIL import Image
 from image_correction.audit_plan import RequirementKind
 from image_correction.config import RequirementPlannerSettings, load_runtime_settings
 from image_correction.contracts import ImageSize
-from image_correction.count_observation import text_numerals
 from image_correction.editor_contracts import (
     ImageDescriptor,
     ImageMediaType,
@@ -41,6 +40,7 @@ from image_correction.generation_acceptance import (
     references_sha256,
 )
 from image_correction.generation_planning import is_trusted_generation_ledger
+from image_correction.language_fields import CountReading
 from image_correction.observation_verify import (
     assemble_generation_verification_payload,
     generation_revision,
@@ -51,7 +51,6 @@ from image_correction.requirement_ledger import (
     ExtractionMethod,
     RequirementLedger,
     RequirementPlannerPayload,
-    build_structured_requirement_ledger,
     ledger_from_planner_payload,
     planner_segments,
 )
@@ -66,10 +65,12 @@ from image_correction.visual_verifier import (
     VisualVerifier,
     VisualVerifierCall,
     VisualVerifierSettings,
+    _count_readings,
     generation_prompt_sha256,
     generation_references_sha256,
     generation_requirements_sha256,
 )
+from tests.support.field_readings import fielded_ledger
 
 _ROOT = Path(__file__).resolve().parents[2]
 JOB_ID = "gen-job-1"
@@ -89,21 +90,6 @@ NEGATIVE_VIOLATED = "no - forbidden item present"
 DIFFERENT = "no - shown but different"
 MISSING = "no - missing"
 UNCLEAR = "cannot tell - hidden or unclear"
-
-
-def count_reading(text: str, answer: str) -> dict[str, Any]:
-    """The count fields an honest reader gives a COUNT item (decision 295 F1).
-
-    A numeral the application reads (digit, Han or English word) is read as an exact number,
-    counted as shown when the answer is satisfied and one more otherwise; text without one
-    (or with an unreadable one) is read as no number, counted once.
-    """
-
-    values = text_numerals(text)
-    if not values:
-        return {"requested_form": "no number", "requested_number": "none", "counted": 1}
-    shown = values[0] if answer == SATISFIED else values[0] + 1
-    return {"requested_form": "exactly", "requested_number": values[0], "counted": shown}
 
 
 def png_bytes(color: str, size: tuple[int, int] = (8, 6)) -> bytes:
@@ -129,8 +115,10 @@ def image_payload(
     )
 
 
-def tags_ledger(text: str = PROMPT_TAGS) -> tuple[str, RequirementLedger]:
-    """The raw original prompt and its trusted structured ledger."""
+def tags_ledger(
+    text: str = PROMPT_TAGS, *, model_items: Sequence[tuple[str, str]] | None = None
+) -> tuple[str, RequirementLedger]:
+    """Labelled planner reply; custom prompts must supply their model-declared items."""
 
     envelope = build_prompt_envelope(
         prompt_id="original-prompt",
@@ -138,7 +126,37 @@ def tags_ledger(text: str = PROMPT_TAGS) -> tuple[str, RequirementLedger]:
         raw_content=text,
         declared_format=PromptFormat.TAGS,
     )
-    return text, build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4)
+    if model_items is None:
+        from tests.support.model_ledger_fixtures import annotated_model_ledger
+
+        return text, annotated_model_ledger(envelope)
+    entries = [
+        {
+            "segment": index,
+            "kind": kind,
+            "excerpt": quote,
+            "atomic": True,
+            **({"depends_on": []} if kind not in {"entity", "global"} else {}),
+        }
+        for index, (kind, quote) in enumerate(model_items)
+    ]
+    ledger = ledger_from_planner_payload(
+        original=envelope,
+        enhanced=None,
+        payload=RequirementPlannerPayload.model_validate(
+            {
+                "contract_version": "3",
+                "coverage_complete": True,
+                "requirements": entries,
+            }
+        ),
+        extraction_method=ExtractionMethod.LOCAL,
+        provider_id="planner_double",
+        attempts=(),
+        edit_instruction=False,
+        order_verdicts=None,
+    )
+    return text, ledger
 
 
 # A natural-language count job: the COUNT span holds the ENTITY span, so the planner ledger
@@ -159,11 +177,19 @@ def _planner() -> RequirementPlannerSettings:
 
 
 def count_ledger(
-    text: str = COUNT_PROMPT, items: Sequence[tuple[str, str]] = COUNT_ITEMS
+    text: str = COUNT_PROMPT,
+    items: Sequence[tuple[str, str]] = COUNT_ITEMS,
+    *,
+    readings: Mapping[int, CountReading] | None,
+    tags: tuple[str, ...],
 ) -> tuple[str, RequirementLedger]:
     """The raw original prompt and its trusted planner ledger (labelled double: the planner
     reply is scripted as ``items``, each ``(kind, excerpt)``; binding and coverage are the real
-    ledger code with the dev profile's planner limits)."""
+    ledger code with the dev profile's planner limits).
+
+    ``readings`` names model-declared count positions; ``None`` deliberately leaves the
+    ledger unfielded. No count or noun is inferred from ``text`` or an answer.
+    """
 
     envelope = build_prompt_envelope(
         prompt_id="original-prompt",
@@ -171,16 +197,18 @@ def count_ledger(
         raw_content=text,
         declared_format=PromptFormat.NATURAL_LANGUAGE,
     )
-    planner = _planner()
-    segments = planner_segments(envelope, max_atomic_excerpt_units=planner.max_atomic_excerpt_units)
+    segments = planner_segments(envelope)
     payload = RequirementPlannerPayload.model_validate(
         {
-            "contract_version": "2",
+            "contract_version": "3",
+            "coverage_complete": True,
             "requirements": [
                 {
                     "segment": next(item.index for item in segments if excerpt in item.text),
                     "kind": kind,
                     "excerpt": excerpt,
+                    "atomic": True,
+                    **({"depends_on": [0]} if kind not in {"entity", "global"} else {}),
                 }
                 for kind, excerpt in items
             ],
@@ -194,12 +222,28 @@ def count_ledger(
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="planner-double",
         attempts=(),
-        max_atomic_excerpt_units=planner.max_atomic_excerpt_units,
-        min_blocking_uncovered_run_units=planner.min_blocking_uncovered_run_units,
-        max_uncovered_unit_fraction=planner.max_uncovered_unit_fraction,
+        order_verdicts=None,
     )
     assert is_trusted_generation_ledger(ledger)
-    return text, ledger
+    if readings is None:
+        return text, ledger
+    bound_readings = {}
+    for position, reading in readings.items():
+        if type(position) is not int or not 0 <= position < len(items):
+            raise ValueError("model reading position must name a declared item")
+        kind, quote = items[position]
+        matches = [
+            item for item in ledger.requirements if item.kind.value == kind and item.text == quote
+        ]
+        if len(matches) != 1:
+            raise ValueError("model reading position must bind one declared requirement")
+        bound_readings[matches[0].id] = reading
+    return text, fielded_ledger(
+        ledger,
+        tags=tags,
+        readings=bound_readings,
+        max_quote_characters=_planner().language_fields.max_quote_characters,
+    )
 
 
 INDEX_SEED: Any = object()
@@ -247,6 +291,9 @@ def verifier_settings(**overrides: Any) -> VisualVerifierSettings:
         "timeout_seconds": 30.0,
     }
     values.update(overrides)
+    values.setdefault("max_response_bytes", 1048576)
+    values.setdefault("max_prompt_bytes", 294912)
+    values.setdefault("max_images", 66)
     return VisualVerifierSettings(**values)
 
 
@@ -254,15 +301,20 @@ def observation_reply(
     call: VisualVerifierCall,
     answers: Mapping[str, str] | None = None,
     *,
+    counts: Mapping[str, Mapping[str, Any]] | None = None,
     damage: str = "no other damage",
 ) -> str:
     """A reply that restates every requested item with a scripted answer.
 
-    ``answers`` maps a requirement-key (``r0``) or a requirement label to the answer; the
+    ``answers`` maps a wire requirement-key (``r0``) to the answer; the
     default is the satisfying answer of the item's kind.
     """
 
     schema = call.response_schema
+    keys = set(schema["properties"]) - {"other"}
+    count_keys = {key for key in keys if "counted" in schema["properties"][key]["properties"]}
+    if set(answers or {}) - keys or set(counts or {}) - count_keys:
+        raise ValueError("scripted replies require declared wire keys")
     reply: dict[str, Any] = {}
     for key, prop in schema["properties"].items():
         if key == "other":
@@ -272,14 +324,16 @@ def observation_reply(
         options = prop["properties"]["answer"]["enum"]
         negative = "yes - forbidden item absent" in options
         default = NEGATIVE_SATISFIED if negative else SATISFIED
-        chosen = (answers or {}).get(key, (answers or {}).get(label, default))
+        chosen = (answers or {}).get(key, default)
         reply[key] = {
             "requirement": label,
             "evidence": f"The image shows it ({key}).",
             "answer": chosen,
         }
         if "counted" in prop["properties"]:
-            reply[key].update(count_reading(label, chosen))
+            if counts is None or key not in counts:
+                raise ValueError("COUNT reply requires an explicit model count response")
+            reply[key].update(counts[key])
     return json.dumps(reply, ensure_ascii=False)
 
 
@@ -290,12 +344,14 @@ class ScriptedTransport:
         self,
         answers: Mapping[str, str] | None = None,
         *,
+        counts: Mapping[str, Mapping[str, Any]] | None = None,
         damage: str = "no other damage",
         raw: object | None = None,
         per_call: Callable[[VisualVerifierCall], str] | None = None,
         error: Exception | None = None,
     ) -> None:
         self.answers = answers
+        self.counts = counts
         self.damage = damage
         self.raw = raw
         self.per_call = per_call
@@ -310,7 +366,7 @@ class ScriptedTransport:
             return self.per_call(call)
         if self.raw is not None:
             return self.raw
-        return observation_reply(call, self.answers, damage=self.damage)
+        return observation_reply(call, self.answers, counts=self.counts, damage=self.damage)
 
 
 def real_verifier(transport: ScriptedTransport, **overrides: Any) -> VisualVerifier:
@@ -322,6 +378,7 @@ def make_report(
     candidate: GenerationCandidate,
     *,
     original_prompt: str,
+    counts: Mapping[str, Mapping[str, Any]] | None = None,
     statuses: Mapping[str, str] | None = None,
     damage: str = "no other damage",
     job_id: str = JOB_ID,
@@ -344,6 +401,7 @@ def make_report(
     return report_for_request(
         request,
         statuses=statuses,
+        counts=counts,
         damage=damage,
         independence_scope=independence_scope,
         planner_model=planner_model,
@@ -354,6 +412,7 @@ def make_report(
 def report_for_request(
     request: GenerationVerificationRequest,
     *,
+    counts: Mapping[str, Mapping[str, Any]] | None = None,
     statuses: Mapping[str, str] | None = None,
     damage: str = "no other damage",
     independence_scope: str = "trust_all",
@@ -368,6 +427,14 @@ def report_for_request(
     """
 
     reply: dict[str, Any] = {}
+    keys = {f"r{index}" for index in range(len(request.requirements))}
+    count_keys = {
+        f"r{index}"
+        for index, item in enumerate(request.requirements)
+        if item.kind is RequirementKind.COUNT
+    }
+    if set(statuses or {}) - keys or set(counts or {}) - count_keys:
+        raise ValueError("scripted reports require declared wire keys")
     for index, item in enumerate(request.requirements):
         key = f"r{index}"
         negative = item.kind.value == "negative"
@@ -378,7 +445,9 @@ def report_for_request(
             "answer": (statuses or {}).get(key, default),
         }
         if item.kind is RequirementKind.COUNT:
-            reply[key].update(count_reading(item.count_text or item.text, reply[key]["answer"]))
+            if counts is None or key not in counts:
+                raise ValueError("COUNT report requires an explicit model count response")
+            reply[key].update(counts[key])
     reply["other"] = {"evidence": "Nothing else is visibly wrong.", "answer": damage}
     rows = tuple(
         (item.requirement_id, item.text, item.mandatory, item.applicable, item.kind)
@@ -397,6 +466,8 @@ def report_for_request(
             for item in request.requirements
             if item.count_entities
         },
+        # As the live verifier passes them: the checked readings the request rows carry.
+        count_readings=_count_readings(request.requirements),
     )
     payload = VerificationPayload.validate_payload(assembled, context=request.validation_context())
     return GenerationVerificationReport(

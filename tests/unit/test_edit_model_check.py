@@ -72,7 +72,6 @@ from tests.unit.merged_vlm_service_doubles import (
     FAST,
     LEAK_SPAN,
     TARGET,
-    ConceptSourceDouble,
     TextCall,
     TransportDouble,
     fast_planning,
@@ -190,7 +189,6 @@ class Run:
         )
         self.step = MergedEditPlanner(
             service=service,
-            concepts=ConceptSourceDouble((CAT,)),
             target=TARGET,
             leak_min_span_bytes=LEAK_SPAN,
             candidate_check=check,  # type: ignore[arg-type]
@@ -296,9 +294,6 @@ def test_the_bound_candidate_ledger_digest_is_the_candidate_ledgers_not_the_plan
         extraction(PHO),
         response_sha256=check.extraction.reply_sha256,
         max_response_bytes=limits.max_response_bytes,
-        max_atomic_excerpt_units=limits.max_atomic_excerpt_units,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.0,
         provider_id=service.descriptor.provider_id,
         model_id=service.descriptor.model_id,
         runtime_revision=service.descriptor.runtime_revision,
@@ -361,38 +356,40 @@ def test_row_409_keep_lines_are_appended_by_code_on_the_model_checked_path(
 
 def test_a_model_written_keep_line_cannot_replace_the_code_line(tmp_path: Path) -> None:
     sneaky = PHO.rewrite + f" {KEEP_POSE_TEXT}"
+    candidate = json.loads(
+        planner_reply([("Give the child", "event"), ("a bowl of phở", "entity")])
+    )
+    candidate["coverage_complete"] = False  # Explicit model declaration of the omitted keep line.
     run = Run(
         tmp_path,
         PHO,
         rewrite=sneaky,
         steps=[
-            planner_reply([("Give the child", "event"), ("a bowl of phở", "entity")]),
+            json.dumps(candidate),
             ScriptedJudge(),
         ],
     )
 
     outcome = run.run()
 
-    # The extra words are not covered by the zero-tolerance candidate ledger: refused, 1 call.
+    # Model-declared incomplete coverage is refused before the equivalence judge.
     assert refusal(outcome) == ("candidate_ledger_untrusted", 1)
 
 
-def test_a_reordered_tag_prompt_is_admitted_without_a_model_call(tmp_path: Path) -> None:
-    """F2: the candidate is read in the original's declared format, so no model is needed."""
+def test_typed_tags_without_model_coverage_cannot_admit_a_rewrite(tmp_path: Path) -> None:
+    """Typed kinds alone supply neither model atomicity nor coverage declarations."""
 
     tags = Case("entity:fox, global:twilight", [], "global:twilight, entity:fox", [])
     other = Case("entity:fox, global:twilight", [], "global:twilight, entity:wolf", [])
 
     for check in ("structured_only", "structured_then_vlm"):
-        run = Run(tmp_path, tags, check=check, fmt=PromptFormat.TAGS)
-        outcome = run.run()
-        evidence = outcome.merged_edit_rewrite
-        assert evidence is not None and evidence.status == BOUND, check
-        assert evidence.reason == "ledger_equivalence_verified" and evidence.check_calls is None
-        assert run.transport.text_calls == []
-        refused = Run(tmp_path, other, check=check, fmt=PromptFormat.TAGS)
-        assert refusal(refused.run())[0] == "candidate_requirements_differ"
-        assert refused.transport.text_calls == []
+        for case in (tags, other):
+            run = Run(tmp_path, case, check=check, fmt=PromptFormat.TAGS)
+            outcome = run.run()
+            assert outcome.status is PreEditorStatus.NEEDS_REVIEW
+            assert "planner_incomplete" in outcome.reason_codes
+            assert outcome.merged_edit_rewrite is None
+            assert run.transport.text_calls == []
 
 
 # ----------------------------------------------------------------------------- binding
@@ -535,7 +532,9 @@ def test_zero_coverage_tolerance_fails_on_dropped_cultural_modifier(tmp_path: Pa
         ("a five-panel tunic", "entity"),
         ("without a khăn", "negative"),
     ]
-    run = Run(tmp_path, TUNIC_KEPT, steps=[planner_reply(items), ScriptedJudge()])
+    candidate = json.loads(planner_reply(items))
+    candidate["coverage_complete"] = False  # The model explicitly reports the dropped modifier.
+    run = Run(tmp_path, TUNIC_KEPT, steps=[json.dumps(candidate), ScriptedJudge()])
 
     outcome = run.run()
 
@@ -547,15 +546,15 @@ def test_a_candidate_with_more_or_fewer_requirements_is_refused_before_the_judge
     tmp_path: Path,
 ) -> None:
     more: list[Item] = [("Give the child", "event"), ("a bowl", "entity"), ("of phở", "entity")]
-    fewer: list[Item] = [("Give the child a bowl of phở", "event")]
-    # 'Give the child a bowl' is 5 units, so the single span must stay within four units.
-    fewer = [("Give the child", "event")]
+    fewer: list[Item] = [("Give the child", "event")]
 
-    for items, reason in (
-        (more, "candidate_structure_differs"),
-        (fewer, "candidate_ledger_untrusted"),
+    for items, complete, reason in (
+        (more, True, "candidate_structure_differs"),
+        (fewer, False, "candidate_ledger_untrusted"),
     ):
-        run = Run(tmp_path, PHO, steps=[planner_reply(items), ScriptedJudge()])
+        candidate = json.loads(planner_reply(items))
+        candidate["coverage_complete"] = complete
+        run = Run(tmp_path, PHO, steps=[json.dumps(candidate), ScriptedJudge()])
         assert refusal(run.run())[0] == reason
         assert run.stages() == [CANDIDATE_STAGE]
 
@@ -1169,14 +1168,12 @@ def test_the_check_is_composed_only_over_a_transport_that_can_complete_text() ->
         with pytest.raises(ValueError, match=error):
             MergedEditPlanner(
                 service=service,
-                concepts=ConceptSourceDouble(()),
                 target=TARGET,
                 leak_min_span_bytes=LEAK_SPAN,
                 **kwargs,
             )
     MergedEditPlanner(
         service=service,
-        concepts=ConceptSourceDouble(()),
         target=TARGET,
         leak_min_span_bytes=LEAK_SPAN,
         candidate_check="structured_only",

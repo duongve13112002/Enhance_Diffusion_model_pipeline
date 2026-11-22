@@ -9,13 +9,12 @@ from pathlib import Path
 from typing import Any
 
 from image_correction.audit_plan import RequirementKind
-from image_correction.prompt_segments import excerpt_units, segment_prompt
+from image_correction.prompt_segments import segment_prompt
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import BLOCKING_PLANNER_ISSUES
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_INPUT_BYTES = 8_000_000  # Safety-bound evaluation input limit.
-ATOMIC_KINDS = {"entity", "attribute", "count"}
 ADVISORY_ISSUES = {"segment_invalid", "excerpt_not_found", "words_uncovered"}
 # Protocol-bound: the kinds that may state a property of or relation between entities.
 DEPENDENT_KINDS = frozenset({"attribute", "count", "identity", "relation", "event", "negative"})
@@ -282,26 +281,29 @@ def score(gold_document: dict[str, Any], run_document: dict[str, Any]) -> dict[s
         if not isinstance(case_id, str) or not case_id or case_id in seen_ids:
             raise ValueError("gold case ids must be unique nonempty strings")
         seen_ids.add(case_id)
-        evaluation_path = case.get("evaluation_path", "qwen_path")
+        evaluation_path = case.get("evaluation_path")
         if evaluation_path not in {"qwen_path", "deterministic_path"}:
             raise ValueError(f"invalid evaluation path for {case_id}")
         gold = _validate_gold(case)
         row = by_id.get(case_id)
         if row is None:
-            status, issues, repair, actual, limit = "not_run", ["missing_case"], False, [], 4
+            status, issues, repair, actual = "not_run", ["missing_case"], False, []
         else:
             status, issues, repair = (
                 row.get("ledger_status"),
                 row.get("issue_codes"),
                 row.get("repair_used"),
             )
-            limit = row.get("max_atomic_excerpt_units")
+            if "max_atomic_excerpt_units" in row:
+                raise ValueError(
+                    "retired max_atomic_excerpt_units; supply model ledger status and issues"
+                )
             if status not in {"complete", "needs_review", "not_run", "failed"}:
                 raise ValueError(f"invalid ledger status for {case_id}")
             if not isinstance(issues, list) or any(not isinstance(code, str) for code in issues):
                 raise ValueError(f"invalid issue codes for {case_id}")
-            if type(repair) is not bool or type(limit) is not int or not 1 <= limit <= 64:
-                raise ValueError(f"invalid repair or excerpt limit for {case_id}")
+            if type(repair) is not bool:
+                raise ValueError(f"invalid repair flag for {case_id}")
             actual = _validate_actual(case, row)
         matched, extra = _match(gold, actual)
         binding = {
@@ -328,11 +330,6 @@ def score(gold_document: dict[str, Any], run_document: dict[str, Any]) -> dict[s
             if any(_choice_match(item, actual[index]) for item in gold)
         ]
         invented = [actual[index] for index in extra if actual[index] not in duplicates]
-        invalid_units = [
-            item
-            for item in actual
-            if item["kind"] in ATOMIC_KINDS and excerpt_units(item["excerpt"]) > limit
-        ]
         blocking = [
             code
             for code in issues
@@ -343,13 +340,7 @@ def score(gold_document: dict[str, Any], run_document: dict[str, Any]) -> dict[s
             or (status == "needs_review" and bool(blocking))
             or status in {"not_run", "failed"}
         )
-        effective = (
-            status == "complete"
-            and not blocking
-            and status_agrees
-            and not missing
-            and not invalid_units
-        )
+        effective = status == "complete" and not blocking and status_agrees and not missing
         kinds = sorted({item["kind"] for item in gold})
         recall = {
             kind: {
@@ -397,7 +388,6 @@ def score(gold_document: dict[str, Any], run_document: dict[str, Any]) -> dict[s
                 "invented_requirements": invented,
                 "duplicate_count": len(duplicates),
                 "invented_count": len(invented),
-                "invalid_excerpt_units": invalid_units,
                 "complete_but_omits_gold": status == "complete" and bool(missing),
                 "effective_complete": effective,
                 "strict_complete": effective and not invented and not duplicates,

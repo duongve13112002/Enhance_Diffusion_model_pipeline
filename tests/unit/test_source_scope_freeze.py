@@ -13,7 +13,6 @@ import pytest
 
 from image_correction import image_generation as generation
 from image_correction.image_generation import GenerationError, json_digest
-from image_correction.language_tables import language_data_bindings
 
 
 @pytest.fixture(autouse=True)
@@ -26,12 +25,7 @@ def fresh_scope() -> Iterator[None]:
 def _original_digest(files: tuple[Path, ...]) -> str:
     """The pre-decision-449 algorithm, kept verbatim as the reference."""
 
-    return json_digest(
-        {
-            **{path.stem: hashlib.sha256(path.read_bytes()).hexdigest() for path in files},
-            **language_data_bindings(path.name for path in files),
-        }
-    )
+    return json_digest({path.stem: hashlib.sha256(path.read_bytes()).hexdigest() for path in files})
 
 
 def test_frozen_digest_and_files_equal_the_uncached_walk() -> None:

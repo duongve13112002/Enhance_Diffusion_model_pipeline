@@ -84,7 +84,6 @@ from .knowledge_runtime import (
     assemble_embedding_service_settings,
 )
 from .knowledge_server import TrustedGatewayIntegrationRequiredError, serve_curator_service
-from .language_tables import configure_language_data_root_if_present
 from .llama_build import LlamaBuildConfig, LlamaBuildError, LlamaSourceBuilder
 from .local_editor import LocalEditorError
 from .managed_service_server import (
@@ -107,6 +106,7 @@ from .model_artifacts import (
     DownloadPolicy,
     GitHubReleaseDownloader,
     HuggingFaceHubDownloader,
+    OfflineArtifactDownloader,
     RuntimeArchitecture,
     RuntimeOperatingSystem,
     approved_qwen_manifest,
@@ -289,6 +289,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sam3_smoke.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
     sam3_smoke.add_argument("--fixture-dir", type=Path, required=True)
     sam3_smoke.add_argument("--output-dir", type=Path, required=True)
+    sam3_smoke.add_argument("--resource-cadence-seconds", type=float, required=True)
 
     sam3_serve = subparsers.add_parser(
         "sam3-serve",
@@ -782,6 +783,8 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
             secret_loader=SecretLoader(resolved.project_paths) if args.use_hf_token else None,
             stale_lock_seconds=stale_lock_seconds,
             lock_timeout_seconds=lock_timeout_seconds,
+            lock_poll_seconds=setup.bootstrap_lock_poll_seconds if setup is not None else None,
+            max_extracted_bytes=setup.bootstrap_max_extracted_bytes if setup is not None else None,
         ).ensure(qwen_manifest)
 
         target = _target_platform(resolved)
@@ -811,11 +814,22 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
                 )
             verified_runtime = ArtifactBootstrapper(
                 resolved.project_paths,
-                GitHubReleaseDownloader(vision.runtime_release),
+                (
+                    GitHubReleaseDownloader(
+                        vision.runtime_release,
+                        timeout_seconds=resolved.settings.require_model_setup().release_download_timeout_seconds,
+                    )
+                    if args.download
+                    else OfflineArtifactDownloader()
+                ),
                 policy=DownloadPolicy(enabled=bool(args.download)),
                 target_platform=target,
                 stale_lock_seconds=stale_lock_seconds,
                 lock_timeout_seconds=lock_timeout_seconds,
+                lock_poll_seconds=setup.bootstrap_lock_poll_seconds if setup is not None else None,
+                max_extracted_bytes=setup.bootstrap_max_extracted_bytes
+                if setup is not None
+                else None,
             ).ensure(runtime_manifest)
             runtime_evidence = {
                 "mode": "release_archive",
@@ -938,6 +952,8 @@ def _sam3_bootstrap(args: argparse.Namespace) -> int:
             lock_timeout_seconds=(
                 setup.bootstrap_lock_timeout_seconds if setup is not None else None
             ),
+            lock_poll_seconds=setup.bootstrap_lock_poll_seconds if setup is not None else None,
+            max_extracted_bytes=setup.bootstrap_max_extracted_bytes if setup is not None else None,
         ).ensure(manifest)
     except (
         ArtifactBootstrapError,
@@ -1008,6 +1024,8 @@ def _embedding_bootstrap(args: argparse.Namespace) -> int:
             lock_timeout_seconds=(
                 setup.bootstrap_lock_timeout_seconds if setup is not None else None
             ),
+            lock_poll_seconds=setup.bootstrap_lock_poll_seconds if setup is not None else None,
+            max_extracted_bytes=setup.bootstrap_max_extracted_bytes if setup is not None else None,
         )
     except (
         ConfigurationError,
@@ -1149,6 +1167,7 @@ def _sam3_live_smoke(args: argparse.Namespace) -> int:
             resolved,
             fixture_directory=args.fixture_dir,
             output_directory=args.output_dir,
+            resource_cadence_seconds=args.resource_cadence_seconds,
         )
     except (ConfigurationError, OSError, Sam3LiveSmokeError, ValueError):
         print(json.dumps({"status": "failed", "reason": "sam3_live_smoke"}))
@@ -1235,6 +1254,12 @@ def _editor_bootstrap(args: argparse.Namespace) -> int:
                     ),
                     stale_lock_seconds=setup.bootstrap_stale_lock_seconds,
                     lock_timeout_seconds=setup.bootstrap_lock_timeout_seconds,
+                    lock_poll_seconds=setup.bootstrap_lock_poll_seconds
+                    if setup is not None
+                    else None,
+                    max_extracted_bytes=setup.bootstrap_max_extracted_bytes
+                    if setup is not None
+                    else None,
                 )
             else:
                 verify_flux2_artifact_bundle(
@@ -1281,6 +1306,12 @@ def _editor_bootstrap(args: argparse.Namespace) -> int:
                     token_path=(setup.hf_token_file if args.use_hf_token else None),
                     stale_lock_seconds=setup.bootstrap_stale_lock_seconds,
                     lock_timeout_seconds=setup.bootstrap_lock_timeout_seconds,
+                    lock_poll_seconds=setup.bootstrap_lock_poll_seconds
+                    if setup is not None
+                    else None,
+                    max_extracted_bytes=setup.bootstrap_max_extracted_bytes
+                    if setup is not None
+                    else None,
                 )
             else:
                 verify_sdxl_inpaint_snapshot(
@@ -2354,8 +2385,6 @@ def main(
     """Run one bounded command without starting a long-lived service."""
 
     args = _build_parser().parse_args(argv)
-    if getattr(args, "project_root", None) is not None:
-        configure_language_data_root_if_present(args.project_root)
     if args.command == "embedding-live-smoke" and args.confirm_live:
         from .resources import TorchPrecisionError, initialize_owned_torch_precision
 

@@ -21,6 +21,7 @@ from pydantic import BaseModel, ValidationError
 
 from image_correction import qwen_client
 from image_correction.config import (
+    ConceptRetrievalClientSettings,
     ConfigurationError,
     CorrectionCloudBudgetSettings,
     CorrectionReferenceKnowledgeSettings,
@@ -36,7 +37,6 @@ from image_correction.config import (
     LocalEditorSettings,
     ManagedEmbeddingApiSettings,
     ManagedServiceApiSettings,
-    MergedConceptClientSettings,
     OcrApiSettings,
     OcrVlmSettings,
     OpenAIImagesEditorSettings,
@@ -233,7 +233,7 @@ def test_the_knowledge_client_gates_remote_endpoints(project_root: Path) -> None
 
 
 def test_the_concept_client_gates_remote_endpoints() -> None:
-    _client_gate(MergedConceptClientSettings, dict(CONCEPTS_CLIENT))
+    _client_gate(ConceptRetrievalClientSettings, dict(CONCEPTS_CLIENT))
 
 
 def test_the_dino_client_gates_remote_endpoints(project_root: Path) -> None:
@@ -395,6 +395,13 @@ def test_the_policy_refuses_pixel_integrity_bypass(owner: type[BaseModel]) -> No
     base: dict[str, Any] = {"reference_asset_paste": False, "generated_region_reinsert": False}
     if owner is PolicySettings:
         base |= {
+            "allow_cloud": False,
+            "allow_pose_change": False,
+            "allow_layout_change": False,
+            "placement_approval": "review_required",
+            "require_same_size": True,
+            "reference_asset_paste": False,
+            "generated_region_reinsert": False,
             "preservation_mode": "semantic",
             "allow_global_edit": False,
             "allow_partial_result": False,

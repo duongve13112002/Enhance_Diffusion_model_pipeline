@@ -12,6 +12,7 @@ listed-override test; the reference verifier's composition tests sit in
 from __future__ import annotations
 
 import dataclasses
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -39,6 +40,8 @@ from image_correction.visual_composition import (
     PipelineVisualVerifier,
     visual_pipeline_verifier_from_settings,
 )
+from tests.support.audit_a1_history import retired_a1_payload
+from tests.support.repin_638 import pre_638_stack, stack_row
 from tests.support.vl_binding_history import revert_vl_binding_settings
 from tests.unit import test_call_limit_null as pins
 from tests.unit.claude_fixtures import ROOT
@@ -245,12 +248,13 @@ def test_no_gate_at_all_never_passes() -> None:
 def test_an_unlisted_providers_violation_still_fails_the_candidate() -> None:
     # Only attestation is gated: a failing verdict is never turned into anything better.
     candidate = generation_candidate(0, "#112233")
-    statuses = {item.id: "no - forbidden item present" for item in LEDGER.requirements[:1]}
+    statuses = {"r0": "no - missing"}
     report = make_report(LEDGER, candidate, original_prompt=PROMPT, statuses=statuses)
     result = judge_candidate(
         job_id=JOB_ID, candidate=candidate, ledger=LEDGER, report=report, count_gate=gate()
     )
-    assert result.status is not FinalResultStatus.PASSED_AUTOMATED_CHECKS
+    assert result.status is FinalResultStatus.NOT_COMPLETED
+    assert result.violated_count == 1
 
 
 def test_a_hand_built_pass_cannot_claim_a_provider_the_profile_never_listed() -> None:
@@ -344,17 +348,34 @@ def test_writing_claude_into_the_list_moves_a_stack_by_that_one_leaf_only(
         if stack is not None
         else {
             **pins._GRANTED_ROLES,
-            "knowledge": {"image_channel"},
+            # A merged ``knowledge`` entry replaces the base one, so it repeats the base
+            # ``index.transfer_reader`` exclusion (overwriting it never reproduced the pin).
+            "knowledge": {"image_channel": True, "index": {"transfer_reader"}},
         }
     )
     if stack is None:
         # Decision 560: the older pin also predates the VL embedding binding.
         reverted = revert_vl_binding_settings(reverted)
-    dump = reverted.model_dump_json(exclude=exclude)
+    # Decision 638: these pins froze the A1 (eba0ce82) dump. The listed moves rebuild it (order
+    # kept); the reverted attest dump is its stack's dump, so it takes that stack's row. The
+    # archived A1 witness then restores the retired fields, as test_call_limit_null does.
+    current = reverted.model_dump(mode="json", exclude=exclude)
+    row = ("claude-escalation", "attest_root") if stack is None else (stack, "granted")
+    assert (
+        hashlib.sha256(
+            json.dumps(current, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        == stack_row(*row)["new"]
+    )
+    dump = json.dumps(
+        retired_a1_payload(pre_638_stack(current, *row)),
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
     # The root claude-escalation pin before the attest leaf (with the untrusted ledger block);
     # 7bb6770e... on the T-GEMINI-EDIT branch, before T-RETRIEVAL-UNTRUSTED joined it.
     # Decision 540 moved it to 58cd75e5... by the per-role inference table and the 16384 cap alone
     # (the same reversal as test_call_limit_null reproduces 7c077693... exactly).
-    previous = "0a915554ad6d4b80637f304f961f900eb92325aa7484edebd618a97a03d6b8c4"
+    previous = "135178b4a4d5c630f52100cd82c66ae6ae315c3dc9a2439bb04c474db69499ac"
     expected = previous if stack is None else pins.RESOLVED_STACK_SHA256[stack]
     assert hashlib.sha256(dump.encode("utf-8")).hexdigest() == expected

@@ -1,0 +1,6875 @@
+{
+ "description": "Application and operator-script AST tables, including single characters, small collections, nested scopes and inline maketrans. Every row is classified; no linguistic residual is admitted.",
+ "tables": [
+  {
+   "file": "scripts/generate_knowledge_unicode_tables.py",
+   "name": "NEUTRAL_SCRIPTS",
+   "class": "artifact-bound",
+   "entries": 2,
+   "reason": "unicode-property"
+  },
+  {
+   "file": "scripts/lmf1_experiment.py",
+   "name": "_SPEND_STATES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/negation_vlm_spike.py",
+   "name": "VERDICTS",
+   "class": "test-only",
+   "entries": 3,
+   "reason": "cpu-fixture"
+  },
+  {
+   "file": "scripts/negation_vlm_spike.py",
+   "name": "DRY_SCENARIOS",
+   "class": "test-only",
+   "entries": 11,
+   "reason": "cpu-fixture"
+  },
+  {
+   "file": "scripts/qwen21_condition_size_compare.py",
+   "name": "ARMS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_a0/agreement.py",
+   "name": "ANSWERS",
+   "class": "test-only",
+   "entries": 3,
+   "reason": "cpu-fixture"
+  },
+  {
+   "file": "scripts/r3_a0/common.py",
+   "name": "EDIT_SOURCES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_a0/fold_risks_probe.py",
+   "name": "ROLES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_a0/ocr_readers.py",
+   "name": "_CACHE_VARIABLES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_a0/ocr_review.py",
+   "name": "MODES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_a0/ocr_review.py",
+   "name": "CONFIRM_ANSWERS",
+   "class": "test-only",
+   "entries": 3,
+   "reason": "cpu-fixture"
+  },
+  {
+   "file": "scripts/r3_a0/ocr_v3.py",
+   "name": "FIELD_USES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_a0/text_confirm_page.py",
+   "name": "CHOICES",
+   "class": "test-only",
+   "entries": 6,
+   "reason": "cpu-fixture"
+  },
+  {
+   "file": "scripts/r3_a0/vlm_judge_reader.py",
+   "name": "ANSWERS",
+   "class": "test-only",
+   "entries": 3,
+   "reason": "cpu-fixture"
+  },
+  {
+   "file": "scripts/r3_a0/vlm_judge_reader.py",
+   "name": "_MEDIA_TYPES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/collect_references.py",
+   "name": "RASTER_TYPES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/collect_references.py",
+   "name": "OFFICIAL_SUFFIX",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "rights-wire"
+  },
+  {
+   "file": "scripts/r3_e2e/collect_references.py",
+   "name": "LICENCE_TOKENS",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "rights-wire"
+  },
+  {
+   "file": "scripts/r3_e2e/collect_references.py",
+   "name": "LICENCE_STEMS",
+   "class": "protocol-bound",
+   "entries": 9,
+   "reason": "rights-wire"
+  },
+  {
+   "file": "scripts/r3_e2e/collect_references.py",
+   "name": "BRACKETS",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "rights-wire"
+  },
+  {
+   "file": "scripts/r3_e2e/collect_references.py",
+   "name": "RIGHTS_FIELDS",
+   "class": "protocol-bound",
+   "entries": 11,
+   "reason": "rights-wire"
+  },
+  {
+   "file": "scripts/r3_e2e/collect_references.py",
+   "name": "PERMISSION_TAGS",
+   "class": "protocol-bound",
+   "entries": 10,
+   "reason": "rights-wire"
+  },
+  {
+   "file": "scripts/r3_e2e/collect_references.py",
+   "name": "PERMISSION_ATTRIBUTES",
+   "class": "protocol-bound",
+   "entries": 8,
+   "reason": "rights-wire"
+  },
+  {
+   "file": "scripts/r3_e2e/collect_references.py",
+   "name": "TEMPLATE_VOID",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "rights-wire"
+  },
+  {
+   "file": "scripts/r3_e2e/collect_references.py",
+   "name": "TEMPLATE_TAGS",
+   "class": "protocol-bound",
+   "entries": 22,
+   "reason": "rights-wire"
+  },
+  {
+   "file": "scripts/r3_e2e/collect_references.py",
+   "name": "TEMPLATE_NAME_TAGS",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "rights-wire"
+  },
+  {
+   "file": "scripts/r3_e2e/collect_references.py",
+   "name": "TEMPLATE_MARKERS",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "rights-wire"
+  },
+  {
+   "file": "scripts/r3_e2e/collect_references.py",
+   "name": "TEMPLATE_ATTRIBUTES",
+   "class": "protocol-bound",
+   "entries": 29,
+   "reason": "rights-wire"
+  },
+  {
+   "file": "scripts/r3_e2e/collect_references.py",
+   "name": "LICENCE_SENTENCES",
+   "class": "protocol-bound",
+   "entries": 10,
+   "reason": "rights-wire"
+  },
+  {
+   "file": "scripts/r3_e2e/collect_references.py",
+   "name": "_Unit.markers",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/collect_references.py",
+   "name": "OPENVERSE_RIGHTS_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "rights-wire"
+  },
+  {
+   "file": "scripts/r3_e2e/collect_references.py",
+   "name": "RIGHTS_EVIDENCE_KEYS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "rights-wire"
+  },
+  {
+   "file": "scripts/r3_e2e/generate_count_sets.py",
+   "name": "APPROVED_AREAS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/generate_count_sets.py",
+   "name": "COUNT_COLUMNS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/generate_count_sets.py",
+   "name": "EDIT_COLUMNS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/generate_count_sets.py",
+   "name": "Kind",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/generate_label_page.py",
+   "name": "PUBLIC_REGIONS",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/judging_report.py",
+   "name": "_READ_AREAS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/knowledge_export.py",
+   "name": "_EXTENSIONS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/list_zero_reference_jobs.py",
+   "name": "EXCLUDED_REASONS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/pcr2_items.py",
+   "name": "_SPEC_KEYS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/pcr2_items.py",
+   "name": "_SPEC_ITEM_KEYS",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/pcr2_items.py",
+   "name": "_ITEMS_KEYS",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/pcr2_items.py",
+   "name": "_ITEM_KEYS",
+   "class": "protocol-bound",
+   "entries": 8,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/pcr2_items.py",
+   "name": "_POOL_KEYS",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/pcr2_items.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 11,
+   "reason": "exports"
+  },
+  {
+   "file": "scripts/r3_e2e/pcr2_measure.py",
+   "name": "CONTEXT_MODES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/pcr2_measure.py",
+   "name": "FILE_AREAS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/pcr2_measure.py",
+   "name": "_PROFILE_KEYS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/pcr2_measure.py",
+   "name": "COMPARED_RUN_FIELDS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/pcr2_measure.py",
+   "name": "_RUN_KEYS",
+   "class": "protocol-bound",
+   "entries": 9,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/pcr2_measure.py",
+   "name": "_SUMMARY_ROW_KEYS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/pcr2_measure.py",
+   "name": "_ROW_KEYS",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/pcr2_measure.py",
+   "name": "COMMANDS",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/pm_verdict.py",
+   "name": "INPUT_AREAS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/preflight_check.py",
+   "name": "CHECKS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/preflight_check.py",
+   "name": "RETRIEVED_STATUSES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/preflight_check.py",
+   "name": "NOT_RUN_STATUSES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/preflight_check.py",
+   "name": "NOT_RETRIEVED_STATUSES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/preflight_check.py",
+   "name": "VERIFIER_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/preflight_check.py",
+   "name": "ARM_MODES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/preflight_check.py",
+   "name": "TTL_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/preflight_check.py",
+   "name": "VARIANT_CHOSEN_REASONS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/previous_job_gate.py",
+   "name": "VERDICT_KEYS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/previous_job_gate.py",
+   "name": "GENERATION_MARKERS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/round_agreement.py",
+   "name": "_DATA_DIRS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/run_generation_e2e.py",
+   "name": "_PLAN_KEYS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/run_generation_e2e.py",
+   "name": "_CASE_KEYS",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/run_generation_e2e.py",
+   "name": "_EDIT_PLAN_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/run_generation_e2e.py",
+   "name": "_EDIT_CASE_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/run_generation_e2e.py",
+   "name": "_MEDIA_EXTENSIONS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/tool_config.py",
+   "name": "LICENSES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/unblind_e2e_results.py",
+   "name": "ALLOWED_REQUIREMENT_FIDELITY",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/unblind_e2e_results.py",
+   "name": "ALLOWED_ARTEFACT_SEVERITY",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/unblind_e2e_results.py",
+   "name": "ALLOWED_EXTERIOR_PRESERVATION",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_e2e/unblind_e2e_results.py",
+   "name": "ALLOWED_USABILITY",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_ocr/ocr_live_round.py",
+   "name": "MEDIA_TYPES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/r3_ocr/ocr_reader_probe.py",
+   "name": "PROBES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/removal_flag_probe.py",
+   "name": "SPAN_CATEGORIES",
+   "class": "safety-bound",
+   "entries": 1,
+   "reason": "security-parser"
+  },
+  {
+   "file": "scripts/retrieval_eval/acceptance.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "exports"
+  },
+  {
+   "file": "scripts/retrieval_eval/build_concept_cards.py",
+   "name": "_LEDGER_UNCOUNTED_STATES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/retrieval_eval/concept_route.py",
+   "name": "CONTEXT_COLUMNS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/retrieval_eval/concept_route.py",
+   "name": "WINDOW_COLUMNS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/retrieval_eval/concept_route.py",
+   "name": "REPORT_ONLY_KINDS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/retrieval_eval/concept_route.py",
+   "name": "PREREG_KEYS",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/retrieval_eval/concept_route_cli.py",
+   "name": "SMOKE_CASES",
+   "class": "test-only",
+   "entries": 9,
+   "reason": "cpu-fixture"
+  },
+  {
+   "file": "scripts/retrieval_eval/concept_route_prompts.py",
+   "name": "RELATIONS",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/retrieval_eval/concept_route_prompts.py",
+   "name": "PICK_RELATION_SETS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/retrieval_eval/concept_route_prompts.py",
+   "name": "ReplyKind",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/retrieval_eval/concept_route_prompts.py",
+   "name": "_CANDIDATES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/retrieval_eval/dense_calibration.py",
+   "name": "QUERY_COLUMNS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/retrieval_eval/dense_calibration.py",
+   "name": "IDENTITY_KEYS",
+   "class": "protocol-bound",
+   "entries": 10,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/retrieval_eval/evaluate_concept_retrieval.py",
+   "name": "SIDES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/retrieval_eval/rerank_pool.py",
+   "name": "SIDE_CHOICES",
+   "class": "test-only",
+   "entries": 3,
+   "reason": "cpu-fixture"
+  },
+  {
+   "file": "scripts/retrieval_eval/rerank_pool.py",
+   "name": "ORDERS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/retrieval_eval/restore_prompts.py",
+   "name": "SIDE_CHOICES",
+   "class": "test-only",
+   "entries": 3,
+   "reason": "cpu-fixture"
+  },
+  {
+   "file": "scripts/retrieval_eval/restore_prompts.py",
+   "name": "GENERATED_STATUSES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/retrieval_eval/store.py",
+   "name": "STORE_PARTS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/retrieval_eval/store.py",
+   "name": "GEMINI_BASE_FILES",
+   "class": "artifact-bound",
+   "entries": 3,
+   "reason": "artifact-interface"
+  },
+  {
+   "file": "scripts/retrieval_eval/store.py",
+   "name": "GEMINI_BASE_KEYS",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/retrieval_eval/store.py",
+   "name": "QUERY_KEYS",
+   "class": "protocol-bound",
+   "entries": 11,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/retrieval_eval/store.py",
+   "name": "QUERY_MODES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/retrieval_eval/store.py",
+   "name": "CONCEPT_KEYS",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/retrieval_eval/store.py",
+   "name": "MOCK_CATEGORIES",
+   "class": "safety-bound",
+   "entries": 1,
+   "reason": "security-parser"
+  },
+  {
+   "file": "scripts/retrieval_eval/vl_embed_scoring.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "scripts/retrieval_eval/window_scoring.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "scripts/retrieval_eval/window_stage.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 8,
+   "reason": "exports"
+  },
+  {
+   "file": "scripts/verify_evidence_bindings.py",
+   "name": "PASSING_STATES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/wp10_vlm_live_requalification.py",
+   "name": "STAGE_ROLES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/wp13_planner_score.py",
+   "name": "ATOMIC_KINDS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/wp13_planner_score.py",
+   "name": "DEPENDENT_KINDS",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/wp8_editor_comparison.py",
+   "name": "COMMANDS",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "scripts/wp9_gemini_diagnostic.py",
+   "name": "STAGES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/add_counts.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/api.py",
+   "name": "_PUBLIC_LOCATION_NAMES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/arm_window_store.py",
+   "name": "_WITNESS_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/arm_window_store.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/audit_provider_clients.py",
+   "name": "_MEDIA_TYPES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/audit_provider_clients.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/audit_reply_failure.py",
+   "name": "AuditReplyCategory",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/audit_reply_failure.py",
+   "name": "_PYDANTIC_ERROR_TYPES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/audit_reply_failure.py",
+   "name": "_WIRE_KEYS",
+   "class": "protocol-bound",
+   "entries": 10,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/auto_reference_access.py",
+   "name": "WireEncoding",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_access.py",
+   "name": "_ENCODINGS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_access.py",
+   "name": "_Release.__slots__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/auto_reference_artifacts.py",
+   "name": "ReplyStage",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_artifacts.py",
+   "name": "_REPLY_STAGES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_artifacts.py",
+   "name": "_REPLY_KEYS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_artifacts.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/auto_reference_audit.py",
+   "name": "AuditCallVerdict",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_audit.py",
+   "name": "IdentityCallVerdict",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_audit.py",
+   "name": "_CONSISTENCY_VALUES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_audit.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/auto_reference_client.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/auto_reference_evidence.py",
+   "name": "KeywordResolution",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_evidence.py",
+   "name": "AuditVerdict",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_evidence.py",
+   "name": "ReferenceConsistency",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_evidence.py",
+   "name": "ExclusionReason",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_evidence.py",
+   "name": "SynthesizedOperation",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_evidence.py",
+   "name": "AllocationOutcome",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_evidence.py",
+   "name": "IdentityVerdict",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_evidence.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 16,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/auto_reference_judge_receipt.py",
+   "name": "JudgeOutcome",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_judge_receipt.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/auto_reference_keywords.py",
+   "name": "KeywordStatus",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_keywords.py",
+   "name": "Exclusion",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_keywords.py",
+   "name": "NEGATION_VERDICTS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_keywords.py",
+   "name": "_VERDICT_EXCLUSION",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_keywords.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/auto_reference_negation_judge.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/auto_reference_stage.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/auto_reference_synthesis.py",
+   "name": "_SYNTHESIS_BASES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_synthesis.py",
+   "name": "SynthesisKind",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/auto_reference_synthesis.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/auto_references.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/automatic_review.py",
+   "name": "AUTOMATIC_GATES",
+   "class": "protocol-bound",
+   "entries": 28,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/automatic_review.py",
+   "name": "_INVISIBLE_CATEGORIES",
+   "class": "safety-bound",
+   "entries": 7,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/automatic_review.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/b3_cluster_smoke.py",
+   "name": "B3ServiceKind",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/b3_cluster_smoke.py",
+   "name": "SERVICES",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/b3_cluster_smoke.py",
+   "name": "GPU_SERVICES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/b3_cluster_smoke.py",
+   "name": "RAW_KEY_SERVICES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/b3_cluster_smoke.py",
+   "name": "BEARER_ROUTES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/b3_cluster_smoke.py",
+   "name": "Reason",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/b3_cluster_smoke.py",
+   "name": "ProbeReason",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/b3_cluster_smoke.py",
+   "name": "LAUNCHER_PROBE_REASONS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/b3_cluster_smoke.py",
+   "name": "GpuService",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/call_limits.py",
+   "name": "UNLIMITED_WORDS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/call_limits.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/candidate_coordinator.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 12,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/capture_directory_guard.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/change_kinds.py",
+   "name": "NEGATIVE_LIFT_OPERATIONS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/claude_arm_manifest.py",
+   "name": "ARM_JOB_MODES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/claude_arm_manifest.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/claude_call_ledger.py",
+   "name": "ClaudeCallState",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/claude_call_ledger.py",
+   "name": "ClaudeCallPurpose",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/claude_call_ledger.py",
+   "name": "_SPEND_STATES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/claude_call_ledger.py",
+   "name": "_ERROR_HELD_STATES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/claude_call_ledger.py",
+   "name": "_TERMINAL_STATES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/claude_call_ledger.py",
+   "name": "_EVALUATION_STATES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/claude_call_ledger.py",
+   "name": "_V2_COLUMNS",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/claude_client.py",
+   "name": "_MEDIA_FORMATS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/claude_client.py",
+   "name": "_STOP_REASONS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/claude_count_route.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/claude_merged_escalation.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/claude_merged_primary.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/claude_reference_verifier.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/claude_schema.py",
+   "name": "_LOCAL_ONLY",
+   "class": "protocol-bound",
+   "entries": 12,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/claude_schema.py",
+   "name": "_ALLOWED",
+   "class": "protocol-bound",
+   "entries": 12,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/claude_settings.py",
+   "name": "ClaudeRole",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/claude_settings.py",
+   "name": "CLAUDE_ROLES",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/claude_settings.py",
+   "name": "ClaudeEscalationRole",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/claude_settings.py",
+   "name": "CLAUDE_ESCALATION_ROLES",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/claude_settings.py",
+   "name": "ClaudeCallRole",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/claude_settings.py",
+   "name": "CLAUDE_ESCALATION_CALL_ROLES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/claude_visual_transport.py",
+   "name": "_ESCALATION_CALL_PREFIXES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/client_dispatch.py",
+   "name": "ReadingsMode",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/client_dispatch.py",
+   "name": "StepKind",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/client_dispatch.py",
+   "name": "ProbeKind",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/client_dispatch.py",
+   "name": "StopReason",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/cold_start_harness.py",
+   "name": "ServiceKind",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/cold_start_harness.py",
+   "name": "SERVICE_KINDS",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/cold_start_harness.py",
+   "name": "_RAW_KEY_KINDS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/cold_start_harness.py",
+   "name": "Reason",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/cold_start_harness.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/cold_start_probe.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/commit_identity.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/composite_transport.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/concept_authority.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/concept_cards.py",
+   "name": "CloudRoute",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/concept_cards.py",
+   "name": "CardStatus",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/concept_cards.py",
+   "name": "_RECORD_KEYS",
+   "class": "protocol-bound",
+   "entries": 9,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/concept_catalog.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/concept_decision.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/concept_mentions.py",
+   "name": "WindowKind",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/concept_mentions.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/concept_model_pool.py",
+   "name": "MEMBERS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/concept_model_pool.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/concept_pool_binding.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/concept_pool_client.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/concept_pool_contracts.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/concept_pool_loaders.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/concept_pool_scoring.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/concept_pool_service.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/concept_pool_stack.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/concept_provider_clients.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/concept_retrieval_client.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/concept_retrieval_contracts.py",
+   "name": "Origin",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/concept_retrieval_contracts.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/concept_retrieval_service.py",
+   "name": "Kind",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/concept_retrieval_service.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/concept_retrieval_stack.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/concept_selection_prompts.py",
+   "name": "RELATIONS",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/concept_selection_prompts.py",
+   "name": "PICK_RELATION_SETS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/concept_selection_prompts.py",
+   "name": "ReplyKind",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/concept_selection_prompts.py",
+   "name": "_CANDIDATES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/concept_selection_prompts.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/concept_selection_schema.py",
+   "name": "LOCAL_VLM_STAGES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/concept_selection_schema.py",
+   "name": "REPLY_SCHEMA_FIELDS",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/concept_selection_schema.py",
+   "name": "REPLY_PROVIDER_CODES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/concept_selection_schema.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 9,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/concept_window_scoring.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/concept_window_stage.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "_NON_NULLABLE_STAGE_OVERRIDES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "VISION_REMOVED_RESOURCE_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "VLM_CUDA_CAPABILITIES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "ATTACHED_VLM_CAPABILITIES",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "SEGMENTATION_REMOVED_RESOURCE_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "SAM3_CUDA_CAPABILITIES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "CPU_PROCESS_CAPABILITIES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "_QWEN21_PACKAGE_IDENTITY",
+   "class": "artifact-bound",
+   "entries": 2,
+   "reason": "artifact-interface"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "EDITOR_REMOVED_RESOURCE_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "SDXL_CUDA_CAPABILITIES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "WEELLM_CUDA_CAPABILITIES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "ImagesEditExtensionField",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "ImagesEditMaskEncoding",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "OPENAI_IMAGES_EXTENSION_FIELDS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "_DEFAULT_URL_PORTS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "PlannerChainMemberKind",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "PLANNER_CHAIN_COMBINATIONS",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "CLOUD_PLANNER_MEMBERS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "VLM_DIAGNOSTIC_STAGES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "DINO_CUDA_CAPABILITIES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "DINO_CPU_CAPABILITIES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "AddPlacementMode",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "CountRouteKind",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "CountCounterKind",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "COUNT_COUNTER_KINDS",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "AgreementMemberKind",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "COUNT_ATTEST_READER_ROUTES",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "ServiceProfileKind",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "SERVICE_PROFILE_KINDS",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "STANDALONE_COMMON_SECTIONS",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "STANDALONE_SECTIONS",
+   "class": "protocol-bound",
+   "entries": 20,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "STANDALONE_OPTIONAL_SECTIONS",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "_DEFAULT_SCHEME_PORTS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "RuntimeSettings.policy",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/config.py",
+   "name": "_MANAGED_PATHS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/contracts.py",
+   "name": "_WINDOWS_RESERVED_NAMES",
+   "class": "safety-bound",
+   "entries": 6,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/correction_gate.py",
+   "name": "AUTO_REFERENCE_FAILURE_CLASSES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/correction_gate.py",
+   "name": "_MergedTrace.__slots__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/correction_http_client.py",
+   "name": "_RECEIPT_REQUIRED",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/correction_http_client.py",
+   "name": "_DELIVERABLE_KEYS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/correction_http_client.py",
+   "name": "_DETAILS_KEYS",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/correction_http_client.py",
+   "name": "_Reply.__slots__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/correction_http_client.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/correction_jobs.py",
+   "name": "_LABEL_STATES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/correction_jobs.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 17,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/correction_jobs_api.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/correction_pipeline.py",
+   "name": "TimedStage",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/correction_production.py",
+   "name": "EDITOR_BACKEND_ADAPTERS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/correction_production.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/correction_review_operator.py",
+   "name": "_REFERENCE_IMAGE_DIRECTORIES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/correction_review_operator.py",
+   "name": "_PACKET_DIRECTORIES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/correction_review_operator.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/correction_runtime.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/count_observation.py",
+   "name": "GENERATION_FORMS",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_observation.py",
+   "name": "EDIT_FORMS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_observation.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/count_qualification.py",
+   "name": "REPORT_ROUTE_KINDS",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_qualification.py",
+   "name": "IMAGE_DIRECTORIES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_qualification.py",
+   "name": "SET_DIRECTORIES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_qualification.py",
+   "name": "REPORT_DIRECTORIES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_qualification.py",
+   "name": "CountKind",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_qualification.py",
+   "name": "VERIFIER_CALL_ROUTES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_qualification.py",
+   "name": "CLOUD_CALL_ROUTES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_qualification.py",
+   "name": "KIND_REVISIONS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_qualification.py",
+   "name": "SAM_KIND_REVISIONS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_qualification.py",
+   "name": "AGREEMENT_KIND_REVISIONS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_qualification.py",
+   "name": "AgreementIndependence",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_qualification.py",
+   "name": "MemberKind",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_qualification.py",
+   "name": "ROUTE_VISION_FIELDS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_qualification.py",
+   "name": "_PROBE_CLAIMS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_qualification.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 26,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/count_reading_carrier.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/count_removal.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/count_route_reading.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 9,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/count_source.py",
+   "name": "CROSS_CHECK_COUNTERS",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_source.py",
+   "name": "SourceCounterKind",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_source.py",
+   "name": "SOURCE_COUNTER_KINDS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_source.py",
+   "name": "CountSourceStatus",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_source.py",
+   "name": "_ANSWERED",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_source.py",
+   "name": "_COUNTER_STATUSES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_source.py",
+   "name": "_COUNTER_REPLIED",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/count_source.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 9,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/count_source_counter.py",
+   "name": "SOURCE_COUNT_SCHEMA",
+   "class": "protocol-bound",
+   "entries": 14,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/count_source_counter.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/deliverable_label.py",
+   "name": "DeliverableLabelName",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/deliverable_label.py",
+   "name": "EditLabelState",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/deliverable_label.py",
+   "name": "GenerationLabelState",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/deliverable_label.py",
+   "name": "NO_VERDICT_JOB_STATES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/deliverable_label.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/deterministic_composite.py",
+   "name": "RestoreResample",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/deterministic_composite.py",
+   "name": "RESTORE_RESAMPLE_FILTERS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/deterministic_composite.py",
+   "name": "_CANONICAL_MODES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/deterministic_composite.py",
+   "name": "_DECODABLE_FORMATS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/deterministic_composite.py",
+   "name": "_ROLE_CODES",
+   "class": "protocol-bound",
+   "entries": 21,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/deterministic_composite.py",
+   "name": "ColorChunkName",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/deterministic_composite.py",
+   "name": "CandidateColorInterpretation",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/deterministic_composite.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 16,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/diacritics_restoration.py",
+   "name": "RestorationStatus",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/diacritics_restoration.py",
+   "name": "RESTORATION_STATUSES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/diacritics_restoration.py",
+   "name": "RestorerAttention",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/diacritics_restoration.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/diacritics_restorer_backend.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/dino_identity.py",
+   "name": "_PINS",
+   "class": "artifact-bound",
+   "entries": 4,
+   "reason": "artifact-interface"
+  },
+  {
+   "file": "src/image_correction/dino_identity_client.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/edit_arm_verifier.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/edit_batching.py",
+   "name": "BatchMode",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/edit_e2e_service.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/edit_rewrite_execution.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/edit_source_approval.py",
+   "name": "_TOP_KEYS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/edit_source_approval.py",
+   "name": "_ENTRY_KEYS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/editor_client.py",
+   "name": "_REMOTE_ERROR_MESSAGES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/editor_contracts.py",
+   "name": "_TRANSPORT_FIELDS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/editor_placed_exterior.py",
+   "name": "_REPLY_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/editor_process.py",
+   "name": "_StepClock.__slots__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/editor_progress.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/editor_smoke.py",
+   "name": "_CASE_NAMES",
+   "class": "test-only",
+   "entries": 3,
+   "reason": "cpu-fixture"
+  },
+  {
+   "file": "src/image_correction/embedding_families.py",
+   "name": "EmbeddingModality",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/embedding_families.py",
+   "name": "EmbeddingRole",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/embedding_families.py",
+   "name": "EMBEDDINGGEMMA2_QUERY_PROMPT_NAMES",
+   "class": "artifact-bound",
+   "entries": 4,
+   "reason": "artifact-interface"
+  },
+  {
+   "file": "src/image_correction/embedding_families.py",
+   "name": "EMBEDDINGGEMMA2_DOCUMENT_PROMPT_NAMES",
+   "class": "artifact-bound",
+   "entries": 1,
+   "reason": "artifact-interface"
+  },
+  {
+   "file": "src/image_correction/embedding_families.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/embedding_inputs.py",
+   "name": "_PILLOW_FORMATS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/embedding_inputs.py",
+   "name": "_TEXT_PART_KEYS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/embedding_inputs.py",
+   "name": "_IMAGE_PART_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/embedding_inputs.py",
+   "name": "_MESSAGE_KEYS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/embedding_inputs.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/embedding_live_smoke.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/embedding_resources.py",
+   "name": "EMBEDDING_CUDA_CAPABILITIES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/embedding_resources.py",
+   "name": "EMBEDDING_CPU_CAPABILITIES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/embedding_server.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/entailment_check.py",
+   "name": "EntailmentStatus",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/entailment_check.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/flux2_editor.py",
+   "name": "_REQUIRED_CALL_PARAMETERS",
+   "class": "artifact-bound",
+   "entries": 6,
+   "reason": "artifact-interface"
+  },
+  {
+   "file": "src/image_correction/flux2_editor.py",
+   "name": "_FINITE_STAGE_CODES",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/flux2_image_backend.py",
+   "name": "_REGULAR_PARAMETERS",
+   "class": "artifact-bound",
+   "entries": 5,
+   "reason": "artifact-interface"
+  },
+  {
+   "file": "src/image_correction/flux2_private_http.py",
+   "name": "_CappedReferenceRequest.__slots__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/flux2_reference_smoke.py",
+   "name": "_CASES",
+   "class": "test-only",
+   "entries": 6,
+   "reason": "cpu-fixture"
+  },
+  {
+   "file": "src/image_correction/flux2_smoke.py",
+   "name": "_CASE_NAMES",
+   "class": "test-only",
+   "entries": 3,
+   "reason": "cpu-fixture"
+  },
+  {
+   "file": "src/image_correction/flux2_smoke.py",
+   "name": "_CASE_GROUPS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/flux_prompt_tokens.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/fold_order_types.py",
+   "name": "OrderRole",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/fold_order_types.py",
+   "name": "ORDER_ROLES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/followup_edit_plan.py",
+   "name": "_PLAN_KEYS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/followup_edit_plan.py",
+   "name": "_EDIT_PLAN_COPIED",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gemini_call_ledger.py",
+   "name": "GeminiCallLedger._TERMINAL_STATES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gemini_client_pin.py",
+   "name": "_ROUTE_KEYS",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gemini_client_pin.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/gemini_correction_route.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/gemini_count_route.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/gemini_flash_lite_planner.py",
+   "name": "_SCHEMA_FIELD_PATH",
+   "class": "protocol-bound",
+   "entries": 16,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/gemini_flash_lite_planner.py",
+   "name": "GeminiPlannerPosition",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gemini_flash_lite_planner.py",
+   "name": "GEMINI_POSITION_ATTEMPTS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gemini_flash_lite_planner.py",
+   "name": "_CURRENT_PROVIDER_JSON_SCHEMA_KEYWORDS",
+   "class": "protocol-bound",
+   "entries": 13,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/gemini_flash_lite_planner.py",
+   "name": "_LOCAL_ONLY_SCHEMA_KEYWORDS",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gemini_generation_verifiers.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/gemini_merged_primary.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/gemini_multimodal_protocol_probe.py",
+   "name": "_MIME_BY_FORMAT",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gemini_reference_smoke.py",
+   "name": "CASE_IDS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gemini_reference_smoke.py",
+   "name": "EXPERIMENT_CASE_IDS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gemini_visual_transport.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/gemini_vlm_ledger.py",
+   "name": "GeminiVlmCallState",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gemini_vlm_ledger.py",
+   "name": "_SPEND_STATES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gemini_vlm_ledger.py",
+   "name": "_ERROR_HELD_STATES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gemini_vlm_ledger.py",
+   "name": "_TERMINAL_STATES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gemini_vlm_ledger.py",
+   "name": "_ALL_STATES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gemini_vlm_ledger.py",
+   "name": "_RECEIPT_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gemini_vlm_ledger.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 11,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/gemini_vlm_manifest.py",
+   "name": "GEMINI_JOB_MODES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gemini_vlm_manifest.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/gemini_vlm_provider.py",
+   "name": "_SAFETY_FINISH_REASONS",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gemini_vlm_provider.py",
+   "name": "FAILURE_CLASSES",
+   "class": "protocol-bound",
+   "entries": 15,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/gemini_vlm_provider.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/gemini_vlm_settings.py",
+   "name": "GeminiVlmStage",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gemini_vlm_settings.py",
+   "name": "GEMINI_VLM_STAGES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gemini_vlm_settings.py",
+   "name": "GEMINI_VLM_STAGE_MODE_SETS",
+   "class": "protocol-bound",
+   "entries": 12,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/gemini_vlm_settings.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 11,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/gemini_vlm_usd.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/generation_acceptance.py",
+   "name": "_IDENTITY_VERDICTS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_acceptance.py",
+   "name": "_IDENTITY_CONSISTENCY",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_acceptance.py",
+   "name": "CLOSED_COUNT_GATE",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_acceptance.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 13,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/generation_concept_selection.py",
+   "name": "KeywordSelectionRecord.context",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_concept_selection.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/generation_correction.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/generation_http_client.py",
+   "name": "_RECEIPT_KEYS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_http_client.py",
+   "name": "_IDENTITY_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_http_client.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/generation_jobs.py",
+   "name": "INTERRUPTION_POLICIES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_jobs.py",
+   "name": "ARTIFACT_KINDS",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_jobs.py",
+   "name": "PURGED_KINDS",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_jobs.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 9,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/generation_jobs_api.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/generation_keyword_gate.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/generation_keywords.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/generation_output_size.py",
+   "name": "_DOCUMENT_KEYS",
+   "class": "protocol-bound",
+   "entries": 10,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/generation_output_size.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/generation_pipeline.py",
+   "name": "_HEAVY_PRIORITY",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_pipeline.py",
+   "name": "OPTIONAL_REQUEST_FIELDS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_pipeline.py",
+   "name": "SUPPORTED_REQUEST_FIELDS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_pipeline.py",
+   "name": "_LABEL_STATES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_pipeline.py",
+   "name": "_VERDICT_RECORD_KEYS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_pipeline.py",
+   "name": "_VERDICT_ENTRY_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_pipeline.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 17,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/generation_pipeline_runtime.py",
+   "name": "_MERGED_REWRITE_MODES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_pipeline_runtime.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/generation_prompt_budget.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/generation_prompt_composition.py",
+   "name": "_BASIS_KEYS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_prompt_composition.py",
+   "name": "_SENT_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_prompt_composition.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/generation_reference_send.py",
+   "name": "_SENT_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_reference_send.py",
+   "name": "_DROPPED_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_reference_send.py",
+   "name": "_RECORD_KEYS",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_reference_send.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/generation_reference_verification.py",
+   "name": "VERDICTS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_reference_verification.py",
+   "name": "_UNTRUSTED_NO_REFILL_VERDICTS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_reference_verification.py",
+   "name": "VerificationStatus",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_reference_verification.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/generation_references.py",
+   "name": "GenerationKeywordSource",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_references.py",
+   "name": "EnhancedKeywordsSource",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_references.py",
+   "name": "KeywordStatus",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_references.py",
+   "name": "Resolution",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_references.py",
+   "name": "AllocationOutcome",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_references.py",
+   "name": "VERIFICATION_DROP_OUTCOMES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_references.py",
+   "name": "MERGED_DROP_OUTCOMES",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_references.py",
+   "name": "RosterStyle",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_references.py",
+   "name": "ROSTER_STYLES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_references.py",
+   "name": "_TIER",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_references.py",
+   "name": "RefillStatus",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_references.py",
+   "name": "_TRIM_KEYS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_references.py",
+   "name": "_TRIM_DROP_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_references.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 23,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/generation_registry.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/generation_registry.py",
+   "name": "AnyGeneratorSettings",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_request_images.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/generation_resume.py",
+   "name": "_REQUEST_FIELDS",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_resume.py",
+   "name": "_REQUESTED_FIELDS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_resume.py",
+   "name": "_RESOLVED_FIELDS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_resume.py",
+   "name": "_IMAGE_FIELDS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_resume.py",
+   "name": "_INPUT_IMAGE_FIELDS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_resume.py",
+   "name": "_PROMPT_KEYS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_resume.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/generation_retrieval.py",
+   "name": "_JSON_ESCAPES",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_retrieval.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/generation_run.py",
+   "name": "_MEDIA_EXTENSIONS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_run.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/generation_untrusted_keywords.py",
+   "name": "JudgeVerdict",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_untrusted_keywords.py",
+   "name": "UnknownPolicy",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_untrusted_keywords.py",
+   "name": "JUDGE_VERDICTS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/generation_untrusted_keywords.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/generation_verifier_route.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/gpu_lease.py",
+   "name": "GpuSharingMode",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gpu_lease.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 11,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/gpu_ledger.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/gpu_preflight.py",
+   "name": "Status",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gpu_preflight.py",
+   "name": "SMI_ENVIRONMENT_NAMES",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gpu_preflight_profile.py",
+   "name": "PROFILE_DIRECTORIES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gpu_preflight_profile.py",
+   "name": "OUTPUT_DIRECTORIES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gpu_preflight_profile.py",
+   "name": "RUNTIME_PROFILE_DIRECTORIES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gpu_preflight_profile.py",
+   "name": "ArtifactCheck",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/gpu_preflight_profile.py",
+   "name": "SmiRequirement",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/host_service_set.py",
+   "name": "POOL_MEMBER_KINDS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/host_service_set.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/image_generation.py",
+   "name": "WIRE_FIELDS",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/image_generation.py",
+   "name": "EXTENSION_FIELDS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/image_generation.py",
+   "name": "SERVER_ERROR_CODES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/image_generation.py",
+   "name": "OUTPUT_TYPES",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/image_references.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/images_edit_endpoint.py",
+   "name": "ImagesEditMaskEncoding",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_endpoint.py",
+   "name": "_IMAGE_FIELDS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_endpoint.py",
+   "name": "_STANDARD_TEXT_FIELDS",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_endpoint.py",
+   "name": "_EXTENSION_TEXT_FIELDS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_qualification.py",
+   "name": "_QUALIFICATION_ERROR_CODES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_qualification.py",
+   "name": "_SERVICE_BATCH_OUTCOMES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_qualification.py",
+   "name": "_EXTENSION_FIELDS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_qualification.py",
+   "name": "_TRACING_LOGGER_ROOTS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_qualification.py",
+   "name": "_INFO_REQUIRED_KEYS",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_qualification.py",
+   "name": "_INFO_OPTIONAL_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_qualification.py",
+   "name": "_INFO_SIGNALS_REQUIRED_KEYS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_qualification.py",
+   "name": "_INFO_COLD_START_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_qualification.py",
+   "name": "_INFO_REFERENCE_GENERATION_SPEC",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_qualification.py",
+   "name": "_INFO_STATUSES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_qualification.py",
+   "name": "_INFO_CAPACITY_SPEC",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_qualification.py",
+   "name": "_INFO_CONCURRENCY_SPEC",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_qualification.py",
+   "name": "_INFO_GPU_LEASE_SPEC",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_qualification.py",
+   "name": "_INFO_WORKER_SPEC",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_qualification.py",
+   "name": "_INFO_WORKER_DROPPED_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_qualification.py",
+   "name": "_INFO_LIFECYCLE_KEYS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_qualification.py",
+   "name": "_INFO_BATCH_KEYS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_served_evidence.py",
+   "name": "SERVED_RUNTIME_DISTRIBUTIONS",
+   "class": "artifact-bound",
+   "entries": 18,
+   "reason": "Identity of an approved artifact, distribution or API; not user language."
+  },
+  {
+   "file": "src/image_correction/images_edit_served_evidence.py",
+   "name": "_RUNTIME_IDENTITY_KEYS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_served_evidence.py",
+   "name": "_GIT_PIN_FILES",
+   "class": "artifact-bound",
+   "entries": 2,
+   "reason": "artifact-interface"
+  },
+  {
+   "file": "src/image_correction/images_edit_served_evidence.py",
+   "name": "_GPU_LEASE_CONFIG_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/images_edit_served_evidence.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/job_manifest.py",
+   "name": "_JOB_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/job_manifest.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/judging_report.py",
+   "name": "FLOWS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/judging_report.py",
+   "name": "CellState",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/judging_report_html.py",
+   "name": "FLOW_LABELS",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/judging_report_html.py",
+   "name": "STATE_LABELS",
+   "class": "protocol-bound",
+   "entries": 11,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/judging_report_html.py",
+   "name": "METRIC_LABELS",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/judging_report_html.py",
+   "name": "T_TITLES",
+   "class": "protocol-bound",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/knowledge_api.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 12,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/knowledge_auto_bundles.py",
+   "name": "_REMOVED_CATEGORIES",
+   "class": "safety-bound",
+   "entries": 2,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/knowledge_auto_bundles.py",
+   "name": "_REFUSED_CATEGORIES",
+   "class": "safety-bound",
+   "entries": 3,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/knowledge_auto_bundles.py",
+   "name": "_BLANK_SYMBOLS",
+   "class": "safety-bound",
+   "entries": 2,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/knowledge_auto_bundles.py",
+   "name": "AutoDestination",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/knowledge_auto_bundles.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 21,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/knowledge_concept_labels.py",
+   "name": "TABLE_COLUMNS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/knowledge_concept_labels.py",
+   "name": "_REFUSED_CATEGORIES",
+   "class": "safety-bound",
+   "entries": 7,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/knowledge_concept_labels.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/knowledge_contracts.py",
+   "name": "KnowledgePayload",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/knowledge_contracts.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 22,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/knowledge_curator_import.py",
+   "name": "CATALOGUE_COLUMNS",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/knowledge_curator_import.py",
+   "name": "_MEDIA_SUFFIX",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/knowledge_curator_import.py",
+   "name": "CLOUD_USE_VALUES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/knowledge_curator_import.py",
+   "name": "CloudUse",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/knowledge_curator_import.py",
+   "name": "_REFUSED_LICENSE_MARKS",
+   "class": "safety-bound",
+   "entries": 5,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/knowledge_curator_import.py",
+   "name": "_NON_PORT_SUFFIXES",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/knowledge_import.py",
+   "name": "_RASTER_FORMATS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/knowledge_import.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/knowledge_index.py",
+   "name": "_FACETS_BY_GATE",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/knowledge_index.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 9,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/knowledge_infor_import.py",
+   "name": "_REFUSED_CATEGORIES",
+   "class": "safety-bound",
+   "entries": 7,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/knowledge_infor_import.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/knowledge_production.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/knowledge_runtime.py",
+   "name": "_EVIDENCE_BY_POLICY",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/knowledge_runtime.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/knowledge_server.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/knowledge_service_identity.py",
+   "name": "_SERVICE_ROUTES",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/knowledge_service_identity.py",
+   "name": "_FORBIDDEN_BODY",
+   "class": "safety-bound",
+   "entries": 4,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/knowledge_service_identity.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/knowledge_store.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 10,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/knowledge_store_backup.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/knowledge_text_projection.py",
+   "name": "SEMANTIC_PREDICATE_FRAMES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/knowledge_text_projection.py",
+   "name": "SEMANTIC_FACET_NAMES",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/knowledge_text_projection.py",
+   "name": "LexicalColumn",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/knowledge_text_projection.py",
+   "name": "LEXICAL_FORM_COLUMNS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/knowledge_unicode.py",
+   "name": "SCRIPT_ALIASES",
+   "class": "artifact-bound",
+   "entries": 692,
+   "reason": "unicode-property"
+  },
+  {
+   "file": "src/image_correction/knowledge_unicode.py",
+   "name": "LETTER_SCRIPT_RUNS",
+   "class": "safety-bound",
+   "entries": 241,
+   "reason": "Unicode category, script-name or credential-identity invariant, stated as categories."
+  },
+  {
+   "file": "src/image_correction/language_fields.py",
+   "name": "LanguageFieldsMode",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/language_fields.py",
+   "name": "LANGUAGE_FIELDS_MODES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/language_fields.py",
+   "name": "_REFUSED_CATEGORIES",
+   "class": "safety-bound",
+   "entries": 5,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/language_fields.py",
+   "name": "NUMERIC_CATEGORIES",
+   "class": "safety-bound",
+   "entries": 3,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/language_fields.py",
+   "name": "_FIELD_NAMES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/language_fields.py",
+   "name": "CountStatus",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/licence_provenance.py",
+   "name": "LicenceUse",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/licence_provenance.py",
+   "name": "LICENCE_USES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/licence_provenance.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/linux_process_ownership.py",
+   "name": "SETUP_REASONS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/local_filesystem.py",
+   "name": "LOCAL_LINUX_FILESYSTEMS",
+   "class": "artifact-bound",
+   "entries": 5,
+   "reason": "artifact-interface"
+  },
+  {
+   "file": "src/image_correction/local_filesystem.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/managed_embeddings.py",
+   "name": "ManagedEmbeddingInputKind",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/managed_embeddings.py",
+   "name": "ManagedEmbeddingRole",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/merged_concept_evidence.py",
+   "name": "RuleVerdict",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/merged_concept_evidence.py",
+   "name": "RowVerdict",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/merged_concept_evidence.py",
+   "name": "MergedStatus",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/merged_concept_evidence.py",
+   "name": "MergedRoute",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/merged_concept_evidence.py",
+   "name": "CLOUD_MERGED_ROUTES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/merged_concept_evidence.py",
+   "name": "RepairBaseline",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/merged_concept_evidence.py",
+   "name": "TargetOutcome",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/merged_concept_evidence.py",
+   "name": "TARGET_DROP_OUTCOMES",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/merged_concept_evidence.py",
+   "name": "EDIT_REASON_BY_OUTCOME",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/merged_concept_evidence.py",
+   "name": "_OUTCOME_SEVERITY",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/merged_concept_evidence.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 12,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/merged_concept_source.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/merged_reference_leak.py",
+   "name": "_KEPT_CATEGORIES",
+   "class": "safety-bound",
+   "entries": 3,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/merged_vlm_contract.py",
+   "name": "MergedMode",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/merged_vlm_contract.py",
+   "name": "ConceptVerdict",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/merged_vlm_contract.py",
+   "name": "RuleVerdict",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/merged_vlm_contract.py",
+   "name": "_INVISIBLE_CATEGORIES",
+   "class": "safety-bound",
+   "entries": 3,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/merged_vlm_contract.py",
+   "name": "_PLAN_WIRE_ONLY_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/merged_vlm_contract.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 12,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/merged_vlm_edit.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 9,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/merged_vlm_equivalence.py",
+   "name": "EquivalenceVerdict",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/merged_vlm_equivalence.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 11,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/merged_vlm_generation.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/merged_vlm_references.py",
+   "name": "_ROUTES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/merged_vlm_references.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/merged_vlm_repair.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/merged_vlm_service.py",
+   "name": "_CallState.__slots__",
+   "class": "protocol-bound",
+   "entries": 11,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/merged_vlm_service.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 16,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/method_comparison.py",
+   "name": "JobClass",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/method_comparison.py",
+   "name": "STATUS_CLASSES",
+   "class": "protocol-bound",
+   "entries": 18,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/method_comparison.py",
+   "name": "JOB_CLASSES",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/method_comparison.py",
+   "name": "_CASE_KEYS_V1",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/method_comparison.py",
+   "name": "_CASE_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/method_comparison.py",
+   "name": "_EDIT_CASE_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/method_comparison.py",
+   "name": "TargetVerdict",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/method_comparison.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 11,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/model_artifacts.py",
+   "name": "_WINDOWS_RESERVED_NAMES",
+   "class": "safety-bound",
+   "entries": 6,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/model_artifacts.py",
+   "name": "APPROVED_LLAMA_CPP_RELEASE_MANIFEST_SHA256",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/model_artifacts.py",
+   "name": "_EXCLUSIVE_CREATE_BUSY_ERRORS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/model_memory_pass.py",
+   "name": "RESPONSE_SCHEMA",
+   "class": "protocol-bound",
+   "entries": 10,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/model_memory_pass.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 11,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/model_memory_stage.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "_POSITIVE_ANSWERS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "_NEGATIVE_ANSWERS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "_OPERATION_VALUES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "PlacementRelation",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "_HOST_RELATIONS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "_PLACEMENT_STATUSES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "_ValidationMode",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/observation_audit.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 14,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/observation_verify.py",
+   "name": "_COUNT_KEYS",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/observation_verify.py",
+   "name": "_SOURCE_COUNT_KEYS",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/ocr_client.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/ocr_environment.py",
+   "name": "_WINDOWS_PASSTHROUGH",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/ocr_identity.py",
+   "name": "OcrReaderName",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/ocr_identity.py",
+   "name": "PaddleTask",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/ocr_identity.py",
+   "name": "BoxStatus",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/ocr_identity.py",
+   "name": "PADDLE_TASK_PROMPTS",
+   "class": "artifact-bound",
+   "entries": 6,
+   "reason": "artifact-interface"
+  },
+  {
+   "file": "src/image_correction/ocr_identity.py",
+   "name": "PADDLE_LINE_TASKS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/ocr_identity.py",
+   "name": "_PADDLE",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/ocr_identity.py",
+   "name": "_IDENTITIES",
+   "class": "artifact-bound",
+   "entries": 8,
+   "reason": "Identity of an approved artifact, distribution or API; not user language."
+  },
+  {
+   "file": "src/image_correction/ocr_image.py",
+   "name": "_PILLOW_FORMATS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/ocr_results.py",
+   "name": "STOP_REASONS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/ocr_results.py",
+   "name": "VLM_FINISH_REASONS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/ocr_settings.py",
+   "name": "OCR_CAPABILITIES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/ocr_settings.py",
+   "name": "_VENV_FORBIDDEN_PARTS",
+   "class": "safety-bound",
+   "entries": 2,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/ocr_supervisor.py",
+   "name": "_SCRIPTS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/ocr_worker_core.py",
+   "name": "INIT_KEYS",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/ocr_worker_paddle.py",
+   "name": "PROMPTS",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/ocr_worker_wire.py",
+   "name": "FIELDS",
+   "class": "protocol-bound",
+   "entries": 15,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/openai_embeddings.py",
+   "name": "_INPUT_KIND_VALUES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/openai_embeddings.py",
+   "name": "_PROBED_ROLES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/openai_images_correction_route.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/openai_images_editor.py",
+   "name": "_MASK_CONVENTIONS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/openai_images_editor.py",
+   "name": "OutputFormat",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/openai_images_editor.py",
+   "name": "MaskEncoding",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/openai_images_editor.py",
+   "name": "ExtensionField",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/openai_images_editor.py",
+   "name": "ProductionQualification",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/orchestration.py",
+   "name": "_WINDOWS_RESERVED_NAMES",
+   "class": "safety-bound",
+   "entries": 6,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/os_file_locks.py",
+   "name": "HELD_ERRNOS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/os_file_locks.py",
+   "name": "_Overlapped._fields_",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/outbound_tls.py",
+   "name": "_LOOPBACK_HOSTS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/outbound_tls.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/owned_service_events.py",
+   "name": "StartupPhase",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/owned_service_events.py",
+   "name": "PHASES",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/paths.py",
+   "name": "APPROVED_PROJECT_DIRECTORIES",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/placement_authority.py",
+   "name": "_OBSERVED_VISIBILITIES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/placement_authority.py",
+   "name": "_SPATIAL_OPERATIONS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/placement_authority.py",
+   "name": "_FOOTPRINT_REGION_KINDS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/placement_authority.py",
+   "name": "PlanContent",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/placement_authority.py",
+   "name": "RegistryResolvedPlacement.__slots__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/placement_verification.py",
+   "name": "_NEVER_EXEMPT_KINDS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/placement_verification.py",
+   "name": "PassPolicy",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/placement_verification.py",
+   "name": "_PLAN_STATUSES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/placement_verification.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/planner_attribution.py",
+   "name": "LedgerCause",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/planner_attribution.py",
+   "name": "PlannerProviderLabel",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/planner_attribution.py",
+   "name": "LEDGER_CAUSES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/planner_attribution.py",
+   "name": "PLANNER_PROVIDER_LABELS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/planner_failure_capture.py",
+   "name": "CapturePath",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/planner_failure_capture.py",
+   "name": "CaptureAttempt",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/planner_schema_diagnostics.py",
+   "name": "_KNOWN_FIELD_ERROR_TYPES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/planner_schema_diagnostics.py",
+   "name": "_SAFE_FIELDS",
+   "class": "protocol-bound",
+   "entries": 9,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/planner_schema_diagnostics.py",
+   "name": "_NON_OBJECT_CODES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/planner_schema_diagnostics.py",
+   "name": "_PROBLEM_PHRASES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/planner_schema_diagnostics.py",
+   "name": "_BOUND_LABELS",
+   "class": "protocol-bound",
+   "entries": 16,
+   "reason": "Keys are pydantic error types; values are fixed English repair wording. No user language is read."
+  },
+  {
+   "file": "src/image_correction/polarity_authority.py",
+   "name": "_NUMERIC_CATEGORIES",
+   "class": "safety-bound",
+   "entries": 3,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/pool_member_resources.py",
+   "name": "POOL_MEMBER_CUDA_CAPABILITIES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/pool_member_resources.py",
+   "name": "POOL_MEMBER_CPU_CAPABILITIES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/preservation_label_kit.py",
+   "name": "SHEET_COLUMNS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/preservation_label_kit.py",
+   "name": "EVIDENCE_DIRECTORIES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/preservation_label_kit.py",
+   "name": "OUTPUT_DIRECTORIES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/preservation_label_kit.py",
+   "name": "CONFIG_DIRECTORIES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/preservation_label_kit.py",
+   "name": "PRE_REGISTRATION_DIRECTORIES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/preservation_label_kit.py",
+   "name": "KEY_TOP_FIELDS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/preservation_label_kit.py",
+   "name": "KEY_ROW_FIELDS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/preservation_label_kit.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/process_origin.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/prompt_enhancement.py",
+   "name": "_CLIENT_FAILURE_CODES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/prompt_enhancement.py",
+   "name": "_LOCAL_MODEL_FAILURE_REASONS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/prompt_enhancement.py",
+   "name": "ENHANCEMENT_OVERRUN_REASONS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/prompt_enhancement.py",
+   "name": "ENHANCEMENT_SKIPPED_REASONS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/prompt_enhancement.py",
+   "name": "_ATTEMPT_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/prompt_segments.py",
+   "name": "DECLARED_KIND_KEYS",
+   "class": "protocol-bound",
+   "entries": 16,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/prompt_segments.py",
+   "name": "_SEPARATED_CATEGORIES",
+   "class": "safety-bound",
+   "entries": 4,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/prompt_segments.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/provider_windows.py",
+   "name": "PLANNER_MEMBER_PROVIDERS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/provider_windows.py",
+   "name": "LEGACY_UNMETERED_PLANNER_MEMBERS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/provider_windows.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/qualification_settings.py",
+   "name": "Transpose",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/qwen21_artifacts.py",
+   "name": "_OFFICIAL_FILES",
+   "class": "artifact-bound",
+   "entries": 1,
+   "reason": "artifact-interface"
+  },
+  {
+   "file": "src/image_correction/qwen21_artifacts.py",
+   "name": "_COMPONENT_FILES",
+   "class": "artifact-bound",
+   "entries": 1,
+   "reason": "artifact-interface"
+  },
+  {
+   "file": "src/image_correction/qwen21_editor.py",
+   "name": "_REQUIRED_CALL_PARAMETERS",
+   "class": "artifact-bound",
+   "entries": 5,
+   "reason": "artifact-interface"
+  },
+  {
+   "file": "src/image_correction/qwen21_editor.py",
+   "name": "_FINITE_STAGE_CODES",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/qwen21_qualification.py",
+   "name": "_BASE_CASE_IDS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/qwen_client.py",
+   "name": "_KNOWN_SCHEMA_LOCATION_PARTS",
+   "class": "protocol-bound",
+   "entries": 22,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/qwen_client.py",
+   "name": "_SCHEMA_REPAIR_ENVELOPE_SCHEMA",
+   "class": "protocol-bound",
+   "entries": 22,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/qwen_embedding_artifacts.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/qwen_embedding_backend.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/qwen_reranker_artifacts.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/qwen_reranker_backend.py",
+   "name": "(_YES_TOKEN, _YES_ID)",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/qwen_reranker_backend.py",
+   "name": "(_NO_TOKEN, _NO_ID)",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/qwen_reranker_backend.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/qwen_smoke.py",
+   "name": "_WindowsProcessMemoryCounters._fields_",
+   "class": "protocol-bound",
+   "entries": 10,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/reader_judges.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/reference_generation.py",
+   "name": "_REFERENCE_TEXT_FIELDS",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/reference_generation.py",
+   "name": "_FILENAME_SUFFIX",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/reference_image_channel.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/reference_judge_providers.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/reference_pipeline.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/reference_prompt_compiler.py",
+   "name": "_ROLE_PHRASES",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/reference_prompt_compiler.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/reference_retrieval.py",
+   "name": "_LEXICAL_COLUMN_NAMES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/references.py",
+   "name": "STANDARD_PROHIBITED_TRANSFERS",
+   "class": "protocol-bound",
+   "entries": 9,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/region_replan.py",
+   "name": "AttemptOutcome",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/reply_failure_evidence.py",
+   "name": "REFERENCE_SCHEMA_FIELDS",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/reply_failure_evidence.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/requirement_ledger.py",
+   "name": "PlannerCaptureLabel",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/requirement_ledger.py",
+   "name": "OrderCheckOutcome",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/requirement_ledger.py",
+   "name": "CountBasisName",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/requirement_ledger.py",
+   "name": "CountUnitName",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/requirement_ledger.py",
+   "name": "FieldStatusName",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/requirement_ledger.py",
+   "name": "SegmentShapeName",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/requirement_ledger.py",
+   "name": "PolarityName",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/requirement_ledger.py",
+   "name": "RelationTypeName",
+   "class": "protocol-bound",
+   "entries": 8,
+   "reason": "The closed wire enum of the planner's relation_type: the model chooses a value; no word of any language maps to it in source (G7b)."
+  },
+  {
+   "file": "src/image_correction/requirement_ledger.py",
+   "name": "_BINDING_MESSAGES",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/requirement_ledger.py",
+   "name": "_CARRIER_ROLES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/requirement_planner.py",
+   "name": "PLANNER_ILLUSTRATIONS",
+   "class": "protocol-bound",
+   "entries": 28,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/reranker.py",
+   "name": "RERANKER_REMOVED_KEYS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/reranker.py",
+   "name": "RerankerAttention",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/reranker.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/resource_admission.py",
+   "name": "HostServiceKind",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/resource_admission.py",
+   "name": "IdleResidency",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/resource_settings.py",
+   "name": "ResourceDevice",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/resource_settings.py",
+   "name": "ResourceShare",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/resource_settings.py",
+   "name": "ResourceCap",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/resource_settings.py",
+   "name": "ResourceUnload",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/resource_settings.py",
+   "name": "ResourceReleaseProof",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/resources.py",
+   "name": "PRECISION_ENTRYPOINTS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/result_gate.py",
+   "name": "OptionalCheckMode",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/reviewed_authorizations.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/reviewed_ledger.py",
+   "name": "_REFUSED_CATEGORIES",
+   "class": "safety-bound",
+   "entries": 5,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/reviewed_ledger.py",
+   "name": "_JSON_SIMPLE_ESCAPES",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/reviewed_ledger.py",
+   "name": "_XML_NAMED",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/reviewed_placement.py",
+   "name": "_SHORT_ESCAPES",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/reviewed_plan_lineage.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/rights_classes.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/round_agreement.py",
+   "name": "_DECIDING",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/route_a_context.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/route_a_credential_shape.py",
+   "name": "_GAP_CATEGORIES",
+   "class": "safety-bound",
+   "entries": 8,
+   "reason": "Unicode category, script-name or credential-identity invariant, stated as categories."
+  },
+  {
+   "file": "src/image_correction/route_a_credential_shape.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/route_a_evidence.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/route_a_provider.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/route_a_reply_capture.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/route_a_reply_failure.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/safe_artifact_io.py",
+   "name": "_NO_CLOBBER_PUBLISHERS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/safe_artifact_io.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/sam3_artifacts.py",
+   "name": "_SAM3_TRANSFORMERS_FILES",
+   "class": "artifact-bound",
+   "entries": 1,
+   "reason": "artifact-interface"
+  },
+  {
+   "file": "src/image_correction/sam_count_dump.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/sam_count_dump_records.py",
+   "name": "VariantKind",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/sam_count_dump_records.py",
+   "name": "VARIANT_KINDS",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/sam_count_dump_records.py",
+   "name": "FooterStatus",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/sam_count_route.py",
+   "name": "SamCountStatus",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/sam_count_route.py",
+   "name": "CLEAN_SAM_COUNTS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/sam_count_route.py",
+   "name": "CONCEPT_SCHEMA",
+   "class": "protocol-bound",
+   "entries": 12,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/sam_count_route.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/sam_count_sweep.py",
+   "name": "CountStatus",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/sam_count_sweep.py",
+   "name": "Reading",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/sam_count_sweep.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/sam_count_sweep_profile.py",
+   "name": "VariantKind",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/sam_count_sweep_profile.py",
+   "name": "OverlapMetric",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/sam_count_sweep_profile.py",
+   "name": "SelectionMetric",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/sam_count_sweep_profile.py",
+   "name": "DUMP_DIRECTORIES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/sam_count_sweep_profile.py",
+   "name": "INPUT_DIRECTORIES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/sam_count_sweep_profile.py",
+   "name": "RUNTIME_PROFILE_DIRECTORIES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/secrets.py",
+   "name": "_DACL_ACE_TYPES",
+   "class": "safety-bound",
+   "entries": 7,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/secrets.py",
+   "name": "_CURRENT_IDENTITY_ALIASES",
+   "class": "safety-bound",
+   "entries": 5,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/service_boundary.py",
+   "name": "_UNAUTHORIZED_BODY",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/service_boundary.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/service_cold_start.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/service_demand.py",
+   "name": "DemandService",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/service_dispatch.py",
+   "name": "RetryClass",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/service_dispatch.py",
+   "name": "AttemptOutcome",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/service_dispatch.py",
+   "name": "RetryDecision",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/service_dispatch.py",
+   "name": "DispatchPolicy",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/service_drain.py",
+   "name": "DrainState",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/service_drain.py",
+   "name": "DrainTrigger",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/service_drain.py",
+   "name": "_SIGNAL_TRIGGERS",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/service_drain.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/service_signal_front.py",
+   "name": "_STATE_REASON",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/service_signal_front.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 9,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/service_signals.py",
+   "name": "ServiceState",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/service_signals.py",
+   "name": "CapacityUnit",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/service_signals.py",
+   "name": "StoreInterface",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/sqlite_driver.py",
+   "name": "SqliteDriverName",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/test_ui/app.py",
+   "name": "_SAFE_METHODS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/test_ui/app.py",
+   "name": "_SAME_SITE",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/test_ui/app.py",
+   "name": "_JSON_KEYS",
+   "class": "protocol-bound",
+   "entries": 8,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/test_ui/ids.py",
+   "name": "_RESERVED_STEMS",
+   "class": "safety-bound",
+   "entries": 6,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/test_ui/labels.py",
+   "name": "_VERDICTS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/test_ui/labels.py",
+   "name": "_CRITERION_VALUES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/test_ui/paid_gate.py",
+   "name": "WindowReader",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/test_ui/runs.py",
+   "name": "_EXTENSIONS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/test_ui/settings.py",
+   "name": "FLOWS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/text_carriers.py",
+   "name": "Polarity",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/text_carriers.py",
+   "name": "CarrierRole",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/text_check.py",
+   "name": "TEXT_CHECK_MODES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/text_check.py",
+   "name": "TextCheckMode",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/text_check.py",
+   "name": "TextStatus",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/text_check.py",
+   "name": "ExpectationKind",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/text_expectations.py",
+   "name": "Provenance",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/text_expectations.py",
+   "name": "PlanStatus",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/text_expectations.py",
+   "name": "PlannerState",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/user_mask.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/user_supplied_references.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/variant_selection.py",
+   "name": "VariantReason",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/variant_selection.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/vast_flow_profile.py",
+   "name": "TRANSFER_PREFIXES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_flow_profile.py",
+   "name": "RENTAL_RUN_DIRECTORIES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_flow_profile.py",
+   "name": "STAGE_STATES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_flow_profile.py",
+   "name": "DOCUMENT_KINDS",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_host.py",
+   "name": "STEP_PHASES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_host.py",
+   "name": "STEP_OUTCOMES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_host.py",
+   "name": "IMAGE_FIELD_NAMES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_host.py",
+   "name": "PROBE_COLOURS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_host.py",
+   "name": "SGLANG_PERFORMANCE_MODES",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_host.py",
+   "name": "WEIGHTS_FORMATS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_host.py",
+   "name": "VARIANT_RUNTIMES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_host.py",
+   "name": "VARIANT_VERDICTS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_host.py",
+   "name": "_VARIANT_KEYS",
+   "class": "protocol-bound",
+   "entries": 9,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/vast_host.py",
+   "name": "_HOP_BY_HOP_HEADERS",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_host.py",
+   "name": "_PROXY_METHODS",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_host.py",
+   "name": "FOREIGN_ENV_PREFIXES",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_host.py",
+   "name": "SCRUB_ROOTS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_remote.py",
+   "name": "GENERATION_MODES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_remote.py",
+   "name": "STEP_KINDS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_remote.py",
+   "name": "SERVICE_STEP_KINDS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_remote.py",
+   "name": "POOLS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_remote.py",
+   "name": "ENDPOINT_KINDS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_remote.py",
+   "name": "WEIGHTS_FORMATS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_remote.py",
+   "name": "_ALLOWED_OPTION_VALUES",
+   "class": "protocol-bound",
+   "entries": 20,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/vast_remote.py",
+   "name": "_NULL_KNOWN_HOSTS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_remote_session.py",
+   "name": "OUTCOMES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_remote_session.py",
+   "name": "_DROPPED_ENV_PREFIXES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_remote_session.py",
+   "name": "_FIELD_SLUG",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/verification_contracts.py",
+   "name": "_PROVIDER_LINEAGES",
+   "class": "artifact-bound",
+   "entries": 22,
+   "reason": "Identity of an approved artifact, distribution or API; not user language."
+  },
+  {
+   "file": "src/image_correction/verification_contracts.py",
+   "name": "VerificationIndependenceScope",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/verification_contracts.py",
+   "name": "VerificationCheckKind",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/verifier_attestation.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/verifier_switch.py",
+   "name": "HumanLabel",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/verifier_switch.py",
+   "name": "_HUMAN_LABELS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/vlm_arm.py",
+   "name": "_HAIKU_ARM_PROVIDERS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_arm.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/vlm_backend.py",
+   "name": "AttachedKind",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_backend.py",
+   "name": "KIND_PROTOCOLS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_backend.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 15,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/vlm_diagnostic.py",
+   "name": "_FORWARDED_SCHEMA_KEYWORDS",
+   "class": "protocol-bound",
+   "entries": 12,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/vlm_diagnostic.py",
+   "name": "_LOCAL_ONLY_SCHEMA_KEYWORDS",
+   "class": "protocol-bound",
+   "entries": 10,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/vlm_diagnostic.py",
+   "name": "_SAFETY_FINISH_REASONS",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_diagnostic.py",
+   "name": "_NUMERIC_TYPES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_diagnostic.py",
+   "name": "_JSON_TYPES",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_diagnostic.py",
+   "name": "_CASE_IMAGE_DIRECTORIES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_diagnostic.py",
+   "name": "PlannedStatus",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_evidence.py",
+   "name": "EvidenceWriteFailurePolicy",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_evidence.py",
+   "name": "EVIDENCE_WRITE_FAILURE_POLICIES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_gateway.py",
+   "name": "_ENVELOPE_FIELDS",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_gateway.py",
+   "name": "_MESSAGE_ROLES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_gateway.py",
+   "name": "_FLOAT_SAMPLER_RANGES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_gateway.py",
+   "name": "_INTEGER_SAMPLER_RANGES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_gateway.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/vlm_identity.py",
+   "name": "VlmWeightFormat",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_identity.py",
+   "name": "VlmWeightQuantization",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_identity.py",
+   "name": "RUNTIME_WEIGHT_FORMAT",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_identity.py",
+   "name": "WEIGHT_FORMAT_BITS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_identity.py",
+   "name": "QWEN35_2B_SAFETENSORS_FILES",
+   "class": "artifact-bound",
+   "entries": 1,
+   "reason": "artifact-interface"
+  },
+  {
+   "file": "src/image_correction/vlm_identity.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/vlm_prompts.py",
+   "name": "GENERATION_ENHANCER_PROMPT_IDS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_prompts.py",
+   "name": "VlmPromptRenderer._APPROVED_FILES",
+   "class": "artifact-bound",
+   "entries": 1,
+   "reason": "artifact-interface"
+  },
+  {
+   "file": "src/image_correction/vlm_provider_ids.py",
+   "name": "LEGACY_PROVIDER_ALIASES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_provider_ids.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/vlm_providers.py",
+   "name": "_REPLY_CODE_OF_CLIENT_CODE",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_providers.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 11,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/vlm_runtime.py",
+   "name": "VlmRuntime",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_runtime.py",
+   "name": "VlmStageRole",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_runtime.py",
+   "name": "VLM_RUNTIMES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_runtime.py",
+   "name": "VLM_STAGE_ROLES",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_runtime.py",
+   "name": "SUPPORTED_RUNTIME_PINS",
+   "class": "artifact-bound",
+   "entries": 2,
+   "reason": "artifact-interface"
+  },
+  {
+   "file": "src/image_correction/vlm_runtime.py",
+   "name": "RUNTIME_ADAPTERS",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_selection.py",
+   "name": "VlmRole",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_selection.py",
+   "name": "STAGE_TO_ROLE",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_selection.py",
+   "name": "EnhancementMode",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_served_identity.py",
+   "name": "DeploymentMode",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_served_identity.py",
+   "name": "_UNCLEAN_CATEGORIES",
+   "class": "safety-bound",
+   "entries": 5,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/vlm_served_identity.py",
+   "name": "RUNTIME_SERVED_PROOFS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vlm_served_identity.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/window_refusal.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/windows_acl_adapter.py",
+   "name": "_WRITTEN_DACL_FLAGS",
+   "class": "safety-bound",
+   "entries": 2,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/windows_acl_adapter.py",
+   "name": "_KINDS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/windows_acl_adapter.py",
+   "name": "_SIGNATURES",
+   "class": "artifact-bound",
+   "entries": 34,
+   "reason": "Identity of an approved artifact, distribution or API; not user language."
+  },
+  {
+   "file": "src/image_correction/windows_acl_adapter.py",
+   "name": "_SidAndAttributes._fields_",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/windows_acl_adapter.py",
+   "name": "_ByHandleFileInformation._fields_",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/wp8_contracts.py",
+   "name": "_WINDOWS_RESERVED",
+   "class": "safety-bound",
+   "entries": 6,
+   "reason": "security-parser"
+  },
+  {
+   "file": "src/image_correction/wp8_contracts.py",
+   "name": "_STATE_OUTCOMES",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_contracts.py",
+   "name": "_REASON_OUTCOMES",
+   "class": "protocol-bound",
+   "entries": 9,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/wp8_contracts.py",
+   "name": "TERMINAL_STATES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_contracts.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 45,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/wp8_evaluation.py",
+   "name": "_NEXT_STAGES",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_evaluation.py",
+   "name": "ScoreRole",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_evaluation.py",
+   "name": "_SCORED_ROLES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_evaluation.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 12,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/wp8_grounding.py",
+   "name": "ANCHOR_RELATIONS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_grounding.py",
+   "name": "PlacementRelation",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_grounding.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 10,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/wp8_live.py",
+   "name": "_EXTENSIONS",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_live.py",
+   "name": "_REVIEW_ENVELOPE",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_live.py",
+   "name": "LIVE_PHASES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_live.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/wp8_live_io.py",
+   "name": "TELEMETRY_PHASES",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_live_io.py",
+   "name": "_RECEIPT_KEYS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_live_io.py",
+   "name": "_RECEIPT_OPTIONAL_VALUES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_live_io.py",
+   "name": "_RECEIPT_OPTIONAL_OBJECTS",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_live_io.py",
+   "name": "_CLARIFICATION_INTERPRETATIONS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_live_io.py",
+   "name": "_DELIVERABLE_KEYS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_live_io.py",
+   "name": "_DELIVERABLE_KINDS",
+   "class": "protocol-bound",
+   "entries": 1,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_live_io.py",
+   "name": "_WORKER_KEYS",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_live_io.py",
+   "name": "OperatorKind",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_live_io.py",
+   "name": "_OPERATOR_KEYS",
+   "class": "protocol-bound",
+   "entries": 8,
+   "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
+  },
+  {
+   "file": "src/image_correction/wp8_live_io.py",
+   "name": "_OPERATOR_STATUS",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_live_io.py",
+   "name": "_OPERATOR_FAILURE",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_live_io.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 13,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/wp8_live_process.py",
+   "name": "_OPERATOR_ARGUMENTS",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_live_process.py",
+   "name": "_SYSTEM_ENVIRONMENT",
+   "class": "protocol-bound",
+   "entries": 5,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_live_process.py",
+   "name": "_FIXED_ENVIRONMENT",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_live_process.py",
+   "name": "_CACHE_DIRECTORIES",
+   "class": "artifact-bound",
+   "entries": 16,
+   "reason": "Identity of an approved artifact, distribution or API; not user language."
+  },
+  {
+   "file": "src/image_correction/wp8_live_process.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 7,
+   "reason": "exports"
+  },
+  {
+   "file": "src/image_correction/wp8_live_runtime.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 18,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/wp8_report.py",
+   "name": "_IMAGE_FORMATS",
+   "class": "protocol-bound",
+   "entries": 6,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_report.py",
+   "name": "_ROLES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_report.py",
+   "name": "_STAGES",
+   "class": "protocol-bound",
+   "entries": 3,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_report.py",
+   "name": "_WORK_GATES",
+   "class": "protocol-bound",
+   "entries": 2,
+   "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/wp8_report.py",
+   "name": "_OUTCOME_CLASS",
+   "class": "protocol-bound",
+   "entries": 11,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/wp8_report.py",
+   "name": "_VERDICT_CLASS",
+   "class": "protocol-bound",
+   "entries": 8,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/wp8_report.py",
+   "name": "_STAT_LABELS",
+   "class": "protocol-bound",
+   "entries": 13,
+   "reason": "Export list or display label; no user-language matching."
+  },
+  {
+   "file": "src/image_correction/wp8_report.py",
+   "name": "__all__",
+   "class": "protocol-bound",
+   "entries": 4,
+   "reason": "exports"
+  }
+ ],
+ "data_files": [],
+ "reasons": {
+  "wire-vocabulary": "Wire/schema field names, enum values, implemented adapter/capability identifiers or parser tokens; the model/profile selects values and the table never interprets user-language words.",
+  "exports": "Python public exports, slots, native structure field names or fixed diagnostic/display labels; these describe the program interface and carry no user-language decision.",
+  "unicode-property": "Generated Unicode database properties/aliases or Unicode category identifiers. Full pinned database coverage, not a handwritten language/script selection.",
+  "artifact-interface": "Names, parameter spellings, tokenizer/processor formats or immutable revisions of the implemented pinned artifact interface; no fallback selects an artifact.",
+  "rights-wire": "Exact supported Creative Commons licence identifiers and licensetpl HTML/text grammar, or HTML/schema attributes. This is a closed metadata parser: unknown rights/template content is refused; it is not a vocabulary for user prompts.",
+  "cpu-fixture": "Labelled synthetic probe/scenario/fixture identities or response alternatives used by an offline experiment; no result is live evidence.",
+  "security-parser": "Unicode invisible/control categories, native reserved names, protected paths or authentication/protocol markers; only malformed or unaccountable representations are refused."
+ }
+}

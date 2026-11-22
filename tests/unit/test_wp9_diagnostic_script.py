@@ -54,27 +54,29 @@ FOX_PROMPT = "red fox, exactly two tails, no hat"
 LEDGER = ".tmp/gemini-diagnostic-call-ledger.sqlite3"
 
 
-def test_original_natural_language_prompt_requires_review_for_uncovered_connectives() -> None:
+@pytest.mark.parametrize("coverage_complete", [False, True])
+def test_natural_language_coverage_is_decided_by_explicit_model_fields(coverage_complete) -> None:
     original = build_prompt_envelope(
         prompt_id="original_prompt",
         role=PromptRole.ORIGINAL,
         raw_content=ORIGINAL_FOX_PROMPT,
         declared_format=PromptFormat.NATURAL_LANGUAGE,
     )
+    payload = json.loads(valid_payload())
+    payload["coverage_complete"] = coverage_complete
     ledger = ledger_from_planner_payload(
         edit_instruction=False,
         original=original,
         enhanced=None,
-        payload=RequirementPlannerPayload.model_validate(json.loads(valid_payload())),
+        payload=RequirementPlannerPayload.model_validate(payload),
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-test",
         attempts=(),
-        max_atomic_excerpt_units=4,
-        min_blocking_uncovered_run_units=1,
-        max_uncovered_unit_fraction=0.34,
+        order_verdicts=None,
     )
-    assert ledger.status.value == "complete"
-    assert ledger.coverage_verdict.value == "needs_review"
+    assert ledger.model_coverage_complete is coverage_complete
+    assert ledger.coverage_verdict.value == ("trusted" if coverage_complete else "needs_review")
+    assert (ledger.status.value == "complete") is coverage_complete
 
 
 def load_script() -> ModuleType:
@@ -403,6 +405,7 @@ def test_live_run_refuses_label_mismatch_reused_label_and_spent_ledger(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     for index in range(CAP - 2):
         asyncio.run(ledger.reserve(GeminiCallRole.DIAGNOSTIC, f"earlier-{index}"))
@@ -422,6 +425,10 @@ def answer_for(schema: dict[str, Any]) -> str:
         change_kinds = {"entity": "object_add", "count": "count"}
         for item in reply["requirements"]:
             item["change_kind"] = change_kinds.get(item["kind"], "attribute")
+        # Explicit target IDs of this authored fox fixture, not inferred from its prose.
+        reply["requirements"][2]["depends_on"] = [0]
+        reply["requirements"][3]["depends_on"] = [0]
+        reply["non_visual"] = []  # The abbreviated diagnostic fixture has no separate glue spans.
         return json.dumps(reply)
     reply: dict[str, Any] = {}
     for key, item in properties.items():
@@ -1064,6 +1071,7 @@ def test_unspent_calls_are_counted_from_this_run_after_a_canary(
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
+        busy_timeout_ms=5_000,
     )
     asyncio.run(canary.reserve(GeminiCallRole.DIAGNOSTIC, "vlm-diagnostic:canary:fox:planner"))
     mock = MockGemini(respond)

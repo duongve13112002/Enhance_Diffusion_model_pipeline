@@ -20,6 +20,7 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction import merged_vlm_edit
+from image_correction.auto_reference_evidence import AutoReferenceEvidence
 from image_correction.correction_gate import (
     CorrectionReviewBundle,
     PreEditorOutcome,
@@ -43,16 +44,17 @@ from image_correction.merged_vlm_edit import (
     REWRITE_IMAGE_INDEX,
     REWRITE_TEXT_UNSAFE,
     EditRewriteBinding,
+    MergedEditPlan,
     MergedEditPlanner,
     apply_rewrite_fit,
     withdraw_rewrite,
 )
+from image_correction.merged_vlm_service import MergedStep
 from image_correction.prompts import PromptFormat
 from tests.unit.merged_vlm_service_doubles import (
     FAST,
     LEAK_SPAN,
     TARGET,
-    ConceptSourceDouble,
     TransportDouble,
     fast_planning,
     oracle,
@@ -77,11 +79,36 @@ def gate_for(
     candidate_check: Any = "structured_only",
 ) -> tuple[RequirementAuditCoordinator, ScriptedAuditor]:
     auditor = ScriptedAuditor(mode=mode)
-    step = MergedEditPlanner(
+
+    class CataloguePlannerDouble(MergedEditPlanner):
+        """Labelled explicit catalogue contract fixture, never production raw-prompt lookup."""
+
+        async def plan(self, planning):
+            outcome = await self.service.run(
+                MergedStep(
+                    mode="edit",
+                    job_id=planning.request_id,
+                    original=planning.original_prompt,
+                    enhanced=planning.enhanced_prompt,
+                    source_image=planning.source_image,
+                    concepts=concepts,
+                    target=TARGET,
+                    allow_cloud=planning.allow_cloud,
+                    escalation_job_id=planning.escalation_job_id,
+                    edit_instruction=planning.edit_instruction,
+                )
+            )
+            return MergedEditPlan(
+                planning=outcome.planning,
+                outcome=outcome,
+                concepts=concepts,
+                concepts_unbound=False,
+            )
+
+    step = CataloguePlannerDouble(
         service=service_for(
             transport, planning=fast_planning(), candidate_check=candidate_check, **FAST
         ),
-        concepts=ConceptSourceDouble(concepts),
         target=TARGET,
         leak_min_span_bytes=span,
         candidate_check=candidate_check,
@@ -192,12 +219,31 @@ def test_a_rewrite_beside_automatic_reference_evidence_is_refused_by_the_integri
     monkeypatch.setattr(
         correction_gate, "_validate_auto_reference_binding", lambda *_a: bundle.audit_plan_sha256
     )
-    with_auto = bundle.model_copy(update={"auto_references": object()})
+    evidence = AutoReferenceEvidence(
+        schema_version="auto-reference-evidence-v1",
+        trigger="on_vlm_mismatch",
+        ledger_sha256=bundle.ledger_sha256,
+        destination="local",
+        keywords=(),
+        excluded=(),
+        audit_calls=0,
+        cap_reasons=(),
+    )
+    with_auto = bundle.model_copy(update={"auto_references": evidence})
     without_rewrite = with_auto.model_copy(update={"edit_rewrite": None})
 
     _validate_bundle_integrity(without_rewrite)
     with pytest.raises(ValueError, match="edit rewrite does not match the bundle"):
         _validate_bundle_integrity(with_auto)
+
+
+@pytest.mark.parametrize("invalid", [object(), {"model_text_reading": None}])
+def test_bundle_schema_refuses_untyped_or_incomplete_automatic_evidence(tmp_path, invalid):
+    bundle = run_gate(tmp_path, ORIGINAL).review_bundle
+    assert bundle is not None
+    payload = bundle.model_dump(mode="python") | {"auto_references": invalid}
+    with pytest.raises(ValidationError, match="auto_references"):
+        CorrectionReviewBundle.model_validate(payload)
 
 
 @pytest.mark.parametrize(
@@ -258,7 +304,7 @@ def test_an_admitted_rewrite_on_an_outcome_without_a_bundle_stays_admitted(
         ("entity:cat {{REWRITE}}", REWRITE_TEXT_UNSAFE),
         ("entity:cat }}", REWRITE_TEXT_UNSAFE),
         ("entity:cat in image 2", REWRITE_IMAGE_INDEX),
-        ("entity:cat as in picture 1", REWRITE_IMAGE_INDEX),
+        ("entity:cat as in Picture 1", REWRITE_IMAGE_INDEX),
     ],
 )
 def test_edit_rewrite_refuses_zero_width_bidi_tag_and_image_index_tokens(
@@ -273,6 +319,30 @@ def test_edit_rewrite_refuses_zero_width_bidi_tag_and_image_index_tokens(
     bundle = outcome.review_bundle
     assert bundle is not None and bundle.edit_rewrite is None
     assert reply not in outcome.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "stated",
+    [
+        [{"index": 1, "quote": "entity"}],
+        [{"index": 2, "quote": "cat"}],
+        [{"index": 7, "quote": "không có trong văn bản"}],
+    ],
+)
+def test_a_rewrite_whose_reply_states_an_image_number_is_refused_in_any_wording(
+    tmp_path: Path, stated: list[dict[str, object]]
+) -> None:
+    # The reply equals the original, so only the model's own statement can refuse it; the quote
+    # is not judged here (a stated reference refuses like a tag does, in any language).
+    script = oracle({"cat_c": "wanted"}, prompt=ORIGINAL, image_references=stated)
+    gate, _ = gate_for(TransportDouble(default=script))
+
+    outcome = asyncio.run(gate.run(_invocation(tmp_path, ORIGINAL, PromptFormat.TAGS)))
+
+    evidence = outcome.merged_edit_rewrite
+    assert evidence is not None and evidence.status == NOT_ADMITTED
+    assert evidence.reason == REWRITE_IMAGE_INDEX
+    assert outcome.review_bundle is not None and outcome.review_bundle.edit_rewrite is None
 
 
 def test_a_tag_block_reply_never_becomes_a_prompt_at_all(tmp_path: Path) -> None:
@@ -411,7 +481,6 @@ def test_the_planner_refuses_an_invalid_leak_span(span: Any) -> None:
     with pytest.raises(ValueError):
         MergedEditPlanner(
             service=service_for(transport, planning=fast_planning(), **FAST),
-            concepts=ConceptSourceDouble(()),
             target=TARGET,
             leak_min_span_bytes=span,
             candidate_check="structured_only",
@@ -507,13 +576,8 @@ def test_an_automatic_reference_route_drops_the_rewrite(
         lambda *_a, **_k: (True, "preservation_proven"),
     )
     harness = _gate_stage(tmp_path, raw=0.9)
-    source = ConceptSourceDouble(
-        (CAT,), edit_binding=lambda ledger: {"cat_c": (ledger.requirements[0].id,)}
-    )
-    transport = TransportDouble(default=oracle({"cat_c": "wanted"}))
-    gate, _step, _src = merged_gate(
-        StageAuditor(mode="edit"), transport, source=source, stage=harness.stage
-    )
+    transport = TransportDouble(default=oracle({}))
+    gate, _step, _src = merged_gate(StageAuditor(mode="edit"), transport, stage=harness.stage)
 
     outcome = asyncio.run(gate.run(stage_invocation(tmp_path)))
 

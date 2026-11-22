@@ -46,7 +46,6 @@ from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import ROOT, DummySecretLoader, FakeClient, FakeFactory, paths
 from tests.unit.merged_vlm_service_doubles import (
     TARGET,
-    ConceptSourceDouble,
     TransportDouble,
     oracle,
 )
@@ -61,6 +60,12 @@ VERIFIER_OVERLAY = ROOT / "configs/overlays/claude-haiku-primary-verifier.exampl
 ROUTE_A_OVERLAY = ROOT / "configs/overlays/route-a-generation.example.yaml"
 MEASUREMENT_OVERLAY = ROOT / "configs/overlays/route-a-measurement.example.yaml"
 PLANNER_AB_OVERLAY = ROOT / "configs/overlays/planner-effort-ab.example.yaml"
+FOLD_CHECK_OVERLAY = ROOT / "configs/overlays/haiku-planner-fold-check.example.yaml"
+LMF_OVERLAYS = (
+    ROOT / "configs/overlays/haiku-planner-lmf1.example.yaml",
+    ROOT / "configs/overlays/haiku-planner-lmf2.example.yaml",
+    ROOT / "configs/overlays/haiku-planner-lmf3.example.yaml",
+)
 CONCEPTS_OVERLAY = ROOT / "configs/overlays/merged-concepts.example.yaml"
 MANIFEST = ROOT / "configs/evaluation/haiku-arm-jobs.example.json"
 ARM_ROLE = "merged_vlm_primary"
@@ -80,10 +85,6 @@ NULL_ARM = dict.fromkeys(
 def overlaid(name: str = "dev") -> dict[str, Any]:
     base = yaml.safe_load((ROOT / f"configs/{name}.yaml").read_text(encoding="utf-8"))
     base = merged(base, yaml.safe_load(CONCEPTS_OVERLAY.read_text(encoding="utf-8")))
-    if name == "linux-h200":
-        # The concepts overlay carries the 8 GB retrieval deadline; the H200 profile's planning
-        # deadline is tighter, so its operator applies the H200 value (as for the M4 overlay).
-        base["merged_vlm"]["concepts"]["retrieval_seconds"] = 20.0
     return merged(base, yaml.safe_load(OVERLAY.read_text(encoding="utf-8")))
 
 
@@ -289,9 +290,10 @@ def test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off() -> N
             }
             assert block["escalation"]["primary_vlm_arm"]["authorizing_decision"] == "451"
             continue
-        if path == PLANNER_AB_OVERLAY:
-            # The planner effort A/B overlay (decision 540) keeps the whole escalation block off
-            # and names no role or window.
+        if path in {PLANNER_AB_OVERLAY, FOLD_CHECK_OVERLAY, *LMF_OVERLAYS}:
+            # The planner effort A/B overlay (decision 540), the fold-check Haiku-planner overlay
+            # (decision 570) and the LMF experiment overlays (decision 563) keep the whole
+            # escalation block off and name no role or window.
             assert block["escalation"] == {"enabled": False}
             continue
         assert block["escalation"]["roles"][ARM_ROLE] == {"enabled": False}, path.name
@@ -628,7 +630,6 @@ def test_the_arm_needs_the_cloud_policy() -> None:
 def test_the_arm_needs_the_merged_step_on() -> None:
     raw = overlaid()
     raw["merged_vlm"]["mode"] = "off"
-    raw["merged_vlm"]["concepts"] = None
 
     with pytest.raises(ValidationError):
         RuntimeSettings.model_validate(raw)
@@ -743,7 +744,6 @@ def compose(root: Path, raw: dict[str, Any], *, manifest: bytes | None = None) -
         resolved,
         qwen_client_context=_unused_qwen_context,
         qwen_planner_client_context=_unused_async_qwen_context,
-        merged_concept_source=ConceptSourceDouble(),
         merged_target=TARGET,
         merged_transport=TransportDouble(default=oracle({})),
         claude_client_factory=factory,

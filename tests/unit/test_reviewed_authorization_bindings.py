@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import fields, make_dataclass, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from test_reference_pipeline import _bundle
@@ -20,11 +22,13 @@ from test_support_assembly import (
 )
 
 from image_correction.audit_plan import AuditPlanValidationContext
+from image_correction.config import load_runtime_settings
 from image_correction.correction_jobs import CorrectionArtifactKind
 from image_correction.correction_pipeline import SupportStatus
 from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.editor_contracts import ReferenceSupport
 from image_correction.evaluation_replay import PlannerEvidenceSource, ReviewedPlanProvenance
+from image_correction.model_text_contract import StoreTransferSetupError
 from image_correction.reference_bundles import FrozenReferenceBundle, _digest
 from image_correction.references import BindingDecision, ReferenceBinding
 from image_correction.reviewed_authorizations import (
@@ -41,6 +45,9 @@ from image_correction.support_assembly import (
 )
 from image_correction.visual_composition import ReviewedVisualContext
 from tests.registry_authority_fixtures import review_bundle
+from tests.support.store_transfer import judge_reader_resolved_test_only
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def _bind(store, authorization, raw):
@@ -356,7 +363,7 @@ def test_approved_region_sets_must_equal_reviewed_plan(kind):
         registry.resolve_authority(authorization)
 
 
-def _reference_probe():
+def _reference_probe(*, real_profile=False):
     support = _request(
         reference=True, capabilities=_capabilities(references=ReferenceSupport.MULTIPLE)
     )
@@ -413,7 +420,61 @@ def _reference_probe():
             "bundle_sha256": draft.canonical_sha256,
         }
     )
-    return _stored_review_probe(support, frozen_references=frozen)
+    # The frozen binding carries a labelled-reader stamp; the runtime must expect that reader.
+    # ``real_profile`` keeps the committed dev.yaml (reader off), which must refuse the stamp.
+    resolved = (
+        load_runtime_settings("configs/dev.yaml", ROOT)
+        if real_profile
+        else judge_reader_resolved_test_only()
+    )
+    return _stored_review_probe(support, frozen_references=frozen, resolved=resolved)
+
+
+def test_the_committed_profile_refuses_the_labelled_reader_stamp():
+    # Decision 638 X01 reader fix: the unchanged profile keeps the store-reader gate closed.
+    # With a resolved profile the registry already binds the review bundle, so it refuses there.
+    # Fix round 1 (lmf-rev-2): the setup error surfaces under its named STORE_TRANSFER_STALE text.
+    with pytest.raises(
+        ReviewedAuthorizationError,
+        match=r"^store transfer reader policy is stale: explicit re-stamp required$",
+    ) as error:
+        _reference_probe(real_profile=True)
+    cause = error.value.__cause__
+    assert isinstance(cause, StoreTransferSetupError)
+    assert str(cause) == "store_transfer_reader_policy_stale: explicit re-stamp required"
+
+
+@pytest.mark.parametrize(
+    "site",
+    ["_validate_support_evidence", "_bind_stored_request", "_stored_review_binding_uncached"],
+)
+def test_a_store_transfer_setup_error_at_each_binding_site_is_the_named_stale_refusal(
+    site, monkeypatch
+):
+    # lmf-rev-2 P3: the three call sites of ``bind_schema_06_request`` map the setup error to the
+    # named ``STORE_TRANSFER_STALE``, never to a generic binding message. The labelled double raises
+    # only for the caller named in ``site`` (the frame name), so each case proves its own site.
+    from image_correction import reviewed_authorizations as module
+
+    original = module.bind_schema_06_request
+    hits: list[str] = []
+
+    def raising(*args, **kwargs):
+        caller = sys._getframe(1).f_code.co_name
+        if caller == site:
+            hits.append(caller)
+            raise StoreTransferSetupError("store_transfer_reader_policy_stale: test-only")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(module, "bind_schema_06_request", raising)
+
+    with pytest.raises(ReviewedAuthorizationError) as error:
+        _store, registry, authorization, _raw = _reference_probe()
+        registry.resolve_authority(authorization)
+
+    assert hits == [site]
+    assert str(error.value) == module.STORE_TRANSFER_STALE
+    assert isinstance(error.value.__cause__, StoreTransferSetupError)
 
 
 _REFERENCE_FIELDS = {
@@ -432,6 +493,7 @@ _REFERENCE_FIELDS = {
     "allowed_transfers": frozenset({"background"}),
     "prohibited_transfers": frozenset(),
     "retrieval_scores": {"score": 0.5},
+    "store_transfer_proof": None,
 }
 
 
@@ -797,6 +859,8 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         "expected_sam_provenance",
         "max_image_pixels",
         "sam_timeout_seconds",
+        # Caller-supplied SAM budget, like the timeout; never a durable approval claim.
+        "sam_max_candidates",
         "editor_seed",
         "deadline_monotonic",
         "frozen_support_preview",
@@ -845,6 +909,12 @@ def test_cross_artifact_inventory_covers_every_support_evidence_and_reference_fi
         # empty) and read by F4 only for the automatic reviewer of the same job and source
         # (tests/unit/test_relative_count_method.py).
         "count_sources",
+        # T-LANG-MODEL-FIRST G2d: the ledger's checked count readings and planner language tags,
+        # bound by one digest; the codec omits all three while empty so legacy bytes stay
+        # (tests/unit/test_count_reading_carrier.py, test_count_reading_edit_path.py).
+        "count_readings",
+        "count_languages",
+        "count_readings_sha256",
     }
     assert set(ReferenceBinding.model_fields) == set(_REFERENCE_FIELDS)
     assert set(ReviewedVisualContext.model_fields) == {

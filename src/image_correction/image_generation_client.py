@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import threading
 from pathlib import Path
 from typing import Any, Literal, Self
 from urllib.parse import urlsplit
@@ -326,6 +327,7 @@ class AsyncImageGenerationClient:
         """
         self._validate_before_admission(prompt, enhanced_prompt, fields)
         deadline = asyncio.get_running_loop().time() + self._settings.request_timeout_seconds
+        cancellation = threading.Event()
         async with self._condition:
             if self._closed:
                 raise GenerationError("client_closed", 503)
@@ -335,16 +337,38 @@ class AsyncImageGenerationClient:
             self._idle.clear()
         try:
             async with asyncio.timeout_at(deadline):
-                return await self._generate_admitted(
-                    prompt,
-                    enhanced_prompt=enhanced_prompt,
-                    original_ledger=original_ledger,
-                    generator_prompt_budget=generator_prompt_budget,
-                    original_prompt_format=original_prompt_format,
-                    escalation_job_id=escalation_job_id,
-                    deadline=deadline,
-                    **fields,
+                from contextlib import nullcontext
+
+                from .model_text_reader import bound_model_text_job, model_text_session_bound
+                from .reader_judges import READER_REQUEST_ALLOW_CLOUD
+
+                loop = asyncio.get_running_loop()
+                scope = (
+                    nullcontext()
+                    if model_text_session_bound()
+                    else bound_model_text_job(
+                        request_id=escalation_job_id or uuid4().hex,
+                        request_sha256=hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+                        allow_cloud=READER_REQUEST_ALLOW_CLOUD.get() is True,
+                        cancelled=cancellation.is_set,
+                        remaining_seconds=lambda: deadline - loop.time(),
+                        replay=False,
+                    )
                 )
+                with scope:
+                    return await self._generate_admitted(
+                        prompt,
+                        enhanced_prompt=enhanced_prompt,
+                        original_ledger=original_ledger,
+                        generator_prompt_budget=generator_prompt_budget,
+                        original_prompt_format=original_prompt_format,
+                        escalation_job_id=escalation_job_id,
+                        deadline=deadline,
+                        **fields,
+                    )
+        except asyncio.CancelledError:
+            cancellation.set()
+            raise
         except TimeoutError:
             raise GenerationError("deadline_exceeded", 504) from None
         finally:

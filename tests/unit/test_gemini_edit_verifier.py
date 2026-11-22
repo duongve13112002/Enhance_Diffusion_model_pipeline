@@ -81,6 +81,8 @@ def gemini_settings(**changes: Any) -> VisualVerifierSettings:
         "protocol": "observation_first_v1",
         "timeout_seconds": 60.0,
         "max_images": 2,
+        "max_response_bytes": 262_144,
+        "max_prompt_bytes": 262_144,
     }
     return VisualVerifierSettings(**{**values, **changes})
 
@@ -336,6 +338,9 @@ async def test_a_spent_usd_credit_is_refused_before_anything_is_sent(project_tmp
             verifier_model_id=MODEL,
             protocol="observation_first_v1",
             timeout_seconds=60.0,
+            max_response_bytes=1048576,
+            max_prompt_bytes=294912,
+            max_images=66,
         ),
     ],
     ids=["other-model", "other-evidence-source"],
