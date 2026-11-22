@@ -341,6 +341,9 @@ KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS = 4_096
 # Protocol-bound: the JSON envelope of one ``messages`` image request (model, role,
 # part type, data-URI header, encoding and dimensions) around its base64 payload.
 EMBEDDING_IMAGE_REQUEST_ENVELOPE_BYTES = 4_096
+# Protocol-bound: a decoded embedding image is held as RGB (``EmbeddingImage.pixels``), so the
+# pixels of one batch cost this many bytes each against the engine's RAM budget.
+EMBEDDING_DECODED_BYTES_PER_PIXEL = 3
 WORKER_BATCH_ENVELOPE_OVERHEAD_BYTES = 1_024
 WORKER_RESPONSE_ENVELOPE_OVERHEAD_BYTES = 1_024
 WORKER_RESPONSE_BYTES_PER_QUERY = 512
@@ -5652,6 +5655,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
                 label="managed embedding",
             )
             self._validate_family(managed=True)
+            self._validate_image_decode_budget(self.resources)
             return self
         from image_correction.qwen_client import validate_base_url
 
@@ -5673,6 +5677,23 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
             raise ValueError("embedding capability evidence SHA-256 is invalid")
         self._validate_family(managed=False)
         return self
+
+    def _validate_image_decode_budget(self, resources: ResourceSettings) -> None:
+        """Bound the pixels of one decoded batch by the engine's own RAM budget.
+
+        The pixel bound has no source ceiling (decision 457); the engine reads the image header
+        before any decode, so a pixel bound the host cannot hold must be refused at load.
+        """
+
+        if "image" not in self.modalities:
+            return
+        assert self.max_image_pixels is not None
+        decoded = EMBEDDING_DECODED_BYTES_PER_PIXEL * self.max_image_pixels * self.max_batch_inputs
+        if decoded > resources.ram_budget_bytes:
+            raise ValueError(
+                "embedding max_image_pixels: one decoded batch of max_batch_inputs images "
+                "exceeds resources.ram_budget_bytes"
+            )
 
     def _validate_family(self, *, managed: bool) -> None:
         validate_embedding_family_contract(
@@ -6800,6 +6821,14 @@ class KnowledgeSettings(FrozenConfigModel):
             raise ValueError("the image channel needs an external embed-serve with server prompts")
         if not self.auto_bundle.enabled:
             raise ValueError("the image channel feeds the automatic bundle; enable auto_bundle")
+        # The channel decodes only indexed assets, so its bounds sit inside the import limits
+        # (decision 457: no source ceiling; the profile's own limits are the bound).
+        limits = self.import_limits
+        channel = self.image_channel
+        if channel.max_image_bytes > limits.max_asset_bytes:
+            raise ValueError("image channel max_image_bytes exceeds the knowledge asset limit")
+        if channel.max_image_pixels > limits.max_image_pixels:
+            raise ValueError("image channel max_image_pixels exceeds the knowledge image limit")
 
     def _validate_embedding_retries(self) -> None:
         """Every SDK attempt gets the full embedding timeout, so (1 + n) of them must fit.

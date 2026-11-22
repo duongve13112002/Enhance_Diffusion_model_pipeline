@@ -196,12 +196,38 @@ def test_a_non_default_value_is_stored(key: str) -> None:
     assert (list(stored) if isinstance(stored, tuple) else stored) == OVERRIDES[key]
 
 
-@pytest.mark.parametrize("key", ["max_image_bytes", "max_image_pixels"])
-def test_the_image_bounds_have_no_source_ceiling(key: str) -> None:
-    # Decision 457: the bounds are deployment values; no source constant clamps them.
-    changed = KnowledgeImageChannelSettings.model_validate({**_block(), key: 2**40})
+@pytest.mark.parametrize(
+    ("key", "limit", "message"),
+    [
+        ("max_image_bytes", "max_asset_bytes", "exceeds the knowledge asset limit"),
+        ("max_image_pixels", "max_image_pixels", "exceeds the knowledge image limit"),
+    ],
+)
+def test_the_image_bounds_follow_the_import_limits_not_a_source_ceiling(
+    key: str, limit: str, message: str
+) -> None:
+    # Decision 457: no source constant clamps the bound; the profile's import limit does.
+    payload = _payload()
+    payload["knowledge"]["import_limits"][limit] = 2**40
+    payload["knowledge"]["image_channel"][key] = 2**40
+    accepted = RuntimeSettings.model_validate(payload)
+    assert accepted.knowledge is not None and accepted.knowledge.image_channel is not None
+    assert getattr(accepted.knowledge.image_channel, key) == 2**40
 
-    assert getattr(changed, key) == 2**40
+    payload["knowledge"]["image_channel"][key] = 2**40 + 1
+    with pytest.raises(ValueError, match=message):
+        RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("key", "limit"),
+    [("max_image_bytes", "max_asset_bytes"), ("max_image_pixels", "max_image_pixels")],
+)
+def test_the_image_bound_may_equal_the_import_limit(key: str, limit: str) -> None:
+    payload = _payload()
+    payload["knowledge"]["image_channel"][key] = payload["knowledge"]["import_limits"][limit]
+
+    RuntimeSettings.model_validate(payload)
 
 
 @pytest.mark.parametrize("key", sorted(OVERRIDES))

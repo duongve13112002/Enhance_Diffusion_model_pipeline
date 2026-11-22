@@ -452,6 +452,48 @@ def test_request_body_bound_must_carry_one_maximum_size_image(project_root: Path
         RuntimeSettings.model_validate(payload)
 
 
+def test_pixel_bound_must_fit_one_decoded_batch_in_the_ram_budget(project_root: Path) -> None:
+    # Decision 457: no source ceiling; the engine's own RAM budget bounds the decoded batch
+    # (3 bytes per RGB pixel x max_batch_inputs images).
+    payload = _payload(project_root)
+    engine = payload["embedding"]["engine"]
+    budget = engine["resources"]["ram_budget_bytes"]
+    fits = budget // (3 * engine["max_batch_inputs"])
+    engine["max_image_pixels"] = fits
+    accepted = RuntimeSettings.model_validate(payload)
+    assert accepted.embedding is not None
+    assert accepted.embedding.engine.max_image_pixels == fits
+
+    engine["max_image_pixels"] = fits + 1
+    with pytest.raises(ValueError, match=r"exceeds resources\.ram_budget_bytes"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_a_decoded_batch_exactly_filling_the_ram_budget_is_admitted(project_root: Path) -> None:
+    payload = _payload(project_root)
+    engine = payload["embedding"]["engine"]
+    engine["max_image_pixels"] = 2**20
+    exact = 3 * engine["max_batch_inputs"] * 2**20
+    engine["resources"]["ram_budget_bytes"] = exact
+    RuntimeSettings.model_validate(payload)
+
+    engine["resources"]["ram_budget_bytes"] = exact - 1
+    with pytest.raises(ValueError, match=r"exceeds resources\.ram_budget_bytes"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_a_larger_ram_budget_admits_a_larger_pixel_bound(project_root: Path) -> None:
+    payload = _payload(project_root)
+    engine = payload["embedding"]["engine"]
+    engine["resources"]["ram_budget_bytes"] *= 4
+    engine["max_image_pixels"] = 2**28
+    RuntimeSettings.model_validate(payload)
+
+    engine["max_image_pixels"] = 2**40
+    with pytest.raises(ValueError, match=r"exceeds resources\.ram_budget_bytes"):
+        RuntimeSettings.model_validate(payload)
+
+
 @pytest.mark.parametrize(
     ("limit", "value", "message"),
     [

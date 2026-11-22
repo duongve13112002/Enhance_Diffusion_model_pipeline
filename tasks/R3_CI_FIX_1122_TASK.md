@@ -42,3 +42,32 @@ Removes two source ceilings on user values. `knowledge.image_channel.max_image_b
 - `not_run`: `test_codex_hooks.py` (one-argument change, heavy file; the push CI runs it), full suite (decision 651).
 - Observed, not mine: the worktree shows `.secrets/README.md` as deleted (cause unknown; I never opened or touched `.secrets/`); the PM should not commit that deletion.
 - Scratch `.tmp/cifix/` removed.
+
+## Fix round 2 2026-11-22
+
+Findings (Gemini cifix-rev-1): F1 P1 image channel bytes/pixels and standalone embedding pixels had no profile bound (and `_validate_embedding_image_limits` never runs for `openai_embeddings`); F2 P2 upper-bound refusal tests were dropped. Root cause: round 1 removed the only upper bound on two paths without checking each path for a profile-level bound. Finish line: every path bounded by a profile value, refusal tests green, ratchet green, two mutants killed.
+
+### Image byte/pixel bound per path (class sweep)
+
+| Path / field | Bounded by (profile value) | Where | Refusal test |
+|---|---|---|---|
+| `knowledge.embedding.max_image_bytes` (managed, image modality) | `embedding_service.max_request_bytes` and `import_limits.max_asset_bytes` | `_validate_embedding_image_limits` (existing) | `test_request_body_bound_must_carry_one_maximum_size_image`, `test_image_bounds_cannot_exceed_the_knowledge_import_limits` |
+| `knowledge.embedding.max_image_pixels` (managed) | `import_limits.max_image_pixels`; new: decoded batch <= own `resources.ram_budget_bytes` | same + `_validate_image_decode_budget` | same + `test_pixel_bound_must_fit_one_decoded_batch_in_the_ram_budget` |
+| `knowledge.embedding` external (`openai_embeddings`) | no image fields allowed: the family contract refuses the image modality for an external provider, so `_validate_embedding_image_limits` has nothing to check | `validate_embedding_family_contract` | existing family-contract tests |
+| `knowledge.image_channel.max_image_bytes` | `import_limits.max_asset_bytes` (new) | `_validate_image_channel` | `test_the_image_bounds_follow_the_import_limits_not_a_source_ceiling[max_image_bytes]`, equality row |
+| `knowledge.image_channel.max_image_pixels` | `import_limits.max_image_pixels` (new) | same | same `[max_image_pixels]` |
+| `embedding.engine.max_image_bytes` (standalone service) | `embedding.api.max_request_bytes` (base64 + envelope must fit) | `EmbeddingServiceSettings.validate_service` (existing) | `test_request_body_bound_must_carry_one_maximum_size_image` |
+| `embedding.engine.max_image_pixels` (standalone) | `resources.ram_budget_bytes` / (3 x `max_batch_inputs`) (new) | `_validate_image_decode_budget` | `test_pixel_bound_must_fit_one_decoded_batch...`, `test_a_decoded_batch_exactly_filling...`, `test_a_larger_ram_budget_admits...` |
+
+The other image-size fields in `config.py` (vision, editor, SAM, references, verification) are outside this finding's path set: they carry their own cross-checks (for example `images.max_input_image_bytes > local.max_image_bytes`) and round 1 did not touch them; I did not re-audit them here (`not_run`, not claimed clean).
+
+### Configuration impact / audit (changes)
+
+No new key: the pixel bound uses the existing required `resources.ram_budget_bytes`; the channel bounds use the existing required `import_limits`. New source literal `EMBEDDING_DECODED_BYTES_PER_PIXEL = 3`: protocol-bound (decoded `EmbeddingImage.pixels` is RGB). No committed profile changed; every committed profile and the overlay still load (profile tests below). Override tests: `test_a_larger_ram_budget_admits_a_larger_pixel_bound`, the 2**40 accepted row beside raised import limits. Refusal tests: above-limit rows for both paths; missing-key and `0` rows unchanged. The review's suggestion to run `_validate_embedding_image_limits` for every provider is not needed: an external provider cannot declare the image modality.
+
+### Checks
+
+- Changed files: 219 passed (`test_image_channel_config`, `test_embedding_gemma2_config`); `test_le_cap_ratchet`, `_scan`, `test_config_key_effect`, `test_tracked_config_sweep`, embedding resources, in-process VL embedding, qwen3-vl family, b3 service resources, config effect gates, vl_embed_extension: 333 passed (2 workers, one command each). The last edit only made three `match=` strings raw (ruff RUF043); not rerun.
+- Ruff check and format clean on the three changed files; mypy on `config.py`: no issues.
+- Mutants (scratch copy): channel bytes `>` -> `>=` killed; channel pixels check disabled killed; decode budget `>` -> `>=` first SURVIVED (no equality case), killed after adding `test_a_decoded_batch_exactly_filling_the_ram_budget_is_admitted`.
+- Scratch `.tmp/cifix2/` removed.
