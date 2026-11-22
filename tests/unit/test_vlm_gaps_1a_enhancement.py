@@ -54,6 +54,7 @@ from tests.unit.test_gemini_vlm_provider import (
     response,
     write_key,
 )
+from tests.unit.test_generation_enhancement import attachment
 from tests.unit.test_prompt_enhancement_modes import (
     DRIFT_CASES,
     EQUIVALENT,
@@ -62,6 +63,7 @@ from tests.unit.test_prompt_enhancement_modes import (
     LIMITS,
     ORIGINAL,
     GeneratorTokenizerDouble,
+    Harness,
     enhancement_settings,
     reply,
     rewrite,
@@ -658,12 +660,10 @@ def test_a_route_and_a_profile_must_name_the_same_provider(project_tmp: Path) ->
 
 @pytest.mark.asyncio
 async def test_local_enhancement_lineage_digest_unchanged() -> None:
-    from tests.unit import test_prompt_enhancement_modes as modes
-
-    harness = modes.Harness(
+    harness = Harness(
         {
             "prompt_enhancement": [rewrite(EQUIVALENT)],
-            "prompt_enhancement_ledger": [reply(modes.FOX_ITEMS)],
+            "prompt_enhancement_ledger": [reply(FOX_ITEMS)],
         }
     )
     lineage = (await harness.run()).lineage
@@ -734,7 +734,6 @@ async def test_gemini_enhancement_with_references_is_skipped_by_a_named_reason(
 ) -> None:
     from image_correction.config import GenerationEnhancementSettings
     from image_correction.vlm_prompts import GENERATION_ENHANCER_PROMPT_IDS
-    from tests.unit.test_generation_enhancement import attachment
 
     rig = make_rig(project_tmp)
     enhancer = enhancer_for(rig, [response(rewrite(EQUIVALENT))])

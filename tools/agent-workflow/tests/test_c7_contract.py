@@ -121,14 +121,14 @@ def test_admission_invalid_cap_refuses(cap):
 )
 def test_worker_required_setting_override_and_refusal(tmp_path, field, value):
     cw = load("c7_worker", "cli_worker.py")
-    data = json.loads((TOOLS / "worker_profiles.json").read_text())
+    data = json.loads((TOOLS / "worker_profiles.json").read_text(encoding="utf-8"))
     entry = data["helper"]
     entry[field] = value
     path = tmp_path / "profiles.json"
-    path.write_text(json.dumps({"chosen": entry}))
+    path.write_text(json.dumps({"chosen": entry}), encoding="utf-8")
     assert cw.resolve_profile("chosen", path)[field] == value
     del entry[field]
-    path.write_text(json.dumps({"chosen": entry}))
+    path.write_text(json.dumps({"chosen": entry}), encoding="utf-8")
     with pytest.raises(SystemExit, match=field):
         cw.resolve_profile("chosen", path)
 
@@ -143,7 +143,7 @@ def test_hook_deadline_override_reaches_generated_hook(monkeypatch):
 
 @pytest.mark.parametrize("field", ["project_busy_cap", "hook_timeout_seconds", "claude_projects"])
 def test_worker_runtime_required_setting_refuses_missing(field):
-    cfg = json.loads((TOOLS / "guard_config.json").read_text())
+    cfg = json.loads((TOOLS / "guard_config.json").read_text(encoding="utf-8"))
     del cfg["worker_runtime"][field]
     with pytest.raises(gc.ConfigError, match=field):
         gc.validate(cfg)
@@ -165,18 +165,18 @@ def test_worker_runtime_required_setting_refuses_missing(field):
 )
 def test_memory_budget_override_and_missing_invalid_refusal(tmp_path, field):
     memory = load("c7_memory", "memory_hooks_config.py")
-    cfg = json.loads((TOOLS / "memory_hooks.json").read_text())
+    cfg = json.loads((TOOLS / "memory_hooks.json").read_text(encoding="utf-8"))
     cfg[field] = 37
     path = tmp_path / "memory.json"
-    path.write_text(json.dumps(cfg))
+    path.write_text(json.dumps(cfg), encoding="utf-8")
     assert memory.load(path).int_(field) == 37
     for value in (None, True, -1):
         cfg[field] = value
-        path.write_text(json.dumps(cfg))
+        path.write_text(json.dumps(cfg), encoding="utf-8")
         with pytest.raises(memory.NotConfigured):
             memory.load(path).int_(field)
     del cfg[field]
-    path.write_text(json.dumps(cfg))
+    path.write_text(json.dumps(cfg), encoding="utf-8")
     with pytest.raises(memory.NotConfigured):
         memory.load(path).int_(field)
 
@@ -197,7 +197,7 @@ def test_question_config_failure_blocks(monkeypatch, capsys):
 
 def test_exact_nfc_quotation_binding_and_typed_ids(tmp_path):
     qg = load("c7_question", "hooks/question_guard.py")
-    cfg = json.loads((TOOLS / "guard_config.json").read_text())["question_guard"]
+    cfg = json.loads((TOOLS / "guard_config.json").read_text(encoding="utf-8"))["question_guard"]
     cfg.update(
         answered_dir="answered",
         user_evidence_file="authority.json",
@@ -206,13 +206,15 @@ def test_exact_nfc_quotation_binding_and_typed_ids(tmp_path):
     )
     (tmp_path / "answered").mkdir()
     (tmp_path / "answered/old.json").write_text(
-        json.dumps({"status": "answered", "options": ["a sufficiently long option"]})
+        json.dumps({"status": "answered", "options": ["a sufficiently long option"]}),
+        encoding="utf-8",
     )
     (tmp_path / "authority.json").write_text(
-        json.dumps([{"id": "user-1", "quote": "Café reopened", "reopens": ["old"]}])
+        json.dumps([{"id": "user-1", "quote": "Café reopened", "reopens": ["old"]}]),
+        encoding="utf-8",
     )
-    (tmp_path / "decisions.md").write_text("| 631 | exact NFC |")
-    (tmp_path / "rules.md").write_text("S03 | structured |")
+    (tmp_path / "decisions.md").write_text("| 631 | exact NFC |", encoding="utf-8")
+    (tmp_path / "rules.md").write_text("S03 | structured |", encoding="utf-8")
     data = {
         "options": ["a sufficiently long option"],
         "verified": ["observation"],

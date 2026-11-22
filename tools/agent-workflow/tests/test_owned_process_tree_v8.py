@@ -67,7 +67,7 @@ def test_close_failure_is_not_a_successful_finish_on_reentry(tmp_path, monkeypat
         assert tree.pending_for(tmp_path)
         assert tree.PENDING[str(w.controller.receipt)] is w.controller
         if w.controller.receipt.exists():
-            body = json.loads(w.controller.receipt.read_text())
+            body = json.loads(w.controller.receipt.read_text(encoding="utf-8"))
             assert body["state"] == "close-failed" and body["process_exit_verified"] is True
     finally:
         dict.pop(tree.PENDING, str(w.controller.receipt), None)

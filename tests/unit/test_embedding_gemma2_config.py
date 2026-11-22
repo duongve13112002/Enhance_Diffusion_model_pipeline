@@ -346,7 +346,7 @@ def test_gpu_lease_override_selects_the_lease_wrapper(
         ({"allowed_image_media_types": ()}, "require every image bound"),
         ({"max_images_per_input": 2}, "must be 1"),
         ({"max_image_bytes": 0}, "max_image_bytes is outside its supported range"),
-        ({"max_image_pixels": 67_108_865}, "max_image_pixels is outside its supported range"),
+        ({"max_image_pixels": 0}, "max_image_pixels is outside its supported range"),
         ({"allowed_image_media_types": ("image/gif",)}, "unique PNG, JPEG or WebP"),
         ({"allowed_image_media_types": ("image/png", "image/png")}, "unique PNG, JPEG or WebP"),
         ({"modalities": ("text",)}, "require the image modality"),

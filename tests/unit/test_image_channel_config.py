@@ -106,9 +106,9 @@ INVALID: list[tuple[str, Any]] = [
     ("image_max_soft_tokens", 0),
     ("image_max_soft_tokens", True),
     ("max_image_bytes", 0),
-    ("max_image_bytes", 2**40),
+    ("max_image_bytes", True),
     ("max_image_pixels", 0),
-    ("max_image_pixels", 2**40),
+    ("max_image_pixels", -1),
     ("allowed_media_types", []),
     ("allowed_media_types", ["image/gif"]),
     ("allowed_media_types", ["image/png", "image/png"]),
@@ -194,6 +194,14 @@ def test_a_non_default_value_is_stored(key: str) -> None:
 
     stored = getattr(changed, key)
     assert (list(stored) if isinstance(stored, tuple) else stored) == OVERRIDES[key]
+
+
+@pytest.mark.parametrize("key", ["max_image_bytes", "max_image_pixels"])
+def test_the_image_bounds_have_no_source_ceiling(key: str) -> None:
+    # Decision 457: the bounds are deployment values; no source constant clamps them.
+    changed = KnowledgeImageChannelSettings.model_validate({**_block(), key: 2**40})
+
+    assert getattr(changed, key) == 2**40
 
 
 @pytest.mark.parametrize("key", sorted(OVERRIDES))

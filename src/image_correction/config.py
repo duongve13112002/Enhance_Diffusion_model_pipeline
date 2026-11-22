@@ -73,8 +73,6 @@ from .deterministic_composite import (
 from .embedding_families import (
     EMBEDDING_IMAGE_MEDIA_TYPES,
     IMAGE_EMBEDDING_FAMILIES,
-    MAX_EMBEDDING_IMAGE_BYTES,
-    MAX_EMBEDDING_IMAGE_PIXELS,
     validate_embedding_family_contract,
 )
 from .embedding_families import approved_identity as approved_embedding_identity
@@ -6692,8 +6690,8 @@ class KnowledgeImageChannelSettings(FrozenConfigModel):
     # equal the served ``image_max_soft_tokens`` (the run identity does not echo it); it is bound
     # into the index digest, so another value rebuilds the image vectors.
     image_max_soft_tokens: StrictInt = Field(ge=1)
-    max_image_bytes: StrictInt = Field(ge=1, le=MAX_EMBEDDING_IMAGE_BYTES)
-    max_image_pixels: StrictInt = Field(ge=1, le=MAX_EMBEDDING_IMAGE_PIXELS)
+    max_image_bytes: StrictInt = Field(ge=1)
+    max_image_pixels: StrictInt = Field(ge=1)
     allowed_media_types: tuple[str, ...] = Field(min_length=1)
 
     @model_validator(mode="before")

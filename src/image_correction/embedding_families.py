@@ -105,10 +105,6 @@ EMBEDDINGGEMMA2_DOCUMENT_PROMPT_NAMES: Final = ("Document",)
 EMBEDDING_IMAGE_MEDIA_TYPES: Final = frozenset({"image/png", "image/jpeg", "image/webp"})
 # E2 serves one image per input; mixed text and image input is unsupported (PM decision 3).
 EMBEDDINGGEMMA2_MAX_IMAGES_PER_INPUT: Final = 1
-# Bounded parser limits for the configurable image bounds: the largest HTTP request body
-# the embedding service accepts and the largest image the knowledge importer accepts.
-MAX_EMBEDDING_IMAGE_BYTES: Final = 268_435_456
-MAX_EMBEDDING_IMAGE_PIXELS: Final = 67_108_864
 
 QWEN3_PROMPT_TEMPLATE_ID: Final = "qwen3-instruct-envelope-v1"
 EMBEDDINGGEMMA2_PROMPT_TEMPLATE_ID: Final = "embeddinggemma2-prompt-v1"
@@ -275,9 +271,11 @@ def _validate_image_bounds(
         raise ValueError("image_max_soft_tokens must be one of 70, 140, 280, 560 or 1120")
     if max_images_per_input != EMBEDDINGGEMMA2_MAX_IMAGES_PER_INPUT:
         raise ValueError("max_images_per_input must be 1 (mixed or multi-image input)")
-    if not 1 <= max_image_bytes <= MAX_EMBEDDING_IMAGE_BYTES:
+    # The byte and pixel bounds are deployment values; the request-body and knowledge import
+    # limits they must fit in are profile values too (config.py cross-validates them).
+    if max_image_bytes < 1:
         raise ValueError("max_image_bytes is outside its supported range")
-    if not 1 <= max_image_pixels <= MAX_EMBEDDING_IMAGE_PIXELS:
+    if max_image_pixels < 1:
         raise ValueError("max_image_pixels is outside its supported range")
     if len(set(allowed_image_media_types)) != len(allowed_image_media_types) or not set(
         allowed_image_media_types
@@ -586,8 +584,6 @@ __all__ = [
     "EMBEDDINGGEMMA2_REVISION",
     "EMBEDDING_IMAGE_MEDIA_TYPES",
     "IMAGE_EMBEDDING_FAMILIES",
-    "MAX_EMBEDDING_IMAGE_BYTES",
-    "MAX_EMBEDDING_IMAGE_PIXELS",
     "QWEN3_EMBEDDING_FAMILY",
     "QWEN3_EMBEDDING_MODEL_ID",
     "QWEN3_EMBEDDING_REVISION_ID",

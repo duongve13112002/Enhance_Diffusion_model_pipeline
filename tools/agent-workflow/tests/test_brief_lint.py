@@ -105,7 +105,7 @@ def cw(tmp_path, monkeypatch):
     module = load(TOOLS / "cli_worker.py", "worker_lint_contract")
     monkeypatch.setattr(module, "ROOT", tmp_path)
     (tmp_path / "tasks").mkdir()
-    (tmp_path / "tasks/AGENT_BRIEF_FOOTER.md").write_text(FOOTER)
+    (tmp_path / "tasks/AGENT_BRIEF_FOOTER.md").write_text(FOOTER, encoding="utf-8")
     return module
 
 
@@ -118,7 +118,7 @@ def test_launcher_refuses_bad_brief_before_launch(cw):
 def test_waiver_is_explicit_and_logged(cw, tmp_path):
     cw.lint_gate("start", "worker", "bad", "owned approval double")
     path = tmp_path / ".tmp/pm-state/lint-waivers.jsonl"
-    assert json.loads(path.read_text())["reason"] == "owned approval double"
+    assert json.loads(path.read_text(encoding="utf-8"))["reason"] == "owned approval double"
 
 
 def test_crashing_linter_refuses(cw, monkeypatch):
@@ -140,6 +140,6 @@ def test_main_reads_bom_and_reports_missing_fields(tmp_path, capsys):
     path.write_text(brief(), encoding="utf-8-sig")
     footer = REPO / "tasks/AGENT_BRIEF_FOOTER.md"
     assert bl.main(["--brief", "--footer", str(footer), str(path)]) == 0
-    path.write_text("Kind: docs")
+    path.write_text("Kind: docs", encoding="utf-8")
     assert bl.main(["--brief", "--footer", str(footer), str(path)]) == 1
     assert "[git]" in capsys.readouterr().out
