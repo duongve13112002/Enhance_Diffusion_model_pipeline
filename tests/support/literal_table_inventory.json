@@ -608,22 +608,6 @@
       "source_sha256": "ef714527d3f5b97b040c1d5418b684c0de31b0c4c6e6f59b1fbbaf9b1b1b7d42"
     },
     {
-      "key": "image_correction/planner_attribution.py::LedgerAttribution::name-set::claude",
-      "class": "protocol-bound",
-      "action": "keep",
-      "owner": "",
-      "reason": "deciding_scope literal of LedgerAttribution (local, claude, escalation): the stored attribution label of the attempt that decided a ledger; it labels evidence and selects no provider.",
-      "source_sha256": "293efa3edc920c3e4d69ac7bca51a54e22263fd33284268136c23f0ba98909cc"
-    },
-    {
-      "key": "image_correction/planner_attribution.py::attempt_scope::name-set::claude",
-      "class": "protocol-bound",
-      "action": "keep",
-      "owner": "",
-      "reason": "Return type of attempt_scope, which labels a planner attempt escalation, claude or local for the stored attribution record; it is a label and no budget or route is derived from it.",
-      "source_sha256": "293efa3edc920c3e4d69ac7bca51a54e22263fd33284268136c23f0ba98909cc"
-    },
-    {
       "key": "image_correction/planner_failure_capture.py::<module>::name-set::claude",
       "class": "protocol-bound",
       "action": "keep",

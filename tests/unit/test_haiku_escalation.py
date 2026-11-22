@@ -421,8 +421,10 @@ def attempt(
 def test_unknown_reason_code_is_unclassified_never_model() -> None:
     assert classify_ledger_failure_cause("a_code_nobody_planned_for") == "unclassified"
     assert classify_ledger_failure_cause("") == "unclassified"
-    # The only tabled unclassified codes are the two explicit catch-all Qwen/response labels.
+    # The only tabled unclassified codes are the explicit catch-all response labels: the local
+    # Qwen one and the outcome-only response failure of each non-Claude planner provider.
     assert sorted(k for k, v in LEDGER_CAUSE_TABLE.items() if v == "unclassified") == [
+        "gemini_response_failure",
         "local_other_qwen_failure",
         "local_response_failure",
     ]
