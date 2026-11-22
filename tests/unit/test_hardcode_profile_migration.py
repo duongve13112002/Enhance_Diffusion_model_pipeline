@@ -21,7 +21,9 @@ from tests.unit.test_editor_process import FixtureProcess
 from tests.unit.test_vlm_provider_neutral import composition
 
 ROOT = Path(__file__).resolve().parents[2]
-ROWS = json.loads((ROOT / "tests/fixtures/hardcode_profile_identity.json").read_text())
+ROWS = json.loads(
+    (ROOT / "tests/fixtures/hardcode_profile_identity.json").read_text(encoding="utf-8")
+)
 _A1_IDENTITIES = json.loads(
     (ROOT / "tests/fixtures/audit_a1_profile_identity.json").read_text(encoding="utf-8")
 )

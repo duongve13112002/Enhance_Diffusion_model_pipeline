@@ -405,9 +405,16 @@ def test_stage_requires_auto_mode_and_a_positive_source_bound(tmp_path: Path) ->
 # "gate-job" and a source outside runs/, so no audit call can be made.
 
 
-def _gate_stage(tmp_path: Path, *, trigger: str = "on_vlm_mismatch", raw: float = 0.9) -> Harness:
-    invocation = _gate_invocation(tmp_path)
-    ledger = _served_ledger(invocation.planning.original_prompt)
+def _gate_stage(
+    tmp_path: Path,
+    *,
+    trigger: str = "on_vlm_mismatch",
+    raw: float = 0.9,
+    ledger: RequirementLedger | None = None,
+) -> Harness:
+    if ledger is None:
+        invocation = _gate_invocation(tmp_path)
+        ledger = _served_ledger(invocation.planning.original_prompt)
     harness = Harness.__new__(Harness)
     requirement = ledger.requirements[0].id
     harness.built = build_bundle(

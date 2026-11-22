@@ -53,7 +53,13 @@ from wp12_tls_material import (
     write_owned,
 )
 
-from image_correction.config import RuntimeSettings, load_runtime_settings, resolve_runtime_settings
+from image_correction.config import (
+    EDIT_EVIDENCE_PROJECTION_CONTEXT,
+    LocalEditorSettings,
+    RuntimeSettings,
+    load_runtime_settings,
+    resolve_runtime_settings,
+)
 from image_correction.editor_service import editor_service_config_from_settings
 from image_correction.gpu_lease import slot_gpu_leases_from_settings
 from image_correction.images_edit_qualification import (
@@ -75,6 +81,7 @@ from image_correction.images_edit_served_evidence import (
     tls_report_schema_version,
     validate_served_report,
 )
+from image_correction.json_depth import MAX_STORED_JSON_DEPTH, validate_json_bounded
 from image_correction.openai_images_editor import OpenAIImagesEditCapabilityEvidence
 from image_correction.paths import ProjectPaths
 from image_correction.service_boundary import load_inbound_security, wrap_inbound_app
@@ -1281,6 +1288,7 @@ _MANAGED_ONLY_FIELDS = [
     "enable_model_cpu_offload",
     "enable_vae_tiling",
     "enable_vae_slicing",
+    "worker_memory_poll_seconds",
     "worker_shutdown_seconds",
     "worker_kill_seconds",
     "worker_startup_timeout_seconds",
@@ -1349,8 +1357,15 @@ def test_rehashed_listener_tampering_is_refused_through_composition(
         budgets.update({gpu: int(value) + (1 << 30) for gpu, value in budgets.items()})
         expected = "listener budget differs from the evidence"
     elif tamper == "external_listener":
-        # A strictly valid external listener, so only the managed_local check refuses it.
-        report["listener"] = _as_external_listener(listener)
+        external = _as_external_listener(listener)
+        validated = validate_json_bounded(
+            LocalEditorSettings,
+            json.dumps(external),
+            max_depth=MAX_STORED_JSON_DEPTH,
+            context=EDIT_EVIDENCE_PROJECTION_CONTEXT,
+        )
+        assert validated.deployment_mode == "external"
+        report["listener"] = external
         expected = "not a managed listener"
     else:
         listener["deployment_mode"] = "external"

@@ -30,9 +30,12 @@ from image_correction.evaluation_cases import load_evaluation_suite
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
     LOCAL_PLANNER_PROVIDER_ID,
+    CoverageVerdict,
+    LedgerStatus,
     PlannerAttemptEvidence,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
+    RequirementLedger,
     build_structured_requirement_ledger,
 )
 from image_correction.wp8_contracts import (
@@ -119,6 +122,7 @@ from image_correction.wp8_evaluation import (
     write_review_request,
     write_unit_plan,
 )
+from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import copy_tracked_tree
 
@@ -442,7 +446,7 @@ def plan_unit(
     ):
         # Explicit labelled trusted-ledger/audit-failure input, rather than a
         # success-shaped source offer based on an empty evidence object.
-        ledger = build_structured_requirement_ledger(
+        ledger = annotated_model_ledger(
             build_prompt_envelope(
                 prompt_id=f"{unit.job_id}-original",
                 role=PromptRole.ORIGINAL,
@@ -450,6 +454,9 @@ def plan_unit(
                 declared_format=PromptFormat.TAGS,
             ),
         )
+        restored = RequirementLedger.model_validate_json(ledger.model_dump_json())
+        assert restored.status is LedgerStatus.COMPLETE
+        assert restored.coverage_verdict is CoverageVerdict.TRUSTED
         evidence_bytes = (
             PreEditorOutcome(
                 request_id=unit.job_id,
@@ -1813,7 +1820,7 @@ def test_fork_expectation_advertises_only_proven_ledger_failure(wp8_root: Path, 
     original = build_prompt_envelope(
         prompt_id=f"{unit.job_id}-original",
         role=PromptRole.ORIGINAL,
-        raw_content="red cup",
+        raw_content="cup" if proof.endswith("terminal") else "red cup",
         declared_format=PromptFormat.NATURAL_LANGUAGE,
     )
     ledger = build_structured_requirement_ledger(original)
@@ -1872,7 +1879,10 @@ def test_fork_expectation_advertises_only_proven_ledger_failure(wp8_root: Path, 
             payload=RequirementPlannerPayload.model_validate(
                 {
                     "contract_version": "3",
-                    "requirements": [{"segment": 0, "kind": "entity", "excerpt": "cup"}],
+                    "coverage_complete": True,
+                    "requirements": [
+                        {"segment": 0, "kind": "entity", "excerpt": "cup", "atomic": True}
+                    ],
                 }
             ),
             extraction_method=ExtractionMethod.LOCAL,
@@ -1880,6 +1890,12 @@ def test_fork_expectation_advertises_only_proven_ledger_failure(wp8_root: Path, 
             attempts=attempts,
             order_verdicts=None,
         )
+        # This branch has a successful extraction whose coverage still needs independent review.
+        ledger = RequirementLedger.model_validate(
+            ledger.model_dump(mode="python") | {"coverage_verdict": CoverageVerdict.NEEDS_REVIEW}
+        )
+        assert ledger.status is LedgerStatus.COMPLETE
+        assert ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
     ledger = type(ledger).model_validate(
         {
             **ledger.model_dump(mode="python"),
