@@ -836,8 +836,10 @@ async def test_a_refused_planner_reply_records_the_fixed_schema_codes(tmp_path: 
     assert error.schema_classification.codes == ("binding_target_kind",)
     assert IDENTITY_TEXT_BOUND not in repr(error.schema_classification)
     assert ledger.counts()["successful"] == 1
-    # A binding refusal is not a field presence or bound: no text is kept for a repair.
-    assert error.refused_content is None
+    # ``34faa508`` (``planner_schema_diagnostics.py``: every deterministic binding rule, here
+    # ``binding_target_kind``, is repairable): the reply is kept for the one repair (decision 580),
+    # which is validated by the same payload model and held to the first reply.
+    assert error.refused_content == IDENTITY_TEXT_BOUND
 
 
 FIELD_REFUSED_TEXT = json.dumps(

@@ -175,29 +175,68 @@ def test_a_cross_checked_reading_decides_how_many_to_add(
 @pytest.mark.parametrize(
     ("text", "target", "form", "value", "span"),
     [
-        ("thêm 3 cái cốc", "cốc", "delta", 2, "3 cái cốc"),
-        ("أضف ٣ أكواب", "أكواب", "delta", 4, "٣ أكواب"),
-        ("桌上要有三个杯子", "杯子", "total", 2, "三个杯子"),
         ("thêm 3 cái cốc", "cốc", "delta", 3, "4 cái cốc"),
-        ("thêm 3 cái cốc", "cốc", "unquantified", 3, "3 cái cốc"),
         ("thêm 3 cái cốc", "cốc", "delta", 3, "3 cái cốc nữa"),
-        ("add ③ mugs", "mugs", "delta", 3, "③ mugs"),
-        ("add 2 or 3 mugs", "mugs", "delta", 2, "2 or 3 mugs"),
-        # F1: a digit-free span never establishes a delta or total count.
-        ("thêm ba cái cốc", "cốc", "delta", 3, "ba cái cốc"),
-        ("füge zwei Tassen hinzu", "tassen", "total", 2, "zwei Tassen"),
-        ("add three mugs", "mugs", "delta", 3, "three mugs"),
-        # F2: a span never starts or ends inside a numeral token.
-        ("add 12 mugs", "mugs", "delta", 2, "2 mugs"),
-        ("再加十一个杯子", "杯子", "delta", 1, "一个杯子"),
-        ("أضف ١٣ أكواب", "أكواب", "delta", 3, "٣ أكواب"),
     ],
 )
 def test_an_unsupported_reading_is_count_unestablished(
     text: str, target: str, form: str, value: int, span: str
 ) -> None:
+    # The quote is not an exact NFC substring of the prompt: still refused (decision 631).
     reply = reading_reply(form, value, span, target=target, new=value)
     assert decide(text, target, reply) is PlacementCode.COUNT_UNESTABLISHED
+
+
+@pytest.mark.parametrize(
+    ("text", "target", "form", "value", "span"),
+    [
+        ("thêm 3 cái cốc", "cốc", "delta", 2, "3 cái cốc"),
+        ("أضف ٣ أكواب", "أكواب", "delta", 4, "٣ أكواب"),
+        ("桌上要有三个杯子", "杯子", "total", 2, "三个杯子"),
+        ("add 2 or 3 mugs", "mugs", "delta", 2, "2 or 3 mugs"),
+        ("add 12 mugs", "mugs", "delta", 2, "2 mugs"),
+        ("再加十一个杯子", "杯子", "delta", 1, "一个杯子"),
+        ("أضف ١٣ أكواب", "أكواب", "delta", 3, "٣ أكواب"),
+    ],
+)
+def test_a_value_that_differs_from_the_numeral_in_its_quote_is_the_models_reading(
+    text: str, target: str, form: str, value: int, span: str
+) -> None:
+    # Accepted risk under decision 630: the value is the model's reading; no rule-based numeral
+    # parse. ``cbebd5be`` retired the F1/F2 rules (a digit or number word in the quote, a quote
+    # starting inside a numeral token), so ``reading_supported`` checks only the structure and the
+    # exact NFC quote. The job then ends at the box-count check (a wrong number of boxes is
+    # COUNT_INCONSISTENT) and at the result verification; a reading the model cannot make ends
+    # unverified or in review.
+    right = reading_reply(form, value, span, target=target, new=value)
+    assert decide(text, target, right) is None
+    wrong = reading_reply(form, value, span, target=target, new=value + 1)
+    assert decide(text, target, wrong) is PlacementCode.COUNT_INCONSISTENT
+
+
+# ``cbebd5be`` / decisions 630-631 retired the F1/F2 numeral rules: ``reading_supported`` checks
+# the structure and that the quote is an exact NFC substring of the prompt, and does not read the
+# numeral or number word in it. The count is the model's reading; these quotes agree with the
+# stated value, so the structural check accepts them. The job then ends at the box-count check
+# below (a wrong number of boxes is COUNT_INCONSISTENT), the verifier and, when the model cannot
+# read the prompt, unverified/review (decision 630).
+@pytest.mark.parametrize(
+    ("text", "target", "form", "value", "span"),
+    [
+        ("thêm 3 cái cốc", "cốc", "unquantified", 3, "3 cái cốc"),
+        ("add ③ mugs", "mugs", "delta", 3, "③ mugs"),
+        ("thêm ba cái cốc", "cốc", "delta", 3, "ba cái cốc"),
+        ("füge zwei Tassen hinzu", "tassen", "total", 2, "zwei Tassen"),
+        ("add three mugs", "mugs", "delta", 3, "three mugs"),
+    ],
+)
+def test_a_consistent_reading_with_an_exact_quote_is_structurally_accepted(
+    text: str, target: str, form: str, value: int, span: str
+) -> None:
+    right = reading_reply(form, value, span, target=target, new=value)
+    assert decide(text, target, right) is None
+    wrong = reading_reply(form, value, span, target=target, new=value + 1)
+    assert decide(text, target, wrong) is PlacementCode.COUNT_INCONSISTENT
 
 
 def test_without_the_original_prompt_no_reading_is_trusted() -> None:
@@ -300,9 +339,14 @@ def test_the_human_path_reads_the_same_reply_and_never_chunks_or_batches() -> No
 
 # Pre-mortem class "identity/binding": the reading binder only refuses; it never invents an
 # owner, a relation or an anchor the requirement text does not carry.
-def test_reading_binder_refuses_a_target_the_requirement_does_not_name() -> None:
+def test_reading_binder_binds_the_models_target_label_without_text_overlap() -> None:
+    # ``cbebd5be`` / decisions 630-631 (``observation_audit.py:1846``): the group is the model's
+    # proposal by exact NFC label, never a match against prompt prose, so a label the requirement
+    # text does not contain still binds. A wrong label ends at the placement reply and the
+    # requirement verification, not at a text-overlap rule.
     _, _, plan = plan_for([("entity", "thêm ba con mèo")], "chó")
-    assert not plan.groups and plan.failures[0] is PlacementCode.TARGET_UNBOUND
+    (group,) = plan.groups
+    assert group.target == "chó" and group.indices == (0,) and not plan.failures
     _, _, plan = plan_for([("entity", "thêm ba con mèo")], "mèo\u0000")
     assert not plan.groups and plan.failures[0] is PlacementCode.TARGET_UNBOUND
 
@@ -315,11 +359,16 @@ def test_reading_binder_refuses_a_target_the_requirement_does_not_name() -> None
         ([("entity", "add two dogs"), ("negative", "no dogs")], "dogs"),
     ],
 )
-def test_reading_binder_refuses_a_target_that_a_negation_names(
+def test_reading_binder_hands_every_negation_to_the_model_as_forbidden(
     items: list[tuple[str, str]], target: str
 ) -> None:
+    # ``cbebd5be`` / decisions 630-631: the binder no longer matches the target against a
+    # negative's text. Every negative requirement travels as forbidden context, the model reports
+    # a conflict (``forbidden_conflict``, refused as CONFLICTS_WITH_NEGATION at
+    # ``observation_audit.py:2640``) and the negative is verified on the result.
     _, _, plan = plan_for(items, target)
-    assert not plan.groups and plan.failures[0] is PlacementCode.CONFLICTS_WITH_NEGATION
+    (group,) = plan.groups
+    assert group.forbidden_indices == (1,) and not plan.failures
 
 
 @pytest.mark.parametrize(
@@ -350,12 +399,15 @@ def test_a_relation_that_cannot_be_bound_refuses_with_its_reason() -> None:
     # The model said none of the closed values fits.
     _, _, plan = plan_for(items, "cốc", add=(0,), relations={1: ("other", 0)}, prompt=prompt)
     assert plan.failures == {0: PlacementCode.RELATION_UNSUPPORTED}
-    # The target as the relation's anchor is refused, never re-read as its subject.
+    # The target as the relation's anchor is refused, never re-read as its subject. The group
+    # holds the requirements the model proposed (``cbebd5be``: no text-overlap pull-in), so the
+    # anchor is refused when the proposal itself carries the anchor's requirement.
     english = [("entity", "the table"), ("relation", "a cup on the table")]
     _, _, plan = plan_for(
-        english, "table", add=(0,), relations={1: ("on", 0)}, prompt="a cup on the table"
+        english, "table", add=(0, 1), relations={1: ("on", 0)}, prompt="a cup on the table"
     )
-    assert plan.failures == {0: PlacementCode.RELATION_UNESTABLISHED}
+    assert not plan.groups
+    assert set(plan.failures.values()) == {PlacementCode.RELATION_UNESTABLISHED}
 
 
 def test_both_paths_bind_text_in_any_language() -> None:
@@ -393,13 +445,10 @@ def test_a_reading_group_adds_exactly_the_derived_count_property(
     code = validate_placement(ledger, group, reply, READING, original_prompt=prompt).code
     reading = CountReading(form, value, "mugs please")
     expected = objects_to_add(reading, visible)
-    # F1: the digit-free span supports only unquantified and ordinal readings.
-    assert reading_supported(reading, prompt) is (
-        form in {CountForm.UNQUANTIFIED, CountForm.ORDINAL}
-    )
-    if not reading_supported(reading, prompt):
-        assert code is PlacementCode.COUNT_UNESTABLISHED
-    elif expected.outcome == "add" and expected.count == new:
+    # ``cbebd5be`` / decision 630: the structural check accepts any form whose quote is an exact
+    # NFC substring of the prompt; the count comes from the model reading, the box count decides.
+    assert reading_supported(reading, prompt)
+    if expected.outcome == "add" and expected.count == new:
         assert code is None
     elif expected.outcome == "nothing":
         assert code is PlacementCode.NOTHING_TO_ADD
@@ -453,11 +502,12 @@ def test_automatic_selection_takes_the_count_from_the_reading() -> None:
     assert _derive_reason(fx, stored_reading(fx, "unquantified", 2, "a hat")) == (
         REASON_COUNT_MISMATCH
     )
-    # F1: a digit-free span never establishes a total or a delta.
+    # ``cbebd5be`` / decision 630: the quote "a hat" is an exact substring, so a total or a
+    # delta of 1 is taken from the model reading; the stored box count still has to agree
+    # (the mismatch row above), and a quote the prompt does not hold is still refused (below).
     for form in ("total", "delta"):
-        assert _derive_reason(fx, stored_reading(fx, form, 1, "a hat")) == (
-            REASON_COUNT_UNESTABLISHED
-        )
+        derived = _derive(fx, stored_reading(fx, form, 1, "a hat"), AUTOMATIC)
+        assert derived.expected_count == 1 and len(derived.boxes) == 1
     assert _derive_reason(fx, stored_reading(fx, "delta", 1, "two hats")) == (
         REASON_COUNT_UNESTABLISHED
     )

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -192,8 +193,10 @@ def _mock(**changes: Any) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("row", "message"),
     [
-        (_mock(keyword="Pho Bo"), "same folded keyword"),
-        (_mock(keyword="PHỞ  BÒ"), "same folded keyword"),
+        # Decision 631 (``eba0ce82``): the key is exact NFC plus collapsed spaces, so only a
+        # canonically equivalent spelling collides; case and accents no longer fold together.
+        (_mock(keyword=unicodedata.normalize("NFD", "Phở bò")), "same folded keyword"),
+        (_mock(keyword=unicodedata.normalize("NFD", "Phở  bò")), "same folded keyword"),
         (_mock(concept_id="pho_bo"), "used twice"),
         (_mock(neighbour_of="missing"), "unknown concept"),
         (_mock(synthetic_test_data=False), "synthetic_test_data true"),
@@ -206,6 +209,16 @@ def test_base_validation_refuses(project_tmp: Path, row: dict[str, Any], message
     real = load_real_concepts(make_real(project_tmp), **LIMITS)
     with pytest.raises(StoreError, match=message):
         validate_base([row], real)
+
+
+@pytest.mark.parametrize("keyword", ["Pho Bo", "PHỞ  BÒ", "pho bo"])
+def test_a_case_or_accent_variant_is_a_different_keyword_under_exact_nfc(
+    project_tmp: Path, keyword: str
+) -> None:
+    # Decision 631: no case or accent folding manufactures a collision (``trigram_fold``).
+    real = load_real_concepts(make_real(project_tmp), **LIMITS)
+    concepts = validate_base([_mock(keyword=keyword)], real)
+    assert {concept.concept_id for concept in concepts} >= {"pho_bo", "red_bicycle"}
 
 
 def test_bound_file_refuses_a_changed_digest(project_tmp: Path) -> None:
@@ -274,7 +287,10 @@ def test_queries_round_trip_and_duplicate_groups(project_tmp: Path) -> None:
     concepts = _known(project_tmp)
     out = project_tmp / "gemini" / "queries"
     write_jsonl(out / "positives_real.jsonl", [query_row("q1", "Phở bò", gold=("pho_bo",))])
-    write_jsonl(out / "positives_mock.jsonl", [query_row("q2", "pho  BO", gold=("pho_bo",))])
+    write_jsonl(
+        out / "positives_mock.jsonl",
+        [query_row("q2", unicodedata.normalize("NFD", "Phở  bò"), gold=("pho_bo",))],
+    )
     for name in ("multi_concept.jsonl", "negation.jsonl"):
         write_jsonl(out / name, [])
     write_jsonl(out / "negatives.jsonl", [query_row("q3", "a cat", slice_name="negatives")])

@@ -189,7 +189,7 @@ def test_non_default_knowledge_overrides_reach_runtime(project_root: Path) -> No
         # No source ceiling (decision 315): the transport boundary is the only upper bound.
         ("api", "public_max_payload_bytes", 10**18),
         ("api", "public_request_timeout_ms", 120_001),
-        ("api", "public_page_size", 101),
+        ("api", "public_page_size", 0),
         ("api", "public_retrieval_default_limit", 21),
         ("api", "record_scan_limit", 10_001),
     ],
@@ -209,6 +209,21 @@ def test_knowledge_profile_rejects_unsafe_or_sequential_values(
 
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize("page_size", [101, 1_000])
+def test_the_public_page_size_has_no_source_ceiling(project_root: Path, page_size: int) -> None:
+    # Decisions 315/628, ``cd343b60`` (removed ``_MAX_PAGE_SIZE``, the former refusal at 101): the
+    # page size is a deployment choice; only the floor of 1 and the relation to the record scan
+    # limit are refused (the 0 row above; the scan limit holds its own configured value).
+    payload = _payload(project_root)
+    knowledge = payload["knowledge"]
+    assert isinstance(knowledge, dict)
+    api = knowledge["api"]
+    assert isinstance(api, dict)
+    api["public_page_size"] = page_size
+    parsed = RuntimeSettings.model_validate(payload).knowledge
+    assert parsed is not None and parsed.api.public_page_size == page_size
 
 
 @pytest.mark.parametrize("tokens", [32_769, 10**6])

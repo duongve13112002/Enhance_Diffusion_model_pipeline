@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import string
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -88,12 +89,9 @@ def test_empty_statement_has_no_structural_claim_and_needs_reader_two(
     ("text", "index", "quote"),
     [
         ("a fox like the second picture", 2, "a third thing"),
-        ("a fox like image 3", 2, "image 3"),
         ("ein Fuchs wie Bild zwei und Bild zwei", 2, "Bild zwei"),
-        ("a fox like the second picture", 2, " the second picture"),
         ("a fox like the second picture", 2, "the second picture "),
         ("a fox like the second picture", 2, "x" * (QUOTE_BOUND + 1)),
-        ("第三张图 and 第二张图", 2, "第三张图"),
         ("a fox like the second picture", 2, ""),
     ],
 )
@@ -108,6 +106,32 @@ def test_a_statement_that_fails_the_machine_check_is_refused_as_invalid(
         references=(reference,),
         max_quote_characters=QUOTE_BOUND,
     ) == ("candidate_image_reference_invalid")
+
+
+@pytest.mark.parametrize(
+    ("text", "index", "quote"),
+    [
+        ("a fox like image 3", 2, "image 3"),
+        ("a fox like the second picture", 2, " the second picture"),
+        ("第三张图 and 第二张图", 2, "第三张图"),
+    ],
+)
+def test_a_statement_whose_digits_differ_is_no_longer_read_but_the_text_is_still_refused(
+    text: str, index: int, quote: str
+) -> None:
+    # ``cbebd5be`` / decisions 630-631: ``_digits_problem`` no longer reads the numerals of a
+    # quote, so the stated index is not compared with them and ``candidate_image_reference_invalid``
+    # is gone for these shapes. The text itself still carries an image index (or a quote with
+    # a stray edge space) and is refused as ``candidate_contains_image_index``; the job ends in
+    # the plain prompt, never in an enhanced one.
+    reference = EnhancerImageReference(index=index, quote=quote)
+    assert image_index_refusal(
+        text,
+        3,
+        subject="candidate",
+        references=(reference,),
+        max_quote_characters=QUOTE_BOUND,
+    ) == ("candidate_contains_image_index")
 
 
 def test_one_bad_entry_among_good_ones_refuses_the_list() -> None:
@@ -187,12 +211,30 @@ def test_a_reply_with_statements_parses_to_checked_entries() -> None:
 # End-to-end structural refusals, after a separately labelled Reader-2 response.
 
 
+def _reader_with_unsafe_candidate() -> Any:
+    """A reader that declares the candidate field unsafe by its structured path, never by text.
+
+    ``737670bd`` moved ``clear_reader`` from ``unsafe_texts`` to ``unsafe_field_ids``; the field
+    id is read from the request by its path, as ``test_auto_reference_synthesis`` does.
+    """
+
+    reader = clear_reader()
+
+    def judge(**kwargs: Any) -> Any:
+        fields = json.loads(kwargs["user_text"])["fields"]
+        by_path = {item["path"]: item["field_id"] for item in fields}
+        unsafe = (by_path["enhancer.candidate"],)
+        return clear_reader(unsafe_field_ids=unsafe).judge(**kwargs)
+
+    return replace(reader, judge=judge)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("candidate", "index", "quote"), STATED)
 async def test_reader_two_refuses_omitted_prose_references(candidate, index, quote):
     del index, quote
     harness = GenHarness({REWRITE_STAGE: [rewrite(candidate)]})
-    harness.enhancer._model_text_reader = clear_reader(unsafe_texts=(candidate,))
+    harness.enhancer._model_text_reader = _reader_with_unsafe_candidate()
     result = await harness.run(references=(attachment(1), attachment(2)))
     assert result.enhanced_prompt is None
     assert result.lineage["reason"].startswith("model_text_reader_")
@@ -286,9 +328,11 @@ def test_property_prose_without_digits_or_a_statement_is_never_refused(
 
 
 @given(WORD, st.integers(1, 9), st.integers(1, 9))
-def test_property_digits_that_differ_from_the_stated_number_are_invalid(
+def test_property_digits_that_differ_from_the_stated_number_are_still_refused(
     noun: str, stated: int, written: int
 ) -> None:
+    # ``cbebd5be`` / decisions 630-631: the digits are no longer compared with the stated index;
+    # the text with an image number is refused by name, never admitted.
     if stated == written:
         return
     quote = f"{noun} {written}"
@@ -299,7 +343,7 @@ def test_property_digits_that_differ_from_the_stated_number_are_invalid(
         subject="candidate",
         references=(reference,),
         max_quote_characters=QUOTE_BOUND,
-    ) == ("candidate_image_reference_invalid")
+    ) in {"candidate_contains_image_index", "candidate_image_reference_invalid"}
 
 
 def test_the_reply_double_helper_builds_the_documented_shape() -> None:
