@@ -98,6 +98,7 @@ from image_correction.requirement_ledger import (
     resolve_planner_payload,
     text_baseline,
     unparsed_domain_reason,
+    unreadable_text_baseline,
     untyped_planner_segments,
 )
 from image_correction.vlm_provider_ids import (
@@ -1511,6 +1512,13 @@ class RequirementPlannerService:
         if attempt is PlannerAttemptKind.REPAIR:
             # Decision 276: every provider's repair is held to the first reply here, not at
             # a call site, so no repair path (Claude, Qwen or a later provider) can skip it.
+            text = _reply_text_carriers(
+                invocation.original_prompt,
+                previous_content,
+                max_response_bytes=self._max_response_bytes,
+            )
+            if text is not None and ledger.unbound_text_items:
+                text = text.include(text_baseline(invocation.original_prompt, payload))
             bindings = FirstReplyBindings(
                 _reply_obligations(
                     invocation.original_prompt,
@@ -1527,11 +1535,7 @@ class RequirementPlannerService:
                     previous_content,
                     max_response_bytes=self._max_response_bytes,
                 ),
-                _reply_text_carriers(
-                    invocation.original_prompt,
-                    previous_content,
-                    max_response_bytes=self._max_response_bytes,
-                ),
+                text,
                 flagged_events=_reply_flagged_events(
                     invocation.original_prompt,
                     previous_content,
@@ -1859,16 +1863,18 @@ def _reply_text_carriers(
     *,
     max_response_bytes: int,
 ) -> TextBaseline | None:
-    """Return the text baseline of the readable reply, None when it was unreadable."""
+    """Bind valid replies and retain unresolved declarations from bounded invalid objects."""
 
-    payload: RequirementPlannerPayload | None = None
-    if content is not None:
-        try:
-            payload = RequirementPlannerPayload.model_validate(
-                parse_single_json_object(content, max_response_bytes)
-            )
-        except (JsonStructureError, ValidationError, QwenClientError):
-            payload = None
+    if content is None:
+        return None
+    try:
+        raw = parse_single_json_object(content, max_response_bytes)
+    except (JsonStructureError, QwenClientError):
+        return None
+    try:
+        payload = RequirementPlannerPayload.model_validate(raw)
+    except ValidationError:
+        return unreadable_text_baseline(raw)
     return text_baseline(original, payload)
 
 

@@ -7,13 +7,12 @@ Fail-closed invariants under test (pre-mortem ``.tmp/agy-work/pm-e2d/REVIEW.md``
 * a planner item tagged ``text`` whose excerpt cannot be bound to the prompt (translated,
   transliterated, hallucinated, wrong segment) refuses the whole reply: ``binding_unbound``, status
   ``needs_review``, no requirement, so the text result can never read as "no text was asked"
-  (9, 10, 12). Since ``cbebd5be`` no ``text_unbound`` / ``unbound_text_items`` is emitted
-  (measured 2026-11-22, ``.tmp/c09b/measure_text_unbound.py``); an NFD prompt with an NFC excerpt
-  binds the same span (1, decision 631);
+  (9, 10, 12). Unresolved text is also counted; an NFD prompt with an NFC excerpt binds the
+  same span (1, decision 631);
 * a text that occurs twice in its segment is not guessed: it is ``binding_ambiguous`` (8);
 * a plain negative never carries a text tag (15);
 * a repair may keep, but never add, move or drop, a text carrier of a readable first reply (23-25);
-  an unreadable first reply gives no baseline, a recorded residual shared with R-259 (26).
+  a first reply without readable declarations gives no baseline (26).
 
 The merged-VLM Claude route is the labelled ``RouteDouble`` and the planner provider a scripted
 double; nothing here is live evidence. English, Vietnamese and Chinese; no keyword table.
@@ -173,10 +172,9 @@ def test_pre_mortem_9_a_translated_or_invented_text_item_refuses_the_reply(
     assert value.status is LedgerStatus.NEEDS_REVIEW and not trusted(value)
     assert value.requirements == ()
     assert [found.code for found in value.diagnostics] == ["planner_binding_unbound"]
-    assert value.unbound_text_items == 0
+    assert value.unbound_text_items == 1
     found_codes = codes(prompt, [entry(excerpt, "identity", TEXT, depends_on=NO_ENTITY)])
-    assert "excerpt_not_found" in found_codes and "binding_unbound" in found_codes
-    assert "text_unbound" not in found_codes
+    assert {"excerpt_not_found", "binding_unbound", "text_unbound"} <= set(found_codes)
 
 
 def test_pre_mortem_1_an_nfd_prompt_with_an_nfc_excerpt_binds_the_same_span() -> None:
@@ -202,7 +200,7 @@ def test_a_flagged_negative_text_item_that_cannot_be_bound_refuses_the_reply_too
     )
     assert value.status is LedgerStatus.NEEDS_REVIEW and value.requirements == ()
     assert [found.code for found in value.diagnostics] == ["planner_binding_unbound"]
-    assert value.unbound_text_items == 0
+    assert value.unbound_text_items == 1
 
 
 def test_an_unbound_item_that_is_not_text_is_not_counted() -> None:
@@ -235,15 +233,14 @@ def test_pre_mortem_15_a_plain_negative_never_carries_a_text_tag() -> None:
     assert unfound.unbound_text_items == 0
 
 
-def test_the_ledger_dump_has_no_unbound_count_and_a_refused_reply_differs_by_hash() -> None:
+def test_the_ledger_dump_omits_a_zero_unbound_count_and_binds_a_positive_count() -> None:
     clean = ledger("A red cup", [entry("cup", "entity")])
     assert "unbound_text_items" not in clean.model_dump(mode="json")
     bad = ledger(
         "A red cup",
         [entry("cup", "entity"), stray("COFFEE", "identity", TEXT, depends_on=NO_ENTITY)],
     )
-    # Measured: nothing counts an unbound text any more; the refusal shows in status and hash.
-    assert "unbound_text_items" not in bad.model_dump(mode="json")
+    assert bad.model_dump(mode="json")["unbound_text_items"] == 1
     assert bad.status is LedgerStatus.NEEDS_REVIEW and bad.requirements == ()
     assert bad.sha256 != clean.sha256
 
@@ -259,7 +256,7 @@ def test_pre_mortem_12_an_excerpt_is_looked_for_only_in_its_own_segment() -> Non
     )
     assert wrong.status is LedgerStatus.NEEDS_REVIEW and wrong.requirements == ()
     assert "planner_binding_unbound" in {found.code for found in wrong.diagnostics}
-    assert wrong.unbound_text_items == 0
+    assert wrong.unbound_text_items == 1
     assert "segment_invalid" not in codes(
         prompt, [entry("WELCOME", "identity", TEXT, depends_on=NO_ENTITY)], segment=holder
     )

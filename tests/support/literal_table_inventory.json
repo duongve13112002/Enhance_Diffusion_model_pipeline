@@ -589,7 +589,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Annotation of _CallState.route (local, claude, gemini, or None until a reply is accepted): the stored route label of the merged call; it records the route used and does not pick it.",
-      "source_sha256": "aa79e0c897f69ce5ac3229c60ce5b996b744cd0bed1c1a4ce9a6eca185874058"
+      "source_sha256": "f670009befd6efb1a777aca1031f2e4580cceb5cd53bc15c766e04dcf6bf24c2"
     },
     {
       "key": "image_correction/merged_vlm_service.py::_cloud_route::name-set::claude,gemini",
@@ -597,7 +597,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Return type of _cloud_route, which turns a planner provider descriptor into the stored route label (claude or gemini) and refuses any other kind; the descriptor comes from the profile.",
-      "source_sha256": "aa79e0c897f69ce5ac3229c60ce5b996b744cd0bed1c1a4ce9a6eca185874058"
+      "source_sha256": "f670009befd6efb1a777aca1031f2e4580cceb5cd53bc15c766e04dcf6bf24c2"
     },
     {
       "key": "image_correction/openai_images_editor.py::<module>::name-set::flux2-klein-4b,flux2-klein-9b,qwen-image-2.1,sdxl-inpaint-0.1",
