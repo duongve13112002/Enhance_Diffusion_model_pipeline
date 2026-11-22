@@ -58,7 +58,7 @@ from image_correction.merged_vlm_repair import (
     UNREPAIRABLE_CODES,
     render_merged_repair,
     repair_flag_refusal,
-    repair_text_carry,
+    repair_text_baseline,
     repair_text_refusal,
     repair_verdict_refusal,
 )
@@ -82,10 +82,13 @@ from image_correction.requirement_ledger import (
     PlannerQwenFailureCode,
     RequirementLedger,
     RequirementPlannerPayload,
+    TextBaseline,
     analyse_planner_reply,
     build_structured_requirement_ledger,
+    carry_unbound_text,
     planner_order_candidates,
     require_attempt_evidence,
+    text_baseline,
     unparsed_domain_reason,
 )
 from image_correction.requirement_planner import (
@@ -1144,6 +1147,7 @@ class MergedVlmService:
         method = ExtractionMethod(descriptor.provider_kind.value)
         previous: tuple[str, MergedReply | None] | None = None
         for repair in (False, True):
+            first_content = None
             if repair:
                 # Decision 296b: one strict repair of a readable but refused reply, only for the
                 # per-request trigger and only when the profile allows it.
@@ -1154,11 +1158,11 @@ class MergedVlmService:
                     or state.claude_failure in UNREPAIRABLE_CODES
                 ):
                     return
-                content, first = previous
+                first_content, first = previous
                 try:
                     repair_request = render_merged_repair(
                         rendered,
-                        previous_reply=content,
+                        previous_reply=first_content,
                         issue_codes=(cast("str", state.claude_failure),),
                     )
                 except ValueError:
@@ -1274,6 +1278,7 @@ class MergedVlmService:
                 trigger=trigger,
                 hold=repair,
                 first=first,
+                first_content=first_content,
             )
             if code is None:
                 state.model = completion.model_id
@@ -1330,6 +1335,7 @@ class MergedVlmService:
         trigger: EscalationTrigger | None = None,
         hold: bool = False,
         first: MergedReply | None = None,
+        first_content: str | None = None,
     ) -> str | None:
         """Parse one reply and, if a plan was asked for, bind it through the planner authority.
 
@@ -1341,6 +1347,10 @@ class MergedVlmService:
 
         planning = self._planning
         local = descriptor.provider_kind is PlannerProviderKind.LOCAL
+        if hold and plan_required:
+            state.repair_text = repair_text_baseline(
+                step.original, first, first_content, max_response_bytes=planning.max_response_bytes
+            )
         state.parsed = None
         try:
             reply = parse_merged_reply(
@@ -1430,6 +1440,13 @@ class MergedVlmService:
                 order_check=order_run,
                 escalation_trigger=trigger,
             )
+            if hold and binding.ledger is not None and binding.ledger.unbound_text_items:
+                current_text = text_baseline(step.original, reply.plan)
+                state.repair_text = (
+                    current_text
+                    if state.repair_text is None
+                    else state.repair_text.include(current_text)
+                )
             if hold and binding.trusted and binding.ledger is not None:
                 # F-REMOVAL: a repair may keep an edit flag of the first reply, never raise one;
                 # T-E2d: nor may it add, move or drop a text the first reply named.
@@ -1439,7 +1456,7 @@ class MergedVlmService:
                     binding.ledger,
                 ) or repair_text_refusal(
                     step.original,
-                    first,
+                    state.repair_text,
                     binding.ledger,
                 )
                 if refusal is not None:
@@ -1454,15 +1471,7 @@ class MergedVlmService:
             _record_attempt(state.attempts, binding.attempt)
             if not binding.trusted or binding.ledger is None:
                 return PLAN_UNTRUSTED
-            state.ledger = (
-                repair_text_carry(
-                    step.original,
-                    first,
-                    binding.ledger,
-                )
-                if hold
-                else binding.ledger
-            )
+            state.ledger = carry_unbound_text(binding.ledger, state.repair_text)
             if planning.language_fields_max_quote_characters is not None:
                 # The merged plan is a ``required`` reply: it carries the same record the
                 # planner's own ledger does, from the reply that was accepted.
@@ -1511,6 +1520,7 @@ class MergedVlmService:
                 attempts=tuple(state.attempts),
                 code=MERGED_VLM_UNAVAILABLE,
             )
+            ledger = carry_unbound_text(ledger, state.repair_text)
             failure = state.failure or STAGE_DEADLINE
         else:
             # The structured ledger was already trusted: the plan stands, only the verdicts and
@@ -1593,6 +1603,7 @@ class _CallState:
         "model",
         "parsed",
         "repair_baseline",
+        "repair_text",
         "repaired",
         "replies",
         "reply",
@@ -1618,6 +1629,7 @@ class _CallState:
         self.claude_failure: str | None = None
         self.repaired = False
         self.repair_baseline: RepairBaseline | None = None
+        self.repair_text: TextBaseline | None = None
 
     @property
     def escalation_open(self) -> bool:

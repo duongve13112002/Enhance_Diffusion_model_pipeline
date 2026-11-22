@@ -7,11 +7,8 @@ text refuses the whole reply; R1-4 strict judging is
 bounded in time; R1-6 the two surviving mutants; R1-7 a request text must cut no word; R1-8 the
 opposite-polarity containment in both directions; Gemini F-02 equal lenient keys merge.
 
-Since ``cbebd5be`` the binder emits no ``text_unbound`` and nothing counts ``unbound_text_items``:
-an unbound or ambiguous text item gives ``binding_unbound`` / ``binding_ambiguous``, status
-``needs_review`` and no requirement (measured 2026-11-22, ``.tmp/c09b/measure_text_unbound.py``,
-``.tmp/c09b/probe_r11.py``). The tests below assert that outcome; R1-1 keeps the old safety
-expectation as a strict ``xfail`` where the new code does not meet it (PM product item).
+Unresolved text is counted alongside the existing binding refusals. A readable repair that
+re-establishes visual coverage can still leave text unverified.
 
 English, Vietnamese and Chinese; no keyword table; the merged-VLM Claude route is the labelled
 ``RouteDouble`` and the planner provider a scripted double (never live evidence).
@@ -21,8 +18,11 @@ English, Vietnamese and Chinese; no keyword table; the merged-VLM Claude route i
 
 from __future__ import annotations
 
+import asyncio
+import json
 import re
 import time
+import unicodedata
 from typing import Any
 
 import pytest
@@ -31,21 +31,28 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.audit_plan import RequirementKind
+from image_correction.merged_vlm_repair import REPAIR_CHANGED_TEXT
 from image_correction.requirement_ledger import (
     _DEPENDENT_KINDS,
     BLOCKING_PLANNER_ISSUES,
     ExtractionMethod,
     LedgerStatus,
+    PlannerAttemptOutcome,
+    carry_unbound_text,
     ledger_from_planner_payload,
     resolve_planner_payload,
+    text_baseline,
 )
+from image_correction.requirement_planner import _reply_text_carriers
 from image_correction.text_carriers import occurs_on_unit_boundary
 from image_correction.text_check import ReaderReading, TextExpectation, judge_text
 from image_correction.text_expectations import plan_text_expectations
 from tests.unit.test_merged_vlm_repair_edit_flag import (
     RUNNERS,
     Runner,
+    arm,
     item,
+    per_request,
     reply,
     route_for,
     run,
@@ -55,15 +62,19 @@ from tests.unit.test_text_binding import (
     HEAD,
     MERGED_PROMPT,
     NO_ENTITY,
+    PROVIDERS,
     SIGN,
     TEXT,
     codes,
     diagnostic_codes,
     entry,
     env,
+    invocation,
     ledger,
     payload,
     planned,
+    planner_service,
+    reply_json,
     stray,
     text_item,
     trusted,
@@ -106,15 +117,6 @@ BAD_TEXT = stray(
 SIGN_ENTITY = entry("OPEN NOW", "entity")
 
 
-# C09 trace F1/F2: both repair paths call the carry, but the binder no longer emits the issue
-# it counts. A repair that drops the text ends trusted with count zero and text plan "none".
-DROPPED_UNBOUND_TEXT = pytest.mark.xfail(
-    strict=True,
-    reason="product item: a repair may drop an unbound text unnoticed since cbebd5be",
-)
-
-
-@DROPPED_UNBOUND_TEXT
 @PROVIDER_IDS
 def test_r1_1_a_repair_that_drops_an_unbound_text_still_reads_unverified(provider: str) -> None:
     first = [*HEAD, BAD_TEXT, SIGN_ENTITY]
@@ -132,7 +134,7 @@ def test_r1_1_a_repair_that_keeps_the_unbound_text_stays_refused(provider: str) 
     result = planned(provider, first, [*HEAD, BAD_TEXT, SIGN_ENTITY, DOOR])
     assert not trusted(result.ledger) and result.ledger.requirements == ()
     assert "planner_binding_unbound" in diagnostic_codes(result)
-    assert result.ledger.unbound_text_items == 0
+    assert result.ledger.unbound_text_items == 1
     assert plan(SIGN, result.ledger).status == "planner_unavailable"
 
 
@@ -145,6 +147,7 @@ def test_r1_1_two_unbound_texts_kept_by_the_repair_stay_refused(provider: str) -
     result = planned(provider, first, [*HEAD, BAD_TEXT, other, SIGN_ENTITY, DOOR])
     assert not trusted(result.ledger) and result.ledger.requirements == ()
     assert "planner_binding_unbound" in diagnostic_codes(result)
+    assert result.ledger.unbound_text_items == 2
 
 
 @PROVIDER_IDS
@@ -157,6 +160,7 @@ def test_r1_1_a_repair_that_binds_the_text_the_first_reply_could_not_is_still_he
     result = planned(provider, first, fixed)
     assert not trusted(result.ledger)
     assert "planner_repair_changed_text" in diagnostic_codes(result)
+    assert result.ledger.unbound_text_items == 1
 
 
 @PROVIDER_IDS
@@ -171,7 +175,6 @@ def test_r1_1_the_clean_first_reply_adds_no_count(provider: str) -> None:
 UNBOUND_MERGED = item("ABIERTO", "identity", change_kind=TEXT, depends_on=NO_ENTITY)
 
 
-@DROPPED_UNBOUND_TEXT
 @RUNNERS
 def test_r1_1_a_merged_repair_that_drops_an_unbound_text_still_reads_unverified(
     runner: Runner,
@@ -192,7 +195,7 @@ def test_r1_1_a_merged_repair_that_keeps_the_unbound_text_stays_refused(runner: 
     # The merged plan stays refused (binding_unbound in every attempt), so the job falls back to
     # the planner route: no trusted merged ledger and no requirement from the merged reply.
     assert not outcome.ledger_trusted and outcome.ledger.requirements == ()
-    assert outcome.ledger.unbound_text_items == 0
+    assert outcome.ledger.unbound_text_items == 1
     assert all(
         any(row.code == "binding_unbound" for row in attempt.detail.issues)
         for attempt in outcome.attempts
@@ -209,6 +212,150 @@ def test_r1_1_a_clean_merged_first_reply_adds_no_count(runner: Runner) -> None:
     )
     outcome = run(runner(route, MERGED_PROMPT))
     assert outcome.ledger_trusted and outcome.ledger.unbound_text_items == 0
+
+
+def test_fix1_repair_dropping_unbound_text_retains_unbound_count_and_reviews() -> None:
+    bound = entry("OPEN NOW", "identity", TEXT, depends_on=NO_ENTITY)
+    first = [*HEAD, bound, entry("LATE", "identity", TEXT, depends_on=NO_ENTITY)]
+    # Reusing the omitted row for a duplicate bound carrier cannot account for LATE.
+    outcome = planned("qwen", first, [*HEAD, bound, bound, DOOR])
+    assert trusted(outcome.ledger) and outcome.ledger.unbound_text_items == 1
+    assert plan(SIGN, outcome.ledger).problems == ("text_planner_unbound",)
+
+
+@RUNNERS
+def test_fix1_merged_vlm_repair_carries_unbound_text(runner: Runner) -> None:
+    route = route_for(
+        runner,
+        reply(UNBOUND_MERGED, *CONFLICT, authored=False),
+        reply(text_item("OPEN"), item("hat", "entity")),
+    )
+    outcome = run(runner(route, MERGED_PROMPT))
+    assert outcome.failure == REPAIR_CHANGED_TEXT
+    assert not outcome.ledger_trusted and outcome.ledger.unbound_text_items == 1
+    assert len(route.calls) == 2
+
+
+@pytest.mark.parametrize("malformed", [False, True], ids=["bound-parser", "schema-refusal"])
+def test_fix1_repair_lineage_second_repair_preserves_baseline(malformed: bool) -> None:
+    original = env(SIGN)
+    exit_text = stray("EXIT", "identity", TEXT, depends_on=NO_ENTITY)
+    enter_text = stray("ENTER", "identity", TEXT, depends_on=NO_ENTITY)
+    first_content = json.dumps(reply_json([exit_text], complete=False))
+    intermediate = reply_json([enter_text], complete=False)
+    if malformed:
+        del intermediate["requirements"][0]["kind"]
+    intermediate_content = json.dumps(intermediate)
+    first = _reply_text_carriers(
+        original, first_content, max_response_bytes=len(first_content.encode("utf-8"))
+    )
+    second = _reply_text_carriers(
+        original, intermediate_content, max_response_bytes=len(intermediate_content.encode("utf-8"))
+    )
+    assert first is not None and second is not None
+    clean = [*HEAD, SIGN_ENTITY, DOOR]
+    repaired = ledger(SIGN, clean)
+    assert carry_unbound_text(repaired, first).unbound_text_items == 1
+    carried = carry_unbound_text(repaired, first.include(second).include(first))
+    assert trusted(carried) and carried.unbound_text_items == 2
+    assert plan(SIGN, carried).problems == ("text_planner_unbound",)
+    assert repaired.unbound_text_items == 0
+
+
+@pytest.mark.parametrize("key", ["excerpt", "segment", "kind", "extra"])
+@pytest.mark.parametrize("route_kind", ["claude", "qwen", "per_request", "arm"])
+def test_fix1_a_malformed_text_declaration_survives_strict_parse_and_repair(
+    route_kind: str, key: str
+) -> None:
+    def malformed(body: dict[str, Any]) -> str:
+        row = body["requirements"][-1]
+        if key == "kind":
+            del row[key]
+        else:
+            row[key] = {"excerpt": None, "segment": "zero", "extra": True}[key]
+        return json.dumps(body)
+
+    if route_kind in PROVIDERS:
+        first = reply_json([*HEAD, SIGN_ENTITY, BAD_TEXT], complete=False)
+        second = reply_json([*HEAD, SIGN_ENTITY, DOOR])
+        scripted = PROVIDERS[route_kind]([malformed(first), json.dumps(second)])
+        service = planner_service(scripted, repair=1 if route_kind == "claude" else 0)
+        work = invocation(raw=SIGN, allow_cloud=True).model_copy(update={"enhanced_prompt": None})
+        result = asyncio.run(service.plan(work))
+        repaired = result.ledger
+        attempts = repaired.planner_attempts
+        prompt = SIGN
+    else:
+        runner = arm if route_kind == "arm" else per_request
+        valid = reply(item("hat", "entity"), UNBOUND_MERGED, authored=False)
+
+        def first_reply(call: Any) -> str:
+            raw = json.loads(valid(call))
+            raw["plan"] = json.loads(malformed(raw["plan"]))
+            return json.dumps(raw)
+
+        route = route_for(runner, first_reply, reply(item("hat", "entity")))
+        outcome = run(runner(route, MERGED_PROMPT))
+        assert outcome.failure is None and len(route.calls) == 2
+        repaired = outcome.ledger
+        attempts = outcome.attempts
+        prompt = MERGED_PROMPT
+    assert attempts[-2].outcome is PlannerAttemptOutcome.SCHEMA_FAILURE
+    assert trusted(repaired) and repaired.unbound_text_items == 1
+    assert plan(prompt, repaired).problems == ("text_planner_unbound",)
+
+
+@pytest.mark.parametrize("quote", ["café", "CAF\u200bÉ"])
+@pytest.mark.parametrize("kind", ["identity", "negative"])
+def test_fix1_dropped_text_keeps_spelling_and_polarity_refusals(quote: str, kind: str) -> None:
+    prompt = 'Two posters reading "CAFÉ" without a third sign'
+    non_text = entry("Two posters", "entity")
+    flagged = {"requested_edit": True} if kind == "negative" else {}
+    declared = entry(quote, kind, TEXT, depends_on=NO_ENTITY, **flagged)
+    first = text_baseline(env(prompt), payload([non_text, declared], prompt=prompt))
+    repaired = carry_unbound_text(ledger(prompt, [non_text]), first)
+    assert repaired.unbound_text_items == 1
+    assert plan(prompt, repaired).problems == ("text_planner_unbound",)
+
+
+def test_fix1_a_bound_nfc_equivalent_carrier_is_a_trusted_repair() -> None:
+    prompt = 'Store with "CAFÉ" banner'
+    text = "CAFÉ"
+    first = [entry(unicodedata.normalize("NFD", text), "identity", TEXT, depends_on=NO_ENTITY)]
+    second = [entry(text, "identity", TEXT, depends_on=NO_ENTITY)]
+    scripted = PROVIDERS["qwen"](
+        [
+            json.dumps(reply_json(first, prompt, complete=False)),
+            json.dumps(reply_json(second, prompt)),
+        ]
+    )
+    work = invocation(raw=prompt, allow_cloud=True).model_copy(update={"enhanced_prompt": None})
+    result = asyncio.run(planner_service(scripted).plan(work))
+    assert len(result.ledger.planner_attempts) == 2
+    assert trusted(result.ledger) and result.ledger.unbound_text_items == 0
+    assert plan(prompt, result.ledger).status == "expectations"
+
+
+@given(st.lists(st.text(alphabet="XYZ", min_size=1, max_size=8), min_size=1, max_size=7))
+def test_fix1_property_permutations_and_drops_keep_every_unbound_declaration(
+    quotes: list[str],
+) -> None:
+    prompt = 'A sign reading "OPEN"'
+    original = env(prompt)
+    present = entry("OPEN", "identity", TEXT, depends_on=NO_ENTITY)
+    first_items = [
+        present,
+        *(entry(quote, "identity", TEXT, depends_on=NO_ENTITY) for quote in quotes),
+    ]
+    first = text_baseline(original, payload(first_items, prompt=prompt))
+    assert first is not None
+    reordered = text_baseline(original, payload(list(reversed(first_items)), prompt=prompt))
+    assert reordered == first
+    repaired = ledger(prompt, [present])
+    assert plan(prompt, repaired).status == "expectations"
+    carried = carry_unbound_text(repaired, first.include(reordered))
+    assert carried.unbound_text_items == len(quotes)
+    assert plan(prompt, carried).problems == ("text_planner_unbound",)
 
 
 # --- R1-2: a text tag on any kind but a plain negative is counted when it does not bind -----------
@@ -232,7 +379,7 @@ def test_r1_2_a_translated_text_on_any_kind_refuses_the_reply(kind: str) -> None
     )
     assert value.status is LedgerStatus.NEEDS_REVIEW and value.requirements == ()
     assert [found.code for found in value.diagnostics] == ["planner_binding_unbound"]
-    assert value.unbound_text_items == 0
+    assert value.unbound_text_items == 1
     assert plan(CAFE_PROMPT, value).status == "planner_unavailable"
 
 
@@ -268,7 +415,7 @@ def test_r1_2_a_text_tag_on_a_conflicting_duplicate_refuses_the_reply() -> None:
     )
     assert value.status is LedgerStatus.NEEDS_REVIEW and value.requirements == ()
     assert "planner_binding_duplicate_conflict" in {found.code for found in value.diagnostics}
-    assert value.unbound_text_items == 0
+    assert value.unbound_text_items == 1
 
 
 # --- R1-3: place an excerpt before calling it ambiguous
@@ -363,8 +510,7 @@ def test_r1_3_a_present_text_still_ambiguous_refuses_the_whole_reply() -> None:
         entry("on the window", "relation", depends_on=NO_ENTITY),
     ]
     value = tight_ledger(prompt, items)
-    # Measured: the old "other requirements keep their trust" outcome is gone (cbebd5be).
-    assert value.unbound_text_items == 0
+    assert value.unbound_text_items == 1
     assert not trusted(value) and value.requirements == ()
     assert "binding_ambiguous" in codes(prompt, items)
     assert [found.code for found in value.diagnostics] == ["planner_binding_ambiguous"]
@@ -381,10 +527,10 @@ def test_r1_3_an_absent_text_still_ambiguous_leaves_the_ledger_untrusted() -> No
         entry("on the window", "relation", depends_on=NO_ENTITY),
     ]
     found = codes(prompt, items)
-    assert "binding_ambiguous" in found and "text_unbound" not in found
+    assert {"binding_ambiguous", "text_unbound"} <= set(found)
     assert "binding_ambiguous" in BLOCKING_PLANNER_ISSUES
     value = ledger(prompt, items)
-    assert not trusted(value) and value.unbound_text_items == 0
+    assert not trusted(value) and value.unbound_text_items == 1
     assert not any(
         found.kind is RequirementKind.NEGATIVE and found.requested_edit
         for found in value.requirements
@@ -440,7 +586,7 @@ def test_fix3_an_ambiguous_present_text_with_or_without_depends_on_refuses_the_r
     stated = NO_ENTITY if depends_on is None else tuple(depends_on)
     items = cafe_items(entry("cafe", "identity", TEXT, depends_on=stated))
     value = tight_ledger(AMBIGUOUS_CAFE, items)
-    assert value.unbound_text_items == 0
+    assert value.unbound_text_items == 1
     assert not trusted(value) and value.requirements == ()
     assert [found.code for found in value.diagnostics] == ["planner_binding_ambiguous"]
     assert "binding_unbound" not in codes(AMBIGUOUS_CAFE, items)
@@ -482,9 +628,9 @@ def test_fix3_an_ambiguous_absent_text_with_depends_on_still_blocks() -> None:
         entry("cafe", "negative", TEXT, requested_edit=True, depends_on=[0]),
     ]
     found = codes(prompt, items)
-    assert "binding_ambiguous" in found and "text_unbound" not in found
+    assert {"binding_ambiguous", "text_unbound"} <= set(found)
     value = tight_ledger(prompt, items)
-    assert not trusted(value) and value.unbound_text_items == 0
+    assert not trusted(value) and value.unbound_text_items == 1
     assert not any(found.requested_edit for found in value.requirements)
     assert plan(prompt, value).status == "planner_unavailable"
 

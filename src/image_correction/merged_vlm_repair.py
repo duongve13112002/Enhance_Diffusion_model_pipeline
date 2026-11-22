@@ -23,15 +23,21 @@ from image_correction.merged_vlm_contract import (
     RenderedMergedRequest,
 )
 from image_correction.prompts import PromptEnvelope
+from image_correction.qwen_client import (
+    JsonStructureError,
+    QwenClientError,
+    parse_single_json_object,
+)
 from image_correction.requirement_ledger import (
     RequirementLedger,
-    carry_unbound_text,
+    TextBaseline,
     flagged_event_spans,
     flagged_negative_spans,
     repair_changes_text,
     repair_raises_edit_command,
     repair_raises_edit_flag,
     text_baseline,
+    unreadable_text_baseline,
 )
 
 # Artifact-bound: the repair template id and its digest are recorded with the repaired call.
@@ -174,45 +180,36 @@ def repair_flag_refusal(
     return None
 
 
-def repair_text_refusal(
+def repair_text_baseline(
     original: PromptEnvelope,
     first: MergedReply | None,
+    first_content: str | None,
+    *,
+    max_response_bytes: int,
+) -> TextBaseline | None:
+    """Keep unresolved text declarations even when the strict first reply parse failed."""
+
+    if first is not None:
+        return text_baseline(original, first.plan)
+    if first_content is None:
+        return None
+    try:
+        raw = parse_single_json_object(first_content, max_response_bytes)
+    except (JsonStructureError, QwenClientError):
+        return None
+    return unreadable_text_baseline(raw.get("plan"))
+
+
+def repair_text_refusal(
+    original: PromptEnvelope,
+    baseline: TextBaseline | None,
     repaired: RequirementLedger,
 ) -> str | None:
-    """``repair_changed_text`` when the repaired plan names other texts than the first reply.
+    """``repair_changed_text`` when the repaired plan changes the bound carriers."""
 
-    The same hold as the planner service's repair (``repair_changes_text``). A first reply that
-    did not parse, or carried no plan, gives no baseline and holds nothing: a recorded residual
-    shared with R-259 (a ledger diagnostic would make every such repair untrusted).
-    """
-
-    baseline = text_baseline(
-        original,
-        None if first is None else first.plan,
-    )
     if repair_changes_text(baseline, original, repaired.requirements):
         return REPAIR_CHANGED_TEXT
     return None
-
-
-def repair_text_carry(
-    original: PromptEnvelope,
-    first: MergedReply | None,
-    repaired: RequirementLedger,
-) -> RequirementLedger:
-    """The repaired plan with at least the first reply's unbound text count.
-
-    A repair that leaves out a text item the first reply could not bind must not read as "no text
-    was asked" (the same carry as the planner service's repair, ``carry_unbound_text``).
-    """
-
-    return carry_unbound_text(
-        repaired,
-        text_baseline(
-            original,
-            None if first is None else first.plan,
-        ),
-    )
 
 
 __all__ = [
@@ -227,7 +224,7 @@ __all__ = [
     "RenderedMergedRepair",
     "render_merged_repair",
     "repair_flag_refusal",
-    "repair_text_carry",
+    "repair_text_baseline",
     "repair_text_refusal",
     "repair_verdict_refusal",
 ]
