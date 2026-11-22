@@ -313,7 +313,10 @@ def main() -> int:
     ap.add_argument(
         "--codex-home",
         type=Path,
-        help="project-local Codex home (otherwise use runtime.codex_home)",
+        help=(
+            "Codex home: `default` (Codex's own ~/.codex) or a project-local path, validated like "
+            "runtime.codex_home (otherwise use runtime.codex_home)"
+        ),
     )
     ap.add_argument("--claude-file", type=Path, help="PM-written JSON with the Claude usage")
     args = ap.parse_args()

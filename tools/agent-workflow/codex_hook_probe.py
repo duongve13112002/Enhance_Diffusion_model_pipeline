@@ -71,7 +71,12 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
         "thread_id": probe_thread,
     }
     env = backend.child_env(worker, os.environ, ROOT)
-    host.check_version(cx, env)
+    # The probe is what creates the hook-probe record, so it identifies the binary without the record gate.
+    current = backend.identify_installed(cx, env, cwd, os.environ.get("PATH"))
+    executable = backend.native_identity(cx, current)
+    cx["binary"] = {key: current[key] for key in ("path", "version", "sha256")}
+    cx["executable"] = executable
+    cx["command"] = current["command"]
     backend.preflight(cx, ROOT)
     # Uses only tracked README denial controls; no auth/session or other private file.
     backend.startup_check(worker, ROOT, env)
@@ -270,13 +275,19 @@ def probe(config: Path, cwd: Path, role: str, report: Path) -> dict[str, Any]:
             if not model_receipt:
                 raise ValueError("missing expected PostModelRequest context receipt")
             output["direct_adapter_model_receipt"] = True
-        output["tested_codex_version"] = cx["tested_codex_version"]
+        output["codex_binary"] = cx["binary"]
         output["expected_hook_tools"] = cx["hook_allowed_tools"]
         output["disabled_features"] = cx["disabled_features"]
         output["hook_table"] = cx["hook_table"]
         output["live_exec_resume"] = "not_run: PM live checklist required"
     report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text(json.dumps(output, indent=2), encoding="utf-8")
+    # Every check above passed and every owned file was removed: this (version, SHA-256) may now start workers
+    # (binary_gate, hook_probe_required).
+    backend.binary_module().add_probe_record(
+        Path(cx["probe_record"]), current["version"], current["sha256"]
+    )
+    output["probe_record"] = cx["probe_record"]
     return output
 
 

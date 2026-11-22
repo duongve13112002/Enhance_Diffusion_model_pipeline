@@ -27,6 +27,30 @@ def no_brief_lint(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cw, "lint_gate", lambda *args, **kwargs: None)
 
 
+@pytest.fixture(autouse=True)
+def no_binary_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Labelled seam: these tests are about liveness; the binary checks (decision 647) have their own tests."""
+    monkeypatch.setattr(cw, "claude_send_gate", lambda name, entry: None)
+    monkeypatch.setattr(cw.sibling("cli_binary"), "verify_recorded", lambda record: None)
+
+
+CLAUDE_ROW: dict[str, object] = {
+    "cli": {
+        "command": "claude",
+        "install_dirs": [str(Path(sys.executable).parent)],
+        "version": "installed",
+        "home": "default",
+        "binary_change": "reverify",
+        "check_timeout_seconds": 30,
+    },
+    "binary": {
+        "path": str(Path(sys.executable).resolve()),
+        "version": "2.1.296",
+        "sha256": "a" * 64,
+    },
+}
+
+
 @pytest.fixture
 def posix_process_double(monkeypatch):
     """Parent-only FakeProc contracts exercise POSIX; Windows uses job doubles."""
@@ -54,6 +78,7 @@ def reg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def worker(**extra: object) -> dict:
     return {
+        **CLAUDE_ROW,
         "backend": "claude",
         "timeout_minutes": 300,
         "model": "haiku",

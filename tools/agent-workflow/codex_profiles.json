@@ -1,8 +1,9 @@
 {
-  "_comment": "Codex worker settings (decision 596), validated by codex_backend.load_codex_config; README.md 'Codex workers'. Values in <angle brackets> are placeholders that load_codex_config refuses: set them in a local copy and pass `cli_worker.py start --codex-config <copy>` (nothing machine-specific is committed). Decision 614 example only: trusted_extra_principals may include S-1-15-3-3557520199-3666692283-3112367039-3524159787-2791857073-3163583606-3692855932 after PM measurement; real extras and every worker SID/uid live in the ignored local profile. Windows sandbox setup requirements are unverified offline; the selected sandbox and tested version are explicit.",
+  "_comment": "Codex worker settings (decision 596), validated by codex_backend.load_codex_config; README.md 'Codex workers'. codex_command is the user-installed CLI: a bare name found on PATH or an absolute path to the native executable (no shim); the resolved executable must also pass the native write-boundary identity under `acl` (decisions 612, 614); codex_home is `default` (Codex's own home, decisions 647, 650) or a project-local state path; codex_version is `installed` or an exact x.y.z (committed: 0.171.0, the version the host probe tests; another installed version is refused until the profile changes after a passing probe); binary_change is refuse|reverify (reverify re-runs every binary check on a changed binary and records it only if all pass); install_dirs lists the directories the executable may live in (a bare name found on the PATH elsewhere, or an absolute path outside them, is refused; `~` is the launcher's user profile; the committed value is the npm global folder that holds the Codex package on the measured host: replace it in a local copy; on Windows a bare codex_command resolves only codex.exe/codex.com, never a shim, and the npm folder holds only shims, so in the Git-ignored local copy (cli_worker.py start --codex-config <copy>) set codex_command to the absolute native exe inside install_dirs, which for 0.171.0 is node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe under the npm folder; never commit a machine path); hook_probe_record is a file name inside hooks.policy_dir (written only by codex_hook_probe.py). Values in <angle brackets> are placeholders that load_codex_config refuses: set them in a local copy and pass `cli_worker.py start --codex-config <copy>` (nothing machine-specific is committed). Decision 614 example only: trusted_extra_principals may include S-1-15-3-3557520199-3666692283-3112367039-3524159787-2791857073-3163583606-3692855932 after PM measurement; real extras and every worker SID/uid live in the ignored local profile. Windows sandbox setup requirements are unverified offline; the selected sandbox and tested version are explicit.",
   "runtime": {
-    "codex_command": "<absolute path of the native codex.exe, not the .cmd shim>",
-    "codex_home": ".tmp/agent-state/codex",
+    "codex_command": "codex",
+    "install_dirs": ["~/AppData/Roaming/npm"],
+    "codex_home": "default",
     "windows_sandbox": "elevated",
     "permission_profile": "project-worker",
     "extra_deny_paths": [],
@@ -12,7 +13,9 @@
     "check_timeout_seconds": 60,
     "env_allow": [],
     "disabled_features": ["apps", "computer_use", "multi_agent", "plugins", "remote_plugin", "skill_mcp_dependency_install", "memories"],
-    "tested_codex_version": "0.167.0",
+    "codex_version": "0.171.0",
+    "binary_change": "refuse",
+    "hook_probe_record": "probe-records.json",
     "acl": {
       "worktrees_dir": ".tmp/worktrees",
       "lease_dir": ".tmp/pm-state/worktree-turns",

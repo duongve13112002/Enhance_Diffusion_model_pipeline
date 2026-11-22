@@ -5,6 +5,8 @@ param(
     [Parameter(Mandatory = $true)][string]$ProjectRoot
 )
 $ErrorActionPreference = 'Stop'
+# The binary checks (decisions 614, 647, 648) live in agy-binary.ps1, installed beside this file by setup.ps1/update.ps1.
+. (Join-Path $PSScriptRoot 'agy-binary.ps1')
 
 $jobsDir = Join-Path $ProjectRoot '.tmp\agy-jobs'
 $workDir = Join-Path $ProjectRoot '.tmp\agy-work'
@@ -23,9 +25,31 @@ try {
     if ($job.timeout -notmatch '^[0-9]{1,4}m$') { throw 'invalid timeout' }
     if ($job.conversation -and $job.conversation -notmatch '^[0-9a-f-]{36}$') { throw 'invalid conversation id' }
 
+    # The binary policy comes from the operator's cli_runtime.json through job.json (the account cannot change either);
+    # a missing field is refused, never defaulted.
+    foreach ($field in 'agy_command', 'agy_install_dirs', 'agy_version', 'agy_binary_change') {
+        if ($null -eq $job.$field -or ($job.$field -is [string] -and [string]::IsNullOrWhiteSpace($job.$field))) { throw "job.json has no $field" }
+    }
+    if ($job.agy_binary_change -notin $script:AgyChangePolicies) { throw 'invalid agy_binary_change' }
+
     $ws = Join-Path $workDir $job.workspace
     $promptPath = Join-Path $jobsDir $job.prompt_file
     if (-not (Test-Path -LiteralPath $ws -PathType Container)) { throw "workspace missing: $ws" }
+
+    # Identify the binary before anything is written or started (a refused job leaves this account's profile alone):
+    # in install_dirs, native, no link component, disjoint from every place this account can write (its work folder and
+    # its own profile), stable while hashed, and either the file update.ps1 recorded (binary_change=refuse) or re-verified
+    # (reverify). agy is never started to learn its version.
+    $writable = @($workDir, $env:USERPROFILE)
+    $agyBinary = Get-AgyBinaryIdentity -Command ([string]$job.agy_command) -InstallDirs @($job.agy_install_dirs) `
+        -Protected $writable -SearchDirs @($PSScriptRoot) -VersionPolicy ([string]$job.agy_version)
+    $change = Test-AgyBinaryChange -Identity $agyBinary -RecordPath (Join-Path $jobsDir 'agy-install.json') -Policy ([string]$job.agy_binary_change)
+    $identity = [ordered]@{
+        job = $jobId; path = $agyBinary.path; version = $agyBinary.version; sha256 = $agyBinary.sha256
+        binary_change = [string]$job.agy_binary_change; changed = $change.changed; recorded_sha256 = $change.recorded_sha256
+    }
+    [IO.File]::WriteAllText((Join-Path $resultsDir "$jobId.agy-version.json"), ($identity | ConvertTo-Json -Depth 3),
+        (New-Object Text.UTF8Encoding $false))
 
     # Keep temporary files and Python side effects inside the workspace.
     $scratch = Join-Path $ws ".agy-tmp-$jobId"
@@ -56,7 +80,9 @@ try {
     # Windows PowerShell 5.1 turns native stderr into terminating errors under 'Stop'.
     $ErrorActionPreference = 'Continue'
     try {
-        $out = & (Join-Path $PSScriptRoot 'agy.exe') @agyArgs 2> (Join-Path $resultsDir "$jobId.stderr.txt")
+        # A last re-hash right before the launch narrows the time-of-check window; it cannot close it (no DACL, decision 614).
+        Assert-AgySameHash -Path $agyBinary.path -Sha256 $agyBinary.sha256
+        $out = & $agyBinary.path @agyArgs 2> (Join-Path $resultsDir "$jobId.stderr.txt")
         $code = $LASTEXITCODE
     } finally {
         Pop-Location

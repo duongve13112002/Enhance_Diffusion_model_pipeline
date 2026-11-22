@@ -33,6 +33,7 @@ VENV_READ_GRANT_HELP = (
 TOP_KEYS = ("runtime", "roles", "usage")
 RUNTIME_KEYS = (
     "codex_command",
+    "install_dirs",
     "codex_home",
     "windows_sandbox",
     "permission_profile",
@@ -43,10 +44,19 @@ RUNTIME_KEYS = (
     "check_timeout_seconds",
     "env_allow",
     "disabled_features",
-    "tested_codex_version",
+    "codex_version",
+    "binary_change",
+    "hook_probe_record",
     "hooks",
     "acl",
 )
+# `codex_home` value that leaves the home to Codex itself (its own default under the user profile); any other value is
+# an explicit path. A relative path named exactly like this is written `./default` (protocol-bound spelling).
+DEFAULT_HOME = "default"
+# `codex_version` value that accepts whatever version is installed (its identity is recorded and verified per turn).
+INSTALLED_VERSION = "installed"
+VERSION_PREFIX = "codex-cli "
+PROBE_COMMAND = "tools/agent-workflow/codex_hook_probe.py --config <config> --cwd <worktree> --role <role> --report <file>"
 # Variables a Codex child may inherit (compared upper-case): process basics, locations and locale only. Everything
 # else, in particular every credential variable, is dropped; `runtime.env_allow` adds names (never credential-like).
 ENV_ALLOWLIST = frozenset(
@@ -94,7 +104,6 @@ ENV_ALLOWLIST = frozenset(
             "SHELL",
             "USER",
             "LOGNAME",
-            "CODEX_HOME",
         ),
     }
 )
@@ -177,8 +186,7 @@ def refuse(message: str) -> NoReturn:
     raise SystemExit(message)
 
 
-def hook_module() -> Any:
-    name = "codex_hooks"
+def _sibling(name: str) -> Any:
     if name not in sys.modules:
         spec = importlib.util.spec_from_file_location(name, HERE / (name + ".py"))
         assert spec is not None and spec.loader is not None
@@ -186,6 +194,14 @@ def hook_module() -> Any:
         sys.modules[name] = module
         spec.loader.exec_module(module)
     return sys.modules[name]
+
+
+def hook_module() -> Any:
+    return _sibling("codex_hooks")
+
+
+def binary_module() -> Any:
+    return _sibling("cli_binary")
 
 
 def is_placeholder(text: str) -> bool:
@@ -264,6 +280,10 @@ def validate_command(owner: str, field: str, value: object, shim_ok: bool = Fals
         refuse(f"{owner}, field {field!r}: an executable path cannot start with '-'")
     if not shim_ok and Path(path).suffix.lower() in (".cmd", ".bat", ".ps1"):
         refuse(f"{owner}, field {field!r}: a shim breaks -c quoting; name the native executable")
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", path):
+        # A bare command name (decision 647): `cli_binary` resolves it only inside `install_dirs` and the native
+        # write-boundary identity is then taken on the resolved absolute executable (`binary_gate`).
+        return [path]
     try:
         acl_module().native.absolute(path, allow_scripts=shim_ok)
     except ValueError as exc:
@@ -295,8 +315,49 @@ def validate_usage(owner: str, entry: object) -> dict[str, Any]:
 
 
 def validate_codex_home(owner: str, value: object) -> str:
-    """An explicit contained deployment path; credential provisioning is user-owned."""
+    """`"default"` (Codex's own home under the user profile; decisions 647, 650) or an explicit project-local state
+    path (resolved by `effective_home`; credential provisioning is user-owned). `null` is refused: the choice is
+    written down, and an ambient CODEX_HOME never decides it."""
+    if value is None:
+        refuse(f"{owner}, field 'codex_home': null is refused; write \"{DEFAULT_HOME}\" or a path")
     return _text(owner, "codex_home", value, spaces=True)
+
+
+def validate_codex_version(owner: str, value: object) -> str:
+    """`"installed"` (any version; its identity is recorded) or an exact x.y.z (a deliberate pin)."""
+    version = _text(owner, "codex_version", value)
+    if version != INSTALLED_VERSION and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) is None:
+        refuse(
+            f"{owner}, field 'codex_version': \"{INSTALLED_VERSION}\" or an exact x.y.z: {value!r}"
+        )
+    return version
+
+
+def validate_install_dirs(owner: str, value: object) -> list[str]:
+    """Directories the Codex executable may live in (decision 647 fold 2.1): a bare command found anywhere else on the
+    PATH, and an absolute command outside them, are refused."""
+    module = binary_module()
+    try:
+        return list(module.validate_install_dirs(owner, value))
+    except module.BinaryError as exc:
+        refuse(str(exc))
+
+
+def validate_binary_change(owner: str, value: object) -> str:
+    choices = binary_module().BINARY_CHANGE
+    if value not in choices:
+        refuse(f"{owner}, field 'binary_change': one of {', '.join(choices)}: {value!r}")
+    return str(value)
+
+
+def validate_probe_record(owner: str, value: object) -> str:
+    """A file name inside `runtime.hooks.policy_dir`, the host-owned directory the worker can never write."""
+    name = _text(owner, "hook_probe_record", value)
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.json", name) is None or ".." in name:
+        refuse(
+            f"{owner}, field 'hook_probe_record': a plain *.json file name (no directories): {name!r}"
+        )
+    return name
 
 
 def validate_runtime(entry: object) -> dict[str, Any]:
@@ -313,10 +374,11 @@ def validate_runtime(entry: object) -> dict[str, Any]:
         hook_options = hooks.options(entry["hooks"])
     except ValueError as exc:
         refuse(str(exc))
-    version = _text(owner, "tested_codex_version", entry["tested_codex_version"])
-    if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) is None:
-        refuse("runtime.tested_codex_version must be an exact release version")
+    version = validate_codex_version(owner, entry["codex_version"])
+    binary_change = validate_binary_change(owner, entry["binary_change"])
+    probe_record = validate_probe_record(owner, entry["hook_probe_record"])
     items = validate_command(owner, "codex_command", entry["codex_command"])
+    install_dirs = validate_install_dirs(owner, entry["install_dirs"])
     sandbox = entry["windows_sandbox"]
     if sandbox is not None and sandbox not in WINDOWS_SANDBOX:
         refuse(
@@ -348,13 +410,18 @@ def validate_runtime(entry: object) -> dict[str, Any]:
         refuse(
             f"{owner}, field 'env_allow': credential-like names are never passed: {', '.join(credential_like)}"
         )
+    if any(n.upper() == "CODEX_HOME" for n in allowed):
+        refuse(f"{owner}, field 'env_allow': CODEX_HOME is set only through runtime.codex_home")
     return {
         "env_allow": allowed,
         "acl": acl_policy,
         "disabled_features": disabled,
-        "tested_codex_version": version,
+        "codex_version": version,
+        "binary_change": binary_change,
+        "hook_probe_record": probe_record,
         "hooks": hook_options,
         "codex_command": items,
+        "install_dirs": install_dirs,
         "codex_home": validate_codex_home(owner, entry["codex_home"]),
         "windows_sandbox": sandbox,
         "permission_profile": profile,
@@ -449,9 +516,21 @@ def load_home_setting(path: Path | None = None) -> str:
 
 
 def effective_home(configured: str | None, root: Path) -> Path:
-    """Resolve the explicit Codex home strictly inside the project."""
+    """The Codex home as a path (never opened here): `default` is Codex's own `~/.codex` (decisions 647, 650); any
+    other value is an explicit state directory resolved strictly inside the project, never `.secrets`, `.git` or
+    `.venv` (r3-batch containment). The ambient CODEX_HOME plays no part."""
     text = validate_codex_home("codex runtime", configured)
+    if text == DEFAULT_HOME:
+        return Path.home() / ".codex"
     base = root.resolve()
+    # 647 fold: a link component is refused before resolving, so containment never silently follows one.
+    module = binary_module()
+    try:
+        module.refuse_link_components(
+            Path(os.path.expanduser(text)) if Path(text).is_absolute() else base / text
+        )
+    except module.BinaryError as exc:
+        refuse(str(exc))
     try:
         path = (base / text).resolve()
         relative = path.relative_to(base)
@@ -462,6 +541,24 @@ def effective_home(configured: str | None, root: Path) -> Path:
     ):
         refuse("codex_home must name a project-local state directory")
     return path
+
+
+def refuse_home_unsafe(home: Path, needed: Mapping[str, Path]) -> None:
+    """The home is denied as a whole to the sandboxed tools: it must not hold (or equal) a path they need, and no
+    component of its path may be a link (the deny and the CLI could then name different directories). Metadata only:
+    nothing inside the home is opened. Codex's own session, receipt and generated-image files live in it and are
+    reached by Codex itself and by the host hook, never by a sandboxed tool."""
+    module = binary_module()
+    try:
+        module.refuse_link_components(home)
+        for label, path in needed.items():
+            if module.inside(path, home):
+                raise module.BinaryError(
+                    f"codex_home {home} holds the {label} ({path}), which the worker tools need; "
+                    "the whole home is denied: choose a home outside it"
+                )
+    except module.BinaryError as exc:
+        refuse(str(exc))
 
 
 def protected_roots(root: Path, cwd: Path) -> list[Path]:
@@ -612,8 +709,21 @@ def resolve_worker(
         venv_dir = (root / Path(*re.split(r"[\\/]", runtime["venv_dir"]))).resolve()
     except (OSError, RuntimeError) as exc:
         refuse(f"cannot resolve venv_dir: {type(exc).__name__}")
-    deny = [str(home / "auth.json")]
-    deny.append(str(root / runtime["acl"]["lease_dir"]))
+    # The whole derived home is denied (fold 3.3): a newer CLI may keep credentials under another name. First: no path
+    # the worker tools need may live inside it, and its path has no link component.
+    refuse_home_unsafe(
+        home,
+        {
+            "worker checkout": cwd,
+            "project root": root,
+            "scratch directory": scratch_root,
+            "project venv": venv_dir,
+            "hook policy directory": root / runtime["hooks"]["policy_dir"],
+            "image output directory": root / runtime["hooks"]["image_output_dir"],
+        },
+    )
+    # The whole home (a superset of its auth.json) and the worktree lease directory (r3-batch) are denied.
+    deny = [str(home), str(root / runtime["acl"]["lease_dir"])]
     for checkout in protected_roots(root, cwd):
         deny.append(str(checkout / ".secrets"))
     for extra in runtime["extra_deny_paths"]:
@@ -621,18 +731,15 @@ def resolve_worker(
         deny.append(str(path if path.is_absolute() else root / path))
     grants = write_paths(root, deny, runtime["extra_write_paths"], relative=True)
     refuse_venv_writes(venv_dir, [cwd, *grants], root)
-    try:
-        executable = acl_module().native.cli_identity(
-            root, runtime["codex_command"][0], policy=runtime["acl"]
-        )
-    except ValueError as exc:
-        refuse(f"codex executable not found or untrusted installation: {exc}")
+    # The native write-boundary identity (decisions 612, 614) is taken by `binary_gate` on the executable that
+    # `cli_binary` resolved (decision 647: a bare command is located only inside install_dirs), never here.
     cx: dict[str, Any] = {
         "role": role,
         "config_path": str(CONFIG if config_path is None else config_path),
         "command": list(runtime["codex_command"]),
+        "install_dirs": binary_module().expand_install_dirs(runtime["install_dirs"]),
         "home": str(home),
-        "export_home": True,
+        "export_home": runtime["codex_home"] != DEFAULT_HOME,
         "permission_profile": runtime["permission_profile"],
         "windows_sandbox": runtime["windows_sandbox"],
         "deny": list(dict.fromkeys(deny)),
@@ -647,12 +754,15 @@ def resolve_worker(
         "env_allow": list(runtime["env_allow"]),
         "timeout_minutes": settings["timeout_minutes"],
         "disabled_features": runtime["disabled_features"],
-        "tested_codex_version": runtime["tested_codex_version"],
+        "codex_version": runtime["codex_version"],
+        "binary_change": runtime["binary_change"],
+        "probe_record": str(root / runtime["hooks"]["policy_dir"] / runtime["hook_probe_record"]),
+        "binary": None,
         "hooks": runtime["hooks"],
         "hook_allowed_tools": settings["hook_allowed_tools"],
         "hook_id": uuid.uuid4().hex,
         "acl": runtime["acl"],
-        "executable": executable,
+        "executable": None,
     }
     try:
         hook_module().image_destination(cx, "validation", "validation.png")
@@ -678,8 +788,8 @@ def stored_codex_problem(cx: object) -> str | None:
     """Inspect the current resolved-row contract without filling or rewriting any stored value."""
     if not isinstance(cx, dict):
         return "codex must be an object"
-    if not acl_module().native.valid_identity(cx.get("executable")):
-        return "codex.executable identity is missing or incompatible"
+    if "executable" not in cx:
+        return "codex.executable is missing"
     try:
         acl_module().validate(cx.get("acl"))
     except (TypeError, ValueError):
@@ -701,17 +811,28 @@ def stored_codex_problem(cx: object) -> str | None:
             return "the web tool needs web_search other than disabled"
         if re.fullmatch(r"[0-9a-f]{32}", cx.get("hook_id", "")) is None:
             return "invalid hook_id"
-        if (
-            not isinstance(cx.get("tested_codex_version"), str)
-            or re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", cx["tested_codex_version"]) is None
+        policy = cx.get("codex_version")
+        if not isinstance(policy, str) or (
+            policy != INSTALLED_VERSION and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", policy) is None
         ):
-            return "invalid tested_codex_version"
+            return "invalid codex_version"
+        if cx.get("binary_change") not in binary_module().BINARY_CHANGE:
+            return "invalid binary_change"
+        if "binary" not in cx:
+            return "codex.binary is missing"
+        if cx["binary"] is not None:
+            problem = binary_module().recorded_binary_problem(cx["binary"])
+            if problem:
+                return f"codex.{problem}"
     except (TypeError, ValueError):
         return "incompatible hook/feature settings"
+    if "tested_codex_version" in cx:
+        return "codex.tested_codex_version is obsolete"
     text_keys = (
         "role",
         "config_path",
         "home",
+        "probe_record",
         "permission_profile",
         "web_search",
         "scratch",
@@ -730,24 +851,39 @@ def stored_codex_problem(cx: object) -> str | None:
             cx[key] is not None and (not isinstance(cx[key], str) or not cx[key].strip())
         ):
             return f"codex.{key} must be null or nonempty text"
-    for key in ("command", "deny", "env_allow", "write"):
+    for key in ("command", "deny", "env_allow", "write", "install_dirs"):
         value = cx.get(key)
         if (
             not isinstance(value, list)
-            or (key in ("command", "deny") and not value)
+            or (key in ("command", "deny", "install_dirs") and not value)
             or any(not isinstance(item, str) or not item.strip() for item in value)
         ):
             return f"codex.{key} must be a list of text"
-    if cx.get("export_home") is not True:
-        return "codex.export_home must bind an explicitly configured home"
-    try:
-        home = effective_home(cx["home"], Path(cx["project_root"]))
-    except SystemExit:
-        return "codex.home is outside the allowed project state directories"
-    if Path(cx["home"]) != home:
-        return "codex.home must be canonical"
-    if str(home / "auth.json") not in cx["deny"]:
-        return "the Codex profile does not deny the configured home credential path"
+    if type(cx.get("export_home")) is not bool:
+        return "codex.export_home must be boolean"
+    if cx["export_home"]:
+        # An explicit home: the project-local state directory, canonical (r3-batch containment).
+        try:
+            home = effective_home(cx["home"], Path(cx["project_root"]))
+        except SystemExit:
+            return "codex.home is outside the allowed project state directories"
+        if Path(cx["home"]) != home:
+            return "codex.home must be canonical"
+    else:
+        # `default` (decisions 647, 650): Codex's own home of the launcher's user profile, never exported.
+        home = effective_home(DEFAULT_HOME, Path(cx["project_root"]))
+        if Path(cx["home"]) != home:
+            return "codex.home of a default-home row must be the launcher's ~/.codex"
+    if str(home) not in cx["deny"]:
+        return "the Codex profile does not deny the configured home"
+    executable: Any = cx.get("executable")
+    if cx.get("binary") is None:
+        if executable is not None:
+            return "codex.executable is recorded without a binary identity"
+    elif not acl_module().native.valid_identity(executable):
+        return "codex.executable identity is missing or incompatible"
+    elif executable["sha256"] != cx["binary"].get("sha256"):
+        return "codex.executable and codex.binary name different files"
     for key in ("check_timeout_seconds", "timeout_minutes"):
         if type(cx.get(key)) is not int or cx[key] <= 0:
             return f"codex.{key} must be a positive integer"
@@ -1107,7 +1243,16 @@ def child_env(worker: Mapping[str, Any], base: Mapping[str, str], root: Path) ->
     env = {k: v for k, v in base.items() if k.upper() in allowed}
     env["PYTHONNOUSERSITE"] = "1"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    env["CODEX_HOME"] = cx["home"]
+    if cx["export_home"]:
+        env["CODEX_HOME"] = cx["home"]
+    else:
+        # `default`: the ambient CODEX_HOME was never copied (not in the allowlist, refused in env_allow), and the
+        # child must see the profile the launcher derived `~/.codex` from, or the home deny would miss its home.
+        module = binary_module()
+        try:
+            module.refuse_home_divergence(env, Path.home())
+        except module.BinaryError as exc:
+            refuse(f"Codex home refused: {exc}")
     scratch = prepare_scratch(cx, Path(worker["cwd"]))
     env.update(child_storage(scratch, scratch / "tmp"))
     scripts, _ = venv_layout(Path(cx["venv_dir"]))
@@ -1151,13 +1296,133 @@ def preflight(cx: Mapping[str, Any], root: Path) -> None:
     """Files the turn needs, refused before the registry marks the worker busy."""
     require_stored_codex(cx)
     reader_interpreter(cx, root)
+    if cx["executable"] is None:
+        # A fresh start: `binary_gate` resolves the command (a bare name only inside install_dirs) and records
+        # both identities before any turn; `executable_identity` refuses every use before that.
+        return
     first = cx["command"][0]
-    try:
-        executable_identity(cx)
-    except ValueError as exc:
-        refuse(f"codex executable not found or untrusted installation: {exc}")
+    if cx["binary_change"] == "refuse":
+        # `reverify` (decision 647) accepts a replaced binary after the full gate; `binary_gate` takes the native
+        # identity of the NEW bytes before they run, so binding the stored identity here would refuse every upgrade.
+        try:
+            executable_identity(cx)
+        except ValueError as exc:
+            refuse(f"codex executable not found or untrusted installation: {exc}")
     if not Path(first).is_file():
         refuse(f"codex executable not found: {first!r} (runtime.codex_command)")
+
+
+def identify_installed(
+    cx: Mapping[str, Any],
+    env: Mapping[str, str],
+    cwd: Path,
+    search_path: str | None,
+    runner: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    """The Codex that would run now: resolved, outside the worker's writable areas, its version read (under the
+    owned native runner unless a test passes one) and checked against `codex_version` (an exact pin or `installed`).
+    The native write-boundary identity (4f1e4c32, 0bf45c94) of the exact executable is taken BEFORE it runs for
+    `--version`, bound to the recorded one under `binary_change=refuse`, and to the hashed bytes afterwards; it is
+    returned as `current['executable']`. Raises ValueError with the reason."""
+    run = acl_module().native.controlled_run if runner is None else runner
+    recorded = cx.get("executable") if cx["binary_change"] == "refuse" else None
+    trusted: list[dict[str, Any]] = []
+
+    def trusted_run(argv: list[str], **kwargs: Any) -> Any:
+        trusted.append(native_identity(cx, {"path": argv[0], "sha256": None}, recorded))
+        return run(argv, **kwargs)
+
+    current: dict[str, Any] = binary_module().identify(
+        cx["command"],
+        protected=[
+            cwd,
+            *(Path(cx[key]) for key in ("project_root", "scratch_root", "venv_dir")),
+            *(Path(p) for p in cx["write"]),
+        ],
+        install_dirs=cx["install_dirs"],
+        search_path=search_path,
+        env=env,
+        timeout=cx["check_timeout_seconds"],
+        version_prefix=VERSION_PREFIX,
+        runner=trusted_run,
+        cwd=Path(cx["project_root"]),
+    )
+    if len(trusted) != 1 or trusted[0]["sha256"] != current["sha256"]:
+        raise ValueError("the executable changed between its native identity and the version read")
+    current["executable"] = trusted[0]
+    policy = cx["codex_version"]
+    if policy != INSTALLED_VERSION and current["version"] != policy:
+        raise ValueError(
+            f"codex_version pins {policy} but the installed codex is {current['version']}; "
+            f'update the profile or set "{INSTALLED_VERSION}"'
+        )
+    return current
+
+
+def native_identity(
+    cx: Mapping[str, Any], current: Mapping[str, Any], expected: object = None
+) -> dict[str, Any]:
+    """The native write-boundary identity (decisions 612, 614) of the executable `cli_binary` resolved, bound to the
+    bytes whose version was read; `expected` (the recorded identity) must match when given. Raises ValueError."""
+    executable = dict(
+        acl_module().native.cli_identity(
+            Path(cx["project_root"]), current["path"], expected, policy=cx["acl"]
+        )
+    )
+    if current["sha256"] is not None and executable["sha256"] != current["sha256"]:
+        raise ValueError("the executable changed between the version read and its identity")
+    return executable
+
+
+def binary_gate(
+    cx: dict[str, Any],
+    env: Mapping[str, str],
+    cwd: Path,
+    search_path: str | None,
+    runner: Callable[..., Any] | None = None,
+) -> bool:
+    """Per-turn gate on the Codex binary (decisions 614, 647). The installed codex must be identified, match
+    `codex_version`, be the binary recorded at start (a change is refused, or re-verified in full and recorded, per
+    `binary_change`; `identify` always re-runs every location, link, shim, disjointness and stability check), pass the
+    native write-boundary identity of the resolved executable (decisions 612, 614: trusted installation, file id,
+    size, SHA-256; bound to the recorded one unless `binary_change=reverify` accepted a change) and its (version,
+    SHA-256) must have a passing hook-probe record: no turn runs before we know hooks fire on that binary. The
+    version read runs under the owned native runner (the job owns it before its first instruction). On success
+    `cx['binary']`, `cx['executable']` and `cx['command']` hold the identity; returns True when the stored identity
+    changed (the caller persists the row). On refusal `cx` is untouched."""
+    module = binary_module()
+    try:
+        current = identify_installed(cx, env, cwd, search_path, runner)
+        recorded = cx["binary"]
+        changed = recorded is None or not module.same_binary(recorded, current)
+        if recorded is not None and changed and cx["binary_change"] == "refuse":
+            raise ValueError(
+                f"the codex binary changed since the worker started ({recorded['version']} "
+                f"{recorded['sha256'][:12]} -> {current['version']} {current['sha256'][:12]}); "
+                "retire and restart the worker (binary_change=refuse)"
+            )
+        executable = current["executable"]  # taken before the version read (identify_installed)
+        if not module.probe_passed(Path(cx["probe_record"]), current["version"], current["sha256"]):
+            raise ValueError(
+                f"hook_probe_required {current['version']}: no passing hook-probe record for this binary "
+                f"(sha256 {current['sha256'][:12]}); run {PROBE_COMMAND} on the host"
+            )
+    except ValueError as exc:
+        refuse(f"Codex binary refused: {exc}")
+    changed = changed or executable != cx["executable"]
+    cx["binary"] = {k: current[k] for k in ("path", "version", "sha256")}
+    cx["executable"] = executable
+    cx["command"] = current["command"]
+    return changed
+
+
+def require_resolved(cx: Mapping[str, Any]) -> None:
+    """A turn needs the identity the start gate recorded."""
+    require_stored_codex(cx)
+    if cx["binary"] is None:
+        raise StaleWorkerError(
+            "the codex binary was never identified for this worker; retire and restart it"
+        )
 
 
 def executable_identity(cx: Mapping[str, Any]) -> dict[str, Any]:
@@ -1202,7 +1467,7 @@ def startup_check(
     end with a typed denial code and empty stdout while the host sees the file. The reader uses the configured
     project venv interpreter on either platform. Its exit code must name the exception
     (permission denied, or not found for a file the host sees). Error text is never matched. Anything else
-    refuses. No other path under `.secrets/` and never auth.json is read; the auth.json deny is part of the same
+    refuses. No other path under `.secrets/` and never anything in the Codex home is read; the whole-home deny is part of the same
     profile (`cx['deny']`) and cannot be probed without reading it.
     """
     runner = acl_module().native.controlled_run if runner is None else runner
@@ -1210,9 +1475,9 @@ def startup_check(
     cx = worker["codex"]
     interpreter = reader_interpreter(cx, root)
     cwd = Path(worker["cwd"])
-    home_auth = str(Path(cx["home"]) / "auth.json")
+    home_deny = str(Path(cx["home"]))
     secrets = [str(c / ".secrets") for c in protected_roots(root, cwd)]
-    missing = [p for p in [home_auth, *secrets] if p not in cx["deny"]]
+    missing = [p for p in [home_deny, *secrets] if p not in cx["deny"]]
     if missing:
         refuse(f"codex startup check: the profile does not deny {', '.join(missing)}")
     targets = [c / ".secrets" / "README.md" for c in protected_roots(root, cwd)]

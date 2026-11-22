@@ -64,12 +64,26 @@ function Set-ToolAcl {
 Set-ToolAcl
 Copy-Item -LiteralPath $AgySource -Destination $ToolDir -Force
 Copy-Item -LiteralPath $wrapper -Destination $ToolDir -Force
+$checks = Join-Path $PSScriptRoot 'agy-binary.ps1'
+Copy-Item -LiteralPath $checks -Destination $ToolDir -Force
 Set-ToolAcl
 
 Write-Host '4/4 Check'
 $localAfter = Get-Sha256 (Join-Path $ToolDir 'agy.exe')
 if ($localAfter -ne $globalAfter) { throw 'The local copy does not match the global agy.exe.' }
 if ((Get-Sha256 (Join-Path $ToolDir 'agy-job.ps1')) -ne (Get-Sha256 $wrapper)) { throw 'The local agy-job.ps1 does not match the repository.' }
+if ((Get-Sha256 (Join-Path $ToolDir 'agy-binary.ps1')) -ne (Get-Sha256 $checks)) { throw 'The local agy-binary.ps1 does not match the repository.' }
+# The identity agy-job.ps1 compares against under binary_change=refuse (decisions 614, 648): the version comes from the
+# file, never from starting agy. The runner account can read this record but not change it.
+. $checks
+$projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$jobsFolder = Join-Path $projectRoot '.tmp\agy-jobs'
+New-Item -ItemType Directory -Force $jobsFolder | Out-Null
+[ordered]@{
+    command = 'agy'; version = (Get-AgyFileVersion -Path (Join-Path $ToolDir 'agy.exe'))
+    global_sha256 = $globalAfter.ToLowerInvariant(); local_sha256 = $localAfter.ToLowerInvariant()
+    recorded_at = (Get-Date).ToUniversalTime().ToString('o')
+} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $jobsFolder 'agy-install.json') -Encoding utf8
 Write-Host "    global before $globalBefore"
 Write-Host "    global after  $globalAfter"
 Write-Host "    local before  $localBefore"

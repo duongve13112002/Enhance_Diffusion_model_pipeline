@@ -97,6 +97,7 @@ Write-Host '4/7 Protected copy of agy and the job wrapper'
 New-Item -ItemType Directory -Force $ToolDir | Out-Null
 Copy-Item -LiteralPath $AgySource -Destination $ToolDir -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'agy-job.ps1') -Destination $ToolDir -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'agy-binary.ps1') -Destination $ToolDir -Force
 # Only administrators may change these files, so the account cannot plant code the operator later runs.
 icacls $ToolDir /inheritance:r /grant:r 'Administrators:(OI)(CI)F' 'SYSTEM:(OI)(CI)F' `
     "${env:USERNAME}:(OI)(CI)RX" "${UserName}:(OI)(CI)RX" /Q | Out-Null

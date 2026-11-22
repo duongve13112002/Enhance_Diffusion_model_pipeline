@@ -12,6 +12,15 @@ import codex_guard as guard
 import pytest
 from test_cli_worker_codex import TOOLS, World, cb, cw
 
+# The real hash of the fake CLI's interpreter: the probe binds the native identity (4f1e4c32) to these bytes.
+PROBED_SHA = cb.binary_module().sha256_file(Path(sys.executable))
+
+
+def fake_identity(cx: dict[str, object], *args: object, **kwargs: object) -> dict[str, object]:
+    """Labelled double: the identity of the fake CLI without running it (version read skipped)."""
+    command = list(cx["command"])  # type: ignore[call-overload]
+    return {"command": command, "path": command[0], "version": "0.167.0", "sha256": PROBED_SHA}
+
 
 @pytest.fixture
 def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
@@ -41,7 +50,7 @@ def test_probe_fresh_canary_denial_and_dacl_are_required(
     monkeypatch.setattr(probe, "ROOT", world.root)
     monkeypatch.setattr(probe, "backend", cb)
     monkeypatch.setattr(cb, "startup_check", lambda *args: None)
-    monkeypatch.setattr(cb.hook_module(), "check_version", lambda *args: None)
+    monkeypatch.setattr(cb, "identify_installed", fake_identity)
     monkeypatch.setattr(
         guard, "__file__", str(world.root / "tools/agent-workflow/hooks/codex_guard.py")
     )
@@ -166,6 +175,11 @@ def test_probe_fresh_canary_denial_and_dacl_are_required(
     assert result["dacl_flag"] == "D:AI" and len(folders) == 1 and not folders[0].exists()
     assert result["live_exec_resume"].startswith("not_run")
     assert "image_genimagegen" not in result["expected_hook_tools"]
+    # A passing probe is the only writer of the hook-probe record, keyed by version and binary hash.
+    record = Path(result["probe_record"])
+    assert record.parent == world.root / ".tmp" / "pm-state" / "codex-hooks"
+    assert cb.binary_module().probe_passed(record, "0.167.0", PROBED_SHA)
+    record.unlink()
     monkeypatch.setattr(
         probe,
         "run",
@@ -176,6 +190,7 @@ def test_probe_fresh_canary_denial_and_dacl_are_required(
     with pytest.raises(ValueError, match="canary denial FAILED"):
         probe.probe(world.config, world.cwd, "codex-dev", report)
     assert len(folders) == 2 and all(not folder.exists() for folder in folders)
+    assert not record.exists()  # a failed probe records nothing
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows DACL wire only")
@@ -224,7 +239,7 @@ def test_probe_rejects_a_deliberately_broken_adapter(
     monkeypatch.setattr(probe, "ROOT", world.root)
     monkeypatch.setattr(probe, "backend", cb)
     monkeypatch.setattr(cb, "startup_check", lambda *args: None)
-    monkeypatch.setattr(cb.hook_module(), "check_version", lambda *args: None)
+    monkeypatch.setattr(cb, "identify_installed", fake_identity)
     monkeypatch.setattr(probe, "dacl_flag", lambda *args, **kwargs: "D:AI")
     monkeypatch.setattr(
         guard, "__file__", str(world.root / "tools/agent-workflow/hooks/codex_guard.py")
@@ -277,7 +292,7 @@ def test_probe_wrong_canary_control_path_cannot_pass(
     monkeypatch.setattr(probe, "ROOT", world.root)
     monkeypatch.setattr(probe, "backend", cb)
     monkeypatch.setattr(cb, "startup_check", lambda *args: None)
-    monkeypatch.setattr(cb.hook_module(), "check_version", lambda *args: None)
+    monkeypatch.setattr(cb, "identify_installed", fake_identity)
     monkeypatch.setattr(probe, "dacl_flag", lambda *args, **kwargs: "D:AI")
     monkeypatch.setattr(
         probe,

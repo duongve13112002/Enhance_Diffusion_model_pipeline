@@ -249,7 +249,8 @@ def test_negative_loop_is_refused_before_entry(monkeypatch, tmp_path):
     cw = load("c7_worker", "cli_worker.py")
     args = argparse.Namespace(loop_warning=-1, timeout_minutes=1, advisor="off")
     with pytest.raises(SystemExit, match="loop_warning"):
-        cw.claude_entry(args, tmp_path, None)
+        # The loop check comes first; `cli` and `binary` (c60d7743) are the start gate's records, unused before it.
+        cw.claude_entry(args, tmp_path, None, {}, {})
 
 
 @pytest.mark.parametrize("payload", ["[]", "{", '{"one": {}, "one": {}}'])
@@ -560,7 +561,13 @@ def test_review_claude_option_like_ids_are_refused(
     path.write_text(json.dumps({"chosen": profile}), encoding="utf-8")
     with pytest.raises(SystemExit, match=field):
         cw.resolve_profile("chosen", path)
-    worker = {"model": "test-model", "effort": "low", "session_id": "fixture"}
+    # `build_command` checks the recorded binary first (c60d7743), so the row carries one.
+    worker = {
+        "model": "test-model",
+        "effort": "low",
+        "session_id": "fixture",
+        "binary": {"path": "recorded-claude", "version": "1.0.0", "sha256": "a" * 64},
+    }
     worker[field] = "--synthetic-flag"
     monkeypatch.setattr(cw, "hook_settings", lambda config: {})
     with pytest.raises(SystemExit, match=field):
