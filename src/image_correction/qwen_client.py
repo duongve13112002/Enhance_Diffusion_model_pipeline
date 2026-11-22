@@ -1951,12 +1951,12 @@ class AsyncManagedQwenClientPool:
     async def drain_cleanup(self) -> None:
         """Wait for cancellation-triggered lease release before final pool stop."""
 
-        while self._cleanup_tasks:
-            # A cancelled drain waiter must not cancel the cleanup owners.
-            await asyncio.gather(
-                *(asyncio.shield(task) for task in tuple(self._cleanup_tasks)),
-                return_exceptions=True,
-            )
+        # Only unfinished owners are awaited: ``gather`` over finished tasks (and ``shield`` of
+        # a finished task) completes without yielding, and a finished owner leaves the set
+        # through a callback that needs a loop iteration, so looping on the set spun the loop
+        # thread. ``asyncio.wait`` never cancels the owners when the drain waiter is cancelled.
+        while pending := [task for task in tuple(self._cleanup_tasks) if not task.done()]:
+            await asyncio.wait(pending)
 
 
 def managed_qwen_client_pool_from_settings(

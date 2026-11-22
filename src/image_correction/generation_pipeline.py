@@ -2043,6 +2043,10 @@ class GenerationPipelineService:
         self._pending: dict[str, _Pending] = {}
         # Jobs inside ``_conclude`` (any path); the event is set when it has unwound.
         self._concluding: dict[str, asyncio.Event] = {}
+        # Jobs whose runner is past its stage work and releases its stage resources; the
+        # runner stays in ``_tasks`` until then, but must not be cancelled any more (that
+        # would skip its terminal write).
+        self._finishing: set[str] = set()
         self._restored: dict[str, _RestoredWait] = {}
         # Jobs whose terminal state could not be written at all; they do not hold a
         # queue slot and every submit and lookup retries their terminal write. Each keeps the
@@ -2163,7 +2167,7 @@ class GenerationPipelineService:
             # A concluding job owns its terminal write: its owner task is never cancelled
             # mid-conclusion (that would lose the correction record or the reason code); the
             # flag above and the correction task cancelled below are enough.
-            if job_id not in self._concluding:
+            if job_id not in self._concluding and job_id not in self._finishing:
                 task.cancel()
         for run in list(self._runs.values()):
             if run.correction_task is not None:
@@ -2199,10 +2203,20 @@ class GenerationPipelineService:
         task.add_done_callback(self._runners.discard)
 
     async def wait_idle(self) -> None:
-        """Wait until no runner task is active (tests and graceful shutdown)."""
+        """Wait until no runner task is active (tests and graceful shutdown).
 
-        while self._runners:
-            await asyncio.gather(*list(self._runners), return_exceptions=True)
+        Only runners that are not done are awaited. ``gather`` over finished tasks completes
+        without yielding, and a finished runner leaves ``_runners`` through a callback that
+        needs a loop iteration, so looping on ``gather`` spun the loop thread forever. Unlike
+        ``gather``, ``asyncio.wait`` leaves the runners alone when the caller is cancelled
+        (a timeout around this wait never cancels a concluding job).
+        """
+
+        while pending := [task for task in self._runners if not task.done()]:
+            done, _ = await asyncio.wait(pending)
+            for task in done:
+                if not task.cancelled():
+                    task.exception()  # retrieved: a runner failure is recorded, never logged late
 
     # --- admission -------------------------------------------------------------------
 
@@ -2481,7 +2495,8 @@ class GenerationPipelineService:
             run.cancel.set()
             task = self._tasks.get(job_id)
             if task is not None:
-                task.cancel()
+                if job_id not in self._finishing:
+                    task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
         # A conclusion started by a manual choice or the timer has no runner task: wait for
         # it so the reply is the terminal state, never a stale ``correcting``.
@@ -3350,9 +3365,15 @@ class GenerationPipelineService:
             logger.error("generation job %s failed: %s", run.job_id, type(error).__name__)
             failure = "internal_error"
         finally:
-            self._tasks.pop(run.job_id, None)
-            with suppress(Exception):
-                await asyncio.shield(self._stages.release(run.job_id))
+            # The runner stays registered until its stage release has finished, so ``cancel``
+            # (which waits for the owner) returns only when this runner has really ended.
+            self._finishing.add(run.job_id)
+            try:
+                with suppress(Exception):
+                    await asyncio.shield(self._stages.release(run.job_id))
+            finally:
+                self._tasks.pop(run.job_id, None)
+                self._finishing.discard(run.job_id)
         if superseded:
             # A later resume owns the job: nothing this run holds may be written.
             self._runs.pop(run.job_id, None)

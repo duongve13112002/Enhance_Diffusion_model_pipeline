@@ -114,7 +114,6 @@ EXPECTED_SEAMS = Counter(
         ("qwen_client.py", "_release", "to_thread"): 1,
         ("qwen_client.py", "lease", "to_thread"): 1,
         ("qwen_client.py", "lease", "create_task"): 3,
-        ("qwen_client.py", "drain_cleanup", "gather"): 1,
         # Ledger settlement and transport close carry no automatic material.
         ("gemini_editor.py", "_admitted_edit", "create_task"): 1,
         ("openai_images_editor.py", "close", "create_task"): 1,
