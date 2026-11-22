@@ -467,3 +467,64 @@ Existing escalation job/day/key/error/USD and SAM manifest policies use the Deci
 - **What was already done** — Bound 6 `merged_vlm` and 4 `sam_concept` attempts to the existing 5,000-attempt 649 window without activating them in the tracked overlays. Synthetic cutover retains all existing rows and the original path, identity and digest evidence. Fresh provisioning is exclusive at the target digest. Removed the distinct demo window from store and SAM integration fixtures and retained generic small-cap tests.
 - **What the next agent must do** — Review the local delta. The PM owns the separate real-ledger operation, including draining in-flight calls and stopping old writers before writable open. CPU evidence for the implementation is the 802-pass run, seven killed mutants, native SQLite probes, clean Ruff/format/flake8/mypy and unchanged literal keys.
 - **What must not be repeated** — Keep all 649 spend in its existing window and retain every prior reservation. Preserve Decision 664's manifest, job and spend guards for independently authorized role activation.
+
+### Decisions 664/669 P3 fix round
+
+**Configuration impact for R-261.** Reuse `ClaudeLedgerSettings.busy_timeout_ms` for ordinary fresh creation and the read-only binding hint. A candidate legacy cutover alone uses the zero-wait safety policy. The existing `budget_binding_migration_from_sha256` gains a strict match to the persisted predecessor or fresh-target marker. The four overlays, budget projection, model/provider, device, retry, and deployment fields retain their existing declarations.
+
+**Research evidence.** Sonnet's F1–F5 in `R3_WINDOW_ESC_669_REVIEW_SONNET.md` and the PM-quoted G1 identify the paths under review. The previous measured native probe on stdlib SQLite 3.49.1 and pysqlite3 3.53.4 established that `timeout=0` refuses a competing writer and URI `mode=ro` and `mode=rw` do not create a missing file. `wait_limits.py` and `sqlite_driver.py` supply the existing unit conversion, wait bounds and DB-API connection adapter.
+
+- **Binding and timeout.** A configured source requires its exact origin or `created_at_target` at a committed target. Fresh creation and the read-only hint use the configured busy timeout.
+  The hint admits a zero-wait writer transaction only for the authorized source digest. The writer transaction still rechecks the stored digest before changing metadata.
+- **Regression coverage.** The migration suite now checks malformed legacy rows, missing and foreign pins on three entry points, missing and foreign origins, corrupt target rows, and the three connection-timeout paths.
+  The demo profile regression removes both migration fields before testing the missing named reader window. It retains the original failure regex.
+- **Fixture correction.** The first recorded-selection run returned `1 failed, 811 passed, 1 warning in 263.45s (0:04:23)`. The timeout spy named its path argument `uri`, which collided with SQLite's `uri=` option.
+  Renamed the spy parameter and kept runtime bytes fixed. The foreground re-run covers the corrected test within the same selection.
+
+#### Handoff · PM cutover runbook (S-F5)
+
+1. Pause new 649 submissions and let admitted provider work settle. Stop all four consumers and writers: edit, generation, knowledge, and reader/index. Verify that the old services have exited before the first writable open. An older process could still write with the binding it read at startup.
+2. With the services stopped, preserve a consistent backup of the existing database and any witness pin. Record the configured path, ledger instance ID, stored predecessor digest and reservation counts. Use the agreed 649 profile and verify its source digest against the stored binding.
+3. Perform one controlled writable `ClaudeCallLedger` open using that profile in the PM's approved host checkout. The ledger open performs the metadata cutover without dispatching a provider call. If it refuses, leave the ledger and pin in place and investigate while writers stay stopped. An interrupted fresh provision can leave an empty file that also requires PM inspection before reprovisioning.
+4. While still offline, verify the effective digest, predecessor marker, same instance/path and unchanged reservation counts. Run the read-only reader preflight with the new profile. Resume services only after those checks pass.
+
+#### Configuration audit for the P3 delta
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override and refusal evidence | Retained-literal class |
+|---|---|---|---|---|---|
+| Origin for a committed target | `claude.ledger.budget_binding_migration_from_sha256` | A configured predecessor is strict lowercase SHA-256, matches the derived legacy digest, and requires that predecessor or the fresh-target marker in committed metadata. | Four existing 649 overlays and synthetic targets | `test_649_target_requires_its_binding_origin`, `test_649_fresh_creation_pins_target_and_refuses_reset`, `test_649_profile_rejects_invalid_budget_binding_source` | configurable |
+| Busy wait for ordinary opens | `claude.ledger.busy_timeout_ms` | Existing positive strict integer. Convert milliseconds with the existing platform bound at the SQLite sink. Use for exclusive fresh initialization and the binding hint. | Existing 649 settings and a 137 ms synthetic override | `test_649_only_cutover_writer_uses_zero_wait`, `test_every_config_leaf_has_override_and_refusal[ledger.busy_timeout_ms]` | configurable |
+| Candidate cutover and witness validation | v2 metadata, URI modes, exact origin and witness bytes | Zero wait applies only to the cutover writer. Recheck identity, rows and witness at the serving entry points. | Synthetic held writer, foreign and deleted witness, corrupt source and target rows | `test_649_cutover_refuses_while_another_sqlite_writer_holds_lock`, `test_649_migrated_ledger_rechecks_its_pin`, `test_649_cutover_refuses_bad_legacy_rows`, `test_649_reopen_and_preflight_refuse_corrupt_target_rows` | safety-bound |
+
+The existing `created_at_target` marker and URI operation labels are protocol-bound. The 137 ms value and corrupted metadata examples are test-only. The effective SHA, all profile ceilings and the origin field's serialized configuration shape are unchanged.
+
+#### Guard class sweep
+
+| `src/image_correction/claude_call_ledger.py` lines | Evidence or reason for independent replay `not_run` |
+|---|---|
+| 404–405, 413, 593 and 1708–1709 | The new pin and row tests isolate migrated reopen, next reserve, read-only preflight, corrupt target and corrupt legacy. The three Sonnet mutants target the reopen pin, transaction pin and pre-cutover row guard. |
+| 288, 387, 399 and 1570–1577 | The configured timeout spy covers fresh initialization, hint and normal reopen separately. The existing held-writer test proves zero-wait refusal on both drivers. Origin cases keep the target digest and witness intact while testing each entry point. |
+| 358–371 and 409, 1557–1562 | Prior killed mutations cover a forged source, a missing-file pin guard and a wrong pinned path. The retained tests cover unrecognized digest, malformed schema, changed evaluation ceilings and deleted target with a surviving pin. |
+| 396, 408–410 | The invalid-hint cases already refuse. Removing the early check alone still leaves the transaction check. A target-to-predecessor change between the hint and lock requires an external state rewrite. The origin-presence guard has a tracked malformed-origin case and the unique metadata key also rolls back a duplicate insertion. |
+| 540–549 and 553–593 | Shared-profile, alternate-path and stale-object tests cover the public paths. Individual composed-client comparisons and the two filesystem identity observations overlap the committed binding and pin checks. No filesystem replacement was injected inside `BEGIN IMMEDIATE`. |
+| 680–733 and the window-capacity path | The accepted 664 regressions and prior killed mutants cover named role separation, weighted role/total admission, job and USD limits, crash debt and manifest identity. Direct fabrication of an internal SAM admission ticket was outside this replay. The transport tests cover rejected jobs and a valid manifest-bound request. |
+
+#### P3 verification and handoff
+
+- **Foreground.** `powershell -NoProfile -File .tmp/w669/run.ps1 suite` ran the recorded 19 files with 10 additional cases through the root limiter using `-n 2 -p no:cacheprovider --hypothesis-profile=ci`. The corrected fixture run returned `812 passed, 1 warning in 276.57s (0:04:36)`. The warning is the existing Starlette AnyIO alias deprecation. Every test cited in the P3 configuration audit passed.
+- **Static.** `powershell -NoProfile -File .tmp/w669/run.ps1 static` passed Ruff, Ruff format and flake8 for the three Python files and mypy across `src/image_correction`. Exact outputs were `3 files already formatted` and `Success: no issues found in 482 source files`. The fixture-only edit passed Ruff and flake8 again through `static-delta` with `1 file already formatted`.
+- **Mutation and inventory.** `powershell -NoProfile -File .tmp/w669/run.ps1 mutants` returned `Killed 6/6 focused mutants.` The batch took one root limiter slot, used a separate scratch ledger copy per mutant and asserted the import in the controller and workers. The changed module had 0 literal inventory keys before and after, so no digest rebind was needed. The inventory suite passed in the foreground selection.
+
+| Mutant | Killing evidence |
+|---|---|
+| Sonnet M1 · skip pin check on reopen | `test_649_migrated_ledger_rechecks_its_pin` saw reopen succeed with missing and foreign pins. |
+| Sonnet M2 · skip pin check before reserve | The same test saw an already open ledger reserve with missing and foreign pins. |
+| Sonnet M3 · omit legacy row validation | `test_649_cutover_refuses_bad_legacy_rows` accepted all three bad row cases. |
+| G1 · allow target with no origin | `test_649_target_requires_its_binding_origin[None]` saw reopen succeed. |
+| Fresh zero wait | `test_649_only_cutover_writer_uses_zero_wait` got 0 instead of 0.137 seconds for fresh initialization. |
+| Hint zero wait | The same test got 0 instead of 0.137 seconds for the read-only hint. |
+
+- **Current status — REVIEWING.** G1 and S-F1–S-F5 are addressed. The changes are uncommitted. Live ledger migration, provider and GPU checks are `not_run` per scope.
+- **What was already done** — Fixed target origin validation and timeout selection, added guard regressions, restored the original reader-window regression, and wrote the PM runbook. The suite and mutation batch exited. `powershell -NoProfile -File .tmp/w669/run.ps1 cleanup` removed 1,188 files totaling 29,395,485 bytes (0.029 GB) and checked that the directory was gone.
+- **What the next agent must do** — Review the fix delta and use the runbook for the separately authorized real cutover.
+- **What must not be repeated** — Keep cutover offline with all four services drained and stopped, and preserve the existing ledger and its history on a refusal.

@@ -285,7 +285,7 @@ class ClaudeCallLedger:
         if source is not None and not self._claim_budget_binding_path():
             self._open_budget_binding(source)
             return
-        with self._transaction(no_wait=source is not None) as connection:
+        with self._transaction() as connection:
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS claude_ledger_meta (key TEXT PRIMARY KEY, value TEXT "
                 "NOT NULL)"
@@ -378,10 +378,14 @@ class ClaudeCallLedger:
 
     def _open_budget_binding(self, source: str) -> None:
         """Open an existing v2 target or replace only the authorized legacy budget binding."""
-        # A read-only hint keeps the normal configured busy wait for already migrated opens.
+        # The hint uses the normal busy wait. Only a candidate cutover takes a zero-wait write lock.
         try:
             with closing(
-                self._sqlite.connect(f"{self._path.as_uri()}?mode=ro", uri=True, timeout=0)
+                self._sqlite.connect(
+                    f"{self._path.as_uri()}?mode=ro",
+                    uri=True,
+                    timeout=bounded_wait(milliseconds_to_seconds(self._settings.busy_timeout_ms)),
+                )
             ) as connection:
                 row = connection.execute(
                     "SELECT value FROM claude_ledger_meta WHERE key='budget_sha256'"
@@ -389,7 +393,9 @@ class ClaudeCallLedger:
         except (OSError, self._sqlite.Error):
             raise ClaudeLedgerError() from None
         target = self._budget_hash()
-        cutover = row is None or row[0] != target
+        if row is None or row[0] not in (source, target):
+            raise ClaudeLedgerError()
+        cutover = row[0] == source
         with self._transaction(no_wait=cutover) as connection:
             meta = dict(connection.execute("SELECT key, value FROM claude_ledger_meta"))
             instance = _named_budget_instance(meta, self._settings)
@@ -1561,9 +1567,10 @@ def _named_budget_instance(meta: dict[str, str], settings: ClaudeLedgerSettings)
 def _check_budget_binding(meta: dict[str, str], settings: ClaudeLedgerSettings) -> None:
     source = settings.budget_binding_migration_from_sha256
     origin = meta.get(_BUDGET_BINDING_ORIGIN)
+    expected_origins = (None,) if source is None else (source, _CREATED_AT_TARGET)
     if (
         meta.get("budget_sha256") != claude_window_budget_hash(settings)
-        or (origin is not None and (source is None or origin not in (source, _CREATED_AT_TARGET)))
+        or origin not in expected_origins
         or (
             source is not None
             and source != claude_window_budget_hash(_legacy_budget_settings(settings))

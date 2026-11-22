@@ -160,11 +160,12 @@ def test_the_window_matches_the_vast_overlays_and_the_predicate_follows_the_read
 def test_a_profile_without_the_window_name_or_its_ceiling_is_refused(name: str) -> None:
     for drop in ("reader_window", "role_limits"):
         overlay = _load(OVERLAY)
+        ledger = overlay["claude"]["ledger"]
         if drop == "reader_window":
-            del overlay["claude"]["ledger"]["reader_window"]
+            del ledger[ESCALATION_LIMITS], ledger[SOURCE], ledger["reader_window"]
         else:
-            overlay["claude"]["ledger"]["role_limits"]["reader"] = 0
-        with pytest.raises(ValueError, match=r"reader_window|named_escalation_role_limits"):
+            ledger["role_limits"]["reader"] = 0
+        with pytest.raises(ValueError, match=r"reader_window|role_limits\.reader"):
             RuntimeSettings.model_validate(_composed(name, overlay=overlay))
 
 
