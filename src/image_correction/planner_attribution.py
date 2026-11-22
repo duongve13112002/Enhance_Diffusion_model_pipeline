@@ -12,7 +12,6 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
-from image_correction.claude_settings import CLAUDE_PROVIDER_ID
 from image_correction.requirement_ledger import (
     LedgerStatus,
     PlannerAttemptEvidence,
@@ -20,16 +19,34 @@ from image_correction.requirement_ledger import (
     PlannerAttemptOutcome,
     RequirementLedger,
 )
-from image_correction.vlm_provider_ids import same_provider, stored_provider_id
+from image_correction.vlm_provider_ids import (
+    PRIMARY_VLM_ROUTE_TRIGGER,
+    PROVIDER_CLAUDE,
+    PROVIDER_IDS,
+    PROVIDER_LOCAL,
+    same_provider,
+    stored_provider_id,
+)
 
 LedgerCause = Literal["model", "prompt_or_system", "unclassified"]
-PlannerProviderLabel = Literal["local", "claude_haiku", "mixed", "none"]
 LEDGER_CAUSES: Final[tuple[LedgerCause, ...]] = ("model", "prompt_or_system", "unclassified")
+# Protocol-bound wire labels of the stored attribution, never a closed type of provider names: a
+# provider label is the stored provider id (one rule, ``provider_label``), so a new provider id of
+# the vocabulary needs no edit here. ``claude_haiku`` is the artifact-bound display alias of Claude
+# that run files and ``vlm_arm`` already carry. ``unclassified`` is the fixed label of an id outside
+# the vocabulary: such an id is never read as ``local``.
+PlannerProviderLabel = str
+AttemptScope = str
+ESCALATION_SCOPE: Final = "escalation"
+UNCLASSIFIED_LABEL: Final = "unclassified"
+LABEL_MIXED: Final = "mixed"
+LABEL_NONE: Final = "none"
+_PROVIDER_DISPLAY_ALIASES: Final[Mapping[str, str]] = {PROVIDER_CLAUDE: "claude_haiku"}
 PLANNER_PROVIDER_LABELS: Final[tuple[PlannerProviderLabel, ...]] = (
-    "local",
-    "claude_haiku",
-    "mixed",
-    "none",
+    *(_PROVIDER_DISPLAY_ALIASES.get(item, item) for item in PROVIDER_IDS),
+    UNCLASSIFIED_LABEL,
+    LABEL_MIXED,
+    LABEL_NONE,
 )
 # Synthetic reason of a COMPLETE ledger whose atomic coverage was not trusted.
 COVERAGE_NOT_TRUSTED_CODE: Final = "coverage_not_trusted"
@@ -63,11 +80,62 @@ _MODEL: Final[LedgerCause] = "model"
 _SYSTEM: Final[LedgerCause] = "prompt_or_system"
 _UNCLASSIFIED: Final[LedgerCause] = "unclassified"
 
+# Attempt details by scope family: ``<scope>_<detail>`` is a reason code. Budgets, deadlines,
+# truncation, provider and transport failures belong to the prompt/system side because no model
+# quality can fix them. ``_OUTCOME_DETAILS`` are the details any planner attempt can name from its
+# outcome alone; ``_QWEN_DETAILS`` only exist for the local (Qwen-like) provider.
+_OUTCOME_DETAILS: Final[Mapping[str, LedgerCause]] = {
+    "schema_failure": _MODEL,
+    "domain_failure": _MODEL,
+    "incomplete_coverage": _MODEL,
+    "response_failure": _UNCLASSIFIED,
+    "deadline_exceeded": _SYSTEM,
+    "rate_limited": _SYSTEM,
+    "safety_blocked": _SYSTEM,
+    "provider_failure": _SYSTEM,
+}
+_QWEN_DETAILS: Final[Mapping[str, LedgerCause]] = {
+    "invalid_completion": _MODEL,
+    "truncated_response": _SYSTEM,
+    "unsupported_finish_state": _SYSTEM,
+    "response_too_large": _SYSTEM,
+    "model_mismatch": _SYSTEM,
+    "service_unavailable": _SYSTEM,
+    "other_qwen_failure": _UNCLASSIFIED,
+}
+_CLAUDE_DETAILS: Final[Mapping[str, LedgerCause]] = {
+    "schema_failure": _SYSTEM,
+    "domain_failure": _MODEL,
+    "incomplete_coverage": _MODEL,
+    "response_failure": _SYSTEM,
+    "output_truncated": _SYSTEM,
+    "budget_exhausted": _SYSTEM,
+    "usd_budget_exhausted": _SYSTEM,
+    "deadline_exceeded": _SYSTEM,
+    "rate_limited": _SYSTEM,
+    "safety_blocked": _SYSTEM,
+    "provider_failure": _SYSTEM,
+}
+# The scope -> detail table of each provider id and of the escalation scope, derived from
+# ``PROVIDER_IDS`` so no id can be listed one by one and miss rows. Every non-Claude id reads the
+# rows the primary planner had when it was filed under ``local`` (outcome and Qwen details: a
+# primary planner of any provider carries Qwen failure codes, see
+# ``requirement_planner._is_qwen_like``), so no class moves with the label (PM decision pending
+# user review: a Gemini ``schema_failure`` stays ``model``, a Gemini ``model_mismatch`` stays
+# ``prompt_or_system``). A test requires every id of the vocabulary to hold every local row with
+# the same class.
+_NON_CLAUDE_DETAILS: Final[Mapping[str, LedgerCause]] = {**_OUTCOME_DETAILS, **_QWEN_DETAILS}
+_SCOPE_DETAILS: Final[Mapping[str, Mapping[str, LedgerCause]]] = {
+    **{
+        provider: _CLAUDE_DETAILS if provider == PROVIDER_CLAUDE else _NON_CLAUDE_DETAILS
+        for provider in PROVIDER_IDS
+    },
+    ESCALATION_SCOPE: {**_CLAUDE_DETAILS, "arm_window_exhausted": _SYSTEM},
+}
+
 # The one code -> class table. Ledger diagnostics describe what the reply got wrong against an
-# explicit contract (model). Attempt codes are ``<scope>_<detail>`` with scope ``local`` (the
-# primary or fallback planner), ``claude`` (a primary Claude planner) or ``escalation`` (a
-# decision-236 Claude call): budgets, deadlines, truncation, provider and transport failures
-# belong to the prompt/system side because no model quality can fix them.
+# explicit contract (model); attempt codes are generated from ``_SCOPE_DETAILS`` (scope = the
+# stored provider id of a primary or fallback attempt, or ``escalation`` for a triggered call).
 LEDGER_CAUSE_TABLE: Final[Mapping[str, LedgerCause]] = {
     "planner_segment_uncovered": _MODEL,
     "planner_segment_not_atomic": _MODEL,
@@ -89,44 +157,11 @@ LEDGER_CAUSE_TABLE: Final[Mapping[str, LedgerCause]] = {
     # the reason with no local attempt, a succeeded one, or an escalation that left no blocking
     # code, and then says the planning step was unavailable, a system-side statement.
     MERGED_REVIEW_DIAGNOSTIC: _SYSTEM,
-    "local_schema_failure": _MODEL,
-    "local_domain_failure": _MODEL,
-    "local_invalid_completion": _MODEL,
-    "local_incomplete_coverage": _MODEL,
-    "local_truncated_response": _SYSTEM,
-    "local_unsupported_finish_state": _SYSTEM,
-    "local_response_too_large": _SYSTEM,
-    "local_model_mismatch": _SYSTEM,
-    "local_service_unavailable": _SYSTEM,
-    "local_other_qwen_failure": _UNCLASSIFIED,
-    "local_response_failure": _UNCLASSIFIED,
-    "local_deadline_exceeded": _SYSTEM,
-    "local_rate_limited": _SYSTEM,
-    "local_safety_blocked": _SYSTEM,
-    "local_provider_failure": _SYSTEM,
-    "claude_schema_failure": _SYSTEM,
-    "claude_domain_failure": _MODEL,
-    "claude_incomplete_coverage": _MODEL,
-    "claude_response_failure": _SYSTEM,
-    "claude_output_truncated": _SYSTEM,
-    "claude_budget_exhausted": _SYSTEM,
-    "claude_usd_budget_exhausted": _SYSTEM,
-    "claude_deadline_exceeded": _SYSTEM,
-    "claude_rate_limited": _SYSTEM,
-    "claude_safety_blocked": _SYSTEM,
-    "claude_provider_failure": _SYSTEM,
-    "escalation_schema_failure": _SYSTEM,
-    "escalation_domain_failure": _MODEL,
-    "escalation_incomplete_coverage": _MODEL,
-    "escalation_response_failure": _SYSTEM,
-    "escalation_output_truncated": _SYSTEM,
-    "escalation_budget_exhausted": _SYSTEM,
-    "escalation_usd_budget_exhausted": _SYSTEM,
-    "escalation_arm_window_exhausted": _SYSTEM,
-    "escalation_deadline_exceeded": _SYSTEM,
-    "escalation_rate_limited": _SYSTEM,
-    "escalation_safety_blocked": _SYSTEM,
-    "escalation_provider_failure": _SYSTEM,
+    **{
+        f"{scope}_{detail}": cause
+        for scope, details in _SCOPE_DETAILS.items()
+        for detail, cause in details.items()
+    },
 }
 
 
@@ -157,7 +192,7 @@ class LedgerAttribution:
     reason_code: str | None
     cause: LedgerCause | None
     deciding_attempt: int | None = None
-    deciding_scope: Literal["local", "claude", "escalation"] | None = None
+    deciding_scope: AttemptScope | None = None
     deciding_provider: str | None = None
     standing: StandingLedger | None = None
 
@@ -184,17 +219,49 @@ def _current_spelling(provider_id: str) -> str:
     return stored_provider_id(provider_id) or provider_id
 
 
-def attempt_scope(attempt: PlannerAttemptEvidence) -> Literal["local", "claude", "escalation"]:
+def provider_label(provider_id: object) -> PlannerProviderLabel:
+    """The stored label of one provider id: one rule for every provider, never ``local`` by default.
+
+    A known id (current or retired spelling) reads as its own label; anything else (an id outside
+    the vocabulary, the display alias ``claude_haiku``, an empty, blank or non-string value) is the
+    fixed ``unclassified`` label.
+    """
+
+    current = stored_provider_id(provider_id)
+    if current is None:
+        return UNCLASSIFIED_LABEL
+    return _PROVIDER_DISPLAY_ALIASES.get(current, current)
+
+
+def attempt_scope(attempt: PlannerAttemptEvidence) -> AttemptScope:
+    """The stored label of an attempt's scope: ``escalation`` for a triggered call, else the id.
+
+    Label only. Control flow reads ``_is_planner_role_local``, never this value.
+    """
+
     if attempt.escalation_trigger is not None:
-        return "escalation"
-    return "claude" if same_provider(attempt.provider_id, CLAUDE_PROVIDER_ID) else "local"
+        return ESCALATION_SCOPE
+    return stored_provider_id(attempt.provider_id) or UNCLASSIFIED_LABEL
+
+
+def _is_planner_role_local(attempt: PlannerAttemptEvidence) -> bool:
+    """Whether the attempt is a primary or fallback planner attempt, not Claude and not triggered.
+
+    The role the deciding/standing logic has always read as ``local``; it is independent of the
+    label, so naming a Gemini attempt ``gemini`` moves no reason, cause or standing ledger.
+    """
+
+    return attempt.escalation_trigger is None and not same_provider(
+        attempt.provider_id, PROVIDER_CLAUDE
+    )
 
 
 def attempt_label(attempt: PlannerAttemptEvidence) -> str:
     """The role of an attempt: first, repair, reevaluation, fallback, escalation or its repair."""
 
     kind = attempt.attempt
-    if attempt.escalation_trigger is None or attempt.escalation_trigger == "primary_vlm_route":
+    trigger = attempt.escalation_trigger
+    if trigger is None or trigger == PRIMARY_VLM_ROUTE_TRIGGER:
         # The primary arm has no attempt before its call: its normal attempt is the first one.
         return {
             PlannerAttemptKind.NORMAL: "first",
@@ -230,10 +297,10 @@ def planner_provider_label(ledger: RequirementLedger) -> PlannerProviderLabel:
         bearing = [item for item in ledger.planner_attempts if item.outcome in _LEDGER_BEARING]
         producers = {_current_spelling(bearing[-1].provider_id)} if bearing else set()
     if not producers:
-        return "none"
+        return LABEL_NONE
     if len(producers) > 1:
-        return "mixed"
-    return "claude_haiku" if producers == {CLAUDE_PROVIDER_ID} else "local"
+        return LABEL_MIXED
+    return provider_label(next(iter(producers)))
 
 
 def untrusted_reason_code(ledger: RequirementLedger) -> str | None:
@@ -307,7 +374,7 @@ def _reason_of(
     last = attempts[-1] if attempts else None
     codes = [item.code for item in ledger.diagnostics]
     if last is not None:
-        non_local = attempt_scope(last) != "local"
+        non_local = not _is_planner_role_local(last)
         if non_local and last.outcome not in _LEDGER_BEARING:
             return attempt_reason_code(last), True
         # The returned ledger is not the last attempt's own (the planner service dropped an
@@ -324,7 +391,7 @@ def _reason_of(
     # reading does. The marker stays the reason with no local attempt or a succeeded one.
     marker_is_a_reason = not (
         last is not None
-        and attempt_scope(last) == "local"
+        and _is_planner_role_local(last)
         and last.outcome is not PlannerAttemptOutcome.SUCCEEDED
     )
     skipped = _NOT_REASONS if marker_is_a_reason else _NOT_REASONS | {MERGED_REVIEW_DIAGNOSTIC}
@@ -350,9 +417,7 @@ def _reason_of(
 def _attempt_provider_label(attempt: PlannerAttemptEvidence) -> PlannerProviderLabel:
     """The provider label of one attempt's own provider id."""
 
-    return (
-        "claude_haiku" if _current_spelling(attempt.provider_id) == CLAUDE_PROVIDER_ID else "local"
-    )
+    return provider_label(attempt.provider_id)
 
 
 def _standing_reason(
@@ -394,7 +459,7 @@ def attribute_ledger(ledger: RequirementLedger, *, trusted: bool) -> LedgerAttri
     reason, by_non_local = _reason_of(ledger, attempts)
     cause = _UNCLASSIFIED if reason is None else classify_ledger_failure_cause(reason)
     standing: StandingLedger | None = None
-    local = tuple(item for item in attempts if attempt_scope(item) == "local")
+    local = tuple(item for item in attempts if _is_planner_role_local(item))
     if by_non_local and local:
         # The deciding attempt is not local, yet a local ledger stands behind it: keep its own
         # reason apart, judged by the local attempts alone, and bind its provider to the local
@@ -415,7 +480,12 @@ def summarize_attributions(records: Iterable[Mapping[str, Any] | None]) -> dict[
 
     ``None`` marks a job without planner evidence (refused, skipped or failed before a ledger);
     it is counted as ``unattributed`` so ``sum(by_provider) + unattributed == jobs_total`` and
-    ``sum(untrusted_by_cause) == untrusted_total`` always hold.
+    ``sum(untrusted_by_cause) == untrusted_total`` always hold. A stored provider label outside
+    ``PLANNER_PROVIDER_LABELS`` (or a missing one) is counted as ``unclassified``, never dropped.
+
+    ``legacy_scope_mislabelled`` is an audit count only and changes no other total: records
+    written before the label named the provider carry ``deciding_scope == "local"`` for a deciding
+    attempt of another known provider. They are read as stored, never rewritten.
     """
 
     jobs = 0
@@ -423,12 +493,21 @@ def summarize_attributions(records: Iterable[Mapping[str, Any] | None]) -> dict[
     providers: Counter[str] = Counter()
     causes: Counter[str] = Counter()
     reasons: Counter[str] = Counter()
+    legacy_scope = 0
     for record in records:
         jobs += 1
         if record is None:
             unattributed += 1
             continue
-        providers[str(record["planner_provider"])] += 1
+        label = record.get("planner_provider")
+        providers[label if label in PLANNER_PROVIDER_LABELS else UNCLASSIFIED_LABEL] += 1
+        deciding = stored_provider_id(record.get("deciding_provider"))
+        if (
+            record.get("deciding_scope") == PROVIDER_LOCAL
+            and deciding is not None
+            and deciding != PROVIDER_LOCAL
+        ):
+            legacy_scope += 1
         cause = record.get("untrusted_cause")
         if cause is not None:
             causes[str(cause)] += 1
@@ -440,4 +519,5 @@ def summarize_attributions(records: Iterable[Mapping[str, Any] | None]) -> dict[
         "untrusted_total": sum(causes.values()),
         "untrusted_by_cause": {name: causes.get(name, 0) for name in LEDGER_CAUSES},
         "untrusted_by_reason": dict(sorted(reasons.items())),
+        "legacy_scope_mislabelled": legacy_scope,
     }

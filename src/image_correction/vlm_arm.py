@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Final
 from image_correction.call_limits import limit_label
 from image_correction.claude_settings import CLAUDE_PRIMARY_VLM_ROLE, CLAUDE_PROVIDER_ID
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
-from image_correction.vlm_provider_ids import PROVIDER_GEMINI
+from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, same_provider
 
 if TYPE_CHECKING:
     from image_correction.config import RuntimeSettings
@@ -49,6 +49,9 @@ _MAX_RUN_FILE_BYTES: Final = 16 * 1024 * 1024
 # first call is the "normal" escalation attempt, every other escalation label is a fallback.
 _PRIMARY_ROUTE_ENTRY: Final = "escalation:normal:"
 _ESCALATION_ENTRY: Final = "escalation:"
+# The entry prefixes a Claude-only sequence can carry: a triggered call or a primary Claude attempt.
+# Any other prefix names another provider (or a retired ``local:`` label), so it is not Claude-only.
+_CLAUDE_ENTRIES: Final = (_ESCALATION_ENTRY, f"{PROVIDER_CLAUDE}:")
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,18 +179,29 @@ def row_arm_label(arm: VlmArm, row: Mapping[str, Any]) -> tuple[str, str | None]
     )
     primary = any(item.startswith(_PRIMARY_ROUTE_ENTRY) for item in entries)
     only_escalation = all(item.startswith(_ESCALATION_ENTRY) for item in entries)
+    # The ``escalation:`` entry names the route, not the provider: the deciding attempt's provider
+    # says whether Claude made the call. A record written before the field existed has none (legacy)
+    # and keeps its reading; a present value that is not Claude is another provider's call.
+    deciding = fields.get("deciding_provider")
+    claude_decided = deciding is None or same_provider(deciding, PROVIDER_CLAUDE)
     if provider == "none" and only_escalation:
-        # Nothing was authored: a failed job keeps its run's label unless it called the arm route.
-        by_route = ARM_HAIKU_PRIMARY if primary else arm.arm
-    elif provider == "claude_haiku" and only_escalation and primary:
+        # Nothing was authored: a failed job keeps its run's label unless it called the arm route
+        # (a non-Claude call through that route is not the Haiku arm).
+        if primary:
+            by_route = ARM_HAIKU_PRIMARY if claude_decided else ARM_DEFAULT_ROUTE
+        else:
+            by_route = arm.arm
+    elif provider == "claude_haiku" and only_escalation and primary and claude_decided:
         by_route = ARM_HAIKU_PRIMARY
     else:
         by_route = ARM_DEFAULT_ROUTE
     if by_route == arm.arm:
         return by_route, None
     if arm.arm == ARM_HAIKU_PRIMARY:
-        claude_only = provider in _HAIKU_ARM_PROVIDERS and not any(
-            item.startswith("local:") for item in entries
+        claude_only = (
+            provider in _HAIKU_ARM_PROVIDERS
+            and claude_decided
+            and all(item.startswith(_CLAUDE_ENTRIES) for item in entries)
         )
         return by_route, ("route_not_primary" if claude_only else "planner_not_claude")
     return by_route, "route_is_primary"

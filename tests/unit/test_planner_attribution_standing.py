@@ -50,7 +50,7 @@ from tests.unit.test_planner_attribution_deciding import (
 from tests.unit.test_requirement_planner import valid_payload
 
 RAW = "A red fox with exactly two tails and no hat."
-LOCAL_ID = "qwen-local"
+LOCAL_ID = "local"
 CLAUDE_ID = "claude-api"
 UNITS = 4
 

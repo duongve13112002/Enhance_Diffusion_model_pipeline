@@ -4847,24 +4847,10 @@
   },
   {
    "file": "src/image_correction/planner_attribution.py",
-   "name": "PlannerProviderLabel",
-   "class": "protocol-bound",
-   "entries": 3,
-   "reason": "wire-vocabulary"
-  },
-  {
-   "file": "src/image_correction/planner_attribution.py",
    "name": "LEDGER_CAUSES",
    "class": "protocol-bound",
    "entries": 2,
    "reason": "wire-vocabulary"
-  },
-  {
-   "file": "src/image_correction/planner_attribution.py",
-   "name": "PLANNER_PROVIDER_LABELS",
-   "class": "protocol-bound",
-   "entries": 3,
-   "reason": "exports"
   },
   {
    "file": "src/image_correction/planner_failure_capture.py",
