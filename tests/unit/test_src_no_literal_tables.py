@@ -10,6 +10,9 @@ module- or class-level dict keyed by a provider or model name must carry a revie
 reviewer reads its row; a row whose table is gone fails (stale), so a fix deletes its row; and the
 count of ``defect-pending`` rows may only fall.
 
+Decision 660 narrowed the blocking gate to that scope (``image_correction/``, decision and name
+kinds); the other literal candidates are a report that never fails.
+
 Decision 530 moved ``LEGACY_ARM_GRANTS`` into a sha-pinned data file, so its ``defect-pending`` row
 is gone and the ceiling is 0; the test below keeps it from coming back.
 """
@@ -52,7 +55,7 @@ def test_the_scan_reads_the_runtime_source() -> None:
 def test_every_literal_table_has_a_reviewed_row(
     found: list[scan.Table], rows: list[dict[str, Any]]
 ) -> None:
-    unclassified, _ = scan.compare(found, rows)
+    unclassified, _ = scan.compare(scan.gate_scope(found), rows)
     assert not unclassified, (
         f"{len(unclassified)} literal table(s) without a row. A table keyed by decision/window ids "
         "or by provider/model names bakes a user or deployment choice into source (decisions 315, "
@@ -61,7 +64,30 @@ def test_every_literal_table_has_a_reviewed_row(
     )
 
 
+def test_the_gate_covers_runtime_decision_and_name_tables_only(
+    found: list[scan.Table],
+) -> None:
+    scope = scan.gate_scope(found)
+    assert scope, "the gate scope must not be empty"
+    assert all(t.file.startswith("image_correction/") and t.kind in scan.GATE_KINDS for t in scope)
+    assert len(scope) < len(found)
+
+
+def test_the_wide_scan_is_a_report_that_never_fails(
+    found: list[scan.Table], record_property: Any
+) -> None:
+    # Decision 660: every candidate outside the gate scope is informational; only the sums are
+    # checked, never how many candidates lack a row.
+    summary = scan.report(found)
+    assert summary["candidates"] == len(found) == sum(summary["by_kind"].values())
+    assert summary["gate_scope"] + summary["outside_gate"] == len(found)
+    record_property("wide_scan_candidates", summary["candidates"])
+    record_property("gate_scope_tables", summary["gate_scope"])
+
+
 def test_no_row_outlives_its_table(found: list[scan.Table], rows: list[dict[str, Any]]) -> None:
+    # Checked against the wide scan: a reviewed row outside the gate scope (the scripts row)
+    # stays valid while its table exists with the same bytes.
     _, stale = scan.compare(found, rows)
     assert not stale, (
         f"{len(stale)} inventory row(s) without a table in the source (the table was fixed or "
