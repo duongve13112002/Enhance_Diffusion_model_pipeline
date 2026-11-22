@@ -437,6 +437,18 @@ def test_candidate_check_rejects_reference_metadata_leak(leak: str) -> None:
     assert plan.outcome.ledger_trusted and plan.call.reply is not None
 
 
+def test_generation_candidate_refuses_an_accent_dropped_reference_copy() -> None:
+    concept = RetrievedConcept(
+        "vi_pho", "Phở bò", "Phở bò là món súp bún thịt bò nổi tiếng của Hà Nội"
+    )
+    copy = "Pho bo la mon sup bun thit bo noi tieng cua Ha Noi"
+    plan = _plan_with(copy, "a bowl of soup", [concept])
+
+    assert plan.outcome.prompt == copy and plan.outcome.failure is None
+    assert plan.candidate_prompt is None
+    assert plan.fallback_reason == REFERENCE_TEXT_LEAK
+
+
 ZH_CAT = RetrievedConcept("zh_cat", "红猫", "红色的猫身材小巧毛发柔软，喜欢在沙发上睡觉。")
 TH_CAT = RetrievedConcept("th_cat", "แมวแดง", "แมวสีแดงตัวเล็กขนนุ่มชอบนอนบนโซฟาในห้องนั่งเล่น")
 JA_CAT = RetrievedConcept(

@@ -2,10 +2,9 @@
 
 R-261 (zero reference text leaks; messy and multilingual input), R3-MERGED-VLM M3a fix round 1.
 Pure functions of text: no model, no transport. The invariant: a prompt carries reference text
-exactly when it repeats a span of the shown description of at least ``min_span_bytes`` UTF-8 bytes
-(after NFKC, case folding and dropping everything that is not a letter, digit or combining mark)
-that neither the user's prompt nor the concept's name holds, or a non-alphabetic concept id as a
-token. No test depends on a word list or a language.
+when it repeats a span of the shown description of at least ``min_span_bytes`` UTF-8 bytes in
+either of the guard's folded comparison streams, with the corresponding exemptions applied, or
+carries a non-alphabetic concept id as a token. No test depends on a word list or a language.
 """
 
 # ruff: noqa: RUF001 (fullwidth, no-break and non-Latin characters are the fixtures under test)
@@ -16,13 +15,16 @@ import unicodedata
 import pytest
 from hypothesis import assume, given, settings
 from hypothesis import strategies as st
+from pydantic import ValidationError
 
+from image_correction.config import MergedVlmSettings
 from image_correction.merged_reference_leak import (
     carries_reference_text,
     letters_only,
     minimal_spans,
 )
 from image_correction.merged_vlm_contract import RetrievedConcept
+from tests.unit.merged_vlm_service_doubles import SETTINGS
 
 K = 24
 
@@ -36,12 +38,54 @@ EN = RetrievedConcept(
     "en_ben", "Big Ben", "Big Ben is the nickname of the Great Bell in the clock tower."
 )
 ORIGINAL = "a pet at home"
+_VI_COPY = "Pho bo la mon sup bun thit bo noi tieng cua Ha Noi"
+_GREEK = RetrievedConcept("x_id", "name", "Ώρα Μαΐου")
+_CAFE = RetrievedConcept("x_id", "name", "café")
+
+FOLD_CASES = (
+    ("vietnamese-exact", VI, VI.description, "a bowl", 24, True),
+    ("vietnamese-accent-dropped", VI, _VI_COPY, "a bowl", 24, True),
+    ("unrelated", VI, "A bicycle beside a lake", "a bowl", 24, False),
+    (
+        "greek-canonical",
+        _GREEK,
+        unicodedata.normalize("NFD", _GREEK.description),
+        "scene",
+        16,
+        True,
+    ),
+    ("greek-accent-variant", _GREEK, unicodedata.normalize("NFD", "ωρα Μαίου"), "scene", 16, True),
+    ("at-folded-byte-edge", _CAFE, "cafe", "other", 4, True),
+    ("below-folded-byte-edge", _CAFE, "cafe", "other", 5, False),
+    ("old-width-retained", _CAFE, "café", "other", 5, True),
+    ("old-original-collision", _CAFE, "café", "cafe", 4, True),
+    ("old-name-collision", RetrievedConcept("x_id", "cafe", "café"), "café", "other", 4, True),
+    ("new-original-exemption", _CAFE, "cafe", "cafè", 4, False),
+    ("new-name-exemption", RetrievedConcept("x_id", "cafè", "café"), "cafe", "other", 4, False),
+)
 
 
 def carries(
     prompt: str, concept: RetrievedConcept, *, original: str = ORIGINAL, k: int = K
 ) -> bool:
     return carries_reference_text(prompt, original=original, shown=(concept,), min_span_bytes=k)
+
+
+@pytest.mark.parametrize(
+    ("concept", "prompt", "original", "minimum", "expected"),
+    [case[1:] for case in FOLD_CASES],
+    ids=[case[0] for case in FOLD_CASES],
+)
+def test_accent_fold_preserves_refusals_and_adds_matches(
+    concept: RetrievedConcept, prompt: str, original: str, minimum: int, expected: bool
+) -> None:
+    assert carries(prompt, concept, original=original, k=minimum) is expected
+
+
+def test_accent_fold_works_with_a_one_shot_concept_iterator() -> None:
+    assert carries_reference_text(
+        _VI_COPY, original=ORIGINAL, shown=iter((EN, VI)), min_span_bytes=K
+    )
 
 
 # ----------------------------------------------------------------------------- the three bypasses
@@ -186,6 +230,18 @@ def test_the_span_length_must_be_a_positive_integer() -> None:
             )
 
 
+@pytest.mark.parametrize("value", [None, 0, 24.0, "24", True])
+def test_profile_refuses_missing_or_invalid_leak_span(value: object) -> None:
+    payload = dict(SETTINGS)
+    if value is None:
+        del payload["reference_leak_min_span_bytes"]
+    else:
+        payload["reference_leak_min_span_bytes"] = value
+
+    with pytest.raises(ValidationError, match="reference_leak_min_span_bytes"):
+        MergedVlmSettings.model_validate(payload)
+
+
 def test_a_larger_span_length_admits_what_a_smaller_one_refuses() -> None:
     prompt = "a photo. Big Ben is the nickname of the Great Bell, at dusk"
 
@@ -208,6 +264,22 @@ SEPARATORS = "ЖФЩЯЮЪЫЭшщъыэюя"
 # A name and an original prompt outside the description alphabet exempt nothing.
 NAME = "Ъ"
 NOISE = " \t\n.,;:!?-_()[]{}\"'/\\|*#·、。，　​‍ "
+
+
+@given(
+    description=st.text(alphabet=SCRIPTS, min_size=1, max_size=48),
+    original=st.text(alphabet=SCRIPTS, max_size=24),
+    name=st.text(alphabet=SCRIPTS, min_size=1, max_size=24),
+    minimum=st.integers(min_value=1, max_value=32),
+)
+def test_property_the_old_description_predicate_implies_refusal(
+    description: str, original: str, name: str, minimum: int
+) -> None:
+    folded_original, folded_name = letters_only(original), letters_only(name)
+    legacy_spans = minimal_spans(letters_only(description), minimum)
+    assume(any(span not in folded_original and span not in folded_name for span in legacy_spans))
+    concept = RetrievedConcept("x_id", name, description)
+    assert carries(description, concept, original=original, k=minimum)
 
 
 def _size(text: str) -> int:

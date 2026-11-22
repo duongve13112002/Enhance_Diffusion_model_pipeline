@@ -9,6 +9,10 @@ merged call showed (the concept's name, id and description as bounded by
   controls and invisible format characters are dropped, so spacing, punctuation, width and
   normalization-form variants of a copy compare equal. There is no word model and no per-language
   rule, so scripts written without spaces need nothing special;
+* a second description comparison decomposes with NFKD, drops nonzero canonical combining
+  classes, casefolds and recomposes with NFC before the same category filter. Each comparison
+  measures UTF-8 bytes in its own folded text and uses exemptions folded the same way. A match
+  in either comparison is a leak, so the accent fold cannot remove an existing refusal;
 * a copy is a span of the shown description of at least ``min_span_bytes`` UTF-8 bytes that the
   prompt carries and neither the user's own prompt nor the concept's name contains. UTF-8 length
   is the script-neutral density proxy: a clause is about 24 bytes of Latin, Vietnamese or Greek
@@ -51,6 +55,12 @@ def letters_only(text: str) -> str:
         if again == folded:
             return folded
         folded = again
+
+
+def _accentless_letters(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text)
+    unmarked = "".join(char for char in decomposed if not unicodedata.combining(char))
+    return letters_only(unicodedata.normalize("NFC", unmarked.casefold()))
 
 
 def _spaced(text: str) -> str:
@@ -105,6 +115,8 @@ def carries_reference_text(
     original_letters = letters_only(original)
     prompt_spaced = _spaced(prompt)
     original_spaced = _spaced(original)
+    folded_prompt = _accentless_letters(prompt)
+    folded_original = _accentless_letters(original)
     for concept in shown:
         concept_id = _spaced(concept.concept_id)
         # An all-letter id is prose; every other id is an internal key.
@@ -117,6 +129,11 @@ def carries_reference_text(
         name_letters = letters_only(concept.name)
         for span in minimal_spans(letters_only(concept.description), min_span_bytes):
             if span in prompt_letters and span not in original_letters and span not in name_letters:
+                return True
+        folded_name = _accentless_letters(concept.name)
+        folded_description = _accentless_letters(concept.description)
+        for span in minimal_spans(folded_description, min_span_bytes):
+            if span in folded_prompt and span not in folded_original and span not in folded_name:
                 return True
     return False
 
