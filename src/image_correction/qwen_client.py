@@ -1955,7 +1955,16 @@ class AsyncManagedQwenClientPool:
         # a finished task) completes without yielding, and a finished owner leaves the set
         # through a callback that needs a loop iteration, so looping on the set spun the loop
         # thread. ``asyncio.wait`` never cancels the owners when the drain waiter is cancelled.
-        while pending := [task for task in tuple(self._cleanup_tasks) if not task.done()]:
+        while True:
+            snapshot = tuple(self._cleanup_tasks)
+            # A finished owner whose removal callback has not run yet is retrieved here, so
+            # its failure is never logged as "never retrieved" if the loop ends first.
+            for task in snapshot:
+                if task.done() and not task.cancelled():
+                    task.exception()
+            pending = [task for task in snapshot if not task.done()]
+            if not pending:
+                return
             await asyncio.wait(pending)
 
 

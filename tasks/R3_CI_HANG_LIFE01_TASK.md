@@ -153,7 +153,7 @@ Finish line: the three tracked tests fail before and pass after; `test_life01...
 | File | Change |
 |---|---|
 | `src/image_correction/generation_pipeline.py` `wait_idle` | waits with `asyncio.wait` on the runners that are not done (never `gather`, no spin; a caller timeout no longer cancels runners); runner exceptions are retrieved as before |
-| same, `_run` finally | `self._tasks` is popped only AFTER the shielded `stages.release`, inside a nested `finally` (a cancel at the shield still clears the registry); new `self._finishing` set marks a runner that is releasing |
+| same, `_run` finally | `self._tasks` is popped only AFTER the shielded `stages.release`, inside a nested `finally` (a cancel at the shield still clears the registry); new `self._finishing` set marks a runner that is releasing. **Superseded by Fix round 1:** the pop now happens after the terminal write too (wrapper `_run` around `_run_job`) |
 | same, `cancel` branch 3 and `aclose` | a runner in `_finishing` is not `task.cancel()`led (cancelling it would skip its post-finally terminal write once it stays in `_tasks` longer); `cancel` still waits for it, so it returns only when the runner has ended. `aclose`'s rule "a concluding owner is never cancelled" is unchanged |
 | `src/image_correction/qwen_client.py` `drain_cleanup` | same fix: waits with `asyncio.wait` on unfinished cleanup owners; the old `shield` is unnecessary because `wait` never cancels the awaited tasks; `finished` callback unchanged |
 | `tests/unit/test_auto_reference_reader_inventory.py` | the seam row `("qwen_client.py","drain_cleanup","gather"): 1` is removed: the `gather` seam no longer exists (inventory must equal the actual seams) |
@@ -178,8 +178,8 @@ No new constant, profile key or timeout; no config impact (Configuration audit: 
 |---|---|
 | generation_pipeline.py `wait_idle` | fixed (the proven defect) |
 | qwen_client.py `drain_cleanup` | fixed (same shape; reproduced by test_the_qwen_cleanup_drain... failing under M4) |
-| generation_pipeline.py `aclose` gather of `_runners` | single pass, not a loop: no spin; kept (gather's cancel-propagation there is intentional shutdown) |
-| generation_pipeline.py `cancel` `gather(task)` | single pass: ok |
+| generation_pipeline.py `aclose` gather of `_runners` | single pass, not a loop: no spin. **Superseded by Fix round 1:** replaced by `_await_unowned` (a cancelled `aclose` must not cancel a finishing runner) |
+| generation_pipeline.py `cancel` `gather(task)` | single pass: no spin. **Superseded by Fix round 1 (review F1, P2):** it propagated a cancel of the `cancel` caller to a releasing runner; replaced by `_await_unowned` |
 | knowledge_api.py `_requests.discard` (573) / `_draining.discard` (587) | the waits are `_drain_task_nonabandoning` (`while not task.done()`, exits on `done()`, not on the callback) and one pass over tuples: ok |
 | knowledge_api.py `_drain_task_nonabandoning` | exit condition is `task.done()`: ok |
 | `concept_pool_binding.py:95`, `openai_embeddings.py:1231`, `openai_images_editor.py:1600` | synchronous / thread `Condition.wait` loops: not applicable |
@@ -196,7 +196,7 @@ No new constant, profile key or timeout; no config impact (Configuration audit: 
 ### Notes for the PM
 
 - Deviation from the literal plan: the late `_tasks.pop` alone would let `cancel()`/`aclose()` cancel a runner that is releasing and so skip its terminal write (the early pop had hidden it). The `_finishing` guard prevents that; mutants M3 and M5 prove the guard is covered.
-- `aclose` still uses `gather` once over `_runners` (no loop, so no spin); not changed.
+- (Superseded by Fix round 1: `aclose` now waits with `_await_unowned`.)
 - Step 0 P4 (unbounded corrector `release`, orphan release after a caller timeout) is NOT fixed here; `wait_idle` no longer cancels runners, which removes the orphan-release path for that caller. Optional separate follow-up.
 
 ### Handoff labels
@@ -205,3 +205,78 @@ No new constant, profile key or timeout; no config impact (Configuration audit: 
 - What was already done: source fixes, six new/extended test groups (14 tests), six mutants killed, 50 repeats green, class sweep, Ruff/mypy clean on changed modules.
 - What the next agent (PM) must do: review, commit, run the Ubuntu CI shard 2 once; optionally decide on the P4 follow-up.
 - What must not be repeated: the spin probes and the mutant runs; no timeout was widened and no test skipped, retried or relaxed.
+
+## Fix round 1 2026-11-22 (Gemini hang-rev-1 FIX + Sonnet hang-rev-1 FIX; R-261)
+
+### Changes
+
+| Finding | Change |
+|---|---|
+| F1 (P2, both reviewers): `gather(task)` in `cancel` propagated a cancel of the `cancel` caller to a releasing runner, skipping its terminal write | new module helper `_await_unowned(tasks)` in `generation_pipeline.py`: `asyncio.wait` on the not-done tasks (never cancels them, always yields), then retrieves the exceptions of finished, non-cancelled tasks. Used by `cancel` branch 4, `aclose` and `wait_idle` |
+| Sonnet F2 (P3): `cancel` in the window between the `_tasks` pop and the terminal write returned a stale non-terminal job | `_run` is now a wrapper: `try: await self._run_job(...) finally: pop `_tasks`, discard `_finishing``. The body (`_run_job`) only adds to `_finishing` before the release; the registry entry now lasts through the post-`finally` terminal tail (`_finalize_incident` / `_flush_record`), so `cancel` returns after the terminal write. `cancel`/`aclose` skip `task.cancel()` for a job in `_finishing` for the whole tail |
+| Gemini F2 (P3): Qwen `drain_cleanup` left the exception of a finished owner unretrieved if the loop ended before the `finished` callback | `drain_cleanup` snapshots the owners, retrieves `exception()` of every finished non-cancelled one, then `asyncio.wait`s the unfinished; loops until none is pending |
+| Sonnet F3 (P3): `cancel` latency includes `stages.release` | **open residual, not implemented** (see below) |
+
+No new constant, profile key or timeout; no config impact.
+
+### New tracked tests (`tests/unit/test_task_wait_no_spin.py`, 14 to 18 tests)
+
+- `test_a_cancelled_cancel_caller_never_cancels_the_releasing_runner` (F1): the `cancel` caller is cancelled while the gated release is held; runner not cancelled, job terminal, `released == [job_id]` (exactly once).
+- `test_a_cancelled_aclose_never_cancels_the_releasing_runner` (F1 sibling in `aclose`).
+- `test_a_cancel_in_the_terminal_write_window_returns_the_terminal_job` (Sonnet F2): only `store.finalize` is gated (fake `asyncio.to_thread`); `cancel` stays pending, then returns a terminal job.
+- `test_the_qwen_cleanup_drain_retrieves_the_failure_of_a_finished_owner` (Gemini F2): owner done with `_log_traceback` still true; the drain clears it without suspending.
+
+### Mutants (scratch copy `.tmp/hang1/msrc`, new test file only, `-n 2`)
+
+| Mutant | Result |
+|---|---|
+| M1 restore `gather(task, return_exceptions=True)` in `cancel` | killed (`..._cancelled_cancel_caller_never_cancels...`), 1 failed, 17 passed |
+| M2 restore the early pop (pop right after `_finishing.add`, before the release) | killed, 8 failed (hops 0 and 2, release wait, registry, both cancelled-caller tests, tail window) |
+| M3 drop the exception retrieval in Qwen `drain_cleanup` | killed (`..._retrieves_the_failure...`), 1 failed |
+| M4 (extra) `aclose` back to `gather` | killed (`test_a_cancelled_aclose...`), 1 failed |
+
+### Class sweep (every `src/` site that awaits a task the caller must not cancel)
+
+| Site | Disposition |
+|---|---|
+| `GenerationPipelineService.cancel` branch 4 runner wait | fixed (F1) |
+| `aclose` runner wait (`gather(*_runners)`) | fixed, same shape (cancelled `aclose` cancelled finishing runners); test added |
+| `wait_idle` | already `asyncio.wait`; now shares `_await_unowned` |
+| `aclose` wait on `_concluding` entries (Event waits) and `cancel` tail (`concluding.wait()`, `asyncio.wait({owner})`) | ok: events and `wait`, no propagation |
+| `_blocking` shield / `_merge` shield / `generation_correction.py:142` shield | ok / deliberate: the inner work is meant to survive a caller cancel and is awaited by its owner |
+| `corrector.release` shield and the stage release shield in `_run_job` | residual: an orphan release after a cancel at the shield is bounded by the supervisor; tied to F3 below |
+| windowed generation `await task` / `gather` of tasks the same coroutine created (about 4796/4806) | ok: owner-created tasks, not shared; cancelling them with the owner is intended |
+| Qwen `enter_task`, `cleanup`, `release_task` shields | deliberate: lifecycle work must finish even if the caller is cancelled |
+| Qwen `drain_cleanup` | fixed (Gemini F2) |
+
+### Open residual (not implemented, per the brief)
+
+- **F3 / Step 0 P4:** `cancel` (and `aclose`, `wait_idle`) now wait for `stages.release` and the corrector release; they are unbounded if a custom stage release hangs. The real release only awaits `enhancer.close()` / `concept_stage.close()`, which are bounded by the supervisor stop (Sonnet found no unbounded wait). A configured release bound (profile value, refusal test) stays a separate follow-up task.
+- Hazard accepted by the reviewers as unreachable: the wrapper's `_tasks.pop` could remove a successor runner's entry if two runners existed for one `job_id` (resume at startup and `submit` only).
+
+### Checks (each once on the final bytes, ROOT `test_slot.py`, `-n 2`, `-p no:cacheprovider`, basetemp under `.tmp/hang1/bt`)
+
+- One command: `test_task_wait_no_spin.py` + `test_generation_correction_stage.py` + `test_generation_correction_lifecycle.py` + `test_qwen_client.py` + `test_auto_reference_reader_inventory.py`: 215 passed (192.7 s). Two `type: ignore` comments were removed from the new test file afterwards (mypy said unused); the file alone was rerun: 18 passed.
+- 50 repeats (`repeat_plugin.py`, `HANG1_REPEAT=50`, `-n 2`, one command): the 4 new tests + LIFE01: 250 passed (39.5 s).
+- `ruff format --check`, `ruff check`: clean on `generation_pipeline.py`, `qwen_client.py`, `test_task_wait_no_spin.py`. mypy: no error in the three changed files (113 errors in other, untouched files).
+- `not_run`: the full suite and the other generation pipeline files rerun in Step 1 (decision 651; this round changed only the wait helper, the `_run` wrapper and `drain_cleanup`, which the 215 tests cover); Windows/Ubuntu CI.
+
+### Handoff labels
+
+- Current status: fix round 1 done; F1, Sonnet F2 and Gemini F2 fixed with tracked tests and killed mutants; F3 recorded as an open residual.
+- What was already done: `_await_unowned`, `_run`/`_run_job` split, `drain_cleanup` retrieval, 4 new tests, 4 mutants killed, 50 repeats green, class sweep, Ruff/mypy clean on changed modules.
+- What the next agent (PM) must do: re-review the delta only, commit, run the Ubuntu CI shard 2 once; decide on the F3 release-bound follow-up.
+- What must not be repeated: the spin analysis, the Step 1 mutants and the 50-repeat run of the 14 old tests; no timeout was widened and no test skipped or relaxed.
+
+## AUTO PROGRESS 2026-11-22T12:13:17+07:00 (PreCompact, trigger=auto)
+Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
+- git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-afix-c34):
+  - `## r3-ci-fix-1122c`
+  - `D .secrets/README.md`
+  - `M src/image_correction/generation_pipeline.py`
+  - `M src/image_correction/qwen_client.py`
+  - `M tests/unit/test_task_wait_no_spin.py`
+  - `?? tasks/R3_CI_HANG_LIFE01_REVIEW_SONNET.md`
+  - `?? tasks/R3_TREE_NATIVE_REVIEW_SONNET.md`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-afix-c34/tests/unit/test_task_wait_no_spin.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-afix-c34/src/image_correction/qwen_client.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-afix-c34/src/image_correction/generation_pipeline.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-afix-c34/tasks/R3_CI_HANG_LIFE01_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-afix-c34/tests/unit/test_auto_reference_reader_inventory.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-afix-c34/.tmp/hang1/test_hang1_ci_shape.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-afix-c34/.tmp/hang1/watchdog_plugin.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-afix-c34/.tmp/hang1/test_hang1_spin.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-afix-c34/.tmp/hang1/test_hang1_release.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-afix-c34/.tmp/hang1/test_hang1_probe.py`
+- last assistant text: Adding the tests: F1 (cancel caller cancelled while releasing), F2 (cancel in the tail window), the 'aclose' sibling, and Qwen exception retrieval.

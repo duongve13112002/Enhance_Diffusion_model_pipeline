@@ -228,6 +228,140 @@ def test_a_runner_cancelled_while_releasing_still_leaves_the_registry(tmp_path: 
     a_failing_job_held_in_its_release(tmp_path, body)
 
 
+def test_a_cancelled_cancel_caller_never_cancels_the_releasing_runner(tmp_path: Path) -> None:
+    """Review F1: the caller of ``cancel`` is cancelled (a client disconnect, a ``wait_for``)
+    while the runner releases; the runner must still write its terminal state."""
+
+    async def body(
+        service: GenerationPipelineService, stages: GatedRelease, store: Any, job_id: str
+    ) -> None:
+        canceller = asyncio.ensure_future(service.cancel(ACTOR, job_id))
+        async with asyncio.timeout(30):
+            while not (stored := store.get_job(job_id)) or not stored.cancel_requested:
+                await asyncio.sleep(0)
+        for _ in range(50):
+            await asyncio.sleep(0)
+        assert not canceller.done()
+        runner = service._tasks[job_id]
+        canceller.cancel()
+        await asyncio.wait({canceller})
+        assert not runner.done(), "the runner ended while it was held in its release"
+        stages.gate.set()
+        await asyncio.wait({runner})
+        assert not runner.cancelled(), "the cancel caller's cancellation reached the runner"
+        job = store.get_job(job_id)
+        assert job is not None and job.terminal
+        assert stages.released == [job_id]
+        await service.aclose()
+
+    a_failing_job_held_in_its_release(tmp_path, body)
+
+
+def test_a_cancelled_aclose_never_cancels_the_releasing_runner(tmp_path: Path) -> None:
+    """The same rule for ``aclose``: its caller being cancelled does not reach a runner."""
+
+    async def body(
+        service: GenerationPipelineService, stages: GatedRelease, store: Any, job_id: str
+    ) -> None:
+        closer = asyncio.ensure_future(service.aclose())
+        for _ in range(50):
+            await asyncio.sleep(0)
+        assert not closer.done()
+        runner = service._tasks[job_id]
+        closer.cancel()
+        await asyncio.wait({closer})
+        assert not runner.done()
+        stages.gate.set()
+        await asyncio.wait({runner})
+        assert not runner.cancelled(), "the cancelled aclose cancelled the runner"
+        job = store.get_job(job_id)
+        assert job is not None and job.terminal
+        await service.aclose()
+
+    a_failing_job_held_in_its_release(tmp_path, body)
+
+
+def test_a_cancel_in_the_terminal_write_window_returns_the_terminal_job(tmp_path: Path) -> None:
+    """Review F2: the runner has released and is writing its terminal state when ``cancel``
+    arrives; ``cancel`` returns only after that write, never a stale non-terminal job."""
+
+    real_to_thread = asyncio.to_thread
+
+    def fail(_context: Any) -> None:
+        raise StageFailureError("test_failure")
+
+    async def scenario() -> None:
+        write_entered, write_gate = asyncio.Event(), asyncio.Event()
+
+        async def gated_to_thread(
+            function: Callable[..., Any], /, *args: Any, **kwargs: Any
+        ) -> Any:
+            if getattr(function, "__name__", "") == "finalize":
+                write_entered.set()
+                await write_gate.wait()
+            return await real_to_thread(function, *args, **kwargs)
+
+        settings = pipeline_settings()
+        stages = ScriptedStages(settings)
+        stages.on_plan = fail
+        with mock.patch.object(asyncio, "to_thread", gated_to_thread):
+            service, _stages, store = make_service(tmp_path, stages, settings=settings)
+            submitted, _ = await service.submit(
+                actor_id=ACTOR,
+                idempotency_key="key-1",
+                submission=GenerationSubmission(prompt=PROMPT_TAGS),
+            )
+            await asyncio.wait_for(write_entered.wait(), timeout=30)
+            assert stages.released == [submitted.job_id]
+            canceller = asyncio.ensure_future(service.cancel(ACTOR, submitted.job_id))
+            async with asyncio.timeout(30):
+                while (
+                    not (stored := store.get_job(submitted.job_id)) or not stored.cancel_requested
+                ):
+                    await asyncio.sleep(0)
+            for _ in range(50):
+                await asyncio.sleep(0)
+            assert not canceller.done(), "cancel returned before the runner's terminal write"
+            write_gate.set()
+            returned = await asyncio.wait_for(canceller, timeout=30)
+            assert returned.terminal, returned.state
+            await service.aclose()
+
+    run_bounded(scenario)
+
+
+def test_the_qwen_cleanup_drain_retrieves_the_failure_of_a_finished_owner(
+    project_root: Path,
+) -> None:
+    """A finished owner whose removal callback is still queued has its exception retrieved by
+    the drain itself (review: no "Task exception was never retrieved" if the loop ends)."""
+
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+
+    class Pool:
+        maximum_stop_seconds = 0.05
+
+    async def scenario() -> None:
+        clients = AsyncManagedQwenClientPool(
+            resolved,
+            pool=Pool(),  # type: ignore[arg-type]
+            stage="planner",
+        )
+
+        async def failing() -> None:
+            raise RuntimeError("labelled cleanup failure")
+
+        owner = asyncio.create_task(failing())
+        clients._track_cleanup(owner)
+        await asyncio.sleep(0)  # the owner failed; its callbacks wait for the next turn
+        assert owner.done() and owner in clients._cleanup_tasks
+        assert owner._log_traceback, "the failure is still unretrieved"
+        await clients.drain_cleanup()
+        assert not owner._log_traceback, "the drain left the failure unretrieved"
+
+    run_bounded(scenario)
+
+
 def test_the_qwen_cleanup_drain_returns_when_a_finished_owner_is_still_registered(
     project_root: Path,
 ) -> None:

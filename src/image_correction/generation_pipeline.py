@@ -66,7 +66,7 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -373,6 +373,25 @@ class GeneratorCallError(RuntimeError):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code if _CODE.fullmatch(code) is not None else "generator_failed"
+
+
+async def _await_unowned(tasks: Iterable[asyncio.Task[Any]]) -> None:
+    """Wait for ``tasks`` to finish without ever cancelling them.
+
+    The caller does not own these tasks, so its own cancellation (a client disconnect, a
+    ``wait_for``) must not reach them: ``asyncio.gather`` propagates a cancel to its children
+    and would cancel a runner that is writing its terminal state. Only unfinished tasks are
+    awaited (``gather`` over finished tasks completes without yielding, which spun the loop),
+    and the exception of every finished task is retrieved so none is logged late.
+    """
+
+    snapshot = tuple(tasks)
+    pending = [task for task in snapshot if not task.done()]
+    if pending:
+        await asyncio.wait(pending)
+    for task in snapshot:
+        if task.done() and not task.cancelled():
+            task.exception()
 
 
 class _PriorityGate:
@@ -2178,7 +2197,7 @@ class GenerationPipelineService:
         for wait in list(self._restored.values()):
             if wait.timer is not None:
                 wait.timer.cancel()
-        await asyncio.gather(*list(self._runners), return_exceptions=True)
+        await _await_unowned(self._runners)
         # The conclusions that no runner task owns (a manual choice, the selection timer).
         await asyncio.gather(
             *(event.wait() for event in list(self._concluding.values())), return_exceptions=True
@@ -2212,11 +2231,8 @@ class GenerationPipelineService:
         (a timeout around this wait never cancels a concluding job).
         """
 
-        while pending := [task for task in self._runners if not task.done()]:
-            done, _ = await asyncio.wait(pending)
-            for task in done:
-                if not task.cancelled():
-                    task.exception()  # retrieved: a runner failure is recorded, never logged late
+        while any(not task.done() for task in self._runners):
+            await _await_unowned(self._runners)
 
     # --- admission -------------------------------------------------------------------
 
@@ -2497,7 +2513,9 @@ class GenerationPipelineService:
             if task is not None:
                 if job_id not in self._finishing:
                     task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
+                # Never ``gather``: a cancel of this caller must not reach a runner that is
+                # releasing or writing its terminal state.
+                await _await_unowned((task,))
         # A conclusion started by a manual choice or the timer has no runner task: wait for
         # it so the reply is the terminal state, never a stale ``correcting``.
         concluding = self._concluding.get(job_id)
@@ -3326,6 +3344,17 @@ class GenerationPipelineService:
             raise
 
     async def _run(self, run: _Run, resume: _ResumePoint | None = None) -> None:
+        """The runner task of a job: it stays registered in ``_tasks`` until the very end
+        (stage release and terminal write included), so ``cancel`` returns only once this
+        runner has ended and its terminal state is written."""
+
+        try:
+            await self._run_job(run, resume)
+        finally:
+            self._tasks.pop(run.job_id, None)
+            self._finishing.discard(run.job_id)
+
+    async def _run_job(self, run: _Run, resume: _ResumePoint | None = None) -> None:
         failure: str | None = None
         unverified: str | None = None
         cancelled = False
@@ -3365,15 +3394,11 @@ class GenerationPipelineService:
             logger.error("generation job %s failed: %s", run.job_id, type(error).__name__)
             failure = "internal_error"
         finally:
-            # The runner stays registered until its stage release has finished, so ``cancel``
-            # (which waits for the owner) returns only when this runner has really ended.
+            # From here the runner only releases and writes its terminal state: ``cancel`` and
+            # ``aclose`` no longer cancel it (``_run`` clears the marker at the very end).
             self._finishing.add(run.job_id)
-            try:
-                with suppress(Exception):
-                    await asyncio.shield(self._stages.release(run.job_id))
-            finally:
-                self._tasks.pop(run.job_id, None)
-                self._finishing.discard(run.job_id)
+            with suppress(Exception):
+                await asyncio.shield(self._stages.release(run.job_id))
         if superseded:
             # A later resume owns the job: nothing this run holds may be written.
             self._runs.pop(run.job_id, None)
