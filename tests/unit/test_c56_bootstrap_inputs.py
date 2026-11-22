@@ -50,7 +50,9 @@ def test_service_profile_functions_refuse_missing_and_forward_override(
 ):
     file = Path(__file__).resolve().parents[2] / "scripts/vast/common.sh"
     definition = next(
-        line for line in file.read_text().splitlines() if line.startswith(function + "()")
+        line
+        for line in file.read_text(encoding="utf-8").splitlines()
+        if line.startswith(function + "()")
     )
     result = isolated_bash(
         bash_executable,
@@ -74,7 +76,7 @@ def test_profile_step_requires_both_explicit_base_profiles(
     bash_executable, tmp_path, setting, value
 ):
     file = Path(__file__).resolve().parents[2] / "scripts/vast/bootstrap.sh"
-    text = file.read_text()
+    text = file.read_text(encoding="utf-8")
     start = text.index("step_profile() {")
     end = text.index("\n}", start) + 2
     values = {"BASE_CONFIG": "selected.yaml", "EMBEDDING_BASE_CONFIG": "embedding.yaml"}
@@ -105,7 +107,7 @@ def test_profile_step_requires_both_explicit_base_profiles(
 )
 def test_fetch_jobs_has_no_hidden_default(bash_executable, tmp_path, value, accepted):
     file = Path(__file__).resolve().parents[2] / "scripts/vast/bootstrap.sh"
-    text = file.read_text()
+    text = file.read_text(encoding="utf-8")
     start = text.index('case "${FETCH_JOBS}" in')
     end = text.index("\nesac", start) + len("\nesac")
     result = isolated_bash(

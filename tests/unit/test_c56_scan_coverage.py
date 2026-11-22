@@ -64,7 +64,7 @@ def test_data_scope_is_not_a_path_based_exemption(tmp_path: Path, path: str) -> 
     file.parent.mkdir(parents=True)
     file.write_text('{"choices": ["fixture"]}', encoding="utf-8")
     assert data_files(tmp_path / "src") == [file]
-    assert literal_table_scan.scan_data(path, file.read_text())
+    assert literal_table_scan.scan_data(path, file.read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize(

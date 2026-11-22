@@ -34,6 +34,7 @@ from tests.support.pytest_safety import faulthandler_timeout_refusal, rearm_stal
 # The running process's heartbeat (zero or one entry); empty unless CI_HEARTBEAT_SECONDS is set.
 _HEARTBEAT: list[Heartbeat] = []
 _FIXTURE_ROOT_SCOPES: list[Any] = []
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 
 # Property-based tests (user decision 130). Hypothesis storage stays under the
 # project-local `.tmp`. The default `ci` profile is derandomized and keeps no example
@@ -95,7 +96,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:
         )
     except ValueError as error:
         raise pytest.UsageError(str(error)) from None
-    scope = fixture_root_scope(Path(__file__).resolve().parents[1], fixture_root=fixture_root)
+    scope = fixture_root_scope(REPOSITORY_ROOT, fixture_root=fixture_root)
     scope.__enter__()
     try:
         # The bound root must be the directory pytest allocates in, or the two would diverge.
@@ -508,7 +509,13 @@ def project_tmp(project_root: Path, request: pytest.FixtureRequest) -> Generator
 
 
 @pytest.fixture(autouse=True)
-def configured_fixture_root(project_root: Path, tmp_path_factory: pytest.TempPathFactory):
-    """Every shared fixture allocation uses this run's explicitly configured pytest basetemp."""
-    with fixture_root_scope(project_root, fixture_root=tmp_path_factory.getbasetemp()):
+def configured_fixture_root(tmp_path_factory: pytest.TempPathFactory):
+    """Every shared fixture allocation uses this run's explicitly configured pytest basetemp.
+
+    The basetemp must lie inside the repository root (the root ``pytest_sessionstart`` checks).
+    The overridable ``project_root`` fixture is deliberately not used: a test may point it at a
+    copy inside basetemp, which is a subtree of the fixture root, never an ancestor of it.
+    ``fixture_root_for`` already narrows allocation to such an override.
+    """
+    with fixture_root_scope(REPOSITORY_ROOT, fixture_root=tmp_path_factory.getbasetemp()):
         yield

@@ -109,6 +109,18 @@ def fixed_nonce(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(module, "_fresh_nonce", lambda: TEST_NONCE)
 
 
+def ledger_directory(project_root: Path, project_tmp: Path) -> Path:
+    """A ledger directory the product accepts (below ``runs``), removed by the autouse cleanup.
+
+    With the copied ``project_root`` the per-test scratch sits directly under the copy, outside
+    the ``.tmp``/``runs`` directories a ledger path must use.
+    """
+
+    directory = project_root / "runs" / "test-d2" / project_tmp.name
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
 def options(project_tmp: Path, **overrides: object) -> GeminiReferenceOptions:
     payload = {
         "experiment": None,
@@ -472,7 +484,7 @@ async def test_ledger_refuses_seventh_call_and_preserves_other_role_caps(
 ) -> None:
     ledger = GeminiCallLedger(
         project_root,
-        project_tmp / "ledger.sqlite3",
+        ledger_directory(project_root, project_tmp) / "ledger.sqlite3",
         reference_evidence_limit=6,
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
@@ -490,7 +502,7 @@ async def test_ledger_refuses_seventh_call_and_preserves_other_role_caps(
     with pytest.raises(ValueError):
         GeminiCallLedger(
             project_root,
-            project_tmp / "too-many.sqlite3",
+            ledger_directory(project_root, project_tmp) / "too-many.sqlite3",
             reference_evidence_limit=GEMINI_CALL_LIMIT_STORAGE_BOUND + 1,
             sqlite_policy=TEST_SQLITE_POLICY,
             image_edit_limit=5,
@@ -499,7 +511,7 @@ async def test_ledger_refuses_seventh_call_and_preserves_other_role_caps(
         )
     inactive = GeminiCallLedger(
         project_root,
-        project_tmp / "inactive.sqlite3",
+        ledger_directory(project_root, project_tmp) / "inactive.sqlite3",
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,
         planner_limit=6,
@@ -679,7 +691,7 @@ async def test_transport_failure_stops_without_retry_and_does_not_qualify(
     assert names == ["binding.json", "call-1.json"]
     ledger = GeminiCallLedger(
         project_root,
-        project_tmp / "retry.sqlite3",
+        ledger_directory(project_root, project_tmp) / "retry.sqlite3",
         reference_evidence_limit=6,
         sqlite_policy=TEST_SQLITE_POLICY,
         image_edit_limit=5,

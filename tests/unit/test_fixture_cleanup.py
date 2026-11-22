@@ -432,6 +432,35 @@ def test_f1_allocation_refuses_ambiguous_root(project_tmp, bad_root):
         _owned(root)
 
 
+def test_f1_scope_refuses_a_fixture_root_outside_the_project_root(project_tmp):
+    """The scope entry point keeps the containment invariant the autouse fixture relies on."""
+    root = project_tmp / "synthetic"
+    root.mkdir()
+    outside = project_tmp / "outside"
+    outside.mkdir()
+    with (
+        pytest.raises(ValueError, match="Fixture root must remain inside the project root"),
+        cleanup.fixture_root_scope(root, fixture_root=outside),
+    ):
+        pytest.fail("the scope must not be entered")
+    assert not list(outside.iterdir())
+
+
+def test_f1_a_project_root_override_inside_basetemp_gets_a_contained_scratch(
+    tmp_path, tmp_path_factory
+):
+    """A copied project root is a subtree of basetemp; allocation narrows to it, never leaves it."""
+    root = tmp_path / "project"
+    root.mkdir()
+    base = tmp_path_factory.getbasetemp()
+    assert root.is_relative_to(base) and not base.is_relative_to(root)
+    assert cleanup.fixture_root_for(root) == root
+    with fixtures._project_tmp_scope(root, "override-node") as directory:
+        assert directory.parent == root
+        (directory / "payload").write_text("test-only", encoding="utf-8")
+    assert not directory.exists()
+
+
 @pytest.mark.parametrize("component", [".tmp", "tests"])
 def test_f1_allocation_refuses_redirected_storage(project_tmp, component):
     root = project_tmp / "synthetic"

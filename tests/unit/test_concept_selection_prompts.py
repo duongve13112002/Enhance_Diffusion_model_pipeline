@@ -65,7 +65,11 @@ def test_the_guard_prompt_the_brief_names_keeps_its_pinned_digest() -> None:
     assert digest.startswith(GUARD_PC_SHA_PREFIX) and digest.endswith(GUARD_PC_SHA_SUFFIX)
     assert shipped.PARSER_VERSION == harness.PARSER_VERSION == "relations_v1"
     assert shipped.RELATIONS == harness.RELATIONS
-    assert shipped.PICK_RELATION_SETS == harness.PICK_RELATION_SETS
+    # The harness no longer pins pick sets (737670bd): it validates any non-empty unique subset of
+    # RELATIONS, so every set the shipped module allows must be accepted by that current API.
+    relation_prompt = harness.REGISTRY[GUARD_PC]
+    for relations in shipped.PICK_RELATION_SETS:
+        assert harness.check_pick_relations(relation_prompt, relations) == relations
 
 
 @pytest.mark.parametrize("prompt_id", sorted(harness.REGISTRY))

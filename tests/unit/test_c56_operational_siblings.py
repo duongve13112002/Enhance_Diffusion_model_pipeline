@@ -60,7 +60,7 @@ def test_count_tool_does_not_pin_configured_prompt_geometry_or_count_choices():
         Path(__file__).resolve().parents[2]
         / "configs/evaluation/count-verifier-generation-plan.example.json"
     )
-    raw = json.loads(profile.read_text())["defaults"]
+    raw = json.loads(profile.read_text(encoding="utf-8"))["defaults"]
     configured = counts.Defaults.model_validate(
         {**raw, "cool_below_celsius": 123, "size": "100000x1"}
     )

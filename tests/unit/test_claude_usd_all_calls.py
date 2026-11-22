@@ -506,6 +506,9 @@ class ModelsDouble:
         self.closed = True
 
 
+SMOKE_ENDPOINT = "https://claude-smoke.invalid"  # test-only; no request is ever sent
+
+
 def smoke_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, configured: ClaudeSettings
 ) -> tuple[Any, ModelsDouble]:
@@ -523,8 +526,10 @@ def smoke_environment(
 
     monkeypatch.setattr(claude_vlm_smoke, "official_claude_client", factory)
     monkeypatch.setattr(claude_vlm_smoke, "SecretLoader", Loader)
+    # The smoke refuses a profile without an explicit endpoint; the labelled double never connects.
+    smoke_settings = configured.model_copy(update={"base_url": SMOKE_ENDPOINT})
     resolved = SimpleNamespace(
-        settings=SimpleNamespace(claude=configured, policy=SimpleNamespace(allow_cloud=True)),
+        settings=SimpleNamespace(claude=smoke_settings, policy=SimpleNamespace(allow_cloud=True)),
         project_paths=paths(tmp_path),
     )
     return resolved, double

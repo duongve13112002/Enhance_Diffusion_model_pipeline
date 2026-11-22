@@ -92,7 +92,9 @@ def second_foreign_case(index: int) -> dict[str, Any]:
     """A second French entity, so a set converts two distinct ENTITY texts."""
 
     case = foreign_case(index)
-    case.update(entity="verres", claims=[label(f"{n} verres", "total", n) for n in (2, 3, 4)])
+    case.update(
+        entity="verres", claims=[label(f"{n} verres", "total", n, "verres") for n in (2, 3, 4)]
+    )
     return case
 
 

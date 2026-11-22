@@ -17,7 +17,6 @@ from uuid import uuid4
 import image_correction
 from image_correction import resources as r
 from image_correction.config import RuntimeSettings, load_runtime_settings
-from tests.support.qualification import TEST_QUALIFICATION
 
 faulthandler.enable()
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,6 +26,8 @@ assert (
 )
 sys.path.insert(0, str(ROOT / "tests/unit"))
 sys.path.insert(0, str(ROOT))
+# The script directory, not the cwd, is sys.path[0]: the repository root must precede this import.
+from tests.support.qualification import TEST_QUALIFICATION  # noqa: E402
 
 
 def remove_owned_tree(path):
