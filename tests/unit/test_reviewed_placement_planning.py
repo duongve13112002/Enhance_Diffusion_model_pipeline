@@ -321,6 +321,46 @@ def test_placement_rejects_dropped_typed_keep_context(
 
 
 @pytest.mark.parametrize(
+    ("visible", "code"),
+    [
+        ((0, 1), None),
+        ((1,), None),
+        ((1, 0), PlacementCode.RESPONSE_INVALID),
+        ((0, 0), PlacementCode.RESPONSE_INVALID),
+        ((0, 2), PlacementCode.RESPONSE_INVALID),
+        ((0.0, 1), PlacementCode.RESPONSE_INVALID),
+        ((0, True), PlacementCode.RESPONSE_INVALID),
+    ],
+)
+def test_placement_requires_an_ordered_subset_for_visible_keep_context(
+    visible: tuple[int, ...], code: PlacementCode | None
+) -> None:
+    prompt = "a bench, a tree, a cat"
+    ledger = fixture.make_ledger(
+        prompt, [("entity", "a bench"), ("entity", "a tree"), ("entity", "a cat")]
+    )
+    (group,) = placement_proposal_groups(
+        ledger=ledger,
+        verdicts=fixture.verdicts(fixture.SAT, fixture.SAT, fixture.MISSING),
+        proposals={2: fixture.add("cat")},
+        policy=fixture.approved(placement_approval="review_required"),
+        limits=fixture.LIMITS,
+    ).groups
+    assert group.keep_indices == group.visible_keep_indices == (0, 1)
+    raw = fixture.cat_reply(
+        keep={
+            "k0": {"item": "a bench", "boxes": [fixture.BENCH]},
+            "k1": {"item": "a tree", "boxes": [[50, 50, 100, 100]]},
+        }
+    )
+    del raw["forbidden_conflict"]
+    reply = parse_placement_reply(ledger, group, fixture.LIMITS, raw)
+    candidate = replace(group, visible_keep_indices=visible)
+    decision = validate_placement(ledger, candidate, reply, fixture.LIMITS, original_prompt=prompt)
+    assert decision.code is code
+
+
+@pytest.mark.parametrize(
     "diff",
     [
         {"forbidden_conflict": None},

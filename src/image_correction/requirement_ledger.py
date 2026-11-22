@@ -1647,6 +1647,8 @@ def _resolve_planner_reply(
     bound: dict[tuple[int, int, RequirementKind], BoundRequirement] = {}
     first: dict[tuple[int, int, RequirementKind], int] = {}
     duplicate: dict[int, int] = {}
+    bound_items: set[int] = set()
+    conflicting_items: set[int] = set()
     for index, item in enumerate(payload.requirements):
         if index not in keys:
             continue
@@ -1690,9 +1692,11 @@ def _resolve_planner_reply(
             else tuple(dict.fromkeys(keys[target] for target in item.covered_by)),
         )
         key = keys[index]
+        bound_items.add(index)
         if key in bound:
             duplicate[index] = first[key]
             if bound[key] != value:
+                conflicting_items.update((index, first[key]))
                 issues.append(
                     PlannerIssue(
                         "binding_duplicate_conflict",
@@ -1704,19 +1708,12 @@ def _resolve_planner_reply(
         else:
             bound[key] = value
             first[key] = index
-    refused_items = {
-        issue.item
-        for issue in issues
-        if issue.item is not None and issue.code.startswith("binding_")
-    }
-    refused_items.update(
-        duplicate[issue.item]
-        for issue in issues
-        if issue.code == "binding_duplicate_conflict" and issue.item is not None
-    )
-    for index in sorted(refused_items):
-        item = payload.requirements[index]
-        if _declares_text(item.kind, item.change_kind, item.requested_edit):
+    # Missing metadata can block admission while the declaration still has an exact carrier.
+    # Conflicting duplicates leave both declarations unresolved, including the retained carrier.
+    for index, item in enumerate(payload.requirements):
+        if (index not in bound_items or index in conflicting_items) and _declares_text(
+            item.kind, item.change_kind, item.requested_edit
+        ):
             issues.append(_text_unbound(item.segment, index))
     ordered = tuple(
         sorted(bound.values(), key=lambda item: (item.start, item.end, item.kind.value))

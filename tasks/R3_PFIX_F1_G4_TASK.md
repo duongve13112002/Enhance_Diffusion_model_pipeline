@@ -220,3 +220,69 @@ The literal scanner located two rows for changed modules, both in `merged_vlm_se
 - [x] Checks: Six C09 passes, 214 final focused passes, 6/6 killed mutants, four clean static checks and the configuration audit. Foreground 12,139 passed, 58 failed and 52 skipped. The final focused run cleared the 17 stale test assertions in the foreground run.
 - [x] Cleanup: Removed 560,198,687 measured scratch bytes. Step 0's 12,513,280-byte recall database remains after the host denied removal.
 - [x] Remaining: PM review of the patch and 41 other foreground failures. Typo-repair frequency and live R-261 measures are `not_run`.
+
+## QA fix round 1 (R-261)
+
+### Configuration impact
+
+None. Count unresolved text from the resolver's carrier state, retain duplicate-conflict accounting, and validate the shape of observation-derived visible keep indices against the ledger. These evidence checks consume existing wire fields. They introduce no model, provider, path, endpoint, device, dtype, memory, concurrency, inference, retry, deadline, storage or lifecycle setting.
+
+### Plan
+
+Track which declarations reach binding and which conflict, then exercise a dependency-only repair and a dependency with no carrier. Check visible keeps against the canonical keep order and exercise the accepted group and forged indices. Run one scoped foreground suite, the inventory gate, focused scratch mutants and static checks. Leave the changes for PM review.
+
+### Research evidence
+
+| Question | Primary evidence | Conclusion |
+|---|---|---|
+| Can a binding refusal coexist with a carrier? | `requirement_ledger.py:1613–1627,1653–1717` and [F-1 reproduction](R3_PFIX_F1_G4_REVIEW_SONNET.md#f-1-p2-reproduced-text_unbound-is-also-emitted-for-text-items-that-did-bind-so-a-repair-that-only-adds-depends_on-reads-text-unverified) | Missing metadata reaches the binder. An unbound referenced row skips it. A conflicting duplicate still leaves both implicated declarations unresolved. |
+| Which source establishes visible keeps? | `observation_audit.py:1802–1819,1876–1912,2574–2605,2936–2945` | The ledger establishes canonical keep order. Observation verdicts establish visibility, and the session checks equality with its issued call. The direct validator can check ordered subset membership. |
+| Does this affect an external API? | `requirement_ledger.py:1918–1920,2014–2026`, `observation_audit.py:2530–2550,2565–2590` | Both guards use existing in-process fields and refusal codes. No external class, function call or wire change. |
+
+### Resumed implementation and class sweep
+
+The restart preserved both runtime changes and the tracked regressions. The resume adjusted the placement guard's formatting and restored verification with the canonical interpreter and limiter.
+
+| Site | Disposition |
+|---|---|
+| `requirement_ledger.py:1588–1627,1633–1645,1653–1717,1741–1747` | `_text_unbound` now takes item resolution state. Exact-quote failures, ambiguity and unresolved dependency or command targets skip the binder. Missing dependency or coverage declarations can still bind and remain blocking metadata issues. Conflict tracking includes the retained row and each disagreeing duplicate. Nonvisual, atomicity and segment issues still report their own evidence. |
+| `requirement_ledger.py:284–296,372,515–521,1430–1431,1760–1777,1825–1870` | Blocking flags and counts are defined by the attempt protocol. Unmatched/invalid source and uncovered-word counters count their corresponding typed findings. These checks describe diagnostics and do not infer a carrier from a generic issue. |
+| `requirement_ledger.py:1918–1919,1958–1991,2017–2050,2212–2246` | The typed issue is emitted only by the resolution-state gate. The baseline and stored count consume that issue. Malformed raw replies count explicit structural declarations after bounded parsing. Blocking admission and empty requirements/folds continue to follow existing binding refusals. |
+| `requirement_planner.py:1513–1538,1732–1777,1860–1879,2104–2158,2298–2303,2420–2444` | Standalone repair uses the first reply's resolved baseline and the ledger's count. Issue-code dispatch formats repair feedback and schema diagnostics. The review ledger deduplicates diagnostics by code and copies the authoritative count. |
+| `merged_vlm_repair.py:92–112,183–213` | Closed issue codes control repair eligibility and rendering. The baseline comes from the shared resolver or the bounded malformed-plan path. Carrier comparison uses resolved requirements. |
+| `merged_vlm_service.py:1100–1114,1154–1169,1246,1288,1351–1358,1430–1474,1523,1640–1643` | Closed codes label call failures and guard repair eligibility. The plan-binding result supplies trust and the text count. The service carries the resolver baseline into accepted and review ledgers. |
+| `observation_audit.py:1635–1645,1841–1848,1907–1919,2565–2605,2779–2795,2936–2968,2987–3025,3044` | Placement codes are terminal outcomes assigned after structured checks. Admission, batch refusal and session stop use those outcomes. The validator checks canonical integer keep/negative indices, then the ordered visible subset before checking boxes. The session binds the issued group and checks every chunk's status, conflicts, and final fit. |
+| `text_expectations.py:133–139` | The downstream text gate consumes the authoritative count and requires review for a positive value. |
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Unresolved text accounting | None. In-process evidence integrity. | Emit the existing `text_unbound` issue for unbound or conflicting declarations. Existing binding issues still control first-reply admission. | Existing planner wire. | Override inapplicable. `test_fix1_repair_adds_missing_dependency_metadata_to_bound_text`, `test_fix1_repair_dropping_text_with_an_unbound_dependency_keeps_the_count`, four F1 C09 refusals. | `safety-bound` for resolution state and conflict precedence. `protocol-bound` for the existing typed issue. |
+| Visible keep indices | None. Ledger and observation integrity. | Exact integer aliases must form an ordered, unique subset of canonical keeps. The existing placement group and reply contracts supply both tuples. | Existing placement wire. | Override inapplicable. `test_placement_requires_an_ordered_subset_for_visible_keep_context`, `test_placement_retry_keeps_the_session_visible_and_negative_context`. | `safety-bound` for context membership and order. `protocol-bound` for `int` indices and `RESPONSE_INVALID`. |
+| Runtime settings | No affected settings or profiles. | No model, provider, endpoint/path, device/topology, dtype, resource, worker/batch, geometry/inference, retry/deadline, storage or lifecycle inputs in these checks. | Existing committed profiles. | Override and refusal tests inapplicable to this delta. Broad profile and key-effect suites `not_run` in the scoped rerun. | `configurable` for existing profile values. `test-only` for synthetic carrier and alias fixtures. |
+
+### Completion report
+
+- Static command: `& ./.tmp/pfix/run.ps1 -Mode Static`. Final exit 0. Ruff: `All checks passed!`. Exact format result: `9 files already formatted`. flake8: zero findings. Mypy: `Success: no issues found in 5 source files` with the unused `surya.*` override note.
+- Inventory command: `& ./.tmp/pfix/run.ps1 -Mode Inventory` through the root limiter, exit 0. Two stored and two scanned keys in the five modules matched SHA-256 `f670009befd6efb1a777aca1031f2e4580cceb5cd53bc15c766e04dcf6bf24c2`. Neither QA-edited file has an inventoried row. The scan saw 96 gate rows. No manifest rewrite was needed.
+- One scoped foreground command, `& ./.tmp/pfix/run.ps1 -Mode Foreground`, exited 0. The canonical Python 3.12.10 interpreter confirmed the worktree import origin and ran the root `test_slot.py` wrapper with `-B -m pytest -q -n 2 -p no:cacheprovider -o pythonpath=<worktree>/src --basetemp <worktree>/.tmp/pfix/focused-bt --junitxml <worktree>/.tmp/pfix/foreground.xml`. Only the four named files were selected. The six C09 nodes were collected within those files. Exact `run.log` result was `223 passed in 137.10s (0:02:17)` with zero failures, errors or skips.
+- The JUnit report recorded 27 passes in `test_planner_obs_text_paths.py`, 41 in `test_reviewed_placement_planning.py`, 42 in `test_text_binding.py` and 113 in `test_text_e2d_review.py`. The six C09 nodes and all nine new cases passed. No source or tracked test edits were needed in this verification turn.
+- The 227-file invocation from the preceding turn is `not_run` evidence. It exceeded the brief's selection and ended without a summary or run log. The PM confirmed session 49300 was gone at 23:43. The separately listed broad profile, key-effect, evidence-hash, JSON-depth, digest-pin and importer selections were excluded from the scoped rerun. Earlier interrupted runs, GPU/model/provider calls, live R-261 quality/performance, and base failure replay are also `not_run`.
+- `& ./.tmp/pfix/run.ps1 -Mode Mutants` used the root limiter with the same pytest options, `-n 0 -p pfix_mutant --tb=line`, and one regression file per scratch source copy. The plugin verified the loaded module path for each run. Four killed, zero survived. Each pytest exit was 1 from the assertions below.
+
+| Scratch mutant | Observed assertion delta | Pytest counts |
+|---|---|---|
+| `bound_metadata` | Dependency-only repair recorded 1 unresolved text item, expected 0. | `1 failed, 112 passed in 26.93s` |
+| `lost_dependency` | Repair dropping text with an unbound dependency recorded 0, expected 1. | `1 failed, 112 passed in 32.58s` |
+| `unordered_visible` | Reordered and duplicate aliases were admitted, expected `RESPONSE_INVALID`. | `2 failed, 39 passed in 21.44s` |
+| `visible_type_alias` | Float and boolean aliases were admitted, expected `RESPONSE_INVALID`. | `2 failed, 39 passed in 20.36s` |
+
+- All scoped subprocesses exited. `& ./.tmp/pfix/run.ps1 -Mode Cleanup` removed the owned tree (348,799,519 measured bytes), including the obsolete broad-run fixtures. The first byte count refused a fixture link. The final count used the link entry's metadata and cleanup removed it without traversal. The patch remains uncommitted.
+
+### Handoff
+
+- **Current status:** REVIEWING. Scoped verification complete.
+- **What was already done:** Fixed the resolver-state over-count and validated visible keep order and integer membership. Verified 223 cases including six C09 and nine new cases, killed all four mutants, and removed `.tmp/pfix`.
+- **What the next agent must do:** Review the uncommitted patch and the scoped evidence.
+- **What must not be repeated:** The C09 trace, the 227-file selection for this fix round, or completed checks on the same bytes.

@@ -62,6 +62,7 @@ from tests.unit.test_text_binding import (
     HEAD,
     MERGED_PROMPT,
     NO_ENTITY,
+    OPEN_NOW,
     PROVIDERS,
     SIGN,
     TEXT,
@@ -334,6 +335,27 @@ def test_fix1_a_bound_nfc_equivalent_carrier_is_a_trusted_repair() -> None:
     assert len(result.ledger.planner_attempts) == 2
     assert trusted(result.ledger) and result.ledger.unbound_text_items == 0
     assert plan(prompt, result.ledger).status == "expectations"
+
+
+def test_fix1_repair_adds_missing_dependency_metadata_to_bound_text() -> None:
+    repaired = reply_json([*HEAD, OPEN_NOW, DOOR])
+    first = reply_json([*HEAD, OPEN_NOW, DOOR], complete=False)
+    del first["requirements"][len(HEAD)]["depends_on"]
+    scripted = PROVIDERS["qwen"]([json.dumps(first), json.dumps(repaired)])
+    work = invocation(raw=SIGN, allow_cloud=True).model_copy(update={"enhanced_prompt": None})
+    result = asyncio.run(planner_service(scripted).plan(work))
+    assert len(result.ledger.planner_attempts) == 2
+    assert trusted(result.ledger) and result.ledger.unbound_text_items == 0
+    assert plan(SIGN, result.ledger).status == "expectations"
+
+
+def test_fix1_repair_dropping_text_with_an_unbound_dependency_keeps_the_count() -> None:
+    text = entry("OPEN NOW", "identity", TEXT, depends_on=(len(HEAD) + 2,))
+    first = [*HEAD, text, DOOR, stray("the window", "entity")]
+    result = planned("qwen", first, [*HEAD, DOOR])
+    assert len(result.ledger.planner_attempts) == 2
+    assert trusted(result.ledger) and result.ledger.unbound_text_items == 1
+    assert plan(SIGN, result.ledger).problems == ("text_planner_unbound",)
 
 
 @given(st.lists(st.text(alphabet="XYZ", min_size=1, max_size=8), min_size=1, max_size=7))

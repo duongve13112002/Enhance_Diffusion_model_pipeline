@@ -2535,6 +2535,8 @@ def validate_placement(
 ) -> PlacementDecision:
     """Apply the deterministic placement checks in a fixed order; the first failure wins.
 
+    The group must come from ``placement_proposal_groups``.
+
     The reply's ``CountReading`` is cross-checked against ``original_prompt`` and decides how
     many objects to add (decision 282d). One reply carries at most ``MAX_ADDED_INSTANCES`` new
     boxes; ``PlacementSession`` places more for an automatic plan by D4 chunks.
@@ -2572,11 +2574,19 @@ def _validate_placement(
         return reject(PlacementCode.RELATION_UNESTABLISHED)
     # Reply aliases are positional. A group that omits or reorders context cannot establish
     # which ledger obligations the placement model actually considered.
+    keep_indices = _placement_keep_indices(ledger, group.indices)
+    visible_keep_indices = group.visible_keep_indices
     if (
         group.forbidden_indices != _placement_negative_indices(ledger)
-        or group.keep_indices != _placement_keep_indices(ledger, group.indices)
-        or any(type(index) is not int for index in (*group.forbidden_indices, *group.keep_indices))
+        or group.keep_indices != keep_indices
+        or any(
+            type(index) is not int
+            for index in (*group.forbidden_indices, *group.keep_indices, *visible_keep_indices)
+        )
     ):
+        return reject(PlacementCode.RESPONSE_INVALID)
+    visible_keep = set(visible_keep_indices)
+    if visible_keep_indices != tuple(index for index in keep_indices if index in visible_keep):
         return reject(PlacementCode.RESPONSE_INVALID)
     if reply.status == "unresolved":
         return reject(PlacementCode.UNRESOLVED)
