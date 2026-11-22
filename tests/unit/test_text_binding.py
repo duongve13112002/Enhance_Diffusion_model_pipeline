@@ -44,6 +44,7 @@ from image_correction.requirement_ledger import (
     text_carrier_spans,
 )
 from image_correction.requirement_planner import REPAIR_CHANGED_TEXT_CODE
+from tests.support.planner_payload import require_stated_edges, uncovered_segments
 from tests.unit.test_merged_vlm_repair_edit_flag import (
     CONFLICT,
     RUNNERS,
@@ -65,18 +66,51 @@ def entry(excerpt: str, kind: str, change: str | None = None, **extra: Any) -> I
     return (excerpt, kind, change, extra)
 
 
-def body(items: list[Item], *, segment: int = 0) -> dict[str, Any]:
+def stray(excerpt: str, kind: str, change: str | None = None, **extra: Any) -> Item:
+    """A quote that binds nothing (translated, invented, wrong segment) or two spans (repeated).
+
+    The model's reading of it is not atomic; the ledger refuses the quote before it reads the
+    declaration, so each test asserts the unbound or ambiguous outcome it was written for.
+    """
+
+    return entry(excerpt, kind, change, atomic=False, **extra)
+
+
+# These fixtures test text carriers and binding, not entity references: a dependent item states
+# an explicit empty entity list instead of a participant the model was never shown.
+NO_ENTITY: tuple[int, ...] = ()
+
+
+def body(items: list[Item], *, segment: int = 0, prompt: str | None = None) -> dict[str, Any]:
+    """A v3 reply as a model authors it, including its mistakes.
+
+    These tests exercise how the ledger treats a quote that does not bind (translated, invented,
+    repeated), so the quotes are NOT checked here: the test asserts the bound or unbound outcome.
+    Edges are checked: a dependent item states ``depends_on`` (no default). ``coverage_complete`` is
+    written only when ``prompt`` is given and every segment holds an atomic item.
+    """
+
     requirements: list[dict[str, Any]] = []
     for excerpt, kind, change, extra in items:
-        row: dict[str, Any] = {"segment": segment, "kind": kind, "excerpt": excerpt}
+        row: dict[str, Any] = {"segment": segment, "atomic": True, "kind": kind, "excerpt": excerpt}
         if change is not None:
             row["change_kind"] = change
-        requirements.append({**row, **extra})
-    return {"contract_version": "3", "stage": "requirement_planning", "requirements": requirements}
+        row.update(extra)
+        if "depends_on" in row:
+            row["depends_on"] = list(row["depends_on"])
+        require_stated_edges(row)
+        requirements.append(row)
+    result: dict[str, Any] = {"contract_version": "3", "stage": "requirement_planning"}
+    if prompt is not None and not uncovered_segments(prompt, requirements):
+        result["coverage_complete"] = True
+    result["requirements"] = requirements
+    return result
 
 
-def payload(items: list[Item], *, segment: int = 0) -> RequirementPlannerPayload:
-    return RequirementPlannerPayload.model_validate(body(items, segment=segment))
+def payload(
+    items: list[Item], *, segment: int = 0, prompt: str | None = None
+) -> RequirementPlannerPayload:
+    return RequirementPlannerPayload.model_validate(body(items, segment=segment, prompt=prompt))
 
 
 def ledger(text: str, items: list[Item], *, segment: int = 0) -> RequirementLedger:
@@ -86,7 +120,7 @@ def ledger(text: str, items: list[Item], *, segment: int = 0) -> RequirementLedg
         edit_instruction=False,
         original=env(text),
         enhanced=None,
-        payload=payload(items, segment=segment),
+        payload=payload(items, segment=segment, prompt=text),
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
@@ -97,7 +131,9 @@ def ledger(text: str, items: list[Item], *, segment: int = 0) -> RequirementLedg
 def codes(text: str, items: list[Item], *, segment: int = 0) -> list[str]:
     return [
         found.code
-        for found in resolve_planner_payload(env(text), payload(items, segment=segment))[1]
+        for found in resolve_planner_payload(
+            env(text), payload(items, segment=segment, prompt=text)
+        )[1]
     ]
 
 
@@ -124,11 +160,19 @@ def trusted(value: RequirementLedger) -> bool:
 def test_pre_mortem_9_a_translated_or_invented_text_item_is_counted_as_unbound(
     prompt: str, excerpt: str
 ) -> None:
-    items = [entry("shop", "entity"), entry(excerpt, "identity", TEXT)]
-    value = ledger(prompt, [entry(prompt.split()[0], "entity"), entry(excerpt, "identity", TEXT)])
+    items = [entry("shop", "entity"), entry(excerpt, "identity", TEXT, depends_on=NO_ENTITY)]
+    value = ledger(
+        prompt,
+        [
+            entry(prompt.split()[0], "entity"),
+            entry(excerpt, "identity", TEXT, depends_on=NO_ENTITY),
+        ],
+    )
     assert value.unbound_text_items == 1
-    assert "text_unbound" in codes(prompt, [entry(excerpt, "identity", TEXT)])
-    assert "excerpt_not_found" in codes(prompt, [entry(excerpt, "identity", TEXT)])
+    assert "text_unbound" in codes(prompt, [entry(excerpt, "identity", TEXT, depends_on=NO_ENTITY)])
+    assert "excerpt_not_found" in codes(
+        prompt, [entry(excerpt, "identity", TEXT, depends_on=NO_ENTITY)]
+    )
     assert all(found.change_kind is not ChangeKind.TEXT for found in value.requirements)
     assert items  # the entity of the control below
 
@@ -137,7 +181,9 @@ def test_pre_mortem_1_an_nfd_prompt_with_an_nfc_excerpt_is_unbound_not_dropped_s
     prompt = unicodedata.normalize("NFD", 'Quán ghi "PHỞ BÒ"')
     excerpt = unicodedata.normalize("NFC", "PHỞ BÒ")
     assert prompt != unicodedata.normalize("NFC", prompt)
-    value = ledger(prompt, [entry("Quán", "entity"), entry(excerpt, "identity", TEXT)])
+    value = ledger(
+        prompt, [entry("Quán", "entity"), entry(excerpt, "identity", TEXT, depends_on=NO_ENTITY)]
+    )
     assert value.unbound_text_items == 1
 
 
@@ -145,9 +191,9 @@ def test_a_flagged_negative_text_item_that_cannot_be_bound_is_counted_too() -> N
     value = ledger(
         'Đổi chữ "MỞ CỬA" thành "ĐÓNG CỬA"',
         [
-            entry("MỞ CỬA", "negative", TEXT, requested_edit=True),
-            entry("OPEN DOOR", "identity", TEXT),
-            entry("ĐÓNG CỬA", "identity", TEXT),
+            entry("MỞ CỬA", "negative", TEXT, requested_edit=True, depends_on=NO_ENTITY),
+            stray("OPEN DOOR", "identity", TEXT, depends_on=NO_ENTITY),
+            entry("ĐÓNG CỬA", "identity", TEXT, depends_on=NO_ENTITY),
         ],
     )
     assert value.unbound_text_items == 1
@@ -155,29 +201,41 @@ def test_a_flagged_negative_text_item_that_cannot_be_bound_is_counted_too() -> N
 
 def test_an_unbound_item_that_is_not_text_is_not_counted() -> None:
     value = ledger(
-        "A red cup", [entry("cup", "entity", "attribute"), entry("mug", "entity", "style")]
+        "A red cup", [entry("cup", "entity", "attribute"), stray("mug", "entity", "style")]
     )
     assert value.unbound_text_items == 0
-    plain = ledger("A red cup", [entry("cup", "entity"), entry("mug", "identity")])
+    plain = ledger(
+        "A red cup", [entry("cup", "entity"), stray("mug", "identity", depends_on=NO_ENTITY)]
+    )
     assert plain.unbound_text_items == 0
 
 
 def test_pre_mortem_15_a_plain_negative_never_carries_a_text_tag() -> None:
     prompt = "Một quán trà cổ điển, không có chữ viết."
     value = ledger(
-        prompt, [entry("quán trà", "entity"), entry("không có chữ viết", "negative", TEXT)]
+        prompt,
+        [
+            entry("quán trà", "entity"),
+            entry("không có chữ viết", "negative", TEXT, depends_on=NO_ENTITY),
+        ],
     )
     negative = next(found for found in value.requirements if found.kind is RequirementKind.NEGATIVE)
     assert negative.change_kind is None and not negative.requested_edit
     assert value.unbound_text_items == 0
-    unfound = ledger(prompt, [entry("quán trà", "entity"), entry("no text", "negative", TEXT)])
+    unfound = ledger(
+        prompt,
+        [entry("quán trà", "entity"), stray("no text", "negative", TEXT, depends_on=NO_ENTITY)],
+    )
     assert unfound.unbound_text_items == 0
 
 
 def test_the_ledger_dump_is_unchanged_while_nothing_is_unbound() -> None:
     clean = ledger("A red cup", [entry("cup", "entity")])
     assert "unbound_text_items" not in clean.model_dump(mode="json")
-    bad = ledger("A red cup", [entry("cup", "entity"), entry("COFFEE", "identity", TEXT)])
+    bad = ledger(
+        "A red cup",
+        [entry("cup", "entity"), stray("COFFEE", "identity", TEXT, depends_on=NO_ENTITY)],
+    )
     assert bad.model_dump(mode="json")["unbound_text_items"] == 1
     assert bad.sha256 != clean.sha256
 
@@ -188,12 +246,16 @@ def test_pre_mortem_12_an_excerpt_is_looked_for_only_in_its_own_segment() -> Non
     assert len(segments) >= 2
     holder = next(found.index for found in segments if "WELCOME" in found.text)
     other = next(found.index for found in segments if found.index != holder)
-    wrong = ledger(prompt, [entry("WELCOME", "identity", TEXT)], segment=other)
+    wrong = ledger(
+        prompt, [entry("WELCOME", "identity", TEXT, depends_on=NO_ENTITY)], segment=other
+    )
     assert wrong.unbound_text_items == 1
     assert "segment_invalid" not in codes(
-        prompt, [entry("WELCOME", "identity", TEXT)], segment=holder
+        prompt, [entry("WELCOME", "identity", TEXT, depends_on=NO_ENTITY)], segment=holder
     )
-    right = ledger(prompt, [entry("WELCOME", "identity", TEXT)], segment=holder)
+    right = ledger(
+        prompt, [entry("WELCOME", "identity", TEXT, depends_on=NO_ENTITY)], segment=holder
+    )
     assert right.unbound_text_items == 0
 
 
@@ -220,8 +282,8 @@ def test_pre_mortem_8_a_text_occurring_twice_fails_closed_as_ambiguous(
     prompt: str, old: str, new: str
 ) -> None:
     items = [
-        entry(old, "negative", TEXT, requested_edit=True),
-        entry(new, "identity", TEXT),
+        entry(old, "negative", TEXT, requested_edit=True, depends_on=NO_ENTITY),
+        entry(new, "identity", TEXT, depends_on=NO_ENTITY),
     ]
     assert "binding_ambiguous" in codes(prompt, items)
     assert "binding_ambiguous" in BLOCKING_PLANNER_ISSUES
@@ -236,8 +298,8 @@ def test_a_text_occurring_once_binds_with_its_polarity() -> None:
     value = ledger(
         prompt,
         [
-            entry("OPEN", "negative", TEXT, requested_edit=True),
-            entry("CLOSED", "identity", TEXT),
+            entry("OPEN", "negative", TEXT, requested_edit=True, depends_on=NO_ENTITY),
+            entry("CLOSED", "identity", TEXT, depends_on=NO_ENTITY),
         ],
     )
     assert trusted(value) and value.unbound_text_items == 0
@@ -257,16 +319,20 @@ def test_a_text_tag_on_another_kind_stays_bound_as_r259_binds_it() -> None:
 # --- the carriers of a readable first reply (pre-mortems 23-26) --------------------------------
 
 SIGN = 'The sign says "OPEN NOW" above the door.'
-HEAD = [entry("The sign", "entity"), entry("says", "event"), entry("above", "relation")]
+HEAD = [
+    entry("The sign", "entity"),
+    entry("says", "event", depends_on=NO_ENTITY),
+    entry("above", "relation", depends_on=NO_ENTITY),
+]
 DOOR = entry("the door", "entity")
-OPEN_NOW = entry("OPEN NOW", "identity", TEXT)
+OPEN_NOW = entry("OPEN NOW", "identity", TEXT, depends_on=NO_ENTITY)
 # Two tags for one excerpt are a blocking conflict: the first reply is readable but untrusted,
 # so every provider repairs it (an uncovered word alone would not make a Qwen primary repair).
 DOOR_CONFLICT = [entry("the door", "entity", "attribute"), entry("the door", "entity", "style")]
 
 
 def carriers(items: list[Item]) -> frozenset[Any] | None:
-    return text_carrier_spans(env(SIGN), payload(items))
+    return text_carrier_spans(env(SIGN), payload(items, prompt=SIGN))
 
 
 def test_the_carrier_spans_of_a_reply_are_its_joined_text_spans() -> None:
@@ -274,14 +340,20 @@ def test_the_carrier_spans_of_a_reply_are_its_joined_text_spans() -> None:
     assert spans is not None and len(spans) == 1
     ((segment, start, end, polarity),) = spans
     assert SIGN[start:end] == "OPEN NOW" and polarity == "present" and segment
-    split = carriers([*HEAD, entry("OPEN", "identity", TEXT), entry("NOW", "identity", TEXT)])
+    split = carriers(
+        [
+            *HEAD,
+            entry("OPEN", "identity", TEXT, depends_on=NO_ENTITY),
+            entry("NOW", "identity", TEXT, depends_on=NO_ENTITY),
+        ]
+    )
     assert split == spans
     assert carriers(HEAD) == frozenset()
     assert text_carrier_spans(env(SIGN), None) is None
 
 
-def reply_json(items: list[Item]) -> dict[str, Any]:
-    return {**body(items), "non_visual": []}
+def reply_json(items: list[Item], prompt: str = SIGN) -> dict[str, Any]:
+    return {**body(items, prompt=prompt), "non_visual": []}
 
 
 def planned(provider: str, first: list[Item], second: list[Item]) -> Any:
@@ -307,7 +379,7 @@ def test_a_repair_that_keeps_the_carriers_is_trusted(provider: str) -> None:
 
 @pytest.mark.parametrize("provider", ["claude", "qwen"])
 def test_pre_mortem_23_a_repair_cannot_add_a_text_carrier(provider: str) -> None:
-    added = entry("the door", "identity", TEXT)
+    added = entry("the door", "identity", TEXT, depends_on=NO_ENTITY)
     result = planned(provider, [*HEAD, OPEN_NOW, *DOOR_CONFLICT], [*HEAD, OPEN_NOW, added])
     assert not trusted(result.ledger)
     assert REPAIR_CHANGED_TEXT_CODE in diagnostic_codes(result)
@@ -324,9 +396,14 @@ def test_pre_mortem_23_a_repair_cannot_add_a_carrier_to_a_first_reply_without_an
 
 @pytest.mark.parametrize("provider", ["claude", "qwen"])
 def test_pre_mortem_24_a_repair_cannot_move_or_widen_a_carrier(provider: str) -> None:
-    narrowed = [*HEAD, entry("OPEN", "identity", TEXT), entry("NOW", "entity"), DOOR]
+    narrowed = [
+        *HEAD,
+        entry("OPEN", "identity", TEXT, depends_on=NO_ENTITY),
+        entry("NOW", "entity"),
+        DOOR,
+    ]
     moved = [
-        entry("The sign", "identity", TEXT),
+        entry("The sign", "identity", TEXT, depends_on=NO_ENTITY),
         *HEAD[1:],
         entry("OPEN NOW", "entity"),
         DOOR,
@@ -342,7 +419,10 @@ def test_pre_mortem_24_a_repair_cannot_move_or_widen_a_carrier(provider: str) ->
 
 @pytest.mark.parametrize("provider", ["claude", "qwen"])
 def test_pre_mortem_25_a_repair_cannot_drop_a_carrier(provider: str) -> None:
-    for dropped in (entry("OPEN NOW", "identity"), entry("OPEN NOW", "identity", "style")):
+    for dropped in (
+        entry("OPEN NOW", "identity", depends_on=NO_ENTITY),
+        entry("OPEN NOW", "identity", "style", depends_on=NO_ENTITY),
+    ):
         result = planned(provider, [*HEAD, OPEN_NOW, *DOOR_CONFLICT], [*HEAD, dropped, DOOR])
         assert not trusted(result.ledger)
         assert diagnostic_codes(result) & {
@@ -374,7 +454,7 @@ MERGED_PROMPT = "hat OPEN"
 
 
 def text_item(excerpt: str) -> dict[str, Any]:
-    return item(excerpt, "identity", change_kind=TEXT)
+    return item(excerpt, "identity", change_kind=TEXT, depends_on=NO_ENTITY)
 
 
 def merged_first() -> Any:
@@ -394,7 +474,7 @@ def test_a_merged_repair_that_keeps_the_carrier_is_accepted(runner: Runner) -> N
     "repaired",
     [
         [text_item("OPEN"), text_item("hat")],
-        [item("OPEN", "identity"), item("hat", "entity")],
+        [item("OPEN", "identity", depends_on=NO_ENTITY), item("hat", "entity")],
         [text_item("hat"), item("OPEN", "entity")],
         [item("hat", "entity"), item("OPEN", "entity")],
     ],

@@ -47,6 +47,7 @@ from tests.unit.test_text_binding import (
     DOOR_CONFLICT,
     HEAD,
     MERGED_PROMPT,
+    NO_ENTITY,
     SIGN,
     TEXT,
     codes,
@@ -56,6 +57,7 @@ from tests.unit.test_text_binding import (
     ledger,
     payload,
     planned,
+    stray,
     text_item,
     trusted,
 )
@@ -81,7 +83,7 @@ def tight_ledger(text: str, items: list[Any]) -> Any:
         edit_instruction=False,
         original=env(text),
         enhanced=None,
-        payload=payload(items),
+        payload=payload(items, prompt=text),
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),
@@ -91,7 +93,9 @@ def tight_ledger(text: str, items: list[Any]) -> Any:
 
 # --- R1-1: a repair that drops an unbound text keeps the trace ------------------------------------
 
-BAD_TEXT = entry("ĐANG MỞ", "identity", TEXT)  # a translated text: not in the prompt
+BAD_TEXT = stray(
+    "ĐANG MỞ", "identity", TEXT, depends_on=NO_ENTITY
+)  # a translated text: not in the prompt
 SIGN_ENTITY = entry("OPEN NOW", "entity")
 
 
@@ -117,7 +121,9 @@ def test_r1_1_a_repair_that_keeps_the_unbound_text_counts_it_once(provider: str)
 def test_r1_1_the_carried_count_is_the_first_replys_whatever_the_repair_adds(
     provider: str,
 ) -> None:
-    other = entry("EXIT", "identity", TEXT)  # a second text that does not bind
+    other = entry(
+        "EXIT", "identity", TEXT, depends_on=NO_ENTITY
+    )  # a second text that does not bind
     first = [*HEAD, BAD_TEXT, other, SIGN_ENTITY, *DOOR_CONFLICT]
     assert planned(provider, first, [*HEAD, SIGN_ENTITY, DOOR]).ledger.unbound_text_items == 2
     assert (
@@ -131,7 +137,7 @@ def test_r1_1_a_repair_that_binds_the_text_the_first_reply_could_not_is_still_he
     provider: str,
 ) -> None:
     first = [*HEAD, BAD_TEXT, SIGN_ENTITY, *DOOR_CONFLICT]
-    fixed = [*HEAD, entry("OPEN NOW", "identity", TEXT), DOOR]
+    fixed = [*HEAD, entry("OPEN NOW", "identity", TEXT, depends_on=NO_ENTITY), DOOR]
     result = planned(provider, first, fixed)
     assert not trusted(result.ledger)
     assert "planner_repair_changed_text" in diagnostic_codes(result)
@@ -140,7 +146,7 @@ def test_r1_1_a_repair_that_binds_the_text_the_first_reply_could_not_is_still_he
 
 @PROVIDER_IDS
 def test_r1_1_the_clean_first_reply_adds_no_count(provider: str) -> None:
-    clean = [*HEAD, entry("OPEN NOW", "identity", TEXT)]
+    clean = [*HEAD, entry("OPEN NOW", "identity", TEXT, depends_on=NO_ENTITY)]
     result = planned(provider, [*clean, *DOOR_CONFLICT], [*clean, DOOR])
     assert trusted(result.ledger) and result.ledger.unbound_text_items == 0
     assert plan(SIGN, result.ledger).status == "expectations"
@@ -187,7 +193,7 @@ CAFE_PROMPT = 'Biển hiệu ghi "CÀ PHÊ"'
     "kind", ["entity", "attribute", "count", "relation", "event", "global", "identity"]
 )
 def test_r1_2_a_translated_text_on_any_kind_is_counted(kind: str) -> None:
-    value = ledger(CAFE_PROMPT, [entry("Biển hiệu", "entity"), entry("COFFEE", kind, TEXT)])
+    value = ledger(CAFE_PROMPT, [entry("Biển hiệu", "entity"), stray("COFFEE", kind, TEXT)])
     assert value.unbound_text_items == 1
     outcome = plan(CAFE_PROMPT, value)
     assert outcome.status == "problems" and outcome.problems == ("text_planner_unbound",)
@@ -203,7 +209,10 @@ def test_r1_2_the_same_kind_with_a_verbatim_excerpt_is_a_kind_problem_not_a_coun
 
 
 def test_r1_2_a_plain_negative_with_a_text_tag_is_still_not_counted() -> None:
-    value = ledger(CAFE_PROMPT, [entry("Biển hiệu", "entity"), entry("COFFEE", "negative", TEXT)])
+    value = ledger(
+        CAFE_PROMPT,
+        [entry("Biển hiệu", "entity"), stray("COFFEE", "negative", TEXT, depends_on=NO_ENTITY)],
+    )
     assert value.unbound_text_items == 0
 
 
@@ -212,8 +221,8 @@ def test_r1_2_a_text_tag_on_a_conflicting_duplicate_is_counted() -> None:
         CAFE_PROMPT,
         [
             entry("Biển hiệu", "entity"),
-            entry("CÀ PHÊ", "attribute", "style"),
-            entry("CÀ PHÊ", "attribute", TEXT),
+            entry("CÀ PHÊ", "attribute", "style", depends_on=NO_ENTITY),
+            entry("CÀ PHÊ", "attribute", TEXT, depends_on=NO_ENTITY),
         ],
     )
     assert value.unbound_text_items == 1
@@ -230,8 +239,8 @@ def test_r1_2_a_text_tag_on_a_conflicting_duplicate_is_counted() -> None:
             [
                 entry("A small cafe", "entity"),
                 entry("a neon sign", "entity"),
-                entry("reading", "event"),
-                entry("CAFE", "identity", TEXT),
+                entry("reading", "event", depends_on=NO_ENTITY),
+                entry("CAFE", "identity", TEXT, depends_on=NO_ENTITY),
             ],
             "CAFE",
         ),
@@ -240,8 +249,8 @@ def test_r1_2_a_text_tag_on_a_conflicting_duplicate_is_counted() -> None:
             [
                 entry("An open shop", "entity"),
                 entry("a sign", "entity"),
-                entry("OPEN", "identity", TEXT),
-                entry("on the door", "relation"),
+                entry("OPEN", "identity", TEXT, depends_on=NO_ENTITY),
+                entry("on the door", "relation", depends_on=NO_ENTITY),
             ],
             "OPEN",
         ),
@@ -249,9 +258,9 @@ def test_r1_2_a_text_tag_on_a_conflicting_duplicate_is_counted() -> None:
             'Quán cà phê có biển "CÀ PHÊ" trước cửa.',
             [
                 entry("Quán cà phê", "entity"),
-                entry("có biển", "event"),
-                entry("CÀ PHÊ", "identity", TEXT),
-                entry("trước cửa", "relation"),
+                entry("có biển", "event", depends_on=NO_ENTITY),
+                entry("CÀ PHÊ", "identity", TEXT, depends_on=NO_ENTITY),
+                entry("trước cửa", "relation", depends_on=NO_ENTITY),
             ],
             "CÀ PHÊ",
         ),
@@ -277,10 +286,10 @@ def test_r1_3_the_exact_case_occurrence_is_the_text_and_the_ledger_stays_trusted
 def test_r1_3_without_an_exact_case_match_the_one_quoted_occurrence_is_the_text() -> None:
     prompt = "Open the shop and hang a sign that reads 'open' above it."
     items = [
-        entry("Open the shop", "event"),
-        entry("hang a sign", "event"),
-        entry("OPEN", "identity", TEXT),
-        entry("above it", "relation"),
+        entry("Open the shop", "event", depends_on=NO_ENTITY),
+        entry("hang a sign", "event", depends_on=NO_ENTITY),
+        entry("OPEN", "identity", TEXT, depends_on=NO_ENTITY),
+        entry("above it", "relation", depends_on=NO_ENTITY),
     ]
     value = ledger(prompt, items)
     assert trusted(value) and value.unbound_text_items == 0
@@ -295,11 +304,11 @@ def test_r1_3_without_an_exact_case_match_the_one_quoted_occurrence_is_the_text(
 def test_r1_3_a_present_text_still_ambiguous_distrusts_only_the_text_result() -> None:
     prompt = "Write open on the door and open on the window."
     items = [
-        entry("Write", "event"),
-        entry("open", "identity", TEXT),
-        entry("on the door", "relation"),
-        entry("and", "relation"),
-        entry("on the window", "relation"),
+        entry("Write", "event", depends_on=NO_ENTITY),
+        entry("open", "identity", TEXT, depends_on=NO_ENTITY),
+        entry("on the door", "relation", depends_on=NO_ENTITY),
+        entry("and", "relation", depends_on=NO_ENTITY),
+        entry("on the window", "relation", depends_on=NO_ENTITY),
     ]
     value = tight_ledger(prompt, items)
     assert value.unbound_text_items == 1
@@ -313,11 +322,11 @@ def test_r1_3_a_present_text_still_ambiguous_distrusts_only_the_text_result() ->
 def test_r1_3_an_absent_text_still_ambiguous_leaves_the_ledger_untrusted() -> None:
     prompt = "Remove open from the door and keep open on the window."
     items = [
-        entry("Remove", "event"),
-        entry("open", "negative", TEXT, requested_edit=True),
-        entry("from the door", "relation"),
-        entry("keep", "event"),
-        entry("on the window", "relation"),
+        entry("Remove", "event", depends_on=NO_ENTITY),
+        entry("open", "negative", TEXT, requested_edit=True, depends_on=NO_ENTITY),
+        entry("from the door", "relation", depends_on=NO_ENTITY),
+        entry("keep", "event", depends_on=NO_ENTITY),
+        entry("on the window", "relation", depends_on=NO_ENTITY),
     ]
     found = codes(prompt, items)
     assert "binding_ambiguous" in found and "text_unbound" in found
@@ -334,12 +343,12 @@ def test_r1_3_an_absent_text_still_ambiguous_leaves_the_ledger_untrusted() -> No
 def test_r1_3_an_absent_text_with_one_exact_case_occurrence_is_placed_there() -> None:
     prompt = 'Remove the word "OPEN" from the sign, the open shop stays.'
     items = [
-        entry("Remove", "event"),
+        entry("Remove", "event", depends_on=NO_ENTITY),
         entry("the word", "entity"),
-        entry("OPEN", "negative", TEXT, requested_edit=True),
-        entry("from the sign", "relation"),
+        entry("OPEN", "negative", TEXT, requested_edit=True, depends_on=NO_ENTITY),
+        entry("from the sign", "relation", depends_on=NO_ENTITY),
         entry("the open shop", "entity"),
-        entry("stays", "event"),
+        entry("stays", "event", depends_on=NO_ENTITY),
     ]
     value = ledger(prompt, items)
     assert trusted(value)
@@ -351,7 +360,7 @@ def test_r1_3_two_exact_case_unquoted_occurrences_stay_ambiguous_and_never_pick_
     prompt = "Write open on the door and open on the window."
     bound, issues = resolve_planner_payload(
         env(prompt),
-        payload([entry("open", "identity", TEXT)]),
+        payload([entry("open", "identity", TEXT, depends_on=NO_ENTITY)]),
     )
     assert not [found for found in bound if found.kind is RequirementKind.IDENTITY]
     assert {issue.code for issue in issues} >= {"text_unbound"}
@@ -377,7 +386,7 @@ def test_fix3_an_ambiguous_present_text_with_or_without_depends_on_distrusts_onl
     depends_on: list[int] | None,
 ) -> None:
     extra = {} if depends_on is None else {"depends_on": depends_on}
-    items = cafe_items(entry("cafe", "identity", TEXT, **extra))
+    items = cafe_items(entry("cafe", "identity", TEXT, **extra, depends_on=NO_ENTITY))
     value = tight_ledger(AMBIGUOUS_CAFE, items)
     assert value.unbound_text_items == 1
     assert trusted(value) and not value.diagnostics
@@ -395,7 +404,9 @@ def test_fix3_the_binding_of_a_skipped_text_leaves_the_other_bindings_intact() -
     with_dependency = tight_ledger(
         AMBIGUOUS_CAFE, cafe_items(entry("cafe", "identity", TEXT, depends_on=[0]))
     )
-    without = tight_ledger(AMBIGUOUS_CAFE, cafe_items(entry("cafe", "identity", TEXT)))
+    without = tight_ledger(
+        AMBIGUOUS_CAFE, cafe_items(entry("cafe", "identity", TEXT, depends_on=NO_ENTITY))
+    )
     assert with_dependency.requirements == without.requirements
     assert with_dependency.coverage_verdict == without.coverage_verdict
 
@@ -407,7 +418,7 @@ def test_fix3_no_item_can_point_at_a_text_so_no_binding_target_is_ever_skipped()
         payload(
             [
                 entry("Sign", "entity"),
-                entry("cafe", "identity", TEXT),
+                entry("cafe", "identity", TEXT, depends_on=NO_ENTITY),
                 entry("beside", "relation", depends_on=[0, 1]),
             ]
         )
@@ -437,7 +448,7 @@ def test_fix3_an_entity_inside_an_ambiguous_text_is_still_refused_as_identity_te
     items = [
         entry("Sign", "entity"),
         entry("Cafe", "entity"),
-        entry("Cafe Roma", "identity", TEXT),
+        entry("Cafe Roma", "identity", TEXT, depends_on=NO_ENTITY),
         entry("a Cafe Roma wall", "entity"),
     ]
     assert "binding_entity_in_identity" in codes(prompt, items)
@@ -448,7 +459,7 @@ def test_fix3_an_entity_inside_an_ambiguous_text_is_still_refused_as_identity_te
         [
             entry("Sign", "entity"),
             entry("Cafe", "entity"),
-            entry("Cafe Roma", "identity", TEXT),
+            entry("Cafe Roma", "identity", TEXT, depends_on=NO_ENTITY),
             entry("a wall", "entity"),
         ],
     )
@@ -613,7 +624,10 @@ def test_r1_6a_a_longer_absent_text_is_not_excused_by_a_shorter_present_run(mode
 
 def test_r1_6b_an_upgraded_ledger_is_untrusted_for_the_text_plan() -> None:
     prompt = 'Biển hiệu ghi "MỞ CỬA"'
-    value = ledger(prompt, [entry("Biển hiệu", "entity"), entry("MỞ CỬA", "identity", TEXT)])
+    value = ledger(
+        prompt,
+        [entry("Biển hiệu", "entity"), entry("MỞ CỬA", "identity", TEXT, depends_on=NO_ENTITY)],
+    )
     assert plan(prompt, value).status == "expectations"
     upgraded = value.model_copy(update={"upgraded_from_version": "2"})
     outcome = plan(prompt, upgraded)
@@ -672,10 +686,10 @@ def test_r1_8_an_absent_text_longer_than_the_present_one_is_no_plan_conflict() -
     value = ledger(
         prompt,
         [
-            entry("Remove", "event"),
-            entry("OPEN NOW", "negative", TEXT, requested_edit=True),
-            entry("from the door", "relation"),
-            entry("The window must read", "event", segment=1),
+            entry("Remove", "event", depends_on=NO_ENTITY),
+            entry("OPEN NOW", "negative", TEXT, requested_edit=True, depends_on=NO_ENTITY),
+            entry("from the door", "relation", depends_on=NO_ENTITY),
+            entry("The window must read", "event", segment=1, depends_on=NO_ENTITY),
         ],
     )
     outcome = plan(prompt, value, request_texts=("OPEN",))
@@ -697,9 +711,9 @@ def test_gemini_f02_a_request_and_planner_text_that_differ_in_case_remain_distin
     value = ledger(
         prompt,
         [
-            entry("The sign says", "event"),
-            entry("open now", "identity", TEXT),
-            entry("The tag says", "event", segment=1),
+            entry("The sign says", "event", depends_on=NO_ENTITY),
+            entry("open now", "identity", TEXT, depends_on=NO_ENTITY),
+            entry("The tag says", "event", segment=1, depends_on=NO_ENTITY),
         ],
         segment=0,
     )
@@ -711,8 +725,8 @@ def test_gemini_f02_a_request_and_planner_text_that_differ_in_case_remain_distin
 
 def test_gemini_f02_two_planner_spellings_keep_independent_ids() -> None:
     prompt = 'Tag one says "OPEN".\nTag two says "open".'
-    first = entry("OPEN", "identity", TEXT)
-    second = entry("open", "identity", TEXT, segment=1)
+    first = entry("OPEN", "identity", TEXT, depends_on=NO_ENTITY)
+    second = entry("open", "identity", TEXT, segment=1, depends_on=NO_ENTITY)
     value = ledger(prompt, [first, second])
     outcome = plan(prompt, value)
     assert outcome.status == "expectations" and len(outcome.expectations) == 2
@@ -725,8 +739,8 @@ def test_gemini_f02_different_nfc_literals_with_opposite_polarities_are_not_a_co
     value = ledger(
         prompt,
         [
-            entry("open", "negative", TEXT, requested_edit=True),
-            entry("OPEN", "identity", TEXT, segment=1),
+            entry("open", "negative", TEXT, requested_edit=True, depends_on=NO_ENTITY),
+            entry("OPEN", "identity", TEXT, segment=1, depends_on=NO_ENTITY),
         ],
     )
     outcome = plan(prompt, value)

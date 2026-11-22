@@ -55,7 +55,7 @@ from tests.unit.test_merged_vlm_repair_edit_flag import reply as merged_reply
 from tests.unit.test_planner_attempt_detail import FIXTURES, envelope, reply, strings_of
 from tests.unit.test_planner_binding_invariants import PROVIDERS
 from tests.unit.test_planner_contract_v3 import invocation, planner_service
-from tests.unit.test_text_binding import entry, ledger, reply_json
+from tests.unit.test_text_binding import NO_ENTITY, entry, ledger, reply_json, stray
 
 TEXT = {"change_kind": "text"}
 ABSENT = {"change_kind": "text", "requested_edit": True}
@@ -128,7 +128,10 @@ def test_the_detail_of_a_skipped_text_holds_no_prompt_or_excerpt_text() -> None:
 
 
 def test_a_skipped_text_keeps_the_other_requirements_trusted_and_is_counted() -> None:
-    value = ledger(TWICE, [entry("The left sign", "entity"), entry("OPEN", "identity", "text")])
+    value = ledger(
+        TWICE,
+        [stray("The left sign", "entity"), entry("OPEN", "identity", "text", depends_on=NO_ENTITY)],
+    )
     assert value.unbound_text_items == 1
     assert [found.kind.value for found in value.requirements] == ["entity"]
 
@@ -248,7 +251,10 @@ def _every_attempt_is_recorded(attempts: tuple[PlannerAttemptEvidence, ...]) -> 
 
 @pytest.mark.parametrize("provider", ["claude", "qwen"])
 def test_planner_route_ambiguous_text_reaches_the_record_with_detail(provider: str) -> None:
-    items = [entry("The left sign", "entity"), entry("OPEN", "identity", "text")]
+    items = [
+        stray("The left sign", "entity"),
+        entry("OPEN", "identity", "text", depends_on=NO_ENTITY),
+    ]
     result = _plan(provider, TWICE, items, items)
     attempts = result.ledger.planner_attempts
     _every_attempt_is_recorded(attempts)
@@ -267,16 +273,24 @@ def test_planner_route_repair_that_changes_a_text_keeps_detail_and_attribution(
     provider: str,
 ) -> None:
     sign = 'The sign says "OPEN NOW" above the door.'
-    head = [entry("The sign", "entity"), entry("says", "event"), entry("above", "relation")]
+    head = [
+        entry("The sign", "entity"),
+        entry("says", "event", depends_on=NO_ENTITY),
+        entry("above", "relation", depends_on=NO_ENTITY),
+    ]
     conflict = [entry("the door", "entity", "attribute"), entry("the door", "entity", "style")]
     # The first reply holds a translated text that cannot bind; the repair binds another text.
     first = [
         *head,
-        entry("ĐANG MỞ", "identity", "text"),
+        stray("ĐANG MỞ", "identity", "text", depends_on=NO_ENTITY),
         entry("OPEN NOW", "entity"),
         *conflict,
     ]
-    second = [*head, entry("OPEN NOW", "identity", "text"), entry("the door", "entity")]
+    second = [
+        *head,
+        entry("OPEN NOW", "identity", "text", depends_on=NO_ENTITY),
+        entry("the door", "entity"),
+    ]
     result = _plan(provider, sign, first, second)
     attempts = result.ledger.planner_attempts
     _every_attempt_is_recorded(attempts)

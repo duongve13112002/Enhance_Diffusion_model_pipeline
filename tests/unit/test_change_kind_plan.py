@@ -40,15 +40,14 @@ from image_correction.observation_audit import (
 )
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
-    ExtractionMethod,
     LedgerRequirement,
     LedgerStatus,
     RequirementLedger,
     RequirementPlannerPayload,
-    ledger_from_planner_payload,
     resolve_planner_payload,
 )
 from tests.integration.test_qwen_audit_service import request_and_source
+from tests.support.planner_payload import model_item, model_ledger, model_payload
 
 ROOT = Path(__file__).resolve().parents[2]
 T, W = ChangeScope.TARGET, ChangeScope.WHOLE_IMAGE
@@ -78,29 +77,21 @@ def ledger(
     twilight: str | None = "lighting_or_time",
     watercolor: str | None = "style",
 ) -> RequirementLedger:
-    def item(kind: str, excerpt: str, change_kind: str | None) -> dict[str, Any]:
-        entry: dict[str, Any] = {"segment": 0, "kind": kind, "excerpt": excerpt}
-        if change_kind is not None:
-            entry["change_kind"] = change_kind
-        return entry
+    def item(
+        kind: str, excerpt: str, change_kind: str | None, **edges: list[int]
+    ) -> dict[str, Any]:
+        return model_item(PROMPT, excerpt, kind, change_kind=change_kind, **edges)
 
-    result = ledger_from_planner_payload(
-        edit_instruction=False,
-        original=envelope(),
-        enhanced=None,
-        payload=payload(
-            [
-                item("entity", "fox", "object_add"),
-                item("attribute", "a red fox", fox),
-                item("negative", "no hat", hat),
-                item("global", "twilight", twilight),
-                item("global", "watercolor", watercolor),
-            ]
-        ),
-        extraction_method=ExtractionMethod.LOCAL,
-        provider_id="qwen-requirement-planner",
-        attempts=(),
-        order_verdicts=None,
+    # Edges: the attribute and the negative both name the fox entity (reply position 0).
+    result = model_ledger(
+        PROMPT,
+        [
+            item("entity", "fox", "object_add"),
+            item("attribute", "a red fox", fox, depends_on=[0]),
+            item("negative", "no hat", hat, depends_on=[0]),
+            item("global", "twilight", twilight),
+            item("global", "watercolor", watercolor),
+        ],
     )
     assert result.status is LedgerStatus.COMPLETE
     return result
@@ -151,42 +142,77 @@ def test_a_negative_ledger_requirement_cannot_carry_a_tag() -> None:
 
 
 def test_two_different_tags_for_one_excerpt_block_the_ledger() -> None:
-    reply = payload(
-        [
-            {"segment": 0, "kind": "entity", "excerpt": "fox", "change_kind": "object_add"},
-            {"segment": 0, "kind": "entity", "excerpt": "fox", "change_kind": "age_or_gender"},
-        ]
+    # Since A2 (cbebd5be) the binder reports a disagreeing duplicate as
+    # ``binding_duplicate_conflict`` (it no longer emits ``change_kind_conflict``).
+    reply = RequirementPlannerPayload.model_validate(
+        model_payload(
+            PROMPT,
+            [
+                model_item(PROMPT, "fox", "entity", change_kind="object_add"),
+                model_item(PROMPT, "fox", "entity", change_kind="age_or_gender"),
+            ],
+            coverage_complete=None,
+        )
     )
     bound, issues = resolve_planner_payload(envelope(), reply)
-    assert any(issue.code == "change_kind_conflict" and issue.blocking for issue in issues)
+    assert any(issue.code == "binding_duplicate_conflict" and issue.blocking for issue in issues)
     start = PROMPT.index("fox")
     assert [item.change_kind for item in bound if item.start == start] == [ChangeKind.OBJECT_ADD]
 
 
 def test_an_identical_duplicate_is_merged_with_its_tag() -> None:
-    reply = payload(
-        [
-            {"segment": 0, "kind": "entity", "excerpt": "fox", "change_kind": "object_add"},
-            {"segment": 0, "kind": "entity", "excerpt": "fox", "change_kind": "object_add"},
-        ]
+    reply = RequirementPlannerPayload.model_validate(
+        model_payload(
+            PROMPT,
+            [
+                model_item(PROMPT, "fox", "entity", change_kind="object_add"),
+                model_item(PROMPT, "fox", "entity", change_kind="object_add"),
+            ],
+        )
     )
-    _, issues = resolve_planner_payload(envelope(), reply)
-    assert not any(issue.code == "change_kind_conflict" for issue in issues)
+    bound, issues = resolve_planner_payload(envelope(), reply)
+    assert not any(issue.code == "binding_duplicate_conflict" for issue in issues)
+    start = PROMPT.index("fox")
+    assert [item.change_kind for item in bound if item.start == start] == [ChangeKind.OBJECT_ADD]
 
 
-def test_an_excerpt_in_another_unicode_form_binds_no_tag() -> None:
+def test_an_excerpt_in_another_unicode_form_binds_the_same_span() -> None:
+    # Decision 631 / option A (see test_planner_contract_v3): a quote binds by its NFC text, so
+    # the decomposed spelling of the same characters is the same quote and binds the same span.
     raw = "đổi nền"  # precomposed Vietnamese
     decomposed = unicodedata.normalize("NFD", raw)
     assert decomposed != raw
-    reply = payload(
-        [
-            {
-                "segment": 0,
-                "kind": "global",
-                "excerpt": decomposed,
-                "change_kind": "background",
-            }
-        ]
+    reply = RequirementPlannerPayload.model_validate(
+        {
+            "contract_version": "3",
+            "stage": "requirement_planning",
+            "coverage_complete": True,
+            "requirements": [
+                {
+                    "segment": 0,
+                    "atomic": True,
+                    "kind": "global",
+                    "excerpt": decomposed,
+                    "change_kind": "background",
+                }
+            ],
+        }
+    )
+    bound, issues = resolve_planner_payload(envelope(raw), reply)
+    assert [(item.start, item.end) for item in bound if item.provider_authored] == [(0, len(raw))]
+    assert not [issue for issue in issues if issue.blocking]
+
+
+@pytest.mark.parametrize("spelling", ["ĐỔI NỀN", "đổi  nền", "doi nen"])
+def test_an_excerpt_that_is_not_the_same_nfc_text_binds_no_tag(spelling: str) -> None:
+    # Case, spacing and accent folding never bind (decision 631): the quote is unbound.
+    raw = "đổi nền"
+    reply = RequirementPlannerPayload.model_validate(
+        model_payload(
+            raw,
+            [model_item(raw, spelling, "global", atomic=False, change_kind="background")],
+            coverage_complete=None,
+        )
     )
     bound, issues = resolve_planner_payload(envelope(raw), reply)
     assert not [item for item in bound if item.provider_authored]

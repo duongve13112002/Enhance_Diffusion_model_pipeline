@@ -42,6 +42,7 @@ from tests.support.network_guard import no_network  # noqa: F401
 from tests.unit.test_merged_vlm_escalation_service import run as merged_run
 from tests.unit.test_merged_vlm_repair_edit_flag import (
     CONFLICT,
+    NO_ENTITY,
     negatives,
 )
 from tests.unit.test_merged_vlm_repair_edit_flag import RUNNERS as MERGED_RUNNERS
@@ -228,8 +229,14 @@ def test_a_clarifying_merged_repair_cannot_turn_the_flag_on(
 ) -> None:
     route = merged_route(
         runner,
-        asking_reply(first_asks, merged_item("no hat", "negative", flag=False), *CONFLICT),
-        asking_reply(second_asks, merged_item("no hat", "negative", flag=True)),
+        asking_reply(
+            first_asks,
+            merged_item("no hat", "negative", flag=False, depends_on=NO_ENTITY),
+            *CONFLICT,
+        ),
+        asking_reply(
+            second_asks, merged_item("no hat", "negative", flag=True, depends_on=NO_ENTITY)
+        ),
     )
     outcome = merged_run(runner(route, "no hat"))
     assert outcome.failure == REPAIR_RAISED_EDIT_FLAG and not outcome.ledger_trusted
@@ -241,8 +248,10 @@ def test_a_clarifying_merged_repair_cannot_turn_the_flag_on(
 def test_a_merged_repair_keeps_a_first_reply_flag_beside_its_own_question(runner: Any) -> None:
     route = merged_route(
         runner,
-        asking_reply(NONE, merged_item("no hat", "negative", flag=True), *CONFLICT),
-        asking_reply(USABLE, merged_item("no hat", "negative", flag=True)),
+        asking_reply(
+            NONE, merged_item("no hat", "negative", flag=True, depends_on=NO_ENTITY), *CONFLICT
+        ),
+        asking_reply(USABLE, merged_item("no hat", "negative", flag=True, depends_on=NO_ENTITY)),
     )
     outcome = merged_run(runner(route, "no hat"))
     assert outcome.failure is None and outcome.ledger_trusted

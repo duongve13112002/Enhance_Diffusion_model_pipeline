@@ -35,7 +35,7 @@ from image_correction.text_expectations import (
     TextExpectationPlan,
     plan_text_expectations,
 )
-from tests.unit.test_text_binding import TEXT, body, entry, env
+from tests.unit.test_text_binding import NO_ENTITY, TEXT, body, entry, env
 from tests.unit.test_text_binding import ledger as trusted_ledger
 
 LIMITS: dict[str, Any] = {"max_expected_texts": 8, "max_expected_text_characters": 200}
@@ -60,11 +60,11 @@ def kinds(result: TextExpectationPlan) -> list[tuple[str, str | None]]:
 
 
 def removal(excerpt: str, **extra: Any) -> Any:
-    return entry(excerpt, "negative", TEXT, requested_edit=True, **extra)
+    return entry(excerpt, "negative", TEXT, requested_edit=True, **extra, depends_on=NO_ENTITY)
 
 
 def written(excerpt: str, **extra: Any) -> Any:
-    return entry(excerpt, "identity", TEXT, **extra)
+    return entry(excerpt, "identity", TEXT, **extra, depends_on=NO_ENTITY)
 
 
 # --- derivation per language (decision 515: the old text is absent, the new one present) -------
@@ -172,7 +172,11 @@ def test_an_untrusted_ledger_is_never_none_and_its_text_items_are_not_read() -> 
         original=env(prompt),
         enhanced=None,
         payload=RequirementPlannerPayload.model_validate(
-            body([entry("The sign", "entity"), written("OPEN NOW")])
+            # The model declares its reading incomplete, so the ledger is untrusted (A2).
+            {
+                **body([entry("The sign", "entity"), written("OPEN NOW")], prompt=prompt),
+                "coverage_complete": False,
+            }
         ),
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
@@ -344,7 +348,10 @@ def test_a_request_text_on_an_untrusted_ledger_is_checked_and_the_planner_is_nam
         order_verdicts=None,
         original=env(prompt),
         enhanced=None,
-        payload=RequirementPlannerPayload.model_validate(body([entry("The sign", "entity")])),
+        payload=RequirementPlannerPayload.model_validate(
+            # The model declares its reading incomplete, so the ledger is untrusted (A2).
+            {**body([entry("The sign", "entity")], prompt=prompt), "coverage_complete": False}
+        ),
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=(),

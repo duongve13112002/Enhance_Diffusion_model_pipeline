@@ -56,6 +56,7 @@ from image_correction.requirement_ledger import (
     ledger_from_planner_payload,
     resolve_planner_payload,
 )
+from tests.support.planner_payload import model_item, model_payload
 from tests.unit.test_removal_change_kinds import (
     ABSENT,
     EVERYTHING,
@@ -93,7 +94,7 @@ KEEP = [
 def flagged_ledger(prompt: str, entity: str, ask: str, change: str = "object_remove") -> Any:
     return build(
         prompt,
-        [(entity, "entity", "object_add"), (ask, "negative", change)],
+        [(entity, "entity", "object_add"), (ask, "negative", change, (0,))],
         flagged=(ask,),
     )
 
@@ -131,7 +132,7 @@ def test_pre_mortem_1_1_a_plain_or_prohibitive_negative_stays_refused(
     prompt: str, entity: str, ask: str, target: str, change: str
 ) -> None:
     # The planner called these plain absence (flag omitted), whatever kind it also named.
-    trusted = build(prompt, [(entity, "entity", "object_add"), (ask, "negative", change)])
+    trusted = build(prompt, [(entity, "entity", "object_add"), (ask, "negative", change, (0,))])
     negative = next(item for item in trusted.requirements if item.kind is RequirementKind.NEGATIVE)
     assert negative.requested_edit is False and negative.change_kind is None
     where = trusted.requirements.index(negative)
@@ -216,9 +217,9 @@ def test_pre_mortem_4_2_an_unknown_field_is_refused() -> None:
 
 def test_pre_mortem_3_4_the_flag_is_omitted_while_false_so_digests_keep_their_bytes() -> None:
     prompt = "A cat, no hat"
-    items = [("A cat", "entity", "object_add"), ("no hat", "negative", "object_remove")]
+    items = [("A cat", "entity", "object_add"), ("no hat", "negative", "object_remove", (0,))]
     unflagged = build(prompt, items)
-    plain = build(prompt, [items[0], ("no hat", "negative", "object_add")])
+    plain = build(prompt, [items[0], ("no hat", "negative", "object_add", (0,))])
     assert "requested_edit" not in json.dumps(unflagged.model_dump(mode="json"))
     assert unflagged.model_dump(mode="json") == plain.model_dump(mode="json")
     flagged = build(prompt, items, flagged=("no hat",))
@@ -242,36 +243,32 @@ def test_pre_mortem_3_4_an_old_payload_without_the_flag_binds_the_same_ledger() 
 
 
 def test_pre_mortem_4_4_conflicting_duplicate_flags_block_the_ledger() -> None:
+    # Since A2 (cbebd5be) the duplicate check of the binder is ``binding_duplicate_conflict``
+    # (it replaced ``change_kind_conflict`` there); the refusal itself is unchanged.
     prompt = "A cat, remove the hat"
-    body = {
-        "contract_version": "2",
-        "stage": "requirement_planning",
-        "requirements": [
-            {"segment": 0, "kind": "entity", "excerpt": "A cat", "change_kind": "object_add"},
-            {
-                "segment": 0,
-                "kind": "negative",
-                "excerpt": "remove the hat",
-                "change_kind": "object_remove",
-                "requested_edit": True,
-            },
-            {
-                "segment": 0,
-                "kind": "negative",
-                "excerpt": "remove the hat",
-                "change_kind": "object_remove",
-            },
-        ],
-    }
     original = build_prompt_envelope(
         prompt_id="original_prompt",
         role=PromptRole.ORIGINAL,
         raw_content=prompt,
         declared_format=PromptFormat.NATURAL_LANGUAGE,
     )
-    payload = RequirementPlannerPayload.model_validate(body)
+    items = [
+        model_item(prompt, "A cat", "entity", change_kind="object_add"),
+        model_item(
+            prompt,
+            "remove the hat",
+            "negative",
+            change_kind="object_remove",
+            requested_edit=True,
+            depends_on=[0],
+        ),
+        model_item(
+            prompt, "remove the hat", "negative", change_kind="object_remove", depends_on=[0]
+        ),
+    ]
+    payload = RequirementPlannerPayload.model_validate(model_payload(prompt, items))
     _, issues = resolve_planner_payload(original, payload)
-    assert "change_kind_conflict" in {issue.code for issue in issues}
+    assert "binding_duplicate_conflict" in {issue.code for issue in issues}
     ledger = ledger_from_planner_payload(
         edit_instruction=False,
         original=original,
@@ -282,7 +279,7 @@ def test_pre_mortem_4_4_conflicting_duplicate_flags_block_the_ledger() -> None:
         attempts=(),
         order_verdicts=None,
     )
-    assert ledger.status.value != "complete" or ledger.coverage_verdict.value != "trusted"
+    assert ledger.status.value == "needs_review" and ledger.requirements == ()
 
 
 @pytest.mark.parametrize(("prompt", "entity", "ask", "target"), IMPERATIVE)
@@ -294,8 +291,8 @@ def test_pre_mortem_1_5_and_1_6_one_unflagged_negative_bound_to_the_edit_refuses
         f"{prompt}, {constraint}",
         [
             (entity, "entity", "object_add"),
-            (ask, "negative", "object_remove"),
-            (constraint, "negative", "object_remove"),
+            (ask, "negative", "object_remove", (0,)),
+            (constraint, "negative", "object_remove", (0,)),
         ],
         flagged=(ask,),
     )
@@ -367,8 +364,8 @@ def test_pre_mortem_5_4_a_flagged_negative_never_offers_the_count_removal() -> N
         prompt,
         [
             ("apples", "entity", "object_add"),
-            ("Three", "count", "count"),
-            ("remove one", "negative", "object_remove"),
+            ("Three", "count", "count", (0,)),
+            ("remove one", "negative", "object_remove", (0,)),
         ],
         flagged=("remove one",),
     )
@@ -385,7 +382,7 @@ def test_pre_mortem_5_4_a_flagged_negative_never_offers_the_count_removal() -> N
 
 def test_pre_mortem_gap_8_only_a_flagged_negative_stamps_a_change_kind_on_its_edit() -> None:
     prompt, entity, ask = "A cat, no hat", "A cat", "no hat"
-    items = [(entity, "entity", "object_add"), (ask, "negative", "object_remove")]
+    items = [(entity, "entity", "object_add"), (ask, "negative", "object_remove", (0,))]
     unflagged = build(prompt, items)
     flagged = build(prompt, items, flagged=(ask,))
     for trusted, stamped in ((unflagged, None), (flagged, ChangeKind.OBJECT_REMOVE)):
@@ -479,7 +476,10 @@ def test_pre_mortem_3_3_the_equivalence_check_compares_the_flag() -> None:
 
 def test_pre_mortem_3_3_the_structure_check_refuses_a_flag_that_differs() -> None:
     prompt = "A cat, remove the hat"
-    items = [("A cat", "entity", "object_add"), ("remove the hat", "negative", "object_remove")]
+    items = [
+        ("A cat", "entity", "object_add"),
+        ("remove the hat", "negative", "object_remove", (0,)),
+    ]
     off = build(prompt, items)
     on = build(prompt, items, flagged=("remove the hat",))
     assert structure_refusal(off, off) is None and structure_refusal(on, on) is None
@@ -493,7 +493,8 @@ def wire_item_properties(schema: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def test_pre_mortem_4_1_wire_v7_offers_the_optional_flag_on_the_dependent_branch_only() -> None:
-    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v7"
+    # cbebd5be (A2) moved the revision from v7 to v13; the pin follows the constant.
+    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v13"
     pattern = excerpt_character_pattern(["A cat, no hat"])
     schema = project_requirement_planner_wire_schema([0], pattern)
     plain, dependent = wire_item_properties(schema)

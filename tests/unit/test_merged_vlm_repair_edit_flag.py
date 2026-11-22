@@ -19,6 +19,7 @@ from image_correction.merged_vlm_repair import REPAIR_RAISED_EDIT_FLAG
 from image_correction.merged_vlm_service import MergedStepOutcome
 from image_correction.requirement_ledger import PlannerAttemptKind, PlannerAttemptOutcome
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.planner_payload import require_authored
 from tests.unit.merged_vlm_escalation_doubles import RouteCall, RouteDouble, oracle_reply
 from tests.unit.test_claude_arm_service import execute as arm_execute
 from tests.unit.test_claude_arm_service import untouched
@@ -28,6 +29,9 @@ pytestmark = pytest.mark.usefixtures("no_network")
 
 Runner = Callable[[RouteDouble, str], Awaitable[MergedStepOutcome]]
 REMOVE = "object_remove"
+# The prompts here are bare phrases ("no hat"): they name no entity item, so a negative states
+# an explicit empty entity list rather than a participant the model never read.
+NO_ENTITY: tuple[int, ...] = ()
 
 
 async def per_request(route: RouteDouble, text: str) -> MergedStepOutcome:
@@ -49,6 +53,8 @@ def item(excerpt: str, kind: str, *, flag: bool | None = None, **extra: Any) -> 
     """A plan item; ``flag`` None leaves the tag out, False tags without the flag, True flags."""
 
     body: dict[str, Any] = {"atomic": True, "excerpt": excerpt, "kind": kind, **extra}
+    if "depends_on" in body:
+        body["depends_on"] = list(body["depends_on"])
     if flag is not None:
         body["change_kind"] = REMOVE
     if flag:
@@ -60,6 +66,9 @@ def reply(*items: dict[str, Any]) -> Callable[[RouteCall], str]:
     def step(call: RouteCall) -> str:
         body = json.loads(oracle_reply(call, GOLD))
         segment = call.request["segments"][0]["segment"]
+        text = call.request["segments"][0]["text"]
+        for entry in items:
+            require_authored(text, {"segment": 0, **entry})
         body["plan"] = {
             "coverage_complete": True,
             "requirements": [{"segment": segment, **entry} for entry in items],
@@ -70,7 +79,7 @@ def reply(*items: dict[str, Any]) -> Callable[[RouteCall], str]:
     return step
 
 
-# Two items on one span with different change kinds are a blocking issue (change_kind_conflict),
+# Two items on one span with different change kinds block (binding_duplicate_conflict),
 # so a first reply that holds them is readable but its plan is untrusted and gets a repair.
 CONFLICT = (
     item("hat", "entity", change_kind="attribute"),
@@ -91,8 +100,8 @@ def test_f1_a_repair_cannot_turn_the_flag_on(runner: Runner) -> None:
     # The first reply called "no hat" plain absence and its plan was refused; the repair flags it.
     route = route_for(
         runner,
-        reply(item("no hat", "negative", flag=False), *CONFLICT),
-        reply(item("no hat", "negative", flag=True)),
+        reply(item("no hat", "negative", flag=False, depends_on=NO_ENTITY), *CONFLICT),
+        reply(item("no hat", "negative", flag=True, depends_on=NO_ENTITY)),
     )
 
     outcome = run(runner(route, "no hat"))
@@ -111,14 +120,16 @@ def test_f1_a_repair_cannot_turn_the_flag_on(runner: Runner) -> None:
 @RUNNERS
 @pytest.mark.parametrize(
     "first",
-    ["not json at all", reply(item("no hat", "negative"), *CONFLICT)],
+    ["not json at all", reply(item("no hat", "negative", depends_on=NO_ENTITY), *CONFLICT)],
     ids=["junk", "plain"],
 )
 def test_f1_a_repair_after_an_unreadable_or_planless_first_reply_cannot_flag(
     runner: Runner, first: Any
 ) -> None:
     # An unreadable first reply binds no span; one with no flag leaves none to keep.
-    route = route_for(runner, first, reply(item("no hat", "negative", flag=True)))
+    route = route_for(
+        runner, first, reply(item("no hat", "negative", flag=True, depends_on=NO_ENTITY))
+    )
 
     outcome = run(runner(route, "no hat"))
 
@@ -130,8 +141,8 @@ def test_f1_a_repair_after_an_unreadable_or_planless_first_reply_cannot_flag(
 def test_a_repair_that_keeps_the_flag_is_accepted(runner: Runner) -> None:
     route = route_for(
         runner,
-        reply(item("no hat", "negative", flag=True), *CONFLICT),
-        reply(item("no hat", "negative", flag=True)),
+        reply(item("no hat", "negative", flag=True, depends_on=NO_ENTITY), *CONFLICT),
+        reply(item("no hat", "negative", flag=True, depends_on=NO_ENTITY)),
     )
 
     outcome = run(runner(route, "no hat"))
@@ -144,8 +155,8 @@ def test_a_repair_that_keeps_the_flag_is_accepted(runner: Runner) -> None:
 def test_a_repair_that_leaves_the_negative_plain_is_accepted(runner: Runner) -> None:
     route = route_for(
         runner,
-        reply(item("no hat", "negative", flag=False), *CONFLICT),
-        reply(item("no hat", "negative")),
+        reply(item("no hat", "negative", flag=False, depends_on=NO_ENTITY), *CONFLICT),
+        reply(item("no hat", "negative", depends_on=NO_ENTITY)),
     )
 
     outcome = run(runner(route, "no hat"))
@@ -158,10 +169,10 @@ def test_a_repair_that_leaves_the_negative_plain_is_accepted(runner: Runner) -> 
 def test_f2_a_repair_cannot_flag_a_span_broader_than_the_first_replys(runner: Runner) -> None:
     # The first reply flagged "remove the hat"; the repair keeps it and also flags the wider
     # "remove the hat now", which overlaps but is not inside the first span.
-    first = reply(item("remove the hat", "negative", flag=True), *CONFLICT)
+    first = reply(item("remove the hat", "negative", flag=True, depends_on=NO_ENTITY), *CONFLICT)
     wider = reply(
-        item("remove the hat", "negative", flag=True),
-        item("remove the hat now", "negative", flag=True),
+        item("remove the hat", "negative", flag=True, depends_on=NO_ENTITY),
+        item("remove the hat now", "negative", flag=True, depends_on=NO_ENTITY),
     )
 
     outcome = run(runner(route_for(runner, first, wider), "remove the hat now"))
@@ -171,9 +182,11 @@ def test_f2_a_repair_cannot_flag_a_span_broader_than_the_first_replys(runner: Ru
 
 @RUNNERS
 def test_f2_a_repair_may_flag_a_span_inside_the_first_replys(runner: Runner) -> None:
-    first = reply(item("remove the hat now", "negative", flag=True), *CONFLICT)
+    first = reply(
+        item("remove the hat now", "negative", flag=True, depends_on=NO_ENTITY), *CONFLICT
+    )
     narrower = reply(
-        item("remove the hat", "negative", flag=True),
+        item("remove the hat", "negative", flag=True, depends_on=NO_ENTITY),
         item("now", "global"),
     )
 
@@ -186,7 +199,10 @@ def test_f2_a_repair_may_flag_a_span_inside_the_first_replys(runner: Runner) -> 
 @RUNNERS
 def test_a_flag_in_a_first_reply_is_not_held_against_it(runner: Runner) -> None:
     # No repair is involved: a first reply is judged by the binding alone (flag kept as sent).
-    route = RouteDouble(default=reply(item("no hat", "negative", flag=True)), primary=runner is arm)
+    route = RouteDouble(
+        default=reply(item("no hat", "negative", flag=True, depends_on=NO_ENTITY)),
+        primary=runner is arm,
+    )
 
     outcome = run(runner(route, "no hat"))
 
