@@ -105,8 +105,8 @@ $flipsE = @(
 $flipsB = @(
  @("      reference_generation:`n        enabled: false`n        max_reference_images: 4`n        max_total_pixels: 67108864`n",
    "      reference_generation:`n        enabled: true`n        max_reference_images: 4`n        max_total_pixels: 67108864`n"),
- @("      request_deadline_seconds: 300.0`n      worker_startup_timeout_seconds: 180.0`n      worker_shutdown_seconds: 5.0`n      worker_kill_seconds: 5.0`n      worker_max_frame_bytes: 134217728`n",
-   "      request_deadline_seconds: 300.0`n      worker_startup_timeout_seconds: 180.0`n      worker_shutdown_seconds: 5.0`n      worker_kill_seconds: 5.0`n      worker_max_frame_bytes: 268435456`n"),
+ @("      request_deadline_seconds: 300.0`n      worker_startup_timeout_seconds: 180.0`n      worker_memory_poll_seconds: 0.2`n      worker_shutdown_seconds: 5.0`n      worker_kill_seconds: 5.0`n      worker_max_frame_bytes: 134217728`n",
+   "      request_deadline_seconds: 300.0`n      worker_startup_timeout_seconds: 180.0`n      worker_memory_poll_seconds: 0.2`n      worker_shutdown_seconds: 5.0`n      worker_kill_seconds: 5.0`n      worker_max_frame_bytes: 268435456`n"),
  @("        reference_generation:`n          enabled: false`n          max_reference_images: 4`n          max_reference_bytes: 16777216`n",
    "        reference_generation:`n          enabled: true`n          max_reference_images: 4`n          max_reference_bytes: 16777216`n")
 )

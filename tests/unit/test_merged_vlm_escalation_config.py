@@ -24,6 +24,7 @@ from image_correction.requirement_runtime import requirement_audit_runtime_from_
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import tracked_configs
+from tests.support.tracked_profiles import DEMO_STORE_READER_OVERLAY
 from tests.unit.claude_fixtures import ROOT, DummySecretLoader, FakeClient, FakeFactory, paths
 from tests.unit.merged_vlm_service_doubles import (
     TARGET,
@@ -97,6 +98,12 @@ def test_every_committed_profile_with_a_claude_block_declares_the_role_off() -> 
             # A fragment applied after the arm overlays (R3-ROUTE-A-W2): only the per-job budget,
             # so it carries no role switch at all (and therefore never turns this role on).
             assert set(block["escalation"]) == {"budget"}
+            continue
+        if path.name == DEMO_STORE_READER_OVERLAY and path.parent.name == "overlays":
+            # The laptop demo fragment (decisions 655, 658; added by 1e137c43): the escalation is
+            # off and only the planner role is named, so merged_vlm is never switched on by it.
+            assert block["escalation"]["enabled"] is False
+            assert block["escalation"]["roles"] == {"planner": {"enabled": False}}
             continue
         if path in {PLANNER_EFFORT_OVERLAY, FOLD_CHECK_OVERLAY, *LMF_OVERLAYS}:
             # A fragment applied onto the evaluation profile (T-PLANNER-EFFORT, decision 540;

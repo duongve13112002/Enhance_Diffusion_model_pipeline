@@ -34,6 +34,7 @@ from tests.config_factories import (
     verification_settings,
 )
 from tests.support.resource_profiles import resource_block
+from tests.support.runtime_settings_dicts import required_service_keys
 from tests.unit.test_qwen_service import vlm_selection_payload
 
 GIB = 1 << 30
@@ -193,7 +194,7 @@ def _payload(execution: dict[str, Any], vision: dict[str, Any]) -> dict[str, Any
         "vlm": vlm_selection_payload(),
         "vision": managed_vision_payload() | vision,
         "execution": make_execution_settings(**execution).model_dump(mode="python"),
-    }
+    } | required_service_keys()
 
 
 def _pool(

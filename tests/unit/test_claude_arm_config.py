@@ -43,6 +43,7 @@ from image_correction.vlm_arm import ARM_DEFAULT_ROUTE, ARM_HAIKU_PRIMARY, vlm_a
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import tracked_configs
+from tests.support.tracked_profiles import DEMO_STORE_READER_OVERLAY
 from tests.unit.claude_fixtures import ROOT, DummySecretLoader, FakeClient, FakeFactory, paths
 from tests.unit.merged_vlm_service_doubles import (
     TARGET,
@@ -289,6 +290,13 @@ def test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off() -> N
                 "max_calls_per_key_per_day",
             }
             assert block["escalation"]["primary_vlm_arm"]["authorizing_decision"] == "451"
+            continue
+        if path.name == DEMO_STORE_READER_OVERLAY and path.parent.name == "overlays":
+            # The laptop demo fragment (decisions 655, 658; added by 1e137c43): it turns the
+            # escalation off and names only the planner role, so the arm role is neither on nor
+            # inherited as on from it.
+            assert block["escalation"]["enabled"] is False
+            assert block["escalation"]["roles"] == {"planner": {"enabled": False}}
             continue
         if path in {PLANNER_AB_OVERLAY, FOLD_CHECK_OVERLAY, *LMF_OVERLAYS}:
             # The planner effort A/B overlay (decision 540), the fold-check Haiku-planner overlay

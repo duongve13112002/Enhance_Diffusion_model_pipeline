@@ -848,8 +848,9 @@ def test_cli_reports_a_refused_plan_without_starting_anything(capsys) -> None:
         PROMPT,
         "--seed",
         "1",
+        # 81730098 (G9c) replaced the source poll floor by "positive": zero is the refused value.
         "--poll-milliseconds",
-        "49",
+        "0",
     ]
     assert main(arguments) == 2
     assert json.loads(capsys.readouterr().out) == {

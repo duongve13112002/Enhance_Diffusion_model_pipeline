@@ -115,8 +115,10 @@ def test_run_values_follow_the_profile_not_the_source() -> None:
 
 def test_ram_budget_below_the_weellm_floor_is_refused() -> None:
     raw = raw_example()
-    listener(raw)["resources"]["ram_budget_bytes"] = (4 << 30) - 1
-    with pytest.raises(ValidationError, match="WeeLLM"):
+    # cd343b60 removed the 4 GiB floor (decision 315): the budget is a profile value, refused only
+    # when it is not a positive integer.
+    listener(raw)["resources"]["ram_budget_bytes"] = 0
+    with pytest.raises(ValidationError, match="ram_budget_bytes"):
         RuntimeSettings.model_validate(raw)
     # The pre-B3 GB key is refused by name, never silently ignored.
     raw = raw_example()

@@ -32,6 +32,7 @@ from image_correction.model_artifacts import (
     load_artifact_manifest,
 )
 from image_correction.paths import ProjectPaths
+from tests.support.bootstrap_budgets import bootstrap_budgets
 
 
 def test_checked_in_flux_manifests_pin_only_approved_artifacts(project_root: Path) -> None:
@@ -124,10 +125,14 @@ class FakeBootstrapper:
         secret_loader=None,
         stale_lock_seconds=None,
         lock_timeout_seconds=None,
+        lock_poll_seconds=None,
+        max_extracted_bytes=None,
     ) -> None:
         self.paths = paths
         self.stale_lock_seconds = stale_lock_seconds
         self.lock_timeout_seconds = lock_timeout_seconds
+        self.lock_poll_seconds = lock_poll_seconds
+        self.max_extracted_bytes = max_extracted_bytes
         self.downloader = downloader
         self.policy = policy
         self.secret_loader = secret_loader
@@ -208,12 +213,21 @@ def test_bootstrap_propagates_explicit_authentication_and_preflights(
         hf_token_path="./.secrets/test.token" if authenticated else None,
         downloader=object(),  # type: ignore[arg-type]
         secret_loader=secret_loader,  # type: ignore[arg-type]
+        **bootstrap_budgets(),
     )
 
     expected_auth = (
         DownloadAuthentication.TOKEN if authenticated else DownloadAuthentication.ANONYMOUS
     )
     assert bundle == preflighted[0]
+    # The configured budgets reach every bootstrapper unchanged.
+    for item in FakeBootstrapper.instances:
+        assert {
+            "stale_lock_seconds": item.stale_lock_seconds,
+            "lock_timeout_seconds": item.lock_timeout_seconds,
+            "lock_poll_seconds": item.lock_poll_seconds,
+            "max_extracted_bytes": item.max_extracted_bytes,
+        } == bootstrap_budgets()
     assert all(item.policy.authentication is expected_auth for item in FakeBootstrapper.instances)
     assert all(item.secret_loader is secret_loader for item in FakeBootstrapper.instances)
 

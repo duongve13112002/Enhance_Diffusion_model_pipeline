@@ -197,15 +197,20 @@ def test_an_ordinary_edit_by_the_same_model_is_trusted_but_labelled_same_model_a
 
 def test_the_attest_different_model_overlay_loads_and_changes_only_the_trust_scope() -> None:
     overlay = yaml.safe_load(DIFFERENT_MODEL_OVERLAY.read_text(encoding="utf-8"))
-    assert overlay == {"verification": {"independence_scope": "model"}}
+    # 81730098 (G9c) made the qualification block and the verification size limits required, so the
+    # fragment carries them beside the scope; only the scope may differ from the loaded profile.
+    assert set(overlay) == {"qualification", "verification"}
+    assert overlay["verification"]["independence_scope"] == "model"
     raw = edit_window_raw()
     before = load(raw)
+    raw["qualification"] = overlay["qualification"]
     raw["verification"].update(overlay["verification"])
     after = load(raw)
     assert after.verification.independence_scope == "model"
     assert before.verification.model_dump() | {"independence_scope": "model"} == (
         after.verification.model_dump()
     )
+    assert before.qualification == after.qualification
     # The edit gate does not read the scope: the window still grants both edit roles.
     assert window_grants_edit(after, "claude", EDIT_ROLE_VERIFIER) is True
 

@@ -43,6 +43,7 @@ from image_correction.images_edit_qualification import reference_case_request
 from image_correction.local_editor import LocalEditorError
 from image_correction.openai_images_editor import openai_images_capabilities_from_config
 from image_correction.reference_prompt_compiler import prompt_image_indexes
+from tests.support.qualification import TEST_FIXTURE_PLAN
 
 # Test-only budget of the historical 512-token fixtures.
 FIXTURE_PROMPT_LIMIT = 512
@@ -62,6 +63,7 @@ def _http_reference_request(count: int = 3, prompt: str = LIVE_PROMPT) -> EditRe
         prompt=prompt,
         seed=7,
         count=count,
+        fixture_plan=TEST_FIXTURE_PLAN,
     )
 
 

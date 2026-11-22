@@ -264,10 +264,11 @@ def test_a_long_deadline_and_a_large_source_side_load_when_the_route_covers_them
     assert (local.request_deadline_seconds, local.source_max_side) == (3500.0, 8208)
 
 
-def test_an_omitted_concurrency_mode_is_a_micro_batch_listener() -> None:
+def test_an_omitted_concurrency_mode_is_refused_and_the_profile_declares_micro_batch() -> None:
+    # 8302df56 (2026-11-07) removed the source default "micro_batch": the listener declares it.
     payload = _raw(DEV)
     del _capacity_listener(payload)["concurrency_mode"]
-    _refused(payload, "micro-batch editor needs a queue, batch and concurrency of at least 2")
+    _refused(payload, "local editor profile must declare every setting explicitly")
     settings = _validate(_raw(DEV))
     assert settings.editor.local_services["flux2-klein"].concurrency_mode == "micro_batch"
 

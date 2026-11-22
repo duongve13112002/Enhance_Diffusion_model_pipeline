@@ -89,7 +89,8 @@ def test_unset_optional_keys_leave_the_settings_dump_unchanged() -> None:
     assert "reference_tag_style" not in routes["flux2-klein-images-edit"]
     assert "reference_tag_style" not in routes["sdxl-images-edit"]
     assert routes["qwen-image-images-edit"]["reference_tag_style"] == "qwen_angle"
-    assert "negative_prompt" not in payload["editor"]["local"]
+    # cd343b60 made the key required: every profile states it, so the dump always carries it.
+    assert payload["editor"]["local"]["negative_prompt"] is None
 
 
 def test_qwen_route_accepts_the_picture_n_override() -> None:

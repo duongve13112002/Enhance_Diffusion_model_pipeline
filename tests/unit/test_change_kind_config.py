@@ -59,7 +59,11 @@ def committed_profiles() -> list[Path]:
     return [
         path
         for path in tracked_configs(ROOT, "*.yaml")
-        if not path.name.endswith(".local.yaml")
+        # configs/overlays/ holds fragments merged over a profile (584d3031 added a policy block
+        # to vast-knowledge-service.yaml, "Not a runtime profile"); the merged profile states
+        # the translation, not the fragment.
+        if path.parent.name != "overlays"
+        and not path.name.endswith(".local.yaml")
         and isinstance(raw := yaml.safe_load(path.read_text(encoding="utf-8")), dict)
         and "policy" in raw
         and "preservation_mode" in raw["policy"]

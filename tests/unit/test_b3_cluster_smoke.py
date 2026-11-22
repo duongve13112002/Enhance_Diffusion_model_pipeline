@@ -1461,9 +1461,10 @@ def test_qualification_settings_overrides_and_invalid_strength() -> None:
     assert settings.seed == 7 and settings.rounds == 2 and settings.poll_milliseconds == 100
     with pytest.raises(ValidationError):
         driver.QualificationSettings.model_validate(raw | {"strength": 1.0})
-    for poll in (50, 5000, 5001, 10**9):
+    # 81730098 (G9c) replaced the 50..5000 ms clamp with a positive-only rule (decision 315).
+    for poll in (1, 49, 50, 5000, 5001, 10**9):
         assert driver.QualificationSettings.model_validate(raw | {"poll_milliseconds": poll})
-    for poll in (49,):
+    for poll in (0, -1):
         with pytest.raises(ValidationError, match="poll_milliseconds"):
             driver.QualificationSettings.model_validate(raw | {"poll_milliseconds": poll})
 

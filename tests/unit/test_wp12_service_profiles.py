@@ -24,6 +24,7 @@ from image_correction.config import (
     resolve_runtime_settings,
     validate_service_listener,
 )
+from tests.support.bootstrap_budgets import committed_model_setup
 from tests.support.embedding_service_profile import managed_knowledge_dev_payload
 from tests.support.tracked_configs import tracked_configs
 
@@ -406,10 +407,12 @@ def test_external_services_cannot_claim_gpu_sharing(project_root: Path) -> None:
 def test_model_setup_stale_lock_age_is_required_bounded_and_forwarded(
     project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Every other required budget comes from the committed profile, so the two waits under test
+    # are the only missing or changed values.
     base = {
-        "download_missing": True,
-        "allow_network": True,
-        "hf_token_file": "./.secrets/huggingface.token",
+        key: value
+        for key, value in committed_model_setup().items()
+        if key not in {"bootstrap_stale_lock_seconds", "bootstrap_lock_timeout_seconds"}
     }
     with pytest.raises(ValueError, match="bootstrap_stale_lock_seconds"):
         ModelSetupSettings.model_validate(base)
