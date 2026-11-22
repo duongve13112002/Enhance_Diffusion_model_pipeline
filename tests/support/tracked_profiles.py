@@ -46,6 +46,8 @@ NON_RUNTIME_TOOL_PROFILES: dict[str, str] = {
 
 
 IMAGE_CHANNEL_OVERLAY = "image-channel.example.yaml"
+# Decision 655: the laptop demo fragment (the 649 store transfer reader over an 8 GB profile).
+DEMO_STORE_READER_OVERLAY = "demo-8gb-store-reader.yaml"
 
 
 def is_partial_overlay(path: str) -> bool:
@@ -65,7 +67,10 @@ def is_partial_overlay(path: str) -> bool:
     return (
         "configs" in parts
         and parts[-2:-1] == ["overlays"]
-        and (parts[-1].startswith("vast-") or parts[-1] == IMAGE_CHANNEL_OVERLAY)
+        and (
+            parts[-1].startswith("vast-")
+            or parts[-1] in {IMAGE_CHANNEL_OVERLAY, DEMO_STORE_READER_OVERLAY}
+        )
         and parts[-1].endswith(".yaml")
     )
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import fields, make_dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -432,13 +433,48 @@ def _reference_probe(*, real_profile=False):
 def test_the_committed_profile_refuses_the_labelled_reader_stamp():
     # Decision 638 X01 reader fix: the unchanged profile keeps the store-reader gate closed.
     # With a resolved profile the registry already binds the review bundle, so it refuses there.
+    # Fix round 1 (lmf-rev-2): the setup error surfaces under its named STORE_TRANSFER_STALE text.
     with pytest.raises(
-        ReviewedAuthorizationError, match=r"^stored request/review binding changed$"
+        ReviewedAuthorizationError,
+        match=r"^store transfer reader policy is stale: explicit re-stamp required$",
     ) as error:
         _reference_probe(real_profile=True)
     cause = error.value.__cause__
     assert isinstance(cause, StoreTransferSetupError)
     assert str(cause) == "store_transfer_reader_policy_stale: explicit re-stamp required"
+
+
+@pytest.mark.parametrize(
+    "site",
+    ["_validate_support_evidence", "_bind_stored_request", "_stored_review_binding_uncached"],
+)
+def test_a_store_transfer_setup_error_at_each_binding_site_is_the_named_stale_refusal(
+    site, monkeypatch
+):
+    # lmf-rev-2 P3: the three call sites of ``bind_schema_06_request`` map the setup error to the
+    # named ``STORE_TRANSFER_STALE``, never to a generic binding message. The labelled double raises
+    # only for the caller named in ``site`` (the frame name), so each case proves its own site.
+    from image_correction import reviewed_authorizations as module
+
+    original = module.bind_schema_06_request
+    hits: list[str] = []
+
+    def raising(*args, **kwargs):
+        caller = sys._getframe(1).f_code.co_name
+        if caller == site:
+            hits.append(caller)
+            raise StoreTransferSetupError("store_transfer_reader_policy_stale: test-only")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(module, "bind_schema_06_request", raising)
+
+    with pytest.raises(ReviewedAuthorizationError) as error:
+        _store, registry, authorization, _raw = _reference_probe()
+        registry.resolve_authority(authorization)
+
+    assert hits == [site]
+    assert str(error.value) == module.STORE_TRANSFER_STALE
+    assert isinstance(error.value.__cause__, StoreTransferSetupError)
 
 
 _REFERENCE_FIELDS = {
