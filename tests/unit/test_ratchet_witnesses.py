@@ -5,12 +5,14 @@ from __future__ import annotations
 import ast
 import json
 import os
+import stat
 import sys
+import types
 from pathlib import Path
 from typing import Any
 
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from tests.support import language_table_scan, le_cap_scan
@@ -405,6 +407,266 @@ def test_cap_witness_evidence_follows_python_scoping(
     witness.cap_witnesses(caps)
 
 
+def _scope_forms() -> dict[str, tuple[str, str, str]]:
+    """Form name -> (module body, letters whose ``N = ...`` must be evidence, letters it must not).
+
+    Letters: M module, C class, F enclosing function, D inner class. A form is a place where one
+    ``call(max_bytes=N)`` reads ``N``; ``test_scope_form_matches_live_python`` executes it, so a
+    declared expectation that disagrees with CPython fails there. Built in a function, not a
+    module-level table, because this module is itself part of the frozen C25 source census.
+    """
+    visible = {
+        # Annotation scopes immediately within a class read its names (Python 3.12 reference,
+        # Execution model, "Annotation scopes"); an eager read may still fall back to the module.
+        "alias-value": (
+            "class C:\n    N = @C@\n    type B = call(max_bytes=N)\n\n\nC.B.__value__\n",
+            "CM",
+            "",
+        ),
+        "generic-alias-value": (
+            "class C:\n    N = @C@\n    type B[T] = list[call(max_bytes=N)]\n\n\nC.B.__value__\n",
+            "CM",
+            "",
+        ),
+        "alias-in-a-generic-class": (
+            "class C[T]:\n    N = @C@\n    type B = call(max_bytes=N)\n\n\nC.B.__value__\n",
+            "CM",
+            "",
+        ),
+        "def-type-parameter-bound": (
+            "class C:\n    N = @C@\n\n    def f[T: call(max_bytes=N)](self) -> None:\n"
+            "        pass\n\n\nC.f.__type_params__[0].__bound__\n",
+            "CM",
+            "",
+        ),
+        "def-parameter-annotation": (
+            "class C:\n    N = @C@\n\n    def f[T](self, x: call(max_bytes=N)) -> None:\n"
+            "        pass\n",
+            "CM",
+            "",
+        ),
+        "def-return-annotation": (
+            "class C:\n    N = @C@\n\n    def f[T](self) -> call(max_bytes=N):\n        pass\n",
+            "CM",
+            "",
+        ),
+        "class-bases": (
+            "class C:\n    N = @C@\n\n    class D[T](list[call(max_bytes=N)]):\n        pass\n",
+            "CM",
+            "",
+        ),
+        "class-type-parameter-bound": (
+            "class C:\n    N = @C@\n\n    class D[T: call(max_bytes=N)]:\n        pass\n\n\n"
+            "C.D.__type_params__[0].__bound__\n",
+            "CM",
+            "",
+        ),
+        "annotation-read-before-the-class-binding": (
+            "class C:\n    def f[T](self, x: call(max_bytes=N)) -> None:\n        pass\n\n"
+            "    N = @C@\n",
+            "CM",
+            "",
+        ),
+        "annotation-skips-the-enclosing-function": (
+            "def outer():\n    N = @F@\n\n    class C:\n"
+            "        def f[T](self, x: call(max_bytes=N)) -> None:\n            pass\n\n"
+            "        N = @C@\n\n    return C\n\n\nouter()\n",
+            "CM",
+            "F",
+        ),
+        "alias-prefers-the-class-over-the-enclosing-function": (
+            "def outer():\n    N = @F@\n\n    class C:\n        N = @C@\n"
+            "        type B = call(max_bytes=N)\n\n    return C\n\n\nouter().B.__value__\n",
+            "CM",
+            "F",
+        ),
+        "alias-without-a-class-name-reads-the-enclosing-function": (
+            "def outer():\n    N = @F@\n\n    class C:\n        type B = call(max_bytes=N)\n\n"
+            "    return C\n\n\nouter().B.__value__\n",
+            "F",
+            "CM",
+        ),
+        "plain-class-annotation": (
+            "class C:\n    N = @C@\n    x: call(max_bytes=N) = 0\n",
+            "CM",
+            "",
+        ),
+        "plain-def-annotation": (
+            "class C:\n    N = @C@\n\n    def f(self, x: call(max_bytes=N)) -> None:\n"
+            "        pass\n",
+            "CM",
+            "",
+        ),
+    }
+    # Scopes that are not annotation scopes never read the class body.
+    hidden = {
+        "method-body": (
+            "class C:\n    N = @C@\n\n    def m(self) -> int:\n        return call(max_bytes=N)\n"
+            "\n\nC().m()\n",
+            "M",
+            "C",
+        ),
+        "generic-method-body": (
+            "class C:\n    N = @C@\n\n    def m[T](self) -> int:\n"
+            "        return call(max_bytes=N)\n\n\nC().m()\n",
+            "M",
+            "C",
+        ),
+        "lambda-in-the-class-body": (
+            "class C:\n    N = @C@\n    g = staticmethod(lambda: call(max_bytes=N))\n\n\nC.g()\n",
+            "M",
+            "C",
+        ),
+        "comprehension-in-the-class-body": (
+            "class C:\n    N = @C@\n    ys = [call(max_bytes=N) for _ in range(1)]\n",
+            "M",
+            "C",
+        ),
+        "nested-class-body": (
+            "class C:\n    N = @C@\n\n    class D:\n        y = call(max_bytes=N)\n",
+            "M",
+            "C",
+        ),
+        "nested-generic-class-body": (
+            "class C:\n    N = @C@\n\n    class D[T]:\n        y = call(max_bytes=N)\n",
+            "M",
+            "C",
+        ),
+        "nested-generic-class-body-falls-back-past-the-outer-class": (
+            "class C:\n    N = @C@\n\n    class D[T]:\n        y = call(max_bytes=N)\n"
+            "        N = @D@\n",
+            "MD",
+            "C",
+        ),
+        "alias-in-a-nested-class": (
+            "class C:\n    N = @C@\n\n    class D:\n        type B = call(max_bytes=N)\n\n\n"
+            "C.D.B.__value__\n",
+            "M",
+            "C",
+        ),
+        "alias-in-a-method": (
+            "class C:\n    N = @C@\n\n    def m(self) -> int:\n"
+            "        type B = call(max_bytes=N)\n        return B.__value__\n\n\nC().m()\n",
+            "M",
+            "C",
+        ),
+    }
+    return {**visible, **hidden}
+
+
+def _live_values(source: str) -> set[int]:
+    """Run a form with a recording ``call`` and return every ``max_bytes`` value it read."""
+    seen: set[int] = set()
+
+    def call(**keywords: int) -> int:
+        seen.add(keywords["max_bytes"])
+        return keywords["max_bytes"]
+
+    stubs = types.ModuleType("stubs")
+    stubs.call = call  # type: ignore[attr-defined]
+    previous = sys.modules.get("stubs")
+    sys.modules["stubs"] = stubs
+    try:
+        exec(compile(source, "<form>", "exec"), {"__name__": "form"})
+    finally:
+        if previous is None:
+            del sys.modules["stubs"]
+        else:
+            sys.modules["stubs"] = previous
+    return seen
+
+
+def _check_scope_form(name: str, values: dict[str, int]) -> None:
+    body, included, excluded = _scope_forms()[name]
+    source = "from stubs import call\nN = @M@\n" + body
+    for letter, value in values.items():
+        source = source.replace(f"@{letter}@", str(value))
+    live = _live_values(source)
+    caps = le_cap_scan.scan_modules([("form.py", source)])
+    assert len(caps) == 1 and not caps[0].unbound, caps[0].binding_evidence
+    evidence = set(caps[0].binding_evidence)
+    for letter, value in values.items():
+        statement = f"N = {value}"
+        if letter in included:
+            assert statement in evidence, (letter, evidence)
+        if letter in excluded:
+            assert statement not in evidence, (letter, evidence)
+            assert value not in live, (letter, live)  # the declared form must match CPython
+        if value in live:
+            assert statement in evidence, (letter, live, evidence)
+    witness.cap_witnesses(caps)
+
+
+@pytest.mark.parametrize("name", list(_scope_forms()))
+def test_scope_form_matches_live_python(name: str) -> None:
+    _check_scope_form(name, {"M": 11, "C": 555, "F": 7777, "D": 99999})
+
+
+@settings(max_examples=12)
+@given(
+    module=st.integers(min_value=10, max_value=99),
+    class_=st.integers(min_value=100, max_value=999),
+    function=st.integers(min_value=1000, max_value=9999),
+    inner=st.integers(min_value=10000, max_value=99999),
+)
+def test_scope_forms_evidence_covers_every_live_binding(
+    module: int, class_: int, function: int, inner: int
+) -> None:
+    for name in _scope_forms():
+        _check_scope_form(name, {"M": module, "C": class_, "F": function, "D": inner})
+
+
+def test_a_changed_class_name_stales_a_type_alias_in_the_class_body() -> None:
+    template = (
+        "from stubs import call\nN = 1\n\n\nclass C:\n    N = {}\n    type B = call(max_bytes=N)\n"
+    )
+    before, after = (
+        witness.cap_witnesses(le_cap_scan.scan_modules([("s.py", template.format(n))]))
+        for n in (5, 9)
+    )
+    with pytest.raises(AssertionError, match="changed source witness"):
+        witness.assert_source_witnesses(after, before)
+
+
+_FUTURE = "from __future__ import annotations\n\nfrom stubs import call\n\nN = 1\n\n\n"
+
+
+@pytest.mark.parametrize(
+    "source",
+    _cases(
+        {
+            "method-parameter": (
+                _FUTURE + "class C:\n    N = 5\n\n    def f(self, x: call(max_bytes=N)) -> None:\n"
+                "        pass\n"
+            ),
+            "method-return": (
+                _FUTURE + "class C:\n    N = 5\n\n    def f(self) -> call(max_bytes=N):\n"
+                "        pass\n"
+            ),
+            "generic-method-parameter": (
+                _FUTURE + "class C:\n    N = 5\n\n"
+                "    def f[T](self, x: call(max_bytes=N)) -> None:\n        pass\n"
+            ),
+            "class-annotation": _FUTURE + "class C:\n    N = 5\n    x: call(max_bytes=N) = 0\n",
+        }
+    ),
+)
+def test_a_deferred_annotation_reading_a_class_name_is_refused(source: str) -> None:
+    caps = le_cap_scan.scan_modules([("snippet.py", source)])
+    assert len(caps) == 1
+    assert caps[0].unbound == ("N",), caps[0].binding_evidence
+    with pytest.raises(witness.UnboundOwnerError, match="unbound owner"):
+        witness.cap_witnesses(caps)
+
+
+def test_a_deferred_annotation_reading_a_module_name_is_resolved() -> None:
+    source = _FUTURE + "class C:\n    def f(self, x: call(max_bytes=N)) -> None:\n        pass\n"
+    caps = le_cap_scan.scan_modules([("snippet.py", source)])
+    assert len(caps) == 1 and not caps[0].unbound
+    assert "N = 1" in caps[0].binding_evidence
+    witness.cap_witnesses(caps)
+
+
 def test_an_unrelated_same_name_edit_does_not_stale_the_witness() -> None:
     template = "LIMIT = 5\n\n\ndef unrelated():\n    LIMIT = {}\n\n\ndata = call(max_bytes=LIMIT)\n"
     before, after = (
@@ -602,6 +864,51 @@ def test_manifest_renderer_leaves_no_temporary_file_when_the_write_fails(
     with pytest.raises(OSError, match="replace refused"):
         witness.main([str(root), "--output", "tasks/out.json"])
     assert list((root / "tasks").iterdir()) == []
+
+
+def _read_only(path: Path) -> None:
+    path.chmod(stat.S_IREAD)
+
+
+def test_manifest_renderer_leaves_no_temporary_file_when_the_target_is_read_only(
+    tmp_path: Path,
+) -> None:
+    """Windows refuses to replace a read-only target; the copied mode must not strand the temp."""
+    root = _synthetic_root(tmp_path)
+    target = root / "tasks" / "locked.json"
+    target.write_text("old content", encoding="utf-8")
+    _read_only(target)
+    try:
+        try:
+            witness.main([str(root), "--output", "tasks/locked.json"])
+            replaced = True
+        except PermissionError:
+            replaced = False
+        assert [item.name for item in (root / "tasks").iterdir()] == ["locked.json"]
+        assert target.read_bytes().startswith(b'{\n  "schema"') == replaced
+    finally:
+        target.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+def test_manifest_renderer_removes_a_read_only_temporary_file_after_a_refused_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _synthetic_root(tmp_path)
+    target = root / "tasks" / "locked.json"
+    target.write_text("old content", encoding="utf-8")
+    _read_only(target)
+
+    def refuse(source: object, destination: object) -> None:
+        raise PermissionError("replace refused")
+
+    monkeypatch.setattr(os, "replace", refuse)
+    try:
+        with pytest.raises(PermissionError, match="replace refused"):
+            witness.main([str(root), "--output", "tasks/locked.json"])
+        assert [item.name for item in (root / "tasks").iterdir()] == ["locked.json"]
+        assert target.read_text(encoding="utf-8") == "old content"
+    finally:
+        target.chmod(stat.S_IREAD | stat.S_IWRITE)
 
 
 def test_witness_module_gates_are_not_bare_assert_statements() -> None:

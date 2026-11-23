@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import shutil
+import stat
 import sys
 import tempfile
 from collections import Counter, defaultdict
@@ -269,9 +270,18 @@ def write_manifest_file(rendered: str, root: Path, output: Path) -> Path:
             temporary.chmod(0o644)
         os.replace(temporary, target)
     except BaseException:
-        temporary.unlink(missing_ok=True)
+        _discard(temporary)
         raise
     return target
+
+
+def _discard(path: Path) -> None:
+    """Remove a temporary file; the mode copied from a read-only target blocks that on Windows."""
+    try:
+        path.unlink(missing_ok=True)
+    except PermissionError:
+        path.chmod(stat.S_IREAD | stat.S_IWRITE)
+        path.unlink(missing_ok=True)
 
 
 def main(argv: list[str] | None = None) -> None:

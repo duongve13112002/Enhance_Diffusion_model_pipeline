@@ -3,14 +3,17 @@
 The ratchet witnesses bind a reviewed call or table statement to the source that defines its
 owners. A name is resolved the way Python resolves it at the use site: the innermost function,
 comprehension or type-parameter scope that binds it, then enclosing function scopes (class bodies
-are invisible to nested scopes), then the module, then the builtins, with ``global`` and
-``nonlocal`` declarations honoured. Only the bindings of the scope that owns the name become
-evidence, so a same-named assignment in an unrelated function does not.
+are invisible to nested scopes, except to an annotation scope immediately within one: a ``type``
+alias value, a type-parameter list, or a generic ``def`` or ``class`` header; Python 3.12 language
+reference, Execution model, "Annotation scopes"), then the module, then the builtins, with
+``global`` and ``nonlocal`` declarations honoured. Only the bindings of the scope that owns the
+name become evidence, so a same-named assignment in an unrelated function does not.
 
 The resolver refuses (the name is reported as unbound) whenever the live binding cannot be fixed
 from the source alone, instead of accepting a name that merely appears somewhere: a name no scope
 defines, a name that a star import may define or shadow, a name that a ``del`` removes, an
-``except ... as`` name read outside its handler, and a ``nonlocal`` with no enclosing binding.
+``except ... as`` name read outside its handler, a ``nonlocal`` with no enclosing binding, and a
+class-body name read in an annotation that ``from __future__ import annotations`` defers.
 
 Attribute stores (``a.b = ...``, ``self.x = ...``) and class members are not name bindings. They
 stay indexed module-wide by chain text and by ``.attr`` so that a changed attribute owner stales
@@ -59,6 +62,37 @@ def _parameters(arguments: ast.arguments) -> list[ast.arg]:
     return [*found, *(item for item in (arguments.vararg, arguments.kwarg) if item is not None)]
 
 
+def _deferred_annotation_names(tree: ast.Module) -> frozenset[int]:
+    """Ids of the names inside annotations that ``from __future__ import annotations`` defers.
+
+    Such an annotation is never evaluated where it is written; a reader (``get_type_hints``, a
+    model library) picks its namespace, so a class-body name read there has no lexical answer.
+    """
+    future = any(
+        isinstance(node, ast.ImportFrom)
+        and node.module == "__future__"
+        and node.level == 0
+        and any(alias.name == "annotations" for alias in node.names)
+        for node in tree.body
+    )
+    found: set[int] = set()
+    if not future:
+        return frozenset()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            annotations = [item.annotation for item in _parameters(node.args)] + [node.returns]
+        elif isinstance(node, ast.AnnAssign):
+            annotations = [node.annotation]
+        else:
+            continue
+        for annotation in annotations:
+            if annotation is not None:
+                found.update(
+                    id(item) for item in ast.walk(annotation) if isinstance(item, ast.Name)
+                )
+    return frozenset(found)
+
+
 @dataclass(eq=False)
 class _Scope:
     kind: str  # module | class | function | comprehension | typeparams
@@ -97,7 +131,8 @@ class Bindings:
         self._scope_of: dict[int, _Scope] = {}
         self._active: dict[int, frozenset[tuple[_Scope, str]]] = {}
         self._handlers: list[tuple[_Scope, str]] = []
-        self._lookups: dict[tuple[_Scope, str], tuple[_Scope | None, bool]] = {}
+        self._lookups: dict[tuple[_Scope, str, bool], tuple[_Scope | None, bool]] = {}
+        self._deferred = _deferred_annotation_names(tree)
         self._walk(tree, self.module)
         self._finalize()
 
@@ -333,17 +368,30 @@ class Bindings:
                 owner.excepts.add(record.name)
             owner.bindings[record.name].append(record.text)
 
-    def _lookup(self, name: str, scope: _Scope) -> tuple[_Scope | None, bool]:
-        """Return ``(owning scope or None, a star import lies on the path)`` for a name read."""
-        cached = self._lookups.get((scope, name))
+    def _lookup(
+        self, name: str, scope: _Scope, skip_classes: bool = False
+    ) -> tuple[_Scope | None, bool]:
+        """Return ``(owning scope or None, a star import lies on the path)`` for a name read.
+
+        A class body is visible to the scope that reads from it and, per the Python 3.12 language
+        reference (Execution model, "Annotation scopes"), to an annotation scope immediately within
+        it or within another annotation scope that is immediately within it; every other nested
+        scope skips it. ``skip_classes`` hides even the start scope's own class, for the fallback
+        of a name that a class body has not bound yet.
+        """
+        cached = self._lookups.get((scope, name, skip_classes))
         if cached is not None:
             return cached
         starred = False
         nonlocal_only = False
         owner: _Scope | None = None
         current: _Scope | None = scope
+        annotation_chain = True  # every scope below ``current`` on the path is an annotation scope
         while current is not None:
-            if current is not scope and current.kind == "class":
+            if current.kind == "class" and (
+                skip_classes or (current is not scope and not annotation_chain)
+            ):
+                annotation_chain = False
                 current = current.parent
                 continue
             starred = starred or current.star
@@ -356,9 +404,10 @@ class Bindings:
             elif name in current.local and not (nonlocal_only and current.kind == "module"):
                 owner = current
                 break
+            annotation_chain = annotation_chain and current.kind == "typeparams"
             current = current.parent
         result = (owner, starred)
-        self._lookups[(scope, name)] = result
+        self._lookups[(scope, name, skip_classes)] = result
         return result
 
     def _resolve(self, node: ast.Name) -> list[str] | None:
@@ -378,12 +427,21 @@ class Bindings:
         texts = list(owner.bindings.get(node.id, ()))
         if not texts:
             return None
-        if owner.kind == "class" and owner is scope and scope.parent is not None:
-            # A class-body name falls back to the enclosing scopes while it is still unbound.
-            outer = scope.parent
-            while outer.kind == "class" and outer.parent is not None:
-                outer = outer.parent
-            fallback, outer_star = self._lookup(node.id, outer)
+        if owner.kind == "class":
+            if id(node) in self._deferred:
+                return None  # A string annotation is resolved by its reader, not lexically.
+            if owner is scope and scope.parent is not None:
+                # A class-body name falls back to the enclosing scopes while it is still unbound.
+                outer = scope.parent
+                while outer.kind == "class" and outer.parent is not None:
+                    outer = outer.parent
+                fallback, outer_star = self._lookup(node.id, outer, skip_classes=True)
+            elif owner is not scope:
+                # An annotation scope reads the class namespace, then the module globals (an
+                # enclosing function is skipped), so an eager read may still reach the module.
+                fallback, outer_star = self._lookup(node.id, self.module, skip_classes=True)
+            else:
+                return texts
             if outer_star:
                 return None
             if fallback is not None and node.id not in fallback.deleted:
