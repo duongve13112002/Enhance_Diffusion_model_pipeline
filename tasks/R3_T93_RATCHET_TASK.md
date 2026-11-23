@@ -1147,24 +1147,15 @@ Configuration impact: None (test-support code and its tests only; no runtime sou
 - **What the next agent must do** Re-review only the delta (`_lookup`, `_resolve`, `_deferred_annotation_names`, `_discard`).
 - **What must not be repeated** The CPython probe, the src census and the manifest render.
 
-## AUTO PROGRESS 2026-11-24T01:13:07+07:00 (PreCompact, trigger=auto)
+## AUTO PROGRESS 2026-11-24T04:21:04+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-codex-worker):
   - `## r3-t93-ratchet`
+  - `M tasks/R3_T93_RATCHET_EVIDENCE_4C-existing-04.md`
   - `M tasks/R3_T93_RATCHET_TASK.md`
-  - `M tests/support/language_table_scan.py`
-  - `M tests/support/le_cap_scan.py`
-  - `M tests/unit/test_language_table_ratchet.py`
-  - `M tests/unit/test_le_cap_ratchet.py`
   - `?? tasks/R3_T93_4A_REVIEW_SONNET.md`
-  - `?? tasks/R3_T93_RATCHET_EVIDENCE_4B-config-01.md`
-  - `?? tasks/R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md`
-  - `?? tasks/R3_T93_RATCHET_READER_SLICE.md`
+  - `?? tasks/R3_T93_RATCHET_EVIDENCE_4C-existing-06.md`
   - `?? tasks/R3_T93_RATCHET_REVIEW_SONNET.md`
-  - `?? tasks/R3_T93_RATCHET_SLICES.json`
-  - `?? tests/support/ast_bindings.py`
-  - `?? tests/support/ratchet_witnesses.py`
-  - `?? tests/unit/test_ratchet_witnesses.py`
-  - `... 1 more lines`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/tasks/R3_T93_RATCHET_EVIDENCE_4B-runtime-01.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4b-rt01b/probe2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4b-rt01b/progress.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4b-rt01b/probe1.py`
-- last assistant text: Status: I've read both evidence files and am now tracing the 256-keyword bound in 'config.py' (F1) before going through the pending rows.
+  - `?? tests/unit/test_zz_measure_659.py`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/tasks/R3_T93_RATCHET_EVIDENCE_4C-existing-04.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4c06/verify.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/tasks/R3_T93_RATCHET_EVIDENCE_4C-existing-06.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4c06/unreg.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4c06/g.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4c06/f.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4c06/eq.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4c06/scan.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4c06/dump.py`
+- last assistant text: Now V4, V7, V8 split into per-site rows.
