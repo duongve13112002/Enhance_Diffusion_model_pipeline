@@ -267,9 +267,114 @@ Tracked callers and examples updated in `scripts/README.md`, `tools/agent-workfl
 - **What the next agent must do** Add `--timeout 60` to both workflow calls before integration. Replay the seven Windows guard-stopped cases with `platform.platform()` initialized before an audit guard that denies Git. PM owns C05 replay, the remaining C13/C10/C25 work, and scratch cleanup.
 - **What must not be repeated** Scanner filtering in tracked code, defect-ceiling increases, or a rerun of the green or known-deferred checks on identical files. The next Windows test run only needs the seven guard-stopped cases.
 
-## Worker completion
+## Chunk 2
+
+R-261. Step 0 items 1–5 approved for C10 at the assigned `e328c37d` baseline. This inventory work changes no runtime configuration or behavior.
+
+### Steps
+
+1. Froze the unchanged scanner over 1,900 Python files. The CI-shaped harness excluded only the brief-identified untracked test and left it unopened. The prior partial B3 deletion was reconstructed in memory when comparing with the original registry.
+2. Reviewed 782 missing occurrences by AST expression and consumer. The 736 admitted keys cover 767 occurrences. The 15 remaining occurrences have explicit defect dispositions below.
+3. Removed exactly 51 stale occurrences. The supplement stores the file, normalized expression, AST coordinates, multiplicity and case-specific rationale. For a named key, the rationale cites the local binding or governing contract.
+4. Retained the full scanner and zero-defect gate. The stale, source-anchor and class tests check the combined inventory. The comparison-move mutant exercises equal-count drift.
+5. Ran the foreground CPU verification and Ruff. Test and cleanup results are recorded in the completion report.
+
+### Configuration impact
+
+None. The tracked changes consist of a test registry, its test supplement and source witnesses. Existing deployment choices and bounds remain in place for their assigned owners.
+
+### Research evidence
+
+| Question | Primary source | Finding |
+| --- | --- | --- |
+| What is a C10 row? | `tests/support/ceiling_compare_scan.py:126–214`, `tests/support/runtime_scan_scope.py:26–38` | Literal expressions form a file/expression multiset. A named operand yields one file/name key containing package-wide values; the consumer's actual definition decides the class. |
+| What can be admitted? | `AGENTS.md` sections 5 and 7, decisions 315 and 457, S27 in the brief | Retain protocol/artifact/safety invariants and fixture machinery with a positive content witness. Route operational caps and hardcoded language/content checkers as defects. |
+| Which contracts govern the rebound rows? | `count_qualification.py:197,1624,1645`, `images_edit_served_evidence.py:82`, `followup_edit_plan.py:32,34,171,257–260`, `ocr_worker_wire.py:23,158,177`, `sam_count_route.py:59,109,488` | Imported or locally declared byte, nesting and field-width bounds protect specific report or wire representations. The supplement cites the producer and binds every affected comparison. |
+
+### Registry diff and class sweep
+
+| Class | Added occurrences | Removed occurrences | Reclassification in named pairs |
+| --- | ---: | ---: | --- |
+| protocol-bound | 66 | 16 | 7 in from safety-bound |
+| safety-bound | 11 | 21 | 7 out to protocol-bound |
+| artifact-bound | 0 | 14 | 0 |
+| test-only | 690 | 0 | 0 |
+| defect | 0 | 0 | 0 |
+
+The counts include both sides of all 10 named pairs. Three retain their class and seven change from safety-bound to protocol-bound because their authority is the record format. A further 41 entries are deletion-only. The frozen subtraction identifies each by exact file and expression. Examples checked against current source include `embedding_families.py:252–279` (explicit profile image dimensions and bytes), `run_generation_e2e.py:127,362` (parser envelope, former case cap absent), `reviewed_placement.py:444` (shared stored JSON validation) and `removal_flag_probe.py:57–65` (explicit minimum function input).
+
+| File | Old key | New key | Class |
+| --- | --- | --- | --- |
+| `image_correction/b3_cluster_smoke.py` | `MAX_RESPONSE_BYTES=16777216` | `MAX_RESPONSE_BYTES=262144\|16777216` | `protocol-bound → protocol-bound` |
+| `image_correction/count_qualification.py` | `MAX_REPORT_BYTES=4194304\|67108864` | `MAX_REPORT_BYTES=2097152\|4194304\|67108864` | `safety-bound → protocol-bound` |
+| `image_correction/flux2_private_http.py` | `MAX_REPORT_BYTES=4194304\|67108864` | `MAX_REPORT_BYTES=2097152\|4194304\|67108864` | `safety-bound → protocol-bound` |
+| `image_correction/followup_edit_plan.py` | `MAX_IMAGE_BYTES=67108864` | `MAX_IMAGE_BYTES=1000000\|67108864` | `safety-bound → protocol-bound` |
+| `image_correction/followup_edit_plan.py` | `MAX_PROMPT_CHARACTERS=2000\|65536` | `MAX_PROMPT_CHARACTERS=65536` | `safety-bound → protocol-bound` |
+| `image_correction/images_edit_qualification.py` | `MAX_REPORT_BYTES=4194304\|67108864` | `MAX_REPORT_BYTES=2097152\|4194304\|67108864` | `safety-bound → protocol-bound` |
+| `image_correction/ocr_worker_wire.py` | `MAX_DEPTH=16` | `MAX_DEPTH=4\|16` | `protocol-bound → protocol-bound` |
+| `image_correction/sam_count_dump.py` | `MAX_REPORT_BYTES=4194304\|67108864` | `MAX_REPORT_BYTES=2097152\|4194304\|67108864` | `safety-bound → protocol-bound` |
+| `image_correction/sam_count_route.py` | `CONCEPT_MAX_CHARACTERS=64` | `CONCEPT_MAX_CHARACTERS=512` | `protocol-bound → protocol-bound` |
+| `scripts/r3_e2e/run_generation_e2e.py` | `MAX_PROMPT_CHARACTERS=2000\|65536` | `MAX_PROMPT_CHARACTERS=65536` | `safety-bound → protocol-bound` |
+
+### Defects left open
+
+These 15 source-reasoned dispositions are excluded from admitted rows. The 11 operator defects and four test-checker defects account for every missing occurrence in the frozen multiset.
+
+| File and line | Count | Comparison key | Wrong behavior |
+| --- | ---: | --- | --- |
+| `tools/agent-workflow/cache_check.py:83` | 1 | `MISS_TOKENS=4096` | A prefix shrink of 4095 tokens is treated as noise by the cache audit even if it was a real miss. The cache classification threshold has no validated operator setting. |
+| `tools/agent-workflow/cli_worker.py:1710` | 1 | `LOG_TAIL_BYTES=2000\|262144` | live_log seeks into a fixed 256 KiB suffix. An assistant event that starts before it can disappear from live status; the operator has no read-window setting. |
+| `tools/agent-workflow/cli_worker.py:900` | 1 | `STALE_LOCK_SECONDS=30` | RegistryLock.break_stale can remove an unchanged ownerless lock after 30 seconds even if its creator is still delayed before publishing identity. The elapsed grace is a fixed recovery policy with no configured producer. |
+| `tools/agent-workflow/hooks/ctx_nudge.py:72` | 1 | `TAIL_BYTES=262144\|1048576` | context_tokens reads a fixed 256 KiB transcript suffix. When the last token-bearing event begins before that suffix, its evidence can be missed regardless of the configured context threshold. |
+| `tools/agent-workflow/hooks/precompact_snapshot.py:188` | 1 | `REPLACE_ATTEMPTS=40` | precompact_snapshot stops publishing a replacement after the fortieth access-denied attempt. The retry count is a fixed operational policy for temporary sharing errors. |
+| `tools/agent-workflow/hooks/session_context.py:324` | 1 | `MIN_CUT_KEEP=40` | A truncated context block retaining only 39 characters is omitted based on an unconfigurable presentation threshold even when it fits the operator's total budget. |
+| `tools/agent-workflow/hooks/session_context.py:307, 387` | 1 | `NOTICE_RESERVE=160` | Reserve for the omission notice stays capped at 160 characters even when the configured context limit increases. The operator cannot choose this rendering budget. |
+| `tools/agent-workflow/purge_tmp.py:266` | 1 | `MAX_REPORT_BYTES=2097152\|4194304\|67108864` | _archive_reports skips eligible report files over 2 MiB. A larger report can be omitted from the archive preceding cleanup without an operator-selected policy. |
+| `tools/agent-workflow/test_slot.py:28` | 1 | `1 <= value <= 8` | The slot limiter replaces the explicitly configured positive value 9 with 2. _acquire uses the returned count and obscures that rejection. |
+| `tools/agent-workflow/usage_snapshot.py:116` | 1 | `TAIL_BYTES=262144\|1048576` | usage_snapshot reads a fixed one-MiB suffix of each session. A larger trailing event can hide the last token row from the usage report with no operator-selectable read window. |
+| `tools/agent-workflow/workflow_metrics.py:159` | 1 | `MISS_TOKENS=4096` | The workflow metrics cache miss count uses an unconfigurable 4096-token noise threshold. A real prefix shrink smaller than that is suppressed. |
+| `tests/support/language_table_scan.py:89` | 1 | `MIN_ENTRIES=8` | The inventory checker drops module-level noncollection AST expressions with fewer than eight word-like entries. Short alternation strings can escape this checker based only on count. |
+| `tests/support/language_table_scan.py:36` | 1 | `PROSE_LENGTH=40` | The inventory checker skips any string with internal whitespace and over 40 characters before checking its word-like content. An equivalent long literal form can escape this checker. |
+| `tests/unit/test_count_noun_quote_637.py:216` | 1 | `path.stat().st_size > 4000000` | The repository-set checker silently skips JSON over 4,000,000 bytes before testing for schema 3 and noun_quote. A larger applicable set can miss validation even though the test claims every set. |
+| `tests/unit/test_retrieval_eval_cli.py:2292` | 1 | `ord(character) > 127` | PromptAwareReranker selects opposite score orders according to whether a query contains a non-ASCII character. The fixture uses a language-proxy character rule to decide its scores instead of explicit fixture identities. |
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation and authority | Example/profile | Override / refusal evidence | Retained-literal class |
+| --- | --- | --- | --- | --- | --- |
+| 66 accepted protocol occurrences | N/A, existing record, integer, geometry or tool wire representation | Per-row local declaration or source contract and AST anchors in `ceiling_compare_review.json` | Source and synthetic wire fixtures | Ratchet stale and source binding checks | protocol-bound |
+| 11 accepted safety occurrences | N/A, parser or disclosure invariant | Per-row bounded parse, authority or redaction predicate and AST anchors in the supplement | Source guard contracts | Ratchet stale and source binding checks | safety-bound |
+| 690 accepted test occurrences | N/A, fixture or test machinery | Per-row fixture rationale, exact file and AST anchors | Tracked test cases | Ratchet class and ownership checks; focused literal, removal and move witnesses | test-only |
+| 15 routed occurrences | Owner follow-up | Exact source reasoning in the defects table | N/A | Runtime or test-checker corrections outside this chunk | defect |
+
+### Completion report
+
+- Census command: `<project>/.venv/Scripts/python.exe -B <project>/tools/agent-workflow/test_slot.py -- <project>/.venv/Scripts/python.exe -B -X faulthandler .tmp/t93rc2/census.py`. Python 3.12.10 asserted the worktree import. The scanner reported 1,602 occurrences, 871 original registrations, 782 missing and 51 stale across 1,900 files. Frozen manifest SHA-256 `2b736d1728d73cd18fa1a6ef8a83eaf1d869f7bae02f93c11a8a34b861bbc98a`.
+- Verification used the same limiter and interpreter with `.tmp/t93rc2/verify.py c10`. Pytest ran with `-q --tb=short -s -p no:cacheprovider -o pythonpath=<worktree>/src --basetemp=<worktree>/.tmp/t93rc2/pytest-c10`. The first launcher stopped before collection when the scratch subprocess guard blocked Windows version discovery for Hypothesis. The corrected launcher initialized platform metadata before installing the guard. It ran each selected test once.
+- Windows CPU result `3 failed, 318 passed, 1 warning in 158.37s (0:02:38)`. C10 reported 1,602 scanned, 1,587 registered, 15 missing and 0 stale. Its coverage node failed on the listed defects. The other six ratchet checks passed, including staleness, source anchors, owner and reason consistency, and the zero-defect gate. Both scanner-unit selections and all three focused mutants passed. The mutants caught a changed literal, a removed row and a same-multiset move at their intended assertions. Each used a scratch copy of the one changed file or registry.
+- The standalone profile smoke, config key-effect module, selected evidence hash scopes and remaining JSON-depth/digest selections passed. Exceptions were `test_stored_review_bundle_with_audit_receipt_depth[gemini]`, stopped before the assertion by the guard on the synthetic credential write, and `test_off_mode_gate_bytes_equal_the_base_bytes`, which reproduced CI C16's exact digest mismatch. Observed edit digest `4fa370fcb4459ce62497a8b9c68d5ed07034c2c9e92dac9491b7071aebf42d7f`, expected `49c757a3159881ba0db67e50d4c37d58d1a48d79fb653425a0ab19653a221224`. See [C16 triage](R3_CI_TRIAGE_93_TASK.md#exact-node-and-evidence-index). The warning was Starlette's deprecated AnyIO BlockingPortal alias. A separate replay of these exceptions was outside the verification scope.
+- Static checks used project Python `-m ruff check --no-cache tests/unit/test_ceiling_compare_ratchet.py` and `-m ruff format --check --no-cache tests/unit/test_ceiling_compare_ratchet.py`. Exact outputs `All checks passed!` and `1 file already formatted`.
+- All owned commands exited. The pytest branch contains an excluded test-fixture directory and stayed outside cleanup. The safe remainder contained 398 regular files and 4 directories totaling 14,999,561 bytes. Host pre-tool review refused its deletion with `tool input refused by host policy`. Zero bytes were reclaimed by that attempt. Total disk writes are unmeasured. No Git, network, model, GPU or provider operation ran. Changes are uncommitted.
+
+### Handoff
+
+- **Current status** REVIEWING. All C10 inventory differences are reconciled. One C10 coverage node remains red for 15 routed defects.
+- **What was already done** Bound 767 admitted occurrences, removed 51 stale occurrences, including 10 named pairs, and killed three mutants. Ruff passed.
+- **What the next agent must do** Route the 11 operator and four test-checker defects. C16 retains its known digest failure and the guarded Gemini JSON-depth case is incomplete. Arrange permitted cleanup of the task scratch.
+- **What must not be repeated** Keep full scanner coverage and the zero-defect ceiling. Require the field-level digest witness and authorized setup for any later C16 update or Gemini fixture replay.
+
+
+## Chunk 1b worker completion
 
 - [x] Changes: Fixed the 12 source findings, changed the rewrite property and migrated in-scope callers. C17 gained four content-bound rows and one call hash update.
 - [x] Checks: C17 and the scanner modules passed. C13 reported the 1,038 remaining inventory gaps. The focused CPU selection had 576 passes and seven Windows guard failures. Three mutants were killed and Ruff passed.
 - [x] Cleanup: All owned commands exited. The host refused deletion of `.tmp/t93rc1b/`. PM cleanup remains.
 - [x] Remaining: Two EOL workflow invocations need `--timeout 60` in files excluded by the write scope. Seven Windows checks require a guard-corrected replay. The deferred C05, C10, C13 and C25 work remains with the PM.
+
+
+## Worker completion
+
+- [x] Changes: Reconciled 782 missing and 51 stale C10 occurrences. Kept 767 admitted review occurrences and documented 15 defects. Changes are uncommitted.
+- [x] Checks: C10 measured 1,602 scanned, 1,587 registered and zero stale. The coverage node reports 15 routed defects. Three mutants were killed and Ruff passed. The scoped run returned 318 passes and three reported failures.
+- [x] Cleanup: All owned commands exited. The safe deletion attempt was refused by host review and the test-fixture branch was excluded. Scratch remains.
+- [x] Remaining: Route the 15 source and test-checker defects, the separately tracked C16 mismatch and the guarded Gemini JSON-depth witness. Arrange permitted cleanup.

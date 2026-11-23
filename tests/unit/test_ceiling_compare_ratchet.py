@@ -2,17 +2,17 @@
 
 ``test_le_cap_ratchet`` covers ``le=`` in field declarations. This gate covers the other spelling of
 a ceiling: a comparison with a chosen literal (``if value > 600``, ``2 <= slots <= 16``,
-``len(images) > 66``). Each one in ``src/image_correction`` needs a row in
-``tests/fixtures/ceiling_compare_registry.json``: ``protocol-bound``, ``artifact-bound`` or
-``safety-bound`` with the reason it is a real limit, or ``defect`` (a chosen limit that is not yet
-a profile value). The defect count may only fall. A limit on a user or deployment value is not
-added by adding a row: the literal is dropped and the profile value is validated (decision 315).
+``len(images) > 66``). Each occurrence in the scanner scope needs a reviewed row. The supplement
+pins the expression's source coordinates and permits ``test-only`` for fixture and test machinery.
+Limits on user or deployment values require validated profile fields (decision 315).
 """
 
 from __future__ import annotations
 
+import ast
 import json
 from collections import Counter
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -22,15 +22,13 @@ from tests.support import ceiling_compare_scan as scan
 from tests.support.source_root import source_root
 
 REGISTRY = Path(__file__).resolve().parents[1] / "fixtures" / "ceiling_compare_registry.json"
+REVIEW = REGISTRY.with_name("ceiling_compare_review.json")
 SCHEMA = "ceiling-compare-registry-v1"
-JUSTIFIED = frozenset({"protocol-bound", "artifact-bound", "safety-bound"})
-CLASSES = JUSTIFIED | {"defect"}
+CLASSES = frozenset({"protocol-bound", "artifact-bound", "safety-bound", "defect"})
+REVIEW_CLASSES = CLASSES | {"test-only"}
 MIN_REASON_LENGTH = 40
 MIN_MODULES = 300  # coverage guard: a wrong source root must not pass with nothing scanned
-# Lower in the change that clears defects; a rise means a new limit on a chosen value: drop it.
-# G9b: the six English stem sites, the SAM smoke cadence and the resume bound are gone from the
-# source; what stays are the smoke thresholds (flux2, editor, qwen21, images-edit qualification,
-# cold start) and MIN_HOST_SUPPORT_FRACTION (held by w-lmf-g7d), counted and to clear.
+# A deployment choice gets a required profile value. A registry entry cannot approve it.
 DEFECT_CEILING = 0
 
 
@@ -46,11 +44,22 @@ def document() -> dict[str, Any]:
     return loaded
 
 
-def registered(document: dict[str, Any]) -> Counter[tuple[str, str]]:
+@pytest.fixture(scope="module")
+def review() -> list[dict[str, Any]]:
+    loaded = json.loads(REVIEW.read_text(encoding="utf-8"))
+    assert loaded["schema"] == "ceiling-compare-review-v1"
+    rows = loaded["rows"]
+    assert isinstance(rows, list)
+    return rows
+
+
+def registered(document: dict[str, Any], review: list[dict[str, Any]]) -> Counter[tuple[str, str]]:
     sites: Counter[tuple[str, str]] = Counter()
     for group in document["groups"]:
         for file, expressions in group["sites"].items():
             sites.update((file, expression) for expression in expressions)
+    for row in review:
+        sites[row["file"], row["site"]] += row["count"]
     return sites
 
 
@@ -59,21 +68,20 @@ def test_scan_reads_the_runtime_source() -> None:
 
 
 def test_every_limit_is_registered(
-    found: Counter[tuple[str, str]], document: dict[str, Any]
+    found: Counter[tuple[str, str]], document: dict[str, Any], review: list[dict[str, Any]]
 ) -> None:
-    missing = sorted((found - registered(document)).elements())
+    missing = sorted((found - registered(document, review)).elements())
     assert not missing, (
         f"{len(missing)} comparison(s) with a literal limit have no row. A limit on a user or "
-        "deployment value must become a validated profile value (decision 315); a real wire, "
-        "artifact or safety limit gets a row with its reason in "
-        f"tests/fixtures/ceiling_compare_registry.json: {missing[:6]}"
+        "deployment value must become a validated profile value (decision 315); each supported "
+        f"limit needs its reason in tests/fixtures/ceiling_compare_review.json: {missing[:6]}"
     )
 
 
 def test_no_row_outlives_its_limit(
-    found: Counter[tuple[str, str]], document: dict[str, Any]
+    found: Counter[tuple[str, str]], document: dict[str, Any], review: list[dict[str, Any]]
 ) -> None:
-    stale = sorted((registered(document) - found).elements())
+    stale = sorted((registered(document, review) - found).elements())
     assert not stale, f"{len(stale)} registry site(s) not in the source: {stale[:6]}"
 
 
@@ -94,23 +102,72 @@ def test_classes_and_reasons_are_valid(document: dict[str, Any]) -> None:
     assert used == set(reasons), f"unused reasons: {sorted(set(reasons) - used)}"
 
 
-def test_a_site_has_one_class(document: dict[str, Any]) -> None:
+def test_a_site_has_one_class(document: dict[str, Any], review: list[dict[str, Any]]) -> None:
     classes: dict[tuple[str, str], set[str]] = {}
     for group in document["groups"]:
         for file, expressions in group["sites"].items():
             for expression in expressions:
                 classes.setdefault((file, expression), set()).add(group["class"])
+    for row in review:
+        classes.setdefault((row["file"], row["site"]), set()).add(row["class"])
     split = [site for site, found_classes in classes.items() if len(found_classes) > 1]
     assert not split, f"one comparison under two classes: {split[:5]}"
 
 
-def test_the_defect_count_only_falls(document: dict[str, Any]) -> None:
+@cache
+def _source_expressions(path: Path) -> dict[tuple[int, int, str], ast.Compare | ast.Call]:
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    return {
+        (node.lineno, node.col_offset, ast.unparse(node)): node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Compare | ast.Call)
+    }
+
+
+def _matches_named_operand(node: ast.Compare | ast.Call, name: str) -> bool:
+    parts = (node.left, *node.comparators) if isinstance(node, ast.Compare) else node.args
+    return any(name in scan._mentioned_names(part) for part in parts)
+
+
+def test_review_rows_bind_their_source_expressions(review: list[dict[str, Any]]) -> None:
+    source = source_root()
+    files = {scan.relative_name(path, source): path for path in scan.source_files(source)}
+    keys = set()
+    for row in review:
+        assert set(row) == {"file", "site", "class", "reason", "count", "anchors"}, row
+        key = row["file"], row["site"]
+        assert key not in keys, key
+        keys.add(key)
+        assert row["class"] in REVIEW_CLASSES, key
+        if row["class"] == "test-only":
+            path = Path(row["file"])
+            assert path.is_relative_to("tests") or path.is_relative_to(
+                "tools/agent-workflow/tests"
+            ), key
+        assert len(row["reason"]) >= MIN_REASON_LENGTH, key
+        assert type(row["count"]) is int and row["count"] > 0, key
+        anchors = row["anchors"]
+        assert anchors and len(anchors) == len({tuple(anchor) for anchor in anchors}), key
+        name, separator, value = row["site"].partition("=")
+        named = bool(separator and name.isidentifier() and scan.is_constant_name(name) and value)
+        assert row["count"] == (1 if named else len(anchors)), key
+        expressions = _source_expressions(files[row["file"]])
+        for line, column, expression in anchors:
+            node = expressions.get((line, column, expression))
+            assert node is not None, (key, line, column)
+            assert _matches_named_operand(node, name) if named else row["site"] == expression, key
+
+
+def test_the_defect_count_only_falls(
+    document: dict[str, Any], review: list[dict[str, Any]]
+) -> None:
     defects = sum(
         len(expressions)
         for group in document["groups"]
         if group["class"] == "defect"
         for expressions in group["sites"].values()
     )
+    defects += sum(row["count"] for row in review if row["class"] == "defect")
     assert defects == DEFECT_CEILING, (
         "lower DEFECT_CEILING with the change that clears defects (a rise means a new limit on "
         "a chosen value: remove the literal instead)"

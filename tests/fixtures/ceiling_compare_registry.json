@@ -32,8 +32,7 @@
     "artifact-geometry": "Geometry of the pinned processor/model: DINO shortest edge 256 before its 224 crop, Qwen VAE scale 16 and geometry multiple 32, SAM query candidates 128. It is an artifact compatibility property, not a substitute deployment budget.",
     "custody-quantum": "Safety-bound minimum Linux custody/reaper tick: repeated deposit traffic cannot shorten the retention/supervision quantum or release descendant ownership early. Configured cleanup deadlines remain independent; this invariant never selects inference policy.",
     "report-layout": "Presentation geometry of the diagnostic annotation label (offset and legible baseline), not generated image geometry or a quality/acceptance threshold.",
-    "numerical-convergence": "Double-precision numerical beta/probability implementation: tiny denominator protection and bounded convergence iterations. Confidence/acceptance policy is supplied separately by the validated evaluation profile.",
-    "registered-fixture": "Minimum population of the pre-registered removal experiment (R-261, at least 30 jobs); a smaller file cannot claim that artifact/experiment identity."
+    "numerical-convergence": "Double-precision numerical beta/probability implementation: tiny denominator protection and bounded convergence iterations. Confidence/acceptance policy is supplied separately by the validated evaluation profile."
   },
   "groups": [
     {
@@ -241,8 +240,7 @@
           "len(logical_call_id) > 512"
         ],
         "image_correction/gemini_flash_lite_planner.py": [
-          "len(field) <= 192",
-          "len(message) > 4096"
+          "len(field) <= 192"
         ],
         "image_correction/gemini_reference_smoke.py": [
           "len(reason) > 512",
@@ -438,18 +436,6 @@
         "image_correction/qwen_client.py": [
           "ord(character) < 32"
         ],
-        "image_correction/reviewed_ledger.py": [
-          "32 <= value <= 55295",
-          "55296 <= value <= 56319",
-          "56320 <= low <= 57343",
-          "56320 <= value <= 57343",
-          "57344 <= value <= 65533",
-          "65536 <= value <= 1114111"
-        ],
-        "image_correction/reviewed_placement.py": [
-          "55296 <= value <= 57343",
-          "value > 1114111"
-        ],
         "image_correction/test_ui/labels.py": [
           "ord(ch) < 32"
         ],
@@ -489,9 +475,6 @@
         ],
         "image_correction/qwen21_editor.py": [
           "len(args) > 6"
-        ],
-        "image_correction/reviewed_placement.py": [
-          "len(digits) > 8"
         ],
         "image_correction/test_ui/app.py": [
           "len(raw) <= 4"
@@ -647,14 +630,7 @@
           "EMBEDDINGGEMMA2_MAX_LENGTH_TOKENS=8192"
         ],
         "image_correction/flux2_editor.py": [
-          "FLUX2_KLEIN_MAX_REFERENCE_IMAGES=4",
-          "FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS=512"
-        ],
-        "image_correction/flux_prompt_contract.py": [
-          "FLUX_QUALIFIED_PROJECT_CEILING_TOKENS=512"
-        ],
-        "image_correction/flux_prompt_tokens.py": [
-          "FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS=512"
+          "FLUX2_KLEIN_MAX_REFERENCE_IMAGES=4"
         ],
         "image_correction/gemini_editor.py": [
           "GEMINI_FLASH_LITE_MAX_INPUT_IMAGES=14"
@@ -663,11 +639,9 @@
           "GEMINI_INLINE_REQUEST_BYTE_LIMIT=20000000"
         ],
         "image_correction/generation_prompt_budget.py": [
-          "FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS=512",
           "_QWEN_ROPE_POSITIONS=8192"
         ],
         "image_correction/generation_registry.py": [
-          "FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS=512",
           "GEMINI_DOCUMENTED_DEFAULT_IMAGE_TOKENS=1120"
         ],
         "image_correction/images_edit_qualification.py": [
@@ -746,8 +720,7 @@
           "MAX_PROJECTION_CHARACTERS=8192"
         ],
         "image_correction/config.py": [
-          "KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS=4096",
-          "SEMANTIC_TERM_MAX_CHARS=48"
+          "KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS=4096"
         ],
         "image_correction/correction_pipeline.py": [
           "MAX_PIPELINE_REASONS=128"
@@ -826,10 +799,8 @@
           "MAX_REQUIREMENT_CHARACTERS=512"
         ],
         "image_correction/sam_count_route.py": [
-          "CONCEPT_MAX_CHARACTERS=64",
           "SAM_COUNT_QUERY_MAX=127",
-          "_SAM_REQUEST_QUERY_MAX=64",
-          "CONCEPT_MAX_TOKENS=5"
+          "_SAM_REQUEST_QUERY_MAX=64"
         ],
         "image_correction/service_boundary.py": [
           "MIN_INBOUND_KEY_CHARACTERS=32"
@@ -927,14 +898,8 @@
         "image_correction/licence_provenance.py": [
           "_MAX_SUMMARY_DEPTH=4"
         ],
-        "image_correction/ocr_worker_wire.py": [
-          "MAX_DEPTH=16"
-        ],
         "image_correction/prompt_segments.py": [
           "MAX_SEGMENT_JSON_DEPTH=256"
-        ],
-        "image_correction/reviewed_ledger.py": [
-          "_JSON_MAX_DEPTH=256"
         ],
         "image_correction/round_agreement.py": [
           "MAX_RECORD_DEPTH=64"
@@ -951,9 +916,6 @@
       "class": "protocol-bound",
       "reason": "unit-constant",
       "sites": {
-        "image_correction/config.py": [
-          "GIB_BYTES=1073741824"
-        ],
         "image_correction/resource_envelope.py": [
           "MIB_BYTES=1048576"
         ],
@@ -982,8 +944,7 @@
           "COUNT_VALUE_MAX=999"
         ],
         "image_correction/deterministic_composite.py": [
-          "MAX_PNG_COMPRESS_LEVEL=9",
-          "MIN_ROUTE_RESOLUTION=64"
+          "MAX_PNG_COMPRESS_LEVEL=9"
         ],
         "image_correction/editor_process.py": [
           "FIRST_INHERITABLE_DESCRIPTOR=3"
@@ -1008,9 +969,6 @@
         ],
         "image_correction/ocr_text.py": [
           "SPOTTING_SCALE=1000"
-        ],
-        "image_correction/reviewed_ledger.py": [
-          "_XML_MAX_REFERENCE_DIGITS=16"
         ],
         "image_correction/reviewed_placement.py": [
           "PLACEMENT_COORDINATE_SCALE=1000"
@@ -1064,10 +1022,6 @@
         ],
         "image_correction/knowledge_curator_pin.py": [
           "SCRYPT_MIN_N=16384"
-        ],
-        "image_correction/openai_images_editor.py": [
-          "self.ram_budget_bytes < 4 << 30",
-          "self.vram_budget_bytes < 1 << 30"
         ]
       }
     },
@@ -1090,9 +1044,6 @@
         "image_correction/automatic_review.py": [
           "_MAX_CLARIFICATION_BYTES=32768",
           "_MAX_REPORT_BYTES=1048576|4194304|8388608"
-        ],
-        "image_correction/b3_cluster_smoke.py": [
-          "MAX_RESPONSE_BYTES=16777216"
         ],
         "image_correction/claude_capabilities.py": [
           "MAX_SNAPSHOT_BYTES=262144"
@@ -1125,7 +1076,6 @@
           "_DELIVERABLE_MAX_BYTES=65536"
         ],
         "image_correction/count_qualification.py": [
-          "MAX_REPORT_BYTES=4194304|67108864",
           "MAX_ROUTE_BYTES=262144"
         ],
         "image_correction/deliverable_label.py": [
@@ -1156,9 +1106,6 @@
         "image_correction/editor_smoke.py": [
           "_MAX_REPORT_BYTES=1048576|4194304|8388608"
         ],
-        "image_correction/embedding_families.py": [
-          "MAX_EMBEDDING_IMAGE_BYTES=268435456"
-        ],
         "image_correction/evaluation_cases.py": [
           "MAX_LIVE_IMAGE_BYTES=16777216",
           "MAX_MANIFEST_BYTES=1048576|4194304|8388608"
@@ -1171,9 +1118,6 @@
         ],
         "image_correction/flux2_operations.py": [
           "len(data) > 1 << 20"
-        ],
-        "image_correction/flux2_private_http.py": [
-          "MAX_REPORT_BYTES=4194304|67108864"
         ],
         "image_correction/flux2_reference_smoke.py": [
           "launch_path.stat().st_size > 4 << 20"
@@ -1189,9 +1133,6 @@
         ],
         "image_correction/flux_prompt_tokens.py": [
           "_MAX_TOKENIZER_FILE_BYTES=67108864"
-        ],
-        "image_correction/followup_edit_plan.py": [
-          "MAX_IMAGE_BYTES=67108864"
         ],
         "image_correction/gemini_multimodal_protocol_probe.py": [
           "_MAX_INLINE_IMAGE_BYTES=10485760"
@@ -1231,7 +1172,6 @@
           "MAX_EXIF_BYTES=262144"
         ],
         "image_correction/images_edit_qualification.py": [
-          "MAX_REPORT_BYTES=4194304|67108864",
           "MAX_SERVICE_INFO_BYTES=4194304",
           "_MAX_ERROR_BODY_BYTES=65536"
         ],
@@ -1316,9 +1256,6 @@
         "image_correction/sam3_contracts.py": [
           "MAX_MASK_BYTES=33554432"
         ],
-        "image_correction/sam_count_dump.py": [
-          "MAX_REPORT_BYTES=4194304|67108864"
-        ],
         "image_correction/sdk_dispatch.py": [
           "PROBE_BODY_MAX_BYTES=65536"
         ],
@@ -1389,9 +1326,6 @@
           "MAX_GENERATED_SIDE=8192",
           "MAX_PARTS=16"
         ],
-        "image_correction/config.py": [
-          "SEMANTIC_MAX_SYNONYM_MEMBERS=8"
-        ],
         "image_correction/correction_jobs.py": [
           "MAX_UNMET_REQUIREMENTS=256"
         ],
@@ -1414,9 +1348,6 @@
         ],
         "image_correction/editor_service.py": [
           "MAX_REFERENCES=64"
-        ],
-        "image_correction/embedding_families.py": [
-          "MAX_EMBEDDING_IMAGE_PIXELS=67108864"
         ],
         "image_correction/flux2_reference_smoke.py": [
           "_MAX_PROBE_SIDE=512"
@@ -1563,9 +1494,6 @@
       "class": "protocol-bound",
       "reason": "bounded-math",
       "sites": {
-        "image_correction/add_counts.py": [
-          "value < 10"
-        ],
         "image_correction/count_removal.py": [
           "PLACEMENT_COORDINATE_SCALE=1000"
         ],
@@ -1854,8 +1782,7 @@
         "image_correction/requirement_ledger.py": [
           "max(0, len(entries) - DETAIL_MAX_ISSUES)",
           "max(0, len(items) - DETAIL_MAX_ITEMS)",
-          "max(0, len(runs) - DETAIL_MAX_UNCOVERED)",
-          "max(1, excerpt_units(raw[start:end]))"
+          "max(0, len(runs) - DETAIL_MAX_UNCOVERED)"
         ],
         "image_correction/requirement_runtime.py": [
           "max(1, planner_settings.local_attempts)",
@@ -1976,7 +1903,6 @@
           "max(0.0, min(a[3], b[3]) - max(a[1], b[1]))"
         ],
         "scripts/r3_e2e/collect_references.py": [
-          "max(0, hit - EVIDENCE_TEXT // 2)",
           "max(0.0, earliest - self.clock())",
           "max(0.0, parsed.timestamp() - now)",
           "max(1, round(original_height * width / original_width))"
@@ -2029,9 +1955,6 @@
           "MAX_BACKOFF_EXPONENT=1023",
           "ord(ch) <= 32"
         ],
-        "scripts/r3_e2e/generate_count_sets.py": [
-          "MAX_SEED=2147483647|9223372036854775807"
-        ],
         "scripts/r3_e2e/generate_label_page.py": [
           "MAX_SAFE_SEED=9007199254740991"
         ],
@@ -2058,7 +1981,6 @@
         ],
         "image_correction/followup_edit_plan.py": [
           "MAX_PLAN_BYTES=1048576|4194304",
-          "MAX_PROMPT_CHARACTERS=2000|65536",
           "MAX_RECORD_BYTES=1048576|4194304|16777216"
         ],
         "image_correction/generation_jobs.py": [
@@ -2078,9 +2000,6 @@
         ],
         "image_correction/knowledge_production.py": [
           "_INDEX_DOCUMENT_PROTOCOL_LIMIT=10000"
-        ],
-        "image_correction/language_fields.py": [
-          "max(position - 1, 0)"
         ],
         "image_correction/local_filesystem.py": [
           "_WINDOWS_MAX_PATH=260"
@@ -2114,17 +2033,8 @@
         "scripts/r3_e2e/collect_references.py": [
           "300 <= status < 400",
           "500 <= status <= 599",
-          "EVIDENCE_TEXT=300",
-          "MAX_DECODE_ROUNDS=4",
           "OPENVERSE_ANONYMOUS_MAX_DEPTH=240",
-          "PERMISSION_BYTES=4000",
-          "TEMPLATE_BYTES=16000",
-          "TEMPLATE_DEPTH=24",
-          "len(value) <= 200",
           "len(value) > 128"
-        ],
-        "scripts/r3_e2e/generate_count_sets.py": [
-          "COUNT_VALUE_MAX=999"
         ],
         "scripts/r3_e2e/judging_report.py": [
           "MAX_INPUT_BYTES=8000000|16777216"
@@ -2143,10 +2053,8 @@
           "MAX_ROWS=200000"
         ],
         "scripts/r3_e2e/run_generation_e2e.py": [
-          "MAX_CASES=100",
           "MAX_IDEMPOTENCY_KEY_CHARACTERS=128",
           "MAX_PLAN_BYTES=1048576|4194304",
-          "MAX_PROMPT_CHARACTERS=2000|65536",
           "MAX_SOURCE_BYTES=67108864|134217728",
           "MAX_SOURCE_PATH_CHARACTERS=4096",
           "len(value) > 128"
@@ -2228,9 +2136,6 @@
         ],
         "image_correction/sam3_worker_protocol.py": [
           "min(size - len(data), 1024 * 1024)"
-        ],
-        "scripts/r3_e2e/collect_references.py": [
-          "CHUNK_BYTES=65536"
         ]
       }
     },
@@ -2293,15 +2198,6 @@
           "abs(d) < 1e-30",
           "abs(d) < 1e-30",
           "abs(d) < 1e-30"
-        ]
-      }
-    },
-    {
-      "class": "artifact-bound",
-      "reason": "registered-fixture",
-      "sites": {
-        "scripts/removal_flag_probe.py": [
-          "MIN_CASES=30"
         ]
       }
     }
