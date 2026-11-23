@@ -369,6 +369,8 @@ def _guarded(node: ast.AST, timeout_objects: frozenset[str] = frozenset()) -> bo
             return True
     if isinstance(node, ast.Name) and node.id in timeout_objects:
         return True
+    if isinstance(node, ast.IfExp):
+        return _guarded(node.body, timeout_objects) and _guarded(node.orelse, timeout_objects)
     return _constant_expression(node) or isinstance(node, ast.Lambda)
 
 
@@ -380,6 +382,41 @@ def _timeout_objects(tree: ast.AST) -> frozenset[str]:
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             names.update(t.id for t in targets if isinstance(t, ast.Name))
     return frozenset(names)
+
+
+def _preceding_assignment(
+    call: ast.Call, name: str, parents: dict[ast.AST, ast.AST]
+) -> ast.expr | None:
+    """Find a direct assignment immediately before the statement that evaluates the call."""
+    statement: ast.AST = call
+    while not isinstance(statement, ast.stmt):
+        if isinstance(
+            statement, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+        ):
+            return None
+        statement = parents[statement]
+    if not isinstance(
+        statement, (ast.Expr, ast.Assign, ast.AnnAssign, ast.Return, ast.With, ast.AsyncWith)
+    ):
+        return None
+    if any(
+        isinstance(node, ast.Name)
+        and node.id == name
+        and isinstance(node.ctx, (ast.Store, ast.Del))
+        for node in ast.walk(statement)
+    ):
+        return None
+    for _, block in ast.iter_fields(parents[statement]):
+        if isinstance(block, list) and statement in block:
+            position = block.index(statement)
+            if position:
+                previous = block[position - 1]
+                if isinstance(previous, ast.Assign) and len(previous.targets) == 1:
+                    target = previous.targets[0]
+                    if isinstance(target, ast.Name) and target.id == name:
+                        return previous.value
+            break
+    return None
 
 
 # name -> receiver pattern that makes the ``timeout=`` keyword of that call a platform sink.
@@ -439,23 +476,57 @@ def _sink_durations(call: ast.Call) -> list[ast.AST]:
     return found
 
 
+def _unbounded_durations(tree: ast.Module) -> list[tuple[int, str]]:
+    timeout_objects = _timeout_objects(tree)
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    unbounded = []
+    for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
+        for duration in _sink_durations(call):
+            if _guarded(duration, timeout_objects):
+                continue
+            if isinstance(duration, ast.Name):
+                value = _preceding_assignment(call, duration.id, parents)
+                if value is not None and _guarded(value):
+                    continue
+            unbounded.append((call.lineno, ast.unparse(duration)))
+    return unbounded
+
+
 def test_every_platform_limited_sink_receives_a_bounded_duration() -> None:
     unbounded: list[str] = []
     for path in sorted(_SRC.rglob("*.py")):
         if path.name in _LEDGER_EXEMPT_MODULES or path.name == "wait_limits.py":
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        timeout_objects = _timeout_objects(tree)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                for duration in _sink_durations(node):
-                    if not _guarded(duration, timeout_objects):
-                        unbounded.append(f"{path.name}:{node.lineno}: {ast.unparse(duration)}")
+        unbounded.extend(
+            f"{path.name}:{lineno}: {duration}" for lineno, duration in _unbounded_durations(tree)
+        )
     assert unbounded == []
 
 
 def test_the_ledger_detects_an_unwrapped_sink() -> None:
     tree = ast.parse("import threading\nthreading.Event().wait(settings.request_timeout_seconds)\n")
-    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
-    flagged = [d for c in calls for d in _sink_durations(c) if not _guarded(d)]
-    assert [ast.unparse(d) for d in flagged] == ["settings.request_timeout_seconds"]
+    assert _unbounded_durations(tree) == [(2, "settings.request_timeout_seconds")]
+
+
+@pytest.mark.parametrize(
+    ("setup", "context", "flagged"),
+    [
+        ("timeout = 0 if no_wait else bounded_wait(seconds)", "timeout", False),
+        ("timeout = seconds if no_wait else bounded_wait(seconds)", "timeout", True),
+        ("timeout = 0 if no_wait else seconds", "timeout", True),
+        ("timeout = bounded_wait(seconds)\n  timeout = seconds", "timeout", True),
+        ("if no_wait:\n   timeout = 0", "timeout", True),
+        ("timeout = 0", "(timeout := seconds)", True),
+    ],
+)
+def test_the_ledger_checks_both_paths_to_a_local_timeout(
+    setup: str, context: str, flagged: bool
+) -> None:
+    tree = ast.parse(
+        f"def transaction():\n try:\n  {setup}\n"
+        f"  with closing(driver.connect(path, timeout={context})):\n   pass\n"
+        " except OSError:\n  pass\n"
+    )
+    expected = [context] if flagged else []
+    assert [duration for _, duration in _unbounded_durations(tree)] == expected

@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import io
+import json
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,6 +31,15 @@ USD_CALL = ClaudeUsdCall("claude-haiku-5-5", 1_000, 4_096, False)
 # The tests' injected clock (Clock in test_claude_escalation) lives in this month.
 FIXED_CLOCK_MONTH = "2033-05"
 TEST_CREDIT_USD = 1_000_000.0
+
+
+def legacy_budget_sha(raw: dict[str, Any]) -> str:
+    """Hash the decision-649 legacy budget independently of the ledger implementation."""
+    budget = {
+        key: raw[key]
+        for key in ("max_successful_calls", "max_api_errors", "role_limits", "reader_window")
+    }
+    return hashlib.sha256(json.dumps(budget, sort_keys=True).encode()).hexdigest()
 
 
 def unrestricted_usd(raw: dict[str, Any]) -> dict[str, Any]:

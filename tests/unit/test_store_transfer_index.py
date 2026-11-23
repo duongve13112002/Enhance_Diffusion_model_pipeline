@@ -70,11 +70,10 @@ def test_migrated_649_reader_can_use_store_stamped_before_cutover(project_root, 
         configured_store_transfer_reader,
     )
     from tests.support.store_transfer import LabelledStoreReader
-    from tests.unit.claude_fixtures import paths, reserve_evaluation
+    from tests.unit.claude_fixtures import legacy_budget_sha, paths, reserve_evaluation
     from tests.unit.test_claude_window_escalation import (
         ESCALATION_LIMITS,
         SOURCE,
-        legacy_budget_sha,
     )
     from tests.unit.test_demo_overlay_655 import _composed
 
