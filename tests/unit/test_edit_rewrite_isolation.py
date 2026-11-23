@@ -92,8 +92,10 @@ def test_post_edit_label_reads_plan_ledger_ignoring_rewrite(module: str) -> None
 # candidate ledger is built inside the check and dropped; only digests and the pairs are bound.
 MODEL_CHECK_NEEDLES = ("model_check", "candidate_ledger", "merged_vlm_equivalence")
 MODEL_CHECK_READERS = {
+    "claude_merged_escalation.py": "planning text-stage IDs for ledger call identity",
     "config.py": "documents the option in the settings docstring",
     "correction_gate.py": "binds the admitted record into the bundle and checks its pairs",
+    "gemini_merged_primary.py": "planning text-stage IDs for ledger call identity",
     "merged_vlm_edit.py": "the planner: admission and the bound record",
     "merged_vlm_equivalence.py": "the contract itself",
     "merged_vlm_generation.py": "passes the configured check to the planner",

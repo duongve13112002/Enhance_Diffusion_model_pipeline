@@ -434,13 +434,18 @@ def test_an_unlimited_concept_limit_needs_an_unlimited_budget() -> None:
     refused(sam_gemini_raw(cap=None), "cannot hold the per-job limit")
 
 
+def _arm_concept_with_sdk_retry(raw: dict[str, Any]) -> dict[str, Any]:
+    raw = with_path(raw, "claude.escalation.budget.max_calls_per_job", 8)
+    return with_path(raw, "claude.sdk_max_retries", 1)
+
+
 @pytest.mark.parametrize(
     ("mutate", "message"),
     [
         (lambda r: with_path(r, "claude.escalation.primary_vlm_arm.granted_roles",
                              ["merged_vlm_primary", "verification_primary",
                               "concept_select_primary"]), "granting sam_concept"),
-        (lambda r: with_path(r, "claude.sdk_max_retries", 1), "sdk_max_retries must be 0"),
+        (_arm_concept_with_sdk_retry, "sdk_max_retries must be 0"),
         (lambda r: with_path(r, f"{SAM}.concept_max_calls_per_job", 7),
          "cannot hold count_verification.sam.concept_max_calls_per_job"),
         (lambda r: with_path(r, f"{SAM}.concept_provider_id", "Claude"), "concept_provider_id"),

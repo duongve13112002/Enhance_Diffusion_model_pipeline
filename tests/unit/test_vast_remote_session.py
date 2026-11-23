@@ -2174,21 +2174,19 @@ def test_cli_render_profile_writes_the_tunnel_profile_inside_the_root(
     assert vs.main(["render-profile", "--project-root", str(lab.root), "--evidence-path", "x"]) == 2
 
 
-def test_the_rendered_profile_is_accepted_by_the_runtime_settings_loader() -> None:
-    import uuid
-
+def test_the_rendered_profile_is_accepted_by_the_runtime_settings_loader(
+    project_tmp: Path,
+) -> None:
     from image_correction.config import load_runtime_settings
 
     profile = vr.load_remote_profile(ROOT, "configs/vast/l40s-remote.json")
     base = (ROOT / profile.local_profile.base_config).read_text(encoding="utf-8")
     vision = (ROOT / profile.local_profile.vision_config).read_text(encoding="utf-8")
     text = vr.render_local_profile(profile, base, vision)
-    scratch = ROOT / "configs" / "evaluation" / f"vast-test-{uuid.uuid4().hex[:8]}.yaml"
+    scratch = project_tmp / "configs" / "evaluation" / "vast-local.yaml"
+    scratch.parent.mkdir(parents=True)
     scratch.write_text(text, encoding="utf-8", newline="\n")
-    try:
-        resolved = load_runtime_settings(scratch, ROOT)
-    finally:
-        scratch.unlink(missing_ok=True)
+    resolved = load_runtime_settings(scratch, project_tmp)
     assert resolved.settings.vision.base_url == "http://127.0.0.1:18080/v1"
 
 

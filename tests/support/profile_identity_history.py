@@ -83,7 +83,8 @@ def pre_672_676_arm_overlay_bytes(data: bytes) -> bytes:
         (
             b"  candidate_check: structured_then_vlm\n"
             b"  edit_check_timeout_seconds: 15.0\n"
-            b"  # Evidence size of a refused equivalence reply (decisions 449, 452).\n",
+            b"  # Evidence size of a refused equivalence reply (decisions 449, 452).\n"
+            b"  # Measurement value, decision 452; choose the cap from observed lengths.\n",
             b"  candidate_check: structured_only\n"
             b"  # Evidence size of a refused equivalence reply (decisions 449, 452); inert "
             b"while candidate_check\n"

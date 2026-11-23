@@ -37,6 +37,7 @@ merged_vlm:
   candidate_check: structured_then_vlm
   edit_check_timeout_seconds: 15.0
   # Evidence size of a refused equivalence reply (decisions 449, 452).
+  # Measurement value, decision 452; choose the cap from observed lengths.
   reply_excerpt_bytes: 16384
 claude:
   enabled: true
