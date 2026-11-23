@@ -1230,22 +1230,29 @@ def _merged_claude_route(
             claude.escalation.primary_vlm_arm,
             ArmLimits.of(claude),
         )
-        edit_verifier, generation_verifier = settings.merged_claude_verifier_calls()
         merged = settings.merged_vlm
         arm = claude.escalation.primary_vlm_arm
-        if merged is not None and merged.candidate_check == "structured_then_vlm":
+        ceiling = arm.max_window_calls
+        if (
+            ceiling is not None
+            and merged is not None
+            and merged.candidate_check == "structured_then_vlm"
+        ):
             plan_calls = 1 + (arm.repair_attempts or 0)
-            required = sum(
-                plan_calls + (2 + edit_verifier if mode == "edit" else 1 + generation_verifier)
-                for mode, _ in manifest.jobs
-            )
-            if arm.max_window_calls is not None and required > arm.max_window_calls:
+            required = 0
+            for mode, _ in manifest.jobs:
+                followup, _ = settings.merged_claude_check_followups(mode)
+                if followup is None:
+                    raise ValueError(
+                        "the Haiku job manifest exceeds the rewrite-check window capacity"
+                    )
+                required += plan_calls + (2 if mode == "edit" else 1) + followup
+            if required > ceiling:
                 raise ValueError("the Haiku job manifest exceeds the rewrite-check window capacity")
         return ClaudeMergedPrimary(
             controller,
             manifest,
-            edit_verifier_calls=edit_verifier,
-            generation_verifier_calls=generation_verifier,
+            check_followups=settings.merged_claude_check_followups,
         )
     return ClaudeMergedEscalation(controller)
 

@@ -390,3 +390,67 @@ Literal rebinding used the prior scanner key set and inspection of the resume de
 - **What was already done** — Independent inventory matched 96 keys with zero added, removed or hash-delta lines. The 25-entry targeted run finished with 1,238 passed, 0 failed, 0 skipped and one warning. Both commands exited 0. Six mutant kills were confirmed at their expected assertions. See the Configuration audit and Completion report for evidence and unrun cases.
 - **What the next agent must do** — PM to arrange authorized cleanup of the two owned scratch paths and review the build for integration, including the deferred design and prompt documentation.
 - **What must not be repeated** — Reuse the baseline, static and follow-up results on these bytes. Keep limiter-backed commands in the foreground until exit. Git-backed sweeps and live runs remain outside this verification scope.
+
+## Fix round (Sonnet F-A, F-B)
+
+### Configuration impact
+
+R-261, approved plan delta. The invariant is to admit a rewrite check only when its projected calls and enabled downstream Claude work fit every applicable budget. The shared projection feeds the load validator, pinned manifest forecast and runtime preview. Existing dev, generation and Haiku overlays already declare the affected values. This changes call headroom only. Model identity, endpoints, paths, hardware, workers, geometry, model parameters, deadlines and lifecycle require no configuration changes.
+
+### Research required before code
+
+Trace the charge and maximum demand of each producer using the repository contracts and implementation. This fix uses no new vendor API.
+
+### Research evidence
+
+| Question | Source on the reviewed build | Read raw or summary | Finding | Class |
+|---|---|---|---|---|
+| Which budgets does a call debit? | `claude_escalation.py:207-214`, `claude_settings.py:139-171`, `claude_call_ledger.py:1172-1207` | raw | The primary trigger debits the arm window. Every escalation call shares paid attempts per job/day and USD. The plain count role has its own trigger and shares the latter budgets only. | source-verified |
+| Verification demand | `config.py:13459-13468`, `generation_pipeline.py:4293-4311` | raw | One edit verification when granted, or generation `n.default` at load/forecast and the actual candidate count at preview, plus enabled count-reseed candidates within the candidate-index limit. | source-verified |
+| Reference and concept demand | `config.py:8859-8864,11720-11765`, `generation_reference_verification.py:920-924,968-1008` | raw | Generation retrieval in auto mode reserves the Claude reference and route-A configured job caps. Uncapped references still have a finite roster and refill bound. Uncapped route A still has a finite keyword bound. | source-verified |
+| Count and sibling arm roles | `config.py:7818-7827,7967-8028,11926-11998,13314-13357`, `claude_count_route.py:305-332`, `count_source_counter.py:981-982` | raw | Runtime count uses the configured paid-attempt cap under attest. SAM's Claude concept cap charges the arm. A Claude model-memory confirmer uses its share of the configured cell cap, bounded by configured keyword and candidate counts. Off roles contribute zero. | source-verified |
+
+### Steps
+
+- Trace Claude booking labels and distinguish physical arm-window calls from shared paid attempts. Preserve explicit null semantics and avoid allocating per configured call in the preview.
+- Reuse one projection across admission, manifest and validation. Add one-short and exact-fit regressions with labelled doubles, then run the focused checks and two mutants.
+- Source sweep found that generation concept selection and reference verification can book before enhancement (`generation_pipeline.py:3659,3722,4501-4550,4633`). At preview, subtract those calls already charged to the same job from each role's projected demand. Load and manifest still use full demand.
+
+### Class sweep
+
+| Surface | Finding |
+|---|---|
+| Check admission | `merged_vlm_service.py:873,924` dispatches both cloud routes. Edit enters from `correction_gate.py:908` through `merged_vlm_edit.py:522`. Generation enters from `generation_pipeline_runtime.py:1338` through `merged_vlm_generation.py:186` and passes requested candidate count. |
+| Claude preview | `claude_merged_escalation.py:93-119` is the sole caller of `claude_call_ledger.py:1176`. The fallback retains its zero-follow-up projection. Both routes still use transactional admission on each send. |
+| Claude load and manifest | `config.py:12151-12177` and `requirement_runtime.py:1228-1255` use the same projection as the preview. `config.py:13550` still checks the separate minimum generation-verifier prerequisite. |
+| Gemini sibling | `config.py:11647-11708,15554`, `requirement_runtime.py:1292`, `gemini_merged_primary.py:142-146`, `gemini_vlm_provider.py:496-538` and `gemini_vlm_ledger.py:635-755` retain their existing stage and manifest projection. |
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Preview and startup headroom | `ClaudeEscalationBudget.max_calls_per_job/max_calls_per_day/max_calls_per_key_per_day`, `ClaudePrimaryVlmArm.max_window_calls/repair_attempts`, `ClaudeSettings.sdk_max_retries` | CallLimit fields and compound job, day, arm and manifest comparisons. Ledger prices against existing USD settings. | Primary Haiku arm overlay | `test_primary_arm_job_cap_includes_the_two_edit_check_calls`, `test_primary_arm_load_budget_includes_enabled_followup`, `test_claude_primary_check_leaves_room_for_followups` and `test_primary_arm_manifest_includes_reference_followups`. | configurable |
+| Arm verifier | `verification.provider_id`, `claude.escalation.primary_vlm_arm.granted_roles`, `generation_pipeline.n.default` | Existing provider/grant validators. One edit verdict per edit and one verdict per initial generation candidate. Preview uses the request's candidate count where present. | Primary arm and primary verifier overlays | Edit-verifier short/exact controls in `test_claude_primary_check_leaves_room_for_followups`. Generation fixture with actual candidate count is outside the focused run. | configurable; protocol-bound for one verdict per candidate |
+| Reseed verification | `generation_pipeline.count_reseed.enabled/max_rounds/candidates_per_round` and request `n` | Existing reseed validators and the candidate-index limit. Active Claude verifier adds bounded candidate demand. | R3 8 GB generation example | Separate reseed combination `not_run` in the focused selection. | configurable; protocol-bound for the candidate-index limit |
+| Reference verification | `generation_pipeline.enabled/retrieval.mode`, `reference_verification.mode/provider_id/max_calls_per_job/max_refills_per_concept/max_references_per_call`, `retrieval.total_reference_limit/max_keywords` | Provider, role, explicit cap and roster/refill bounds. The same job's charged role calls reduce the capacity projection by up to its bound. | Dev and reference verification overlays | `test_primary_arm_load_budget_includes_enabled_followup`, `test_uncapped_reference_followups_use_the_roster_and_refill_bounds`, `test_primary_arm_manifest_includes_reference_followups` and reference short/exact/booked controls. | configurable; protocol-bound for rounded chunk counts |
+| Route A concept selection | `generation_pipeline.retrieval.concept_selection.provider_id/max_calls_per_job`, `retrieval.max_keywords` | Provider and role match the configured arm. Explicit nullable cap, with the keyword bound for null. Already charged same-job calls reduce its projection. | Route A generation overlay | `test_primary_arm_load_budget_includes_enabled_followup` and concept short/exact/booked controls. | configurable |
+| Count | `count_verification.use/route/relative_count/claude.max_calls_per_job` | Qualified path and enabled role; shared cap in paid attempts. Whole retry bundles enter the count projection. | Dev count block and labelled Claude config fixture | `test_primary_arm_load_budget_includes_enabled_followup` and count short/exact controls, including an exact arm fit with separate count room. | configurable |
+| SAM concept translation | `count_verification.sam.concept_provider_id/concept_max_calls_per_job` | Validated role and provider. The arm adapter admits edit registrations; named SAM grants are excluded beside the arm. | Dev count block | Separate SAM arm combination `not_run` in the focused selection. | configurable |
+| Model-memory confirmation | `generation_pipeline.model_memory_pass.mode/confirmers/max_calls_per_job`, generation candidate and keyword bounds | Validated confirmer identities. Claude gets its share of the whole pass cap, bounded by the number of candidate/keyword cells. | Model-memory pass example | Separate model-memory arm combination `not_run` in the focused selection. | configurable |
+| Fixed math and outcomes | Check stages, zero demand for off roles, one initial plan, two edit check calls, one generation check call, existing refusal labels and job modes | Existing wire cardinalities. Batch repetitions scale a finite priced estimate without allocating one entry per call. | All affected profiles | Claude short/exact and manifest controls in both focused files. | protocol-bound |
+
+### Completion report
+
+- **Work completed** — `config.py` projects enabled Claude follow-ups from the existing profile. `requirement_runtime.py` applies that projection to the pinned job manifest. `claude_merged_primary.py`, `claude_merged_escalation.py` and `claude_call_ledger.py` apply it to runtime capacity. The separate count route consumes shared paid headroom and the primary roles consume both balances. The two focused files cover the zero-send and exact-fit cases, prior bookings, load refusal and manifest refusal.
+- **Result and evidence** — `& .tmp/cc672fix/run.ps1 -Mode verify` exited 0. The final focused invocation used canonical Python 3.12.10, the canonical `test_slot.py`, the worktree import origin, `-n 2 -p no:cacheprovider -o pythonpath=<worktree>/src` and scratch basetemp/JUnit/log paths. It selected only `test_cloud_candidate_check.py` and `test_claude_arm_config.py`, excluding two Git-backed nodes. Unit/mock-contract result was **126 passed in 164.44s**, zero failures, errors and skips. Three earlier focused attempts ended with 99/19, 110/12 and 123/2 pass/fail counts while correcting synthetic profile and manifest fixtures. The final invocation used the corrected fixtures.
+- **Static** — Scoped mypy from `-Mode static` reported `Success: no issues found in 5 source files` and the unused `surya.*` override note. Final `-Mode lint` reported Ruff `All checks passed!`, formatter `7 files already formatted`, and `ruff=0 format=0 flake8=0`.
+- **Mutants** — Both scratch mutants used the same limiter and one node each. `always-fits` failed at `test_cloud_candidate_check.py:328` with `DID NOT RAISE MergedEscalationError`, proving the short edit-verifier case depended on the preview. `without-followups` failed at `test_claude_arm_config.py:836` with `DID NOT RAISE ValueError`, proving that the 9-call manifest refusal depended on the reference demand. Each JUnit recorded one failure, zero errors and zero skips.
+- **Important decisions** — Count's `primary_count_route` spends the shared paid limits. Concept selection and reference verification may run before prompt enhancement, so their prior charges reduce the outstanding estimate. The finite manifest still budgets the full profile demand. No profile keys or artifact pins changed.
+- **Remaining evidence** — The PM's broad merge selection, standalone config-key-effect/evidence-hash/json-depth/digest/importer suites, Git-backed nodes and the supplemental profile combinations identified in the audit are `not_run`. Provider, GPU, Linux, quality and latency runs are `not_run`. No provider calls were made. All owned commands exited and `.tmp/cc672fix` was removed after checking its three JUnit reports, reclaiming 208,616,319 bytes.
+
+### Handoff
+
+- **Current status** — REVIEWING. F-A and F-B changes are uncommitted.
+- **What was already done** — The final focused run passed 126 tests and killed both mutants at their intended assertions. Scoped mypy and all style checks passed.
+- **What the next agent must do** — Run the PM's broad merge selection and review the supplemental profile coverage called out in the audit.
+- **What must not be repeated** — Reuse the final focused results and mutant evidence for these bytes. The earlier fixture failures are superseded.

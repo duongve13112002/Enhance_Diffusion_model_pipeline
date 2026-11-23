@@ -9,7 +9,8 @@ text, credential or reply content is kept.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from functools import partial
 
 from image_correction.claude_call_ledger import ClaudeLedgerError
 from image_correction.claude_capabilities import ClaudeSetupError
@@ -45,6 +46,10 @@ _BUDGET_CODES = {
     PlannerEscalationFailureCode.ARM_WINDOW_EXHAUSTED: CLAUDE_ARM_WINDOW_EXHAUSTED,
 }
 
+ClaudeCheckFollowups = Callable[
+    [str, int | None, Callable[[ClaudeCallRole], int]], tuple[int | None, int | None]
+]
+
 
 class ClaudeMergedEscalation:
     """The merged VLM role's ``MergedEscalationRoute`` over the shared escalation controller.
@@ -63,15 +68,13 @@ class ClaudeMergedEscalation:
         self,
         controller: ClaudeEscalationController,
         *,
-        edit_verifier_calls: int = 0,
-        generation_verifier_calls: int = 0,
+        check_followups: ClaudeCheckFollowups | None = None,
     ) -> None:
         if not controller.allows(self._ROLE):
             raise ClaudeSetupError("Claude merged VLM escalation is not enabled by the profile")
         self._controller = controller
         self.descriptor = claude_planner_descriptor(controller.model_id)
-        self._edit_verifier_calls = edit_verifier_calls
-        self._generation_verifier_calls = generation_verifier_calls
+        self._check_followups = check_followups
 
     @property
     def per_request(self) -> bool:
@@ -88,23 +91,33 @@ class ClaudeMergedEscalation:
         await self._controller.record_local(job_id, self._ROLE, failed=failed)
 
     async def check_capacity(self, context: MergedCheckContext, calls: int) -> bool:
+        return await run_non_abandonable_thread(self._check_capacity, context, calls)
+
+    def _check_capacity(self, context: MergedCheckContext, calls: int) -> bool:
         assert context.escalation_job_id is not None
         controller = self._controller
         settings = controller.client.settings
         budget = settings.escalation.budget
-        followup = (
-            self._edit_verifier_calls if context.mode == "edit" else self._generation_verifier_calls
+        followup, count_attempts = (
+            (0, 0)
+            if self._check_followups is None
+            else self._check_followups(
+                context.mode,
+                context.generation_candidates,
+                partial(controller.ledger.escalation_role_calls, context.escalation_job_id),
+            )
         )
-        if context.mode == "generate" and followup and context.generation_candidates is not None:
-            followup = context.generation_candidates
+        if followup is None or count_attempts is None:
+            return False
         needed = calls + followup
         arm = controller.arm_admission() if self.primary else None
-        return await run_non_abandonable_thread(
-            controller.ledger.rewrite_check_fits,
+        return controller.ledger.rewrite_check_fits(
             budget,
             context.escalation_job_id,
             arm,
-            (controller.client.max_priced_call(),) * needed,
+            controller.client.max_priced_call(),
+            needed,
+            count_attempts=count_attempts,
         )
 
     async def complete_text(

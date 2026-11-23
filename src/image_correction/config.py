@@ -9,7 +9,7 @@ import math
 import os
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -56,6 +56,7 @@ from .claude_settings import (
     CLAUDE_PROVIDER_ID,
     CLAUDE_REFERENCE_VERIFY_ROLE,
     CLAUDE_SAM_CONCEPT_ROLE,
+    ClaudeCallRole,
     ClaudeSettings,
 )
 from .contracts import (
@@ -12148,23 +12149,30 @@ class RuntimeSettings(FrozenConfigModel):
                 )
             if self.merged_vlm.candidate_check == "structured_then_vlm":
                 arm = escalation.primary_vlm_arm
-                edit_verifier, generation_verifier = self.merged_claude_verifier_calls()
                 plan_calls = 1 + (arm.repair_attempts or 0)
-                # Protocol-bound: edit checks extract and judge. Generation only extracts.
-                needed = plan_calls + max(2 + edit_verifier, 1 + generation_verifier)
                 budget = escalation.budget
-                if not fits_within(needed, arm.max_window_calls) or any(
-                    not fits_within(needed * claude.attempts_per_call, cap)
-                    for cap in (
-                        budget.max_calls_per_job,
-                        budget.max_calls_per_day,
-                        budget.max_calls_per_key_per_day,
+                # Protocol-bound: edit checks extract and judge. Generation only extracts.
+                for mode, checks in (("edit", 2), ("generate", 1)):
+                    followup, count_attempts = self.merged_claude_check_followups(mode)
+                    needed = None if followup is None else plan_calls + checks + followup
+                    attempts = (
+                        None
+                        if needed is None or count_attempts is None
+                        else needed * claude.attempts_per_call
+                        + (count_attempts // claude.attempts_per_call) * claude.attempts_per_call
                     )
-                ):
-                    raise ValueError(
-                        "the primary Haiku VLM arm limits cannot hold planning, "
-                        "the rewrite check and verifier"
-                    )
+                    if not fits_within(needed, arm.max_window_calls) or any(
+                        not fits_within(attempts, cap)
+                        for cap in (
+                            budget.max_calls_per_job,
+                            budget.max_calls_per_day,
+                            budget.max_calls_per_key_per_day,
+                        )
+                    ):
+                        raise ValueError(
+                            "the primary Haiku VLM arm limits cannot hold planning, "
+                            "the rewrite check and configured follow-up calls"
+                        )
         gemini_paths = []
         if planner is not None:
             gemini_paths.append(planner.gemini_call_ledger_path)
@@ -13466,6 +13474,78 @@ class RuntimeSettings(FrozenConfigModel):
             return 0, pipeline.n.default
         arm = claude.escalation.primary_vlm_arm
         return int(arm.grants_explicitly("verification_primary")), 0
+
+    def merged_claude_check_followups(
+        self,
+        mode: str,
+        candidates: int | None = None,
+        booked: Callable[[ClaudeCallRole], int] | None = None,
+    ) -> tuple[int | None, int | None]:
+        """Return arm calls and additional paid count attempts. Null means unbounded."""
+        edit_verifier, generation_verifier = self.merged_claude_verifier_calls()
+        arm_calls = edit_verifier if mode == "edit" else generation_verifier
+        pipeline = self.generation_pipeline
+        if mode == "generate" and pipeline is not None and pipeline.enabled:
+            n = pipeline.n.default if candidates is None else candidates
+            if generation_verifier:
+                arm_calls = n
+                reseed = pipeline.count_reseed
+                if reseed is not None and reseed.enabled:
+                    arm_calls = min(
+                        n + reseed.max_rounds * reseed.candidates_per_round,
+                        MAX_CANDIDATES_PER_JOB,
+                    )
+            retrieval = pipeline.retrieval
+            if retrieval.mode == "auto":
+                reference = retrieval.reference_verification
+                if reference.mode == "on" and reference.provider_id == CLAUDE_PROVIDER_ID:
+                    group = reference.max_references_per_call
+                    cap = reference.max_calls_per_job
+                    demand = (
+                        (retrieval.total_reference_limit + group - 1) // group
+                        + reference.max_refills_per_concept
+                        * ((retrieval.max_keywords + group - 1) // group)
+                        if cap is None
+                        else cap
+                    )
+                    spent = 0 if booked is None else booked(CLAUDE_REFERENCE_VERIFY_ROLE)
+                    arm_calls += max(0, demand - spent)
+                selection = retrieval.concept_selection
+                if selection is not None and selection.provider_id == CLAUDE_PROVIDER_ID:
+                    cap = selection.max_calls_per_job
+                    demand = retrieval.max_keywords if cap is None else cap
+                    spent = 0 if booked is None else booked(CLAUDE_CONCEPT_SELECT_ROLE)
+                    arm_calls += max(0, demand - spent)
+            memory = pipeline.model_memory_pass
+            if memory.mode == "on":
+                confirmers = sum(
+                    item.provider_id == CLAUDE_PROVIDER_ID for item in memory.confirmers
+                )
+                cells = n * retrieval.max_keywords
+                if memory.max_calls_per_job is not None:
+                    cells = min(cells, memory.max_calls_per_job // len(memory.confirmers))
+                arm_calls += confirmers * cells
+
+        count = self.count_verification
+        if count is None or count.use != "attest":
+            return arm_calls, 0
+        counters = count.counters()
+        source = count.source_counter() if mode == "edit" else None
+        count_attempts: int | None = 0
+        if count.claude is not None and (
+            CLAUDE_PROVIDER_ID in counters or source == CLAUDE_PROVIDER_ID
+        ):
+            count_attempts = count.claude.max_calls_per_job
+        sam = count.sam
+        if (
+            sam is not None
+            and mode == "edit"
+            and sam.concept_provider_id == CLAUDE_PROVIDER_ID
+            and ("sam" in counters or source == "sam")
+        ):
+            cap = sam.concept_max_calls_per_job
+            return (None if cap is None else arm_calls + cap), count_attempts
+        return arm_calls, count_attempts
 
     def _validate_generation_claude_verifier(self) -> None:
         """R3-GEN-VERIFIER-SELECT: a ``claude`` generation verifier is the primary arm's call.

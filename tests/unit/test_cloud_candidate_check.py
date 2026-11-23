@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -10,6 +11,14 @@ from typing import Any
 
 import pytest
 
+from image_correction.claude_arm_manifest import ArmJobManifest
+from image_correction.claude_escalation import ClaudeEscalationController
+from image_correction.claude_merged_primary import ClaudeMergedPrimary
+from image_correction.claude_settings import (
+    CLAUDE_CONCEPT_SELECT_ROLE,
+    CLAUDE_REFERENCE_VERIFY_ROLE,
+)
+from image_correction.config import RuntimeSettings
 from image_correction.contracts import CorrectionPolicy
 from image_correction.gemini_merged_primary import (
     EDIT_PLANNER_CALL_PREFIX,
@@ -28,6 +37,7 @@ from image_correction.merged_vlm_service import (
 from image_correction.prompts import PromptFormat
 from image_correction.requirement_planner import PlannerBusyError, RequirementPlanningInvocation
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.unit.claude_fixtures import FakeClient, client, message
 from tests.unit.edit_model_check_support import ScriptedJudge, plan_for
 from tests.unit.gemini_edit_rig import EditRig, Responder, edit_digest, make_edit_rig, request_text
 from tests.unit.gemini_vlm_fixtures import MODEL
@@ -41,6 +51,8 @@ from tests.unit.merged_vlm_service_doubles import (
     natural,
     settings,
 )
+from tests.unit.test_claude_arm_config import primary_check_profile
+from tests.unit.test_claude_arm_ledger import reserve, settle
 from tests.unit.test_edit_model_check import PHO, extraction
 from tests.unit.test_gemini_edit_planner import png_image
 from tests.unit.test_gemini_vlm_provider import SCHEMA, response
@@ -64,7 +76,7 @@ def route_for(
 
 
 def cloud_service(
-    route: GeminiMergedPrimary,
+    route: ClaudeMergedPrimary | GeminiMergedPrimary,
     *,
     attesters: tuple[str, ...] = ("gemini",),
     independence: Any = "trust_all",
@@ -234,6 +246,92 @@ async def complete_one(session: Any, stage: str = CANDIDATE_STAGE) -> Any:
         response_schema=SCHEMA,
         stage=stage,
     )
+
+
+@pytest.mark.parametrize(
+    ("role", "mode", "budget", "needed"),
+    [
+        pytest.param("none", "edit", "job", 2, id="job"),
+        pytest.param("none", "edit", "window", 2, id="window"),
+        pytest.param("edit-verifier", "edit", "window", 3, id="edit-verifier"),
+        pytest.param("reference", "generate", "window", 3, id="reference"),
+        pytest.param("concept", "generate", "window", 3, id="concept"),
+        pytest.param("reference-booked", "generate", "window", 3, id="reference-booked"),
+        pytest.param("concept-booked", "generate", "window", 3, id="concept-booked"),
+        pytest.param("count", "edit", "job", 4, id="count"),
+        pytest.param("count", "edit", "window", 2, id="count-outside-arm"),
+    ],
+)
+@pytest.mark.parametrize("short", [1, 0], ids=["one-short", "exact-fit"])
+@pytest.mark.asyncio
+async def test_claude_primary_check_leaves_room_for_followups(
+    project_tmp: Path, role: str, mode: str, budget: str, needed: int, short: int
+) -> None:
+    profile = RuntimeSettings.model_validate(primary_check_profile(role.removesuffix("-booked")))
+    assert profile.claude is not None
+    fake = FakeClient(message())
+    transport, store, _ = client(project_tmp, configured=profile.claude, fake=fake)
+    controller = ClaudeEscalationController(transport, store, allow_cloud=True)
+    arm = controller.arm_admission()
+    digest = natural(PHO.original).sha256
+    route = ClaudeMergedPrimary(
+        controller,
+        ArmJobManifest(arm.authorizing_decision, "0" * 64, frozenset({(mode, digest)})),
+        check_followups=profile.merged_claude_check_followups,
+    )
+    service, local = cloud_service(route, attesters=("claude",))
+    context = MergedCheckContext(
+        route.descriptor, OWNER, JOB, mode, digest, True, "primary_vlm_route"
+    )
+    for index in range(10 - needed + short):
+        settle(
+            store,
+            reserve(
+                store,
+                index,
+                arm,
+                budget=profile.claude.escalation.budget,
+                job=JOB if budget == "job" else None,
+            ),
+            "succeeded",
+        )
+    if role.endswith("-booked"):
+        booked_role = (
+            CLAUDE_REFERENCE_VERIFY_ROLE
+            if role == "reference-booked"
+            else CLAUDE_CONCEPT_SELECT_ROLE
+        )
+        for index in range(2):
+            call_id = f"test-booked-followup-{index}"
+            slot = store.reserve_escalation(
+                call_id,
+                hashlib.sha256(call_id.encode()).hexdigest(),
+                booked_role,
+                JOB,
+                profile.claude.escalation.budget,
+                transport.max_priced_call(),
+                arm=arm,
+            )
+            settle(store, slot, "succeeded")
+
+    calls = 2 if mode == "edit" else 1
+
+    async def check() -> None:
+        async with service.candidate_session(
+            job_id=OWNER, context=context, timeout_seconds=30.0, calls=calls
+        ) as session:
+            await complete_one(session)
+            if calls == 2:
+                await complete_one(session, EQUIVALENCE_STAGE)
+
+    if short:
+        with pytest.raises(MergedEscalationError, match="candidate_check_budget_exhausted"):
+            await check()
+        assert fake.calls == []
+    else:
+        await check()
+        assert len(fake.calls) == calls
+    assert local.text_calls == []
 
 
 @pytest.mark.asyncio
