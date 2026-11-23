@@ -19,7 +19,11 @@ from tests.support.profile_identity_history import pre_candidate_check_profile_p
 from tests.support.qualification_migration import without_store_transfer_reader
 from tests.support.repin_638 import pre_638, repin_row
 from tests.unit.test_editor_process import FixtureProcess
-from tests.unit.test_vlm_provider_neutral import composition, historical_composition_payload
+from tests.unit.test_vlm_provider_neutral import (
+    composition,
+    historical_composition_payload,
+    restore_historical_h200_concept_retrieval,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 ROWS = json.loads(
@@ -45,7 +49,9 @@ def test_only_the_explicit_worker_cadence_changes_the_profile_pin(row: dict[str,
     assert (
         hashlib.sha256(_canonical_json(branch)).hexdigest() == _A1_IDENTITIES[table][key]["current"]
     )
-    historical = without_store_transfer_reader(retired_a1_payload(branch))
+    historical = restore_historical_h200_concept_retrieval(
+        key, without_store_transfer_reader(retired_a1_payload(branch))
+    )
     encoded = json.dumps(
         historical, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
     ).encode()

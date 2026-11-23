@@ -758,10 +758,11 @@ HISTORICAL_GATE_DIGESTS = (
     "60c2f47c38092e342b82d980ae0724e8715b36e41c1f550f0f93f3f1648e0dbd",
     "c620daec0630132d445257fec824bd2001ac559d68182a9488ce11c1b17f5fe0",
 )
-# Current ledgers carry model coverage/atomic declarations and the new reply digest.
-BASE_EDIT_BUNDLE = "49c757a3159881ba0db67e50d4c37d58d1a48d79fb653425a0ab19653a221224"
-BASE_EDIT_OUTCOME = "a7dfa1b0f9a1fe9e1f795026b9e36714e6eb83b8e338b0dc2d8de62da4083bc5"
-BASE_NO_OP_OUTCOME = "5f174b48a7b94456738ebcc42268fa9d0fdc69a68f8268d0f47d86019ee121f0"
+# All three pins bind the explicit depends_on=[] fixture from c7681c3a.
+# Parent and child evidence: tasks/R3_CI_PINS_WITNESS_TASK.md.
+BASE_EDIT_BUNDLE = "4fa370fcb4459ce62497a8b9c68d5ed07034c2c9e92dac9491b7071aebf42d7f"
+BASE_EDIT_OUTCOME = "7926fd3a932303341e7cda5fd1178b648d42cedebb2e6f3c46a5e3a71c91fb74"
+BASE_NO_OP_OUTCOME = "f015fc7998e7e8b0a1684412d1f759a57cc5b0b5ebee81a433faf93c28597d9e"
 
 
 def _sha256(text: str) -> str:
