@@ -94,9 +94,6 @@ SPLIT_NOT_NARROWER: Final = "split_not_narrower"
 SPLIT_NO_KEYWORD: Final = "split_no_keyword"
 SPLIT_REJUDGE_FAILED: Final = "split_rejudge_failed"
 SPLIT_NOT_AFFIRMED: Final = "split_not_affirmed"
-# Edit path only: one requirement is one object of the plan's edits, so several affirmed
-# sub-spans are never guessed into one keyword (the exclusion stays).
-SPLIT_SEVERAL_AFFIRMED: Final = "split_several_affirmed"
 # Safety-bound: characters a bound quote may never hold (controls, format, surrogates, line and
 # paragraph separators), as in the planner's quote binding.
 _REFUSED_CATEGORIES: Final = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})

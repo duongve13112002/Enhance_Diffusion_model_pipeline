@@ -552,7 +552,9 @@ def test_edit_path_split_admits_ao_dai_negates_non_la_and_saves_its_evidence(mon
     splitter = _SyncSplitter(_reply(EDIT, EDIT_ITEMS))
     repair, asked = _edit(monkeypatch, splitter, {"req1.split1": "affirmed"})
     extraction = repair.extraction
-    assert [(c.requirement_id, c.query) for c in extraction.requested] == [("req1", "áo dài đỏ")]
+    assert [(c.requirement_id, c.ledger_id, c.subject, c.query) for c in extraction.requested] == [
+        ("req1.split1", "req1", "áo dài", "áo dài đỏ")
+    ]
     # nón lá is a negative item: it is never asked, never a keyword.
     assert [q.text for q in asked[0]] == ["áo dài đỏ"]
     assert extraction.excluded == () and splitter.calls == 1 and len(asked) == 1
@@ -765,7 +767,7 @@ def test_edit_stage_dispute_lands_its_repair_evidence_in_the_job_record(
     assert repair is not None and repair.split_calls == 1 and repair.rejudge_calls == 1
     assert repair.split_reply_sha256s == (splitter.reply.sha256,)
     assert [(o.requirement_id, o.code) for o in repair.outcomes] == [(cat.id, None)]
-    assert cat.id in {item.requirement_id for item in evidence.keywords}
+    assert cat.id in {item.ledger_id for item in evidence.keywords}
     assert cat.id not in {item.requirement_id for item in evidence.excluded}
     stored = [(item.stage, item.sha256) for item in result.replies]
     assert ("requirement_split_span", splitter.reply.sha256) in stored
@@ -977,13 +979,11 @@ def _dispute_run(
     return result, parent, double, request
 
 
-def test_edit_several_affirmed_sub_spans_keep_the_exclusion_without_a_crash(
+def test_edit_several_affirmed_sub_spans_each_become_a_keyword(
     project_tmp: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Fix C (failing before: two keywords stamped with the parent id raised "each ENTITY
-    # requirement has exactly one recorded outcome"). Sweep: one sub-span is the test above.
-    from image_correction.mixed_span_repair import SPLIT_SEVERAL_AFFIRMED
-
+    # C11 round 2 (replaces fix C's ``split_several_affirmed``): each affirmed sub-span is a
+    # keyword under its split key, standing for the one ledger parent.
     items = [("cat", "entity", "affirmative", -1), ("dog", "entity", "affirmative", -1)]
     result, parent, double, _ = _dispute_run(
         project_tmp, monkeypatch, "entity:hat, entity:cat dog", "cat dog", items
@@ -992,11 +992,12 @@ def test_edit_several_affirmed_sub_spans_keep_the_exclusion_without_a_crash(
     repair = evidence.mixed_span_repair
     assert repair is not None and len(double.calls) == 2
     [outcome] = repair.outcomes
-    assert outcome.code == SPLIT_SEVERAL_AFFIRMED
+    assert outcome.code is None
     assert [span.verdict for span in outcome.sub_spans] == ["affirmed", "affirmed"]
     ids = [item.requirement_id for item in evidence.keywords]
     assert parent.id not in ids and len(ids) == len(set(ids))
-    assert parent.id in {item.requirement_id for item in evidence.excluded}
+    assert {f"{parent.id}.split1", f"{parent.id}.split2"} <= set(ids)
+    assert parent.id not in {item.requirement_id for item in evidence.excluded}
 
 
 def _cloud_payload(
@@ -1061,7 +1062,7 @@ def test_a_cloud_rejudge_is_bound_into_the_evidence_and_the_receipt(
     both = (*first, *repair.rejudge_reply_sha256s)
     payload = _cloud_payload(evidence, both)
     cloud = AutoReferenceEvidence.model_validate(payload)
-    assert parent.id in {item.requirement_id for item in cloud.keywords}
+    assert parent.id in {item.ledger_id for item in cloud.keywords}
     # The digests the stage passes to the shared verifier (``AutoReferenceStage.run``).
     identity = ConfiguredJudgeIdentity("gemini", "gemini_live", cloud.negation_judgement.model)
     verify_judge_receipt(
@@ -1164,12 +1165,14 @@ def _repair_doc(**update: Any) -> dict[str, Any]:
         ),
         _repair_doc(outcome={"parent_start": None, "parent_end": None}),
         _repair_doc(outcome={"split_reply_sha256": None}),
+        # C11 round 2: two affirmed sub-spans now repair; a coded one with them is refused.
         _repair_doc(
             outcome={
+                "code": "split_not_affirmed",
                 "sub_spans": [
                     {"start": 12, "end": 13, "verdict": "affirmed"},
                     {"start": 14, "end": 15, "verdict": "affirmed"},
-                ]
+                ],
             }
         ),
         _repair_doc(outcome={"code": "split_not_affirmed"}),
@@ -1187,7 +1190,7 @@ def _repair_doc(**update: Any) -> dict[str, Any]:
         "overlapping",
         "unbound_parent",
         "no_split_reply_named",
-        "two_affirmed_repaired",
+        "two_affirmed_coded",
         "coded_single_affirmed",
     ],
 )
@@ -1218,7 +1221,7 @@ _VERDICTS = st.sampled_from(["affirmed", "negated", "unknown", "not_asked"])
     rejudge_replies=st.integers(0, 2),
     parent=st.one_of(st.none(), st.tuples(st.integers(0, 30), st.integers(1, 30))),
     reply_named=st.booleans(),
-    code=st.sampled_from([None, "split_not_affirmed", "split_several_affirmed"]),
+    code=st.sampled_from([None, "split_not_affirmed"]),
     spans=st.lists(st.tuples(st.integers(0, 40), st.integers(0, 40), _VERDICTS), max_size=3),
 )
 def test_property_an_accepted_repair_is_backed_by_calls_and_contained_spans(

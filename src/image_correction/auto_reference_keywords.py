@@ -50,6 +50,17 @@ class KeywordCandidate:
     # Normalized affirmative ATTRIBUTE spans (T2) and the A2 facets among them, sorted.
     stated_attributes: tuple[str, ...] = ()
     facets: tuple[tuple[str, str], ...] = ()
+    # C11 round 2: a sub-span keyword of a repaired edit requirement. ``requirement_id`` is then
+    # the keyword key ``{ledger}.split{n}`` (retrieval, bundle and audit identity), this names the
+    # ledger requirement its edits cover, and ``subject`` is the sub-span's exact prompt text.
+    ledger_requirement_id: str | None = None
+    subject: str | None = None
+
+    @property
+    def ledger_id(self) -> str:
+        """The ledger requirement this keyword stands for (its own id unless a sub-span)."""
+
+        return self.ledger_requirement_id or self.requirement_id
 
 
 @dataclass(frozen=True, slots=True)

@@ -179,6 +179,27 @@ class AutoEvidenceModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
+# Protocol-bound: the keyword key of the n-th (1-based, source-order) sub-span of a repaired
+# ledger requirement; the generation path uses the same shape.
+_SPLIT_INFIX = ".split"
+
+
+def split_key(ledger_requirement_id: str, number: int) -> str:
+    return f"{ledger_requirement_id}{_SPLIT_INFIX}{number}"
+
+
+def split_number(requirement_id: str, ledger_requirement_id: str) -> int | None:
+    """``n`` when ``requirement_id`` is exactly ``split_key(ledger_requirement_id, n)``, n >= 1."""
+
+    prefix = ledger_requirement_id + _SPLIT_INFIX
+    if not requirement_id.startswith(prefix):
+        return None
+    digits = requirement_id[len(prefix) :]
+    if not digits.isascii() or not digits.isdigit() or digits.startswith("0"):
+        return None
+    return int(digits)
+
+
 class AutoStatedFacet(AutoEvidenceModel):
     """One A2 facet stated by a trusted ATTRIBUTE dependent (``name: value``)."""
 
@@ -205,9 +226,29 @@ class AutoKeywordOutcome(AutoEvidenceModel):
     decision_reason: DecisionReason
     detail: DetailCode | None = None
     edit_ids: tuple[RegistryId, ...] = Field(default=(), max_length=512)
+    # C11 round 2 (Q1, Q2): set only for a sub-span keyword of a repaired edit requirement, whose
+    # ``requirement_id`` is then ``split_key(ledger_requirement_id, n)``; ``subject`` is the
+    # sub-span's exact prompt text. Omitted otherwise, so every unsplit evidence digest holds.
+    ledger_requirement_id: RegistryId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    subject: StatedText | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @property
+    def ledger_id(self) -> str:
+        """The ledger requirement this keyword stands for (its own id unless a sub-span)."""
+
+        return self.ledger_requirement_id or self.requirement_id
 
     @model_validator(mode="after")
     def validate_decision(self) -> AutoKeywordOutcome:
+        if (self.ledger_requirement_id is None) != (self.subject is None):
+            raise ValueError("a sub-span keyword names its ledger requirement and its subject")
+        if self.ledger_requirement_id is not None:
+            if split_number(self.requirement_id, self.ledger_requirement_id) is None:
+                raise ValueError("a sub-span keyword key is its ledger id and split number")
+            if self.decision_reason == "synthesized_edit":
+                raise ValueError("a sub-span keyword never synthesizes an edit")
         if len(self.edit_ids) != len(set(self.edit_ids)):
             raise ValueError("keyword edit identifiers must be unique")
         names = [item.name for item in self.stated_facets]
@@ -418,10 +459,9 @@ class AutoMixedSpanOutcome(AutoEvidenceModel):
     Allowlist invariant: sub-spans are non-empty, in source order, pairwise disjoint and inside
     the parent's ledger span (``parent_start``..``parent_end``, ``None`` only for an unbound
     parent, which has no sub-span), and come from the recorded split reply
-    ``split_reply_sha256``. An edit requirement is one object of the plan's edits, so it is
-    repaired (``code`` ``None``) by exactly one affirmed sub-span; several affirmed sub-spans
-    keep the exclusion under a code (``split_several_affirmed``), and no other coded outcome
-    carries an affirmed sub-span.
+    ``split_reply_sha256``. A requirement is repaired (``code`` ``None``) exactly when at least
+    one sub-span is affirmed; each affirmed sub-span is then one keyword (C11 round 2), and no
+    coded outcome carries an affirmed sub-span.
     """
 
     requirement_id: RegistryId
@@ -434,10 +474,8 @@ class AutoMixedSpanOutcome(AutoEvidenceModel):
     @model_validator(mode="after")
     def validate_outcome(self) -> AutoMixedSpanOutcome:
         affirmed = sum(item.verdict == "affirmed" for item in self.sub_spans)
-        if self.code is None and affirmed != 1:
-            raise ValueError("a repaired requirement needs exactly one affirmed sub-span")
-        if self.code is not None and affirmed == 1:
-            raise ValueError("only a repaired requirement has a single affirmed sub-span")
+        if (self.code is None) != (affirmed >= 1):
+            raise ValueError("a requirement is repaired exactly when a sub-span is affirmed")
         if (self.parent_start is None) != (self.parent_end is None):
             raise ValueError("a parent span names both ends")
         if self.sub_spans and (self.split_reply_sha256 is None or self.parent_start is None):
@@ -486,6 +524,10 @@ class AutoMixedSpanRepair(AutoEvidenceModel):
             for item in self.outcomes
         ):
             raise ValueError("a split outcome names a recorded split reply")
+        named = [item.split_reply_sha256 for item in self.outcomes if item.split_reply_sha256]
+        if len(named) != len(set(named)):
+            # R1: one split call answers one parent, so two outcomes never share its reply.
+            raise ValueError("each split reply belongs to one disputed requirement")
         asked = any(
             span.verdict != "not_asked" for item in self.outcomes for span in item.sub_spans
         )
@@ -595,6 +637,7 @@ class AutoReferenceEvidence(AutoEvidenceModel):
         requirement_ids += [item.requirement_id for item in self.excluded]
         if len(requirement_ids) != len(set(requirement_ids)):
             raise ValueError("each ENTITY requirement has exactly one recorded outcome")
+        self._validate_sub_span_keywords()
         bundle = (
             self.bundle_id,
             self.bundle_sha256,
@@ -654,6 +697,53 @@ class AutoReferenceEvidence(AutoEvidenceModel):
             raise ValueError("cap reasons must be exactly those the keyword outcomes record")
         return self
 
+    def _validate_sub_span_keywords(self) -> None:
+        """C11 round 2 allowlist: a sub-span keyword stands only on its recorded repair.
+
+        Its ledger requirement has a repaired outcome, its split number names an affirmed
+        sub-span whose length its subject has, every affirmed sub-span of a repaired outcome
+        is exactly one keyword, and its ledger id is neither excluded nor an unsplit keyword.
+        Frozen reuse never carries a sub-span keyword (Q5).
+        """
+
+        split = [item for item in self.keywords if item.ledger_requirement_id is not None]
+        repair = self.mixed_span_repair
+        if repair is None:
+            if split:
+                raise ValueError("a sub-span keyword needs its recorded split repair")
+            return
+        if split and (
+            self.frozen_reused_under_unproven_negation
+            or self.frozen_reuse_refused_under_unproven_negation
+        ):
+            raise ValueError("frozen reuse never carries a sub-span keyword")
+        outcomes = {item.requirement_id: item for item in repair.outcomes if item.code is None}
+        plain = {item.requirement_id for item in self.excluded}
+        plain |= {
+            item.requirement_id for item in self.keywords if item.ledger_requirement_id is None
+        }
+        numbers: dict[str, set[int]] = {}
+        for keyword in split:
+            ledger_id = keyword.ledger_id
+            outcome = outcomes.get(ledger_id)
+            number = split_number(keyword.requirement_id, ledger_id)
+            if outcome is None or number is None or ledger_id in plain:
+                raise ValueError("a sub-span keyword names a repaired requirement")
+            if number > len(outcome.sub_spans):
+                raise ValueError("a sub-span keyword names a recorded sub-span")
+            span = outcome.sub_spans[number - 1]
+            if span.verdict != "affirmed" or len(keyword.subject or "") != span.end - span.start:
+                raise ValueError("a sub-span keyword is an affirmed sub-span and its own text")
+            numbers.setdefault(ledger_id, set()).add(number)
+        for ledger_id, outcome in outcomes.items():
+            affirmed = {
+                index
+                for index, span in enumerate(outcome.sub_spans, start=1)
+                if span.verdict == "affirmed"
+            }
+            if numbers.get(ledger_id, set()) != affirmed:
+                raise ValueError("every affirmed sub-span of a repaired requirement is a keyword")
+
     def _validate_negation_judgement(self) -> None:
         """Bind every VLM verdict to the outcome it produced (allowlist, option 4)."""
 
@@ -661,7 +751,8 @@ class AutoReferenceEvidence(AutoEvidenceModel):
         if judgement is None:
             return
         excluded = {item.requirement_id: item.reason for item in self.excluded}
-        requested = {item.requirement_id for item in self.keywords}
+        # Verdicts name ledger requirements; a sub-span keyword stands for its ledger parent.
+        requested = {item.ledger_id for item in self.keywords}
         unproven = set(self.frozen_unproven_requirement_ids)
         refusal = (
             self.retrieval_failure == "negation_scope_unproven"

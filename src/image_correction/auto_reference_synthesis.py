@@ -136,6 +136,25 @@ INSTRUCTION_TEMPLATES: Mapping[EditOperationKind, str] = {
         "Add the {subject} so that it meets the requirements listed for this change."
     ),
 }
+# Protocol-bound (C11 round 2, Q3): the instruction of one covering edit that carries the
+# references of several affirmed sub-spans of its one ledger requirement. The subjects, in
+# source order and joined by ``SUBJECT_JOINER``, are the only variable part, each checked by
+# ``subject_is_safe``. Pinned beside the single-subject templates above, which are unchanged.
+MULTI_INSTRUCTION_TEMPLATES: Mapping[EditOperationKind, str] = {
+    EditOperationKind.REPLACE: (
+        "Replace the {subjects} so that they meet the requirements listed for this change."
+    ),
+    EditOperationKind.ATTRIBUTE: (
+        "Change the {subjects} so that they meet the requirements listed for this change."
+    ),
+    EditOperationKind.ADD: (
+        "Add the {subjects} so that they meet the requirements listed for this change."
+    ),
+}
+SUBJECT_JOINER = "; "
+# One keyword's ownership of a reference-carrying edit: its ledger requirement and, for a
+# sub-span keyword, the sub-span subject (``None``: the plan's ENTITY text).
+EditOwner = tuple[str, str | None]
 # Safety-bound: only an audited EDIT or no-op plan may gain or change an edit.
 _SYNTHESIS_BASES = frozenset({"edit", "unchanged"})
 # Protocol-bound evidence texts written into flipped requirements (never editor text).
@@ -346,6 +365,50 @@ def keyword_subject(plan: AuditPlan | PlacementPlanData, requirement_id: str) ->
     return reference_subject(plan.requirements, (requirement_id,))
 
 
+def edit_subjects(
+    plan: AuditPlan | PlacementPlanData,
+    owners: Sequence[EditOwner],
+    *,
+    require_safe: bool = True,
+) -> tuple[str, ...] | None:
+    """The safe subjects of one reference-carrying edit, or None (refuse).
+
+    Allowlist: every owner names one ledger requirement; a plain keyword owns the edit alone
+    (its plan ENTITY text); otherwise each owner is a distinct sub-span subject of it.
+    ``require_safe=False`` is the model-text field listing, which never checked subject
+    safety (a placement proposal is read, not compiled).
+    """
+
+    if not owners or len({ledger_id for ledger_id, _ in owners}) != 1:
+        return None
+    if any(subject is None for _, subject in owners):
+        if len(owners) != 1:
+            return None
+        found = keyword_subject(plan, owners[0][0])
+        subjects: tuple[str, ...] = () if found is None else (found,)
+    else:
+        subjects = tuple(subject for _, subject in owners if subject is not None)
+    if not subjects or len(set(map(subject_noun, subjects))) != len(subjects):
+        return None
+    if require_safe and not all(subject_is_safe(item) for item in subjects):
+        return None
+    return subjects
+
+
+def edit_instruction(operation: EditOperationKind, subjects: Sequence[str]) -> str:
+    """The exact system instruction for one subject or several (Q3 templates)."""
+
+    if len(subjects) == 1:
+        return instruction_for(operation, subjects[0])
+    return MULTI_INSTRUCTION_TEMPLATES[operation].format(
+        subjects=SUBJECT_JOINER.join(subject_noun(item) for item in subjects)
+    )
+
+
+def _owner(candidate: KeywordCandidate | AutoKeywordOutcome) -> EditOwner:
+    return (candidate.ledger_id, candidate.subject)
+
+
 def plan_reference_edits(
     keywords: Sequence[PlannedKeyword],
     *,
@@ -440,11 +503,11 @@ def plan_reference_edits(
                 proposal.candidate_plan_payload, context=context
             )
         )
-        owners: dict[str, list[str]] = {}
+        owners: dict[str, list[EditOwner]] = {}
         for item in intents:
             if item.decision == "reference_edit":
                 for edit_id in item.edit_ids:
-                    owners.setdefault(edit_id, []).append(item.keyword.candidate.requirement_id)
+                    owners.setdefault(edit_id, []).append(_owner(item.keyword.candidate))
         try:
             if model_text_reader is None or model_writer is None:
                 raise ModelTextReadingError("model_text_reader_unavailable")
@@ -520,7 +583,8 @@ def _intent(
     has_entries: Callable[[str], bool],
 ) -> _Intent:
     candidate = item.candidate
-    requirement_id = candidate.requirement_id
+    # Covering edits name the ledger requirement; bundle entries use the keyword key (C11 r2).
+    requirement_id = candidate.ledger_id
     if candidate.status == "query_unsupported":
         return _Intent(item, "text_only", "query_unsupported")
     if candidate.status == "keyword_limit_exceeded":
@@ -558,13 +622,19 @@ def _intent(
         )
         if edit_ids:
             intent = _Intent(item, "reference_edit", "covered_edit", edit_ids)
-        elif enabled:
+        elif enabled and candidate.subject is None:
             kind: SynthesisKind = "mismatch" if verdict == "mismatch" else "absent"
             intent = _Intent(item, "reference_edit", "synthesized_edit", (), kind)
         else:
+            # A sub-span has no plan requirement of its own to scope a synthesized edit (Q3).
             return _Intent(item, "text_only", "edit_unplanned")
-    if bundle is None or not has_entries(requirement_id):
+    if bundle is None or not has_entries(candidate.requirement_id):
         intent.refuse("no_editor_reference")
+    elif candidate.subject is not None:
+        # Q2: the sub-span's own prompt text; its proof is the recorded split and re-judge
+        # ``affirmed``, which the evidence validator binds (the parent span is mixed).
+        if not subject_is_safe(candidate.subject):
+            intent.refuse("subject_unsupported")
     elif not subject_is_safe(keyword_subject(plan, requirement_id)) or _user_span_unproven(
         ledger, requirement_id
     ):
@@ -758,23 +828,30 @@ def _rewrite_covering(intents: Sequence[_Intent], plan: AuditPlan, changes: _Cha
     edits = {edit.id: edit for edit in plan.edits}
     refused: list[_Intent] = []
     for edit_id, items in owners.items():
-        requirement_id = items[0].keyword.candidate.requirement_id
+        requirement_id = items[0].keyword.candidate.ledger_id
         scope = _closure(plan, requirement_id) | {requirement_id}
-        if len(items) != 1 or not set(edits[edit_id].requirement_ids) <= scope:
-            # One edit, one keyword: an edit that also changes another object or an
-            # unrelated requirement has no single truthful system instruction.
+        if (
+            len(items) != 1
+            and edit_subjects(plan, [_owner(item.keyword.candidate) for item in items]) is None
+        ) or not set(edits[edit_id].requirement_ids) <= scope:
+            # One edit, one ledger requirement: an edit that also changes another object or
+            # an unrelated requirement has no single truthful system instruction. Several
+            # owners are only the distinct sub-spans of that one requirement (C11 round 2).
             refused.extend(items)
     for item in refused:
         item.refuse("instruction_unsupported", "edit_scope_wider_than_keyword")
+    composed: dict[str, list[_Intent]] = {}
     for item in intents:
-        if item.reason != "covered_edit":
+        if item.reason == "covered_edit":
+            for edit_id in item.edit_ids:
+                composed.setdefault(edit_id, []).append(item)
+    for edit_id, items in composed.items():
+        subjects = edit_subjects(plan, [_owner(item.keyword.candidate) for item in items])
+        if subjects is None:
+            for item in items:
+                item.refuse("subject_unsupported")
             continue
-        subject = keyword_subject(plan, item.keyword.candidate.requirement_id)
-        if subject is None:
-            item.refuse("subject_unsupported")
-            continue
-        for edit_id in item.edit_ids:
-            changes.rewrite_instruction(edit_id, instruction_for(edits[edit_id].operation, subject))
+        changes.rewrite_instruction(edit_id, edit_instruction(edits[edit_id].operation, subjects))
 
 
 def _closure(plan: AuditPlan | PlacementPlanData, requirement_id: str) -> set[str]:
@@ -1142,35 +1219,33 @@ def _validated(payload: Mapping[str, Any], context: AuditPlanValidationContext) 
 def _prompt_texts_safe(plan: AuditPlan | PlacementPlanData, intents: Sequence[_Intent]) -> bool:
     """T3: every editor-bound plan text other than a system template is checked."""
 
-    owners: dict[str, list[str]] = {}
+    owners: dict[str, list[EditOwner]] = {}
     for item in intents:
         if item.decision == "reference_edit":
             for edit_id in item.edit_ids:
-                owners.setdefault(edit_id, []).append(item.keyword.candidate.requirement_id)
+                owners.setdefault(edit_id, []).append(_owner(item.keyword.candidate))
     return _plan_texts_safe(plan, owners)
 
 
 def _plan_texts_safe(
-    plan: AuditPlan | PlacementPlanData, owners: Mapping[str, Sequence[str]]
+    plan: AuditPlan | PlacementPlanData, owners: Mapping[str, Sequence[EditOwner]]
 ) -> bool:
     """Each owned edit has one safe subject and its exact template; all else is checked.
 
-    ``owners`` maps a reference-carrying edit id to the ENTITY requirement ids of the
-    keywords that own it; anything but exactly one owner fails.
+    ``owners`` maps a reference-carrying edit id to the keywords that own it; anything but
+    one plain owner or the distinct sub-spans of one ledger requirement fails.
     """
 
-    subjects: dict[str, str] = {}
-    for edit_id, requirement_ids in owners.items():
-        if len(requirement_ids) != 1:
+    subjects: dict[str, tuple[str, ...]] = {}
+    for edit_id, owned in owners.items():
+        found = edit_subjects(plan, owned)
+        if found is None:
             return False
-        subject = keyword_subject(plan, requirement_ids[0])
-        if subject is None or not subject_is_safe(subject):
-            return False
-        subjects[edit_id] = subject
+        subjects[edit_id] = found
     texts: list[str] = [item.text for item in plan.requirements]
     for edit in plan.edits:
         if edit.id in subjects:
-            if edit.change_instruction != instruction_for(edit.operation, subjects[edit.id]):
+            if edit.change_instruction != edit_instruction(edit.operation, subjects[edit.id]):
                 return False
         else:
             texts.append(edit.change_instruction)
@@ -1184,7 +1259,7 @@ def _plan_texts_safe(
 
 def _plan_text_fields(
     plan: AuditPlan | PlacementPlanData,
-    owners: Mapping[str, Sequence[str]],
+    owners: Mapping[str, Sequence[EditOwner]],
     writer: ReaderIdentity,
 ) -> tuple[ModelTextField, ...]:
     """Give the model every editor-bound text without parsing prose templates."""
@@ -1202,15 +1277,20 @@ def _plan_text_fields(
         texts.append((f"knowledge_decisions[{index}].reason", decision.reason))
     for index, edit in enumerate(plan.edits):
         if edit.id in owners:
-            ids = owners[edit.id]
-            subject = keyword_subject(plan, ids[0]) if len(ids) == 1 else None
+            subjects = edit_subjects(plan, owners[edit.id], require_safe=False)
             if (
-                subject is None
+                subjects is None
                 or edit.operation not in INSTRUCTION_TEMPLATES
-                or edit.change_instruction != instruction_for(edit.operation, subject)
+                or edit.change_instruction != edit_instruction(edit.operation, subjects)
             ):
                 raise ValueError("reference instruction is not its exact system template")
-            texts.append((f"edits[{index}].subject", subject))
+            if len(subjects) == 1:
+                # The single-subject path is unchanged, so its reading digests hold.
+                texts.append((f"edits[{index}].subject", subjects[0]))
+            else:
+                texts.extend(
+                    (f"edits[{index}].subjects[{j}]", subject) for j, subject in enumerate(subjects)
+                )
         else:
             texts.append((f"edits[{index}].change_instruction", edit.change_instruction))
         texts.extend(
@@ -1243,7 +1323,7 @@ def _plan_text_fields(
 def _verify_plan_reading(
     proof: PlanTextReading | None,
     plan: AuditPlan | PlacementPlanData,
-    owners: Mapping[str, Sequence[str]],
+    owners: Mapping[str, Sequence[EditOwner]],
 ) -> bool:
     """Integrity replay within the caller's already profile-bound evidence; zero model calls."""
     if (
@@ -1300,6 +1380,8 @@ def _outcome(item: _Intent) -> AutoKeywordOutcome:
         decision_reason=item.reason,
         detail=item.detail if item.decision == "text_only" else None,
         edit_ids=item.edit_ids if item.decision == "reference_edit" else (),
+        ledger_requirement_id=candidate.ledger_requirement_id,
+        subject=candidate.subject,
     )
 
 
@@ -1395,10 +1477,10 @@ def verify_plan_synthesis(evidence: AutoReferenceEvidence, plan: AuditPlan) -> s
     for edit_id in set(record.rewritten_edit_ids) | synthesized_ids:
         edit = edits.get(edit_id)
         keywords = owners.get(edit_id, [])
-        if edit is None or len(keywords) != 1:
+        subjects = edit_subjects(plan, [_owner(item) for item in keywords])
+        if edit is None or subjects is None:
             raise ValueError("a composed instruction has no single keyword")
-        subject = keyword_subject(plan, keywords[0].requirement_id)
-        if subject is None or edit.change_instruction != instruction_for(edit.operation, subject):
+        if edit.change_instruction != edit_instruction(edit.operation, subjects):
             raise ValueError("a composed instruction differs from its system template")
     return record.base_plan_sha256
 
@@ -1424,7 +1506,7 @@ def verify_auto_plan(evidence: AutoReferenceEvidence, plan: AuditPlan | Placemen
             else verify_plan_synthesis(evidence, plan)
         )
     edits = {edit.id: edit for edit in plan.edits}
-    owners: dict[str, list[str]] = {}
+    owners: dict[str, list[EditOwner]] = {}
     synthesized = (
         {}
         if evidence.plan_synthesis is None
@@ -1433,10 +1515,11 @@ def verify_auto_plan(evidence: AutoReferenceEvidence, plan: AuditPlan | Placemen
     for keyword in evidence.keywords:
         if keyword.decision != "reference_edit":
             continue
-        scope = _closure(plan, keyword.requirement_id) | {keyword.requirement_id}
+        ledger_id = keyword.ledger_id
+        scope = _closure(plan, ledger_id) | {ledger_id}
         for edit_id in keyword.edit_ids:
             edit = edits.get(edit_id)
-            if edit is None or keyword.requirement_id not in edit.requirement_ids:
+            if edit is None or ledger_id not in edit.requirement_ids:
                 raise ValueError("a reference edit names no edit of its keyword")
             if not set(edit.requirement_ids) <= scope:
                 raise ValueError("a reference edit changes more than its keyword's object")
@@ -1457,7 +1540,7 @@ def verify_auto_plan(evidence: AutoReferenceEvidence, plan: AuditPlan | Placemen
                 allowed = frozenset()
             if edit.operation not in allowed:
                 raise ValueError("a reference edit has an operation its decision forbids")
-            owners.setdefault(edit_id, []).append(keyword.requirement_id)
+            owners.setdefault(edit_id, []).append(_owner(keyword))
     if owners and not _plan_texts_safe(plan, owners):
         raise ValueError("a reference edit instruction or plan text is not system-safe")
     if owners and not _verify_plan_reading(evidence.model_text_reading, plan, owners):

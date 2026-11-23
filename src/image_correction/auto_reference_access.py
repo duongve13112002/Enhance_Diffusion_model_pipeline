@@ -114,6 +114,9 @@ class AutomaticReferenceEvidence:
     reference_asset_id: str
     image_id: str
     image: AutomaticReferenceImage
+    # C11 round 2: the sub-span subject of a reference sent for a sub-span keyword (the plan's
+    # ENTITY text is the parent's mixed span); None keeps the plan-derived subject.
+    subject: str | None = None
 
 
 def refuse_direct_read() -> NoReturn:

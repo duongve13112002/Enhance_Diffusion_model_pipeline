@@ -79,6 +79,7 @@ from image_correction.auto_reference_evidence import (
     DecisionReason,
     ReferenceConsistency,
     cap_reasons_for,
+    split_key,
 )
 from image_correction.auto_reference_judge_receipt import (
     KIND_AUDIT,
@@ -145,7 +146,6 @@ from image_correction.mixed_span_repair import (
     SPLIT_PROVIDER_FAILURE,
     SPLIT_REJUDGE_FAILED,
     SPLIT_ROUTE_UNSUPPORTED,
-    SPLIT_SEVERAL_AFFIRMED,
     SPLIT_TEMPLATE_ID,
     SPLIT_TEMPLATE_SHA256,
     SPLIT_TIMEOUT,
@@ -421,11 +421,11 @@ class AutoReferenceStage:
 
         A disputed requirement is an ENTITY whose checked planner item is affirmative and whose
         judge verdict is not ``affirmed``. It is split by the ledger's own planner identity; when
-        exactly one affirmative ENTITY sub-span is affirmed it becomes the requirement's keyword,
-        up to ``max_keywords`` (the audit ledger is unchanged; several affirmed sub-spans are
-        ``split_several_affirmed``). Anything else keeps the exclusion and counts
-        ``mixed_span_unrepaired``. Splits are bounded by ``mixed_span_repair_max_calls``
-        and, with the one re-judge, by the request's optional VLM calls (``extra_calls_left``).
+        affirmative ENTITY sub-spans are affirmed, each becomes a keyword under its split key
+        (``split_key``), up to ``max_keywords``; the audit ledger is unchanged. Anything else
+        keeps the exclusion and counts ``mixed_span_unrepaired``. Splits are bounded by
+        ``mixed_span_repair_max_calls`` and, with the one re-judge, by the request's optional
+        VLM calls (``extra_calls_left``).
         """
 
         unchanged = _EditRepair(extraction, None, (), 0)
@@ -501,20 +501,24 @@ class AutoReferenceStage:
                         )
                     )
             if code is None:
-                queries = [query for query in split_queries(items, raw) if query.supported]
+                # Source order: sub-span ``n`` is the n-th recorded sub-span (``split_key``).
+                queries = sorted(
+                    (query for query in split_queries(items, raw) if query.supported),
+                    key=lambda query: query.start,
+                )
                 if not queries:
                     code = SPLIT_NO_KEYWORD
                 pending.extend((parent_id, number, query) for number, query in enumerate(queries))
             if code is not None:
                 codes[parent_id] = code
-        chosen: dict[str, list[SplitQuery]] = {}
+        chosen: dict[str, list[tuple[int, SplitQuery]]] = {}
         spans: dict[str, list[AutoMixedSpanSubSpan]] = {}
         rejudge_calls = 0
         rejudge_digests: tuple[str, ...] = ()
         if pending:
             questions = tuple(
                 NegationQuestion(
-                    requirement_id=f"{parent_id}.split{number + 1}",
+                    requirement_id=split_key(parent_id, number + 1),
                     text=query.query,
                     excerpts=(raw[query.start : query.end],),
                 )
@@ -525,7 +529,7 @@ class AutoReferenceStage:
             rejudge_calls = 1
             if len(runs) > before:
                 rejudge_digests = tuple(item.sha256 for item in runs[-1].replies)
-            for (parent_id, _, query), question in zip(pending, questions, strict=True):
+            for (parent_id, number, query), question in zip(pending, questions, strict=True):
                 said = None if answers is None else answers.get(question.requirement_id)
                 # Allowlist: anything but the three closed verdicts is recorded ``unknown``.
                 verdict: Literal["affirmed", "negated", "unknown"] = (
@@ -541,20 +545,16 @@ class AutoReferenceStage:
                 if answers is None:
                     codes[parent_id] = SPLIT_REJUDGE_FAILED
                 elif verdict == "affirmed":
-                    chosen.setdefault(parent_id, []).append(query)
+                    chosen.setdefault(parent_id, []).append((number + 1, query))
             for parent_id, _, _ in pending:
                 if answers is not None and parent_id not in chosen:
                     codes[parent_id] = SPLIT_NOT_AFFIRMED
-            # C11 fix C: an edit requirement is one object of the plan's edits (its edits, the
-            # knowledge request and the evidence are keyed by the ledger id), so several affirmed
-            # sub-spans cannot all be it and none is guessed: the exclusion stays, recorded.
-            for parent_id in [key for key, value in chosen.items() if len(value) > 1]:
-                codes[parent_id] = SPLIT_SEVERAL_AFFIRMED
-                del chosen[parent_id]
         candidates = list(extraction.candidates)
         requested = sum(item.status == "request" for item in candidates)
         for parent_id in disputed:
-            for picked in chosen.get(parent_id, ()):
+            # C11 round 2: every affirmed sub-span is its own keyword under its split key; the
+            # covering edits of the ledger parent carry all of them (one edit, one requirement).
+            for number, picked in chosen.get(parent_id, ()):
                 status: KeywordStatus = "request"
                 if requested >= self._settings.max_keywords:
                     status = "keyword_limit_exceeded"
@@ -563,10 +563,12 @@ class AutoReferenceStage:
                 candidates.append(
                     KeywordCandidate(
                         keyword_id=f"K{len(candidates) + 1}",
-                        requirement_id=parent_id,
+                        requirement_id=split_key(parent_id, number),
                         query=picked.query,
                         status=status,
                         stated_attributes=picked.stated_attributes,
+                        ledger_requirement_id=parent_id,
+                        subject=raw[picked.start : picked.end],
                     )
                 )
         evidence = AutoMixedSpanRepair(
@@ -718,8 +720,12 @@ class AutoReferenceStage:
         retrieved: RetrievedBundle | None = None
         failure: str | None = None
         frozen_reuse_refused = False
+        # Q5 (fixes round-1 F8): a frozen bundle is keyed by the generation job's keywords and
+        # cannot prove an edit sub-span, so frozen reuse with a sub-span keyword is refused.
+        sub_spans = any(item.ledger_requirement_id is not None for item in extraction.candidates)
         if (
             frozen is not None
+            and not sub_spans
             and settings.frozen_reuse_unproven_negation == "allow"
             and (
                 extraction.failure == NEGATION_SCOPE_UNPROVEN
@@ -780,7 +786,9 @@ class AutoReferenceStage:
             )
         requested = extraction.requested
         if requested and retrieved is None and failure is None:
-            if frozen is not None:
+            if frozen is not None and sub_spans:
+                failure = FROZEN_BUNDLE_KEYWORD_MISMATCH
+            elif frozen is not None:
                 retrieved, failure = self._use_frozen(frozen, ledger, requested)
             else:
                 retrieved, failure = self._retrieve(request, ledger, requested, cancelled)
