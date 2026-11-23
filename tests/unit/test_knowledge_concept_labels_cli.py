@@ -311,7 +311,9 @@ def test_an_agent_written_curator_id_in_both_profiles_is_still_refused(
         setup.root,
         setup.profile,
         "agent-labels.yaml",
-        lambda p: p["knowledge_curator_import"].__setitem__("curator_ids", [agent]),
+        lambda p: p["knowledge_curator_import"].update(
+            curator_ids=[agent], refused_identity_patterns=[f"^{agent}$"]
+        ),
     )
     config = _config_variant(setup.root, "agent-config.yaml", gateway=False, actor=agent)
     console = ScriptedConsole(TEST_PIN)
@@ -320,8 +322,10 @@ def test_an_agent_written_curator_id_in_both_profiles_is_still_refused(
     assert _set(setup, console=console, curator=agent, profile_path=profile, config=config) == (
         EXIT_REFUSED
     )
-    # The identity gate itself refuses, not a later missing-PIN failure.
-    assert "CuratorIdentityError" in capsys.readouterr().err
+    # Decision 628 uses the configured pattern at the identity gate.
+    error = capsys.readouterr().err
+    assert "CuratorIdentityError" in error
+    assert "the curator id matches a refused identity pattern" in error
     assert console.prompts == [] and _heads(setup.root) == before
 
 

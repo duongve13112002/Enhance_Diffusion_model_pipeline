@@ -70,6 +70,7 @@ from tests.knowledge_curator_support import (
     png_bytes,
     remove_link,
 )
+from tests.support.store_transfer import labelled_store_reader
 from tests.unit.test_knowledge_curator_import import _approved_copy
 from tests.unit.test_knowledge_index import ExplicitEmbedding
 from tests.unit.test_knowledge_index import _settings as _index_settings
@@ -598,6 +599,21 @@ def _owners(*planned: PlannedImport) -> dict[str, str]:
     }
 
 
+def _build_index(
+    store: KnowledgeStore, settings: HybridRetrievalSettings
+) -> ActivatedKnowledgeIndex:
+    return build_and_activate_knowledge_index(
+        store,
+        settings,
+        ExplicitEmbedding(),
+        max_records=32,
+        evaluated_at=NOW,
+        requirement_context_resolver=None,
+        transfer_reader=labelled_store_reader(),
+        transfer_allow_cloud=False,
+    )
+
+
 def _index(
     profile: CuratorImportProfile,
     project_root: Path,
@@ -606,13 +622,9 @@ def _index(
     **settings: Any,
 ) -> tuple[ActivatedKnowledgeIndex, dict[str, str]]:
     planned = _plan(profile, project_root, source)
-    built = build_and_activate_knowledge_index(
+    built = _build_index(
         _approved_store(project_root, project_tmp, planned),
         _retrieval_settings(project_tmp, **settings),
-        ExplicitEmbedding(),
-        max_records=32,
-        evaluated_at=NOW,
-        requirement_context_resolver=None,
     )
     return built, _owners(planned)
 
@@ -645,8 +657,10 @@ def test_folded_index_finds_each_keyword_with_and_without_diacritics(
     assert built.snapshot.descriptor.record_count == 3
     for query in ("banh bot loc", "Bánh bột lọc", _nfd("bánh bột lọc"), "BANH BOT LOC"):
         assert _lexical_hits(built, owners, query) == [BANH, BANH]
-    for query in ("hau dong", "Hầu đồng", "hầu dong"):
+    for query in ("hau dong", "Hầu đồng", _nfd("hầu đồng")):
         assert _lexical_hits(built, owners, query) == [HAU]
+    # Decision 628 keeps the query phrase intact against both columns.
+    assert _lexical_hits(built, owners, "hầu dong") == []
     # Description words are indexed too, folded ("tín ngưỡng" appears only for Hầu đồng).
     assert _lexical_hits(built, owners, "tin nguong") == [HAU]
     assert _lexical_hits(built, owners, "chuoi") == [BANH, BANH]
@@ -699,13 +713,9 @@ def test_a_class_without_text_index_is_skipped_and_counted(
     assert all(item.issues == () for item in planned)
     store = _approved_store(project_root, project_tmp, *planned)
     uses = {CLASS: ["text_index"]} | ({} if lab_uses is None else {"lab_only": lab_uses})
-    built = build_and_activate_knowledge_index(
+    built = _build_index(
         store,
         _retrieval_settings(project_tmp, rights_class_uses=uses),
-        ExplicitEmbedding(),
-        max_records=32,
-        evaluated_at=NOW,
-        requirement_context_resolver=None,
     )
     assert built.skipped_rights_class == skipped
     owners = _owners(*planned)
@@ -746,22 +756,14 @@ def test_source_evidence_whose_class_denies_text_index_is_refused(
     )
     uses = {CLASS: ["text_index"], "lab_only": ["local_vlm"]}
     with pytest.raises(KnowledgeIndexError, match="source evidence is not permitted"):
-        build_and_activate_knowledge_index(
+        _build_index(
             store,
             _retrieval_settings(project_tmp, rights_class_uses=uses),
-            ExplicitEmbedding(),
-            max_records=32,
-            evaluated_at=NOW,
-            requirement_context_resolver=None,
         )
     # Control: the same graph indexes once the source asset's class permits text indexing.
-    built = build_and_activate_knowledge_index(
+    built = _build_index(
         store,
         _retrieval_settings(project_tmp, rights_class_uses=uses | {"lab_only": ["text_index"]}),
-        ExplicitEmbedding(),
-        max_records=32,
-        evaluated_at=NOW,
-        requirement_context_resolver=None,
     )
     assert built.skipped_rights_class == 0
 
@@ -786,14 +788,7 @@ def test_unapproved_drafts_are_never_indexed(
         expected_heads={record.record_id: None for record in records},
     )
     with pytest.raises(KnowledgeIndexError, match="no indexable"):
-        build_and_activate_knowledge_index(
-            store,
-            _retrieval_settings(project_tmp, **FOLDED),
-            ExplicitEmbedding(),
-            max_records=32,
-            evaluated_at=NOW,
-            requirement_context_resolver=None,
-        )
+        _build_index(store, _retrieval_settings(project_tmp, **FOLDED))
 
 
 @pytest.mark.parametrize("projection", ["canonical_json_v1", "semantic_text_v2"])
@@ -845,14 +840,7 @@ def test_v1_and_v2_bytes_do_not_depend_on_the_description(
             idempotency_key=f"approved-{name}",
             expected_heads={record.record_id: None for record in records},
         )
-        built = build_and_activate_knowledge_index(
-            store,
-            _retrieval_settings(project_tmp, text_projection=projection),
-            ExplicitEmbedding(),
-            max_records=32,
-            evaluated_at=NOW,
-            requirement_context_resolver=None,
-        )
+        built = _build_index(store, _retrieval_settings(project_tmp, text_projection=projection))
         outputs.append(
             sorted(
                 (r.record_id, r.searchable_text, r.evidence_document)

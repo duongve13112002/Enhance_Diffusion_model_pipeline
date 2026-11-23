@@ -23,7 +23,7 @@ from __future__ import annotations
 import json
 import math
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from itertools import combinations, pairwise
@@ -1799,6 +1799,24 @@ def placement_proposal_groups(
     )
 
 
+def _placement_negative_indices(ledger: RequirementLedger) -> tuple[int, ...]:
+    return tuple(
+        index
+        for index, requirement in enumerate(ledger.requirements)
+        if requirement.kind is RequirementKind.NEGATIVE
+    )
+
+
+def _placement_keep_indices(
+    ledger: RequirementLedger, target_indices: Sequence[int]
+) -> tuple[int, ...]:
+    return tuple(
+        index
+        for index, requirement in enumerate(ledger.requirements)
+        if index not in target_indices and requirement.kind not in _UNPLACEABLE_KINDS
+    )
+
+
 def _placement_groups(
     *,
     ledger: RequirementLedger,
@@ -1855,19 +1873,8 @@ def _placement_groups(
         if len(by_target) > allowed:
             blocked = PlacementCode.LIMIT_EXCEEDED
             blocked_detail = f"{len(by_target)} object kinds requested; at most {allowed} per audit"
-    forbidden = tuple(
-        index
-        for index, requirement in enumerate(ledger.requirements)
-        if requirement.kind is RequirementKind.NEGATIVE
-    )
-    keeps = [
-        tuple(
-            index
-            for index, requirement in enumerate(ledger.requirements)
-            if index not in indices and requirement.kind not in _UNPLACEABLE_KINDS
-        )
-        for indices in by_target.values()
-    ]
+    forbidden = _placement_negative_indices(ledger)
+    keeps = [_placement_keep_indices(ledger, indices) for indices in by_target.values()]
     if blocked is None and limits is not None:
         # D6: the serialized context the call carries, not an item count, is bounded.
         largest = max(_context_size(ledger, keep, forbidden) for keep in keeps)
@@ -2528,6 +2535,8 @@ def validate_placement(
 ) -> PlacementDecision:
     """Apply the deterministic placement checks in a fixed order; the first failure wins.
 
+    The group must come from ``placement_proposal_groups``.
+
     The reply's ``CountReading`` is cross-checked against ``original_prompt`` and decides how
     many objects to add (decision 282d). One reply carries at most ``MAX_ADDED_INSTANCES`` new
     boxes; ``PlacementSession`` places more for an automatic plan by D4 chunks.
@@ -2563,6 +2572,22 @@ def _validate_placement(
         return reject(bound)
     if (bound.relation, bound.anchor_name) != (group.relation, group.anchor_name):
         return reject(PlacementCode.RELATION_UNESTABLISHED)
+    # Reply aliases are positional. A group that omits or reorders context cannot establish
+    # which ledger obligations the placement model actually considered.
+    keep_indices = _placement_keep_indices(ledger, group.indices)
+    visible_keep_indices = group.visible_keep_indices
+    if (
+        group.forbidden_indices != _placement_negative_indices(ledger)
+        or group.keep_indices != keep_indices
+        or any(
+            type(index) is not int
+            for index in (*group.forbidden_indices, *group.keep_indices, *visible_keep_indices)
+        )
+    ):
+        return reject(PlacementCode.RESPONSE_INVALID)
+    visible_keep = set(visible_keep_indices)
+    if visible_keep_indices != tuple(index for index in keep_indices if index in visible_keep):
+        return reject(PlacementCode.RESPONSE_INVALID)
     if reply.status == "unresolved":
         return reject(PlacementCode.UNRESOLVED)
     anchor = reply.anchor
@@ -2905,6 +2930,7 @@ class PlacementSession:
     def parse(self, call: PlacementCall, payload: Mapping[str, Any]) -> tuple[PlacementReply, ...]:
         """Strict structural parse of one call's reply; raises ``ValidationError``."""
 
+        self._check_current(call)
         return parse_placement_call_reply(self._ledger, call, self._limits, payload)
 
     def _check_current(self, call: PlacementCall) -> None:

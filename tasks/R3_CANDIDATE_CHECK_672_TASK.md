@@ -540,3 +540,63 @@ The approved runtime change is the existing required `VerificationSettings.attes
 - **What was already done** — The active example lists Claude. The override and refusal controls, historical digest/grant checks, both mutations and final style checks have evidence above. The two initial fixture failures passed the targeted follow-up.
 - **What the next agent must do** — PM to run the broad merge selection and integrate the approved delta.
 - **What must not be repeated** — Reuse the tested historical identities and the focused results for these bytes.
+
+## Merge-up
+
+R-261. The PM opened the merge before this turn. The worktree conflict scan found two conflict hunks in `tests/support/literal_table_inventory.json` and zero `HEAD` conflict markers outside it across `src`, `tests`, `configs`, `tools`, `scripts`, `docs`, `tasks`, `contracts` and `prompts`.
+
+### Configuration impact
+
+None for this resolution. The inventory records a class, reason and SHA-256 for each reviewed source table. Editing it changes no runtime code, operational setting, profile, artifact pin or budget.
+
+### Research evidence
+
+| Question | Primary source | Finding |
+|---|---|---|
+| What does the blocking gate cover? | `tests/support/literal_table_scan.py`, `gate_scope` and `compare` | Decision 660 gates runtime decision-ID and provider/model-name tables. The wide scan also checks whether already-reviewed rows still resolve. `compare` validates the key together with the SHA-256 of the scanned source text. |
+| What changed in the route tables? | `src/image_correction/merged_vlm_service.py`, `_cloud_route` and `_CallState.__init__` | The merged annotations are `Literal["claude", "gemini"]` and `Literal["local", "claude", "gemini"] \| None`. `_cloud_route` maps a caller-supplied descriptor to its record label and rejects other kinds. `_CallState.route` stores the route used. Each conflict hunk changes the SHA-256 field alone. |
+| Which change sets are available locally? | `.tmp/cc672/run.ps1`, the decision-676 section above, the `R3_T93_*_TASK.md` records and worktree file times | These sources supply the selection and the T93 import paths without invoking Git. The historical path lists are reconstructed from local evidence. |
+
+### Inventory resolution
+
+Selecting each conflict arm in the auto-merged document yielded 97 rows for reconstructed 672 (`HEAD`) and 97 for reconstructed batch. The merged scanner found 96 gated tables, zero new gate keys and zero missing reviewed keys. The resolved inventory has 97 rows, including the existing reviewed script row outside the gate. These side counts describe the documents reconstructed from the merge markers.
+
+| File | Rows | Previous SHA-256 | Merged SHA-256 |
+|---|---:|---|---|
+| `image_correction/config.py` | 28 | `300eb0d422f14cc5cc49b6365a7eb3abf46c6537cf34bbba52be835ef22a9cde` | `6bcf8891fb980d0469a4bf8de15d1a15a77921f4856dcefbca14d8ce46e4c709` |
+| `image_correction/merged_vlm_service.py` | 2 | 672 `8dc7085c66c905120c97d79ef59a62e202c87864d9f6a9512816289051bcaf1b`, batch `f670009befd6efb1a777aca1031f2e4580cceb5cd53bc15c766e04dcf6bf24c2` | `7b768d22ba446ff1cca360845be22b2a9d0756df3aef967326b9238603a5ebf7` |
+
+Class or reason changes (key, before, after, why) — zero. The two conflict rows retain `protocol-bound` for `_CallState.__init__::name-set::claude,gemini` and `adapter-wiring` for `_cloud_route::name-set::claude,gemini`. Their recorded reasons match the current route-label annotations and use sites. No rows were added or deleted.
+
+The P-F1/P-G4 implementation record identifies the batch service delta at its planning and repair methods, records an unchanged two-key set and the same hash-only change `f670009befd6…`. The separate review measured that digest from the batch-side source blob. This is prior batch evidence for retaining the two annotations' classifications. [Implementation](R3_PFIX_F1_G4_TASK.md#configuration-audit) · [Independent review](R3_PFIX_F1_G4_REVIEW_SONNET.md)
+
+### Focused test selection
+
+- 672 selection, `tests/unit/test_*.py` — `attest_listing_paths`, `call_limit_null`, `claude_arm_config`, `claude_merged_escalation`, `cloud_candidate_check`, `edit_model_check`, `gemini_edit_profiles`, `merged_vlm_config`, `merged_vlm_generation_wiring`, `merged_vlm_prompt_enhancer`, `verifier_attestation`. The two non-test paths are `tests/support/config_effect_allowlist.py` (exercised by `test_config_key_effect.py`) and `tests/support/literal_table_inventory.json` (exercised by `test_src_no_literal_tables.py`).
+- T93 direct importers, `tests/unit/test_*.py` — `auto_reference_stage`, `auto_references`, `b3_tls_qualifier`, `correction_gate_prior`, `generation_enhancement`, `generation_pipeline_gemini`, `hardcode_profile_migration`, `planner_obs_text_paths`, `prompt_enhancement_modes`, `text_binding`, `text_e2d_review`, `wp8_evaluation`, `wp8_residency`. Their direct imports intersect the 672 source list through `config`, `generation_pipeline_runtime`, `prompt_enhancement`, `requirement_planner` or `requirement_runtime`.
+- `test_int_ceilings.py` imports `config` dynamically through `_field` and `ceiling_free_int_fields.py`. It is in the supplemental pin and registry sweep, together with `test_config_hidden_defaults.py`, `test_language_table_ratchet.py` and `test_qualification_profile_migration.py`.
+- Shared gates — `test_config_key_effect.py`, `test_evidence_hash_scopes.py`, `test_json_depth.py`, `test_requirement_pins.py`, `test_runtime_pins.py`, `test_src_no_literal_tables.py`, and four offline `test_config.py` selectors. The invocation deselects the two Git-backed Claude inventory cases and the B3 TLS cases that open real sockets or spawn nested pytest outside the limiter.
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override test and refusal test | Retained-literal class |
+|---|---|---|---|---|---|
+| Reviewed source bindings | None, test inventory | `test_src_no_literal_tables.py` checks bound hashes, row completeness, stale rows and the zero-defect ceiling | `tests/support/literal_table_inventory.json` | Inventory gate exercises merged digests and rejects missing or stale bindings. No operational override introduced. | artifact-bound |
+
+### Completion report
+
+- Source comparison — The recorded single-line mutant reversals recovered scanner-bound 672 snapshots. Both service annotations and all 28 pre-fix `config.py` gate expressions matched the merged AST, with zero AST deltas. The service snapshot matched the 672 conflict hash and the config snapshot matched the earlier shared inventory hash. No worktree-local batch service copy matched the batch-side hash. Its comparison uses the prior implementation and review evidence above. The 13 candidate paths are corroborated by the build runner, decision-676 record and file times. The historical Git path list and independent parent inventory files were unavailable.
+- Wide scan — `python -m tests.support.literal_table_scan` through the project limiter exited 0. It reported 59,150 candidates in 2,126 files, 96 in the blocking scope and 59,054 outside it. The focused run included all 10 inventory gate tests and recorded zero failures, errors or skips in that file.
+- Foreground Windows CPU unit and mock-contract command — `.tmp/cc672m/run.ps1 -Mode Test` invoked canonical Python 3.12.10 with `-B <project>/tools/agent-workflow/test_slot.py -- <python> -B -X faulthandler -m pytest -q -n 2 -p no:cacheprovider -o pythonpath=<worktree>/src --basetemp=<worktree>/.tmp/cc672m/pytest --junitxml=<worktree>/.tmp/cc672m/pytest.xml --tb=short`, the selectors above and explicit deselections. Exit 1, **2,082 passed, 18 failed, 4 skipped, 73 setup errors and one warning in 2,370.74 seconds**. The 73 setup errors were in `test_merged_vlm_config.py` (2), `test_wp8_evaluation.py` (68) and `test_wp8_residency.py` (3), with Git absent from the process PATH. The 18 assertion failures were 17 profile digest rows in `test_hardcode_profile_migration.py` and `tests/unit/test_call_limit_null.py::test_the_committed_profile_keeps_finite_numbers_and_no_shared_profile_is_unlimited`. C12 had previously identified the `linux-h200+arm412` drift. This run measures the integrated worktree.
+- Pin and budget sweep — `test_runtime_pins.py` and `test_requirement_pins.py` had no failures or errors. The decision-676 Haiku manifest/window, example and resolved-profile pins ran in `test_call_limit_null.py` with the failure above. The 17 hardcode profile mismatches cover `hardcode_profile_identity.json`, `audit_a1_profile_identity.json` and their current `repin_638.json` bindings. The candidate and Gemini edit tests exercised the configured job/window budgets. No identity, digest or budget data was edited by this resolution.
+- Supplemental command — `.tmp/cc672m/run.ps1 -Mode Sweep` used the same limiter and pytest flags with `--basetemp=<worktree>/.tmp/cc672m/sweep` and the four supplemental files. Exit 1, **795 passed, 7 failed and two warnings in 326.24 seconds**. `test_int_ceilings.py` passed. `test_config_hidden_defaults.py` detected 47 unregistered, 15 stale and one changed expression. `test_language_table_ratchet.py` detected unregistered tables and `STANDALONE_OPTIONAL_SECTIONS` growing from 7 to 10. Its data-file assertion attempted Git and failed with WinError 2. `test_qualification_profile_migration.py` failed the `configs/dev.yaml` digest assertion for `lmf_fixture_plan_previous_digests.json`. The C05, C25 and C26 triage already recorded the registry defects. [CI triage](R3_CI_TRIAGE_93_TASK.md)
+- Static and cleanup — Scoped `ruff check --no-cache` and `ruff format --check --no-cache` exited 0 with `All checks passed!` and `55 files already formatted`. Removed 1636 files totaling 7738358 bytes from `.tmp/cc672m`.
+- `not_run` — Git-backed profile sweep, deselected Claude/TLS cases and historical Git comparisons. Linux, live, provider, GPU and performance evidence were outside the permitted run. Git was never executed by this worker.
+
+### Handoff
+
+- **Current status** — BLOCKED on focused acceptance. Inventory resolved in the worktree and its gate passed. The PM owns the open merge.
+- **What was already done** — Rebound 30 hashes across 97 reviewed rows, preserving every classification and reason. Verified the scanner, focused and supplemental runs, static output and cleanup as recorded above.
+- **What the next agent must do** — Review the digest and registry failures separately before accepting the merged result. Use authorized historical sources for exact parent artifacts and a Git-enabled environment for the affected profile and WP8 setup checks. The PM stages and commits.
+- **What must not be repeated** — Reuse the passing scanner, inventory gate and Ruff evidence for these bytes. Keep historical identity pins and authorization limits intact while diagnosing their failed checks.
+

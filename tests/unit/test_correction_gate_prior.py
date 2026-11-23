@@ -23,11 +23,7 @@ from image_correction.correction_gate import (
     RequirementAuditCoordinator,
 )
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
-from image_correction.requirement_ledger import (
-    CoverageVerdict,
-    RequirementLedger,
-    build_structured_requirement_ledger,
-)
+from image_correction.requirement_ledger import CoverageVerdict, RequirementLedger
 from image_correction.requirement_planner import (
     PlannerServiceDecision,
     RequirementPlannerService,
@@ -40,6 +36,7 @@ from tests.unit.test_auto_reference_stage import (
     Harness,
     _auditable_gate_invocation,
     _gate_stage,
+    _served_ledger,
 )
 from tests.unit.test_correction_gate import PROMPT, ScriptedAuditor, _coordinator
 
@@ -175,9 +172,9 @@ def frozen_for(harness: Harness) -> FrozenBundleInput:
 
 @pytest.mark.asyncio
 async def test_planner_retrieval_and_downloads_are_all_skipped_end_to_end(tmp_path: Path) -> None:
-    harness = _gate_stage(tmp_path, trigger="always")
     invocation = _auditable_gate_invocation(tmp_path)
-    prompt_ledger = build_structured_requirement_ledger(invocation.planning.original_prompt)
+    prompt_ledger = _served_ledger(invocation.planning.original_prompt)
+    harness = _gate_stage(tmp_path, trigger="always", ledger=prompt_ledger)
     # The harness bundle is bound to this ledger digest and the request's job id.
     assert harness.built.bundle.ledger_sha256 == prompt_ledger.sha256
     invocation = replace(

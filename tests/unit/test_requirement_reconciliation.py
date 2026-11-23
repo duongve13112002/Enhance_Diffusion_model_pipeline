@@ -33,12 +33,14 @@ def payload(
         ("satisfied", "visible"),
         ("satisfied", "not_observed"),
     ),
+    *,
+    requirement_ledger: RequirementLedger | None = None,
 ):  # type: ignore[no-untyped-def]
-    trusted = ledger()
+    bound = ledger() if requirement_ledger is None else requirement_ledger
     return {
         "contract_version": "1",
         "stage": "requirement_observation",
-        "ledger_sha256": trusted.sha256,
+        "ledger_sha256": bound.sha256,
         "observations": [
             {
                 "requirement_id": requirement.id,
@@ -48,7 +50,7 @@ def payload(
                 "boxes_xyxy_norm": [],
             }
             for requirement, (status, observation) in zip(
-                trusted.requirements,
+                bound.requirements,
                 statuses,
                 strict=True,
             )
@@ -68,13 +70,47 @@ def test_complete_satisfied_bindings_produce_no_op_without_edit_authorization() 
 
 
 def test_upgraded_ledger_stays_at_review_even_with_new_hash_observations() -> None:
-    old = ledger().model_dump(mode="json")
-    old["contract_version"] = "1"
-    old.pop("coverage_verdict")
-    old.pop("upgraded_from_version")
-    upgraded = RequirementLedger.model_validate(old)
-    observation = payload()
-    observation["ledger_sha256"] = upgraded.sha256
+    prompt = build_prompt_envelope(
+        prompt_id="legacy-original",
+        role=PromptRole.ORIGINAL,
+        raw_content="entity:cat, negative:no hat",
+        declared_format=PromptFormat.TAGS,
+    )
+    legacy_items = []
+    for index, (kind, excerpt) in enumerate((("entity", "cat"), ("negative", "no hat"))):
+        start = prompt.raw_content.index(excerpt)
+        end = start + len(excerpt)
+        legacy_items.append(
+            {
+                "id": f"legacy-{kind}",
+                "kind": kind,
+                "text": excerpt,
+                "source": {
+                    "prompt_id": prompt.prompt_id,
+                    "prompt_sha256": prompt.sha256,
+                    "locator": f"tags[{index}][{start}:{end}]",
+                    "start": start,
+                    "end": end,
+                    "excerpt": excerpt,
+                    "excerpt_sha256": hashlib.sha256(excerpt.encode("utf-8")).hexdigest(),
+                    "extraction_method": "structured",
+                },
+            }
+        )
+    upgraded = RequirementLedger.model_validate(
+        {
+            "contract_version": "1",
+            "stage": "requirement_ledger",
+            "ledger_id": "legacy-ledger",
+            "original_prompt_id": prompt.prompt_id,
+            "original_prompt_sha256": prompt.sha256,
+            "status": "complete",
+            "requirements": legacy_items,
+        }
+    )
+    assert upgraded.upgraded_from_version == "1"
+    assert upgraded.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+    observation = payload(requirement_ledger=upgraded)
     result = reconcile_qwen_observations(upgraded, observation)
     assert result.outcome is ReconciliationOutcome.NEEDS_REVIEW
     assert result.edit_authorized is False
@@ -85,9 +121,12 @@ def test_upgraded_ledger_stays_at_review_even_with_new_hash_observations() -> No
         is ReconciliationOutcome.NEEDS_REVIEW
     )
     with pytest.raises(ValueError, match="upgraded ledger coverage requires review"):
-        RequirementLedger.model_validate(
-            upgraded.model_dump(mode="json") | {"coverage_verdict": "trusted"}
-        )
+        # Forge the newer evidence as well, so the upgrade marker itself must refuse trust.
+        forged_wire = upgraded.model_dump(mode="json")
+        forged_wire.update(coverage_verdict="trusted", model_coverage_complete=True)
+        for item in forged_wire["requirements"]:
+            item["model_atomic"] = True
+        RequirementLedger.model_validate(forged_wire)
 
 
 def test_complete_violated_binding_authorizes_only_exact_edit_coverage() -> None:

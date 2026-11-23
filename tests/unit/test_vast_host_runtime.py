@@ -296,12 +296,13 @@ def _synthetic_gpu_step(step_id: str, code: str) -> dict[str, Any]:
 def test_terminate_grace_override_reaches_the_overrun_stop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    grace: list[float] = []
-    monkeypatch.setattr(
-        vast_host,
-        "terminate_process_group",
-        lambda process, *, grace_seconds: (grace.append(grace_seconds), process.kill())[0],
-    )
+    stops: list[tuple[float, float]] = []
+
+    def stop(process: Any, *, grace_seconds: float, poll_seconds: float) -> None:
+        stops.append((grace_seconds, poll_seconds))
+        process.kill()
+
+    monkeypatch.setattr(vast_host, "terminate_process_group", stop)
     raw = _raw()
     raw["vram"].update(terminate_grace_seconds=7.5, watch_interval_seconds=0.02)
     raw["session"]["cut_order"] = []
@@ -323,7 +324,7 @@ def test_terminate_grace_override_reaches_the_overrun_stop(
     # The runner waits longer than the script's own cleanup (two group stops, the watcher wait).
     expected = vast_host.runner_stop_grace(profile.vram)
     assert expected == 2 * 7.5 + 0.02 + vast_host.STEP_STOP_SLACK_SECONDS
-    assert results[0].outcome == "failed" and grace and set(grace) == {expected}
+    assert results[0].outcome == "failed" and set(stops) == {(expected, 0.02)}
 
 
 @pytest.mark.parametrize(

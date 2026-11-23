@@ -6,9 +6,8 @@ Invariants (the merge of the text carriers with the per-attempt planner detail):
 - a text the planner meant but the prompt does not place once (several places, a translation, a
   conflicting duplicate) refuses the reply AND is recorded: its attempt carries a detail with a
   blocking ``binding_ambiguous`` / ``binding_unbound`` / ``binding_duplicate_conflict`` issue
-  naming the item, or a closed ``no_detail_reason`` when nothing parsed (since ``cbebd5be`` the
-  binder emits no ``text_unbound``; measured 2026-11-22, ``.tmp/c09b/measure_text_unbound.py``:
-  an unbound text item ends ``needs_review`` with requirements 0 and ``unbound_text_items`` 0);
+  naming the item, or a closed ``no_detail_reason`` when nothing parsed. Unbound text also
+  carries a typed advisory issue and increments the ledger's unresolved text count;
 - a skipped item has no span (length and sha256 only); a bound item sits at its final span, also
   after a carrier relocation; the detail never holds prompt or excerpt text;
 - ``text_unbound`` stays one value of the single closed code set, never blocking, and stored
@@ -153,8 +152,8 @@ def test_an_ambiguous_text_is_an_unlocated_item_and_a_blocking_named_issue() -> 
     assert found.excerpt_sha256 == hashlib.sha256(b"OPEN").hexdigest()
     (row,) = issue_rows(analysis, "binding_ambiguous")
     assert (row.item, row.blocking, row.start, row.end) == (0, True, None, None)
-    # Since cbebd5be the binder emits no text_unbound: the refusal is the generic binding code.
-    assert not issue_rows(analysis, "text_unbound")
+    (text,) = issue_rows(analysis, "text_unbound")
+    assert (text.item, text.blocking, text.start, text.end) == (0, False, None, None)
     assert analysis.outcome is PlannerAttemptOutcome.INCOMPLETE_COVERAGE
 
 
@@ -165,15 +164,13 @@ def test_the_detail_of_a_skipped_text_holds_no_prompt_or_excerpt_text() -> None:
 
 
 def test_an_ambiguous_text_refuses_the_whole_reply_and_leaves_no_requirement() -> None:
-    # Measured (.tmp/c09b/measure_text_unbound.py): the old "other requirements stay trusted and
-    # the text is counted" outcome is gone; the whole reply is refused and nothing is bound.
     value = ledger(
         TWICE,
         [entry("The left sign", "entity"), entry("OPEN", "identity", "text", depends_on=NO_ENTITY)],
     )
     assert value.status is LedgerStatus.NEEDS_REVIEW
     assert value.requirements == ()
-    assert value.unbound_text_items == 0
+    assert value.unbound_text_items == 1
     assert [found.code for found in value.diagnostics] == ["planner_binding_ambiguous"]
 
 
@@ -194,7 +191,8 @@ def test_a_text_inside_a_longer_text_is_ambiguous_and_never_relocated() -> None:
     assert (shorter.start, shorter.end) == (None, None)
     (row,) = issue_rows(analysis, "binding_ambiguous")
     assert (row.item, row.blocking) == (1, True)
-    assert not issue_rows(analysis, "text_unbound")
+    (text,) = issue_rows(analysis, "text_unbound")
+    assert (text.item, text.blocking) == (1, False)
 
 
 # --- path (b): a text that does not bind ------------------------------------------------------
@@ -204,7 +202,7 @@ def test_a_translated_text_gets_both_issues_and_stays_unlocated() -> None:
     raw = 'Biển hiệu ghi "CÀ PHÊ SỮA ĐÁ"'
     analysis = analysed(raw, ("identity", "ICED MILK COFFEE", TEXT))
     codes = {row.code for row in analysis.detail.issues}
-    assert {"excerpt_not_found", "binding_unbound"} <= codes
+    assert {"excerpt_not_found", "binding_unbound", "text_unbound"} <= codes
     assert analysis.detail.items[0].start is None
     assert all(row.item == 0 for row in analysis.detail.issues if row.code == "binding_unbound")
     assert all(row.blocking for row in analysis.detail.issues if row.code == "binding_unbound")
@@ -219,7 +217,8 @@ def test_a_text_that_conflicts_with_a_duplicate_is_a_blocking_conflict_with_its_
     )
     codes = {row.code for row in analysis.detail.issues}
     assert "binding_duplicate_conflict" in codes
-    assert not issue_rows(analysis, "text_unbound")
+    (text,) = issue_rows(analysis, "text_unbound")
+    assert (text.item, text.blocking) == (1, False)
     assert {row.item for row in issue_rows(analysis, "binding_duplicate_conflict")} <= {0, 1}
     assert analysis.outcome is PlannerAttemptOutcome.INCOMPLETE_COVERAGE
 
@@ -230,8 +229,7 @@ def test_a_text_that_conflicts_with_a_duplicate_is_a_blocking_conflict_with_its_
 def test_an_ambiguous_text_to_remove_blocks_and_still_records_detail() -> None:
     analysis = analysed(REMOVE_TWICE, ("negative", "cafe", ABSENT))
     codes = {row.code for row in analysis.detail.issues}
-    assert "binding_ambiguous" in codes
-    assert "text_unbound" not in codes
+    assert {"binding_ambiguous", "text_unbound"} <= codes
     assert analysis.outcome is PlannerAttemptOutcome.INCOMPLETE_COVERAGE
     assert analysis.detail.blocking_issue_count >= 1
     assert not any(found.requested_edit for found in analysis.bound), (
@@ -310,9 +308,8 @@ def test_planner_route_ambiguous_text_reaches_the_record_with_detail(provider: s
         for row in attempt.detail.issues
     )
     assert planner_evidence(result.ledger)["attempts"]
-    # Measured: the reply is refused as a whole, not counted (unbound_text_items has no emitter).
     assert result.ledger.status is LedgerStatus.NEEDS_REVIEW
-    assert result.ledger.unbound_text_items == 0
+    assert result.ledger.unbound_text_items == 1
 
 
 @pytest.mark.parametrize("provider", ["claude", "qwen"])
@@ -472,7 +469,8 @@ def test_any_reply_over_repeated_texts_yields_a_valid_bounded_detail(
         else:
             assert found.excerpt_length == len(items[found.index][1])
     for row in detail.issues:
-        assert row.code != "text_unbound"  # no emitter since cbebd5be
+        if row.code == "text_unbound":
+            assert row.item is not None and row.blocking is False
         if row.code in {"binding_unbound", "binding_ambiguous"}:
             assert row.item is not None and row.blocking is True
     assert not any(

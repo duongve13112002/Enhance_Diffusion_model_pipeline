@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.audit_plan import AuditPlan, Recommendation
@@ -21,6 +23,7 @@ from image_correction.observation_audit import (
     PlacementCode,
     PlacementGroup,
     PlacementLimits,
+    PlacementSession,
     _bind_group,
     parse_placement_reply,
     placement_groups,
@@ -229,21 +232,24 @@ def test_mixed_existing_edit_cannot_inherit_placement_acceptance(project_tmp: Pa
 
 @pytest.fixture
 def placement_negative_context() -> tuple[RequirementLedger, PlacementGroup, str]:
-    prompt = f"{fixture.CAT_PROMPT}, no fox"
+    return placement_context(("no dog", "no fox"))
+
+
+def placement_context(negatives: tuple[str, ...]) -> tuple[RequirementLedger, PlacementGroup, str]:
+    prompt = ", ".join(("a bench in a park", "a cat", *negatives))
     ledger = fixture.make_ledger(
         prompt,
         [
             ("entity", "a bench"),
             ("global", "in a park"),
             ("entity", "a cat"),
-            ("negative", "no dog"),
-            ("negative", "no fox"),
+            *(("negative", negative) for negative in negatives),
         ],
     )
     (group,) = placement_proposal_groups(
         ledger=ledger,
         verdicts=fixture.verdicts(
-            fixture.SAT, fixture.SAT, fixture.MISSING, fixture.ABSENT, fixture.ABSENT
+            fixture.SAT, fixture.SAT, fixture.MISSING, *(fixture.ABSENT for _ in negatives)
         ),
         proposals={2: fixture.add("cat")},
         policy=fixture.approved(placement_approval="review_required"),
@@ -275,11 +281,6 @@ def test_placement_with_intact_negative_context_uses_the_model_report(
     assert decision.code is code
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="C09 G4: placement validation does not rebind the typed negative context",
-)
 @pytest.mark.parametrize("indices", [(), (3,)], ids=["empty", "partial"])
 def test_placement_rejects_dropped_typed_negative_context(
     placement_negative_context: tuple[RequirementLedger, PlacementGroup, str],
@@ -294,7 +295,169 @@ def test_placement_rejects_dropped_typed_negative_context(
         fixture.LIMITS,
         original_prompt=prompt,
     )
-    assert decision.code is not None
+    assert decision.code is PlacementCode.RESPONSE_INVALID
+
+
+@pytest.mark.parametrize("indices", [(4, 3), (3, 3), (2, 3), (3, 99), (3.0, 4)])
+def test_placement_rejects_wrong_typed_negative_identity(
+    placement_negative_context: tuple[RequirementLedger, PlacementGroup, str],
+    indices: tuple[int, ...],
+) -> None:
+    ledger, group, prompt = placement_negative_context
+    reply = parse_placement_reply(ledger, group, fixture.LIMITS, fixture.cat_reply())
+    forged = replace(group, forbidden_indices=indices)
+    decision = validate_placement(ledger, forged, reply, fixture.LIMITS, original_prompt=prompt)
+    assert decision.code is PlacementCode.RESPONSE_INVALID
+
+
+def test_placement_rejects_dropped_typed_keep_context(
+    placement_negative_context: tuple[RequirementLedger, PlacementGroup, str],
+) -> None:
+    ledger, group, prompt = placement_negative_context
+    reply = parse_placement_reply(ledger, group, fixture.LIMITS, fixture.cat_reply())
+    forged = replace(group, keep_indices=(), visible_keep_indices=())
+    decision = validate_placement(ledger, forged, reply, fixture.LIMITS, original_prompt=prompt)
+    assert decision.code is PlacementCode.RESPONSE_INVALID
+
+
+@pytest.mark.parametrize(
+    ("visible", "code"),
+    [
+        ((0, 1), None),
+        ((1,), None),
+        ((1, 0), PlacementCode.RESPONSE_INVALID),
+        ((0, 0), PlacementCode.RESPONSE_INVALID),
+        ((0, 2), PlacementCode.RESPONSE_INVALID),
+        ((0.0, 1), PlacementCode.RESPONSE_INVALID),
+        ((0, True), PlacementCode.RESPONSE_INVALID),
+    ],
+)
+def test_placement_requires_an_ordered_subset_for_visible_keep_context(
+    visible: tuple[int, ...], code: PlacementCode | None
+) -> None:
+    prompt = "a bench, a tree, a cat"
+    ledger = fixture.make_ledger(
+        prompt, [("entity", "a bench"), ("entity", "a tree"), ("entity", "a cat")]
+    )
+    (group,) = placement_proposal_groups(
+        ledger=ledger,
+        verdicts=fixture.verdicts(fixture.SAT, fixture.SAT, fixture.MISSING),
+        proposals={2: fixture.add("cat")},
+        policy=fixture.approved(placement_approval="review_required"),
+        limits=fixture.LIMITS,
+    ).groups
+    assert group.keep_indices == group.visible_keep_indices == (0, 1)
+    raw = fixture.cat_reply(
+        keep={
+            "k0": {"item": "a bench", "boxes": [fixture.BENCH]},
+            "k1": {"item": "a tree", "boxes": [[50, 50, 100, 100]]},
+        }
+    )
+    del raw["forbidden_conflict"]
+    reply = parse_placement_reply(ledger, group, fixture.LIMITS, raw)
+    candidate = replace(group, visible_keep_indices=visible)
+    decision = validate_placement(ledger, candidate, reply, fixture.LIMITS, original_prompt=prompt)
+    assert decision.code is code
+
+
+@pytest.mark.parametrize(
+    "diff",
+    [
+        {"forbidden_conflict": None},
+        {"forbidden_conflict": "n99"},
+        {"forbidden_conflict": 0},
+        {"extra": True},
+        {},
+    ],
+)
+def test_placement_requires_strict_forbidden_conflict_evidence(
+    placement_negative_context: tuple[RequirementLedger, PlacementGroup, str],
+    diff: dict[str, Any],
+) -> None:
+    ledger, group, _ = placement_negative_context
+    raw = fixture.cat_reply(**diff)
+    if not diff:
+        del raw["forbidden_conflict"]
+    with pytest.raises(ValidationError):
+        parse_placement_reply(ledger, group, fixture.LIMITS, raw)
+
+
+def test_placement_with_zero_negatives_accepts_empty_context() -> None:
+    ledger, group, prompt = placement_context(())
+    raw = fixture.cat_reply()
+    del raw["forbidden_conflict"]
+    assert group.forbidden_indices == ()
+    reply = parse_placement_reply(ledger, group, fixture.LIMITS, raw)
+    assert (
+        validate_placement(ledger, group, reply, fixture.LIMITS, original_prompt=prompt).code
+        is None
+    )
+
+
+def test_placement_retry_keeps_the_session_visible_and_negative_context(
+    placement_negative_context: tuple[RequirementLedger, PlacementGroup, str],
+) -> None:
+    ledger, group, prompt = placement_negative_context
+    plan = placement_proposal_groups(
+        ledger=ledger,
+        verdicts=fixture.verdicts(
+            fixture.SAT, fixture.SAT, fixture.MISSING, fixture.ABSENT, fixture.ABSENT
+        ),
+        proposals={2: fixture.add("cat")},
+        policy=fixture.approved(placement_approval="review_required"),
+        limits=fixture.LIMITS,
+    )
+    session = PlacementSession(
+        ledger=ledger, plan=plan, limits=fixture.LIMITS, original_prompt=prompt
+    )
+    call = session.next_call()
+    assert call is not None and call.groups == (group,) and group.visible_keep_indices == (0,)
+    with pytest.raises(ValidationError):
+        session.parse(call, fixture.cat_reply(forbidden_conflict=None))
+    assert session.next_call() == call and session.calls == 0
+    raw = fixture.cat_reply(keep={"k0": {"item": "a bench", "boxes": []}})
+    replies = session.parse(call, raw)
+    for dropped in (
+        replace(group, visible_keep_indices=()),
+        replace(group, forbidden_indices=(3,)),
+    ):
+        forged = replace(call, groups=(dropped,))
+        with pytest.raises(ValueError, match="not the session's next call"):
+            session.parse(forged, raw)
+        with pytest.raises(ValueError, match="not the session's next call"):
+            session.record(forged, replies)
+    session.record(call, replies)
+    assert session.outcome().review_reason_codes() == (PlacementCode.KEEP_EVIDENCE_MISSING.value,)
+
+
+@given(
+    st.lists(
+        st.sampled_from(("犬なし", "sans renard", "không có chó", "no fox")),
+        unique=True,
+        max_size=4,
+    ),
+    st.data(),
+)
+def test_placement_property_admits_only_the_canonical_typed_negative_context(
+    negatives: list[str], data: st.DataObject
+) -> None:
+    ledger, group, prompt = placement_context(tuple(negatives))
+    canonical = tuple(range(3, 3 + len(negatives)))
+    candidate = data.draw(
+        st.one_of(st.just(canonical), st.lists(st.integers(-1, 8), max_size=5).map(tuple))
+    )
+    raw = fixture.cat_reply()
+    if not canonical:
+        del raw["forbidden_conflict"]
+    reply = parse_placement_reply(ledger, group, fixture.LIMITS, raw)
+    decision = validate_placement(
+        ledger,
+        replace(group, forbidden_indices=candidate),
+        reply,
+        fixture.LIMITS,
+        original_prompt=prompt,
+    )
+    assert (decision.code is None) == (candidate == canonical)
 
 
 def test_three_additions_need_no_configured_count_limit() -> None:

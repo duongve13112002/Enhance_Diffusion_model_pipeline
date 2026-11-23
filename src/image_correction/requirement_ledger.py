@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -1646,6 +1647,8 @@ def _resolve_planner_reply(
     bound: dict[tuple[int, int, RequirementKind], BoundRequirement] = {}
     first: dict[tuple[int, int, RequirementKind], int] = {}
     duplicate: dict[int, int] = {}
+    bound_items: set[int] = set()
+    conflicting_items: set[int] = set()
     for index, item in enumerate(payload.requirements):
         if index not in keys:
             continue
@@ -1689,9 +1692,11 @@ def _resolve_planner_reply(
             else tuple(dict.fromkeys(keys[target] for target in item.covered_by)),
         )
         key = keys[index]
+        bound_items.add(index)
         if key in bound:
             duplicate[index] = first[key]
             if bound[key] != value:
+                conflicting_items.update((index, first[key]))
                 issues.append(
                     PlannerIssue(
                         "binding_duplicate_conflict",
@@ -1703,6 +1708,13 @@ def _resolve_planner_reply(
         else:
             bound[key] = value
             first[key] = index
+    # Missing metadata can block admission while the declaration still has an exact carrier.
+    # Conflicting duplicates leave both declarations unresolved, including the retained carrier.
+    for index, item in enumerate(payload.requirements):
+        if (index not in bound_items or index in conflicting_items) and _declares_text(
+            item.kind, item.change_kind, item.requested_edit
+        ):
+            issues.append(_text_unbound(item.segment, index))
     ordered = tuple(
         sorted(bound.values(), key=lambda item: (item.start, item.end, item.kind.value))
     )
@@ -1897,7 +1909,13 @@ def unparsed_domain_reason(outcome: PlannerAttemptOutcome) -> NoDetailReason | N
     return "provider_reported" if outcome in _PARSED_OUTCOMES else None
 
 
-def _text_unbound(segment: int, item: int | None = None) -> PlannerIssue:
+def _declares_text(kind: object, change_kind: object, requested_edit: object) -> bool:
+    return change_kind == ChangeKind.TEXT and not (
+        kind == RequirementKind.NEGATIVE and requested_edit is False
+    )
+
+
+def _text_unbound(segment: int, item: int) -> PlannerIssue:
     return PlannerIssue("text_unbound", segment, "A text item did not bind to the prompt.", item)
 
 
@@ -1922,15 +1940,49 @@ def _carrier_keys(
 
 
 class TextBaseline(NamedTuple):
-    """What a repair is held to about text: the first reply's carriers and its unbound texts.
+    """Immutable text evidence: the first reply's carriers and unresolved declarations.
 
-    ``unbound`` counts the first reply's text items that did not bind (``text_unbound``): a repair
-    that drops such an item must not turn "unverified" into "no text was asked", so the repaired
-    ledger keeps at least this count (``carry_unbound_text``).
+    A malformed plan can add unresolved evidence without establishing any bound carriers.
+    Each fingerprint has one entry per occurrence in a reply, independent of reply order.
     """
 
-    carriers: frozenset[CarrierKey]
-    unbound: int
+    carriers: frozenset[CarrierKey] | None
+    unresolved: frozenset[tuple[str, int]]
+
+    def include(self, later: TextBaseline | None) -> TextBaseline:
+        if later is None:
+            return self
+        return TextBaseline(self.carriers, self.unresolved | later.unresolved)
+
+
+def _unresolved_text_items(
+    items: Iterable[tuple[object, object, object, object]],
+) -> frozenset[tuple[str, int]]:
+    counts: Counter[str] = Counter()
+    for item in items:
+        # Internal evidence identity only. A matching fingerprint never authorizes a binding.
+        encoded = json.dumps(item, sort_keys=True).encode("ascii")
+        counts[hashlib.sha256(encoded).hexdigest()] += 1
+    return frozenset(
+        (digest, ordinal) for digest, count in counts.items() for ordinal in range(count)
+    )
+
+
+def unreadable_text_baseline(raw_plan: object) -> TextBaseline | None:
+    """Count explicit text tags in an already bounded object that failed the strict decoder."""
+
+    requirements = raw_plan.get("requirements") if isinstance(raw_plan, dict) else None
+    if not isinstance(requirements, list):
+        return None
+    unresolved = _unresolved_text_items(
+        (row.get("segment"), row.get("kind"), row.get("requested_edit", False), row.get("excerpt"))
+        for row in requirements
+        if isinstance(row, dict)
+        and _declares_text(
+            row.get("kind"), row.get("change_kind"), row.get("requested_edit", False)
+        )
+    )
+    return TextBaseline(None, unresolved) if unresolved else None
 
 
 def text_baseline(
@@ -1961,7 +2013,18 @@ def text_baseline(
             if item.provider_authored
         ),
     )
-    return TextBaseline(carriers, sum(issue.code == "text_unbound" for issue in issues))
+    unresolved_items = (
+        payload.requirements[issue.item]
+        for issue in issues
+        if issue.code == "text_unbound" and issue.item is not None
+    )
+    return TextBaseline(
+        carriers,
+        _unresolved_text_items(
+            (item.segment, item.kind, item.requested_edit, item.excerpt)
+            for item in unresolved_items
+        ),
+    )
 
 
 def text_carrier_spans(
@@ -1982,9 +2045,9 @@ def carry_unbound_text(
     the first reply could not bind must still read "a text was asked and could not be bound".
     """
 
-    if baseline is None or ledger.unbound_text_items >= baseline.unbound:
+    if baseline is None or ledger.unbound_text_items >= len(baseline.unresolved):
         return ledger
-    return ledger.model_copy(update={"unbound_text_items": baseline.unbound})
+    return ledger.model_copy(update={"unbound_text_items": len(baseline.unresolved)})
 
 
 def repair_changes_text(
@@ -1998,7 +2061,7 @@ def repair_changes_text(
     named, never change what the image is checked for. ``first`` None (no baseline) holds nothing.
     """
 
-    if first is None:
+    if first is None or first.carriers is None:
         return False
     repaired = _carrier_keys(
         original.raw_content,
