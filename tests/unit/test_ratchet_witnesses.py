@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 from hypothesis import given
@@ -124,10 +126,6 @@ CAP_OWNER_FORMS = {
         "match x:\n    case [n, *_]:\n        call(max_bytes=n)\n",
         "match x:\n    case [*_, n]:\n        call(max_bytes=n)\n",
     ),
-    "star-import": (
-        "from owner_a import *\ncall(max_bytes=LIMIT)\n",
-        "from owner_b import *\ncall(max_bytes=LIMIT)\n",
-    ),
     "walrus-target": (
         "if (n := 5):\n    call(max_bytes=n)\n",
         "if (n := 500):\n    call(max_bytes=n)\n",
@@ -223,6 +221,247 @@ def test_cap_witness_refuses_a_name_no_binding_form_defines(source: str) -> None
     assert caps[0].unbound
     with pytest.raises(witness.UnboundOwnerError, match="unbound owner"):
         witness.cap_witnesses(caps)
+
+
+# Scope resolution (4A fix round 2). Each case reads ``LIMIT`` or ``n`` at one site whose live
+# binding Python decides by scope, not by the name appearing somewhere in the module.
+def _cases(cases: dict[str, Any]) -> list[Any]:
+    """Named parameter sets. They are built in the decorator so that the scanned test tree sees
+    no new module-level table: this module is itself part of the frozen C25 source census."""
+    return [pytest.param(*(v if isinstance(v, tuple) else (v,)), id=k) for k, v in cases.items()]
+
+
+_PRELUDE = "from stubs import call, flag\n"
+
+
+@pytest.mark.parametrize(
+    "source",
+    _cases(
+        {
+            "star-import-defines-the-name": "from owner import *\ndata = call(max_bytes=LIMIT)\n",
+            "star-import-may-shadow-an-explicit-binding": (
+                "from owner import *\nLIMIT = 5\ndata = call(max_bytes=LIMIT)\n"
+            ),
+            "star-import-may-shadow-a-builtin": "from owner import *\ndata = call(max_bytes=max)\n",
+            "unrelated-function-assignment": (
+                "def unrelated():\n    LIMIT = 5\n    return LIMIT\n\n\n"
+                "data = call(max_bytes=LIMIT)\n"
+            ),
+            "sibling-function-local": (
+                "def first():\n    n = 1\n    return n\n\n\n"
+                "def second():\n    return call(max_bytes=n)\n"
+            ),
+            "sibling-parameter": "def first(n=1):\n    return n\n\n\ndata = call(max_bytes=n)\n",
+            "nonlocal-without-enclosing-binding": (
+                "def outer():\n    def inner():\n        nonlocal n\n"
+                "        return call(max_bytes=n)\n"
+            ),
+            "nonlocal-never-reaches-the-module": (
+                "n = 1\n\n\ndef outer():\n    def inner():\n        nonlocal n\n"
+                "        return call(max_bytes=n)\n"
+            ),
+            "deleted-at-module-level": "LIMIT = 5\ndel LIMIT\ndata = call(max_bytes=LIMIT)\n",
+            "conditionally-deleted": (
+                "LIMIT = 5\nif flag:\n    del LIMIT\ndata = call(max_bytes=LIMIT)\n"
+            ),
+            "deleted-in-the-function": (
+                "def f():\n    n = 1\n    del n\n    return call(max_bytes=n)\n"
+            ),
+            "deleted-through-a-global-declaration": (
+                "LIMIT = 5\n\n\ndef drop():\n    global LIMIT\n    del LIMIT\n\n\n"
+                "data = call(max_bytes=LIMIT)\n"
+            ),
+            "deleted-and-never-bound": "def f():\n    del n\n    return call(max_bytes=n)\n",
+            "class-body-name-in-a-method": (
+                "class C:\n    LIMIT = 5\n\n    def go(self):\n"
+                "        return call(max_bytes=LIMIT)\n"
+            ),
+            "class-body-name-in-a-comprehension": (
+                "class C:\n    LIMIT = 5\n    data = [call(max_bytes=LIMIT) for _ in (1,)]\n"
+            ),
+            "comprehension-target-outside": (
+                "values = [x for x in (1, 2)]\ndata = call(max_bytes=x)\n"
+            ),
+            "lambda-parameter-outside": "f = lambda n: n\ndata = call(max_bytes=n)\n",
+            "except-name-after-the-handler": (
+                "try:\n    pass\nexcept OSError as exc:\n    pass\ndata = call(max_bytes=exc)\n"
+            ),
+            "except-name-in-a-nested-scope": (
+                "def f():\n    try:\n        pass\n    except OSError as exc:\n"
+                "        return lambda: call(max_bytes=exc)\n"
+            ),
+        }
+    ),
+)
+def test_cap_witness_refuses_when_the_live_binding_cannot_be_fixed(source: str) -> None:
+    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + source)])
+    assert len(caps) == 1
+    assert caps[0].unbound, caps[0].binding_evidence
+    with pytest.raises(witness.UnboundOwnerError, match="unbound owner"):
+        witness.cap_witnesses(caps)
+
+
+# Cases are (source, statements the evidence must contain, statements it must not contain).
+@pytest.mark.parametrize(
+    ("source", "included", "excluded"),
+    _cases(
+        {
+            "global-declaration-binds-the-module-name": (
+                "def setup():\n    global LIMIT\n    LIMIT = 5\n\n\ndata = call(max_bytes=LIMIT)\n",
+                ["LIMIT = 5"],
+                [],
+            ),
+            "global-skips-the-enclosing-function": (
+                "n = 1\n\n\ndef f():\n    n = 2\n\n    def g():\n        global n\n"
+                "        return call(max_bytes=n)\n",
+                ["n = 1"],
+                ["n = 2"],
+            ),
+            "nonlocal-skips-the-module": (
+                "n = 1\n\n\ndef f():\n    n = 2\n\n    def g():\n        nonlocal n\n"
+                "        return call(max_bytes=n)\n",
+                ["n = 2"],
+                ["n = 1"],
+            ),
+            "closure-binds-the-enclosing-function": (
+                "n = 1\n\n\ndef f():\n    n = 2\n\n    def g():\n"
+                "        return call(max_bytes=n)\n",
+                ["n = 2"],
+                ["n = 1"],
+            ),
+            "nonlocal-assignment-binds-the-enclosing-function": (
+                "def f():\n    n = 2\n\n    def g():\n        nonlocal n\n        n = 3\n"
+                "        return call(max_bytes=n)\n",
+                ["n = 2", "n = 3"],
+                [],
+            ),
+            "unrelated-function-assignment-is-not-evidence": (
+                "LIMIT = 5\n\n\ndef unrelated():\n    LIMIT = 9\n    return LIMIT\n\n\n"
+                "data = call(max_bytes=LIMIT)\n",
+                ["LIMIT = 5"],
+                ["LIMIT = 9"],
+            ),
+            "local-shadows-the-module-name": (
+                "LIMIT = 5\n\n\ndef f():\n    LIMIT = 9\n    return call(max_bytes=LIMIT)\n",
+                ["LIMIT = 9"],
+                ["LIMIT = 5"],
+            ),
+            "comprehension-target-shadows-the-module-name": (
+                "LIMIT = 5\ndata = [call(max_bytes=LIMIT) for LIMIT in (1, 2)]\n",
+                ["for LIMIT in (1, 2)"],
+                ["LIMIT = 5"],
+            ),
+            "class-body-name-in-the-class-body": (
+                "class C:\n    LIMIT = 5\n    data = call(max_bytes=LIMIT)\n",
+                ["LIMIT = 5"],
+                [],
+            ),
+            "class-body-name-falls-back-to-the-module": (
+                "LIMIT = 7\n\n\nclass C:\n    LIMIT = 5\n    data = call(max_bytes=LIMIT)\n",
+                ["LIMIT = 5", "LIMIT = 7"],
+                [],
+            ),
+            "class-body-name-is-skipped-for-the-module-name": (
+                "LIMIT = 7\n\n\nclass C:\n    LIMIT = 5\n\n    def go(self):\n"
+                "        return call(max_bytes=LIMIT)\n",
+                ["LIMIT = 7"],
+                ["LIMIT = 5"],
+            ),
+            "except-name-inside-the-handler": (
+                "try:\n    pass\nexcept OSError as exc:\n    data = call(max_bytes=exc.n)\n",
+                ["except OSError as exc"],
+                [],
+            ),
+            "subscript-store-mutates-the-resolved-name": (
+                "table = {}\n\n\ndef fill():\n    table['k'] = 5\n\n\n"
+                "data = call(max_bytes=table['k'])\n",
+                ["table = {}", "table['k'] = 5"],
+                [],
+            ),
+            "subscript-store-of-another-scope-is-not-evidence": (
+                "table = {}\n\n\ndef fill():\n    table = {}\n    table['k'] = 9\n\n\n"
+                "data = call(max_bytes=table['k'])\n",
+                ["table = {}"],
+                ["table['k'] = 9"],
+            ),
+            "type-parameter-read-in-the-body": (
+                "def f[T: int](n: T):\n    return call(max_bytes=T)\n",
+                ["T: int"],
+                [],
+            ),
+        }
+    ),
+)
+def test_cap_witness_evidence_follows_python_scoping(
+    source: str, included: list[str], excluded: list[str]
+) -> None:
+    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + source)])
+    assert len(caps) == 1 and not caps[0].unbound
+    joined = "\n".join(caps[0].binding_evidence)
+    for statement in included:
+        assert statement in joined, (statement, caps[0].binding_evidence)
+    for statement in excluded:
+        assert statement not in joined, (statement, caps[0].binding_evidence)
+    witness.cap_witnesses(caps)
+
+
+def test_an_unrelated_same_name_edit_does_not_stale_the_witness() -> None:
+    template = "LIMIT = 5\n\n\ndef unrelated():\n    LIMIT = {}\n\n\ndata = call(max_bytes=LIMIT)\n"
+    before, after = (
+        witness.cap_witnesses(le_cap_scan.scan_modules([("s.py", _PRELUDE + template.format(n))]))
+        for n in (9, 10)
+    )
+    witness.assert_source_witnesses(after, before)
+
+
+@pytest.mark.parametrize(
+    "source",
+    _cases(
+        {
+            "star-import": "from owner import *\nLABELS = ('left', *EXTRA)\n",
+            "unrelated-function-assignment": (
+                "def unrelated():\n    EXTRA = ('x',)\n    return EXTRA\n\n\n"
+                "LABELS = ('left', *EXTRA)\n"
+            ),
+            "deleted": "EXTRA = ('x',)\ndel EXTRA\nLABELS = ('left', *EXTRA)\n",
+            "class-body-name-in-a-function": (
+                "class Base:\n    EXTRA = ('x',)\n\n\n"
+                "def build():\n    return str.maketrans(EXTRA, 'xyz')\n"
+            ),
+        }
+    ),
+)
+def test_table_witness_refuses_when_the_live_binding_cannot_be_fixed(source: str) -> None:
+    hits = language_table_scan.scan_occurrences(source, "snippet.py")
+    assert hits and any(hit.unbound for hit in hits)
+    with pytest.raises(witness.UnboundOwnerError, match="unbound owner"):
+        witness.table_witnesses(hits)
+
+
+def _labels_hit(source: str) -> language_table_scan.TableOccurrence:
+    (hit,) = (
+        item
+        for item in language_table_scan.scan_occurrences(source, "snippet.py")
+        if item.table.name == "LABELS"
+    )
+    return hit
+
+
+def test_table_witness_evidence_follows_python_scoping() -> None:
+    source = (
+        "EXTRA = ('x',)\n\n\ndef unrelated():\n    EXTRA = ('y',)\n    return EXTRA\n\n\n"
+        "LABELS = ('left', *EXTRA)\n"
+    )
+    hit = _labels_hit(source)
+    assert not hit.unbound
+    assert "EXTRA = ('x',)" in hit.binding_evidence
+    assert "EXTRA = ('y',)" not in hit.binding_evidence
+
+
+def test_table_global_declaration_binds_the_module_name() -> None:
+    source = "def setup():\n    global EXTRA\n    EXTRA = ('x',)\n\n\nLABELS = ('left', *EXTRA)\n"
+    hit = _labels_hit(source)
+    assert not hit.unbound and "EXTRA = ('x',)" in hit.binding_evidence
 
 
 def test_table_witness_refuses_a_name_no_binding_form_defines() -> None:
@@ -332,6 +571,37 @@ def test_manifest_renderer_refuses_an_output_outside_the_root(tmp_path: Path, fo
     with pytest.raises(witness.WitnessError, match="resolves outside the root"):
         witness.main([str(root), "--output", str(output)])
     assert list(outside.iterdir()) == []
+
+
+def test_manifest_renderer_does_not_write_through_a_hard_link(tmp_path: Path) -> None:
+    """An in-root hard link to a file outside the root must keep its old content."""
+    root = _synthetic_root(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "victim.json"
+    victim.write_text("outside content", encoding="utf-8")
+    try:
+        os.link(victim, root / "tasks" / "linked.json")
+    except OSError as error:
+        pytest.skip(f"hard links are unavailable here: {error}")
+    witness.main([str(root), "--output", "tasks/linked.json"])
+    assert victim.read_text(encoding="utf-8") == "outside content"
+    assert (root / "tasks" / "linked.json").read_bytes().startswith(b'{\n  "schema"')
+    assert [item.name for item in (root / "tasks").iterdir()] == ["linked.json"]
+
+
+def test_manifest_renderer_leaves_no_temporary_file_when_the_write_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _synthetic_root(tmp_path)
+
+    def refuse(source: object, target: object) -> None:
+        raise OSError("replace refused")
+
+    monkeypatch.setattr(os, "replace", refuse)
+    with pytest.raises(OSError, match="replace refused"):
+        witness.main([str(root), "--output", "tasks/out.json"])
+    assert list((root / "tasks").iterdir()) == []
 
 
 def test_witness_module_gates_are_not_bare_assert_statements() -> None:

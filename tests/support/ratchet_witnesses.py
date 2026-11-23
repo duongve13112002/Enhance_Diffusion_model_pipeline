@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
 import sys
+import tempfile
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -245,13 +248,29 @@ def write_manifest_file(rendered: str, root: Path, output: Path) -> Path:
     """Write the rendered bytes to ``output`` (relative to ``root``) and return the written path.
 
     The target is resolved first, so a ``..`` segment or a link or junction that leaves the root is
-    refused before anything is written. The parent directory must already exist.
+    refused before anything is written. The parent directory must already exist. The bytes go to a
+    fresh sibling file that then replaces the directory entry, so an existing hard link to a file
+    elsewhere keeps its old content instead of being written through.
     """
     base = root.resolve()
     target = (base / output).resolve()
     if not target.is_relative_to(base):
         raise WitnessError(f"output path {output} resolves outside the root {base}")
-    target.write_bytes(rendered.encode("ascii"))
+    descriptor, temporary_name = tempfile.mkstemp(
+        dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(rendered.encode("ascii"))
+        if target.exists():
+            shutil.copymode(target, temporary)
+        else:
+            temporary.chmod(0o644)
+        os.replace(temporary, target)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
     return target
 
 
