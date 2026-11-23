@@ -13,7 +13,7 @@ import hashlib
 import io
 import json
 import unicodedata
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -80,6 +80,8 @@ CLEAN = "a red fox, twilight"
 CLEAN_ITEMS = (("entity", "fox"), ("attribute", "a red fox"), ("global", "twilight"))
 COLLAR_TEXT = "a red fox, twilight, a silver collar"
 COLLAR_ITEMS = (*CLEAN_ITEMS, ("entity", "collar"), ("attribute", "a silver collar"))
+COLLAR_BINDINGS = {1: (0,), 4: (3,)}
+FOX_BINDINGS = {1: (0,), 2: ()}
 ITEMS_BY_ORIGINAL = {CLEAN: CLEAN_ITEMS, ORIGINAL: FOX_ITEMS}
 # Built from code points so the source stays free of ambiguous and invisible characters.
 CYRILLIC_I = chr(0x456)
@@ -220,8 +222,13 @@ class GenHarness:
         )
 
 
-def collar_script(candidate: str = COLLAR_TEXT, items: Any = COLLAR_ITEMS) -> dict[str, list[Any]]:
-    return {REWRITE_STAGE: [rewrite(candidate)], LEDGER_STAGE: [reply(items)]}
+def collar_script(
+    candidate: str = COLLAR_TEXT,
+    items: Any = COLLAR_ITEMS,
+    *,
+    bindings: Mapping[int, tuple[int, ...]] | None = None,
+) -> dict[str, list[Any]]:
+    return {REWRITE_STAGE: [rewrite(candidate)], LEDGER_STAGE: [reply(items, bindings=bindings)]}
 
 
 # References reach the VLM, with hashes in the lineage (R-226, Q-2).
@@ -230,7 +237,7 @@ def collar_script(candidate: str = COLLAR_TEXT, items: Any = COLLAR_ITEMS) -> di
 @pytest.mark.asyncio
 async def test_references_reach_the_rewrite_call_and_their_hashes_enter_the_lineage() -> None:
     refs = tuple(attachment(index) for index in (1, 2, 3))
-    harness = GenHarness(collar_script(), max_reference_images=2)
+    harness = GenHarness(collar_script(bindings=COLLAR_BINDINGS), max_reference_images=2)
     result = await harness.run(references=refs)
     rewrite_call, ledger_call = harness.calls
     assert rewrite_call["images"] == refs[:2]  # roster order, bounded by the setting
@@ -350,7 +357,7 @@ async def test_duplicate_reference_ids_and_index_bearing_labels_never_reach_the_
 
 @pytest.mark.asyncio
 async def test_a_non_mandatory_addition_is_accepted_and_labelled() -> None:
-    harness = GenHarness(collar_script())
+    harness = GenHarness(collar_script(bindings=COLLAR_BINDINGS))
     result = await harness.run()
     lineage = result.lineage
     assert result.enhanced_prompt == COLLAR_TEXT
@@ -368,7 +375,7 @@ async def test_a_non_mandatory_addition_is_accepted_and_labelled() -> None:
 
 @pytest.mark.asyncio
 async def test_the_additive_check_also_runs_without_any_reference() -> None:
-    harness = GenHarness(collar_script())
+    harness = GenHarness(collar_script(bindings=COLLAR_BINDINGS))
     result = await harness.run(references=())
     assert result.enhanced_prompt == COLLAR_TEXT and harness.calls[0]["images"] == ()
 
@@ -454,7 +461,7 @@ async def test_additive_rewrites_that_break_an_original_requirement_fall_back(na
 async def test_a_model_approved_mixed_script_detail_has_no_script_veto() -> None:
     candidate = f"a red fox, twilight, a s{CYRILLIC_I}lver collar"
     items = (*CLEAN_ITEMS, ("entity", "collar"), ("attribute", f"a s{CYRILLIC_I}lver collar"))
-    harness = GenHarness(collar_script(candidate, items))
+    harness = GenHarness(collar_script(candidate, items, bindings=COLLAR_BINDINGS))
     result = await harness.run()
     assert result.enhanced_prompt == candidate
     assert result.lineage["reason"] == "ledger_additive_verified"
@@ -462,6 +469,7 @@ async def test_a_model_approved_mixed_script_detail_has_no_script_veto() -> None
 
 COUNT_ORIGINAL = "three apples, a bowl"
 COUNT_ITEMS = (("count", "three apples"), ("entity", "apples"), ("entity", "a bowl"))
+COUNT_BINDINGS = {0: (1,)}
 COUNT_REJECTIONS = {
     "count_dropped": (
         "apples, a bowl, a pear",
@@ -491,8 +499,9 @@ async def test_a_dropped_changed_or_added_count_falls_back(name: str) -> None:
 async def test_a_detail_bound_to_an_original_entity_beside_an_unchanged_count_is_accepted() -> None:
     candidate = "three apples, a bowl on a wooden table"
     items = (*COUNT_ITEMS, ("relation", "a bowl on a wooden table"))
-    harness = GenHarness(collar_script(candidate, items))
-    result = await harness.run(COUNT_ORIGINAL, ledger=trusted_ledger(COUNT_ORIGINAL, COUNT_ITEMS))
+    harness = GenHarness(collar_script(candidate, items, bindings={**COUNT_BINDINGS, 3: (2,)}))
+    ledger = trusted_ledger(COUNT_ORIGINAL, COUNT_ITEMS, bindings=COUNT_BINDINGS)
+    result = await harness.run(COUNT_ORIGINAL, ledger=ledger)
     assert result.enhanced_prompt == candidate
     assert result.lineage["added_details"] == [
         {"kind": "relation", "value": "a bowl on a wooden table", "mandatory": False}
@@ -510,7 +519,7 @@ async def test_the_strict_setting_in_the_generation_block_keeps_r187_exactly() -
 
 def test_the_strict_function_still_rejects_what_the_additive_one_accepts() -> None:
     original = trusted_ledger(CLEAN, CLEAN_ITEMS)
-    candidate = trusted_ledger(COLLAR_TEXT, COLLAR_ITEMS)
+    candidate = trusted_ledger(COLLAR_TEXT, COLLAR_ITEMS, bindings=COLLAR_BINDINGS)
     assert ledger_mismatch(original, candidate) == "candidate_requirements_differ"
     assert ledger_additive_mismatch(original, candidate) is None
     assert ledger_additive_mismatch(original, original) is None
@@ -541,7 +550,7 @@ def test_a_swapped_binding_is_refused_even_when_every_value_is_equal() -> None:
         ("attribute", "a yellow raincoat"),
         ("attribute", "a blue umbrella"),
     )
-    original = trusted_ledger(text, items)
+    original = trusted_ledger(text, items, bindings={2: (0,), 3: (1,)})
     by_text = {item.text: item for item in original.requirements}
     swapped = original.model_copy(
         update={
@@ -585,15 +594,29 @@ NAME_SETS = st.lists(WORDS, min_size=1, max_size=4, unique=True)
 ADDABLE = st.sampled_from(["entity", "attribute", "relation", "event", "global"])
 
 
+type GoldTag = tuple[str, str, tuple[int, ...]]
+
+
+def entity_tags(names: list[str]) -> tuple[GoldTag, ...]:
+    return tuple(("entity", name, ()) for name in names)
+
+
+def declared_tags(*items: GoldTag) -> RequirementLedger:
+    return tags_ledger(
+        ",".join(value for _, value, _ in items),
+        kinds=[kind for kind, _, _ in items],
+        bindings={index: targets for index, (_, _, targets) in enumerate(items)},
+    )
+
+
 @given(NAME_SETS, st.lists(st.tuples(ADDABLE, WORDS), min_size=1, max_size=3, unique=True))
 def test_property_non_mandatory_additions_are_accepted_and_labelled(
     names: list[str], extras: list[tuple[str, str]]
 ) -> None:
     extras = [(kind, f"{word}zz") for kind, word in extras]
-    original = tags_ledger(",".join(f"entity:{name}" for name in names))
-    candidate = tags_ledger(
-        ",".join([*(f"entity:{name}" for name in names), *(f"{k}:{v}" for k, v in extras)])
-    )
+    base = entity_tags(names)
+    original = declared_tags(*base)
+    candidate = declared_tags(*base, *((kind, value, ()) for kind, value in extras))
     assert ledger_additive_mismatch(original, candidate) is None
     assert set(ledger_added_details(original, candidate)) == set(extras)
     assert ledger_additive_mismatch(candidate, original) is not None  # the reverse drops
@@ -603,11 +626,11 @@ def test_property_non_mandatory_additions_are_accepted_and_labelled(
 def test_property_dropping_or_changing_an_original_requirement_is_refused(
     names: list[str], other: str
 ) -> None:
-    original = tags_ledger(",".join(f"entity:{name}" for name in names))
-    renamed = tags_ledger(",".join(f"entity:{name}q" for name in names))
+    base = entity_tags(names)
+    original = declared_tags(*base)
+    renamed = declared_tags(*entity_tags([f"{name}q" for name in names]))
     assert ledger_additive_mismatch(original, renamed) == "requirement_changed"
-    kept = [f"entity:{name}" for name in names[1:]]
-    candidate = tags_ledger(",".join([*kept, f"attribute:{other}zz"]))
+    candidate = declared_tags(*base[1:], ("attribute", f"{other}zz", ()))
     assert ledger_additive_mismatch(original, candidate) == "requirement_dropped"
 
 
@@ -616,10 +639,10 @@ def test_property_negations_are_never_added_dropped_or_swapped(
     names: list[str], first: str, second: str
 ) -> None:
     assume(first != second)
-    base = ",".join(f"entity:{name}" for name in names)
-    plain = tags_ledger(base)
-    negated = tags_ledger(f"{base},negative:no {first}")
-    other = tags_ledger(f"{base},negative:no {second}")
+    base = entity_tags(names)
+    plain = declared_tags(*base)
+    negated = declared_tags(*base, ("negative", f"no {first}", ()))
+    other = declared_tags(*base, ("negative", f"no {second}", ()))
     assert ledger_additive_mismatch(plain, negated) == "negation_added"
     assert ledger_additive_mismatch(negated, plain) == "requirement_dropped"
     assert ledger_additive_mismatch(negated, other) == "negation_added"
@@ -631,10 +654,10 @@ def test_property_counts_are_never_added_dropped_or_changed(
     names: list[str], first: int, second: int
 ) -> None:
     assume(first != second)
-    base = ",".join(f"entity:{name}" for name in names)
-    plain = tags_ledger(base)
-    counted = tags_ledger(f"{base},count:{first}")
-    recounted = tags_ledger(f"{base},count:{second}")
+    base = entity_tags(names)
+    plain = declared_tags(*base)
+    counted = declared_tags(*base, ("count", str(first), (0,)))
+    recounted = declared_tags(*base, ("count", str(second), (0,)))
     assert ledger_additive_mismatch(plain, counted) == "count_changed"
     assert ledger_additive_mismatch(counted, plain) == "count_changed"
     assert ledger_additive_mismatch(counted, recounted) == "count_changed"
@@ -643,11 +666,10 @@ def test_property_counts_are_never_added_dropped_or_changed(
 
 @given(NAME_SETS, WORDS)
 def test_property_a_new_identity_is_never_a_detail(names: list[str], name: str) -> None:
-    base = ",".join(f"entity:{item}" for item in names)
-    original = tags_ledger(base)
-    assert ledger_additive_mismatch(original, tags_ledger(f"{base},identity:{name}zz")) == (
-        "identity_added"
-    )
+    base = entity_tags(names)
+    original = declared_tags(*base)
+    candidate = declared_tags(*base, ("identity", f"{name}zz", (0,)))
+    assert ledger_additive_mismatch(original, candidate) == "identity_added"
 
 
 INDEX_FORMS = ["image {n}", "<image{n}>", "Picture {n}", "Image {n}"]
@@ -762,7 +784,7 @@ async def test_caller_or_vlm_prefers_the_caller_prompt_and_never_calls_the_role(
 
 @pytest.mark.asyncio
 async def test_caller_or_vlm_without_a_caller_prompt_asks_the_role_with_references() -> None:
-    harness = GenHarness(collar_script(), mode="caller_or_vlm")
+    harness = GenHarness(collar_script(bindings=COLLAR_BINDINGS), mode="caller_or_vlm")
     refs = (attachment(1),)
     result = await harness.run(references=refs)
     assert result.enhanced_prompt == COLLAR_TEXT
@@ -773,7 +795,7 @@ async def test_caller_or_vlm_without_a_caller_prompt_asks_the_role_with_referenc
 @pytest.mark.asyncio
 async def test_a_verified_caller_prompt_uses_one_additive_ledger_call_and_no_rewrite() -> None:
     harness = GenHarness(
-        {LEDGER_STAGE: [reply(COLLAR_ITEMS)]},
+        {LEDGER_STAGE: [reply(COLLAR_ITEMS, bindings=COLLAR_BINDINGS)]},
         mode="caller_or_vlm",
         verify_caller_supplied=True,
     )
@@ -807,10 +829,10 @@ async def test_the_budget_is_measured_on_the_composed_prompt() -> None:
     def compose(candidate: str) -> str:
         return f"{candidate} {roster}"
 
-    harness = GenHarness(collar_script())
+    harness = GenHarness(collar_script(bindings=COLLAR_BINDINGS))
     fits = await harness.run(budget=WordTokenizerDouble(), compose=lambda text: text)
     assert fits.lineage["composed_prompt_fits"] is True
-    harness = GenHarness(collar_script())
+    harness = GenHarness(collar_script(bindings=COLLAR_BINDINGS))
     over = await harness.run(budget=WordTokenizerDouble(), compose=compose)
     composed = compose(COLLAR_TEXT)
     assert len(COLLAR_TEXT.split()) <= GENERATOR_LIMIT < len(composed.split())
@@ -845,7 +867,7 @@ async def test_a_failing_composer_falls_back_to_the_plain_prompt() -> None:
     def broken(_text: str) -> str:
         raise ValueError("roster failed")
 
-    harness = GenHarness(collar_script())
+    harness = GenHarness(collar_script(bindings=COLLAR_BINDINGS))
     result = await harness.run(compose=broken)
     assert result.enhanced_prompt is None and result.lineage["reason"] == "invalid_output"
     assert harness.closed == 1
@@ -880,9 +902,8 @@ async def test_an_unusable_candidate_ledger_never_accepts_the_candidate(content:
 
 @pytest.mark.asyncio
 async def test_a_partial_candidate_ledger_never_accepts_the_candidate() -> None:
-    harness = GenHarness(
-        {REWRITE_STAGE: [rewrite(COLLAR_TEXT)], LEDGER_STAGE: [reply((("entity", "fox"),))]}
-    )
+    incomplete = reply((("entity", "fox"),), bindings={}, coverage_complete=False)
+    harness = GenHarness({REWRITE_STAGE: [rewrite(COLLAR_TEXT)], LEDGER_STAGE: [incomplete]})
     result = await harness.run()
     assert result.enhanced_prompt is None
     assert str(result.lineage["reason"]).startswith("candidate_")
@@ -1073,6 +1094,7 @@ ROOM_ITEMS = (
     ("entity", "clutter"),
     ("negative", "no clutter"),
 )
+ROOM_BINDINGS = {1: (0,), 3: (2,)}
 BOTH = "three apples, no pear"
 BOTH_ITEMS = (("count", "three apples"), ("entity", "apples"), ("negative", "no pear"))
 # name -> (original text, original items, candidate text, candidate items, reason)
@@ -1144,32 +1166,40 @@ SCOPE_REJECTIONS: dict[str, tuple[str, Any, str, Any, str]] = {
     ),
 }
 # Additions that stay inside the allowlist even beside a negation or a count.
-SCOPE_ACCEPTANCES: dict[str, tuple[str, Any, str, Any]] = {
+SCOPE_ACCEPTANCES = {
     "global_beside_negation": (
         ORIGINAL,
         FOX_ITEMS,
+        FOX_BINDINGS,
         "a red fox, no hat, twilight, golden light",
         (*FOX_ITEMS, ("global", "golden light")),
+        FOX_BINDINGS,
     ),
     "event_bound_to_an_original_entity": (
         ORIGINAL,
         FOX_ITEMS,
+        FOX_BINDINGS,
         "a red fox sitting, no hat, twilight",
         (*FOX_ITEMS, ("event", "a red fox sitting")),
+        {**FOX_BINDINGS, 4: (0,)},
     ),
     "relation_bound_to_a_counted_entity": (
         COUNT_ORIGINAL,
         COUNT_ITEMS,
-        "three apples, a bowl on a wooden table",
-        (*COUNT_ITEMS, ("relation", "a bowl on a wooden table")),
+        COUNT_BINDINGS,
+        "three apples on a wooden table, a bowl",
+        (*COUNT_ITEMS, ("relation", "apples on a wooden table")),
+        {**COUNT_BINDINGS, 3: (1,)},
     ),
     # Known residual: a negation word inside an unbound ATTRIBUTE is not visible to a
     # ledger-anchored rule. Verification still judges the original prompt only.
     "unbound_attribute_with_a_negation_word_residual": (
         ORIGINAL,
         FOX_ITEMS,
+        FOX_BINDINGS,
         "a red fox, no hat, twilight, without a tail",
         (*FOX_ITEMS, ("attribute", "without a tail")),
+        {**FOX_BINDINGS, 4: ()},
     ),
 }
 
@@ -1183,9 +1213,11 @@ def test_an_addition_beside_a_negation_or_a_count_is_refused_by_the_ledger(name:
 
 @pytest.mark.parametrize("name", sorted(SCOPE_ACCEPTANCES))
 def test_additions_inside_the_scope_allowlist_are_accepted(name: str) -> None:
-    original_text, original_items, text, items = SCOPE_ACCEPTANCES[name]
-    original = trusted_ledger(original_text, original_items)
-    candidate = trusted_ledger(text, items)
+    original_text, original_items, original_bindings, text, items, bindings = SCOPE_ACCEPTANCES[
+        name
+    ]
+    original = trusted_ledger(original_text, original_items, bindings=original_bindings)
+    candidate = trusted_ledger(text, items, bindings=bindings)
     assert ledger_additive_mismatch(original, candidate) is None
     assert ledger_added_details(original, candidate)
 
@@ -1219,9 +1251,11 @@ def rebound(ledger: RequirementLedger, text: str, target_text: str) -> Requireme
 
 
 def test_an_addition_may_bind_only_to_entities_that_no_original_negation_binds() -> None:
-    original = trusted_ledger(ROOM, ROOM_ITEMS)
+    original = trusted_ledger(ROOM, ROOM_ITEMS, bindings=ROOM_BINDINGS)
     texts = "a red room, no clutter, tidy shelves"
-    candidate = trusted_ledger(texts, (*ROOM_ITEMS, ("attribute", "tidy shelves")))
+    candidate = trusted_ledger(
+        texts, (*ROOM_ITEMS, ("attribute", "tidy shelves")), bindings={**ROOM_BINDINGS, 4: ()}
+    )
     assert ledger_additive_mismatch(original, candidate) is None  # unbound: inside the scope
     on_room = rebound(candidate, "tidy shelves", "room")
     assert ledger_additive_mismatch(original, on_room) is None
@@ -1235,7 +1269,7 @@ def test_an_addition_may_bind_only_to_entities_that_no_original_negation_binds()
 
 
 def test_a_duplicated_count_value_is_a_changed_count() -> None:
-    original = trusted_ledger(COUNT_ORIGINAL, COUNT_ITEMS)
+    original = trusted_ledger(COUNT_ORIGINAL, COUNT_ITEMS, bindings=COUNT_BINDINGS)
     count = next(item for item in original.requirements if item.text == "three apples")
     twin = count.model_copy(update={"id": "req-count-twin"})
     duplicated = original.model_copy(update={"requirements": (*original.requirements, twin)})
@@ -1255,28 +1289,32 @@ ORIGINAL_SCOPES = st.sampled_from(["negative", "count"])
 def test_property_no_entity_is_ever_added_beside_a_negation_or_a_count(
     names: list[str], scope: str, subject: str, extras: list[str]
 ) -> None:
-    base = ",".join(f"entity:{name}" for name in names)
-    marker = f"negative:no {subject}" if scope == "negative" else "count:3"
-    original = tags_ledger(f"{base},{marker}")
-    added = ",".join(f"entity:{word}zz" for word in extras)
-    candidate = tags_ledger(f"{base},{marker},{added}")
+    base = entity_tags(names)
+    marker: GoldTag = (
+        ("negative", f"no {subject}", ()) if scope == "negative" else ("count", "3", (0,))
+    )
+    original = declared_tags(*base, marker)
+    added = entity_tags([f"{word}zz" for word in extras])
+    candidate = declared_tags(*base, marker, *added)
     expected = (
         "entity_added_in_negation_scope" if scope == "negative" else "entity_added_beside_count"
     )
     assert ledger_additive_mismatch(original, candidate) == expected
     # The same entities are fine when the original has neither (the scope is the trigger).
-    plain = tags_ledger(base)
-    assert ledger_additive_mismatch(plain, tags_ledger(f"{base},{added}")) is None
+    plain = declared_tags(*base)
+    assert ledger_additive_mismatch(plain, declared_tags(*base, *added)) is None
 
 
 @given(NAME_SETS, ORIGINAL_SCOPES, WORDS, WORDS)
 def test_property_an_unbound_non_entity_addition_stays_allowed_beside_either(
     names: list[str], scope: str, subject: str, extra: str
 ) -> None:
-    base = ",".join(f"entity:{name}" for name in names)
-    marker = f"negative:no {subject}" if scope == "negative" else "count:3"
-    original = tags_ledger(f"{base},{marker}")
-    candidate = tags_ledger(f"{base},{marker},global:{extra}zz")
+    base = entity_tags(names)
+    marker: GoldTag = (
+        ("negative", f"no {subject}", ()) if scope == "negative" else ("count", "3", (0,))
+    )
+    original = declared_tags(*base, marker)
+    candidate = declared_tags(*base, marker, ("global", f"{extra}zz", ()))
     assert ledger_additive_mismatch(original, candidate) is None
 
 
@@ -1340,7 +1378,7 @@ async def test_a_failing_composer_on_the_trusted_caller_path_is_a_recorded_fallb
 @pytest.mark.asyncio
 async def test_an_unmeasured_composed_prompt_is_never_recorded_as_fitting() -> None:
     # VLM path without a composer.
-    harness = GenHarness(collar_script())
+    harness = GenHarness(collar_script(bindings=COLLAR_BINDINGS))
     vlm = await harness.run()
     assert vlm.enhanced_prompt == COLLAR_TEXT
     assert vlm.lineage["composed_prompt_fits"] is False
@@ -1361,7 +1399,7 @@ async def test_an_unmeasured_composed_prompt_is_never_recorded_as_fitting() -> N
 
 @pytest.mark.asyncio
 async def test_a_failing_composer_leaves_no_accepted_looking_lineage() -> None:
-    harness = GenHarness(collar_script())
+    harness = GenHarness(collar_script(bindings=COLLAR_BINDINGS))
     result = await harness.run(compose=raising_composer(ValueError("roster failed")))
     lineage = result.lineage
     assert result.enhanced_prompt is None and lineage["reason"] == "invalid_output"
@@ -1389,7 +1427,7 @@ async def test_a_proven_unchanged_rewrite_is_measured_composed_too() -> None:
 
 @pytest.mark.asyncio
 async def test_the_duplicate_check_covers_every_supplied_reference_not_only_those_sent() -> None:
-    harness = GenHarness(collar_script(), max_reference_images=1)
+    harness = GenHarness(collar_script(bindings=COLLAR_BINDINGS), max_reference_images=1)
     twin = attachment(1)
     result = await harness.run(references=(twin, twin))  # the second never reaches the role
     assert result.lineage["reason"] == "reference_images_duplicate"
