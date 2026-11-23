@@ -31,6 +31,10 @@ def labelled_vast_window_payload(window: str, *, reader_limit: int | None = None
     payload = vast_knowledge_payload()
     ledger = payload["claude"]["ledger"]
     ledger.update(path=f"runs/{window}.sqlite3", reader_window=window)
+    ceiling_raise = ledger.pop("role_ceiling_raise", None)
+    if ceiling_raise is not None:
+        # A labelled window of its own: the 649 raise (decision 687) binds only the 649 hash.
+        ledger.update(ceiling_raise["base"])
     if reader_limit is not None:
         ledger["role_limits"]["reader"] = reader_limit
     ledger["budget_binding_migration_from_sha256"] = legacy_budget_sha(ledger)
