@@ -686,5 +686,74 @@ Configuration impact is test-only. No committed profile, runtime setting, digest
 - **What the next agent must do** — Run the named Git-dependent checks, including the committed-profile finiteness sweep and object-fit pins. PM owns the commit and the C12 investigation.
 - **What must not be repeated** — Reuse these tests on the verified bytes and preserve all pinned digest values.
 
+## Integration fix
+
+R-261. PM-reported integration tree `a8d7401f`. C12, C16 and C34 retain their separate ownership.
+
+### Configuration impact
+
+Test-only. The runtime validator correctly demands five calls for the edit fixture. Only the fixture window changes from 4 to 5, with the one-short refusal retained. No source, committed profile, deployment default, digest fixture or inline pin value changed.
+
+### Research evidence
+
+| Question | Primary source | Finding |
+|---|---|---|
+| Why do unrelated assertions fail on load? | `config.py:12148–12175`, `merged_claude_verifier_calls`, `merged_claude_check_followups` | The loader checks a complete worst-case window and shared paid budgets before later placement and verifier rules. The active edit fixture has plan 1, repair 1, checks 2, edit verifier 1 and zero paid count attempts. Its caps were arm/job/day/key `4/5/30/30`, with one attempt per call. |
+| Does SAM add a call in this fixture? | `test_edit_window_profiles.py::edit_window_raw`, `config.py::merged_claude_check_followups` | The SAM-concept fixture has `count_verification.use=qualify_only`. Its projected follow-up was `(1, 0)`, matching the ordinary fixture. |
+| What does the old ledger pin cover? | `test_edit_arm_verifier.py::BASE_LEDGER_STACK`, the C19 row in `R3_CI_TRIAGE_93_TASK.md`, `R3_WINDOW_ESC_664_TASK.md` | The old SHA predates named-window admission and the reviewed budget cutover. An inverse for the 672 batch/rewrite additions cannot establish the earlier byte chain by itself. |
+| Does the C16 fixture load the edited profile or configure a merged planner? | `test_correction_gate.py::_coordinator`, `_gate_invocation`; `correction_gate.py::RequirementAuditCoordinator` | It constructs the standalone gate directly from test doubles. Both candidate-mode replay arms observed zero runtime-profile loads, an absent merged planner and identical gate digests. |
+
+### Steps
+
+1. Captured the original 4-call rejection, the valid 5-call load, and the original A18 error restored with only the fixture cap raised. The pre-672 candidate mode also isolates the capacity change. No runtime budget rule change was warranted.
+2. Set the edit test window to 5 and retained a tracked exact-fit and one-short check. Reconstructed both pinned 8 GB demo YAMLs by reversing one exact candidate-mode line each.
+
+### Class sweep
+
+Measured by project-Python model validation. Demand is edit then generation, shown as `arm/paid`. Caps are `arm/job/day/key`. These are load-time forecasts and no provider calls were dispatched.
+
+| Named committed or test composition | Demand | Caps | Load |
+|---|---|---|---|
+| Active 412 and 429, historical `STACKS` 412 and 429, `dev+arm412`, `linux-h200+arm412`, dev and H200 with the primary overlay | `4/4`, `3/3` | `60/5/30/30` | Pass for each |
+| Active 439, historical `STACKS` 439, `439-attest`, 439 without route-A | `4/4`, `5/5` | `300/5/30/30` | Pass for each |
+| Active 451, historical `STACKS` 451, `451-attest`, `dev+pc_r1`, `dev+pc_r2` | `4/4`, `8/8` | `1000/8/40/40` | Pass for each |
+| `dev+base439` and route-A generation | `4/4`, `8/8` | `300/8/30/30` | Pass for each |
+| Edit-525 ordinary, unlisted, SAM-concept and local-counter fixtures | `5/5`, `3/3` | `5/5/30/30` | Pass for each at 5. Ordinary, unlisted and SAM-concept each refused at 4 in the original fixture probe. |
+| Edit-525 local verifier | `4/4`, `3/3` | `5/5/30/30` | Pass |
+| 672 edit-verifier control | `5/5`, `3/3` | `10/10/30/30` | Pass |
+| 672 reference and concept controls, role cap 2 | `4/4`, `5/5` | `10/10/30/30` | Pass for each |
+| 672 count control, role cap 2 | `4/6`, `3/5` | `10/10/30/30` | Pass |
+
+The unlisted fixture retains a conservative load-time forecast, while provider listing still governs dispatch. The all-null-caps sibling is outside this finite-window change. The existing `fits_within` null ordering and cap semantics remain in force.
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override and refusal evidence | Retained-literal class |
+|---|---|---|---|---|---|
+| Test arm window | `ClaudeSettings.escalation.primary_vlm_arm.max_window_calls` | Existing compound arm/job/day/key checks | Edit-525 fixture composed from dev and the primary-arm overlay | `test_edit_window_rewrite_capacity_refuses_one_short_and_loads_exact_fit` verifies 5 and refuses 4, preserving the follow-up assertion. | test-only for the fixture, configurable in runtime |
+| Historical demo candidate mode | `merged_vlm.candidate_check` | Byte inverse requires exactly one current line. The unchanged SHA covers every reconstructed byte. | `r3-gen-8gb` and `r3-gen-8gb-correction` examples | `test_the_committed_8gb_profile_bytes_are_unchanged` in both variants. | test-only inverse, artifact-bound pin |
+
+### Completion report
+
+- Foreground Windows CPU unit and mock-contract suite — `.tmp/cc672p3/gate.ps1 -Mode pytest` ran canonical Python 3.12.10 and root `test_slot.py` with `-B -X faulthandler -m pytest -q -n 2 --hypothesis-profile=ci -p no:cacheprovider -o pythonpath=<worktree>/src --basetemp=<worktree>/.tmp/cc672p3/pytest --junitxml=<worktree>/.tmp/cc672p3/main.xml --tb=short`. The worktree import origin was asserted. Result **460 passed, 1 failed, 1 skipped, zero errors and one warning in 282.39 seconds**. C19 was the only failure.
+- The seven reported edit-window nodes passed within 30 passes in that file. This includes A18, same-model placement refusal, independent placement verifier, ordinary same-model verification, scope override, the SAM concept role, and the gate opening. The independent boundary test checks 5/5 and refuses 5/4. The fixture's count use is `qualify_only`; the existing oversize SAM control still refuses through the SAM constraint.
+- Five of six NEW8/C19 target nodes passed. The closed-pairing property passed. Both demo pins passed with the exact candidate-mode inverse. The `call_limits.py` and `claude_arm_manifest.py` current source matched their existing pins. The unchanged arm-window-store pin and the synthetic old-ledger edit cycle also passed.
+- Class-sweep sibling suite results — 28 measured load cases as above, 71 edit-verifier-listing tests passed, and 45 local-counter tests passed with one served-model case skipped because dev lacks that block. The selected arm-budget controls passed 9/9. Three offline configuration cases, 24 key-effect cases, 96 evidence-scope cases, 150 JSON-depth cases and three CPU importer cases passed.
+- Demo byte witness — On both files, the only inverse was `  candidate_check: structured_then_vlm\\n` → `  candidate_check: structured_only\\n`, exactly once. `r3-gen-8gb` moved from observed `60694c6ea499f58cde4a28146b7db6077b7c329830a94d2de00f28d5795c4574` to reconstructed `1461731ca95c4934035daea4f5f0401712d5d09ca2a8646f34ed059c376319ba`. The correction example moved from `e2c483e883626c7c364ddda9f5d299aea995be43036ecfd5511d2adee527380b` to reconstructed `0f4331590427b08f8e659496b53c1c2f1bd2755f8ffbedfb3df31d3d59b26cde`. Both reconstructions equal the existing pins.
+- C19 — `.tmp/cc672p3/gate.ps1 -Mode ledger_check.py` inverted the identified 672 edits on LF-normalized bytes. It removed the 41-line `rewrite_check_fits` method, restored the two-argument `escalation_batch_capacity` signature, and removed the two `* repetitions` terms from USD total and paid-attempt total. The 83,874-byte merged SHA `da3f37c9a6201a4e7429ca41c42c838998cd618fb1e0db47ac8d7688a27069aa` became the 81,898-byte `a4bce12265a456af78c2f84636882195bca826a904a9c6817ffdb0fd031df89b`. The original pin is `fdcbe75ac5efdf3df4b30237e9313e4e7588d89f5c271d588aea7ab5900d34b0`. The earlier local A1 snapshot was a third SHA, `353df54b6cb38bc26f3eca8933f1ed155ec9ed5f2aa158698ccf93ad5c7fd5a6`, with 47 non-equal ranges against the inverse. The first diagnostic used a wrong anchor for `named_sam_remaining`; the independent ledger-only replacement used the actual signature and exited 0. No exact parent file was available for comparison.
++- The remaining C19 witness needs the pre-672 source chain through 658's named-window binding, 664's named role ceilings and SAM admission, and 669's migration SHA, instance/path checks and zero-wait cutover, including the reviewed follow-up fixes. The synthetic old-ledger cycle proves the exercised behavior but does not account for all historical bytes. The old pin remains enforced. [C19 triage](R3_CI_TRIAGE_93_TASK.md) · [Earlier window and migration evidence](R3_WINDOW_ESC_664_TASK.md)
++- C16 — `.tmp/cc672p3/gate.ps1 -Mode sweep.py` measured the same three digests with and without the 672 candidate-mode replay. Both arms had zero profile loads and no merged planner. Bundle `4fa370fcb4459ce62497a8b9c68d5ed07034c2c9e92dac9491b7071aebf42d7f` matches the known pre-672 CI failure's fingerprint. Edit and no-op digests were `7926fd3a932303341e7cda5fd1178b648d42cedebb2e6f3c46a5e3a71c91fb74` and `f015fc7998e7e8b0a1684412d1f759a57cc5b0b5ebee81a433faf93c28597d9e`. This is an independent gate drift. No C16 fix applied.
++- Mutants — `.tmp/cc672p3/gate.ps1 -Mode mutant.py -Tag ignore-window` and `-Tag skip-profile-inverse` were killed. Each copy yielded one intended failed assertion, no errors or skips. Ignoring the window made the one-short fixture load. Suppressing the inverse left the active digest at the pinned comparison.
++- Pin and static audit — `Select-String` for `1461731ca95c4934|0f4331590427b08f|fdcbe75ac5efdf3d|07c4243e65f48c3f|bbed149a975c3250` found the original two demo and three ledger-stack literals. No pin value was edited. Ruff returned `All checks passed!` and `3 files already formatted`.
++- Scratch — Removed 440 files totaling 1568846 bytes from .tmp/cc672p3 All commands exited. Git, tracked-profile Git sweeps, all-null-caps runtime execution, Linux, live inference, quality and performance runs are `not_run`. C12 and C34 were outside this selection. The three test files and this handoff remain uncommitted.
+
+### Handoff
+
+- **Current status** — REVIEWING. The edit-window and demo fixes are verified. Only C19 remains red in the scoped run.
+- **What was already done** — Confirmed the 5-call demand, preserved the 4-call refusal, witnessed both demo pins, measured the 672-only ledger inverse and determined the C16 attribution.
+- **What the next agent must do** — Use authorized historical source bytes to complete the C19 chain before considering a pin change. PM owns integration.
+- **What must not be repeated** — Reuse the passing scoped results and keep C12, C16 and C34 separate from this fix.
+
+
 
 

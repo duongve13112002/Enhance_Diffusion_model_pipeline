@@ -56,7 +56,7 @@ def edit_window_raw(
     arm.update(
         authorizing_decision=decision,
         arm_id="edit-test-arm",
-        max_window_calls=4,
+        max_window_calls=5,  # plan + repair, two rewrite-check calls, one edit verifier
         granted_roles=WITH_VERIFIER if roles is None else roles,
     )
     # The placer is the arm model, so the listed placement verifier is another one (decision 502).
@@ -84,6 +84,20 @@ def edit_window_raw(
 
 def load(raw: dict[str, Any]) -> RuntimeSettings:
     return RuntimeSettings.model_validate(raw)
+
+
+def test_edit_window_rewrite_capacity_refuses_one_short_and_loads_exact_fit() -> None:
+    raw = edit_window_raw()
+    escalation = raw["claude"]["escalation"]
+    arm = escalation["primary_vlm_arm"]
+    assert raw["merged_vlm"]["candidate_check"] == "structured_then_vlm"
+    assert arm["repair_attempts"] == 1
+    assert arm["max_window_calls"] == escalation["budget"]["max_calls_per_job"] == 5
+    settings = load(raw)
+    assert settings.merged_claude_check_followups("edit") == (1, 0)
+    arm["max_window_calls"] = 4
+    with pytest.raises(ValidationError, match="rewrite check and configured follow-up calls"):
+        load(raw)
 
 
 def test_a_new_window_that_grants_sam_concept_carries_the_claude_concept_provider() -> None:

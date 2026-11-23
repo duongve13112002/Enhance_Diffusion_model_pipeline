@@ -38,6 +38,15 @@ def _replace_overlay_bytes(data: bytes, current: bytes, historical: bytes) -> by
     return data.replace(current, historical)
 
 
+def pre_672_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse the byte-exact candidate-mode edit of a pinned base profile."""
+    return _replace_overlay_bytes(
+        data,
+        b"  candidate_check: structured_then_vlm\n",
+        b"  candidate_check: structured_only\n",
+    )
+
+
 def pre_672_verifier_overlay_bytes(data: bytes) -> bytes:
     return _replace_overlay_bytes(
         data,
