@@ -17,7 +17,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from image_correction.config import RuntimeSettings
+from image_correction.config import ConfigurationError, RuntimeSettings
 from image_correction.provider_windows import (
     EDIT_ROLE_PLANNER,
     EDIT_ROLE_VERIFIER,
@@ -109,12 +109,12 @@ def test_the_example_overlay_ships_off_and_loads_only_when_switched_on() -> None
 
 def test_the_overlays_sam_concept_stage_is_granted_exactly_when_the_provider_is_gemini() -> None:
     # Override: a larger per-job limit that the window still holds loads; a limit it cannot hold
-    # (the job cap is 4) is refused; the stage without the provider, and the provider without the
+    # (the job cap is 5) is refused; the stage without the provider, and the provider without the
     # stage, are refused (a granted stage must be used and a used stage granted).
     raw = edit_overlay_raw()
-    raw["count_verification"]["sam"]["concept_max_calls_per_job"] = 4
-    assert load(raw).count_verification.sam.concept_max_calls_per_job == 4
     raw["count_verification"]["sam"]["concept_max_calls_per_job"] = 5
+    assert load(raw).count_verification.sam.concept_max_calls_per_job == 5
+    raw["count_verification"]["sam"]["concept_max_calls_per_job"] = 6
     refused(raw, "cannot hold the per-job limit")
     raw["count_verification"]["sam"]["concept_max_calls_per_job"] = None
     refused(raw, "cannot hold the per-job limit")
@@ -151,7 +151,7 @@ def test_the_window_grants_both_edit_roles_to_the_gate_and_nothing_else() -> Non
     [
         ("gemini_vlm.stage_limits", {"edit_planner": 7, "edit_verifier": 9}),
         ("gemini_vlm.max_calls_per_job", 9),
-        ("gemini_vlm.max_calls_per_job", 2),
+        ("gemini_vlm.max_calls_per_job", 4),
         ("gemini_vlm.edit_planner", {"repair_attempts": 1}),
         ("gemini_vlm.window.max_window_calls", 12),
         ("gemini_vlm.timeout_seconds", 30.0),
@@ -358,12 +358,13 @@ def test_the_edit_planner_block_refuses_a_missing_or_unknown_key() -> None:
 
 
 def test_the_job_cap_must_hold_the_planning_call_its_repair_and_the_verification() -> None:
-    repaired = with_path(edit_raw(), "gemini_vlm.edit_planner", {"repair_attempts": 1})
+    structured = with_path(edit_raw(), "merged_vlm.candidate_check", "structured_only")
+    repaired = with_path(structured, "gemini_vlm.edit_planner", {"repair_attempts": 1})
     load(with_path(repaired, "gemini_vlm.max_calls_per_job", 3))
     refused(with_path(repaired, "gemini_vlm.max_calls_per_job", 2), "cannot hold the edit planning")
-    load(with_path(edit_raw(), "gemini_vlm.max_calls_per_job", 2))
+    load(with_path(structured, "gemini_vlm.max_calls_per_job", 2))
     refused(
-        with_path(edit_raw(), "gemini_vlm.max_calls_per_job", 1), "cannot hold the edit planning"
+        with_path(structured, "gemini_vlm.max_calls_per_job", 1), "cannot hold the edit planning"
     )
     unlimited = with_path(edit_raw(), "gemini_vlm.max_calls_per_job", None)
     unlimited["gemini_vlm"]["max_calls_per_day"] = None
@@ -375,7 +376,14 @@ def test_the_job_cap_must_hold_the_planning_call_its_repair_and_the_verification
 # --- the composition reads the profile ---
 
 
-def composed(root: Path, repair: int, **gemini: Any) -> Any:
+def composed(
+    root: Path,
+    repair: int,
+    *,
+    job_modes: tuple[str, ...] = ("edit",),
+    mandatory_sam: bool = False,
+    **gemini: Any,
+) -> Any:
     """The profile resolved on a tmp project root with its pinned job list written there."""
 
     import hashlib
@@ -384,17 +392,48 @@ def composed(root: Path, repair: int, **gemini: Any) -> Any:
     from image_correction.gemini_vlm_manifest import gemini_manifest_document
     from image_correction.gemini_vlm_settings import GeminiVlmSettings
 
-    raw = with_path(edit_raw(), "gemini_vlm.edit_planner", {"repair_attempts": repair})
+    raw = edit_overlay_raw() if mandatory_sam else edit_raw()
+    raw = with_path(raw, "gemini_vlm.edit_planner", {"repair_attempts": repair})
     raw["gemini_vlm"].update(gemini)
     block = GeminiVlmSettings.model_validate(raw["gemini_vlm"])
     data = gemini_manifest_document(
-        block.window.authorizing_decision, [("edit", "a" * 64)], block.arm_limits()
+        block.window.authorizing_decision,
+        [(mode, f"{index:064x}") for index, mode in enumerate(job_modes)],
+        block.arm_limits(),
     )
     path = root / block.window.job_manifest_path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
     raw["gemini_vlm"]["window"]["job_manifest_sha256"] = hashlib.sha256(data).hexdigest()
     return resolve_runtime_settings(load(raw), root)
+
+
+@pytest.mark.parametrize(
+    ("job_modes", "repair", "mandatory_sam", "required"),
+    [
+        (("edit", "edit"), 0, False, 8),
+        (("edit", "edit", "generate"), 1, False, 11),
+        (("edit", "edit"), 1, True, 10),
+    ],
+    ids=["two-edits", "mixed-modes", "mandatory-sam-before-check"],
+)
+def test_the_window_ceiling_holds_the_manifest_with_the_check_calls(
+    project_tmp: Path, job_modes: tuple[str, ...], repair: int, mandatory_sam: bool, required: int
+) -> None:
+    """B10/K5. The reservation ceiling covers each registered job across the shared window."""
+    window = edit_overlay_raw()["gemini_vlm"]["window"]
+    options = {"job_modes": job_modes, "mandatory_sam": mandatory_sam}
+    resolved = composed(
+        project_tmp / "fits", repair, **options, window={**window, "max_window_calls": required}
+    )
+    assert resolved.settings.gemini_vlm.window.max_window_calls == required
+    with pytest.raises(ConfigurationError, match=rf"manifest needs {required} calls"):
+        composed(
+            project_tmp / "short",
+            repair,
+            **options,
+            window={**window, "max_window_calls": required - 1},
+        )
 
 
 @pytest.mark.parametrize("repair", [0, 1])

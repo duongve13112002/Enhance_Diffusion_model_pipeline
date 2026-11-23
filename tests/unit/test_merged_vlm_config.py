@@ -85,6 +85,7 @@ def test_every_committed_profile_declares_the_complete_block_with_mode_off(path:
     block = MergedVlmSettings.model_validate(raw["merged_vlm"])
 
     assert block.mode == "off"
+    assert block.candidate_check == "structured_then_vlm"
     assert set(raw["merged_vlm"]) == set(MergedVlmSettings.model_fields)
 
 

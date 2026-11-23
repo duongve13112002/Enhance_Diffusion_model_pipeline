@@ -9,7 +9,7 @@ import math
 import os
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -56,6 +56,7 @@ from .claude_settings import (
     CLAUDE_PROVIDER_ID,
     CLAUDE_REFERENCE_VERIFY_ROLE,
     CLAUDE_SAM_CONCEPT_ROLE,
+    ClaudeCallRole,
     ClaudeSettings,
 )
 from .contracts import (
@@ -96,16 +97,19 @@ from .gemini_models import (
     require_output_resolution,
     require_reviewed_gemini_model,
 )
-from .gemini_vlm_manifest import load_gemini_job_manifest
+from .gemini_vlm_manifest import GeminiJobManifest, load_gemini_job_manifest
 from .gemini_vlm_settings import (
     GEMINI_AUDIT_STAGE,
     GEMINI_COUNT_STAGE,
+    GEMINI_EDIT_PLANNER_STAGE,
+    GEMINI_EDIT_VERIFIER_STAGE,
     GEMINI_ENHANCEMENT_STAGE,
     GEMINI_MODEL_MEMORY_STAGE,
     GEMINI_READER_STAGE,
     GEMINI_REFERENCE_JUDGE_STAGE,
     GEMINI_REFERENCE_VERIFY_STAGE,
     GEMINI_SAM_CONCEPT_STAGE,
+    GEMINI_VLM_STAGE_MODE_SETS,
     GeminiVlmSettings,
 )
 from .generation_registry import (
@@ -11599,11 +11603,29 @@ class RuntimeSettings(FrozenConfigModel):
         claude = self.claude
         if merged is None or merged.mode != "on":
             raise ValueError("gemini_vlm stage edit_planner requires merged_vlm.mode on")
-        if merged.local_attempts is not None or merged.candidate_check != "structured_only":
+        if merged.local_attempts is not None or merged.local_timeout_seconds is not None:
             raise ValueError(
                 "gemini_vlm stage edit_planner makes no local VLM call: merged_vlm.local_attempts "
-                "and local_timeout_seconds must be null and candidate_check structured_only"
+                "and local_timeout_seconds must be null"
             )
+        if merged.candidate_check == "structured_then_vlm":
+            assert block.edit_planner is not None
+            plan_calls = 1 + block.edit_planner.repair_attempts
+            checks = 2  # Protocol-bound: one extraction and one equivalence call.
+            verifier = int("edit_verifier" in block.stages)
+            total = plan_calls + checks + verifier
+            if any(
+                not fits_within(total, cap)
+                for cap in (
+                    block.max_calls_per_job,
+                    block.max_calls_per_day,
+                    block.max_calls_per_key_per_day,
+                    block.window.max_window_calls,
+                )
+            ) or not fits_within(plan_calls + checks, block.stage_limit("edit_planner")):
+                raise ValueError(
+                    "gemini_vlm limits cannot hold planning, the rewrite check and verifier"
+                )
         if claude is not None and (
             claude.escalation.allows("merged_vlm_primary") or claude.escalation.allows("merged_vlm")
         ):
@@ -11620,6 +11642,70 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "gemini_vlm stage edit_planner needs the enabled requirement planner without a "
                 "Claude planner role or Gemini planner fallback beside it"
+            )
+
+    def gemini_edit_check_followups(self) -> dict[str, int | None]:
+        """Per-job allowances for same-window work that a rewrite check must leave room for."""
+
+        block = self.gemini_vlm
+        assert block is not None
+        followups: dict[str, int | None] = {}
+        if GEMINI_EDIT_VERIFIER_STAGE in block.stages:
+            followups[GEMINI_EDIT_VERIFIER_STAGE] = 1  # One visual verification per edit.
+        count = self.count_verification
+        if count is not None:
+            sam = count.sam
+            if sam is not None and sam.concept_provider_id == PROVIDER_GEMINI:
+                followups[GEMINI_SAM_CONCEPT_STAGE] = sam.concept_max_calls_per_job
+            if count.gemini is not None and GEMINI_COUNT_STAGE in block.stages:
+                followups[GEMINI_COUNT_STAGE] = count.gemini.max_calls_per_job
+        return followups
+
+    def _validate_gemini_edit_manifest(
+        self, block: GeminiVlmSettings, manifest: GeminiJobManifest
+    ) -> None:
+        merged = self.merged_vlm
+        ceiling = block.window.max_window_calls
+        if (
+            block.edit_planner is None
+            or merged is None
+            or merged.candidate_check != "structured_then_vlm"
+            or ceiling is None
+        ):
+            return
+
+        followups = self.gemini_edit_check_followups()
+        job_cap = block.max_calls_per_job
+        # Stages outside the merged edit schedule may spend up to the shared job cap. The
+        # manifest carries no request details that would justify assuming fewer of those calls.
+        extra_modes = {
+            mode
+            for stage in block.stages
+            if stage != GEMINI_EDIT_PLANNER_STAGE and stage not in followups
+            for mode in GEMINI_VLM_STAGE_MODE_SETS[stage]
+        }
+        whole_job = ceiling if job_cap is None else job_cap
+        plan_max = 1 + block.edit_planner.repair_attempts
+        downstream = sum(whole_job if cap is None else cap for cap in followups.values())
+        edit_calls = plan_max + downstream
+        if self.verification.independence_scope == "trust_all" and verifier_may_attest(
+            PROVIDER_GEMINI, self.verification.attesting_providers
+        ):
+            for attempt_count in range(1, plan_max + 1):
+                # A successful first plan can fit the optional two-call check even when a
+                # repaired plan has to leave that room for mandatory same-window work.
+                checked = attempt_count + downstream + 2
+                if fits_within(checked, job_cap):
+                    edit_calls = max(edit_calls, checked)
+        if job_cap is not None:
+            edit_calls = min(edit_calls, job_cap)
+        demand = sum(
+            whole_job if mode in extra_modes else edit_calls if mode == "edit" else 1
+            for mode, _ in manifest.jobs
+        )
+        if demand > ceiling:
+            raise ConfigurationError(
+                f"gemini_vlm edit rewrite manifest needs {demand} calls, window allows {ceiling}"
             )
 
     @model_validator(mode="after")
@@ -12061,11 +12147,32 @@ class RuntimeSettings(FrozenConfigModel):
                     "the primary Haiku VLM arm excludes the Claude planner roles and "
                     "the Gemini planner fallback"
                 )
-            if self.merged_vlm.candidate_check != "structured_only":
-                raise ValueError(
-                    "the primary Haiku VLM arm makes no local VLM call: "
-                    "merged_vlm.candidate_check must be structured_only"
-                )
+            if self.merged_vlm.candidate_check == "structured_then_vlm":
+                arm = escalation.primary_vlm_arm
+                plan_calls = 1 + (arm.repair_attempts or 0)
+                budget = escalation.budget
+                # Protocol-bound: edit checks extract and judge. Generation only extracts.
+                for mode, checks in (("edit", 2), ("generate", 1)):
+                    followup, count_attempts = self.merged_claude_check_followups(mode)
+                    needed = None if followup is None else plan_calls + checks + followup
+                    attempts = (
+                        None
+                        if needed is None or count_attempts is None
+                        else needed * claude.attempts_per_call
+                        + (count_attempts // claude.attempts_per_call) * claude.attempts_per_call
+                    )
+                    if not fits_within(needed, arm.max_window_calls) or any(
+                        not fits_within(attempts, cap)
+                        for cap in (
+                            budget.max_calls_per_job,
+                            budget.max_calls_per_day,
+                            budget.max_calls_per_key_per_day,
+                        )
+                    ):
+                        raise ValueError(
+                            "the primary Haiku VLM arm limits cannot hold planning, "
+                            "the rewrite check and configured follow-up calls"
+                        )
         gemini_paths = []
         if planner is not None:
             gemini_paths.append(planner.gemini_call_ledger_path)
@@ -13357,6 +13464,89 @@ class RuntimeSettings(FrozenConfigModel):
                 "does not fit the VLM stage's per-slot context"
             )
 
+    def merged_claude_verifier_calls(self) -> tuple[int, int]:
+        """Bounded default-flow follow-ups in the primary arm's window."""
+        claude = self.claude
+        if claude is None or self.verification.provider_id != PROVIDER_CLAUDE:
+            return 0, 0
+        pipeline = self.generation_pipeline
+        if pipeline is not None and pipeline.enabled:
+            return 0, pipeline.n.default
+        arm = claude.escalation.primary_vlm_arm
+        return int(arm.grants_explicitly("verification_primary")), 0
+
+    def merged_claude_check_followups(
+        self,
+        mode: str,
+        candidates: int | None = None,
+        booked: Callable[[ClaudeCallRole], int] | None = None,
+    ) -> tuple[int | None, int | None]:
+        """Return arm calls and additional paid count attempts. Null means unbounded."""
+        edit_verifier, generation_verifier = self.merged_claude_verifier_calls()
+        arm_calls = edit_verifier if mode == "edit" else generation_verifier
+        pipeline = self.generation_pipeline
+        if mode == "generate" and pipeline is not None and pipeline.enabled:
+            n = pipeline.n.default if candidates is None else candidates
+            if generation_verifier:
+                arm_calls = n
+                reseed = pipeline.count_reseed
+                if reseed is not None and reseed.enabled:
+                    arm_calls = min(
+                        n + reseed.max_rounds * reseed.candidates_per_round,
+                        MAX_CANDIDATES_PER_JOB,
+                    )
+            retrieval = pipeline.retrieval
+            if retrieval.mode == "auto":
+                reference = retrieval.reference_verification
+                if reference.mode == "on" and reference.provider_id == CLAUDE_PROVIDER_ID:
+                    group = reference.max_references_per_call
+                    cap = reference.max_calls_per_job
+                    demand = (
+                        (retrieval.total_reference_limit + group - 1) // group
+                        + reference.max_refills_per_concept
+                        * ((retrieval.max_keywords + group - 1) // group)
+                        if cap is None
+                        else cap
+                    )
+                    spent = 0 if booked is None else booked(CLAUDE_REFERENCE_VERIFY_ROLE)
+                    arm_calls += max(0, demand - spent)
+                selection = retrieval.concept_selection
+                if selection is not None and selection.provider_id == CLAUDE_PROVIDER_ID:
+                    cap = selection.max_calls_per_job
+                    demand = retrieval.max_keywords if cap is None else cap
+                    spent = 0 if booked is None else booked(CLAUDE_CONCEPT_SELECT_ROLE)
+                    arm_calls += max(0, demand - spent)
+            memory = pipeline.model_memory_pass
+            if memory.mode == "on":
+                confirmers = sum(
+                    item.provider_id == CLAUDE_PROVIDER_ID for item in memory.confirmers
+                )
+                cells = n * retrieval.max_keywords
+                if memory.max_calls_per_job is not None:
+                    cells = min(cells, memory.max_calls_per_job // len(memory.confirmers))
+                arm_calls += confirmers * cells
+
+        count = self.count_verification
+        if count is None or count.use != "attest":
+            return arm_calls, 0
+        counters = count.counters()
+        source = count.source_counter() if mode == "edit" else None
+        count_attempts: int | None = 0
+        if count.claude is not None and (
+            CLAUDE_PROVIDER_ID in counters or source == CLAUDE_PROVIDER_ID
+        ):
+            count_attempts = count.claude.max_calls_per_job
+        sam = count.sam
+        if (
+            sam is not None
+            and mode == "edit"
+            and sam.concept_provider_id == CLAUDE_PROVIDER_ID
+            and ("sam" in counters or source == "sam")
+        ):
+            cap = sam.concept_max_calls_per_job
+            return (None if cap is None else arm_calls + cap), count_attempts
+        return arm_calls, count_attempts
+
     def _validate_generation_claude_verifier(self) -> None:
         """R3-GEN-VERIFIER-SELECT: a ``claude`` generation verifier is the primary arm's call.
 
@@ -13393,7 +13583,12 @@ class RuntimeSettings(FrozenConfigModel):
         assert arm.repair_attempts is not None
         # The job's planning call, its repair and at least one verification call are all ledger
         # calls of the one job.
-        needed_calls = (2 + arm.repair_attempts) * claude.attempts_per_call
+        planning_calls = 1 + arm.repair_attempts
+        if self.merged_vlm is not None and self.merged_vlm.candidate_check == "structured_then_vlm":
+            _, verifications = self.merged_claude_verifier_calls()
+            needed_calls = (planning_calls + 1 + verifications) * claude.attempts_per_call
+        else:
+            needed_calls = (planning_calls + 1) * claude.attempts_per_call
         if not admits(needed_calls, escalation.budget.max_calls_per_job):
             raise ValueError(
                 f"{GENERATION_CLAUDE_VERIFIER_CODE}: claude.escalation.budget.max_calls_per_job "
@@ -14261,6 +14456,18 @@ class RuntimeSettings(FrozenConfigModel):
                 "the merged_vlm stage budget (local "
                 "attempts, escalation share and the planner cleanup reserve) must fit "
                 f"generation_pipeline.deadlines.planning_seconds (needs {stage:g} seconds)"
+            )
+        if (
+            pipeline is not None
+            and pipeline.enabled
+            and merged.candidate_check == "structured_then_vlm"
+            and self.vlm is not None
+            and self.vlm.enhancement.timeout_seconds + planner.cleanup_timeout_seconds
+            > pipeline.deadlines.enhancement_seconds
+        ):
+            raise ValueError(
+                "the merged candidate check timeout and cleanup must fit "
+                "generation_pipeline.deadlines.enhancement_seconds"
             )
         edit_total = merged.edit_stage_seconds(planner.cleanup_timeout_seconds)
         if correction is not None and edit_total > correction.service.planning_timeout_seconds:
@@ -15343,7 +15550,8 @@ def resolve_runtime_settings(
         )
         if settings.gemini_vlm.enabled:
             # The pinned digest, decision and call-limit table are checked at load.
-            load_gemini_job_manifest(project_paths, settings.gemini_vlm)
+            manifest = load_gemini_job_manifest(project_paths, settings.gemini_vlm)
+            settings._validate_gemini_edit_manifest(settings.gemini_vlm, manifest)
     if settings.requirement_planner is not None:
         components["gemini_call_ledger"] = project_paths.resolve(
             settings.requirement_planner.gemini_call_ledger_path,

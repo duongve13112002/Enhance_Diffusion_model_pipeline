@@ -210,6 +210,9 @@ class ModelCheckCall(_Record):
     prompt_revision: RegistryId
     prompt_sha256: Sha256Digest
     reply_sha256: Sha256Digest
+    call_id_sha256: Sha256Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class EditModelCheck(_Record):
@@ -226,9 +229,23 @@ class EditModelCheck(_Record):
     candidate_ledger_sha256: Sha256Digest
     equivalence: ModelCheckCall
     pairs: tuple[EquivalencePairRecord, ...] = Field(min_length=1)
+    writer_provider_id: RegistryId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    writer_model_id: RegistryId | None = Field(default=None, exclude_if=lambda value: value is None)
+    same_model: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def pairs_are_a_bijection(self) -> EditModelCheck:
+        writer = self.writer_provider_id, self.writer_model_id, self.same_model
+        if writer != (None, None, None) and (
+            None in writer
+            or self.same_model
+            != (
+                (self.writer_provider_id, self.writer_model_id) == (self.provider_id, self.model_id)
+            )
+        ):
+            raise ValueError("model check writer identity is inconsistent")
         originals = [item.original_id for item in self.pairs]
         candidates = [item.candidate_id for item in self.pairs]
         if len(set(originals)) != len(originals) or len(set(candidates)) != len(candidates):

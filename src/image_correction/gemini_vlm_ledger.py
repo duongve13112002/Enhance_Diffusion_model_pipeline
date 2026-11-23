@@ -21,7 +21,7 @@ import json
 import math
 import re
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import tzinfo
@@ -632,14 +632,21 @@ class GeminiVlmCallLedger:
             state = self._windows.status(connection, decision)
         return None if state is None else GeminiVlmWindowStatus(decision, *state)
 
-    def batch_capacity(self, stage: str, calls: Sequence[GeminiUsdCall]) -> GeminiBatchCapacity:
+    def batch_capacity(
+        self,
+        stage: str,
+        calls: Sequence[GeminiUsdCall],
+        *,
+        job: tuple[str, str, str] | None = None,
+        followups: Mapping[str, tuple[GeminiUsdCall, int]] | None = None,
+    ) -> GeminiBatchCapacity:
         """Read-only advisory: whether ``calls`` of ``stage`` would fit the window, the day caps,
         the stage limit, the API-error stop and the USD guard if they were reserved now.
 
         Nothing is reserved or written. The reservation of each call stays authoritative (it checks
         again inside its own transaction, and another runner can take the room in between), so a
         batch that fits here can still be refused later and a refusal here is never a pass.
-        The per-job caps are not part of it: they belong to the job ids the reservations name.
+        A job-bound preview also covers the job cap and its remaining follow-up stages.
         """
 
         if (
@@ -658,13 +665,33 @@ class GeminiVlmCallLedger:
         try:
             zone = resolve_time_zone(settings.usd.time_zone)
             price = price_for(settings.usd, settings.model)
-            worst_case = sum((worst_case_cost(price, item) for item in calls), Fraction(0))
         except GeminiVlmError:
             raise GeminiVlmLedgerError() from None
         spend = ",".join("?" for _ in _SPEND_STATES)
         held = ",".join("?" for _ in _ERROR_HELD_STATES)
         with self._transaction() as connection:
             self._check_rows(connection)
+            pending_calls = len(calls)
+            required_weights: dict[str, int] = {stage: sum(item.attempts for item in calls)}
+            worst_case = sum((worst_case_cost(price, item) for item in calls), Fraction(0))
+            job_spent = 0
+            if job is not None:
+                job_stages = dict(
+                    connection.execute(
+                        "SELECT stage, COALESCE(SUM(attempts), 0) FROM gemini_vlm_reservations "
+                        "WHERE (job_id=? OR (job_mode=? AND original_sha256=?)) "
+                        f"AND state IN ({spend}) GROUP BY stage",
+                        (*job, *_SPEND_STATES),
+                    ).fetchall()
+                )
+                job_spent = sum(job_stages.values())
+                for followup, (request, count) in (followups or {}).items():
+                    outstanding = max(0, count - job_stages.get(followup, 0))
+                    pending_calls += outstanding
+                    required_weights[followup] = (
+                        required_weights.get(followup, 0) + outstanding * request.attempts
+                    )
+                    worst_case += outstanding * worst_case_cost(price, request)
             window = self._windows.status(connection, self._admission.authorizing_decision)
             day_spent = int(
                 connection.execute(
@@ -673,12 +700,12 @@ class GeminiVlmCallLedger:
                     (since, *_SPEND_STATES),
                 ).fetchone()[0]
             )
-            stage_spent = int(
+            stage_spends = dict(
                 connection.execute(
-                    "SELECT COALESCE(SUM(attempts), 0) FROM gemini_vlm_reservations "
-                    f"WHERE reserved_at > ? AND stage=? AND state IN ({spend})",
-                    (since, stage, *_SPEND_STATES),
-                ).fetchone()[0]
+                    "SELECT stage, COALESCE(SUM(attempts), 0) FROM gemini_vlm_reservations "
+                    f"WHERE reserved_at > ? AND state IN ({spend}) GROUP BY stage",
+                    (since, *_SPEND_STATES),
+                ).fetchall()
             )
             errors_held = int(
                 connection.execute(
@@ -690,28 +717,37 @@ class GeminiVlmCallLedger:
             status = usd_budget.evaluate_usd(
                 settings.usd, zone, now, self._usd_spends(connection), worst_case
             )
-        weight = sum(item.attempts for item in calls)
+        weight = sum(required_weights.values())
         ceiling = self._admission.ceiling if window is None else window[1]
         window_used = 0 if window is None else window[2]
         refusal: str | None = None
-        if not admits(window_used + len(calls), ceiling):
+        if not admits(window_used + pending_calls, ceiling):
             refusal = "window_short"
+        elif job is not None and not admits(job_spent + weight, settings.max_calls_per_job):
+            refusal = "job_calls_short"
         elif not admits(day_spent + weight, settings.max_calls_per_day) or not admits(
             day_spent + weight, settings.max_calls_per_key_per_day
         ):
             refusal = "day_calls_short"
-        elif not admits(stage_spent + weight, settings.stage_limit(stage)):
+        elif any(
+            not admits(
+                stage_spends.get(name, 0) + attempts,
+                settings.stage_limit(name),
+            )
+            for name, attempts in required_weights.items()
+            if attempts
+        ):
             refusal = "stage_calls_short"
         elif errors_held >= settings.max_api_errors:
             refusal = "api_error_stop"
         elif status.refusal is not None:
             refusal = str(status.refusal)
         return GeminiBatchCapacity(
-            calls=len(calls),
+            calls=pending_calls,
             attempts=weight,
             window_used=window_used,
             day_attempts_used=day_spent,
-            stage_attempts_used=stage_spent,
+            stage_attempts_used=stage_spends.get(stage, 0),
             errors_held=errors_held,
             usd_worst_case=float(worst_case),
             refusal=refusal,

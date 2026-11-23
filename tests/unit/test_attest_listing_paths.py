@@ -359,7 +359,9 @@ def test_writing_claude_into_the_list_moves_a_stack_by_that_one_leaf_only(
     # Decision 638: these pins froze the A1 (eba0ce82) dump. The listed moves rebuild it (order
     # kept); the reverted attest dump is its stack's dump, so it takes that stack's row. The
     # archived A1 witness then restores the retired fields, as test_call_limit_null does.
-    current = reverted.model_dump(mode="json", exclude=exclude)
+    current = pins.restore_pre_672_values(
+        reverted.model_dump(mode="json", exclude=exclude), attest_stack
+    )
     row = ("claude-escalation", "attest_root") if stack is None else (stack, "granted")
     assert (
         hashlib.sha256(

@@ -44,7 +44,7 @@ from image_correction.editor_contracts import (
     normalize_rewrite_text,
 )
 from image_correction.merged_reference_leak import REFERENCE_TEXT_LEAK, carries_reference_text
-from image_correction.merged_vlm_contract import RetrievedConcept
+from image_correction.merged_vlm_contract import RetrievedConcept, text_is_safe
 from image_correction.merged_vlm_equivalence import (
     CANDIDATE_STAGE,
     EQUIVALENCE_PAIRING_INVALID,
@@ -67,6 +67,8 @@ from image_correction.merged_vlm_references import (
     build_merged_input,
 )
 from image_correction.merged_vlm_service import (
+    MergedCheckContext,
+    MergedEscalationError,
     MergedStep,
     MergedStepOutcome,
     MergedTarget,
@@ -82,8 +84,10 @@ from image_correction.qwen_client import QwenClientError
 from image_correction.reference_prompt_compiler import prompt_image_indexes
 from image_correction.reply_failure_evidence import EquivalenceReplyFailure, role_reply_failure
 from image_correction.requirement_ledger import (
+    ExtractionMethod,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
+    PlannerEscalationFailureCode,
     RequirementLedger,
 )
 from image_correction.requirement_planner import (
@@ -112,6 +116,15 @@ CANDIDATE_CHECK_BUSY: Final = "candidate_check_busy"
 CANDIDATE_CHECK_DEADLINE: Final = "candidate_check_deadline"
 CANDIDATE_CHECK_PROVIDER_FAILURE: Final = "candidate_check_provider_failure"
 CANDIDATE_CHECK_FAILED: Final = "candidate_check_failed"
+CANDIDATE_CHECK_BINDING_MISMATCH: Final = "candidate_check_binding_mismatch"
+CANDIDATE_CHECK_BUDGET_EXHAUSTED: Final = "candidate_check_budget_exhausted"
+_BUDGET_REFUSALS: Final = frozenset(
+    {
+        PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
+        PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
+        PlannerEscalationFailureCode.ARM_WINDOW_EXHAUSTED,
+    }
+)
 CANDIDATE_PROMPT_INVALID: Final = "candidate_prompt_invalid"
 CANDIDATE_INVALID_JSON: Final = "candidate_verification_invalid_json"
 STRUCTURED_INCOMPLETE: Final = "candidate_ledger_structured_incomplete"
@@ -214,6 +227,7 @@ class PendingRewrite:
     leak_min_span_bytes: int
     ledger_sha256: str
     original_prompt_sha256: str
+    check_context: MergedCheckContext | None = None
 
     def intent(self) -> RewrittenIntent:
         return RewrittenIntent(
@@ -274,13 +288,8 @@ class MergedEditPlanner:
             raise ValueError("leak_min_span_bytes must be a positive integer")
         if candidate_check not in ("structured_only", "structured_then_vlm"):
             raise ValueError("candidate_check must be structured_only or structured_then_vlm")
-        if candidate_check == "structured_then_vlm" and not callable(
-            getattr(service.transport, "complete_text", None)
-        ):
-            raise ValueError(
-                "merged_vlm.candidate_check structured_then_vlm needs a transport that can "
-                "complete a text-only request"
-            )
+        if candidate_check == "structured_then_vlm":
+            service.require_text_route()
         self._service = service
         self._target = target
         self._leak_min_span_bytes = leak_min_span_bytes
@@ -413,6 +422,7 @@ class MergedEditPlanner:
                 leak_min_span_bytes=self._leak_min_span_bytes,
                 ledger_sha256=ledger.sha256,
                 original_prompt_sha256=original_sha256,
+                check_context=plan.outcome.check_context,
             )
             return MergedEditRewrite(
                 MergedEditRewriteEvidence(
@@ -476,16 +486,59 @@ class MergedEditPlanner:
                 None,
             )
 
+        context = pending.check_context
+        if not all(
+            text_is_safe(text, layout="\n\t", invisible=True)
+            for text in (pending.original_text, pending.text)
+        ):
+            return refused(CANDIDATE_PROMPT_INVALID)
+        try:
+            original_digest = hashlib.sha256(pending.original_text.encode("utf-8")).hexdigest()
+            candidate_digest = hashlib.sha256(pending.text.encode("utf-8")).hexdigest()
+        except UnicodeEncodeError:
+            return refused(CANDIDATE_PROMPT_INVALID)
+        if (
+            pending.ledger_sha256 != ledger.sha256
+            or pending.original_prompt_sha256 != ledger.original_prompt_sha256
+            or pending.original_prompt_sha256 != original_digest
+            or pending.text_sha256 != candidate_digest
+            or (
+                context is not None
+                and (
+                    context.original_sha256 != pending.original_prompt_sha256
+                    or context.job_id != job_id
+                )
+            )
+        ):
+            return refused(CANDIDATE_CHECK_BINDING_MISMATCH)
+        descriptor = self._service.descriptor if context is None else context.descriptor
+        policy_refusal = self._service.check_policy_refusal(descriptor)
+        if policy_refusal is not None:
+            return refused(policy_refusal)
         reserve = self._service.planning_limits.cleanup_timeout_seconds
         if gate_remaining_seconds is not None and gate_remaining_seconds < cap + reserve:
             return refused(CANDIDATE_CHECK_DEADLINE)
         try:
-            async with self._service.text_session(job_id=job_id, timeout_seconds=cap) as session:
-                outcome = await self._judge(session, pending, ledger, calls, refusals)
+            async with self._service.candidate_session(
+                job_id=job_id, context=context, timeout_seconds=cap, calls=2
+            ) as session:
+                try:
+                    outcome = await self._judge(session, pending, ledger, refusals)
+                finally:
+                    calls[0] = session.sent
         except PlannerBusyError:
             return refused(CANDIDATE_CHECK_BUSY)
         except TimeoutError:
             return refused(CANDIDATE_CHECK_DEADLINE)
+        except MergedEscalationError as error:
+            if (
+                error.escalation_failure_code in _BUDGET_REFUSALS
+                or error.code == CANDIDATE_CHECK_BUDGET_EXHAUSTED
+            ):
+                return refused(CANDIDATE_CHECK_BUDGET_EXHAUSTED)
+            if error.outcome is PlannerAttemptOutcome.DEADLINE_EXCEEDED:
+                return refused(CANDIDATE_CHECK_DEADLINE)
+            return refused(CANDIDATE_CHECK_PROVIDER_FAILURE)
         except Exception:
             # Cancellation is not an ``Exception`` and propagates; the text of any other failure
             # is never kept.
@@ -518,7 +571,6 @@ class MergedEditPlanner:
         session: MergedTextSession,
         pending: PendingRewrite,
         ledger: RequirementLedger,
-        calls: list[int],
         refusals: list[EquivalenceReplyFailure],
     ) -> EditModelCheck | str:
         """The two calls and the rules between them: the model check record, or a closed reason."""
@@ -547,12 +599,12 @@ class MergedEditPlanner:
             language_fields=limits.language_fields,
         )
         try:
-            calls[0] += 1
             first = await session.complete(
                 system_text=extraction.system_text,
                 user_text=extraction.user_text,
                 response_schema=extraction.response_schema,
                 stage=CANDIDATE_STAGE,
+                prompt_revision=extraction.prompt_revision,
             )
             candidate, reason = candidate_ledger_from_reply(
                 envelope,
@@ -562,7 +614,7 @@ class MergedEditPlanner:
                 provider_id=descriptor.provider_id,
                 model_id=descriptor.model_id,
                 runtime_revision=descriptor.runtime_revision,
-                method=service.extraction_method,
+                method=ExtractionMethod(descriptor.provider_kind.value),
                 language_fields_max_quote_characters=limits.language_fields_max_quote_characters,
             )
             if candidate is None:
@@ -581,12 +633,12 @@ class MergedEditPlanner:
                 rendered = render_equivalence_request(request)
             except EquivalenceRequestError:
                 return CANDIDATE_PROMPT_INVALID
-            calls[0] += 1
             second = await session.complete(
                 system_text=rendered.system_text,
                 user_text=rendered.user_text,
                 response_schema=rendered.response_schema,
                 stage=EQUIVALENCE_STAGE,
+                prompt_revision=rendered.prompt_revision,
             )
         except PlannerProviderError as error:
             if error.outcome is PlannerAttemptOutcome.DEADLINE_EXCEEDED:
@@ -622,16 +674,29 @@ class MergedEditPlanner:
             return EditModelCheck(
                 provider_id=descriptor.provider_id,
                 model_id=descriptor.model_id,
+                writer_provider_id=descriptor.provider_id,
+                writer_model_id=descriptor.model_id,
+                same_model=True,
                 extraction=ModelCheckCall(
                     prompt_revision=extraction.prompt_revision,
                     prompt_sha256=extraction.sha256,
                     reply_sha256=first.sha256,
+                    call_id_sha256=(
+                        None
+                        if first.call_id is None
+                        else hashlib.sha256(first.call_id.encode()).hexdigest()
+                    ),
                 ),
                 candidate_ledger_sha256=candidate.sha256,
                 equivalence=ModelCheckCall(
                     prompt_revision=rendered.prompt_revision,
                     prompt_sha256=rendered.sha256,
                     reply_sha256=reply.sha256,
+                    call_id_sha256=(
+                        None
+                        if second.call_id is None
+                        else hashlib.sha256(second.call_id.encode()).hexdigest()
+                    ),
                 ),
                 pairs=pairs,
             )

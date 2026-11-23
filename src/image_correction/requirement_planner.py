@@ -391,6 +391,7 @@ class PlannerProviderError(RuntimeError):
         schema_capture: PlannerCaptureLabel | None = None,
         refused_content: str | None = None,
         provider_detail: str | None = None,
+        request_sent: bool = True,
     ) -> None:
         if outcome is PlannerAttemptOutcome.SUCCEEDED:
             raise ValueError("provider failures cannot use a succeeded outcome")
@@ -399,6 +400,7 @@ class PlannerProviderError(RuntimeError):
         # The exception class (and HTTP status) of a call that returned no reply; the grammar is
         # checked where the evidence is built, so a malformed value is refused there.
         self.provider_detail = provider_detail
+        self.request_sent = request_sent
         self.response_sha256 = response_sha256
         # The text of a reply the payload model refused, so one repair can show it back (decision
         # 580). Held in memory for that repair only: never logged, never part of the message.

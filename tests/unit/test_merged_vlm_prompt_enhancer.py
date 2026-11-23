@@ -184,7 +184,7 @@ def test_a_natural_language_rewrite_cannot_be_covered_by_the_structured_ledger()
     assert harness.entered == 0 and harness.calls == []
 
 
-def test_the_vlm_check_may_use_one_planner_call_on_the_enhancer_lease() -> None:
+def test_the_merged_check_extracts_once_and_refuses_added_requirements() -> None:
     candidate = "a red fox, twilight, a silver collar"
     items = (*NATURAL_ITEMS, ("entity", "collar"), ("attribute", "a silver collar"))
     payload = json.loads(reply(items))
@@ -201,7 +201,8 @@ def test_the_vlm_check_may_use_one_planner_call_on_the_enhancer_lease() -> None:
         fmt=PromptFormat.NATURAL_LANGUAGE,
     )
 
-    assert result.enhanced_prompt == candidate
+    assert result.enhanced_prompt is None
+    assert result.lineage["reason"] == "candidate_requirements_differ"
     assert result.lineage["merged_candidate_check"] == "structured_then_vlm"
     assert len(harness.calls) == 1 and harness.calls[0]["stage"] == LEDGER_STAGE
     assert harness.calls[0]["images"] == () and harness.entered == harness.closed == 1

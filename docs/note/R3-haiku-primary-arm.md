@@ -8,12 +8,14 @@ User words (decision 412): "với VLM thì bạn có thể thay thế thành hai
 
 | Question | Answer |
 |---|---|
-| What moves | The merged call and its strict repair. Verification, count, placement, the editor and every other role keep the providers of the base profile. |
-| Local VLM | Not called: no attempt before, no fallback after, no failure-rate window. `merged_vlm.local_attempts` and `local_timeout_seconds` are `null` exactly under the arm (a value there would be an ignored setting and is refused); `candidate_check` must be `structured_only`. |
+| What moves | The merged call, its strict repair and eligible rewrite checks use the arm. Verification, count, placement and editing retain their configured providers. |
+| Local VLM | `merged_vlm.local_attempts` and `local_timeout_seconds` must be `null` under the arm. The merged route and its rewrite check make zero local calls. |
 | On failure | The job ends with its closed `claude_*` code (`claude_arm_window_exhausted`, `claude_job_not_registered`, `claude_setup_refused`, budget, deadline, provider); it is a failed arm job, never a pass and never a local retry. |
 | Evidence | Role `merged_vlm_primary`, label `primary_vlm_route`, `claude-api` / `claude-haiku-5-5`; the first arm call is the `normal` attempt (a fallback attempt exists only after a local one). A run is one arm (`vlm-arm.json`, summary `vlm_arm`); every row is labelled by the route that planned it (planner attribution), and a contradicting row fails the run. The blind page takes the label and the role table from the run directory by code (`hidden_arm_identity.run_directory`), and the unblinder re-reads them and refuses a key that omits or contradicts them; it reports each arm on its own and never pools. The Haiku section carries the banner "Haiku 5.5 primary VLM arm (decision 412), not Qwen 2B evidence" and asserts no R-261 qualification. |
 
 A third arm role, `concept_select_primary` (route A, [note](R3-route-a.md)), books into the same decision-439 window and ledger; `ARM_ROLE_WINDOWS` in `claude_settings.py` is the closed pairing of role and window (the two VLM roles: 412, 429, 439; the route-A role: 439 only).
+
+The overlay uses `candidate_check: structured_then_vlm` and lists `[local, claude]` under `verification.attesting_providers` (676, confirmed by 679). This listing applies profile-wide to separately configured verifiers. Each role still needs its own selection, grant and applicable trust or qualification checks. Rewrite-check calls use `merged_vlm_primary` within the arm's existing limits. [Candidate checks and capacity](R3-merged-vlm-escalation.md#merged-candidate-rewrite-checks-r-261-decisions-672-673-676-679)
 
 ## The 60 calls
 
@@ -28,7 +30,7 @@ Decision 412 granted 40 calls; decision 423 widened the window to 60 for this ru
 
 ## The job list
 
-The PM pre-registers the jobs: `scripts/r3_e2e/register_arm_jobs.py --plan <plan.json> --decision 412 --output configs/evaluation/<name>.json` writes a create-only manifest (`mode`, SHA-256 of the original prompt as the merged step sees it) and prints its digest. The profile pins path and digest (`primary_vlm_arm.job_manifest_path`, `job_manifest_sha256`); the runtime refuses a manifest that does not match or lists more jobs than the window, and the step refuses any job not in it before the ledger is touched. The example manifest is a placeholder.
+The PM pre-registers the jobs with `scripts/r3_e2e/register_arm_jobs.py --plan <plan.json> --decision 412 --output configs/evaluation/<name>.json`. It writes a create-only manifest with each job's mode and original prompt SHA-256, then prints the digest. The profile pins the path and digest. Startup checks the pin and forecasts the registered jobs' call demand against the window. The step refuses unregistered jobs before ledger admission. The example manifest is a placeholder. [Capacity rule](R3-merged-vlm-escalation.md#merged-candidate-rewrite-checks-r-261-decisions-672-673-676-679)
 
 ## Edit jobs (decision 429)
 

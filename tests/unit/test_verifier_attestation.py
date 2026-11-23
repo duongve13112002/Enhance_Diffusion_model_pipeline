@@ -231,10 +231,11 @@ def test_a_profile_that_lists_claude_lets_the_claude_verifier_attest_under_the_s
     assert gate.enforcement == "qualified_route"
 
 
-def test_the_committed_primary_claude_arm_overlay_attests_nothing() -> None:
-    # The byte-frozen 412/429/439 overlays swap the verifier to claude; the base profile lists only
-    # local, so the arm's report keeps the decision-309(3) behaviour (no COUNT attestation).
-    resolved = resolve_runtime_settings(load(verifier_payload()), ROOT)
+def test_the_historical_primary_claude_arm_stack_attests_nothing() -> None:
+    # Replay the historical local-only list after decision 676 changed the active example.
+    raw = verifier_payload()
+    raw["verification"]["attesting_providers"] = list(LISTED)
+    resolved = resolve_runtime_settings(load(raw), ROOT)
     gate = generation_count_gate(resolved)
     assert resolved.settings.verification.provider_id == "claude"
     assert resolved.settings.verification.attesting_providers == LISTED

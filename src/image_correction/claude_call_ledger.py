@@ -1122,7 +1122,11 @@ class ClaudeCallLedger:
         return usd_budget.evaluate_usd(budget.usd, zone, now, spends, Fraction(0), unpriced)
 
     def escalation_batch_capacity(
-        self, budget: ClaudeEscalationBudget, calls: Sequence[ClaudeUsdCall]
+        self,
+        budget: ClaudeEscalationBudget,
+        calls: Sequence[ClaudeUsdCall],
+        *,
+        repetitions: int = 1,
     ) -> EscalationBatchCapacity:
         """Whether the escalation budget admits every call of a planned batch (read-only).
 
@@ -1146,7 +1150,7 @@ class ClaudeCallLedger:
             usd_budget.worst_case_cost(usd_budget.price_for(budget.usd, call.model_id), call)
             for call in calls
         ]
-        total = sum(costs, Fraction(0))
+        total = sum(costs, Fraction(0)) * repetitions
         spend = ",".join("?" for _ in _SPEND_STATES)
         held = ",".join("?" for _ in _ERROR_HELD_STATES)
         with self._transaction() as connection:
@@ -1162,12 +1166,53 @@ class ClaudeCallLedger:
             spends, unpriced = self._usd_spends(connection, budget.usd, max(costs))
         status = usd_budget.evaluate_usd(budget.usd, zone, now, spends, total, unpriced)
         return EscalationBatchCapacity(
-            calls=sum(call.attempts for call in calls),
+            calls=sum(call.attempts for call in calls) * repetitions,
             day_calls_left=remaining(int(day_spent), budget.max_calls_per_day),
             api_error_stop=int(errors_held) >= budget.max_api_errors,
             usd_worst_case=total,
             usd_refusal=status.refusal,
         )
+
+    def rewrite_check_fits(
+        self,
+        budget: ClaudeEscalationBudget,
+        job_id: str,
+        arm: ClaudeArmAdmission | None,
+        call: ClaudeUsdCall,
+        calls: int,
+        *,
+        count_attempts: int,
+    ) -> bool:
+        """Advisory check of the same job, day, arm and USD limits each send will use."""
+        if not _IDENTIFIER.fullmatch(job_id):
+            raise ClaudeLedgerError()
+        # The separate count role shares paid limits and USD but has no arm-window ticket.
+        capacity = self.escalation_batch_capacity(
+            budget, (call,), repetitions=calls + count_attempts // call.attempts
+        )
+        if capacity.refusal is not None:
+            return False
+        spend = ",".join("?" for _ in _SPEND_STATES)
+        with self._transaction() as connection:
+            self._check_rows(connection, self._settings)
+            job_spent = connection.execute(
+                f"SELECT {_WEIGHT} " + _WEIGHTED_JOIN + "WHERE r.purpose='escalation' "
+                f"AND r.job_id=? AND r.state IN ({spend}) "
+                "AND r.call_id NOT IN (SELECT call_id FROM claude_escalation_resumed)",
+                (job_id, *_SPEND_STATES),
+            ).fetchone()[0]
+            day_spent = self._day_spent(
+                connection, self._now() - self._settings.escalation_window_seconds, spend
+            )
+            if not admits(job_spent + capacity.calls, budget.max_calls_per_job) or not admits(
+                day_spent + capacity.calls, budget.max_calls_per_key_per_day
+            ):
+                return False
+            if arm is None:
+                return True
+            status = self._windows.status(connection, arm.authorizing_decision)
+            ceiling = arm.ceiling if status is None else status[1]
+            return admits(self._arm_used(connection, arm.authorizing_decision) + calls, ceiling)
 
     def named_sam_remaining(self) -> int:
         """Read the combined weighted window and SAM role room without reserving it."""

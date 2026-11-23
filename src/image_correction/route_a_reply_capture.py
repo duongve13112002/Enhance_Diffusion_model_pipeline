@@ -43,6 +43,7 @@ class ReplyCapture:
     # the Gemini adapter, so a reference sent to a third party is in the job record); empty
     # otherwise. The digests and sizes only, never bytes.
     image_transfers: tuple[Mapping[str, Any], ...] = ()
+    sent: bool = False
 
 
 _CAPTURE: ContextVar[ReplyCapture | None] = ContextVar("route_a_reply_capture", default=None)

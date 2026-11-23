@@ -107,6 +107,21 @@ def vlm_arm_from_settings(settings: RuntimeSettings) -> VlmArm:
     diagnostic = settings.vlm_diagnostic
     placement = settings.placement_planning
     diagnostic_on = diagnostic is not None and diagnostic.enabled
+    primary_claude = claude is not None and claude.escalation.allows(CLAUDE_PRIMARY_VLM_ROLE)
+    gemini = getattr(settings, "gemini_vlm", None)
+    primary_gemini = gemini is not None and gemini.enabled and "edit_planner" in gemini.stages
+    check_role: tuple[str, str | None] = ("none", None)
+    if (
+        merged is not None
+        and merged.mode == "on"
+        and merged.candidate_check == "structured_then_vlm"
+    ):
+        if primary_claude and claude is not None:
+            check_role = (PROVIDER_CLAUDE, claude.escalation.model_id)
+        elif primary_gemini and gemini is not None:
+            check_role = (PROVIDER_GEMINI, gemini.model)
+        else:
+            check_role = ("profile_vlm", None)
     # Every other VLM role of the pipeline, so "only the merged call moved" is read off the table
     # and not assumed: the role is served by the profile's own VLM, a named provider, or not run.
     others = (
@@ -117,15 +132,7 @@ def vlm_arm_from_settings(settings: RuntimeSettings) -> VlmArm:
             "profile_vlm" if placement is not None and placement.enabled else "none",
             None,
         ),
-        (
-            "candidate_check",
-            "profile_vlm"
-            if merged is not None
-            and merged.mode == "on"
-            and merged.candidate_check != "structured_only"
-            else "none",
-            None,
-        ),
+        ("candidate_check", *check_role),
         (
             "diagnostic",
             diagnostic.provider if diagnostic is not None and diagnostic_on else "none",
@@ -152,8 +159,14 @@ def vlm_arm_from_settings(settings: RuntimeSettings) -> VlmArm:
             (("merged_vlm", CLAUDE_PROVIDER_ID, claude.escalation.model_id), *others, *route_a),
         )
     role = "merged_vlm" if merged is not None and merged.mode == "on" else "planner"
+    planner_provider = PROVIDER_GEMINI if primary_gemini else "profile_vlm"
+    planner_model = gemini.model if primary_gemini and gemini is not None else None
     return VlmArm(
-        ARM_DEFAULT_ROUTE, None, None, None, ((role, "profile_vlm", None), *others, *route_a)
+        ARM_DEFAULT_ROUTE,
+        None,
+        None,
+        None,
+        ((role, planner_provider, planner_model), *others, *route_a),
     )
 
 

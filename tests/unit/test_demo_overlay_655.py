@@ -18,6 +18,7 @@ from image_correction.claude_call_ledger import claude_window_budget_hash
 from image_correction.claude_settings import ClaudeLedgerSettings
 from image_correction.config import RuntimeSettings, references_without_store_reader
 from image_correction.vast_flow_profile import merge_overlay
+from tests.support.profile_identity_history import pre_672_base_profile_bytes
 from tests.support.tracked_profiles import is_partial_overlay
 from tests.unit.claude_fixtures import legacy_budget_sha
 from tests.unit.test_claude_window_escalation import ESCALATION_LIMITS, SOURCE
@@ -71,7 +72,7 @@ def _with_auto_references(settings: RuntimeSettings) -> RuntimeSettings:
 def test_the_committed_8gb_profile_bytes_are_unchanged(name: str) -> None:
     path = ROOT / f"configs/evaluation/{name}.example.yaml"
 
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == BASES[name]
+    assert hashlib.sha256(pre_672_base_profile_bytes(path.read_bytes())).hexdigest() == BASES[name]
 
 
 def test_the_overlay_is_a_labelled_fragment_that_adds_only_the_reader() -> None:
