@@ -159,7 +159,7 @@ def test_the_overlay_is_a_fragment_not_a_profile_and_names_its_decision() -> Non
     raw = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))
 
     assert "schema_version" not in raw and "profile" not in raw
-    assert set(raw) == {"policy", "merged_vlm", "claude"}
+    assert set(raw) == {"policy", "verification", "merged_vlm", "claude"}
     assert raw["claude"]["escalation"]["primary_vlm_arm"]["authorizing_decision"] == "412"
     assert "decision 412" in OVERLAY.read_text(encoding="utf-8")
 
@@ -914,7 +914,13 @@ def test_changing_the_arm_id_alone_grants_no_calls(project_tmp: Path) -> None:
 # ----------------------------------------------------------------------------- composition
 
 
-def compose(root: Path, raw: dict[str, Any], *, manifest: bytes | None = None) -> Any:
+def compose(
+    root: Path,
+    raw: dict[str, Any],
+    *,
+    manifest: bytes | None = None,
+    fake: FakeClient | None = None,
+) -> Any:
     paths(root)
     shutil.copytree(ROOT / "prompts", root / "prompts")
     target = root / "configs/evaluation"
@@ -922,7 +928,8 @@ def compose(root: Path, raw: dict[str, Any], *, manifest: bytes | None = None) -
     (target / MANIFEST.name).write_bytes(MANIFEST.read_bytes() if manifest is None else manifest)
     raw["correction"] = None
     without_partial_results(raw)
-    loader, factory = DummySecretLoader(), FakeFactory(FakeClient())
+    loader = DummySecretLoader()
+    factory = FakeFactory(FakeClient() if fake is None else fake)
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), root)
     runtime = requirement_audit_runtime_from_settings(
         resolved,

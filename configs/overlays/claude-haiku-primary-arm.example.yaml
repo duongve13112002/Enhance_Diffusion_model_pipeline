@@ -11,8 +11,9 @@
 # no fallback after it and no failure-rate window: a failed arm job is a failed arm job, with its
 # closed claude_* code. Every result is labelled (role merged_vlm_primary, trigger
 # primary_vlm_route, claude-api / claude-haiku-5-5) and is reported as its own arm, never as
-# Qwen 2B evidence. Only the merged call and its repair move: verification, count, placement and
-# the rest keep the providers the base profile names.
+# Qwen 2B evidence. The merged call, its repair and eligible rewrite checks use this arm.
+# Decision 676 lists Claude for the rewrite check. The listing applies profile-wide to
+# separately configured verifiers. Verification, count and placement keep their selected providers.
 #
 # The window: the user granted at most 60 calls for it (decision 412, widened from 40 by decision
 # 423; registry AUTHORIZED_ARM_WINDOWS). The ledger counts calls (a strict repair is one, SDK
@@ -25,6 +26,8 @@
 # Any paid run needs the user's per-run go (decision 365).
 policy:
   allow_cloud: true
+verification:
+  attesting_providers: [local, claude]
 # The primary arm owns merged planning and any candidate check. The judge needs the Claude
 # attestation opt-in, and its calls share the existing grant.
 merged_vlm:

@@ -37,7 +37,7 @@ from image_correction.merged_vlm_service import (
 from image_correction.prompts import PromptFormat
 from image_correction.requirement_planner import PlannerBusyError, RequirementPlanningInvocation
 from tests.support.network_guard import no_network  # noqa: F401
-from tests.unit.claude_fixtures import FakeClient, client, message
+from tests.unit.claude_fixtures import FakeClient, client, message, unrestricted_usd
 from tests.unit.edit_model_check_support import ScriptedJudge, plan_for
 from tests.unit.gemini_edit_rig import EditRig, Responder, edit_digest, make_edit_rig, request_text
 from tests.unit.gemini_vlm_fixtures import MODEL
@@ -51,8 +51,16 @@ from tests.unit.merged_vlm_service_doubles import (
     natural,
     settings,
 )
-from tests.unit.test_claude_arm_config import primary_check_profile
+from tests.unit.test_claude_arm_config import (
+    arm_block,
+    compose,
+    escalation,
+    overlaid,
+    primary_check_profile,
+)
 from tests.unit.test_claude_arm_ledger import reserve, settle
+from tests.unit.test_claude_arm_route import window_rows
+from tests.unit.test_claude_merged_escalation import rows
 from tests.unit.test_edit_model_check import PHO, extraction
 from tests.unit.test_gemini_edit_planner import png_image
 from tests.unit.test_gemini_vlm_provider import SCHEMA, response
@@ -149,6 +157,76 @@ async def check_edit(service: MergedVlmService) -> Any:
     )
     assert pending.pending is not None, pending.evidence.reason
     return await step.check_rewrite(pending, ledger, job_id=OWNER)
+
+
+class ClaudeEditCheckDouble(FakeClient):
+    """Scripted Claude planner, extractor and equivalence judge for the registered edit."""
+
+    async def create(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        text = kwargs["messages"][0]["content"][-1]["text"]
+        data = json.loads(text)
+        if "concepts" in data:
+            payload = json.loads(reply_for_payload(data, {}, prompt=PHO.rewrite))
+            payload["plan"] = plan_for(PHO.plan, text=PHO.original)
+            return message(json.dumps(payload))
+        if "original_requirements" in data:
+            return message(ScriptedJudge()(TextCall("", text, {}, OWNER, EQUIVALENCE_STAGE)))
+        return message(extraction(PHO))
+
+
+@pytest.mark.parametrize(
+    ("unlisted", "scope", "reason", "sends"),
+    [
+        pytest.param(False, None, "requirement_equivalence_judged", 2, id="listed"),
+        pytest.param(True, None, "candidate_check_provider_unlisted", 0, id="unlisted"),
+        pytest.param(False, "model", "candidate_check_same_model", 0, id="model"),
+        pytest.param(False, "provider", "candidate_check_same_model", 0, id="provider"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_haiku_overlay_candidate_check_policy(
+    project_tmp: Path, unlisted: bool, scope: str | None, reason: str, sends: int
+) -> None:
+    raw = overlaid()
+    if unlisted:
+        raw["verification"]["attesting_providers"] = ["local"]
+    if scope is not None:
+        raw["verification"]["independence_scope"] = scope
+    verification = RuntimeSettings.model_validate(raw).verification
+    assert verification.provider_id == "local"
+
+    # Test-only registration and USD allowance. The Claude adapter still admits each ledger call.
+    manifest = json.dumps(
+        {
+            "schema": "r3-haiku-arm-manifest-v1",
+            "authorizing_decision": "412",
+            "jobs": [{"mode": "edit", "original_sha256": natural(PHO.original).sha256}],
+        }
+    ).encode()
+    arm_block(raw)["job_manifest_sha256"] = hashlib.sha256(manifest).hexdigest()
+    budget = escalation(raw)["budget"]
+    budget["usd"] = unrestricted_usd(budget["usd"])
+    fake = ClaudeEditCheckDouble()
+    runtime = compose(project_tmp, raw, manifest=manifest, fake=fake)
+    try:
+        assert runtime.merged_service is not None
+        store = runtime.claude_call_ledger
+        assert store is not None
+        result = await check_edit(runtime.merged_service)
+
+        assert (result.evidence.reason, result.evidence.check_calls) == (reason, sends)
+        assert verification.attesting_providers == (("local",) if unlisted else ("local", "claude"))
+        assert (result.binding is not None) == (sends == 2)
+        bookings = rows(store)
+        assert len(fake.calls) == len(bookings) == 1 + sends  # One planning send in every case.
+        assert len({call for call, _, _ in bookings}) == len(bookings)
+        assert [(role, state) for _, role, state in bookings] == [
+            ("merged_vlm_primary", "succeeded")
+        ] * len(bookings)
+        assert window_rows(store) == [(call, "412") for call, _, _ in bookings]
+    finally:
+        runtime.close()
 
 
 @pytest.mark.parametrize(
