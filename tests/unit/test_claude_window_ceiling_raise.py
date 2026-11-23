@@ -738,7 +738,8 @@ def test_h1_any_raise_sequence_keeps_the_window_invariants(tmp_path, attempts, p
     with closing(sqlite3.connect(ledger_file(root))) as connection:
         spent = connection.execute("SELECT COUNT(*) FROM claude_call_reservations").fetchone()[0]
     assert spent <= total
-    merged_ceiling = config.ledger.named_escalation_role_limits.merged_vlm  # type: ignore[union-attr]
+    limits = config.ledger.named_escalation_role_limits
+    merged_ceiling = limits.merged_vlm  # type: ignore[union-attr]
     assert prior_spent + admitted <= merged_ceiling
 
 
