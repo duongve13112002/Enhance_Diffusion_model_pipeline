@@ -8,6 +8,7 @@ Reader: Claude Sonnet 5.5, read-only (decision 694), one pass, 2026-11-24. Manif
 - **H7:** the `fold_order_check` limits (32 candidates, 32 entities per candidate) are limits a deployment may need to change, so `defect` and a profile value in 4E (CLAUDE.md section 5, decision 315). Applied: rows 31 and 32 move from `protocol-bound` to `defect`.
 - **Census effect:** protocol-bound 65 to 63, defect 14 to 16; total stays 100 (63 + 16 + 13 + 5 + 3 + 0 = 100). Superseded by R-K4 below: protocol-bound 62, defect 17 (62 + 17 + 13 + 5 + 3 + 0 = 100; counted from the rows of the table below by script, 4B-runtime-06 turn).
 - **R-K4 (2026-11-24, pending user review; applied in the 4B-runtime-06 turn):** a source constant that clamps a profile value is a `defect` (decision 315: never cap a profile value with a constant). Applied: row 100 (`BundleFreezeRequest.selected_record_ids` 10,000, bound by the `_MAX_INDEX_DOCUMENTS` and `_INDEX_DOCUMENT_PROTOCOL_LIMIT` constants that clamp `store_limits.max_read_records`) moves from `protocol-bound` to `defect` (finding K4 of 4B-runtime-05; further sites of the clamp: 4B-runtime-06 rows 11, 12).
+- **R-K1 applied to the licence widths (4B-runtime-07 turn, 2026-11-24):** rows 71 (`license_id` 512) and 73 (`rights_holder` 1,024) move from `protocol-bound` to `defect`: a width stated only by this repository's own source is not a cited format, and a re-search found no document or persisted file outside the source that states either width (`docs/generation-pipeline.md`, `docs/knowledge-platform.md`, `docs/retrieval.md`, `contracts/README.md:39`, `configs/knowledge-curator-import.example.yaml`; finding S2 of `..._4B-runtime-07.md`). Census effect: protocol-bound 62 to 60, defect 17 to 19; total stays 100 (60 + 19 + 13 + 5 + 3 + 0 = 100; counted from the rows below by script).
 - **N2 resolved in 4B-runtime-05 (finding K4):** the 10,000 index document limit clamps the profile value `store_limits.max_read_records`; row 100 here (`BundleFreezeRequest.selected_record_ids` 10,000) was classed against that limit and follows K4. Ruled R-K4 (above): row 100 is now `defect`.
 
 **Configuration impact:** None: classifications only. Each `defect` row names the wrong result, the owning profile field or structural behavior and the repair slice 4E must make.
@@ -20,8 +21,8 @@ Reader: Claude Sonnet 5.5, read-only (decision 694), one pass, 2026-11-24. Manif
 
 | Class | Rows |
 | --- | ---: |
-| protocol-bound | 62 |
-| defect | 17 |
+| protocol-bound | 60 |
+| defect | 19 |
 | configurable | 13 |
 | safety-bound | 5 |
 | artifact-bound | 3 |
@@ -31,7 +32,7 @@ Reader: Claude Sonnet 5.5, read-only (decision 694), one pass, 2026-11-24. Manif
 
 By module (rows): `gemini_reference_smoke.py` 21, `generation_references.py` 17, `flux2_smoke.py` 12, `flux2_private_http.py` 10, `flux2_service_concurrency_smoke.py` 7, `gemini_smoke.py` 5, `image_generation.py` 5, `generation_registry.py` 3, `gemini_vlm_settings.py` 3, `image_generation_client.py` 3, then 2 each: `fold_order_check.py`, `generation_http_client.py`, `gpu_preflight_profile.py`, `judging_report.py`; 1 each: `flux_prompt_tokens.py`, `gemini_editor.py`, `gemini_flash_lite_planner.py`, `images_edit_qualification.py`, `images_edit_served_evidence.py`, `knowledge_api.py`.
 
-Defect rows: 31, 32, 37, 42, 44, 54, 62, 70, 83, 84, 85, 86, 87, 95, 98, 99, 100. Configurable rows: 2, 3, 5, 7, 8, 9, 88, 89, 91, 92, 93, 94, 96.
+Defect rows: 31, 32, 37, 42, 44, 54, 62, 70, 71, 73, 83, 84, 85, 86, 87, 95, 98, 99, 100. Configurable rows: 2, 3, 5, 7, 8, 9, 88, 89, 91, 92, 93, 94, 96.
 
 ## Findings (proposals only; slice 4E repairs)
 
@@ -135,9 +136,9 @@ Key paths omit the `image_correction/` prefix; lines are in `src/image_correctio
 | 68. `generation_references.py::GenerationKeywordRecord::keyword_id::max_length=64` #1 | 226, 5a12bd8ce3cb | unregistered | Ids are `K<n>` (`auto_reference_keywords.py:177`), pattern `^K[1-9][0-9]{0,3}$` (`auto_reference_evidence.py:49`) | protocol-bound | Identifier grammar of at most 5 characters; 64 is above the admitted domain. |
 | 69. `generation_references.py::GenerationKeywordRecord::query::max_length=4_096` #1 | 231, 38fd6fd29892 | unregistered | Normalized keyword query (`auto_reference_keywords.py:306`) | protocol-bound | The bundle contract keyword cap `KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS` = 4,096 (`config.py:338`); the profile `index.max_query_characters` is refused above it at load (`config.py:7184`, N1). |
 | 70. `generation_references.py::GenerationReferenceRecord::attribution_duties::max_length=32` #1 | 287, 0966054ba7a5 | unregistered | Duties of one frozen rights policy; frozen-bundle cap 32 (`knowledge_auto_bundles.py:158`); store policy uncapped (`references.py:267`) | defect | H5 (PM ruling applied: no persisted format or wire field names 32; see H5). |
-| 71. `generation_references.py::GenerationReferenceRecord::license_id::max_length=512` #1 | 285, 2f73e76b8ec1 | unregistered | Copy of the store `RightsPolicy.license_id` (512, `references.py:265`) | protocol-bound | Same width in the store schema, the frozen bundle (`knowledge_auto_bundles.py:394`) and the licence record (`licence_provenance.py:39`, `:61`): the persisted `knowledge-v1` rights format. |
+| 71. `generation_references.py::GenerationReferenceRecord::license_id::max_length=512` #1 | 285, 2f73e76b8ec1 | unregistered | Copy of the store `RightsPolicy.license_id` (512, `references.py:265`) | defect | R-K1 (4B-runtime-07 finding S2): the same width repeats in the store schema, the frozen bundle (`knowledge_auto_bundles.py:394`) and the licence record (`licence_provenance.py:39`, `:61`), but only repository source states it; no document or persisted file outside source does. Wrong result: a licence string above 512 characters is refused at import. Repair: remove the width at all sites (witness: 513 characters accepted; refusal: empty or absent handled as today). Previously `protocol-bound` (changed by ruling R-K1). |
 | 72. `generation_references.py::GenerationReferenceRecord::record_id::max_length=256` #1 | 271, 51868eec03c0 | unregistered | As row 66 | protocol-bound | As row 66. |
-| 73. `generation_references.py::GenerationReferenceRecord::rights_holder::max_length=1024` #1 | 286, f0c73bc1f32e | unregistered | Copy of `RightsPolicy.rights_holder` (1,024, `references.py:266`) | protocol-bound | As row 71 (`licence_provenance.py:40`, `:62`). |
+| 73. `generation_references.py::GenerationReferenceRecord::rights_holder::max_length=1024` #1 | 286, f0c73bc1f32e | unregistered | Copy of `RightsPolicy.rights_holder` (1,024, `references.py:266`) | defect | As row 71 (R-K1, finding S2 of 4B-runtime-07; `licence_provenance.py:40`, `:62`). Wrong result: a rights holder above 1,024 characters is refused. Previously `protocol-bound`. |
 | 74. `generation_references.py::GenerationReferenceRecord::subject::max_length=256` #1 | 274, 51868eec03c0 | unregistered | Reference subject; the editor wire `MAX_REFERENCE_SUBJECT` = 256 (4B-runtime-03 row 34) | protocol-bound | Equal to the editor wire subject width, which the producers refuse above. |
 | 75. `generation_references.py::GenerationReferenceRefillRecord::call_id::max_length=128` #1 | 375, db5ae97584f1 | unregistered | Provider call id `<prefix>:<sha256 hex>` (`claude_escalation.py:249-253`) | protocol-bound | Ledger id domain; all in-tree prefixes are short constants. Latent 1-character gap for a 64-character prefix: N3. |
 | 76. `generation_references.py::GenerationReferenceRefillRecord::candidate_record_id::max_length=256` #1 | 369, c30d33d7a110 | unregistered | As row 66 | protocol-bound | As row 66. |
