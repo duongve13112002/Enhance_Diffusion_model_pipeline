@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from image_correction import config as config_module
 from image_correction.config import ConfigurationError
+from image_correction.ocr_environment import child_environment
 from image_correction.ocr_identity import identity_sha256, reader_identity
 from image_correction.ocr_settings import (
     OCR_CAPABILITIES,
@@ -20,7 +21,9 @@ from image_correction.ocr_settings import (
     load_ocr_service_settings,
     require_ocr_service_settings,
 )
+from image_correction.ocr_supervisor import worker_init_config
 from image_correction.resource_admission import claim_from_resources
+from image_correction.wait_limits import INT32_MAX
 
 ROOT = Path(__file__).resolve().parents[2]
 GIB = 1 << 30
@@ -94,6 +97,63 @@ def test_structural_view_is_not_accepted_at_composition() -> None:
 def test_other_service_kinds_cannot_use_the_ocr_loader() -> None:
     with pytest.raises(ConfigurationError):
         load_ocr_service_settings(ROOT / "configs/services/ocr.example.yaml", ROOT, "dino")
+
+
+@pytest.mark.parametrize("value", [0, -1, INT32_MAX + 1, True, 2.5, "2", None])
+def test_native_cpu_thread_count_is_required_and_refused_at_load(
+    tmp_path: Path, value: Any
+) -> None:
+    raw = yaml.safe_load((ROOT / "configs/services/ocr.example.yaml").read_text("utf-8"))
+    resources = raw["ocr"]["resources"]
+    resources["workers_per_gpu"] = 2
+    if value is None:
+        del resources["cpu_threads"]
+    else:
+        resources["cpu_threads"] = value
+    config_dir = tmp_path / "configs"
+    config_dir.mkdir()
+    path = config_dir / "ocr.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ConfigurationError) as caught:
+        load_ocr_service_settings(path, tmp_path)
+    if value is None:
+        assert "cpu_threads" in str(caught.value.__cause__)
+    else:
+        range_error = f"ocr.resources.cpu_threads must be an integer in [1, {INT32_MAX}]"
+        assert str(caught.value) == range_error
+
+
+@pytest.mark.parametrize("value", [1, INT32_MAX])
+def test_native_cpu_thread_count_admits_exact_endpoints(tmp_path: Path, value: int) -> None:
+    raw = yaml.safe_load((ROOT / "configs/services/ocr.example.yaml").read_text("utf-8"))
+    raw["ocr"]["resources"]["cpu_threads"] = value
+    config_dir = tmp_path / "configs"
+    config_dir.mkdir()
+    path = config_dir / "ocr.yaml"
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    settings = require_ocr_service_settings(load_ocr_service_settings(path, tmp_path))
+    assert settings.worker_cpu_threads() == value
+
+
+def test_ocr_refuses_fewer_native_threads_than_workers() -> None:
+    with pytest.raises(ValidationError, match="at least one CPU thread per worker"):
+        build(resources__cpu_threads=2, resources__workers_per_gpu=4)
+
+
+def test_worker_thread_override_matches_environment_and_init(tmp_path: Path) -> None:
+    settings = build(resources__cpu_threads=10, resources__workers_per_gpu=3)
+    assert settings.resources.worker_count == 3
+    config = worker_init_config(settings, (), None)
+    env = child_environment(
+        venv=tmp_path,
+        cache=tmp_path,
+        temp=tmp_path,
+        cuda=False,
+        cpu_threads=settings.worker_cpu_threads(),
+        base={},
+    )
+    assert config["cpu_threads"] == 3
+    assert env["OMP_NUM_THREADS"] == env["MKL_NUM_THREADS"] == "3"
 
 
 @pytest.mark.parametrize("key", sorted(raw_profile()))

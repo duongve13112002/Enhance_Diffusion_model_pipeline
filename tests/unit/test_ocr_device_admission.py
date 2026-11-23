@@ -25,7 +25,10 @@ SOURCES = Path(__file__).resolve().parents[2] / "src" / "image_correction"
 
 def _worker_core() -> Any:
     """Load the worker modules as the reader venv does (top-level names, no package)."""
-    saved = {name: sys.modules.get(name) for name in ("ocr_worker_wire", "ocr_worker_core")}
+    saved = {
+        name: sys.modules.get(name)
+        for name in ("ocr_worker_wire", "wait_limits", "ocr_worker_core")
+    }
     try:
         for name in saved:
             spec = importlib.util.spec_from_file_location(name, SOURCES / f"{name}.py")

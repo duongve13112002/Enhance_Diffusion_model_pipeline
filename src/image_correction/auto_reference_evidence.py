@@ -150,6 +150,18 @@ CAP_REASON_IDENTITY = "auto_reference_identity_unconfirmed"
 FROZEN_BUNDLE_EXPIRED = "frozen_bundle_expired"
 # The generation job froze no bundle: nothing to use and nothing is retrieved.
 FROZEN_BUNDLE_ABSENT = "frozen_bundle_absent"
+FROZEN_BUNDLE_BINDING_MISMATCH = "bundle_binding_mismatch"
+FROZEN_BUNDLE_KEYWORD_MISMATCH = "bundle_keyword_mismatch"
+FROZEN_BUNDLE_CLOCK_NOT_AWARE = "clock_not_aware"
+_FROZEN_ADMISSION_FAILURES = frozenset(
+    {
+        FROZEN_BUNDLE_ABSENT,
+        FROZEN_BUNDLE_EXPIRED,
+        FROZEN_BUNDLE_BINDING_MISMATCH,
+        FROZEN_BUNDLE_KEYWORD_MISMATCH,
+        FROZEN_BUNDLE_CLOCK_NOT_AWARE,
+    }
+)
 CAP_REASON_BUNDLE_EXPIRED = "bundle_expired"
 RetrievalFailure = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 DetailCode = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
@@ -436,6 +448,16 @@ class AutoReferenceEvidence(AutoEvidenceModel):
     negation_judgement: AutoNegationJudgement | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    frozen_reused_under_unproven_negation: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: not value
+    )
+    # A failed opt-in admission has a frozen failure code and no bundle.
+    frozen_reuse_refused_under_unproven_negation: bool = Field(
+        default=False, strict=True, exclude_if=lambda value: not value
+    )
+    frozen_unproven_requirement_ids: tuple[RegistryId, ...] = Field(
+        default=(), max_length=MAX_AUTO_KEYWORDS, exclude_if=lambda value: not value
+    )
     # R3-MERGED-VLM: omitted when the merged step did not run, so every unmerged evidence digest
     # is unchanged; when present it is part of the evidence digest the overlay binds.
     merged_concepts: MergedConceptEvidence | None = Field(
@@ -449,6 +471,13 @@ class AutoReferenceEvidence(AutoEvidenceModel):
 
     @model_validator(mode="after")
     def validate_complete(self) -> AutoReferenceEvidence:
+        if self.frozen_reuse_refused_under_unproven_negation and (
+            self.retrieval_failure not in _FROZEN_ADMISSION_FAILURES
+            or not any(item.reason == "negation_scope_unproven" for item in self.excluded)
+        ):
+            raise ValueError(
+                "a refused frozen reuse needs an unproven exclusion and frozen failure"
+            )
         self._validate_negation_judgement()
         self._validate_merged_concepts()
         self._validate_judge_receipt()
@@ -473,6 +502,14 @@ class AutoReferenceEvidence(AutoEvidenceModel):
             raise ValueError("bundle identity fields are supplied together")
         if self.bundle_sha256 is not None and self.retrieval_failure is not None:
             raise ValueError("a retrieved bundle cannot also record a retrieval failure")
+        unproven = set(self.frozen_unproven_requirement_ids)
+        matched = {item.requirement_id for item in self.keywords if item.resolution == "matched"}
+        if (
+            self.frozen_reused_under_unproven_negation != bool(unproven)
+            or len(unproven) != len(self.frozen_unproven_requirement_ids)
+            or (unproven and (self.bundle_sha256 is None or not unproven <= matched))
+        ):
+            raise ValueError("unproven frozen reuse must name matched keywords in a bound bundle")
         digest = self.bundle_sha256 or ""
         if self.bundle_id is not None and self.bundle_id != f"autobundle-{digest[:24]}":
             raise ValueError("bundle id does not derive from its digest")
@@ -506,7 +543,10 @@ class AutoReferenceEvidence(AutoEvidenceModel):
             ):
                 raise ValueError("an added object names a recorded placement reply")
         if self.cap_reasons != cap_reasons_for(
-            self.keywords, retrieval_failure=self.retrieval_failure, excluded=self.excluded
+            self.keywords,
+            retrieval_failure=self.retrieval_failure,
+            excluded=self.excluded,
+            frozen_reused_under_unproven_negation=self.frozen_reused_under_unproven_negation,
         ):
             raise ValueError("cap reasons must be exactly those the keyword outcomes record")
         return self
@@ -517,15 +557,22 @@ class AutoReferenceEvidence(AutoEvidenceModel):
         judgement = self.negation_judgement
         if judgement is None:
             return
-        if judgement.failure is not None and self.retrieval_failure != "negation_scope_unproven":
-            raise ValueError("a failed negation judgement refuses every keyword")
         excluded = {item.requirement_id: item.reason for item in self.excluded}
         requested = {item.requirement_id for item in self.keywords}
+        unproven = set(self.frozen_unproven_requirement_ids)
+        refusal = (
+            self.retrieval_failure == "negation_scope_unproven"
+            or self.frozen_reuse_refused_under_unproven_negation
+        )
+        if judgement.failure is not None and (requested - unproven or not (unproven or refusal)):
+            raise ValueError("a failed negation judgement refuses every non-frozen keyword")
         expected = {"negated": "negated", "unknown": "negation_scope_unproven"}
         for item in judgement.verdicts:
             if item.verdict == "affirmed":
-                if item.requirement_id not in requested:
+                if item.requirement_id not in requested or item.requirement_id in unproven:
                     raise ValueError("an affirmed requirement becomes a keyword")
+            elif item.verdict == "unknown" and item.requirement_id in unproven:
+                continue
             elif excluded.get(item.requirement_id) != expected[item.verdict]:
                 raise ValueError("a negated or unknown verdict excludes its requirement")
 
@@ -764,6 +811,7 @@ def cap_reasons_for(
     *,
     retrieval_failure: str | None,
     excluded: tuple[AutoExcludedRequirement, ...] = (),
+    frozen_reused_under_unproven_negation: bool = False,
 ) -> tuple[str, ...]:
     """Return the sorted cap reasons the given keyword outcomes and exclusions record."""
 
@@ -772,8 +820,10 @@ def cap_reasons_for(
         for item in keywords
         if item.decision == "text_only"
     }
-    if retrieval_failure == "negation_scope_unproven" or any(
-        item.reason == "negation_scope_unproven" for item in excluded
+    if (
+        frozen_reused_under_unproven_negation
+        or retrieval_failure == "negation_scope_unproven"
+        or any(item.reason == "negation_scope_unproven" for item in excluded)
     ):
         caps.add(CAP_REASON_NEGATION_SCOPE)
     if retrieval_failure == FROZEN_BUNDLE_EXPIRED:

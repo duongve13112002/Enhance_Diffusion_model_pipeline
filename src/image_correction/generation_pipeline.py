@@ -75,6 +75,7 @@ from typing import Any, Final, Literal, NoReturn, Protocol, TypeVar
 
 from image_correction.audit_plan import RequirementStatus
 from image_correction.auto_reference_client import AutoReferenceClientError, parse_stored_bundle
+from image_correction.auto_reference_evidence import CAP_REASON_NEGATION_SCOPE
 from image_correction.concept_selection_schema import (
     evidence_class_of as concept_evidence_class_of,
 )
@@ -1077,6 +1078,7 @@ class CorrectionOutcome:
     # editor (deduplicated per rights version), and whether its stored report was unreadable.
     licence: tuple[Mapping[str, Any], ...] = ()
     licence_unreadable: bool = False
+    frozen_reused_under_unproven_negation: bool = False
 
 
 class GenerationCorrector(Protocol):
@@ -5598,7 +5600,13 @@ class GenerationPipelineService:
             outcome.bundle_id,
             outcome.bundle_sha256,
         )
-        if echoed != expected:
+        if echoed != expected or (
+            outcome.frozen_reused_under_unproven_negation
+            and (
+                outcome.bundle_sha256 is None
+                or CAP_REASON_NEGATION_SCOPE not in outcome.cap_reasons
+            )
+        ):
             return {
                 "status": "binding_mismatch",
                 "reason": "correction_binding_mismatch",
@@ -5645,6 +5653,11 @@ class GenerationPipelineService:
         # ``licence`` merges only when the correction's image is the one delivered.
         duties = {"licence": [dict(item) for item in outcome.licence]} if outcome.licence else {}
         unreadable = {"licence_unreadable": True} if outcome.licence_unreadable else {}
+        frozen_reuse = (
+            {"frozen_reused_under_unproven_negation": True}
+            if outcome.frozen_reused_under_unproven_negation
+            else {}
+        )
         return {
             **cause,
             **partial,
@@ -5652,6 +5665,7 @@ class GenerationPipelineService:
             **unsent,
             **duties,
             **unreadable,
+            **frozen_reuse,
             "status": "corrected" if verified else "not_corrected",
             "reason": reason,
             "correction_job_id": outcome.correction_job_id,

@@ -16,7 +16,11 @@ from typing import Any
 import pytest
 
 from image_correction.auto_reference_client import RetrievedBundle
-from image_correction.auto_reference_evidence import cap_reasons_for
+from image_correction.auto_reference_evidence import (
+    CAP_REASON_NEGATION_SCOPE,
+    AutoReferenceEvidence,
+    cap_reasons_for,
+)
 from image_correction.auto_reference_stage import (
     AutoReferenceStage,
     AutoReferenceStageResult,
@@ -25,6 +29,7 @@ from image_correction.auto_reference_stage import (
 from image_correction.correction_gate import PriorGenerationMaterial
 from image_correction.knowledge_auto_bundles import SERVICE_PRINCIPAL_ID
 from image_correction.requirement_ledger import RequirementLedger
+from tests.support.generation_polarity import stated_ledger
 from tests.unit.auto_reference_doubles import Ref, build_bundle
 from tests.unit.test_auto_reference_stage import (
     PLANNER,
@@ -52,9 +57,11 @@ def frozen_input(harness: Harness, **overrides: Any) -> FrozenBundleInput:
     return FrozenBundleInput(**values)
 
 
-def stage_at(harness: Harness, root: Path, clock: Any) -> AutoReferenceStage:
+def stage_at(
+    harness: Harness, root: Path, clock: Any, *, reuse_policy: str = "refuse"
+) -> AutoReferenceStage:
     return AutoReferenceStage(
-        settings=_references(),
+        settings=_references(frozen_reuse_unproven_negation=reuse_policy),
         planner_settings=PLANNER,
         client_factory=harness.stage._client_factory,
         judge=harness.judge,
@@ -84,6 +91,117 @@ def test_a_frozen_bundle_is_used_without_any_retrieval_or_download(tmp_path: Pat
     }
     # The member blobs come from the frozen material (SPY-03), never from a download.
     assert result.blobs and set(result.blobs) <= set(harness.built.blobs)
+
+
+@pytest.mark.parametrize("policy", ["refuse", "allow"])
+def test_frozen_policy_controls_reuse_under_global_unknown(tmp_path: Path, policy: str) -> None:
+    original, ledger = _ledger(stated=False)
+    harness = Harness(tmp_path, ledger, settings=_references(frozen_reuse_unproven_negation=policy))
+    result = run_frozen(harness, ledger, original, tmp_path, frozen=frozen_input(harness))
+    evidence = result.evidence
+    assert CAP_REASON_NEGATION_SCOPE in evidence.cap_reasons
+    assert bool(result.bundle_bytes) == (policy == "allow")
+    assert evidence.frozen_reused_under_unproven_negation == (policy == "allow")
+    assert harness.factory_calls == 0 and harness.service.requests == []
+    stored = evidence.model_dump(mode="json")
+    assert AutoReferenceEvidence.model_validate(stored) == evidence
+    if policy == "allow":
+        assert evidence.retrieval_failure is None
+        assert evidence.frozen_unproven_requirement_ids == (harness.hat,)
+        assert [(kw.requirement_id, kw.resolution) for kw in evidence.keywords] == [
+            (harness.hat, "matched")
+        ]
+        with pytest.raises(ValueError, match="unproven frozen reuse"):
+            AutoReferenceEvidence.model_validate({**stored, "frozen_unproven_requirement_ids": []})
+    else:
+        assert evidence.retrieval_failure == "negation_scope_unproven"
+        assert "frozen_reused_under_unproven_negation" not in stored
+
+
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    [
+        ("absent", "frozen_bundle_absent"),
+        ("expired", "frozen_bundle_expired"),
+        ("foreign_job", "bundle_binding_mismatch"),
+        ("foreign_owner", "bundle_binding_mismatch"),
+        ("foreign_request", "bundle_binding_mismatch"),
+        ("foreign_ledger", "bundle_binding_mismatch"),
+        ("foreign_query", "bundle_keyword_mismatch"),
+        ("naive_clock", "clock_not_aware"),
+        ("cancelled", "negation_scope_unproven"),
+        ("explicit", "explicit_references_present"),
+    ],
+)
+def test_allow_still_checks_frozen_admission(tmp_path: Path, case: str, reason: str) -> None:
+    original, ledger = _ledger(stated=False)
+    harness = Harness(
+        tmp_path, ledger, settings=_references(frozen_reuse_unproven_negation="allow")
+    )
+    overrides: dict[str, Any] = {}
+    if case == "absent":
+        overrides["retrieved"] = None
+    elif case in {"foreign_job", "foreign_owner", "foreign_request"}:
+        key = {
+            "foreign_job": "job_id",
+            "foreign_owner": "owner_principal",
+            "foreign_request": "request_sha256",
+        }[case]
+        overrides[key] = "f" * 64 if case == "foreign_request" else "foreign"
+    elif case in {"foreign_ledger", "foreign_query"}:
+        harness.built = build_bundle(
+            [(harness.hat, "another hat" if case == "foreign_query" else "hat", [Ref("hat-1")])],
+            job_id="auto-job",
+            ledger_sha256="f" * 64 if case == "foreign_ledger" else ledger.sha256,
+        )
+    elif case in {"expired", "naive_clock"}:
+        instant = harness.built.bundle.expires_at
+        if case == "naive_clock":
+            instant = instant.replace(tzinfo=None)
+        harness.stage = stage_at(harness, tmp_path, lambda: instant, reuse_policy="allow")
+    result = run_frozen(
+        harness,
+        ledger,
+        original,
+        tmp_path,
+        frozen=frozen_input(harness, **overrides),
+        cancelled=lambda: case == "cancelled",
+        explicit_references=case == "explicit",
+    )
+    assert result.evidence.retrieval_failure == reason and not result.bundle_bytes
+    assert not result.evidence.frozen_reused_under_unproven_negation
+    assert result.evidence.frozen_reuse_refused_under_unproven_negation == (
+        case not in {"cancelled", "explicit"}
+    )
+    assert harness.factory_calls == 0 and not harness.service.requests and not harness.judge.calls
+    if case != "explicit":
+        assert CAP_REASON_NEGATION_SCOPE in result.evidence.cap_reasons
+
+
+def test_allow_keeps_known_negative_when_another_ledger_item_is_unproven(tmp_path: Path) -> None:
+    original, bare = _ledger(stated=False)
+    hat, cat = (item.id for item in bare.requirements)
+    ledger = stated_ledger(bare, negative_ids=(hat,))
+    fields = ledger.language_fields
+    assert fields is not None
+    ledger = ledger.model_copy(
+        update={"language_fields": fields.model_copy(update={"items": fields.items[:1]})}
+    )
+    harness = Harness(
+        tmp_path, ledger, settings=_references(frozen_reuse_unproven_negation="allow")
+    )
+    harness.built = build_bundle(
+        [(hat, "hat", [Ref("hat-1")]), (cat, "cat", [Ref("cat-1")])],
+        job_id="auto-job",
+        ledger_sha256=ledger.sha256,
+    )
+    result = run_frozen(harness, ledger, original, tmp_path, frozen=frozen_input(harness))
+    assert result.evidence.frozen_unproven_requirement_ids == (cat,)
+    assert [(item.requirement_id, item.reason) for item in result.evidence.excluded] == [
+        (hat, "negated")
+    ]
+    assert [item.requirement_id for item in result.evidence.keywords] == [cat]
+    assert harness.factory_calls == 0 and not harness.service.requests
 
 
 def test_the_standalone_path_is_unchanged_without_a_frozen_bundle(tmp_path: Path) -> None:

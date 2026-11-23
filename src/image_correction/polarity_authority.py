@@ -98,16 +98,19 @@ def polarity_ok(decision: AuthorityDecision | None) -> bool:
 
 
 def model_negative_scope(
-    ledger: RequirementLedger, original: PromptEnvelope
+    ledger: RequirementLedger, original: PromptEnvelope, *, require_complete: bool = True
 ) -> frozenset[str] | None:
     """Bind each model polarity to that requirement's exact source evidence.
 
     An overlapping exclusion or a dependency never changes another item's polarity.
     Absence, disagreement or an unbound model declaration leaves scope unverified.
+    Frozen reuse can ask for proven exclusions even when the overall scope is unknown.
     """
 
-    if ledger.original_prompt_sha256 != original.sha256 or ledger.language_fields is None:
+    if ledger.original_prompt_sha256 != original.sha256:
         return None
+    if ledger.language_fields is None:
+        return None if require_complete else frozenset()
     negative: set[str] = set()
     raw = original.raw_content
     for requirement in ledger.requirements:
@@ -121,14 +124,18 @@ def model_negative_scope(
             or unicodedata.normalize("NFC", raw[start:end])
             != unicodedata.normalize("NFC", source.excerpt)
         ):
-            return None
+            if require_complete:
+                return None
+            continue
         hits = overlapping_items(ledger, requirement)
-        if not hits or any(item.status != "ok" for item in hits):
+        polarities = {item.polarity for item in hits if item.status == "ok"}
+        if require_complete and (
+            not hits or any(item.status != "ok" for item in hits) or len(polarities) != 1
+        ):
             return None
-        polarities = {item.polarity for item in hits}
-        if polarities == {"negative"}:
+        if "negative" in polarities:
             negative.add(requirement.id)
-        elif polarities != {"affirmative"}:
+        elif require_complete and polarities != {"affirmative"}:
             return None
     return frozenset(negative)
 
