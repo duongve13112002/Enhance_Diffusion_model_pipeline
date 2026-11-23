@@ -567,30 +567,33 @@ def test_the_composition_has_no_evaluation_fallback_for_a_window_that_does_not_g
 
 # --- compatibility with the Haiku arm (decision 412/525) ---------------------------------------
 
-# Artifact-bound: sha256 of the ledger stack at base 438fb443 (line endings normalised). The edit
-# verifier adds no ledger code, so a ledger written by the base code is read and extended by
-# exactly the same rules.
+# Artifact-bound: normalized SHA-256 of the ledger stack at base 438fb443 and reviewed deltas.
+# The edit-cycle regression checks preservation of preexisting rows.
 BASE_LEDGER_STACK: Final = {
     # T-CONCEPT-QUAL fix round 1 (decision 564, reviews A and B): ``claude_call_ledger.py`` gained
     # the read-only ``escalation_role_reservations_under`` (one SELECT over a job-id prefix, so a
     # qualification run counts the calls its smoke already booked); 4193f6b5... is the sha before
     # it. No ledger table, row check or reservation rule changed.
+    # Pin at 50e3a48c after decisions 658, 664/669 and 672. Byte history and row preservation:
+    # tasks/R3_CI_PINS_WITNESS_TASK.md.
     "src/image_correction/claude_call_ledger.py": (
-        "fdcbe75ac5efdf3df4b30237e9313e4e7588d89f5c271d588aea7ab5900d34b0"
+        "da3f37c9a6201a4e7429ca41c42c838998cd618fb1e0db47ac8d7688a27069aa"
     ),
     "src/image_correction/arm_window_store.py": (
         "c6057a03efe06733131ab9dc22e5ce56276aea8223845b3740c84181c682de65"
     ),
+    # Decision 664 adds the named SAM schema, manifest binding, loader and required imports.
     "src/image_correction/claude_arm_manifest.py": (
-        "a5e9918901b46ad13cbe44cefd4b8265c9b491ecd36395e4d80227576165417a"
+        "07c4243e65f48c3fec0c814c8808cf8488c044193ed4d1a6fd41441399dea699"
     ),
     # T-VLM-GAPS-1A fix round 1 (decision 457, review A-F5): CALL_LIMIT_KEYS gained the two
     # ``gemini_max_calls_per_job`` / ``judge_max_calls_per_job`` entries (the only difference);
     # b5cc9c75... is the sha before them. No ledger table or reservation rule changed.
     # T-VLM-GAPS-1B (decision 555): ``concept_max_calls_per_job`` is the one new entry;
     # 63dd41c7... is the sha before it. No ledger table or reservation rule changed.
+    # Decision 664 adds the named escalation role-limit mapping key.
     "src/image_correction/call_limits.py": (
-        "d3c26412cf288ccc0bf24a6a0049c790d2c389ae6a1e5adc770aae7db5f4776c"
+        "bbed149a975c32500bd2a066762ad9aebf47df6f8bc6f4af9d4243524b877d8d"
     ),
 }
 LEDGER_TABLES: Final = (
@@ -643,8 +646,7 @@ async def test_a_plan_edit_verify_cycle_extends_an_old_ledger_without_touching_i
     controller, store, _, _ = window_controller(
         project_tmp, claude_reply(request_of("old-job")), claude_reply(request_of("new-job"))
     )
-    # The "old" ledger: a window already open with one planner call and one verification of an
-    # earlier job, written by the base-pinned ledger code (the pin test above).
+    # Seed the ledger with one planner call and one verification of an earlier job.
     book_planner_call(store, controller, "old-job", 0)
     assert not isinstance(await verify_once(project_tmp, controller, "old-job"), Exception)
     witness = sorted(store._path.parent.glob("*.witness"))

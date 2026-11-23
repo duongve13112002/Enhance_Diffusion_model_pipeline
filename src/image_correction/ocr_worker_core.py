@@ -21,6 +21,9 @@ from typing import Any, BinaryIO, Protocol
 
 # The worker scripts register ``ocr_worker_wire`` before they load this module by path.
 wire: Any = sys.modules["ocr_worker_wire"]
+# The same launchers load the stdlib-only native limits by sibling file path.
+wait_limits: Any = sys.modules["wait_limits"]
+bounded_int32 = wait_limits.bounded_int32
 
 # Protocol-bound: exact ``init`` configuration keys and their parent-checked types.
 INIT_KEYS = frozenset(
@@ -78,7 +81,7 @@ def check_init(config: dict[str, Any]) -> None:
         set(config) != INIT_KEYS
         or config["device"] not in {"cpu", "cuda"}
         or any(type(config[key]) is not int or config[key] < 0 for key in ints)
-        or config["cpu_threads"] < 1
+        or not 1 <= config["cpu_threads"] <= wait_limits.INT32_MAX
         or (config["device"] == "cuda") != (type(config["gpu_id"]) is int)
         or (config["device"] == "cuda" and config["cap_bytes"] < 1)
         or not isinstance(config["weights"], list)
@@ -118,12 +121,13 @@ def device_admits(cap: int, reserve: int, free: int, total: int) -> bool:
 
 def prepare_device(config: dict[str, Any]) -> dict[str, Any]:
     """Pin the device, cap the allocator and refuse a GPU that cannot hold the budget."""
+    threads = config["cpu_threads"]
+    if type(threads) is not int or not 1 <= threads <= wait_limits.INT32_MAX:
+        raise WorkerFailure("setup_refused", "cpu_threads does not fit the positive native C int")
+
     import torch
 
-    # C ``int`` cap (``wait_limits.INT32_MAX``); this module imports no package code.
-    if not 1 <= config["cpu_threads"] <= 2**31 - 1:
-        raise WorkerFailure("invalid_config", "cpu_threads does not fit the native C int")
-    torch.set_num_threads(config["cpu_threads"])
+    torch.set_num_threads(bounded_int32(threads))
     if config["device"] == "cpu":
         return {"device": "cpu", "cap_bytes": 0}
     gpu = config["gpu_id"]

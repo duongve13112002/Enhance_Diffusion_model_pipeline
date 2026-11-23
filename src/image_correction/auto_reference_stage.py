@@ -36,7 +36,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
-from typing import Literal, cast
+from typing import Final, Literal, cast
 
 from image_correction.audit_plan import (
     AuditPlan,
@@ -63,8 +63,12 @@ from image_correction.auto_reference_client import (
 from image_correction.auto_reference_evidence import (
     AUTO_REFERENCE_EVIDENCE_VERSION,
     FROZEN_BUNDLE_ABSENT,
+    FROZEN_BUNDLE_BINDING_MISMATCH,
+    FROZEN_BUNDLE_CLOCK_NOT_AWARE,
     FROZEN_BUNDLE_EXPIRED,
+    FROZEN_BUNDLE_KEYWORD_MISMATCH,
     AuditVerdict,
+    AutoExcludedRequirement,
     AutoNegationJudgement,
     AutoNegationVerdict,
     AutoReferenceEvidence,
@@ -142,7 +146,7 @@ from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI
 
 # Protocol-bound retrieval-failure codes recorded in evidence (never exception text).
 EXPLICIT_REFERENCES_PRESENT = "explicit_references_present"
-NEGATION_SCOPE_UNPROVEN = "negation_scope_unproven"
+NEGATION_SCOPE_UNPROVEN: Final = "negation_scope_unproven"
 EXTRA_VLM_CALLS_UNRESOLVED_FAILURE = EXTRA_VLM_CALLS_UNRESOLVED
 _CLIENT_SETUP_FAILED = "client_setup_failed"
 _RETRIEVAL_FAILED = "retrieval_failed"
@@ -442,27 +446,75 @@ class AutoReferenceStage:
             StoredReply(stage="negation_judgement", sha256=item.sha256, content=item.content)
             for item in (() if negation_run is None else negation_run.replies)
         )
+        retrieved: RetrievedBundle | None = None
+        failure: str | None = None
+        frozen_reuse_refused = False
+        if (
+            frozen is not None
+            and settings.frozen_reuse_unproven_negation == "allow"
+            and (
+                extraction.failure == NEGATION_SCOPE_UNPROVEN
+                or any(item.reason == NEGATION_SCOPE_UNPROVEN for item in extraction.excluded)
+            )
+            and not cancelled()
+        ):
+            frozen_keywords = () if frozen.retrieved is None else frozen.retrieved.bundle.keywords
+            alternative = extract_reference_keywords(
+                ledger,
+                plan,
+                original=original,
+                planner_settings=self._planner_settings,
+                max_keywords=settings.max_keywords,
+                negation_judge=None
+                if negation_judge is None
+                else lambda _: None if negation_run is None else negation_run.verdicts,
+                frozen_requirement_ids=frozenset(
+                    item.requirement_id for item in frozen_keywords if item.status == "matched"
+                ),
+            )
+            if alternative.frozen_unproven_ids or (
+                frozen.retrieved is None
+                and any(item.reason == NEGATION_SCOPE_UNPROVEN for item in alternative.excluded)
+            ):
+                retrieved, failure = self._use_frozen(frozen, ledger, alternative.requested)
+                frozen_reuse_refused = failure is not None
+                if retrieved is not None:
+                    extraction = alternative
+                elif extraction.failure is not None:
+                    extraction = replace(
+                        extraction,
+                        excluded=(
+                            *alternative.excluded,
+                            *(
+                                AutoExcludedRequirement(
+                                    requirement_id=item, reason=NEGATION_SCOPE_UNPROVEN
+                                )
+                                for item in alternative.frozen_unproven_ids
+                            ),
+                        ),
+                    )
         if extraction.failure is not None:
             return AutoReferenceStageResult(
                 evidence=_evidence(
                     settings,
                     ledger,
-                    failure=NEGATION_SCOPE_UNPROVEN,
+                    failure=failure or NEGATION_SCOPE_UNPROVEN,
                     execution_extra_calls=request.policy.extra_vlm_calls_left(),
                     execution_unlimited=request.policy.extra_vlm_calls_limit() is None,
                     negation=negation,
+                    excluded=extraction.excluded,
+                    frozen_reuse_refused=frozen_reuse_refused,
                 ),
                 plan=plan,
                 replies=negation_replies,
                 language_decisions=language_decisions,
             )
         requested = extraction.requested
-        retrieved: RetrievedBundle | None = None
-        failure: str | None = None
-        if requested and frozen is not None:
-            retrieved, failure = self._use_frozen(frozen, ledger, requested)
-        elif requested:
-            retrieved, failure = self._retrieve(request, ledger, requested, cancelled)
+        if requested and retrieved is None and failure is None:
+            if frozen is not None:
+                retrieved, failure = self._use_frozen(frozen, ledger, requested)
+            else:
+                retrieved, failure = self._retrieve(request, ledger, requested, cancelled)
         bundle = None if retrieved is None else retrieved.bundle
         statuses = (
             {} if bundle is None else {item.requirement_id: item.status for item in bundle.keywords}
@@ -627,9 +679,15 @@ class AutoReferenceStage:
             plan_synthesis=decided.synthesis,
             model_text_reading=decided.model_text_reading,
             cap_reasons=cap_reasons_for(
-                decided.outcomes, retrieval_failure=failure, excluded=extraction.excluded
+                decided.outcomes,
+                retrieval_failure=failure,
+                excluded=extraction.excluded,
+                frozen_reused_under_unproven_negation=bool(extraction.frozen_unproven_ids),
             ),
             negation_judgement=negation,
+            frozen_reused_under_unproven_negation=bool(extraction.frozen_unproven_ids),
+            frozen_reuse_refused_under_unproven_negation=frozen_reuse_refused,
+            frozen_unproven_requirement_ids=extraction.frozen_unproven_ids,
             merged_concepts=None if merged is None else merged.evidence,
         )
         stored = (
@@ -786,7 +844,7 @@ class AutoReferenceStage:
             or bundle.destination != self._destination
             or bundle.request_sha256 != frozen.request_sha256
         ):
-            return None, "bundle_binding_mismatch"
+            return None, FROZEN_BUNDLE_BINDING_MISMATCH
         asked = {item.requirement_id: (item.query, tuple(item.facets)) for item in requested}
         for keyword in bundle.keywords:
             wanted = asked.get(keyword.requirement_id)
@@ -795,11 +853,11 @@ class AutoReferenceStage:
                 tuple((str(name), str(value)) for name, value in keyword.stated_facets),
             )
             if wanted is not None and have != wanted:
-                return None, "bundle_keyword_mismatch"
+                return None, FROZEN_BUNDLE_KEYWORD_MISMATCH
         now = self._clock()
         if now.tzinfo is None or now.utcoffset() is None:
             # A naive clock cannot be compared with the aware expiry: fail closed.
-            return None, "clock_not_aware"
+            return None, FROZEN_BUNDLE_CLOCK_NOT_AWARE
         if bundle.expires_at <= now:
             return None, FROZEN_BUNDLE_EXPIRED
         return frozen.retrieved, None
@@ -899,6 +957,8 @@ def _evidence(
     execution_extra_calls: int | None,
     execution_unlimited: bool,
     negation: AutoNegationJudgement | None,
+    excluded: tuple[AutoExcludedRequirement, ...] = (),
+    frozen_reuse_refused: bool = False,
 ) -> AutoReferenceEvidence:
     return AutoReferenceEvidence(
         schema_version=AUTO_REFERENCE_EVIDENCE_VERSION,
@@ -906,15 +966,16 @@ def _evidence(
         ledger_sha256=ledger.sha256,
         destination="local",
         keywords=(),
-        excluded=(),
+        excluded=excluded,
         retrieval_failure=failure,
         audit_calls=0,
         execution_extra_vlm_calls_remaining=execution_extra_calls
         if settings.multipass.enabled
         else None,
         execution_extra_vlm_calls_unlimited=settings.multipass.enabled and execution_unlimited,
-        cap_reasons=cap_reasons_for((), retrieval_failure=failure),
+        cap_reasons=cap_reasons_for((), retrieval_failure=failure, excluded=excluded),
         negation_judgement=negation,
+        frozen_reuse_refused_under_unproven_negation=frozen_reuse_refused,
     )
 
 

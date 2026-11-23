@@ -74,13 +74,18 @@ def test_the_flag_moved_to_the_new_object_or_relation_item_is_still_refused() ->
 
 
 def test_the_planner_text_puts_the_flag_on_the_negative_and_the_command_event() -> None:
-    # The wording V22 (decision 561) states; the live effect on a model is not_run.
-    for fragment in (
-        "on its negative item and on the event that is the order itself",
-        "never on a depicted action, relation or new item",
-        "(an order turning X into Y = flagged negative X, flagged order event, normal Y)",
-    ):
-        assert fragment in _PLANNER_SYSTEM_TEXT
+    # V27 retains decision 561's rule in place of V22's illustrative swap example.
+    instructions = (
+        "Set requested_edit true only on a removal/swap's negative and command event, with "
+        "change_kind object_remove, object_replace or text.",
+        "Never flag depicted actions, relations, new items, plain absence, preservation, "
+        "exceptions or double negation.",
+        "Otherwise omit it or set false per OUTPUT_SCHEMA; ignore unflagged negative change_kind.",
+        "Each command event supplies covered_by: indexes of retained visual obligations that "
+        "cover its intent, never another command. Missing, empty or unbound coverage means review.",
+    )
+    offsets = [_PLANNER_SYSTEM_TEXT.index(instruction) for instruction in instructions]
+    assert offsets == sorted(offsets)
 
 
 @pytest.mark.parametrize("flag", [True, False])

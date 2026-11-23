@@ -62,10 +62,10 @@ from image_correction.references import (
 from scripts.r3_e2e import preflight_check as pf
 from scripts.r3_e2e.tool_config import ToolError
 from tests.sqlite_support import TEST_SQLITE_POLICY
+from tests.support.generation_output_size import block, local
+from tests.support.generation_reference_send import SEND, encode, gradient, record
 from tests.unit.claude_fixtures import escalation_budget
 from tests.unit.test_gemini_generator import gemini_settings
-from tests.unit.test_generation_output_size import block, local
-from tests.unit.test_generation_reference_send import SEND, encode, gradient, record
 
 NOW = datetime(2026, 9, 19, 10, 0, tzinfo=UTC)
 ORIGINAL = "5aa87187776a4cb260cda974a8db5d579111183d4e8167c15a358bc17cb5686a"

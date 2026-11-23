@@ -34,9 +34,11 @@ under `<root>/.tmp/` (`pm-state/`, `cli-jobs/`, `agy-work/`). Run them from the 
 | `hooks/tool_monitor.py`, `hooks/tool_health.py` | Hook F: PostToolUse/PostToolUseFailure monitor; SessionStart probe (`tool_health.py session-start`), `reset <Tool>`, `status` | stdlib, both |
 | `hooks/worker_progress.py` | Worker PreCompact hook G: `--task-file F` | stdlib, both |
 | `guard_config.json`, `hooks/guard_config.py` | Config of hooks E-G and its validator: every field required, unknown keys refused, `--config` must stay in the root | stdlib, both |
-| `eol_check.py --timeout 60` | Line-ending lint of tracked text files (`eol=lf` working copies, CRLF index copies, lone CR). `--fix` rewrites only files whose index copy is LF, keeps the file mode, never follows or replaces a symlink, and prints each one. Hook F checks touched files after Write, Edit and shell commands (`[eol-warning]`). | git, both |
-| `memory_hooks.json` / `memory_hooks_config.py` | Required workflow settings and their validating loader | stdlib, both |
-| `decisions_applied.py` | Lint for the `applied:` marker of decision rows | stdlib, both |
+| `eol_check.py --timeout 60` | Line-ending lint of tracked text files (`eol=lf` working copies, CRLF index copies, lone CR); `--fix` rewrites only files whose index copy is LF, keeps the file mode, never follows or replaces a symlink, and prints each one; runs in CI, while hook F checks files after Write, Edit and shell commands (`[eol-warning]`) | git, both |
+| `memory_hooks.json` / `memory_hooks_config.py` | Required workflow settings of the session-memory hooks and their validating loader | stdlib, both |
+| `decisions_applied.py` | Lint for the `applied:` marker of decision rows (`check [--index F]` reads the live index plus its closed shards) | stdlib, both |
+| `decision_rows.py` | The one reader of `tasks/DECISIONS_INDEX.md` plus its closed-row shards (`read_rows`, `rows_from_text`, `load_shards`); fails closed ([shards](#decision-index-shards-decisions-165-263-690)) | stdlib, both |
+| `decisions_archive.py` | `close`, `condense --map`, `verify`: moves closed rows and hand-condensed pending rows out of the live index and proves nothing was lost ([shards](#decision-index-shards-decisions-165-263-690)) | stdlib, both |
 | `supervisor_events.py` | `poll`: queues "turn done" events for the PM inbox | stdlib, both |
 | `recall.py` | Local full-text recall (`build`, `search`, `build --settled`) over decisions, archives, notes, status, lessons, requirements and an explicit memory directory; privacy filter before storage ([Recall](#recall-local-full-text-search-decision-272)) | stdlib `sqlite3`, both |
 | `context_audit.py` | Read-only report of what a worker session loads and what it costs | both |
@@ -273,6 +275,22 @@ Unmeasured: output tokens, wall-clock time, and whether a nudge improved handoff
 
 Token lever measured: `--mcp minimal` cut the first call of a trivial haiku worker from 34.3K to 32.1K tokens (about 6%; 2K to 6K depending on the plugin and connector inventory that run) and all of Bash, PowerShell, Read, Grep, Write and Edit still worked.
 It removes the allowlisted research connectors (Context7, Hugging Face search, Claude Docs read), so use it only for workers that do not need them. The PM decides per profile; the default is unchanged.
+
+## Decision index shards (decisions 165, 263, 690)
+
+`tasks/DECISIONS_INDEX.md` has a live budget of 55,000 characters (decision 690; `doc_budgets.json`, checked by `hooks/session_context.py`). Rows leave it in two ways, never by a mechanical cut: closed rows move verbatim, long pending rows are condensed by hand with the verbatim row kept behind `[full]`.
+
+- **Files** in `tasks/archive/`:
+  - Closed shards `DECISIONS_INDEX-closed-YYYYMMDD[a-z].md` hold strict rows with an `applied:` marker (never `pending`) and one manifest line (ids and a sha256 of the row lines). Every reader loads them.
+  - Full-pending shards `DECISIONS_INDEX-full-pending-YYYYMMDD.md` hold the verbatim originals of condensed rows. `decision_rows.py` does not read them; `recall.py` searches them.
+  - Older families (`001-200`, `applied-*`, `condensed-rows-*`, `pending-full-*`, `full-*`) stay outside the strict reader.
+- **Link format (owner: `decision_rows.py`).** The live index links a closed shard only as `archive/DECISIONS_INDEX-closed-YYYYMMDD[a-z].md` and defines the shortcut once as `[full]: archive/DECISIONS_INDEX-full-pending-YYYYMMDD.md`. Never write the closed-shard name in live-index prose in any other form (a path prefix, a pattern with `YYYYMMDD`): every token containing `DECISIONS_INDEX-closed-` counts as a pointer and a malformed one fails every reader. A pointer without a file and a file without a pointer both fail; a stand-alone `--index` follows only its own pointers.
+- **Readers** (`decisions_applied.py check`, `hooks/session_context.py`, `recall.py build --settled`, `doc_id_unique.py`) get live rows, then shard rows. A duplicate id (live and shard, or two shards), a malformed row, a wrong hash, an id-list mismatch, an escaping path or a non-UTF-8 byte raises `DecisionRowsError` (a `ValueError`); the session hook reports it and goes on.
+- **`decisions_archive.py`** (stdlib; `--root`, `--index`, `--date YYYYMMDD[a-z]`; `--out DIR` is a dry run, `--apply` writes the root's index and `archive/`; it refuses to overwrite a shard or write outside the root):
+  - `close` moves the rows whose `applied:` marker names tracked, existing files into a closed shard and adds the pointer paragraph.
+  - `condense --map FILE` takes a JSON object `{id: hand-written rule}`. It replaces the rule cell of each named pending row with `<text> [full]` and copies the verbatim row to the full-pending shard. It has no cutter and no length cap; it refuses a text with `|` or a newline, an untrimmed text, a text that is not shorter than the cell, a marker inside the rule cell, an id that is not a pending row, and any change of id, date or marker. `--replace-shard` overwrites an existing full shard (needed for a rebuild, because the tool guard blocks shell deletes of tracked files).
+  - `verify --old OLD --live LIVE [--closed F ...] [--full F ...]` exits 1 on a problem. It proves: closed rows are byte for byte in the closed shards; every other old row is unchanged live, or condensed with the same id, date and marker, a `[full]` link, and exactly one `[full]: archive/<name>` definition naming a given full shard that holds the original row byte for byte; non-row lines are unchanged except pointer and `[full]` lines; line endings are unchanged. It does **not** check the condensed wording: review it row by row against the full shard (every number, limit, negation and scope kept). It prints the live size against the budget.
+- **Rebuild** from the index as it was before the move (`OLD`; a header or row edit made later is made in `OLD` too, or `verify` reports it): (1) `close --root . --index OLD --date D --out DIR` (dry run; `DIR` gets the closed shard and the post-close index); (2) `condense --root . --index DIR/<name of OLD> --date D --map MAP --apply [--replace-shard]`, then copy the closed shard from `DIR` to `tasks/archive/`; (3) `verify --old OLD --live tasks/DECISIONS_INDEX.md --closed <closed shard> --full <full-pending shard>`; (4) `decisions_applied.py check`. A tracked file changes only through `--apply` or the Edit tool, never a shell write.
 
 ## Recall: local full-text search (decision 272)
 

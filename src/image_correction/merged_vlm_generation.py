@@ -14,8 +14,9 @@ composition, image index tokens, ledger equivalence) before the generator may se
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, replace
 from typing import Any, Final
 
 from image_correction.generation_references import GenerationReferenceBundle
@@ -34,12 +35,15 @@ from image_correction.merged_vlm_references import (
 )
 from image_correction.merged_vlm_service import (
     MERGED_VLM_UNAVAILABLE,
+    MergedEscalationError,
     MergedStep,
     MergedStepOutcome,
     MergedTarget,
+    MergedTextSession,
     MergedVlmService,
 )
 from image_correction.prompts import PromptEnvelope
+from image_correction.requirement_ledger import PlannerAttemptOutcome
 from image_correction.requirement_planner import PlannerProviderDescriptor
 from image_correction.route_a_evidence import RouteAPick
 
@@ -159,6 +163,33 @@ class MergedGenerationStep:
     @property
     def structured_only(self) -> bool:
         return self._candidate_check == "structured_only"
+
+    @asynccontextmanager
+    async def candidate_session(
+        self,
+        plan: MergedGenerationPlan,
+        timeout_seconds: float,
+        *,
+        job_id: str,
+        generation_candidates: int | None = None,
+    ) -> AsyncIterator[MergedTextSession]:
+        context = plan.outcome.check_context
+        if context is None or context.descriptor != plan.descriptor:
+            raise MergedEscalationError(
+                "candidate_check_binding_mismatch",
+                PlannerAttemptOutcome.PROVIDER_FAILURE,
+                sent=False,
+            )
+        refusal = self._service.check_policy_refusal(context.descriptor)
+        if refusal is not None:
+            raise MergedEscalationError(refusal, PlannerAttemptOutcome.PROVIDER_FAILURE, sent=False)
+        async with self._service.candidate_session(
+            job_id=job_id,
+            context=replace(context, generation_candidates=generation_candidates),
+            timeout_seconds=timeout_seconds,
+            calls=1,
+        ) as session:
+            yield session
 
     async def plan(
         self,

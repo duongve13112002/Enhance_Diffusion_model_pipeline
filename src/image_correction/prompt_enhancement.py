@@ -92,7 +92,10 @@ from .vlm_selection import PromptEnhancementSettings, identity_digest
 if TYPE_CHECKING:
     from .claude_escalation import ClaudeEscalationController
     from .config import GenerationEnhancementSettings
+    from .merged_vlm_service import MergedTextSession
     from .qwen_client import InlineImageAttachment
+
+    MergedCheckSession = Callable[[float], AbstractAsyncContextManager[MergedTextSession]]
 
 # Protocol-bound mode vocabulary of the generation pipeline: modes that admit a caller
 # prompt, and modes that may let the enhancer role write one.
@@ -1177,6 +1180,7 @@ class PromptEnhancer:
         merged_structured_only: bool = True,
         merged_image_references: tuple[EnhancerImageReference, ...] | None = None,
         merged_writer_identity: ReaderIdentity | None = None,
+        merged_check_session: MergedCheckSession | None = None,
     ) -> EnhancementResult:
         """Resolve the prompt to generate from; a failure is a recorded plain-prompt fallback.
 
@@ -1184,9 +1188,8 @@ class PromptEnhancer:
         call is made and it goes through the same index, budget, ledger and composition checks.
         With ``merged_structured_only`` the ledger check uses the structured ledger alone (no
         lease, no second VLM call; an uncovered rewrite falls back); otherwise a candidate the
-        structured ledger cannot cover is checked by one planner-style call on this enhancer's
-        own lease. The caller decides whether the configured mode admits a merged candidate
-        (the pipeline stages do), and no Claude escalation applies (that is the merged role's).
+        structured ledger cannot cover is checked by one planner-style call on the accepted
+        author's route. The caller decides whether the configured mode admits a merged candidate.
         ``merged_image_references`` is the list of image numbers the merged reply stated for that
         candidate (required with ``merged_candidate``, refused otherwise): it is machine-checked
         like the rewrite's own list.
@@ -1288,6 +1291,7 @@ class PromptEnhancer:
             assert merged_candidate is not None
             supplied = merged_candidate
             lineage["origin"] = "merged_vlm"
+            lineage["ledger_check"] = "strict"
             lineage["candidate_prompt_sha256"] = hashlib.sha256(supplied.encode()).hexdigest()
             lineage["merged_candidate_check"] = (
                 "structured_only" if merged_structured_only else "structured_then_vlm"
@@ -1358,6 +1362,7 @@ class PromptEnhancer:
         if (
             self._context is None
             and self._gemini is None
+            and merged_check_session is None
             and not (merged and merged_structured_only)
         ):
             return result(self._setup_reason)
@@ -1406,6 +1411,18 @@ class PromptEnhancer:
                 call_kwargs["recheck"] = recheck_slot
         if merged and merged_structured_only:
             return await self._check_merged_structured(call_kwargs, lineage, result)
+        if merged and merged_check_session is not None:
+            try:
+                prompt, reason = await self._calls(
+                    None,
+                    **call_kwargs,
+                    work_deadline=asyncio.get_running_loop().time() + self.settings.timeout_seconds,
+                    lineage=lineage,
+                    merged_check_session=merged_check_session,
+                )
+            except Exception as error:
+                return result(self._failure_reason(error), None)
+            return result(reason, prompt)
         if self._gemini is not None:
             # Decision 555 (1A): the profile's one author. No local lease, no Claude, no fallback
             # to another provider; a failure is the recorded plain-prompt fallback.
@@ -1757,6 +1774,7 @@ class PromptEnhancer:
         timing: dict[str, Any] | None = None,
         structured_only: bool = False,
         recheck: dict[str, Any] | None = None,
+        merged_check_session: MergedCheckSession | None = None,
     ) -> tuple[str | None, str]:
         generation = self._generation
         candidate = supplied
@@ -1865,6 +1883,7 @@ class PromptEnhancer:
             lineage=lineage,
             timing=timing,
             structured_only=structured_only,
+            merged_check_session=merged_check_session,
         )
         if extracted is None:
             return None, reason
@@ -1899,7 +1918,11 @@ class PromptEnhancer:
 
         generation = self._generation
         lineage["candidate_ledger_sha256"] = extracted.sha256
-        if generation is not None and generation.ledger_check == "additive":
+        if (
+            generation is not None
+            and generation.ledger_check == "additive"
+            and lineage.get("origin") != "merged_vlm"
+        ):
             mismatch = ledger_additive_mismatch(ledger, extracted)
             if mismatch is not None:
                 lineage["rejection_class"] = "ledger_additive_mismatch"
@@ -2028,6 +2051,7 @@ class PromptEnhancer:
         timing: dict[str, Any] | None = None,
         structured_only: bool = False,
         stage: str = LEDGER_STAGE,
+        merged_check_session: MergedCheckSession | None = None,
     ) -> tuple[RequirementLedger | None, str]:
         from .requirement_planner import render_requirement_planner_prompt_for_envelopes
 
@@ -2056,11 +2080,48 @@ class PromptEnhancer:
             previous_content=None,
             language_fields=limits.language_fields_max_quote_characters is not None,
         )
-        lineage["verification_calls"] = ENHANCER_LEDGER_CALLS
         lineage["verification_prompt"] = {
             "revision": rendered.prompt_revision,
             "sha256": rendered.sha256,
         }
+        if merged_check_session is not None:
+            from .merged_vlm_equivalence import CANDIDATE_STAGE
+            from .merged_vlm_service import MergedEscalationError
+
+            try:
+                remaining = work_deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    return None, "candidate_check_deadline"
+                async with merged_check_session(remaining) as session:
+                    descriptor = session.descriptor
+                    try:
+                        reply = await session.complete(
+                            system_text=rendered.system_text,
+                            user_text=rendered.user_text,
+                            response_schema=rendered.response_schema,
+                            stage=CANDIDATE_STAGE,
+                            prompt_revision=rendered.prompt_revision,
+                        )
+                    finally:
+                        lineage["verification_calls"] = session.sent
+            except MergedEscalationError as error:
+                return None, (
+                    "candidate_check_budget_exhausted"
+                    if error.escalation_failure_code is not None
+                    else error.code
+                )
+            return candidate_ledger_from_reply(
+                envelope,
+                reply.content,
+                response_sha256=reply.sha256,
+                max_response_bytes=limits.max_response_bytes,
+                provider_id=descriptor.provider_id,
+                model_id=descriptor.model_id,
+                runtime_revision=descriptor.runtime_revision,
+                method=ExtractionMethod(descriptor.provider_kind.value),
+                language_fields_max_quote_characters=limits.language_fields_max_quote_characters,
+            )
+        lineage["verification_calls"] = ENHANCER_LEDGER_CALLS
         raw = await _timed(
             timing,
             "ledger_call_seconds",

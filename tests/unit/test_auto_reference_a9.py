@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import inspect
 import random
 from contextlib import contextmanager
@@ -26,8 +27,9 @@ from image_correction.correction_jobs import (
     CorrectionArtifactKind,
     CorrectionJobStoreError,
 )
-from image_correction.reviewed_authorizations import runtime_config_sha256
+from image_correction.reviewed_authorizations import _canonical_json, runtime_config_sha256
 from tests.support.module_view import ModuleView
+from tests.support.profile_identity_history import pre_candidate_check_profile_payload
 from tests.support.repin_638 import repin_row
 from tests.unit.test_auto_reference_a8 import peer_for
 from tests.unit.test_auto_reference_a8_fix1 import revoke_http
@@ -337,8 +339,12 @@ def test_retry_digest_changes_only_in_auto_mode(profile):
         if mode == "auto":
             assert h1 != h2
         else:
-            # Decision 638: the current identity; EXPECTED_PROFILE_DIGESTS pin the A2 tree.
-            assert h1 == h2 == repin_row("a2", profile)["new"]
+            assert h1 == h2
+            historical = pre_candidate_check_profile_payload(base)
+            assert (
+                hashlib.sha256(_canonical_json(historical)).hexdigest()
+                == repin_row("a2", profile)["new"]
+            )
         assert first["correction"]["store"].pop("handoff_max_attempts") == 3
         assert second["correction"]["store"].pop("handoff_max_attempts") == 7
         assert first["correction"]["store"].pop("handoff_retry_backoff_seconds") == 0.05

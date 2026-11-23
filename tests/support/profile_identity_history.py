@@ -1,0 +1,101 @@
+"""Replay the approved candidate-check and Haiku attester edits for historical pins."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from image_correction.config import RuntimeSettings, runtime_settings_identity_payload
+
+
+def restore_pre_672_candidate_check(
+    payload: dict[str, Any], *, previous_claude_cap: int | None = None
+) -> dict[str, Any]:
+    """Restore the approved mode and, when applicable, a changed effective Claude cap."""
+    merged = payload["merged_vlm"]
+    assert merged["candidate_check"] == "structured_then_vlm"
+    merged["candidate_check"] = "structured_only"
+    if previous_claude_cap is not None:
+        budget = payload["claude"]["escalation"]["budget"]
+        assert budget["max_calls_per_job"] == 5
+        budget["max_calls_per_job"] = previous_claude_cap
+    return payload
+
+
+def restore_pre_676_attesters(payload: dict[str, Any]) -> None:
+    """Replay the originally local-only attestation policy of the Haiku arm."""
+    verification = payload["verification"]
+    assert verification["attesting_providers"] == ["local", "claude"]
+    verification["attesting_providers"] = ["local"]
+
+
+def pre_candidate_check_profile_payload(settings: RuntimeSettings) -> dict[str, Any]:
+    """Project a standalone profile onto the identity before the candidate-check edit."""
+    return restore_pre_672_candidate_check(runtime_settings_identity_payload(settings))
+
+
+def _replace_overlay_bytes(data: bytes, current: bytes, historical: bytes) -> bytes:
+    assert data.count(current) == 1, current
+    return data.replace(current, historical)
+
+
+def pre_672_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse the byte-exact candidate-mode edit of a pinned base profile."""
+    return _replace_overlay_bytes(
+        data,
+        b"  candidate_check: structured_then_vlm\n",
+        b"  candidate_check: structured_only\n",
+    )
+
+
+def pre_672_verifier_overlay_bytes(data: bytes) -> bytes:
+    return _replace_overlay_bytes(
+        data,
+        b"      max_calls_per_job: 5  "
+        b"# plan, repair, candidate extraction and two default verifications\n",
+        b"      max_calls_per_job: 4\n",
+    )
+
+
+def pre_672_676_arm_overlay_bytes(data: bytes) -> bytes:
+    """Reverse the edited leaves and their comments, leaving every other byte checked."""
+    for current, historical in (
+        (
+            b"# Qwen 2B evidence. The merged call, its repair and eligible rewrite checks "
+            b"use this arm.\n"
+            b"# Decision 676 lists Claude for the rewrite check. The listing applies "
+            b"profile-wide to\n"
+            b"# separately configured verifiers. Verification, count and placement keep "
+            b"their selected providers.\n",
+            b"# Qwen 2B evidence. Only the merged call and its repair move: verification, "
+            b"count, placement and\n"
+            b"# the rest keep the providers the base profile names.\n",
+        ),
+        (
+            b"verification:\n"
+            b"  attesting_providers: [local, claude]\n"
+            b"# The primary arm owns merged planning and any candidate check. The judge "
+            b"needs the Claude\n"
+            b"# attestation opt-in, and its calls share the existing grant.\n",
+            b"# No local call runs: the local attempt settings are null exactly under the "
+            b"primary arm, and the\n"
+            b"# merged step makes no local VLM check call.\n",
+        ),
+        (
+            b"  candidate_check: structured_then_vlm\n"
+            b"  edit_check_timeout_seconds: 15.0\n"
+            b"  # Evidence size of a refused equivalence reply (decisions 449, 452).\n"
+            b"  # Measurement value, decision 452; choose the cap from observed lengths.\n",
+            b"  candidate_check: structured_only\n"
+            b"  # Evidence size of a refused equivalence reply (decisions 449, 452); inert "
+            b"while candidate_check\n"
+            b"  # is structured_only. Measurement value, decision 452; choose the cap from "
+            b"observed lengths.\n",
+        ),
+        (
+            b"      max_calls_per_job: 5  # plan, repair, two edit-check calls and one "
+            b"granted verifier\n",
+            b"      max_calls_per_job: 3\n",
+        ),
+    ):
+        data = _replace_overlay_bytes(data, current, historical)
+    return data

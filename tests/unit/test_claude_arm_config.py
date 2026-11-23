@@ -17,6 +17,7 @@ from __future__ import annotations
 import ast
 import copy
 import hashlib
+import json
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,7 +28,7 @@ import yaml
 from pydantic import ValidationError
 
 from image_correction import vlm_arm as vlm_arm_module
-from image_correction.claude_arm_manifest import load_arm_job_manifest
+from image_correction.claude_arm_manifest import ARM_MANIFEST_SCHEMA, load_arm_job_manifest
 from image_correction.claude_call_ledger import (
     ClaudeArmAdmission,
     ClaudeArmWindowExhaustedError,
@@ -38,13 +39,24 @@ from image_correction.claude_merged_primary import ClaudeMergedPrimary
 from image_correction.claude_settings import LEGACY_ARM_GRANTS, ArmLimits, ClaudeSettings
 from image_correction.config import RuntimeSettings, resolve_runtime_settings
 from image_correction.paths import ProjectPathError, ProjectPaths
-from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
+from image_correction.requirement_runtime import (
+    _merged_claude_route,
+    requirement_audit_runtime_from_settings,
+)
 from image_correction.vlm_arm import ARM_DEFAULT_ROUTE, ARM_HAIKU_PRIMARY, vlm_arm_from_settings
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import DEMO_STORE_READER_OVERLAY
-from tests.unit.claude_fixtures import ROOT, DummySecretLoader, FakeClient, FakeFactory, paths
+from tests.unit.claude_fixtures import (
+    ROOT,
+    DummySecretLoader,
+    FakeClient,
+    FakeFactory,
+    client,
+    paths,
+    unrestricted_usd,
+)
 from tests.unit.merged_vlm_service_doubles import (
     TARGET,
     TransportDouble,
@@ -140,14 +152,14 @@ def test_the_overlay_applies_to_each_committed_profile(name: str) -> None:
     merged_vlm = settings.merged_vlm
     assert merged_vlm is not None and merged_vlm.mode == "on"
     assert merged_vlm.local_attempts is None and merged_vlm.local_timeout_seconds is None
-    assert merged_vlm.local_calls == 0 and merged_vlm.candidate_check == "structured_only"
+    assert merged_vlm.local_calls == 0 and merged_vlm.candidate_check == "structured_then_vlm"
 
 
 def test_the_overlay_is_a_fragment_not_a_profile_and_names_its_decision() -> None:
     raw = yaml.safe_load(OVERLAY.read_text(encoding="utf-8"))
 
     assert "schema_version" not in raw and "profile" not in raw
-    assert set(raw) == {"policy", "merged_vlm", "claude"}
+    assert set(raw) == {"policy", "verification", "merged_vlm", "claude"}
     assert raw["claude"]["escalation"]["primary_vlm_arm"]["authorizing_decision"] == "412"
     assert "decision 412" in OVERLAY.read_text(encoding="utf-8")
 
@@ -191,8 +203,10 @@ def test_the_role_table_names_every_vlm_role_of_the_profile() -> None:
     assert [role for role, _, _ in on.roles] == ["merged_vlm", *VLM_ROLES]
     assert [role for role, _, _ in off.roles][1:] == list(VLM_ROLES)
     assert next(role for role, _, _ in off.roles) in {"merged_vlm", "planner"}
-    # Under the arm the candidate check is structured only: it makes no VLM call.
-    assert {role: provider for role, provider, _ in on.roles}["candidate_check"] == "none"
+    assert {role: (provider, model) for role, provider, model in on.roles}["candidate_check"] == (
+        "claude",
+        "claude-haiku-5-5",
+    )
     assert on.as_record()["roles"] and len(on.as_record()["roles"]) == len(VLM_ROLES) + 1
 
 
@@ -685,6 +699,168 @@ def test_the_arm_refuses_a_candidate_check_that_would_call_the_local_vlm(check: 
         RuntimeSettings.model_validate(raw)
 
 
+@pytest.mark.parametrize("cap", [3, 4, 5])
+def test_primary_arm_job_cap_includes_the_two_edit_check_calls(cap: int) -> None:
+    raw = overlaid()
+    raw["claude"]["escalation"]["budget"]["max_calls_per_job"] = cap
+    if cap < 4:
+        with pytest.raises(ValidationError, match="rewrite check"):
+            RuntimeSettings.model_validate(raw)
+    else:
+        runtime = RuntimeSettings.model_validate(raw)
+        assert runtime.claude is not None
+        assert runtime.claude.escalation.budget.max_calls_per_job == cap
+
+
+def primary_check_profile(role: str, cap: int = 2) -> dict[str, Any]:
+    """Synthetic profile composed from the shipped arm and enabled follow-up settings."""
+    generation = role in ("reference", "concept")
+    raw = overlaid()
+    arm_block(raw).update(
+        authorizing_decision="672",
+        granted_roles=[
+            ARM_ROLE,
+            "verification_primary",
+            "reference_verify_primary",
+            "concept_select_primary",
+        ],
+        max_window_calls=10,
+    )
+    budget = escalation(raw)["budget"]
+    budget.update(max_calls_per_job=10, usd=unrestricted_usd(budget["usd"]))
+    raw["verification"].update(attesting_providers=["local", "claude"])
+    raw["correction"]["review"]["automatic_add"] = None
+    if role == "edit-verifier":
+        raw["verification"].update(
+            provider_id="claude", model_id=raw["claude"]["model_id"], timeout_seconds=120.0
+        )
+    elif generation:
+        raw = merged(raw, yaml.safe_load(ROUTE_A_OVERLAY.read_text(encoding="utf-8")))
+        raw["correction"] = None
+        without_partial_results(raw)
+        escalation(raw)["budget"]["max_calls_per_job"] = 10
+        pipeline = raw["generation_pipeline"]
+        pipeline["enabled"] = True
+        generator = pipeline["generators"][pipeline["default_generator"]]
+        generator["client"]["request"]["mode"] = "qualification"
+        retrieval = pipeline["retrieval"]
+        if role == "concept":
+            retrieval["concept_selection"].update(
+                provider_id="claude", window_key="672", max_calls_per_job=cap
+            )
+        else:
+            retrieval["concept_selection"] = None
+            retrieval["reference_verification"].update(
+                mode="on", provider_id="claude", max_calls_per_job=cap
+            )
+    elif role == "count":
+        escalation(raw)["roles"]["count"]["enabled"] = True
+        count = raw["count_verification"]
+        count.update(
+            route="claude",
+            use="attest",
+            qualification={
+                "set_sha256": "1" * 64,
+                "min_cases": 1,
+                "max_false_attestations": 0,
+                "confidence": 0.95,
+                "report_path": "runs/dummy-count-report.json",
+                "report_sha256": "2" * 64,
+            },
+            relative_count={"method": "unverified"},
+            claude={
+                "model_id": raw["claude"]["model_id"],
+                "max_calls_per_job": cap,
+                "timeout_seconds": 60.0,
+            },
+        )
+        count.pop("sam", None)
+        count.pop("local_vlm", None)
+    return raw
+
+
+@pytest.mark.parametrize(
+    ("role", "followup_cap", "exact_job_cap"),
+    [
+        ("reference", 2, 5),
+        ("concept", 2, 5),
+        ("count", 2, 6),
+        ("reference", 3, 6),
+        ("concept", 3, 6),
+        ("count", 3, 7),
+    ],
+)
+def test_primary_arm_load_budget_includes_enabled_followup(
+    role: str, followup_cap: int, exact_job_cap: int
+) -> None:
+    raw = primary_check_profile(role, followup_cap)
+    budget = escalation(raw)["budget"]
+    budget["max_calls_per_job"] = exact_job_cap - 1
+    with pytest.raises(ValidationError, match="rewrite check and configured follow-up"):
+        RuntimeSettings.model_validate(raw)
+    budget["max_calls_per_job"] = exact_job_cap
+    RuntimeSettings.model_validate(raw)
+    if role == "count":
+        role_block = raw["count_verification"]["claude"]
+    else:
+        retrieval = raw["generation_pipeline"]["retrieval"]
+        key = "reference_verification" if role == "reference" else "concept_selection"
+        role_block = retrieval[key]
+    del role_block["max_calls_per_job"]
+    with pytest.raises(ValidationError):
+        RuntimeSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize("ceiling", [9, 10])
+def test_primary_arm_manifest_includes_reference_followups(project_tmp: Path, ceiling: int) -> None:
+    raw = primary_check_profile("reference")
+    arm_block(raw)["max_window_calls"] = ceiling
+    limits = ArmLimits.of(ClaudeSettings.model_validate(raw["claude"]))
+    manifest = json.dumps(
+        {
+            "schema": ARM_MANIFEST_SCHEMA,
+            "authorizing_decision": "672",
+            "limits": limits.as_record(),
+            "jobs": [{"mode": "generate", "original_sha256": digit * 64} for digit in ("1", "2")],
+        }
+    ).encode()
+    arm_block(raw)["job_manifest_sha256"] = hashlib.sha256(manifest).hexdigest()
+    profile = RuntimeSettings.model_validate(raw)
+    assert profile.claude is not None
+    transport, store, factory = client(project_tmp, configured=profile.claude)
+    target = project_tmp / "configs/evaluation" / MANIFEST.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(manifest)
+    resolved: Any = SimpleNamespace(settings=profile, project_paths=ProjectPaths(project_tmp))
+    if ceiling == 9:
+        with pytest.raises(ValueError, match="job manifest exceeds the rewrite-check window"):
+            _merged_claude_route(resolved, claude_client=transport, claude_ledger=store)
+    else:
+        assert isinstance(
+            _merged_claude_route(resolved, claude_client=transport, claude_ledger=store),
+            ClaudeMergedPrimary,
+        )
+    assert factory.calls == []
+
+
+def test_uncapped_reference_followups_use_the_roster_and_refill_bounds() -> None:
+    raw = primary_check_profile("reference")
+    retrieval = raw["generation_pipeline"]["retrieval"]
+    retrieval.update(total_reference_limit=4, max_keywords=4)
+    reference = retrieval["reference_verification"]
+    reference.update(max_calls_per_job=None, max_references_per_call=1, max_refills_per_concept=0)
+    profile = RuntimeSettings.model_validate(raw)
+    assert profile.merged_claude_check_followups("generate") == (4, 0)
+
+    reference["max_refills_per_concept"] = 1
+    with pytest.raises(ValidationError, match="rewrite check and configured follow-up"):
+        RuntimeSettings.model_validate(raw)
+    arm_block(raw)["max_window_calls"] = 11
+    escalation(raw)["budget"]["max_calls_per_job"] = 11
+    profile = RuntimeSettings.model_validate(raw)
+    assert profile.merged_claude_check_followups("generate") == (8, 0)
+
+
 def test_the_arm_refuses_a_cloud_planner_beside_it() -> None:
     raw = overlaid()
     raw["claude"]["roles"]["planner_primary"]["enabled"] = True
@@ -738,7 +914,13 @@ def test_changing_the_arm_id_alone_grants_no_calls(project_tmp: Path) -> None:
 # ----------------------------------------------------------------------------- composition
 
 
-def compose(root: Path, raw: dict[str, Any], *, manifest: bytes | None = None) -> Any:
+def compose(
+    root: Path,
+    raw: dict[str, Any],
+    *,
+    manifest: bytes | None = None,
+    fake: FakeClient | None = None,
+) -> Any:
     paths(root)
     shutil.copytree(ROOT / "prompts", root / "prompts")
     target = root / "configs/evaluation"
@@ -746,7 +928,8 @@ def compose(root: Path, raw: dict[str, Any], *, manifest: bytes | None = None) -
     (target / MANIFEST.name).write_bytes(MANIFEST.read_bytes() if manifest is None else manifest)
     raw["correction"] = None
     without_partial_results(raw)
-    loader, factory = DummySecretLoader(), FakeFactory(FakeClient())
+    loader = DummySecretLoader()
+    factory = FakeFactory(FakeClient() if fake is None else fake)
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), root)
     runtime = requirement_audit_runtime_from_settings(
         resolved,

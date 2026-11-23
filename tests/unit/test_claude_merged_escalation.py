@@ -35,6 +35,7 @@ from image_correction.merged_vlm_contract import (
     build_merged_request,
     render_merged_request,
 )
+from image_correction.merged_vlm_equivalence import CANDIDATE_STAGE, EQUIVALENCE_STAGE
 from image_correction.merged_vlm_service import (
     CLAUDE_BUDGET_EXHAUSTED,
     CLAUDE_LEDGER_REFUSED,
@@ -126,6 +127,51 @@ async def complete(route: ClaudeMergedEscalation, **updates: Any) -> Any:
     args = call_args(**updates)
     args.setdefault("deadline", asyncio.get_running_loop().time() + 30.0)
     return await route.complete(**args)
+
+
+@pytest.mark.asyncio
+async def test_check_calls_book_only_in_the_routes_own_window_and_role(project_tmp: Path) -> None:
+    route, _, store, _ = stack(project_tmp)
+    merged = await complete(route)
+    args = call_args()
+    del args["image"], args["repair"]
+    args["deadline"] = asyncio.get_running_loop().time() + 30.0
+    extraction = await route.complete_text(**args, stage=CANDIDATE_STAGE)
+    equivalence = await route.complete_text(**args, stage=EQUIVALENCE_STAGE)
+    booked = rows(store)
+    assert [row[:2] for row in booked] == [
+        (merged.call_id, "merged_vlm"),
+        (extraction.call_id, "merged_vlm"),
+        (equivalence.call_id, "merged_vlm"),
+    ]
+    assert len({row[0] for row in booked}) == len(booked)
+
+
+@pytest.mark.asyncio
+async def test_budget_refusal_of_text_call_never_dispatches(project_tmp: Path) -> None:
+    route, _, store, _ = stack(project_tmp, configured=merged_settings(max_calls_per_job=3))
+    for index in range(3):
+        await complete(route, owner_run_id=f"reservation-{index}")
+    args = call_args(owner_run_id="extraction-first")
+    del args["image"], args["repair"]
+    args["deadline"] = asyncio.get_running_loop().time() + 30.0
+    with pytest.raises(MergedEscalationError) as refused:
+        await route.complete_text(**args, stage=CANDIDATE_STAGE)
+    assert refused.value.code == CLAUDE_BUDGET_EXHAUSTED
+    assert refused.value.sent is False
+    assert len(rows(store)) == 3
+
+
+@pytest.mark.asyncio
+async def test_unrecognized_text_stage_makes_no_reservation(project_tmp: Path) -> None:
+    route, _, store, _ = stack(project_tmp)
+    args = call_args()
+    del args["image"], args["repair"]
+    args["deadline"] = asyncio.get_running_loop().time() + 30.0
+    with pytest.raises(MergedEscalationError) as refused:
+        await route.complete_text(**args, stage="verification")
+    assert refused.value.sent is False
+    assert rows(store) == []
 
 
 def rows(store: ClaudeCallLedger) -> list[tuple[str, str, str]]:
@@ -614,7 +660,9 @@ async def test_the_service_over_the_real_controller_accepts_a_good_reply_and_rep
 
     route, _, store, fake = stack(project_tmp, Oracle())
     local = TransportDouble(default=MergedVlmDouble.outage())
-    service = service_for(local, planning=fast_planning(), escalation=route, **FAST)
+    service = service_for(
+        local, planning=fast_planning(), escalation=route, escalation_timeout_seconds=5.0
+    )
 
     outcome = await service.run(
         step_for(concepts=(CAT, HAT), allow_cloud=True, escalation_job_id=JOB)

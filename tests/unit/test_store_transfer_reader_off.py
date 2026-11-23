@@ -39,6 +39,16 @@ from tests.unit.test_knowledge_index import (
     _store,
     _write,
 )
+from tests.unit.test_r3_e2e_preflight import (
+    ASSET_A,
+    ASSET_B,
+    AUTO_PROFILE,
+    codes,
+    make_tree,
+    run,
+    trimmed,
+)
+from tests.unit.test_store_transfer_config import labelled_vast_window_payload
 
 
 def _generation(**kwargs):
@@ -95,16 +105,6 @@ def test_a_stale_policy_is_still_a_setup_error_not_a_drop():
 
 
 def test_preflight_refuses_a_run_whose_reader_off_profile_dropped_references(project_tmp):
-    from tests.unit.test_r3_e2e_preflight import (
-        ASSET_A,
-        ASSET_B,
-        AUTO_PROFILE,
-        codes,
-        make_tree,
-        run,
-        trimmed,
-    )
-
     job, terminal = trimmed([ASSET_A], [(ASSET_B, "dropped_unsafe_transfer_text")])
     job_dir = make_tree(project_tmp, job, terminal)
     off = replace(AUTO_PROFILE, transfer_reader_mode="off")
@@ -117,15 +117,6 @@ def test_preflight_refuses_a_run_whose_reader_off_profile_dropped_references(pro
 
 
 def test_preflight_refuses_the_all_dropped_case_with_the_reader_off_code(project_tmp):
-    from tests.unit.test_r3_e2e_preflight import (
-        ASSET_A,
-        AUTO_PROFILE,
-        codes,
-        make_tree,
-        run,
-        trimmed,
-    )
-
     # The normal reader-off run: every store entry is dropped, so nothing is sent.
     job, terminal = trimmed([], [(ASSET_A, "dropped_unsafe_transfer_text")])
     job_dir = make_tree(project_tmp, job, terminal)
@@ -243,25 +234,24 @@ def test_a_malformed_window_row_is_the_named_unreadable_error(failure, tmp_path,
     )
     from image_correction.config import RuntimeSettings
     from image_correction.paths import ProjectPaths
-    from tests.unit.test_store_transfer_config import vast_knowledge_payload
 
-    payload = vast_knowledge_payload()
-    payload["claude"]["ledger"].update(
-        path="runs/labelled-malformed.sqlite3", reader_window="labelled-malformed"
-    )
+    payload = labelled_vast_window_payload("labelled-malformed")
     paths = ProjectPaths(tmp_path)
     ledger = RuntimeSettings.model_validate(payload).claude.ledger
     ClaudeCallLedger(paths, ledger)  # creates the real ledger file
     require_store_transfer_window(paths, ledger, attempts=1)
 
-    def malformed(_connection):
-        raise failure("labelled malformed stored row")
+    parse_error = failure("labelled malformed stored row")
+
+    def malformed(_connection, _settings):
+        raise parse_error
 
     # Labelled double for the row parser: any parse error is the named window error.
     monkeypatch.setattr(ClaudeCallLedger, "_check_rows", staticmethod(malformed))
     with pytest.raises(StoreTransferWindowError) as refused:
         require_store_transfer_window(paths, ledger, attempts=1)
     assert refused.value.code == "store_transfer_window_unreadable"
+    assert refused.value.__cause__ is parse_error
 
 
 def test_the_committed_zero_credit_refuses_a_reader_call_and_names_the_window_figure():

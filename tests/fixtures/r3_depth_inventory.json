@@ -391,6 +391,17 @@
   },
   {
     "file": "claude_call_ledger.py",
+    "function": "_stored_mapping",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(text, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=reject_duplicate_keys, parse_constant=reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Decision-687 raise-chain row (ceilings and spend) uses the shared bounded JSON guard with duplicate-key and non-finite refusal; any parse or depth refusal refuses the ledger (ClaudeLedgerError).",
+    "upstream": "Project json_depth guard; the rows are written only by raise_role_ceilings() in this module."
+  },
+  {
+    "file": "claude_call_ledger.py",
     "function": "_receipt_record",
     "parser": "loads_bounded",
     "ordinal": 1,
@@ -1552,13 +1563,13 @@
   },
   {
     "file": "generation_correction.py",
-    "function": "automatic_cap_reasons",
+    "function": "_automatic_reference_status",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(store.read_artifact(item.artifact_id), max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
-    "reason": "Planning-evidence and plan-review artifacts of the correction job store: bytes re-hashed and size-capped by the store's read_artifact; read only to copy the closed cap-reason list, and a record that cannot be read or parsed counts as capped (cap_record_unreadable)."
+    "reason": "Planning-evidence and plan-review artifacts of the correction job store: bytes re-hashed and size-capped by read_artifact. Reads the closed cap-reason list and verifies a reuse label against the stored bundle identity. Unreadable records count as capped (cap_record_unreadable)."
   },
   {
     "file": "generation_http_client.py",

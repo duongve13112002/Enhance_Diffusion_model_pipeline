@@ -16,7 +16,7 @@ from image_correction.requirement_runtime import (
     configured_store_transfer_reader,
 )
 from image_correction.vast_flow_profile import build_document, load_spec
-from tests.unit.claude_fixtures import reserve_evaluation
+from tests.unit.claude_fixtures import legacy_budget_sha, reserve_evaluation
 from tests.unit.test_store_transfer_stamp import StoreReaderDouble, source, stamp
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,6 +25,20 @@ ROOT = Path(__file__).resolve().parents[2]
 def vast_knowledge_payload():
     spec = load_spec(ROOT)
     return build_document(ROOT, spec.documents["knowledge-service"], base_config="configs/dev.yaml")
+
+
+def labelled_vast_window_payload(window: str, *, reader_limit: int | None = None):
+    payload = vast_knowledge_payload()
+    ledger = payload["claude"]["ledger"]
+    ledger.update(path=f"runs/{window}.sqlite3", reader_window=window)
+    ceiling_raise = ledger.pop("role_ceiling_raise", None)
+    if ceiling_raise is not None:
+        # A labelled window of its own: the 649 raise (decision 687) binds only the 649 hash.
+        ledger.update(ceiling_raise["base"])
+    if reader_limit is not None:
+        ledger["role_limits"]["reader"] = reader_limit
+    ledger["budget_binding_migration_from_sha256"] = legacy_budget_sha(ledger)
+    return payload
 
 
 def active_settings():
@@ -109,12 +123,7 @@ def test_vast_haiku_preflight_uses_overridden_window_and_refuses_missing_or_spen
 ):
     import image_correction.gpu_preflight as preflight
 
-    payload = vast_knowledge_payload()
-    raw_ledger = payload["claude"]["ledger"]
-    raw_ledger.update(
-        path="runs/labelled-store-reader.sqlite3", reader_window="labelled-store-reader"
-    )
-    raw_ledger["role_limits"]["reader"] = 2
+    payload = labelled_vast_window_payload("labelled-store-reader", reader_limit=2)
     resolved = load_runtime_settings("configs/dev.yaml", ROOT)
     paths = ProjectPaths(tmp_path)
     selected = replace(

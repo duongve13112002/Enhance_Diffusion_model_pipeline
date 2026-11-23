@@ -397,9 +397,21 @@ def test_the_editor_placed_allowlist_fails_closed(mutate: Any, match: str) -> No
 
 def test_model_facing_schema_is_byte_identical_to_the_base() -> None:
     schema = AuditPlan.model_json_schema()
+    assert schema["properties"]["schema_version"]["const"] == "0.5"
+    assert "editor_placed" not in schema["$defs"]["RegionKind"]["enum"]
+    assert "count" not in schema["$defs"]["RegionSelection"]["enum"]
+    assert "edit_job" not in schema["properties"]
+
+    # d33a7c19 added target quotes. 8302df56 changed validation without changing
+    # the schema. Recover the exact e1e86e3c schema by removing the one new leaf.
+    region = schema["$defs"]["RegionProposal"]
+    assert "selection_count" not in region["properties"]
+    target_quotes = region["properties"].pop("target_quotes")
+    assert "target_quotes" not in region["required"]
+    assert target_quotes["default"] is None
+    assert [branch["type"] for branch in target_quotes["anyOf"]] == ["array", "null"]
     encoded = json.dumps(schema, sort_keys=True, separators=(",", ":")).encode()
     assert hashlib.sha256(encoded).hexdigest() == BASE_SCHEMA_SHA256
-    assert "editor_placed" not in schema["$defs"]["RegionKind"]["enum"]
 
 
 def test_permission_flag_is_left_out_of_the_context_dump() -> None:

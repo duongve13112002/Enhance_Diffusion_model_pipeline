@@ -19,12 +19,13 @@ from pydantic import ValidationError
 
 from image_correction.config import (
     AuditFailureCaptureSettings,
+    ConfigurationError,
     RequirementPlannerSettings,
     RuntimeSettings,
     load_runtime_settings,
 )
 from tests.support.tracked_configs import tracked_configs
-from tests.unit.test_gemini_edit_profiles import edit_raw
+from tests.unit.test_gemini_edit_profiles import composed, edit_raw
 
 ROOT = Path(__file__).resolve().parents[2]
 DIRECTORY = "./runs/audit-failure-capture"
@@ -62,6 +63,16 @@ def gemini_audit(limit: int | None = 6, **block: Any) -> dict[str, Any]:
     gemini["stage_limits"]["audit"] = limit
     gemini["max_calls_per_job"] = 8
     gemini.update(block)
+    return raw
+
+
+def gemini_audit_only() -> dict[str, Any]:
+    raw = gemini_audit()
+    base = dev()
+    raw["merged_vlm"] = base["merged_vlm"]
+    raw["verification"] = base["verification"]
+    gemini = raw["gemini_vlm"]
+    gemini.update(stages=["audit"], stage_limits={"audit": 6}, edit_planner=None)
     return raw
 
 
@@ -331,17 +342,19 @@ def test_the_gemini_stage_limit_must_hold_an_observation_first_audit(
 
 
 def test_the_gemini_job_cap_must_hold_the_audit_beside_the_other_edit_stages() -> None:
-    # Two audit calls, one planning call and its repair, one verification call.
+    # Two audit calls, one planning call without repair, one verification call.
     raw = gemini_audit(max_calls_per_job=3)
+    raw["merged_vlm"]["candidate_check"] = "structured_only"
     refused(raw, "cannot hold one audit")
-    RuntimeSettings.model_validate(gemini_audit(max_calls_per_job=4))
+    raw["gemini_vlm"]["max_calls_per_job"] = 4
+    RuntimeSettings.model_validate(raw)
 
 
 @pytest.mark.parametrize(("calls", "fits"), [(1, False), (2, True), (None, True)])
 def test_the_gemini_window_limit_must_hold_an_observation_first_audit(
     calls: int | None, fits: bool
 ) -> None:
-    raw = gemini_audit()
+    raw = gemini_audit_only()
     raw["gemini_vlm"]["window"]["max_window_calls"] = calls
     if fits:
         RuntimeSettings.model_validate(raw)
@@ -350,9 +363,58 @@ def test_the_gemini_window_limit_must_hold_an_observation_first_audit(
 
 
 def test_the_gemini_window_limit_holds_one_full_plan_call() -> None:
-    raw = observation_first_only(gemini_audit())
+    raw = observation_first_only(gemini_audit_only())
     raw["gemini_vlm"]["window"]["max_window_calls"] = 1
     RuntimeSettings.model_validate(raw)
+
+
+@pytest.mark.parametrize("limit", ["job", "window"])
+@pytest.mark.parametrize(
+    ("full_plan", "repair", "required"),
+    [(False, 0, 6), (False, 1, 7), (True, 0, 5), (True, 1, 6)],
+)
+def test_gemini_audit_and_rewrite_share_load_capacity(
+    limit: str, full_plan: bool, repair: int, required: int
+) -> None:
+    raw = gemini_audit(limit=1 if full_plan else 2, max_calls_per_job=required)
+    if full_plan:
+        observation_first_only(raw)
+    block = raw["gemini_vlm"]
+    block["window"]["max_window_calls"] = required
+    block["edit_planner"]["repair_attempts"] = repair
+    loaded = RuntimeSettings.model_validate(raw)
+    assert loaded.gemini_vlm is not None
+    assert loaded.gemini_vlm.max_calls_per_job == required
+    assert loaded.gemini_vlm.window.max_window_calls == required
+    if limit == "job":
+        block["max_calls_per_job"] = required - 1
+        field = r"max_calls_per_job"
+    else:
+        block["window"]["max_window_calls"] = required - 1
+        field = r"window\.max_window_calls"
+    refused(raw, rf"gemini_vlm\.{field} .*needs {required}, allows {required - 1}")
+
+
+def test_the_gemini_audit_and_rewrite_manifest_uses_combined_demand(project_tmp: Path) -> None:
+    raw = gemini_audit(max_calls_per_job=8)
+    window = raw["gemini_vlm"]["window"]
+    jobs = ("edit", "edit")
+    exact = composed(
+        project_tmp / "exact",
+        0,
+        raw=raw,
+        job_modes=jobs,
+        window={**window, "max_window_calls": 12},
+    )
+    assert exact.settings.gemini_vlm.window.max_window_calls == 12
+    with pytest.raises(ConfigurationError, match="manifest needs 12 calls, window allows 11"):
+        composed(
+            project_tmp / "short",
+            0,
+            raw=raw,
+            job_modes=jobs,
+            window={**window, "max_window_calls": 11},
+        )
 
 
 def test_the_gemini_audit_needs_the_images_block() -> None:

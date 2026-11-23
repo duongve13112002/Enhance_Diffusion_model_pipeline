@@ -9,7 +9,8 @@ text, credential or reply content is kept.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from functools import partial
 
 from image_correction.claude_call_ledger import ClaudeLedgerError
 from image_correction.claude_capabilities import ClaudeSetupError
@@ -18,6 +19,7 @@ from image_correction.claude_escalation import ClaudeEscalationController, escal
 from image_correction.claude_requirement_provider import claude_planner_descriptor
 from image_correction.claude_settings import ClaudeCallRole
 from image_correction.merged_concept_evidence import EscalationTrigger
+from image_correction.merged_vlm_equivalence import CANDIDATE_STAGE, EQUIVALENCE_STAGE
 from image_correction.merged_vlm_service import (
     CLAUDE_ARM_WINDOW_EXHAUSTED,
     CLAUDE_BUDGET_EXHAUSTED,
@@ -25,11 +27,13 @@ from image_correction.merged_vlm_service import (
     CLAUDE_LEDGER_REFUSED,
     CLAUDE_SETUP_REFUSED,
     CLAUDE_USD_BUDGET_EXHAUSTED,
+    MergedCheckContext,
     MergedEscalationError,
     MergedTransportReply,
 )
 from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
 from image_correction.requirement_planner import PlannerImage, PlannerProviderError
+from image_correction.resources import run_non_abandonable_thread
 from image_correction.secrets import SecretLoadError
 
 # Protocol-bound: the ledger call-id prefix of the merged role (a repair is a distinct call).
@@ -41,6 +45,10 @@ _BUDGET_CODES = {
     PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED: CLAUDE_USD_BUDGET_EXHAUSTED,
     PlannerEscalationFailureCode.ARM_WINDOW_EXHAUSTED: CLAUDE_ARM_WINDOW_EXHAUSTED,
 }
+
+ClaudeCheckFollowups = Callable[
+    [str, int | None, Callable[[ClaudeCallRole], int]], tuple[int | None, int | None]
+]
 
 
 class ClaudeMergedEscalation:
@@ -56,11 +64,17 @@ class ClaudeMergedEscalation:
     # makes a local call (decision 412).
     primary = False
 
-    def __init__(self, controller: ClaudeEscalationController) -> None:
+    def __init__(
+        self,
+        controller: ClaudeEscalationController,
+        *,
+        check_followups: ClaudeCheckFollowups | None = None,
+    ) -> None:
         if not controller.allows(self._ROLE):
             raise ClaudeSetupError("Claude merged VLM escalation is not enabled by the profile")
         self._controller = controller
         self.descriptor = claude_planner_descriptor(controller.model_id)
+        self._check_followups = check_followups
 
     @property
     def per_request(self) -> bool:
@@ -76,6 +90,67 @@ class ClaudeMergedEscalation:
     async def record_local(self, job_id: str, *, failed: bool) -> None:
         await self._controller.record_local(job_id, self._ROLE, failed=failed)
 
+    async def check_capacity(self, context: MergedCheckContext, calls: int) -> bool:
+        return await run_non_abandonable_thread(self._check_capacity, context, calls)
+
+    def _check_capacity(self, context: MergedCheckContext, calls: int) -> bool:
+        assert context.escalation_job_id is not None
+        controller = self._controller
+        settings = controller.client.settings
+        budget = settings.escalation.budget
+        followup, count_attempts = (
+            (0, 0)
+            if self._check_followups is None
+            else self._check_followups(
+                context.mode,
+                context.generation_candidates,
+                partial(controller.ledger.escalation_role_calls, context.escalation_job_id),
+            )
+        )
+        if followup is None or count_attempts is None:
+            return False
+        needed = calls + followup
+        arm = controller.arm_admission() if self.primary else None
+        return controller.ledger.rewrite_check_fits(
+            budget,
+            context.escalation_job_id,
+            arm,
+            controller.client.max_priced_call(),
+            needed,
+            count_attempts=count_attempts,
+        )
+
+    async def complete_text(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        response_schema: Mapping[str, object],
+        prompt_revision: str,
+        job_id: str,
+        owner_run_id: str,
+        trigger: EscalationTrigger,
+        stage: str,
+        deadline: float,
+    ) -> MergedTransportReply:
+        if stage not in {CANDIDATE_STAGE, EQUIVALENCE_STAGE}:
+            raise MergedEscalationError(
+                CLAUDE_SETUP_REFUSED, PlannerAttemptOutcome.PROVIDER_FAILURE, sent=False
+            )
+        return await self.complete(
+            system_text=system_text,
+            user_text=user_text,
+            response_schema=response_schema,
+            image=None,
+            prompt_revision=prompt_revision,
+            job_id=job_id,
+            owner_run_id=owner_run_id,
+            trigger=trigger,
+            repair=False,
+            deadline=deadline,
+            purpose=stage,
+        )
+
     async def complete(
         self,
         *,
@@ -89,15 +164,20 @@ class ClaudeMergedEscalation:
         trigger: EscalationTrigger,
         repair: bool,
         deadline: float,
+        purpose: str | None = None,
     ) -> MergedTransportReply:
         """One Claude call; the job's caps cover every merged call in it (the id names the call)."""
 
-        if repair and self._controller.repair_attempts(self._ROLE) < 1:
+        if (repair and self._controller.repair_attempts(self._ROLE) < 1) or (
+            purpose is not None and (repair or image is not None)
+        ):
             raise MergedEscalationError(
                 CLAUDE_SETUP_REFUSED, PlannerAttemptOutcome.PROVIDER_FAILURE, sent=False
             )
         try:
             parts = (job_id, owner_run_id, trigger, *(("repair",) if repair else ()))
+            if purpose is not None:
+                parts = (*parts, purpose)
             request = ClaudeStageRequest(
                 role=self._ROLE,
                 call_id=await self._controller.resumed_call_id(
@@ -129,7 +209,7 @@ class ClaudeMergedEscalation:
             raise MergedEscalationError(
                 f"claude_{error.outcome.value}",
                 error.outcome,
-                sent=True,
+                sent=error.request_sent if purpose is not None else True,
                 response_sha256=error.response_sha256,
                 escalation_failure_code=error.escalation_failure_code,
             ) from None
@@ -140,7 +220,7 @@ class ClaudeMergedEscalation:
         except ClaudeLedgerError:
             # A ledger failure may follow a reservation, so it counts as a call (never undercounts).
             raise MergedEscalationError(
-                CLAUDE_LEDGER_REFUSED, PlannerAttemptOutcome.PROVIDER_FAILURE, sent=True
+                CLAUDE_LEDGER_REFUSED, PlannerAttemptOutcome.PROVIDER_FAILURE, sent=purpose is None
             ) from None
         except TimeoutError:
             raise MergedEscalationError(

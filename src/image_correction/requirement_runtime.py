@@ -466,6 +466,8 @@ def requirement_audit_runtime_from_settings(
             ),
             settings=settings.merged_vlm,
             planning=MergedPlanningLimits.from_settings(planner_settings),
+            attesting_providers=settings.verification.attesting_providers,
+            independence_scope=settings.verification.independence_scope,
             failure_capture=planner_failure_capture_from_settings(
                 resolved.project_paths, planner_settings, resolved.settings.capture_neighbours()
             ),
@@ -1228,7 +1230,30 @@ def _merged_claude_route(
             claude.escalation.primary_vlm_arm,
             ArmLimits.of(claude),
         )
-        return ClaudeMergedPrimary(controller, manifest)
+        merged = settings.merged_vlm
+        arm = claude.escalation.primary_vlm_arm
+        ceiling = arm.max_window_calls
+        if (
+            ceiling is not None
+            and merged is not None
+            and merged.candidate_check == "structured_then_vlm"
+        ):
+            plan_calls = 1 + (arm.repair_attempts or 0)
+            required = 0
+            for mode, _ in manifest.jobs:
+                followup, _ = settings.merged_claude_check_followups(mode)
+                if followup is None:
+                    raise ValueError(
+                        "the Haiku job manifest exceeds the rewrite-check window capacity"
+                    )
+                required += plan_calls + (2 if mode == "edit" else 1) + followup
+            if required > ceiling:
+                raise ValueError("the Haiku job manifest exceeds the rewrite-check window capacity")
+        return ClaudeMergedPrimary(
+            controller,
+            manifest,
+            check_followups=settings.merged_claude_check_followups,
+        )
     return ClaudeMergedEscalation(controller)
 
 
@@ -1261,7 +1286,12 @@ def _merged_gemini_route(
         client_factory=client_factory,
     )
     assert block.edit_planner is not None  # declared exactly when the stage is listed
-    return GeminiMergedPrimary(provider, repair_attempts=block.edit_planner.repair_attempts)
+    return GeminiMergedPrimary(
+        provider,
+        repair_attempts=block.edit_planner.repair_attempts,
+        followup_stages=resolved.settings.gemini_edit_check_followups(),
+        max_check_input_bytes=resolved.settings.verification.max_prompt_bytes,
+    )
 
 
 def _qwen_descriptor(resolved: ResolvedRuntimeSettings) -> PlannerProviderDescriptor:

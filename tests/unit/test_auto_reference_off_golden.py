@@ -117,10 +117,9 @@ from test_correction_gate import ScriptedAuditor, _coordinator, _gate_invocation
 from image_correction.config import load_runtime_settings
 from image_correction.reviewed_authorizations import (
     _canonical_json,
-    runtime_config_sha256,
-    runtime_settings_identity_payload,
 )
 from tests.support.audit_a1_history import retired_a1_payload
+from tests.support.profile_identity_history import pre_candidate_check_profile_payload
 from tests.support.qualification_migration import (
     without_fixture_plan,
     without_store_transfer_reader,
@@ -759,10 +758,11 @@ HISTORICAL_GATE_DIGESTS = (
     "60c2f47c38092e342b82d980ae0724e8715b36e41c1f550f0f93f3f1648e0dbd",
     "c620daec0630132d445257fec824bd2001ac559d68182a9488ce11c1b17f5fe0",
 )
-# Current ledgers carry model coverage/atomic declarations and the new reply digest.
-BASE_EDIT_BUNDLE = "49c757a3159881ba0db67e50d4c37d58d1a48d79fb653425a0ab19653a221224"
-BASE_EDIT_OUTCOME = "a7dfa1b0f9a1fe9e1f795026b9e36714e6eb83b8e338b0dc2d8de62da4083bc5"
-BASE_NO_OP_OUTCOME = "5f174b48a7b94456738ebcc42268fa9d0fdc69a68f8268d0f47d86019ee121f0"
+# All three pins bind the explicit depends_on=[] fixture from c7681c3a.
+# Parent and child evidence: tasks/R3_CI_PINS_WITNESS_TASK.md.
+BASE_EDIT_BUNDLE = "4fa370fcb4459ce62497a8b9c68d5ed07034c2c9e92dac9491b7071aebf42d7f"
+BASE_EDIT_OUTCOME = "7926fd3a932303341e7cda5fd1178b648d42cedebb2e6f3c46a5e3a71c91fb74"
+BASE_NO_OP_OUTCOME = "f015fc7998e7e8b0a1684412d1f759a57cc5b0b5ebee81a433faf93c28597d9e"
 
 
 def _sha256(text: str) -> str:
@@ -833,7 +833,7 @@ def _historical_identity_payload(settings, profile: str) -> dict:
     assert historical["source_commit"] == "1636b5f1"
     # Decision 638: the chain below predates the cd343b60 required leaves; it restores the A1
     # and A2 retired keys itself, so only the listed strips are applied here.
-    payload = strip_638(runtime_settings_identity_payload(settings), "a2", profile)
+    payload = strip_638(pre_candidate_check_profile_payload(settings), "a2", profile)
     for section, retired in historical["retired_keys"][profile].items():
         if retired:
             assert not set(retired) & set(payload[section])
@@ -860,8 +860,9 @@ def test_off_mode_profile_digests_include_explicit_verifier_trust(profile: str) 
     assert correction.references.synthesize_mismatch_edits is False
     # Decision 638: EXPECTED_PROFILE_DIGESTS pin the A2 (cbebd5be) tree; the listed moves alone
     # rebuild that tree's payload from the current one, whose identity is the row's ``new``.
-    assert runtime_config_sha256(resolved) == repin_row("a2", profile)["new"]
-    branch = pre_638(runtime_settings_identity_payload(resolved.settings), "a2", profile)
+    current = pre_candidate_check_profile_payload(resolved.settings)
+    assert hashlib.sha256(_canonical_json(current)).hexdigest() == repin_row("a2", profile)["new"]
+    branch = pre_638(current, "a2", profile)
     assert hashlib.sha256(_canonical_json(branch)).hexdigest() == EXPECTED_PROFILE_DIGESTS[profile]
     restored = _historical_identity_payload(resolved.settings, profile)
     assert (

@@ -13,7 +13,7 @@ from __future__ import annotations
 from image_correction.claude_arm_manifest import ArmJobManifest
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_escalation import ClaudeEscalationController
-from image_correction.claude_merged_escalation import ClaudeMergedEscalation
+from image_correction.claude_merged_escalation import ClaudeCheckFollowups, ClaudeMergedEscalation
 from image_correction.claude_settings import CLAUDE_PRIMARY_VLM_ROLE, ClaudeCallRole
 
 # Protocol-bound: the ledger call-id prefix of the arm (a repair is a distinct call).
@@ -27,13 +27,19 @@ class ClaudeMergedPrimary(ClaudeMergedEscalation):
     _PREFIX = _ARM_PREFIX
     primary = True
 
-    def __init__(self, controller: ClaudeEscalationController, manifest: ArmJobManifest) -> None:
+    def __init__(
+        self,
+        controller: ClaudeEscalationController,
+        manifest: ArmJobManifest,
+        *,
+        check_followups: ClaudeCheckFollowups | None = None,
+    ) -> None:
         if not isinstance(manifest, ArmJobManifest):
             raise ClaudeSetupError("the primary VLM arm needs its job manifest")
         arm = controller.arm_admission()
         if manifest.authorizing_decision != arm.authorizing_decision:
             raise ClaudeSetupError("the arm job manifest names another authorizing decision")
-        super().__init__(controller)
+        super().__init__(controller, check_followups=check_followups)
         self._manifest = manifest
 
     @property

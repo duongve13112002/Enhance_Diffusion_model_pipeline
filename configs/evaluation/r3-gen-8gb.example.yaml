@@ -2654,6 +2654,8 @@ correction:
       max_passes: 2
       object_overflow_policy: refuse
       pass_timeout_seconds: 60.0
+    # allow reuses only a bound frozen bundle when negation scope is unproven.
+    frozen_reuse_unproven_negation: refuse
     # R3-ADD-OPTIONS option 4: ledger (default) takes keyword polarity from the planner's
     # checked item (needs requirement_planner.language_fields.mode: required, else every
     # keyword is unproven); vlm asks the audit-stage VLM once per job in any language
@@ -2884,7 +2886,7 @@ merged_vlm:
   description_max_characters: 600
   max_reason_characters: 160
   reference_leak_min_span_bytes: 24
-  candidate_check: structured_only
+  candidate_check: structured_then_vlm
   # Cap on the whole edit rewrite check (two VLM calls) under structured_then_vlm; unmeasured, M5 sets it.
   edit_check_timeout_seconds: 15.0
   reply_excerpt_bytes: 512  # redacted reply excerpt kept with the code of a refused equivalence reply; 0 keeps the code only

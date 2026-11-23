@@ -44,6 +44,8 @@ from image_correction.vast_flow_profile import (
 )
 from image_correction.wp8_contracts import GenerationSettings as WP8GenerationSettings
 from tests.config_factories import generation_store_payload, managed_vision_payload
+from tests.unit.test_correction_api import envelope, multipart, no_op_work
+from tests.unit.test_preservation_metric import parameters
 
 
 def test_preservation_resolution_is_an_explicit_nullable_choice() -> None:
@@ -432,8 +434,6 @@ def test_neighboring_editor_and_metric_choices_refuse_omission(project_root, fie
         payload = values["editor"]["local_services"]["sdxl"]
         override = "unit-negative-prompt"
     else:
-        from tests.unit.test_preservation_metric import parameters
-
         model = CorrectionTechnicalVerificationSettings
         payload = next(iter(values["correction"]["technical_verification"].values()))
         payload = payload | {"outside_support_mode": "report"}
@@ -750,7 +750,6 @@ def test_render_all_requires_every_declared_service_document(project_tmp, monkey
 async def test_reviewed_execution_internal_binding_failure_is_a_server_error(monkeypatch) -> None:
     import image_correction.correction_api as api
     from tests.config_factories import make_correction_app
-    from tests.unit.test_correction_api import envelope, multipart, no_op_work
 
     def broken_binding(*_args):
         raise OSError("unit-private binding failure")

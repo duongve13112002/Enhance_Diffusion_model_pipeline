@@ -46,10 +46,15 @@ from image_correction.merged_vlm_generation import (
     MergedGenerationStep,
 )
 from image_correction.merged_vlm_references import ConceptBinding, build_merged_evidence
+from image_correction.merged_vlm_service import MergedVlmService
 from image_correction.prompt_enhancement import EnhancementResult
 from image_correction.requirement_ledger import LedgerStatus
 from image_correction.requirement_planner import PlannerBusyError
 from tests.support.merged_vlm_double import MergedVlmDouble
+from tests.support.model_text import reading_job
+from tests.support.network_guard import no_network  # noqa: F401
+from tests.unit.claude_fixtures import FakeClient, message
+from tests.unit.edit_model_check_support import planner_reply
 from tests.unit.generation_acceptance_doubles import (
     PROMPT_TAGS,
     ScriptedTransport,
@@ -62,6 +67,7 @@ from tests.unit.generation_pipeline_doubles import (
     make_service,
     pipeline_settings,
 )
+from tests.unit.merged_vlm_escalation_doubles import reply_for_payload
 from tests.unit.merged_vlm_service_doubles import (
     DESCRIPTOR,
     FAST,
@@ -74,6 +80,7 @@ from tests.unit.merged_vlm_service_doubles import (
     oracle,
     service_for,
 )
+from tests.unit.test_claude_merged_escalation import rows, stack
 from tests.unit.test_generation_enhancement import GenHarness
 from tests.unit.test_generation_pipeline_failures import finished
 from tests.unit.test_generation_pipeline_runtime import (
@@ -122,9 +129,13 @@ def merged_stages(
     candidate_check: str = "structured_only",
     enhancer: Any = None,
     planning: Any = None,
+    service: MergedVlmService | None = None,
     **updates: Any,
 ) -> tuple[ProductionGenerationStages, MergedGenerationStep]:
-    service = service_for(transport, planning=planning or fast_planning(), **{**FAST, **updates})
+    if service is None:
+        service = service_for(
+            transport, planning=planning or fast_planning(), **{**FAST, **updates}
+        )
     step = MergedGenerationStep(
         service=service,
         candidate_check=candidate_check,  # type: ignore[arg-type]
@@ -409,6 +420,65 @@ def test_candidate_rejection_falls_back_to_plain_prompt_with_cap_enhancement_una
     assert outcome.cap_reasons == (runtime_module.CAP_ENHANCEMENT_UNAVAILABLE,)
 
 
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("no_network")
+@pytest.mark.parametrize("add_detail", [False, True])
+async def test_merged_generation_checks_on_the_cloud_author_once_and_compares_spans(
+    project_tmp: Path, add_detail: bool
+) -> None:
+    """F3/F5, B7/B8, N1/N2. A Claude-authored rewrite never uses the enhancer lease."""
+    original = "a red cat"
+    candidate = f"{original}, a silver collar" if add_detail else f"{original}."
+
+    class ScriptedClaude(FakeClient):
+        async def create(self, **kwargs: Any) -> Any:
+            self.calls.append(kwargs)
+            payload = json.loads(kwargs["messages"][0]["content"][-1]["text"])
+            if len(self.calls) == 1:
+                return message(reply_for_payload(payload, {}, prompt=candidate))
+            items = [(original, "entity")]
+            if add_detail:
+                items.append(("a silver collar", "entity"))
+            return message(planner_reply(items, text=candidate))
+
+    route, _, ledger, client = stack(project_tmp, ScriptedClaude())
+    local = TransportDouble(default=MergedVlmDouble.outage())
+    service = MergedVlmService(
+        transport=local,
+        settings=MergedVlmSettings.model_validate(
+            {**SETTINGS, "candidate_check": "structured_then_vlm"}
+        ),
+        planning=fast_planning(),
+        escalation=route,
+        order_check=None,
+        attesting_providers=("claude",),
+    )
+    harness = GenHarness(ledger_check="additive", role_mode="vlm")
+    built, _ = merged_stages(
+        local, service=service, enhancer=harness.enhancer, candidate_check="structured_then_vlm"
+    )
+    ctx = context(original)
+    ctx = dataclasses.replace(ctx, submission=dataclasses.replace(ctx.submission, allow_cloud=True))
+    plan = await built.plan(ctx)
+    assert plan.merged is not None and plan.merged.descriptor.provider_id == "claude"
+    with reading_job(original, allow_cloud=True):
+        outcome = await built.prepare_prompt(ctx, plan, (), {})
+
+    assert len(client.calls) == len(rows(ledger)) == 2
+    assert [role for _, role, _ in rows(ledger)] == ["merged_vlm", "merged_vlm"]
+    assert all(part["type"] == "text" for part in client.calls[1]["messages"][0]["content"])
+    assert outcome.lineage["verification_calls"] == 1
+    assert not local.text_calls and not harness.calls and harness.entered == 0
+    if add_detail:
+        assert outcome.enhanced_prompt is None
+        assert outcome.generator_prompt == original
+        assert outcome.lineage["reason"] == "candidate_requirements_differ"
+        assert outcome.cap_reasons == (runtime_module.CAP_ENHANCEMENT_UNAVAILABLE,)
+    else:
+        assert outcome.enhanced_prompt == candidate
+        assert outcome.cap_reasons == ()
+
+
 def test_a_failed_merged_call_makes_no_second_vlm_call_and_caps() -> None:
     plan = _merged_plan(script=MergedVlmDouble.outage())
     enhancer = FakeEnhancer(mode="vlm")
@@ -483,8 +553,6 @@ def test_the_real_enhancer_proves_only_an_unchanged_candidate_without_a_model_ca
         assert plan.merged is not None and plan.merged.candidate_prompt == candidate
         built, _step = merged_stages(TransportDouble(default=oracle({})), enhancer=harness.enhancer)
 
-        from tests.support.model_text import reading_job
-
         with reading_job(PROMPT_TAGS):
             outcome = _run(built.prepare_prompt(context(PROMPT_TAGS), plan, (), {}))
 
@@ -528,18 +596,11 @@ def test_the_generation_step_follows_the_profile_mode_and_candidate_check() -> N
     assert only is not None and only.structured_only is True and only.service is service
     with pytest.raises(ValueError, match="structured_then_vlm needs a configured prompt enhancer"):
         merged_generation_step(_settings(candidate_check="structured_then_vlm"), runtime, None)
-    unable = SimpleNamespace(can_check_with_vlm=False)
-    with pytest.raises(ValueError, match="needs a configured prompt enhancer"):
-        merged_generation_step(
-            _settings(candidate_check="structured_then_vlm"),
-            runtime,
-            unable,  # type: ignore[arg-type]
-        )
-    able = SimpleNamespace(can_check_with_vlm=True)
+    enhancer_without_local_lease = SimpleNamespace(can_check_with_vlm=False)
     then = merged_generation_step(
         _settings(candidate_check="structured_then_vlm"),
         runtime,
-        able,  # type: ignore[arg-type]
+        enhancer_without_local_lease,  # type: ignore[arg-type]
     )
     assert then is not None and then.structured_only is False
 

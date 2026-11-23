@@ -40,7 +40,6 @@ from image_correction.model_artifacts import APPROVED_QWEN_MODEL_ID, APPROVED_VL
 from image_correction.planner_attribution import planner_provider_label
 from image_correction.requirement_ledger import LOCAL_PLANNER_PROVIDER_ID, ExtractionMethod
 from image_correction.requirement_planner import PlannerProviderKind
-from image_correction.reviewed_authorizations import runtime_config_sha256
 from image_correction.vlm_provider_ids import (
     LEGACY_ID_CODE,
     LEGACY_PROVIDER_ALIASES,
@@ -73,10 +72,17 @@ from image_correction.vlm_providers import (
 )
 from tests.support.audit_a1_history import retired_a1_payload
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.profile_identity_history import (
+    pre_672_676_arm_overlay_bytes,
+    pre_672_verifier_overlay_bytes,
+    restore_pre_672_candidate_check,
+    restore_pre_676_attesters,
+)
 from tests.support.qualification_migration import (
     without_fixture_plan,
     without_store_transfer_reader,
 )
+from tests.support.repin_638 import FIXTURE as REPIN_638_FIXTURE
 from tests.support.repin_638 import pre_638, repin_row
 from tests.support.vl_binding_history import revert_vl_binding_payload
 from tests.unit.claude_fixtures import ROOT
@@ -465,6 +471,10 @@ def test_a_pinned_overlay_file_is_byte_identical_to_the_one_the_run_used(name: s
         assert yaml.safe_load(data) == {"merged_vlm": {"mode": "on"}}
         assert hashlib.sha256(data).hexdigest() != PINNED_OVERLAY_SHA256[name]
     else:
+        if name == "claude-haiku-primary-arm":
+            data = pre_672_676_arm_overlay_bytes(data)
+        elif name == "claude-haiku-primary-verifier":
+            data = pre_672_verifier_overlay_bytes(data)
         assert hashlib.sha256(data).hexdigest() == PINNED_OVERLAY_SHA256[name]
 
 
@@ -907,6 +917,53 @@ def canonical_sha256(payload: Mapping[str, Any]) -> str:
     ).hexdigest()
 
 
+def historical_composition_payload(key: str, settings: RuntimeSettings) -> dict[str, Any]:
+    """Replay the candidate check and the effective changes of the Haiku arm overlay."""
+    _, overlays = COMPOSITIONS[key]
+    arm = "claude-haiku-primary-arm" in overlays
+    payload = runtime_settings_identity_payload(settings)
+    generation_override = "route-a-generation" in overlays
+    if arm and generation_override:
+        # This later overlay already supplied 8 before decisions 672-674.
+        assert payload["claude"]["escalation"]["budget"]["max_calls_per_job"] == 8
+    restore_pre_672_candidate_check(
+        payload, previous_claude_cap=3 if arm and not generation_override else None
+    )
+    if arm:
+        restore_pre_676_attesters(payload)
+    return payload
+
+
+def restore_historical_h200_concept_retrieval(key: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Recover the H200 overlay value in the pre-transfer and earlier replay stages."""
+    restore = REPIN_638_FIXTURE["composition_restore"]
+    profile = key.split("+", 1)[0]
+    if profile != "linux-h200" or key not in restore["keys"]:
+        return payload
+    concepts = payload["merged_vlm"]["concepts"]
+    archived = concepts.get("retrieval_seconds")
+    # This historical snapshot used the generic 8 GB overlay. The older H200 pin used its override.
+    if type(archived) is not float or archived != 150.0:
+        raise ValueError("historical merged_vlm.concepts.retrieval_seconds must be 150.0")
+    concepts["retrieval_seconds"] = restore["witness"][profile]["retrieval_seconds"]
+    return payload
+
+
+@pytest.mark.parametrize("key", ["dev+arm412", "linux-h200+bare"])
+def test_historical_h200_concept_retrieval_restore_is_scoped(key: str) -> None:
+    payload = {"merged_vlm": {"concepts": {"retrieval_seconds": 150.0}}}
+    assert restore_historical_h200_concept_retrieval(key, payload) == {
+        "merged_vlm": {"concepts": {"retrieval_seconds": 150.0}}
+    }
+
+
+@pytest.mark.parametrize("archived", [20.0, 150, None])
+def test_historical_h200_concept_retrieval_refuses_changed_archive(archived: object) -> None:
+    payload = {"merged_vlm": {"concepts": {"retrieval_seconds": archived}}}
+    with pytest.raises(ValueError, match=r"retrieval_seconds must be 150\.0"):
+        restore_historical_h200_concept_retrieval("linux-h200+arm412", payload)
+
+
 def _revert_h200_27b_selection(payload: dict[str, Any]) -> None:
     """Put the Qwen3.5-2B selection back into an identity payload of the H200 profile."""
 
@@ -947,19 +1004,22 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     settings = composition(key)
     # Decision 638: MERGED_DIGESTS pin the A1 (eba0ce82) tree; the listed moves alone rebuild
     # that tree's payload from the current one, whose identity is the row's ``new``.
-    assert runtime_config_sha256(SimpleNamespace(settings=settings)) == repin_row("a1", key)["new"]
-    branch = pre_638(runtime_settings_identity_payload(settings), "a1", key)
+    current = historical_composition_payload(key, settings)
+    assert canonical_sha256(current) == repin_row("a1", key)["new"]
+    branch = pre_638(current, "a1", key)
     assert canonical_sha256(branch) == MERGED_DIGESTS[key]
     restored = retired_a1_payload(branch)
     assert canonical_sha256(restored) == _A1_COMPOSITION_IDENTITIES[key]["baseline_serialization"]
     assert (
         _DECLARED_PRE_A1_MERGED_DIGESTS[key] == (_A1_COMPOSITION_IDENTITIES[key]["declared_pre_a1"])
     )
-    prior = without_store_transfer_reader(restored)
+    prior = restore_historical_h200_concept_retrieval(key, without_store_transfer_reader(restored))
     assert canonical_sha256(prior) == _PRE_TRANSFER_MERGED_DIGESTS[key]
 
     # MERGE-VLMN: the config-cleanup A1 grant leaf is the only key on top of the R1 digests.
-    payload = without_fixture_plan(retired_a1_payload(branch))
+    payload = restore_historical_h200_concept_retrieval(
+        key, without_fixture_plan(retired_a1_payload(branch))
+    )
     # T-FOLD-RISKS (decision 562): the fold check (off) is the very last leaf; deleting it
     # reproduces the pins of the tree before the fold-risks merge.
     planner = payload.get("requirement_planner")
@@ -1112,15 +1172,18 @@ def test_the_439_and_451_stacks_resolve_to_the_primary_claude_arm_and_attest_not
     arm = settings.claude.escalation.primary_vlm_arm  # type: ignore[union-attr]
     assert arm.authorizing_decision == ("439" if key == "dev+base439" else "451")
     assert arm.arm_id and arm.max_window_calls
+    historical = historical_composition_payload(key, settings)
+    historical_attesters = tuple(historical["verification"]["attesting_providers"])
     assert (settings.verification.provider_id, settings.verification.attesting_providers) == (
         "claude",
-        ("local",),
+        ("local", "claude"),
     )
     from image_correction.verifier_attestation import verifier_may_attest
 
-    assert not verifier_may_attest(
+    assert verifier_may_attest(
         settings.verification.provider_id, settings.verification.attesting_providers
     )
+    assert not verifier_may_attest(settings.verification.provider_id, historical_attesters)
 
 
 # --- the registry ------------------------------------------------------------------------------

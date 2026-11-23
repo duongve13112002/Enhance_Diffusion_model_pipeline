@@ -686,11 +686,13 @@ def test_failed_and_unused_judgement_records_are_valid() -> None:
 # Stage: evidence, stored replies and the explicit-reference path.
 
 
-def _vlm_harness(root: Path, double: NegationDouble) -> tuple[Harness, Any, Any]:
+def _vlm_harness(
+    root: Path, double: NegationDouble, *, reuse_policy: str = "refuse"
+) -> tuple[Harness, Any, Any]:
     original, ledger = _tags("entity:hat, entity:cat")
     harness = Harness(root, ledger)
     harness.stage = AutoReferenceStage(
-        settings=_references(negation_judgement=VLM),
+        settings=_references(negation_judgement=VLM, frozen_reuse_unproven_negation=reuse_policy),
         planner_settings=PLANNER,
         client_factory=lambda: knowledge_client(harness.service),
         judge=harness.judge,
@@ -741,6 +743,92 @@ def test_stage_failure_refuses_retrieval_and_keeps_the_reply(project_tmp: Path) 
         ("negation_judgement", '{"request_sha256":"x"}')
     ]
     assert CAP_REASON_NEGATION_SCOPE in evidence.cap_reasons
+
+
+def test_failed_negation_refuses_unmarked_frozen_failure(project_tmp: Path) -> None:
+    double = NegationDouble(raw='{"request_sha256":"x"}')
+    harness, original, ledger = _vlm_harness(project_tmp, double)
+    result = _run(harness, ledger, original, _source(project_tmp))
+    record = result.evidence.model_dump(mode="json")
+    record["excluded"] = [{"requirement_id": harness.hat, "reason": "negation_scope_unproven"}]
+    assert AutoReferenceEvidence.model_validate(record).negation_judgement is not None
+    record["retrieval_failure"] = "retrieval_failed"
+    with pytest.raises(ValueError, match="failed negation judgement"):
+        AutoReferenceEvidence.model_validate(record)
+    record["frozen_reuse_refused_under_unproven_negation"] = True
+    with pytest.raises(ValueError, match="refused frozen reuse"):
+        AutoReferenceEvidence.model_validate(record)
+
+
+@pytest.mark.parametrize("policy", ["allow", "refuse"])
+def test_failed_negation_marks_only_the_opt_in_frozen_refusal(
+    project_tmp: Path, policy: str
+) -> None:
+    from tests.unit.test_auto_reference_frozen_bundle import frozen_input
+
+    double = NegationDouble(raw='{"request_sha256":"x"}')
+    harness, original, ledger = _vlm_harness(project_tmp, double, reuse_policy=policy)
+    frozen = frozen_input(harness, retrieved=None)
+    evidence = _run(harness, ledger, original, _source(project_tmp), frozen=frozen).evidence
+    stored = evidence.model_dump(mode="json")
+    marker = "frozen_reuse_refused_under_unproven_negation"
+    assert not evidence.keywords and not harness.service.requests
+    assert CAP_REASON_NEGATION_SCOPE in evidence.cap_reasons
+    assert AutoReferenceEvidence.model_validate(stored) == evidence
+    if policy == "allow":
+        assert evidence.retrieval_failure == "frozen_bundle_absent"
+        assert stored.pop(marker) is True
+        with pytest.raises(ValueError, match="failed negation judgement"):
+            AutoReferenceEvidence.model_validate(stored)
+    else:
+        assert evidence.retrieval_failure == "negation_scope_unproven"
+        assert marker not in stored
+
+
+@pytest.mark.parametrize(
+    ("verdict", "policy", "reused"),
+    [
+        ("failure", "allow", True),
+        ("unknown", "allow", True),
+        ("unknown", "refuse", False),
+        ("negated", "allow", False),
+        ("affirmed", "allow", False),
+    ],
+)
+def test_frozen_reuse_keeps_the_vlm_judgment_and_cap(
+    project_tmp: Path, verdict: str, policy: str, reused: bool
+) -> None:
+    from tests.unit.test_auto_reference_frozen_bundle import frozen_input
+
+    double = (
+        NegationDouble(raw='{"request_sha256":"x"}')
+        if verdict == "failure"
+        else NegationDouble(answer=lambda item: verdict if item == "hat" else "affirmed")
+    )
+    harness, original, ledger = _vlm_harness(project_tmp, double, reuse_policy=policy)
+    result = _run(harness, ledger, original, _source(project_tmp), frozen=frozen_input(harness))
+    evidence = result.evidence
+    assert len(double.calls) == 1 and not harness.service.requests
+    assert evidence.frozen_reused_under_unproven_negation is reused
+    assert evidence.negation_judgement is not None
+    if verdict == "failure":
+        assert evidence.negation_judgement.failure == "vlm_reply_invalid"
+    else:
+        assert {item.requirement_id: item.verdict for item in evidence.negation_judgement.verdicts}[
+            harness.hat
+        ] == verdict
+        assert harness.cat in {item.requirement_id for item in evidence.keywords}
+    if verdict in {"failure", "unknown"}:
+        assert CAP_REASON_NEGATION_SCOPE in evidence.cap_reasons
+    if reused:
+        assert evidence.retrieval_failure is None
+        assert evidence.frozen_unproven_requirement_ids == (harness.hat,)
+        assert AutoReferenceEvidence.model_validate(evidence.model_dump(mode="json")) == evidence
+    elif verdict != "affirmed":
+        assert {item.requirement_id for item in evidence.excluded} == {harness.hat}
+    else:
+        assert evidence.bundle_sha256 == harness.built.bundle.bundle_sha256
+        assert "frozen_reused_under_unproven_negation" not in evidence.model_dump(mode="json")
 
 
 def test_stage_negated_verdict_excludes_and_never_retrieves_it(project_tmp: Path) -> None:

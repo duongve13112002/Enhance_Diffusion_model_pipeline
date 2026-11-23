@@ -21,7 +21,12 @@ from image_correction.gemini_vlm_provider import (
 )
 from image_correction.gemini_vlm_settings import GEMINI_EDIT_PLANNER_STAGE
 from image_correction.merged_concept_evidence import EscalationTrigger
-from image_correction.merged_vlm_service import MergedEscalationError, MergedTransportReply
+from image_correction.merged_vlm_equivalence import CANDIDATE_STAGE, EQUIVALENCE_STAGE
+from image_correction.merged_vlm_service import (
+    MergedCheckContext,
+    MergedEscalationError,
+    MergedTransportReply,
+)
 from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
 from image_correction.requirement_planner import (
     PlannerDeploymentMode,
@@ -88,13 +93,22 @@ class GeminiMergedPrimary:
     # The primary route has no trigger and makes no local call, so nothing "failed first".
     per_request = False
 
-    def __init__(self, provider: GeminiVlmProvider, *, repair_attempts: int) -> None:
+    def __init__(
+        self,
+        provider: GeminiVlmProvider,
+        *,
+        repair_attempts: int,
+        followup_stages: Mapping[str, int | None] | None = None,
+        max_check_input_bytes: int | None = None,
+    ) -> None:
         if not isinstance(provider, GeminiVlmProvider):
             raise ValueError("the Gemini merged route needs a Gemini provider")
         if type(repair_attempts) is not int or repair_attempts not in {0, 1}:
             raise ValueError("the Gemini merged route repairs 0 or 1 times")
         self._provider = provider
         self._repair_attempts = repair_attempts
+        self._followup_stages = dict(followup_stages or {})
+        self._max_check_input_bytes = max_check_input_bytes
         self.descriptor = gemini_merged_descriptor(provider.model_id)
 
     @property
@@ -125,6 +139,45 @@ class GeminiMergedPrimary:
             is None
         )
 
+    async def check_capacity(self, context: MergedCheckContext, calls: int) -> bool:
+        assert context.escalation_job_id is not None
+        if self._max_check_input_bytes is None:
+            return False
+        return await self._provider.rewrite_check_fits(
+            context.escalation_job_id, calls, self._followup_stages, self._max_check_input_bytes
+        )
+
+    async def complete_text(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        response_schema: Mapping[str, object],
+        prompt_revision: str,
+        job_id: str,
+        owner_run_id: str,
+        trigger: EscalationTrigger,
+        stage: str,
+        deadline: float,
+    ) -> MergedTransportReply:
+        if stage not in {CANDIDATE_STAGE, EQUIVALENCE_STAGE}:
+            raise MergedEscalationError(
+                GEMINI_SETUP_REFUSED, PlannerAttemptOutcome.PROVIDER_FAILURE, sent=False
+            )
+        return await self.complete(
+            system_text=system_text,
+            user_text=user_text,
+            response_schema=response_schema,
+            image=None,
+            prompt_revision=prompt_revision,
+            job_id=job_id,
+            owner_run_id=owner_run_id,
+            trigger=trigger,
+            repair=False,
+            deadline=deadline,
+            purpose=stage,
+        )
+
     async def complete(
         self,
         *,
@@ -138,15 +191,21 @@ class GeminiMergedPrimary:
         trigger: EscalationTrigger,
         repair: bool,
         deadline: float,
+        purpose: str | None = None,
     ) -> MergedTransportReply:
         """One Gemini call (or its repair); every failure is a ``MergedEscalationError``."""
 
-        if repair and self._repair_attempts < 1:
+        if (repair and self._repair_attempts < 1) or (
+            purpose is not None and (repair or image is not None)
+        ):
             raise MergedEscalationError(
                 GEMINI_SETUP_REFUSED, PlannerAttemptOutcome.PROVIDER_FAILURE, sent=False
             )
+        seen = ReplyCapture()
         try:
             keyword = "\x00".join((owner_run_id, trigger, *(("repair",) if repair else ())))
+            if purpose is not None:
+                keyword = "\x00".join((keyword, purpose))
             request = ProviderRequest(
                 call_id=await self._provider.call_id(job_id, keyword),
                 prompt_revision=prompt_revision,
@@ -155,13 +214,20 @@ class GeminiMergedPrimary:
                 schema=response_schema,
                 images=() if image is None else (_provider_image(image),),
             )
+            if purpose is not None and (
+                self._max_check_input_bytes is None
+                or self._provider.usd_call(request).input_tokens_upper > self._max_check_input_bytes
+            ):
+                raise MergedEscalationError(
+                    GEMINI_SETUP_REFUSED, PlannerAttemptOutcome.PROVIDER_FAILURE, sent=False
+                )
             reply = await self._provider.complete(
                 request,
                 _accept_any,
                 job_id=job_id,
                 deadline=deadline,
                 role_cap=None,
-                seen=ReplyCapture(),
+                seen=seen,
             )
         except PlannerProviderError as error:
             budget = (
@@ -180,7 +246,7 @@ class GeminiMergedPrimary:
             raise MergedEscalationError(
                 f"gemini_{error.outcome.value}",
                 error.outcome,
-                sent=True,
+                sent=seen.sent if purpose is not None else True,
                 response_sha256=error.response_sha256,
                 escalation_failure_code=error.escalation_failure_code,
             ) from None
@@ -190,12 +256,13 @@ class GeminiMergedPrimary:
             ) from None
         except TimeoutError:
             raise MergedEscalationError(
-                GEMINI_DEADLINE_EXCEEDED, PlannerAttemptOutcome.DEADLINE_EXCEEDED, sent=True
+                GEMINI_DEADLINE_EXCEEDED, PlannerAttemptOutcome.DEADLINE_EXCEEDED, sent=seen.sent
             ) from None
         return MergedTransportReply(
             content=reply.content,
             sha256=reply.sha256,
             model_id=self.descriptor.model_id if reply.identity_verified else _UNVERIFIED_MODEL,
+            call_id=request.call_id,
         )
 
 

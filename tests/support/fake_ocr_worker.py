@@ -30,6 +30,7 @@ def _load(name: str) -> Any:
 
 
 wire = _load("ocr_worker_wire")
+_load("wait_limits")
 core = _load("ocr_worker_core")
 # Scripted device facts of a CUDA double: settings "fake_total_bytes" / "fake_free_bytes"
 # (default: a board far larger than any test budget).

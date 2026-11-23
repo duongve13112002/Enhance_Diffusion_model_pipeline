@@ -2267,9 +2267,7 @@ def _model_command_carried(
         verdict = order_verdicts.verdicts.get((command.start, command.end))
         if order_verdicts.response_sha256 is None or verdict is None or verdict.role != "order":
             return False
-        entities = {
-            (item.start, item.end) for item in requirements if item.kind is RequirementKind.ENTITY
-        }
+        entities = {(start, end) for start, end, kind in carriers if kind is RequirementKind.ENTITY}
         if not set(verdict.taken) <= entities:
             return False
     return True

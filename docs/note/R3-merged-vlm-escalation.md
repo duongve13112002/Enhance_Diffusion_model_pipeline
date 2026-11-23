@@ -21,9 +21,17 @@ A Claude reply is parsed, bound and checked by exactly the code that checks a lo
 
 CPU tests with labelled doubles only (`tests/unit/test_merged_vlm_escalation_*.py`, `test_claude_merged_escalation.py`, `test_merged_vlm_edit_check_cap.py`); a `no_network` guard fails any test that opens a socket or an asyncio connection (hostname or IP literal, selector and Windows proactor loops, `httpx`), and `tests/unit/test_network_guard.py` proves it fires. No live Claude call, GPU run or key read has happened. Quality of the escalated plans is `not_run`.
 
+## Merged candidate rewrite checks (R-261, decisions 672, 673, 676, 679)
+
+- `merged_vlm.candidate_check: structured_only` uses the structured check alone. `structured_then_vlm` also checks eligible model-written rewrites that the structured check cannot read. Every committed profile that declares the setting uses `structured_then_vlm`, including the Haiku primary and Gemini edit overlays.
+- Edit extracts the candidate ledger, then judges bidirectional equivalence over the paired requirements if the structure matches. Both text calls share `merged_vlm.edit_check_timeout_seconds`. Merged generation uses one extraction within the enhancement deadline and requires matching ledger spans. Failed checks withdraw the rewrite and keep the compiled edit instruction or original generation prompt.
+- The accepted merged author writes and judges the rewrite. Its provider must be listed in `verification.attesting_providers` and the scope must be `trust_all`, including for local checks. A cloud check uses the accepted route's grant, job and existing ledger window, with a reservation before each dispatch. A planning repair counts separately.
+- Before extraction, the cloud capacity preview leaves room for the whole check and outstanding configured follow-ups that share its limits. The Haiku primary projection includes applicable visual verification, reference verification, concept selection, SAM concepts and model-memory confirmation in the arm, plus qualified count attempts in the shared paid limits. Gemini accounts for the edit verifier and applicable SAM concept and count stages. The per-call reservation remains authoritative if jobs race for capacity.
+- Load refuses a Haiku primary profile whose arm or shared paid limits cannot hold planning with repair, the check and configured follow-ups. In a Gemini edit window with cloud audit and `structured_then_vlm`, planning and any repair, the audit protocol's minimum calls, both rewrite checks and a listed edit verifier must fit together. The same minimum applies to each registered edit in the manifest forecast. The Gemini ledger includes the already-booked audit in its capacity preview before a rewrite check. [Capacity validation](../../src/image_correction/config.py) · [Haiku manifest forecast](../../src/image_correction/requirement_runtime.py#L1237)
+
 ## Known limits
 
-- Only the main merged call escalates; the M3c rewrite check and the enhancer candidate check stay local.
+- The independent enhancer and its configured check are separate from the merged author route.
 - A prompt rejected by later code checks is not a window failure in M4 (reason for M5).
 - A repair after an unreadable first reply has no verdict baseline: it is admitted only through the same parse, plan binding and survival checks as a first reply, never more, and the label records `repaired: true` with `repair_baseline: none`.
 - A repair refused before it is sent (budget, USD, setup) leaves the first reply's failure code standing; the refusal stays in the attempts.

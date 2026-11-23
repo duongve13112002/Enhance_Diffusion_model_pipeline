@@ -20,7 +20,7 @@ Evidence for the sweep that removed `le`/`lt` ceilings from user and deployment 
 | `read(n)` on a buffered reader | preallocates `n` (`MemoryError`/`OverflowError`) | `safe_artifact_io.read_at_most` (1 MiB chunks) |
 | `limit + 1` bound into SQLite | `OverflowError` at 2^63 | `SQLITE_COUNT_LIMIT_MAX = 2**62` |
 | `islice(it, stop)`, `ZipExtFile.read(n)` with `limit + 1` | `ValueError` / `OverflowError` above `sys.maxsize` (measured, fix round 2) | `wait_limits.bounded_ssize` |
-| `torch.set_num_threads(n)` | `OverflowError` for a Python int beyond C `int` | `bounded_int32` (OCR worker: inline `2**31 - 1`, it imports no package code) |
+| `torch.set_num_threads(n)` | `OverflowError` for a Python int beyond C `int` | `wait_limits.bounded_int32`. Decision 681 adds [OCR load-time refusal](R3-ocr-readers.md#runtime-layout) before the shared native conversion. |
 | wait-style float fields (DINO and OCR batch windows and timeouts, OCR lease timeout) | `inf` and NaN refused (R3-CONFIG-CLEANUP A3: `allow_inf_nan=False` on every timeout-like float; an infinite timeout is a hang) | a finite value above the platform limit is capped by `bounded_wait`; "no limit" is `None` where the field allows it |
 | worker frame `!I` length prefix | 32-bit unsigned | `UINT32_MAX` (editor and SAM protocols); the OCR wire keeps the same `2**32 - 1` literal because it is stdlib-only (reader venvs hold no package), pinned by a test |
 | worker frame read | a declared size of up to 4 GiB must not become one `read(n)` allocation | all three protocols read in 1 MiB chunks (OCR fixed in fix round 1) |

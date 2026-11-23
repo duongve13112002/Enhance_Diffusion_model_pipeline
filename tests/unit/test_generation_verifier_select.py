@@ -176,7 +176,7 @@ def test_the_tracked_verifier_overlay_on_the_arm_profile_loads_and_names_window_
     assert loaded.claude is not None
     arm = loaded.claude.escalation.primary_vlm_arm
     assert (arm.authorizing_decision, arm.max_window_calls) == ("439", 300)
-    assert loaded.claude.escalation.budget.max_calls_per_job == 4
+    assert loaded.claude.escalation.budget.max_calls_per_job == 5
 
 
 def _arm_off(raw: dict[str, Any]) -> None:
@@ -216,6 +216,11 @@ def _arm_off_beside_the_evaluation_role(raw: dict[str, Any]) -> None:
     raw["claude"]["roles"]["verification"]["enabled"] = True
 
 
+def _cap_holds_no_verification(raw: dict[str, Any]) -> None:
+    raw["merged_vlm"]["candidate_check"] = "structured_only"
+    raw["claude"]["escalation"]["budget"]["max_calls_per_job"] = 2
+
+
 REFUSALS: list[tuple[str, Any, str]] = [
     ("a1_arm_off", _arm_off, ""),
     ("a1_arm_off_beside_the_evaluation_role", _arm_off_beside_the_evaluation_role, "primary Haiku"),
@@ -234,8 +239,13 @@ REFUSALS: list[tuple[str, Any, str]] = [
     ("a9_timeout_below_client_deadline", _set("verification.timeout_seconds", 1.0), ""),
     (
         "a6_per_job_cap_holds_no_verification",
-        _set("claude.escalation.budget.max_calls_per_job", 2),
+        _cap_holds_no_verification,
         "max_calls_per_job",
+    ),
+    (
+        "a6_per_job_cap_holds_no_rewrite_or_verification",
+        _set("claude.escalation.budget.max_calls_per_job", 2),
+        "limits cannot hold planning, the rewrite check and configured follow-up calls",
     ),
     (
         "a11_count_verifier_status",
@@ -913,8 +923,13 @@ async def test_a_hand_built_claude_verdict_without_the_primary_mark_is_refused(
 
 
 def test_the_production_gate_follows_the_profile_provider() -> None:
-    for provider, may_attest in (("claude", False), ("local", True)):
+    for provider, attesters, may_attest in (
+        ("claude", ["local", "claude"], True),
+        ("claude", ["local"], False),
+        ("local", ["local", "claude"], True),
+    ):
         raw = verifier_payload()
+        raw["verification"]["attesting_providers"] = attesters
         if provider == "local":
             raw["verification"].update(provider_id="local", model_id="qwen35-2b")
         resolved: ResolvedRuntimeSettings = resolve_runtime_settings(load(raw), ROOT)
@@ -1299,7 +1314,7 @@ def test_build_production_stages_follows_the_profile_verifier_provider(
     assert local._count_gate.verifier_may_attest is True
     assert local._escalation_factory is not None
     assert local._verifier_source.new_record().as_record()["window_decision"] is None
-    assert local._verifier_source._attesting_providers == ("local",)
+    assert local._verifier_source._attesting_providers == ("local", "claude")
 
 
 @pytest.mark.usefixtures("no_merged_step")

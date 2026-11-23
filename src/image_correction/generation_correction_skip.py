@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from typing import Final
 
+from image_correction.auto_reference_evidence import CAP_REASON_NEGATION_SCOPE
 from image_correction.result_gate import FinalResultStatus
 
 # Protocol-bound wire token of the skipped correction record.
@@ -47,6 +48,7 @@ CORRECTION_UNLIFTABLE_CAPS: Final = frozenset(
         "reference_not_usable",
         "cloud_references_forbidden",
         "negation_scope_unproven",
+        CAP_REASON_NEGATION_SCOPE,
         "query_unsupported",
         "ledger_untrusted",
         "enhancement_timeout",

@@ -19,6 +19,7 @@ from hypothesis import strategies as st
 
 from scripts import lmf1_experiment as harness
 from scripts import lmf1_scoring as scoring
+from tests.unit.test_lmf1_experiment import _full_run_two_evidence, _oracle_evidence
 
 ROOT = Path(__file__).resolve().parents[2]
 RUN_TWO = ROOT / "configs/evaluation/lmf2-experiment.example.yaml"
@@ -184,8 +185,6 @@ def test_a_batch_call_without_an_answer_keeps_its_rows_in_the_denominators(
 
 
 def _full(two: harness.Lmf1Profile, inputs: harness.Inputs) -> dict[str, dict[str, dict[str, Any]]]:
-    from tests.unit.test_lmf1_experiment import _full_run_two_evidence
-
     return _full_run_two_evidence(two, inputs)
 
 
@@ -225,7 +224,6 @@ def test_a_unit_outside_the_registration_is_not_the_registered_experiment(
     evidence = copy.deepcopy(_full(two, inputs))
     planned = set(harness.select_h_real(inputs, two))
     stray = next(row for row in inputs.rows if row["id"] not in planned)
-    from tests.unit.test_lmf1_experiment import _oracle_evidence
 
     evidence["h_real"].update(_oracle_evidence(two, inputs, [stray])["h_real"])
     report = harness.build_report(two, inputs, evidence, spent=100)

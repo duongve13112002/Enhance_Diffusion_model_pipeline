@@ -70,6 +70,12 @@ from image_correction.generation_registry import GeminiGeneratorSettings
 from tests.support.audit_a1_history import retired_a1_payload
 from tests.support.cloud_verifier_stack import relative_unverified
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.profile_identity_history import (
+    pre_672_676_arm_overlay_bytes,
+    pre_672_verifier_overlay_bytes,
+    restore_pre_672_candidate_check,
+    restore_pre_676_attesters,
+)
 from tests.support.repin_638 import pre_638_stack, stack_row
 from tests.support.tracked_configs import tracked_configs
 from tests.support.vl_binding_history import revert_vl_binding_settings
@@ -865,14 +871,21 @@ PINNED_FILES: dict[str, str] = {
 
 @pytest.mark.parametrize("name", sorted(PINNED_FILES))
 def test_the_committed_arm_overlays_and_manifests_are_byte_identical(name: str) -> None:
-    # Live arm grants/manifests keep their original bytes. A1 explicitly retires only the
-    # raw-prompt client overlay; its new hash is not substituted into any historical evidence.
+    # Keep historical file pins. The active examples below have their own current pins.
     data = (ROOT / name).read_bytes()
     actual = hashlib.sha256(data).hexdigest()
     if name == "configs/overlays/merged-concepts.example.yaml":
         assert actual == "17e3e719ca61433059edffb1385a16d1d9d439ef75806228b9f5c7cc96695b45"
         assert actual != PINNED_FILES[name]
         assert yaml.safe_load(data) == {"merged_vlm": {"mode": "on"}}
+    elif name == "configs/overlays/claude-haiku-primary-arm.example.yaml":
+        assert actual == "bb9064215f4894d62d3d1ed50e8f6595eb3b9e7342256b79ca9de6c8aa32ad68"
+        assert yaml.safe_load(data)["verification"] == {"attesting_providers": ["local", "claude"]}
+        assert hashlib.sha256(pre_672_676_arm_overlay_bytes(data)).hexdigest() == PINNED_FILES[name]
+    elif name == "configs/overlays/claude-haiku-primary-verifier.example.yaml":
+        assert (
+            hashlib.sha256(pre_672_verifier_overlay_bytes(data)).hexdigest() == PINNED_FILES[name]
+        )
     else:
         assert actual == PINNED_FILES[name]
 
@@ -1272,13 +1285,21 @@ VERIFIER_OVERLAYS = (*ARM_OVERLAYS, "claude-haiku-primary-verifier")
 ROUTE_A_OVERLAYS = (*VERIFIER_OVERLAYS, "route-a-generation")
 
 
-def resolved_stack(base: str, names: tuple[str, ...], decision: str | None = None) -> Any:
+def resolved_stack(
+    base: str,
+    names: tuple[str, ...],
+    decision: str | None = None,
+    *,
+    historical_unlisted: bool = False,
+) -> Any:
     raw = yaml.safe_load((ROOT / f"configs/{base}.yaml").read_text(encoding="utf-8"))
     for name in names:
         overlay = yaml.safe_load(
             (ROOT / f"configs/overlays/{name}.example.yaml").read_text(encoding="utf-8")
         )
         raw = merged(raw, overlay)
+    if historical_unlisted:
+        restore_pre_676_attesters(raw)
     if "claude-haiku-primary-verifier" in names:
         # The byte-pinned 439 overlay cannot grant sam_concept: the stack runs method B off (G2k).
         raw = relative_unverified(raw)
@@ -1293,10 +1314,12 @@ def resolved_stack(base: str, names: tuple[str, ...], decision: str | None = Non
 
 
 STACKS: dict[str, Callable[[], Any]] = {
-    "412": lambda: resolved_stack("dev", ARM_OVERLAYS),
-    "429": lambda: resolved_stack("dev", ARM_OVERLAYS, "429"),
-    "439": lambda: resolved_stack("dev", VERIFIER_OVERLAYS),
-    "451": lambda: resolved_stack("dev", (*ROUTE_A_OVERLAYS, "route-a-measurement")),
+    "412": lambda: resolved_stack("dev", ARM_OVERLAYS, historical_unlisted=True),
+    "429": lambda: resolved_stack("dev", ARM_OVERLAYS, "429", historical_unlisted=True),
+    "439": lambda: resolved_stack("dev", VERIFIER_OVERLAYS, historical_unlisted=True),
+    "451": lambda: resolved_stack(
+        "dev", (*ROUTE_A_OVERLAYS, "route-a-measurement"), historical_unlisted=True
+    ),
     "claude-escalation": lambda: resolved_stack("dev", ("claude-escalation",)),
     # Decision 537 (T-GEMINI-EDIT-FIX2): the same two Claude-verifier stacks with the tracked
     # attest overlay applied last, which writes the approved attester explicitly. New entries, so
@@ -1308,6 +1331,34 @@ STACKS: dict[str, Callable[[], Any]] = {
     "dev": lambda: resolved_stack("dev", ()),
     "linux-h200": lambda: resolved_stack("linux-h200", ()),
 }
+
+
+@pytest.mark.parametrize(
+    ("name", "overlays", "decision"),
+    [
+        ("412", ARM_OVERLAYS, None),
+        ("429", ARM_OVERLAYS, "429"),
+        ("439", VERIFIER_OVERLAYS, None),
+        ("451", (*ROUTE_A_OVERLAYS, "route-a-measurement"), None),
+    ],
+    ids=["412", "429", "439", "451"],
+)
+def test_active_haiku_stack_differs_from_historical_replay_only_by_attesters(
+    name: str, overlays: tuple[str, ...], decision: str | None
+) -> None:
+    active = resolved_stack("dev", overlays, decision).model_dump(mode="json")
+    historical = STACKS[name]().model_dump(mode="json")
+    assert historical["verification"]["attesting_providers"] == ["local"]
+    restore_pre_676_attesters(active)
+    assert active == historical
+
+
+def restore_pre_672_values(payload: dict[str, Any], name: str) -> dict[str, Any]:
+    """Project a fresh dump onto the candidate-check values used by the saved digests."""
+    previous_cap = {"412": 3, "429": 3, "439": 4, "439-attest": 4}.get(name)
+    return restore_pre_672_candidate_check(payload, previous_claude_cap=previous_cap)
+
+
 # model_dump_json sha256 of each resolved stack, minus the new ``granted_roles`` leaf. Before the
 # R3-VLM-NEUTRAL merge the values were those of the tree before this change (5eaaeb8c): moving a
 # limit into the profile, a null spelling or a grant did not change a single resolved value of a
@@ -1580,7 +1631,7 @@ _GRANTED_ROLES = {
 @pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
 def test_only_retired_a1_fields_moved_the_historical_stack_identity(name: str) -> None:
     settings = STACKS[name]()
-    current = settings.model_dump(mode="json", exclude=_GRANTED_ROLES)
+    current = restore_pre_672_values(settings.model_dump(mode="json", exclude=_GRANTED_ROLES), name)
     encoded = json.dumps(current, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     # Decision 638: the A1 stack pins froze the eba0ce82 dump; the listed moves alone rebuild it
     # (order kept) from today's dump, whose digest is the row's ``new``.
@@ -1690,9 +1741,11 @@ def test_the_untrusted_ledger_block_alone_moved_each_stack_pin(name: str) -> Non
     }
     # Decision 560: the committed embedding binding is put back to the 0.6B one as well.
     # Decision 638: the moves after the A1 tree are undone first (order kept).
-    current = revert_vl_binding_settings(STACKS[name]()).model_dump(mode="json", exclude=exclude)
+    dump_before_672 = restore_pre_672_values(
+        revert_vl_binding_settings(STACKS[name]()).model_dump(mode="json", exclude=exclude), name
+    )
     dump = json.dumps(
-        retired_a1_payload(pre_638_stack(current, name, "untrusted")),
+        retired_a1_payload(pre_638_stack(dump_before_672, name, "untrusted")),
         ensure_ascii=False,
         separators=(",", ":"),
     )

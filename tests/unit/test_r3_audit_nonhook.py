@@ -337,9 +337,10 @@ def test_p11_letter_suffixed_note_names_are_distinct_ids() -> None:
 
 
 def test_p11_real_decision_ids_are_unique() -> None:
+    # Live rows plus the closed-row shards the live index points to (an invalid shard raises).
     assert (
-        doc_id_unique.duplicate_decisions(
-            (ROOT / "tasks" / "DECISIONS_INDEX.md").read_text(encoding="utf-8")
+        doc_id_unique.duplicate_decisions_all(
+            ROOT, (ROOT / "tasks" / "DECISIONS_INDEX.md").read_text(encoding="utf-8")
         )
         == {}
     )

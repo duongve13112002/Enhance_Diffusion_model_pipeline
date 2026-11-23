@@ -14,6 +14,7 @@ from image_correction.knowledge_production import ConcreteKnowledgeProductionSer
 from image_correction.knowledge_runtime import KnowledgeRuntimeConfigurationError
 from image_correction.model_text_contract import verify_store_transfer
 from tests.support.store_transfer import fixture_store_policy, labelled_store_reader
+from tests.unit.test_claude_window_escalation import ESCALATION_LIMITS, SOURCE
 from tests.unit.test_knowledge_index import (
     NOW,
     _corpus,
@@ -70,12 +71,7 @@ def test_migrated_649_reader_can_use_store_stamped_before_cutover(project_root, 
         configured_store_transfer_reader,
     )
     from tests.support.store_transfer import LabelledStoreReader
-    from tests.unit.claude_fixtures import paths, reserve_evaluation
-    from tests.unit.test_claude_window_escalation import (
-        ESCALATION_LIMITS,
-        SOURCE,
-        legacy_budget_sha,
-    )
+    from tests.unit.claude_fixtures import legacy_budget_sha, paths, reserve_evaluation
     from tests.unit.test_demo_overlay_655 import _composed
 
     project_paths = paths(project_tmp)
@@ -83,6 +79,8 @@ def test_migrated_649_reader_can_use_store_stamped_before_cutover(project_root, 
     ledger_raw = raw["claude"]["ledger"]
     ledger_raw.pop(ESCALATION_LIMITS, None)
     ledger_raw.pop(SOURCE, None)
+    # The pre-cutover profile predates the decision-687 raise: its base ceilings, no record.
+    ledger_raw["role_limits"] = ledger_raw.pop("role_ceiling_raise")["base"]["role_limits"]
     old = RuntimeSettings.model_validate(raw)
     assert old.claude is not None and old.knowledge is not None
     assert old.claude.ledger.reader_window == "store-transfer-649"

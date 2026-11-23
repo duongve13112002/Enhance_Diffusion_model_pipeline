@@ -65,6 +65,7 @@ def _extract(
     plan: AuditPlan | None = None,
     *,
     max_keywords: int = 8,
+    frozen_requirement_ids: frozenset[str] | None = None,
 ) -> KeywordExtraction:
     return extract_reference_keywords(
         ledger,
@@ -72,6 +73,7 @@ def _extract(
         original=original,
         planner_settings=SETTINGS,
         max_keywords=max_keywords,
+        frozen_requirement_ids=frozen_requirement_ids,
     )
 
 
@@ -198,11 +200,17 @@ def test_negative_dependency_never_changes_affirmative_model_entity():
     assert result.excluded == ()
 
 
-def test_a_removed_entity_never_yields_a_keyword_neg_02() -> None:
+@pytest.mark.parametrize("allow_frozen", [False, True])
+def test_a_removed_entity_never_yields_a_keyword_neg_02(allow_frozen: bool) -> None:
     original, ledger = _tags("entity:cat, entity:dog")
     dog = ledger.requirements[1].id
     plan = plan_double({}, [("edit-1", EditOperationKind.REMOVE, [dog])])
-    result = _extract(original, ledger, plan)
+    result = _extract(
+        original,
+        ledger,
+        plan,
+        frozen_requirement_ids=frozenset({dog}) if allow_frozen else None,
+    )
     assert [item.query for item in result.candidates] == ["cat"]
     assert [(item.requirement_id, item.reason) for item in result.excluded] == [(dog, "removed")]
 
@@ -221,7 +229,10 @@ def test_a_trusted_count_of_at_least_one_keeps_the_keyword_neg_03() -> None:
     assert [item.query for item in _extract(original, ledger).candidates] == ["cats"]
 
 
-def test_a_zero_count_yields_no_keyword(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("allow_frozen", [False, True])
+def test_a_zero_count_yields_no_keyword(
+    monkeypatch: pytest.MonkeyPatch, allow_frozen: bool
+) -> None:
     # A carried zero cannot be spelled through the reviewed builder without a cue word
     # ("zero", "no" taint the segment first); the exclusion is pinned on the carried reading.
     original = _envelope("Two cats.")
@@ -235,7 +246,11 @@ def test_a_zero_count_yields_no_keyword(monkeypatch: pytest.MonkeyPatch) -> None
     count_id = next(item.id for item in ledger.requirements if item.kind is RequirementKind.COUNT)
     carried = {count_id: CountReading("total", 0, None, "item", True)}
     monkeypatch.setattr(keywords_module, "ledger_count_readings", lambda _ledger: carried)
-    result = _extract(original, ledger)
+    result = _extract(
+        original,
+        ledger,
+        frozen_requirement_ids=frozenset({ledger.requirements[0].id}) if allow_frozen else None,
+    )
     assert result.candidates == ()
     assert [item.reason for item in result.excluded] == ["count_zero"]
 

@@ -38,8 +38,10 @@ from image_correction.claude_settings import (
     ClaudeSettings,
 )
 from image_correction.sqlite_driver import SqliteDriver, SqliteSetupError
-from tests.unit.claude_fixtures import USD_CALL, paths
+from tests.unit.claude_fixtures import USD_CALL, legacy_budget_sha, paths
 from tests.unit.test_claude_ledger_window_roles import window_profile
+from tests.unit.test_claude_merged_escalation import complete, stack
+from tests.unit.test_vlm_gaps_1b_config import sam_raw
 
 DIGEST = "8" * 64
 WINDOW = "test-demo-664"
@@ -345,14 +347,6 @@ def test_legacy_v2_window_preserves_reader_reservations_and_budget_hash(tmp_path
     open_ledger(tmp_path)
     reopened = ClaudeCallLedger(paths(tmp_path), config.ledger)
     assert reopened.call_limits("old-reader") == store.call_limits("old-reader")
-
-
-def legacy_budget_sha(raw: dict[str, Any]) -> str:
-    budget = {
-        key: raw[key]
-        for key in ("max_successful_calls", "max_api_errors", "role_limits", "reader_window")
-    }
-    return hashlib.sha256(json.dumps(budget, sort_keys=True).encode()).hexdigest()
 
 
 def synthetic_649_profiles() -> tuple[dict[str, Any], dict[str, Any]]:
@@ -820,7 +814,6 @@ def test_property_named_window_reserve_and_settle_respects_all_caps(tmp_path, se
 @pytest.mark.asyncio
 async def test_named_window_planner_repair_is_reserved_through_the_real_route(tmp_path):
     from image_correction.claude_merged_escalation import MergedEscalationError
-    from tests.unit.test_claude_merged_escalation import complete, stack
 
     raw = expanded_raw(planner=2)
     raw["escalation"]["triggers"]["per_request"]["repair_attempts"] = 1
@@ -972,7 +965,6 @@ def test_composed_demo_edit_profile_uses_named_sam_factory(tmp_path):
     from image_correction.vlm_prompts import RenderedVlmPrompt
     from tests.unit.claude_fixtures import DummySecretLoader, FakeClient, FakeFactory
     from tests.unit.test_demo_overlay_655 import _flow
-    from tests.unit.test_vlm_gaps_1b_config import sam_raw
 
     old_raw, target_raw = synthetic_649_profiles()
     config, project_paths = _named_sam_manifest(tmp_path, raw=target_raw)

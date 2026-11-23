@@ -11,7 +11,6 @@ priced from its receipt only when the receipt allows (``_legacy_evaluation_cost`
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import os
@@ -29,7 +28,7 @@ from uuid import uuid4
 
 from image_correction import claude_usd_budget as usd_budget
 from image_correction.arm_window_store import ArmWindowStore, WindowTables
-from image_correction.call_limits import admits, limit_label, remaining, valid_limit
+from image_correction.call_limits import admits, fits_within, limit_label, remaining, valid_limit
 from image_correction.claude_settings import (
     CLAUDE_ARM_DECISION,
     CLAUDE_ARM_ID,
@@ -45,10 +44,15 @@ from image_correction.claude_settings import (
     ClaudeEscalationWindow,
     ClaudeLedgerSettings,
     ClaudeUsdBudget,
+    claude_ceiling_raise_digest,
+    claude_ceiling_raise_sha256,
+    claude_ledger_ceilings,
+    claude_window_identity_sha256,
     escalation_label_admitted,
     normalized_ledger_path,
 )
 from image_correction.claude_usd_budget import ClaudeUsdCall, UsdRefusal, UsdSpend, UsdStatus
+from image_correction.job_manifest import reject_constant, reject_duplicate_keys
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.paths import ProjectPaths
 from image_correction.resources import run_non_abandonable_thread
@@ -114,6 +118,25 @@ class StoreTransferWindowError(RuntimeError):
     def __init__(self, code: str) -> None:
         self.code = code
         super().__init__(code)
+
+
+class ClaudeCeilingRaisePendingError(ClaudeLedgerError):
+    """The profile declares the next decision-687 raise, which the ledger has not applied."""
+
+
+class ClaudeCeilingRaiseStaleError(ClaudeLedgerError):
+    """A decision-687 raise does not extend the ledger's current chain head."""
+
+
+@dataclass(frozen=True, slots=True)
+class ClaudeCeilingRaiseResult:
+    """One decision-687 raise attempt: ``applied``, ``unchanged`` (already the head) or
+    ``would_apply`` (dry run); ``used`` is the weighted spend per role when it was checked."""
+
+    outcome: Literal["applied", "unchanged", "would_apply"]
+    raise_sha256: str
+    ceilings: dict[str, dict[str, int]]
+    used: dict[str, object]
 
 
 class ClaudeBudgetExhaustedError(ClaudeLedgerError):
@@ -281,6 +304,9 @@ class ClaudeCallLedger:
             exhausted=ClaudeArmWindowExhaustedError,
             storage_bound=CLAUDE_ESCALATION_STORAGE_BOUND,
         )
+        if self._settings.role_ceiling_raise is not None and not self._path.is_file():
+            # Decision 687: a raise extends an existing window; it never creates a ledger.
+            raise ClaudeLedgerError()
         source = self._settings.budget_binding_migration_from_sha256
         if source is not None and not self._claim_budget_binding_path():
             self._open_budget_binding(source)
@@ -311,7 +337,7 @@ class ClaudeCallLedger:
                     raise ClaudeLedgerError()
                 self._instance_id = str(row[0])
                 meta = dict(connection.execute("SELECT key, value FROM claude_ledger_meta"))
-                _check_budget_binding(meta, self._settings)
+                _check_budget_binding(connection, meta, self._settings)
             if source is not None:
                 connection.execute(
                     "INSERT INTO claude_ledger_meta VALUES (?, ?)",
@@ -400,7 +426,7 @@ class ClaudeCallLedger:
             meta = dict(connection.execute("SELECT key, value FROM claude_ledger_meta"))
             instance = _named_budget_instance(meta, self._settings)
             if meta.get("budget_sha256") == target:
-                _check_budget_binding(meta, self._settings)
+                _check_budget_binding(connection, meta, self._settings)
                 _check_named_pin(self._paths, self._settings, instance)
                 self._check_rows(connection, self._settings)
             else:
@@ -408,6 +434,8 @@ class ClaudeCallLedger:
                     not cutover
                     or meta.get("budget_sha256") != source
                     or _BUDGET_BINDING_ORIGIN in meta
+                    # Decision 687: a raise extends a migrated window, never one being migrated.
+                    or self._settings.role_ceiling_raise is not None
                 ):
                     raise ClaudeLedgerError()
                 self._check_rows(connection, _legacy_budget_settings(self._settings))
@@ -544,6 +572,8 @@ class ClaudeCallLedger:
         ) and (
             normalized_ledger_path(settings.path) != normalized_ledger_path(self._settings.path)
             or claude_window_budget_hash(settings) != self._budget_hash()
+            # Decision 687: the same identity under different ceilings in force is a mismatch.
+            or claude_ceiling_raise_sha256(settings) != claude_ceiling_raise_sha256(self._settings)
             or settings.budget_binding_migration_from_sha256
             != self._settings.budget_binding_migration_from_sha256
         ):
@@ -589,7 +619,7 @@ class ClaudeCallLedger:
                                 connection.execute("SELECT key, value FROM claude_ledger_meta")
                             )
                             _named_budget_instance(meta, self._settings)
-                            _check_budget_binding(meta, self._settings)
+                            _check_budget_binding(connection, meta, self._settings)
                         _check_named_pin(self._paths, self._settings, self._instance_id)
                     yield connection
                     connection.commit()
@@ -791,7 +821,9 @@ class ClaudeCallLedger:
                 day=limit_label(budget.max_calls_per_day),
                 role=limit_label(role_cap if named_ceiling is None else named_ceiling),
                 total=None if not named else limit_label(self._settings.max_successful_calls),
-                limits_sha256=self._budget_hash()
+                # Decision 687: under a raise the record binds the ceilings in force (the raise
+                # digest chains to the window hash); otherwise the window hash itself.
+                limits_sha256=(claude_ceiling_raise_sha256(self._settings) or self._budget_hash())
                 if named
                 else None
                 if arm is None
@@ -1122,7 +1154,11 @@ class ClaudeCallLedger:
         return usd_budget.evaluate_usd(budget.usd, zone, now, spends, Fraction(0), unpriced)
 
     def escalation_batch_capacity(
-        self, budget: ClaudeEscalationBudget, calls: Sequence[ClaudeUsdCall]
+        self,
+        budget: ClaudeEscalationBudget,
+        calls: Sequence[ClaudeUsdCall],
+        *,
+        repetitions: int = 1,
     ) -> EscalationBatchCapacity:
         """Whether the escalation budget admits every call of a planned batch (read-only).
 
@@ -1146,7 +1182,7 @@ class ClaudeCallLedger:
             usd_budget.worst_case_cost(usd_budget.price_for(budget.usd, call.model_id), call)
             for call in calls
         ]
-        total = sum(costs, Fraction(0))
+        total = sum(costs, Fraction(0)) * repetitions
         spend = ",".join("?" for _ in _SPEND_STATES)
         held = ",".join("?" for _ in _ERROR_HELD_STATES)
         with self._transaction() as connection:
@@ -1162,12 +1198,53 @@ class ClaudeCallLedger:
             spends, unpriced = self._usd_spends(connection, budget.usd, max(costs))
         status = usd_budget.evaluate_usd(budget.usd, zone, now, spends, total, unpriced)
         return EscalationBatchCapacity(
-            calls=sum(call.attempts for call in calls),
+            calls=sum(call.attempts for call in calls) * repetitions,
             day_calls_left=remaining(int(day_spent), budget.max_calls_per_day),
             api_error_stop=int(errors_held) >= budget.max_api_errors,
             usd_worst_case=total,
             usd_refusal=status.refusal,
         )
+
+    def rewrite_check_fits(
+        self,
+        budget: ClaudeEscalationBudget,
+        job_id: str,
+        arm: ClaudeArmAdmission | None,
+        call: ClaudeUsdCall,
+        calls: int,
+        *,
+        count_attempts: int,
+    ) -> bool:
+        """Advisory check of the same job, day, arm and USD limits each send will use."""
+        if not _IDENTIFIER.fullmatch(job_id):
+            raise ClaudeLedgerError()
+        # The separate count role shares paid limits and USD but has no arm-window ticket.
+        capacity = self.escalation_batch_capacity(
+            budget, (call,), repetitions=calls + count_attempts // call.attempts
+        )
+        if capacity.refusal is not None:
+            return False
+        spend = ",".join("?" for _ in _SPEND_STATES)
+        with self._transaction() as connection:
+            self._check_rows(connection, self._settings)
+            job_spent = connection.execute(
+                f"SELECT {_WEIGHT} " + _WEIGHTED_JOIN + "WHERE r.purpose='escalation' "
+                f"AND r.job_id=? AND r.state IN ({spend}) "
+                "AND r.call_id NOT IN (SELECT call_id FROM claude_escalation_resumed)",
+                (job_id, *_SPEND_STATES),
+            ).fetchone()[0]
+            day_spent = self._day_spent(
+                connection, self._now() - self._settings.escalation_window_seconds, spend
+            )
+            if not admits(job_spent + capacity.calls, budget.max_calls_per_job) or not admits(
+                day_spent + capacity.calls, budget.max_calls_per_key_per_day
+            ):
+                return False
+            if arm is None:
+                return True
+            status = self._windows.status(connection, arm.authorizing_decision)
+            ceiling = arm.ceiling if status is None else status[1]
+            return admits(self._arm_used(connection, arm.authorizing_decision) + calls, ceiling)
 
     def named_sam_remaining(self) -> int:
         """Read the combined weighted window and SAM role room without reserving it."""
@@ -1527,30 +1604,154 @@ class ClaudeCallLedger:
 
 
 def claude_window_budget_hash(settings: ClaudeLedgerSettings) -> str:
-    # Connection policy and the rolling period do not authorize a fresh evaluation budget.
-    value = settings.model_dump(
-        exclude={
-            "path",
-            "escalation_window_seconds",
-            "busy_timeout_ms",
-            "sqlite_driver",
-            "sqlite_minimum_version",
-            "sqlite_accepted_risk",
-            "budget_binding_migration_from_sha256",
-        }
-    )
-    if value["role_limits"]["reader"] == 0:
-        del value["role_limits"]["reader"]
-    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+    # Connection policy and the rolling period do not authorize a fresh evaluation budget. Under
+    # a decision-687 raise this is the window's identity (base ceilings), never the raised values.
+    return claude_window_identity_sha256(settings)
 
 
 def _legacy_budget_settings(settings: ClaudeLedgerSettings) -> ClaudeLedgerSettings:
+    ceiling_raise = settings.role_ceiling_raise
     return settings.model_copy(
         update={
             "named_escalation_role_limits": None,
             "budget_binding_migration_from_sha256": None,
+            "role_ceiling_raise": None,
+            "role_limits": (
+                settings.role_limits if ceiling_raise is None else ceiling_raise.base.role_limits
+            ),
         }
     )
+
+
+# Protocol-bound name of the decision-687 append-only raise chain (additive, no schema change).
+_CEILING_RAISES = "claude_ledger_ceiling_raises"
+
+
+def _stored_mapping(text: object) -> dict[str, object]:
+    if not isinstance(text, str):
+        raise ClaudeLedgerError()
+    try:
+        value = loads_bounded(
+            text,
+            max_depth=MAX_STORED_JSON_DEPTH,
+            object_pairs_hook=reject_duplicate_keys,
+            parse_constant=reject_constant,
+        )
+    except (ValueError, RecursionError):
+        # Too deep, duplicate keys, a non-finite constant or not JSON: the row is unreadable.
+        raise ClaudeLedgerError() from None
+    if not isinstance(value, dict):
+        raise ClaudeLedgerError()
+    return value
+
+
+Ceilings = dict[str, dict[str, int]]
+
+
+def _finite_ceilings(value: object, shape: Ceilings) -> Ceilings:
+    """Exactly ``shape``'s groups and roles, each a non-bool integer of at least zero."""
+
+    if not isinstance(value, dict) or set(value) != set(shape):
+        raise ClaudeLedgerError()
+    parsed: Ceilings = {}
+    for group, roles in shape.items():
+        stored = value[group]
+        if not isinstance(stored, dict) or set(stored) != set(roles):
+            raise ClaudeLedgerError()
+        if any(type(item) is not int or item < 0 for item in stored.values()):
+            raise ClaudeLedgerError()
+        parsed[group] = dict(stored)
+    return parsed
+
+
+def _base_ceilings(settings: ClaudeLedgerSettings) -> Ceilings | None:
+    """The declared raise's identity ceilings; ``None`` when the profile declares no raise."""
+
+    ceiling_raise = settings.role_ceiling_raise
+    if ceiling_raise is None:
+        return None
+    base = {
+        "role_limits": ceiling_raise.base.role_limits.model_dump(),
+        "named_escalation_role_limits": (
+            ceiling_raise.base.named_escalation_role_limits.model_dump()
+        ),
+    }
+    return _finite_ceilings(base, {group: dict.fromkeys(roles, 0) for group, roles in base.items()})
+
+
+def _ceiling_chain(
+    connection: SqliteConnection, settings: ClaudeLedgerSettings
+) -> tuple[str | None, Ceilings | None]:
+    """Validate the whole raise chain; return its head digest and the ceilings in force.
+
+    Every row must extend the previous one (a linear chain from ``NULL``), bind this window's
+    identity hash, carry a decision number, never lower a ceiling, record a spend inside its own
+    ceilings and the total, and reproduce its own digest from its stored fields. An absent table
+    is an empty chain: a ledger that was never raised is never rewritten. A chain under a profile
+    that declares no raise is refused (it would hide the ceilings in force).
+    """
+
+    floor = _base_ceilings(settings)
+    present = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (_CEILING_RAISES,)
+    ).fetchone()
+    if present is None:
+        return None, floor
+    rows = connection.execute(
+        "SELECT raise_sha256, previous_sha256, window_budget_sha256, authorizing_decision, "
+        f"ceilings_json, used_json FROM {_CEILING_RAISES} ORDER BY seq"
+    ).fetchall()
+    if not rows:
+        return None, floor
+    if floor is None:
+        raise ClaudeLedgerError()
+    identity = claude_window_identity_sha256(settings)
+    head: str | None = None
+    for digest, previous, window, decision, ceilings_json, used_json in rows:
+        ceilings = _finite_ceilings(_stored_mapping(ceilings_json), floor)
+        used = _stored_mapping(used_json)
+        spent = used.pop("total", None)
+        used_roles = _finite_ceilings(used, floor)
+        pairs = [(group, role) for group, roles in floor.items() for role in roles]
+        if (
+            previous != head
+            or window != identity
+            or not isinstance(decision, str)
+            or not CLAUDE_ARM_DECISION.fullmatch(decision)
+            or type(spent) is not int
+            or not fits_within(spent, settings.max_successful_calls)
+            or any(ceilings[group][role] < floor[group][role] for group, role in pairs)
+            or any(
+                not fits_within(ceilings[group][role], settings.max_successful_calls)
+                for group, role in pairs
+            )
+            or any(used_roles[group][role] > ceilings[group][role] for group, role in pairs)
+            or digest
+            != claude_ceiling_raise_digest(
+                window_budget_sha256=identity,
+                previous_raise_sha256=head,
+                authorizing_decision=decision,
+                ceilings=ceilings,
+            )
+        ):
+            raise ClaudeLedgerError()
+        head, floor = str(digest), ceilings
+    return head, floor
+
+
+def _check_window_identity(meta: dict[str, str], settings: ClaudeLedgerSettings) -> None:
+    source = settings.budget_binding_migration_from_sha256
+    origin = meta.get(_BUDGET_BINDING_ORIGIN)
+    expected_origins = (None,) if source is None else (source, _CREATED_AT_TARGET)
+    if (
+        meta.get("budget_sha256") != claude_window_budget_hash(settings)
+        or origin not in expected_origins
+        or (
+            source is not None
+            and source != claude_window_budget_hash(_legacy_budget_settings(settings))
+        )
+    ):
+        raise ClaudeLedgerError()
 
 
 def _named_budget_instance(meta: dict[str, str], settings: ClaudeLedgerSettings) -> str:
@@ -1564,19 +1765,20 @@ def _named_budget_instance(meta: dict[str, str], settings: ClaudeLedgerSettings)
     return instance
 
 
-def _check_budget_binding(meta: dict[str, str], settings: ClaudeLedgerSettings) -> None:
-    source = settings.budget_binding_migration_from_sha256
-    origin = meta.get(_BUDGET_BINDING_ORIGIN)
-    expected_origins = (None,) if source is None else (source, _CREATED_AT_TARGET)
-    if (
-        meta.get("budget_sha256") != claude_window_budget_hash(settings)
-        or origin not in expected_origins
-        or (
-            source is not None
-            and source != claude_window_budget_hash(_legacy_budget_settings(settings))
-        )
-    ):
-        raise ClaudeLedgerError()
+def _check_budget_binding(
+    connection: SqliteConnection, meta: dict[str, str], settings: ClaudeLedgerSettings
+) -> None:
+    """The window's identity, and a raise chain that ends in exactly the profile's record."""
+
+    _check_window_identity(meta, settings)
+    head, _ = _ceiling_chain(connection, settings)
+    declared = claude_ceiling_raise_sha256(settings)
+    if head == declared:
+        return
+    ceiling_raise = settings.role_ceiling_raise
+    if ceiling_raise is not None and ceiling_raise.previous_raise_sha256 == head:
+        raise ClaudeCeilingRaisePendingError()
+    raise ClaudeLedgerError()
 
 
 def _named_pin_path(paths: ProjectPaths, settings: ClaudeLedgerSettings) -> Path:
@@ -1638,6 +1840,33 @@ def _window_admits(
     )
 
 
+def _window_spent(
+    connection: SqliteConnection, settings: ClaudeLedgerSettings
+) -> tuple[int, dict[tuple[str, str], int], int]:
+    """Weighted window spend: the total, per ``(purpose, role)``, and held evaluation errors."""
+
+    expanded = settings.named_escalation_role_limits is not None
+    rows = connection.execute(
+        _WINDOW_COUNTERS + ("" if expanded else "WHERE r.purpose='evaluation'")
+    ).fetchall()
+    spent = errors_held = 0
+    by_role: dict[tuple[str, str], int] = {}
+    for stored_purpose, stored_role, state, attempts in rows:
+        if type(attempts) is not int or attempts < 1:
+            raise ClaudeLedgerError()
+        if stored_purpose == "evaluation" and state in _ERROR_HELD_STATES:
+            errors_held += 1
+        if state in _SPEND_STATES or (
+            state == "api_error"
+            and settings.reader_window is not None
+            and (stored_purpose == "escalation" or stored_role == "reader")
+        ):
+            spent += attempts
+            key = (str(stored_purpose), str(stored_role))
+            by_role[key] = by_role.get(key, 0) + attempts
+    return spent, by_role, errors_held
+
+
 def _window_capacity(
     connection: SqliteConnection,
     settings: ClaudeLedgerSettings,
@@ -1654,23 +1883,8 @@ def _window_capacity(
         expanded and settings.max_successful_calls is None
     ):
         return 0
-    rows = connection.execute(
-        _WINDOW_COUNTERS + ("" if expanded else "WHERE r.purpose='evaluation'")
-    ).fetchall()
-    spent = role_spent = errors_held = 0
-    for stored_purpose, stored_role, state, attempts in rows:
-        if type(attempts) is not int or attempts < 1:
-            raise ClaudeLedgerError()
-        if stored_purpose == "evaluation" and state in _ERROR_HELD_STATES:
-            errors_held += 1
-        if state in _SPEND_STATES or (
-            state == "api_error"
-            and settings.reader_window is not None
-            and (stored_purpose == "escalation" or stored_role == "reader")
-        ):
-            spent += attempts
-            if (stored_purpose, stored_role) == (purpose, role):
-                role_spent += attempts
+    spent, by_role, errors_held = _window_spent(connection, settings)
+    role_spent = by_role.get((purpose, role), 0)
     if purpose == "evaluation" and errors_held >= settings.max_api_errors:
         return 0
     capacities = (
@@ -1704,15 +1918,138 @@ def require_store_transfer_window(
             connection.execute("BEGIN")
             meta = dict(connection.execute("SELECT key, value FROM claude_ledger_meta").fetchall())
             instance = _named_budget_instance(meta, settings)
-            _check_budget_binding(meta, settings)
+            _check_budget_binding(connection, meta, settings)
             _check_named_pin(paths, settings, instance)
             ClaudeCallLedger._check_rows(connection, settings)
             if not _evaluation_admits(connection, settings, "reader", attempts):
                 raise StoreTransferWindowError("store_transfer_window_spent")
+    except ClaudeCeilingRaisePendingError as error:
+        # Decision 687: the profile declares the next raise; the operator has not applied it.
+        raise StoreTransferWindowError("store_transfer_window_raise_pending") from error
     except (OSError, ClaudeLedgerError, driver.Error, ValueError, TypeError, KeyError) as error:
         # A malformed stored row (a counter or metadata value that does not parse) is as
         # unreadable as a driver error: callers catch only the named window error.
         raise StoreTransferWindowError("store_transfer_window_unreadable") from error
+
+
+def raise_role_ceilings(
+    paths: ProjectPaths,
+    settings: ClaudeLedgerSettings,
+    *,
+    apply: bool,
+    clock: Callable[[], float] = time.time,
+) -> ClaudeCeilingRaiseResult:
+    """Append the profile's decision-687 raise to an existing named window, or dry-run it.
+
+    One ``BEGIN IMMEDIATE`` transaction (``mode=ro`` without ``apply``): the window identity,
+    path pin and rows are checked as on every open; the profile's record must be the chain head
+    (``unchanged``) or extend it (else ``ClaudeCeilingRaiseStaleError``), and every ceiling must
+    hold its head value and its spent calls. Only the raise table is written; meta, reservations
+    and call limits are never touched, and no ledger is ever created.
+    """
+
+    ceiling_raise = settings.role_ceiling_raise
+    declared = claude_ceiling_raise_sha256(settings)
+    if ceiling_raise is None or declared is None or type(apply) is not bool:
+        raise ClaudeLedgerError()
+    try:
+        path = paths.resolve(normalized_ledger_path(settings.path), approved_directories={"runs"})
+        if not path.is_file():
+            raise ClaudeLedgerError()
+        driver = SqliteDriver(settings.sqlite_policy())
+    except (OSError, ValueError, SqliteSetupError):
+        raise ClaudeLedgerError() from None
+    try:
+        with closing(
+            driver.connect(
+                f"{path.as_uri()}?mode={'rw' if apply else 'ro'}",
+                uri=True,
+                timeout=bounded_wait(milliseconds_to_seconds(settings.busy_timeout_ms)),
+                isolation_level=None,
+            )
+        ) as connection:
+            connection.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
+            try:
+                result = _raise_in_transaction(connection, paths, settings, declared, apply, clock)
+                connection.commit()
+            except BaseException:
+                connection.rollback()
+                raise
+    except ClaudeLedgerError:
+        raise
+    except (OSError, driver.Error, SqliteSetupError, ValueError, TypeError, KeyError):
+        # A malformed stored value (a row that does not parse) refuses like a driver error.
+        raise ClaudeLedgerError() from None
+    return result
+
+
+def _raise_in_transaction(
+    connection: SqliteConnection,
+    paths: ProjectPaths,
+    settings: ClaudeLedgerSettings,
+    declared: str,
+    apply: bool,
+    clock: Callable[[], float],
+) -> ClaudeCeilingRaiseResult:
+    ceiling_raise = settings.role_ceiling_raise
+    if ceiling_raise is None:
+        raise ClaudeLedgerError()
+    meta = dict(connection.execute("SELECT key, value FROM claude_ledger_meta").fetchall())
+    instance = _named_budget_instance(meta, settings)
+    _check_window_identity(meta, settings)
+    _check_named_pin(paths, settings, instance)
+    ClaudeCallLedger._check_rows(connection, settings)
+    head, head_ceilings = _ceiling_chain(connection, settings)
+    if head_ceilings is None:
+        raise ClaudeLedgerError()
+    ceilings = _finite_ceilings(claude_ledger_ceilings(settings), head_ceilings)
+    spent, by_role, _ = _window_spent(connection, settings)
+    purposes = {"role_limits": "evaluation", "named_escalation_role_limits": "escalation"}
+    used_roles = {
+        group: {role: by_role.get((purposes[group], role), 0) for role in roles}
+        for group, roles in ceilings.items()
+    }
+    used: dict[str, object] = {"total": spent, **used_roles}
+    if head == declared:
+        return ClaudeCeilingRaiseResult("unchanged", declared, dict(ceilings), used)
+    if ceiling_raise.previous_raise_sha256 != head:
+        raise ClaudeCeilingRaiseStaleError()
+    pairs = [(group, role) for group, roles in ceilings.items() for role in roles]
+    if (
+        not fits_within(spent, settings.max_successful_calls)
+        or any(ceilings[group][role] < head_ceilings[group][role] for group, role in pairs)
+        or any(ceilings[group][role] < used_roles[group][role] for group, role in pairs)
+        or any(
+            not fits_within(ceilings[group][role], settings.max_successful_calls)
+            for group, role in pairs
+        )
+        or not any(ceilings[group][role] > head_ceilings[group][role] for group, role in pairs)
+    ):
+        raise ClaudeLedgerError()
+    if not apply:
+        return ClaudeCeilingRaiseResult("would_apply", declared, dict(ceilings), used)
+    now = clock()
+    if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now):
+        raise ClaudeLedgerError()
+    connection.execute(f"""CREATE TABLE IF NOT EXISTS {_CEILING_RAISES} (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, raise_sha256 TEXT NOT NULL UNIQUE,
+        previous_sha256 TEXT, window_budget_sha256 TEXT NOT NULL,
+        authorizing_decision TEXT NOT NULL, ceilings_json TEXT NOT NULL,
+        used_json TEXT NOT NULL, raised_at REAL NOT NULL)""")
+    connection.execute(
+        f"INSERT INTO {_CEILING_RAISES} (raise_sha256, previous_sha256, window_budget_sha256, "
+        "authorizing_decision, ceilings_json, used_json, raised_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            declared,
+            head,
+            ceiling_raise.window_budget_sha256,
+            ceiling_raise.authorizing_decision,
+            json.dumps(ceilings, sort_keys=True, separators=(",", ":")),
+            json.dumps(used, sort_keys=True, separators=(",", ":")),
+            float(now),
+        ),
+    )
+    return ClaudeCeilingRaiseResult("applied", declared, dict(ceilings), used)
 
 
 def store_transfer_window_check(resolved: ResolvedRuntimeSettings) -> Callable[[], None] | None:

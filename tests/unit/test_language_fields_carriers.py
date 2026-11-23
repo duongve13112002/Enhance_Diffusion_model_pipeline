@@ -29,7 +29,7 @@ from tests.support.merged_vlm_double import MergedVlmDouble
 from tests.unit.merged_vlm_service_doubles import FAST, fast_planning, service_for, step_for
 from tests.unit.merged_vlm_service_doubles import TransportDouble as Transport
 from tests.unit.test_language_fields_runtime import plan as planner_plan
-from tests.unit.test_language_fields_runtime import reply
+from tests.unit.test_language_fields_runtime import reply, settings_with
 from tests.unit.test_requirement_planner import invocation
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -165,8 +165,6 @@ def test_merged_planning_limits_tie_the_bound_to_required() -> None:
 
 
 def test_merged_planning_limits_read_the_profile_value() -> None:
-    from tests.unit.test_language_fields_runtime import settings_with
-
     on = MergedPlanningLimits.from_settings(settings_with(mode="required", max_quote_characters=9))
     assert (on.language_fields, on.language_fields_max_quote_characters) == (True, 9)
     off = MergedPlanningLimits.from_settings(settings_with(mode="off"))

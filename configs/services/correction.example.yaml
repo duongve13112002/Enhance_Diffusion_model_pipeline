@@ -773,6 +773,8 @@ correction:
     max_identity_reference_images: 2
     judge_provider_id: local
     judge_max_calls_per_job: null  # gemini reference_judge calls per job; null = unlimited (window ledger still caps)
+    # allow reuses only a bound frozen bundle when negation scope is unproven.
+    frozen_reuse_unproven_negation: refuse
     negation_judgement:  # clause proof: ledger = planner item polarity, vlm = one VLM call
       mode: ledger
       timeout_seconds: null
@@ -866,7 +868,7 @@ merged_vlm:
   description_max_characters: 600
   max_reason_characters: 160
   reference_leak_min_span_bytes: 24
-  candidate_check: structured_only
+  candidate_check: structured_then_vlm
   # Cap on the whole edit rewrite check (two VLM calls) under structured_then_vlm; unmeasured, M5 sets it.
   edit_check_timeout_seconds: 15.0
   reply_excerpt_bytes: 512  # redacted reply excerpt kept with the code of a refused equivalence reply; 0 keeps the code only
