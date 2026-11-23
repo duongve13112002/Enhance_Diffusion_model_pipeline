@@ -39,6 +39,7 @@ from tests.unit.test_knowledge_index import (
     _store,
     _write,
 )
+from tests.unit.test_store_transfer_config import labelled_vast_window_payload
 
 
 def _generation(**kwargs):
@@ -243,25 +244,24 @@ def test_a_malformed_window_row_is_the_named_unreadable_error(failure, tmp_path,
     )
     from image_correction.config import RuntimeSettings
     from image_correction.paths import ProjectPaths
-    from tests.unit.test_store_transfer_config import vast_knowledge_payload
 
-    payload = vast_knowledge_payload()
-    payload["claude"]["ledger"].update(
-        path="runs/labelled-malformed.sqlite3", reader_window="labelled-malformed"
-    )
+    payload = labelled_vast_window_payload("labelled-malformed")
     paths = ProjectPaths(tmp_path)
     ledger = RuntimeSettings.model_validate(payload).claude.ledger
     ClaudeCallLedger(paths, ledger)  # creates the real ledger file
     require_store_transfer_window(paths, ledger, attempts=1)
 
-    def malformed(_connection):
-        raise failure("labelled malformed stored row")
+    parse_error = failure("labelled malformed stored row")
+
+    def malformed(_connection, _settings):
+        raise parse_error
 
     # Labelled double for the row parser: any parse error is the named window error.
     monkeypatch.setattr(ClaudeCallLedger, "_check_rows", staticmethod(malformed))
     with pytest.raises(StoreTransferWindowError) as refused:
         require_store_transfer_window(paths, ledger, attempts=1)
     assert refused.value.code == "store_transfer_window_unreadable"
+    assert refused.value.__cause__ is parse_error
 
 
 def test_the_committed_zero_credit_refuses_a_reader_call_and_names_the_window_figure():

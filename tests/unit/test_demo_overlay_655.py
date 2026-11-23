@@ -19,7 +19,8 @@ from image_correction.claude_settings import ClaudeLedgerSettings
 from image_correction.config import RuntimeSettings, references_without_store_reader
 from image_correction.vast_flow_profile import merge_overlay
 from tests.support.tracked_profiles import is_partial_overlay
-from tests.unit.test_claude_window_escalation import ESCALATION_LIMITS, SOURCE, legacy_budget_sha
+from tests.unit.claude_fixtures import legacy_budget_sha
+from tests.unit.test_claude_window_escalation import ESCALATION_LIMITS, SOURCE
 
 ROOT = Path(__file__).resolve().parents[2]
 OVERLAY = ROOT / "configs/overlays/demo-8gb-store-reader.yaml"
