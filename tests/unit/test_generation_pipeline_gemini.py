@@ -69,7 +69,6 @@ from image_correction.generation_prompt_budget import (
 from image_correction.generation_registry import GenerationCall
 from image_correction.generation_retrieval import retrieve_generation_references
 from image_correction.image_generation import GenerationError
-from image_correction.model_text_contract import StoreTransferSetupError
 from image_correction.prompt_enhancement import EnhancementResult
 from image_correction.references import RightsDecision
 from image_correction.requirement_runtime import configured_store_transfer_policy
@@ -564,28 +563,31 @@ def test_rr_rights_are_recovered_only_from_the_bundle_the_outcome_binds(harness_
 
 
 def test_the_committed_profile_refuses_the_labelled_reader_stamp(harness_for: Any) -> None:
-    # Decision 638 X01 reader fix: production derives the expected policy from the profile;
-    # the unchanged dev.yaml (reader off) yields none, so the stamped store is refused.
+    # Decision 658 integration: reader-off drops stamped entries during allocation.
     resolved = load_runtime_settings("configs/dev.yaml", Path(__file__).resolve().parents[2])
     expected = configured_store_transfer_policy(resolved, index=False)
     assert expected is None
     harness = harness_for(cloud_references="rights_checked", refs=granted_refs)
-    with pytest.raises(
-        StoreTransferSetupError,
-        match=r"^store_transfer_reader_policy_stale: explicit re-stamp required$",
-    ):
-        retrieve_generation_references(
-            _keyword_set(PAIR),
-            settings=harness.settings.retrieval,
-            client_factory=lambda: _client(harness.service),
-            job_id="job-r0",
-            now=NOW,
-            horizon=NOW,
-            generator_max_reference_images=4,
-            cloud_route=False,
-            cancelled=lambda: False,
-            transfer_reader_policy=expected,
-        )
+    result = retrieve_generation_references(
+        _keyword_set(PAIR),
+        settings=harness.settings.retrieval,
+        client_factory=lambda: _client(harness.service),
+        job_id="job-r0",
+        now=NOW,
+        horizon=NOW,
+        generator_max_reference_images=4,
+        cloud_route=False,
+        cancelled=lambda: False,
+        transfer_reader_policy=expected,
+    )
+    assert {item.record_id: item.outcome for item in result.bundle.allocations} == {
+        "cat-1": "dropped_unsafe_transfer_text",
+        "cat-2": "dropped_unsafe_transfer_text",
+        "hat-1": "dropped_unsafe_transfer_text",
+    }
+    assert result.bundle.references == ()
+    assert result.images == {}
+    assert "reference_transfer_unsafe" in result.bundle.cap_reasons
 
 
 def _canvas_permit(harness: Any, **ref_changes: Any) -> tuple[Any, Any, Any]:

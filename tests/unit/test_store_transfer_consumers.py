@@ -159,7 +159,8 @@ def test_unsafe_transfer_drop_reaches_the_s25_preflight_gate(project_tmp, allowe
 
     job, terminal = trimmed([], [(ASSET_B, "dropped_unsafe_transfer_text")])
     job_dir = make_tree(project_tmp, job, terminal)
-    verdict = run(job_dir, profile=AUTO_PROFILE, cfg=config(zero_reference_allowed_reasons=allowed))
+    judge = replace(AUTO_PROFILE, transfer_reader_mode="judge")
+    verdict = run(job_dir, profile=judge, cfg=config(zero_reference_allowed_reasons=allowed))
     assert ("references", "references_zero") in codes(verdict)
     assert verdict["checks"]["references"]["detail"]["zero_reason"] == "all_references_dropped"
 
