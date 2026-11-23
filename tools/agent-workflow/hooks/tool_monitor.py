@@ -176,15 +176,13 @@ def run(event: dict[str, Any], cfg: dict[str, Any], root: Path = gc.ROOT) -> lis
 
 def _crash(event: Any) -> None:
     try:
-        CRASH_LOG.parent.mkdir(parents=True, exist_ok=True)
-        with CRASH_LOG.open("a", encoding="utf-8") as fh:
-            record = {
-                "ts": dt.datetime.now().isoformat(timespec="seconds"),
-                "hook": "tool_monitor",
-                "tool": event.get("tool_name") if isinstance(event, dict) else None,
-                "traceback": traceback.format_exc()[-2000:],
-            }
-            fh.write(json.dumps(record) + "\n")
+        record = {
+            "ts": dt.datetime.now().isoformat(timespec="seconds"),
+            "hook": "tool_monitor",
+            "tool": event.get("tool_name") if isinstance(event, dict) else None,
+            "traceback": traceback.format_exc()[-2000:],
+        }
+        pg.append_diagnostic(CRASH_LOG, record)
     except OSError:
         pass
 

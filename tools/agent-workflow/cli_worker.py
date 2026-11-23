@@ -40,6 +40,10 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 # Native Windows exposes this builtin independently of mutable sys.platform/os.name strings.
 NATIVE_WINDOWS = hasattr(sys, "getwindowsversion")
+PLATFORM = sys.platform  # Receipt metadata, independent of native process dispatch.
+WINDOWS_PID_MAX = (1 << 32) - 1  # Win32 DWORD.
+POSIX_PID_MAX = (1 << 31) - 1  # Signed pid_t on supported POSIX hosts.
+PID_MAX = WINDOWS_PID_MAX if NATIVE_WINDOWS else POSIX_PID_MAX
 REGISTRY = ROOT / ".tmp" / "pm-state" / "cli-workers.json"
 LOCK = REGISTRY.with_suffix(".lock")
 JOBS = ROOT / ".tmp" / "cli-jobs"
@@ -56,12 +60,10 @@ def claude_projects() -> Path:
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # Registry critical sections last milliseconds: a lock file older than this belongs to a launcher that died.
-STALE_LOCK_SECONDS = 30
 # `os.replace` onto a registry that a reader holds open fails on Windows (no delete sharing); readers hold it for milliseconds.
 REPLACE_ATTEMPTS = 40
 REPLACE_WAIT_SECONDS = 0.05
 # Tail of a live log read by `status`: the last assistant event is far smaller than this.
-LOG_TAIL_BYTES = 262144
 # The normal subagent tool set (decision 233), minus orchestration, scheduling, cross-session and publishing tools.
 TOOLS = (
     "Bash,Edit,Glob,Grep,Monitor,NotebookEdit,PowerShell,Read,ReportFindings,Skill,TaskStop,ToolSearch,"
@@ -170,6 +172,14 @@ def sibling(name: str) -> Any:
         sys.modules[name] = module
         spec.loader.exec_module(module)
     return module
+
+
+def workflow_int(field: str) -> int:
+    config = sibling("memory_hooks_config")
+    try:
+        return int(config.load().int_(field))
+    except config.NotConfigured as exc:
+        raise SystemExit(f"cli_worker: {exc}") from None
 
 
 def venv_python() -> str:
@@ -507,18 +517,22 @@ def lint_gate(command: str, name: str, message: str, waive: str | None) -> None:
 def log_waiver(entry: dict[str, Any]) -> None:
     path = ROOT / ".tmp" / "pm-state" / "lint-waivers.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps({"time": now(), **entry}, ensure_ascii=False) + "\n")
+    data = (json.dumps({"time": now(), **entry}, ensure_ascii=False) + "\n").encode("utf-8")
+    sibling("shared_file").append_bytes(path, data)
 
 
-def pid_alive(pid: int) -> bool:
-    """Whether this PID exists. Windows uses a query handle, never a signal-zero console event."""
+def _valid_pid(pid: int, maximum: int = PID_MAX) -> bool:
+    return type(pid) is int and 0 < pid <= maximum
+
+
+def pid_alive(pid: int) -> bool | None:
+    """Return None if existence is uncertain. Windows uses a query handle."""
+    if not _valid_pid(pid):
+        return False
     if NATIVE_WINDOWS:
         import ctypes
         from ctypes import wintypes
 
-        if pid <= 0 or pid >= 2**32:
-            return False
         # A private WinDLL instance: declared types must not leak into the shared ctypes.windll.kernel32.
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -529,11 +543,11 @@ def pid_alive(pid: int) -> bool:
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
         handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
         if not handle:
-            return False
+            return False if ctypes.get_last_error() == WINDOWS_INVALID_PARAMETER else None
         try:
             code = wintypes.DWORD()
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return False
+                return None
         finally:
             kernel32.CloseHandle(handle)
         return code.value == STILL_ACTIVE
@@ -541,8 +555,10 @@ def pid_alive(pid: int) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    except OSError:
+    except PermissionError:
         return True  # exists but belongs to another user
+    except OSError:
+        return None
     return True
 
 
@@ -556,6 +572,7 @@ PROCESS_TIME_TOLERANCE_SECONDS = 2.0
 ALIVE, GONE, UNKNOWN, NO_PID = "alive", "gone", "unknown", "none"
 WINDOWS_EPOCH_OFFSET_100NS = 116_444_736_000_000_000  # 1601-01-01 to 1970-01-01 in FILETIME ticks
 STILL_ACTIVE = 259
+WINDOWS_INVALID_PARAMETER = 87  # OpenProcess reports an invalid PID.
 PROCESS_KEYS = ("launcher_pid", "launcher_created", "worker_pid", "worker_created")
 
 
@@ -585,8 +602,10 @@ def parse_stat_start(stat_text: str, btime: int, ticks_per_second: int) -> float
 
 
 def posix_process_start(pid: int, proc: Path = Path("/proc")) -> float | None:
+    if not _valid_pid(pid, POSIX_PID_MAX):
+        return None
     if not (proc / "stat").is_file():  # no procfs (macOS): existence is knowable, identity is not
-        if pid_alive(pid):
+        if pid_alive(pid) is not False:
             raise IdentityUnavailable("no /proc on this platform")
         return None
     try:
@@ -618,7 +637,7 @@ def proc_btime(proc: Path = Path("/proc")) -> int | None:
 
 def boot_time() -> float | None:
     """When the system booted (epoch seconds), None when this platform does not tell."""
-    if sys.platform == "win32":
+    if NATIVE_WINDOWS:
         import ctypes
 
         kernel32 = ctypes.WinDLL("kernel32")
@@ -628,11 +647,11 @@ def boot_time() -> float | None:
 
 
 def windows_process_start(pid: int) -> float | None:
+    if not _valid_pid(pid, WINDOWS_PID_MAX):
+        return None
     import ctypes
     from ctypes import wintypes
 
-    if pid >= 2**32:
-        return None
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.OpenProcess.restype = wintypes.HANDLE
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
@@ -642,7 +661,7 @@ def windows_process_start(pid: int) -> float | None:
     handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
         # Win32 wire code: invalid PID (87) proves absence; access/query failures do not.
-        if ctypes.get_last_error() == 87:
+        if ctypes.get_last_error() == WINDOWS_INVALID_PARAMETER:
             return None
         raise IdentityUnavailable("OpenProcess could not establish process identity")
     try:
@@ -668,7 +687,7 @@ def windows_process_start(pid: int) -> float | None:
 def process_start(pid: int) -> float | None:
     """Creation time (epoch seconds) of the RUNNING process with this PID; None when none runs. Raises
     IdentityUnavailable when it runs but its creation time cannot be read."""
-    return windows_process_start(pid) if sys.platform == "win32" else posix_process_start(pid)
+    return windows_process_start(pid) if NATIVE_WINDOWS else posix_process_start(pid)
 
 
 def own_start(pid: int) -> float | None:
@@ -748,9 +767,9 @@ def kill_tree(pid: int, created: float | None) -> bool:
     """Kill the process tree of a worker process this launcher started (by PID, never by name), but only while the
     process with that PID still has the creation time recorded for it. Anything else is not ours and is left alone.
     Returns whether a kill was issued. The check and the kill are not atomic; the window is microseconds."""
-    if created is None or process_state(pid, created) != ALIVE:
+    if not _valid_pid(pid) or created is None or process_state(pid, created) != ALIVE:
         return False
-    if sys.platform == "win32":
+    if NATIVE_WINDOWS:
         try:
             cfg = guard_config()
             policy = cfg["native_taskkill"]
@@ -768,7 +787,7 @@ def kill_tree(pid: int, created: float | None) -> bool:
         return bool(result.returncode == 0)
     else:
         with contextlib.suppress(OSError):
-            os.killpg(pid, signal.SIGKILL)
+            os.killpg(pid, signal.SIGKILL)  # type: ignore[attr-defined, unused-ignore]  # POSIX only
     return True
 
 
@@ -778,10 +797,12 @@ def stop_worker(proc: subprocess.Popen[Any], created: float | None) -> None:
     if owned_stop is not None:
         owned_stop()
         return
-    if sys.platform == "win32":
+    if NATIVE_WINDOWS:
         raise sibling("owned_process_tree").TreeError(
             "Windows tree stop requires ownership established before process execution"
         )
+    if not _valid_pid(proc.pid):
+        raise ValueError("invalid worker PID")
     if not kill_tree(proc.pid, created) and proc.poll() is None:
         proc.kill()
 
@@ -888,8 +909,9 @@ class RegistryLock:
 
     @staticmethod
     def break_stale() -> None:
-        """Remove the lock of a dead owner or an ownerless lock older than STALE_LOCK_SECONDS. The file is moved aside
+        """Remove the lock of a dead owner or an ownerless lock past its configured grace. The file is moved aside
         first and compared with what was judged, so a lock another process created in between is put back."""
+        grace = workflow_int("worker_ownerless_lock_grace_seconds")
         seen = lock_identity()
         if seen is None:
             return
@@ -897,7 +919,7 @@ class RegistryLock:
         if pid is not None:
             if lock_owner_holds(pid, token, mtime_ns):
                 return
-        elif time.time() - mtime_ns / 1e9 <= STALE_LOCK_SECONDS:
+        elif time.time() - mtime_ns / 1e9 <= grace:
             return
         graveyard = LOCK.with_name(f"{LOCK.name}.stale-{os.getpid()}")
         try:
@@ -1264,7 +1286,7 @@ def as_pid(value: object) -> int | None:
         pid = int(value)
     except ValueError:
         return None
-    return pid if pid > 0 else None
+    return pid if _valid_pid(pid) else None
 
 
 def is_link(path: Path) -> bool:
@@ -1484,7 +1506,7 @@ def tree_evidence(name: str, entry: dict[str, Any]) -> tuple[Any, Any, Path, dic
         not isinstance(body, dict)
         or body.get("schema") != TREE_RECEIPT_SCHEMA
         # Process-state probes above are host-local: a receipt from another platform binds nothing here.
-        or body.get("platform") != sys.platform
+        or body.get("platform") != PLATFORM
         or body.get("worker") != entry.get("session_id")
         or body.get("host_pid") != launcher_pid
         or body.get("pid") != worker_pid
@@ -1561,7 +1583,7 @@ def recover_tree(name: str, worktree_only: bool = False) -> int:
         }
         if target is not None:
             entry["tree_recovered"].update(
-                session=entry.get("session_id"), platform=sys.platform, lease=str(target)
+                session=entry.get("session_id"), platform=PLATFORM, lease=str(target)
             )
             # The lease stays until phase B proves the ACL check and the scratch cleanup.
             entry["worktree_quarantined"] = True
@@ -1629,7 +1651,7 @@ def release_worktree(name: str) -> int:
         launcher = recovered.get("launcher")
         owner = launcher[0] if isinstance(launcher, list) and launcher else None
         if (
-            recovered.get("platform") != sys.platform
+            recovered.get("platform") != PLATFORM
             or recovered.get("session") != entry.get("session_id")
             or as_pid(owner) is None
         ):
@@ -1701,24 +1723,23 @@ def live_log(log: Path) -> dict[str, Any]:
     """Size, idle time and current context of a running worker, read from the log file itself.
 
     Directory listings of a file another process is writing show size 0 and a stale time on Windows; an open handle
-    (`fstat`, `seek`) is exact. Reads a bounded tail only.
+    (`fstat`, `seek`) is exact. Reads backwards until the latest valid usage or the start.
     """
+    chunk_bytes = workflow_int("worker_log_read_chunk_bytes")
+    reverse_lines = sibling("workflow_log").reverse_lf_lines
+    tokens = None
     try:
         with log.open("rb") as fh:
-            size = fh.seek(0, 2)
+            size = fh.seek(0, os.SEEK_END)
             mtime = os.fstat(fh.fileno()).st_mtime
-            fh.seek(max(0, size - LOG_TAIL_BYTES))
-            tail = fh.read().decode("utf-8", errors="replace")
+            for line in reverse_lines(fh, size, chunk_bytes):
+                event = next(stream_events(line.decode("utf-8", errors="replace")), None)
+                usage = assistant_usage(event) if event is not None else None
+                tokens = context_of(usage) if usage is not None else None
+                if tokens is not None:
+                    break
     except OSError:
         return {}
-    tokens = None
-    # The first line of the tail may be cut: it fails to parse and is skipped.
-    for event in reversed(list(stream_events(tail))):
-        usage = assistant_usage(event)
-        context = context_of(usage) if usage is not None else None
-        if context is not None:
-            tokens = context
-            break
     return {
         "log": log.name,
         "log_bytes": size,
@@ -1836,7 +1857,7 @@ def launch_turn(
         if cmd[: len(worker["codex"]["command"])] != worker["codex"]["command"]:
             raise ValueError("host command differs from qualified executable")
         sibling("codex_backend").executable_identity(worker["codex"])
-    if sys.platform == "win32":
+    if NATIVE_WINDOWS:
         return launch_windows_process(
             name,
             worker,
@@ -1865,7 +1886,7 @@ def launch_turn(
                 stdout=out,
                 stderr=errors,
                 stdin=stdin,
-                start_new_session=os.name != "nt",
+                start_new_session=True,
             )
             created = None
             worker["_owned_process_exit"] = False
@@ -2630,19 +2651,20 @@ def notify(name: str, message: str) -> int:
             )
         INBOX.mkdir(parents=True, exist_ok=True)
         target = INBOX / f"{re.sub(r'[^A-Za-z0-9_-]', '_', str(w['session_id']))[:80]}.md"
-        try:
-            earlier = target.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            earlier = ""
-        tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
-        tmp.write_text(
-            f"{earlier.rstrip()}\n\n---\n\n{message.strip()}\n"
-            if earlier.strip()
-            else f"{message.strip()}\n",
-            encoding="utf-8",
-        )
-        # Atomic: the hook claims the file by rename, so it never reads a half-written message.
-        os.replace(tmp, target)
+        shared = sibling("shared_file")
+        # Publishers take the registry first. The hook takes only the mailbox mutex.
+        with shared.locked(target):
+            try:
+                with os.fdopen(shared.open_file(target, os.O_RDONLY), encoding="utf-8") as handle:
+                    earlier = handle.read()
+            except FileNotFoundError:
+                earlier = ""
+            text = (
+                f"{earlier.rstrip()}\n\n---\n\n{message.strip()}\n"
+                if earlier.strip()
+                else f"{message.strip()}\n"
+            )
+            shared.replace_bytes_locked(target, text.encode("utf-8"))
     print(f"queued for {name}; delivered at its next tool call: {target}")
     return 0
 

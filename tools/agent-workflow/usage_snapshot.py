@@ -29,8 +29,6 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-# Protocol-bound maximum tail bytes decoded from one session file; candidate count lives in usage config.
-TAIL_BYTES = 1_048_576
 WEEKLY_MINUTES = 10080
 
 
@@ -108,23 +106,32 @@ def windows_of(limits: Mapping[str, Any], now: float, fresh: bool = True) -> lis
     return found
 
 
-def last_token_row(path: Path) -> dict[str, Any] | None:
-    """The last `token_count` row of a session file (bounded tail), with its time."""
+def usage_read_chunk_bytes() -> int:
+    return int(sibling("memory_hooks_config").load().int_("codex_usage_read_chunk_bytes"))
+
+
+def last_token_row(path: Path, chunk_bytes: int | None = None) -> dict[str, Any] | None:
+    """The last `token_count` row of a session file, with its time."""
+    if chunk_bytes is None:
+        chunk_bytes = usage_read_chunk_bytes()
+    reverse_lines = sibling("workflow_log").reverse_lf_lines
     try:
         with path.open("rb") as handle:
-            size = handle.seek(0, 2)
-            handle.seek(max(0, size - TAIL_BYTES))
-            tail = handle.read().decode("utf-8", errors="replace")
+            size = handle.seek(0, os.SEEK_END)
+            for line in reverse_lines(handle, size, chunk_bytes):
+                try:
+                    row = json.loads(line.decode("utf-8", errors="replace"))
+                except (ValueError, RecursionError):
+                    continue
+                payload = row.get("payload") if isinstance(row, dict) else None
+                if isinstance(payload, dict) and payload.get("type") == "token_count":
+                    return {
+                        "payload": payload,
+                        "time": parse_time(row.get("timestamp")),
+                        "file": path,
+                    }
     except OSError:
         return None
-    for line in reversed(tail.split("\n")):
-        try:
-            row = json.loads(line)
-        except (ValueError, RecursionError):
-            continue
-        payload = row.get("payload") if isinstance(row, dict) else None
-        if isinstance(payload, dict) and payload.get("type") == "token_count":
-            return {"payload": payload, "time": parse_time(row.get("timestamp")), "file": path}
     return None
 
 
@@ -152,12 +159,13 @@ def codex_snapshot(
     token row, so the first file with a row is not necessarily the newest observation. Restored or coarse mtimes
     can precede row timestamps: every bounded candidate is compared. A row without a timestamp uses file mtime."""
     sibling("codex_backend")._positive_int("usage", "session_file_limit", session_file_limit)
+    chunk_bytes = usage_read_chunk_bytes()
     sessions = home / "sessions"
     if not sessions.is_dir():
         return unknown("no sessions directory", source=str(sessions))
     best: tuple[float, str, dict[str, Any]] | None = None
     for modified, path in newest_sessions(sessions, session_file_limit):
-        row = last_token_row(path)
+        row = last_token_row(path, chunk_bytes)
         if row is None:
             continue
         seen, basis = row["time"], "row timestamp"
@@ -301,8 +309,8 @@ def cache_warning(
 
 def append_ledger(path: Path, row: Mapping[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+    data = (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8")
+    sibling("shared_file").append_bytes(path, data)
 
 
 def main() -> int:

@@ -2280,18 +2280,35 @@ def _rerank_restored(
 
 
 class PromptAwareReranker(FakeReranker):
-    """Ascending scores for the original prompt, descending for a marked (restored) one."""
+    """Restored text gets descending scores, including text shared with an original."""
+
+    def __init__(self, originals: set[str], restorations: set[str]) -> None:
+        super().__init__()
+        self.queries = originals | restorations
+        self.restorations = restorations
 
     async def score(
         self, query: str, documents: Sequence[str], *, instruction: str | None = None
     ) -> RerankBackendResult:
         if instruction is not None:
             return await super().score(query, documents, instruction=instruction)
+        assert query in self.queries, query
         self.calls.append((query, tuple(documents)))
         count = len(documents)
-        marked = any(ord(character) > 127 for character in query)
-        values = [(count - index if marked else index + 1) / (count + 1) for index in range(count)]
+        order = reversed(range(1, count + 1)) if query in self.restorations else range(1, count + 1)
+        values = (rank / (count + 1) for rank in order)
         return RerankBackendResult(tuple(values), (1,) * count, (False,) * count)
+
+
+@pytest.mark.asyncio
+async def test_reranker_fixture_score_order_uses_identity_across_character_sets() -> None:
+    original, restored, shared = "phở bò", "other complete text", "shared text"
+    backend = PromptAwareReranker({original, shared}, {restored, shared})
+    assert (await backend.score(original, ("a", "b"))).scores == (1 / 3, 2 / 3)
+    assert (await backend.score(restored, ("a", "b"))).scores == (2 / 3, 1 / 3)
+    assert (await backend.score(shared, ("a", "b"))).scores == (2 / 3, 1 / 3)
+    with pytest.raises(AssertionError, match="unknown"):
+        await backend.score("unknown", ("a", "b"))
 
 
 def test_rerank_pool_appends_whole_and_restored_candidates_and_scores_the_restored_prompt(
@@ -2307,10 +2324,18 @@ def test_rerank_pool_appends_whole_and_restored_candidates_and_scores_the_restor
         "restored_prompt_scoring": "max_of_original_and_restored",
     }
     _rerank_profile(space, pool_report, **changes)
-    backend = PromptAwareReranker()
+    originals = {
+        row["text"]
+        for path in space["queries"].glob("*.jsonl")
+        for row in map(json.loads, path.read_text("utf-8").splitlines())
+    }
+    _, restorations = _restorations(space, "rs1")
+    restored_texts = {
+        row["restored_text"] for row in restorations.values() if row["restored_text"] is not None
+    }
+    backend = PromptAwareReranker(originals, restored_texts)
     report, rows = _rerank_restored(space, "x1", backend)
     fused = {q: row for (q, stage), row in _window_rows(space, "w1").items() if stage == "fused"}
-    _, restorations = _restorations(space, "rs1")
     added_any = dict.fromkeys(rerank_pool.ADDED_ORIGINS, 0)
     for query_id, row in rows.items():
         source = fused[query_id]
@@ -2352,14 +2377,9 @@ def test_rerank_pool_appends_whole_and_restored_candidates_and_scores_the_restor
     assert report["inputs"]["restorations_run_id"] == "rs1"
     # original_only: the restored prompt is never scored, the restored windows still add.
     _rerank_profile(space, pool_report, **{**changes, "restored_prompt_scoring": "original_only"})
-    plain_backend = PromptAwareReranker()
+    plain_backend = PromptAwareReranker(originals, restored_texts)
     report2, rows2 = _rerank_restored(space, "x2", plain_backend)
     assert not any(row["restored_scored"] for row in rows2.values())
-    originals = {
-        row["text"]
-        for path in space["queries"].glob("*.jsonl")
-        for row in map(json.loads, path.read_text("utf-8").splitlines())
-    }
     assert {query for query, _ in plain_backend.calls} <= originals
     assert report2["run"]["queries_scored_on_restored_prompt"] == 0
     assert [row["restored_only"] for row in rows2.values()] == [
@@ -2370,7 +2390,7 @@ def test_rerank_pool_appends_whole_and_restored_candidates_and_scores_the_restor
     # The restored group alone.
     alone = {**changes, "whole_prompt_pool_size": 0}
     _rerank_profile(space, pool_report, **alone)
-    _, rows3 = _rerank_restored(space, "x3", PromptAwareReranker())
+    _, rows3 = _rerank_restored(space, "x3", PromptAwareReranker(originals, restored_texts))
     for query_id, row in rows3.items():
         plain = [item["concept_id"] for item in fused[query_id]["top"][:3]]
         restored_top = [item["concept_id"] for item in fused[query_id]["restored_top"][:3]]

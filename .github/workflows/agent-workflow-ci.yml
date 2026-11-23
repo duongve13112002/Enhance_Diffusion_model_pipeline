@@ -64,7 +64,7 @@ jobs:
         run: |
           $env:TEMP = (Resolve-Path .tmp).Path
           $env:TMP = $env:TEMP
-          $tests = "test_tool_guard", "test_tool_monitor", "test_guard_config", "test_guard_settings", "test_eol_check", "test_worker_progress", "test_process_guard", "test_process_guard_consumers" | ForEach-Object { "tools/agent-workflow/tests/$_.py" }
+          $tests = "test_tool_guard", "test_tool_monitor", "test_guard_config", "test_guard_settings", "test_eol_check", "test_worker_progress", "test_process_guard", "test_process_guard_consumers", "test_chunk3_workflow_settings", "test_shared_file" | ForEach-Object { "tools/agent-workflow/tests/$_.py" }
           .venv/bin/python -m pytest -q -rfE --tb=short -n 2 -p no:cacheprovider @tests
           exit $LASTEXITCODE
       - name: Check line endings

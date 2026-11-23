@@ -26,6 +26,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import shared_file as shared
+
 ROOT = Path(__file__).resolve().parents[2]
 STATE = Path(os.environ.get("AGENT_WORKFLOW_STATE_DIR") or ROOT / ".tmp" / "pm-state")
 CONFIG_MODULE = Path(__file__).resolve().parent / "memory_hooks_config.py"
@@ -111,14 +114,25 @@ def snapshot(rows: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return out
 
 
-def append_events(inbox: Path, lines: list[str], limit: int) -> int:
+def append_events(
+    inbox: Path, lines: list[str], limit: int, *, timing: shared.LockTiming | None = None
+) -> int:
     """Append `lines` to the PM events file within `limit` characters; returns the number of dropped lines."""
     inbox.mkdir(parents=True, exist_ok=True)
     target = inbox / PM_EVENTS_NAME
-    try:
-        size = target.stat().st_size
-    except OSError:
-        size = 0
+    with shared.locked(target, timing=timing):
+        try:
+            with os.fdopen(shared.open_file(target, os.O_RDONLY), "rb") as handle:
+                earlier = handle.read()
+        except FileNotFoundError:
+            earlier = b""
+        kept, dropped = fit_events(lines, limit, len(earlier))
+        if kept:
+            shared.replace_bytes_locked(target, earlier + ("\n".join(kept) + "\n").encode("utf-8"))
+        return dropped
+
+
+def fit_events(lines: list[str], limit: int, size: int) -> tuple[list[str], int]:
     kept = list(lines)
     while kept and size + sum(len(line) + 1 for line in kept) > limit:
         kept.pop(0)
@@ -129,11 +143,7 @@ def append_events(inbox: Path, lines: list[str], limit: int) -> int:
             kept.pop(0)
         if size + len(note) + 1 + sum(len(line) + 1 for line in kept) <= limit:
             kept.insert(0, note)
-    if kept:
-        # One append call: the hook claims the file by rename, so it sees whole lines or nothing.
-        with target.open("a", encoding="utf-8", newline="\n") as handle:
-            handle.write("\n".join(kept) + "\n")
-    return dropped
+    return kept, dropped
 
 
 def write_json(path: Path, data: object) -> None:
@@ -148,7 +158,9 @@ def write_json(path: Path, data: object) -> None:
 
 def poll(args: argparse.Namespace) -> int:
     try:
-        limit = load_settings(args.config).int_("inbox_max_chars")
+        settings = load_settings(args.config)
+        limit = settings.int_("inbox_max_chars")
+        timing = shared.lock_timing(settings)
     except Exception as exc:  # NotConfigured (class identity differs for a path-loaded module)
         print(f"supervisor_events: {exc}", file=sys.stderr)
         return 2
@@ -161,7 +173,11 @@ def poll(args: argparse.Namespace) -> int:
     lines: list[str] = []
     if isinstance(seen, dict):
         lines = event_lines(seen, rows, datetime.now().astimezone().strftime("%H:%M"))
-    dropped = append_events(args.inbox_dir, lines, limit) if lines else 0
+    try:
+        dropped = append_events(args.inbox_dir, lines, limit, timing=timing) if lines else 0
+    except OSError as exc:
+        print(f"supervisor_events: {exc}", file=sys.stderr)
+        return 2
     write_json(args.state_file, {"seen": snapshot(rows)})
     if dropped:
         print(f"supervisor_events: {dropped} event(s) dropped, inbox full", file=sys.stderr)

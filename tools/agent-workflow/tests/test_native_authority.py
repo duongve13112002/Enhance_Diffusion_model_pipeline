@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import ctypes
+import importlib
 import json
 import os
 import sys
 from pathlib import Path
+from shutil import copyfile
 from types import SimpleNamespace
 from unittest import mock
 
 import pytest
+from conftest import copied_hook_import_scope
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -136,6 +139,53 @@ def test_shared_git_authority_overrides_reach_runner_and_absence_refuses(
     assert len(calls) == 1
 
 
+def test_copied_codex_hook_imports_leave_native_authority_bound_to_host(
+    authority_world, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import codex_guard
+    import shell_targets
+
+    hook = Path(shell_targets.__file__)
+    copied_hooks = tmp_path / "copied" / "tools" / "agent-workflow" / "hooks"
+    copied_hooks.mkdir(parents=True)
+    copyfile(hook, copied_hooks / hook.name)
+    monkeypatch.delitem(sys.modules, "shell_targets")
+    original_path = sys.path.copy()
+
+    with copied_hook_import_scope(tmp_path), monkeypatch.context() as redirect:
+        redirect.setattr(codex_guard, "__file__", str(copied_hooks / "codex_guard.py"))
+        with pytest.raises(FileNotFoundError):
+            codex_guard.load_policy(SimpleNamespace(policy=str(tmp_path / "missing.json")))
+        copied = importlib.import_module("shell_targets")
+        assert Path(copied.__file__).parent == copied_hooks
+        with pytest.raises(ValueError, match="native authority imported from an untrusted source"):
+            copied.native_authority()
+
+    assert sys.path == original_path
+    assert "shell_targets" not in sys.modules
+    host = importlib.import_module("shell_targets")
+    assert Path(host.__file__) == hook
+    assert host.native_authority() is native
+    calls = []
+
+    def runner(argv, **options):
+        calls.append((argv, options["timeout"]))
+        return SimpleNamespace(returncode=0, stdout=b"")
+
+    monkeypatch.setattr(native, "controlled_run", runner)
+    w = authority_world
+    policy = host.PathPolicy(
+        w.root,
+        [".tmp"],
+        19,
+        str(w.executable),
+        STATE,
+        {"trusted_extra_principals": [], "worker_principals": []},
+    )
+    assert policy._git(w.root, "status") == (0, b"")
+    assert calls == [([str(w.executable), "-C", str(w.root), "status"], 19)]
+
+
 def test_project_or_worktree_executable_never_becomes_authority(authority_world):
     w = authority_world
     candidate = w.root / "worktree-copy.exe"
@@ -188,7 +238,7 @@ def test_identity_change_after_pinning_refuses(authority_world):
 
 
 def test_posix_authority_requires_root_owner_and_readonly_to_other_users(tmp_path, monkeypatch):
-    monkeypatch.setattr(native.sys, "platform", "linux")
+    monkeypatch.setattr(native, "NATIVE_WINDOWS", False)
     monkeypatch.setattr(native.os, "getuid", lambda: 19, raising=False)
     for owner, mode in [(17, 0o755), (0, 0o775), (0, 0o757)]:
         monkeypatch.setattr(
@@ -234,7 +284,7 @@ def test_windows_security_reader_frees_only_owned_buffers_and_loads_system_dlls(
     monkeypatch, failure
 ):
     """Win32 ABI/lifecycle double; no registry, ACL or kernel API is called."""
-    monkeypatch.setattr(native.sys, "platform", "win32")
+    monkeypatch.setattr(native, "NATIVE_WINDOWS", True)
     value = ctypes.create_unicode_buffer("O:SYD:(A;;FRFX;;;BU)")
     freed, loaded = [], []
 
@@ -454,12 +504,11 @@ def test_multi_link_identity_change_after_pinning_is_refused(windows_world):
         resolve_fixture(w, w.taskkill)
 
 
-@pytest.mark.parametrize("platform", ["linux", "darwin"])
-def test_multi_link_is_refused_off_windows_even_inside_a_root(tmp_path, monkeypatch, platform):
+def test_multi_link_is_refused_off_windows_even_inside_a_root(tmp_path, monkeypatch):
     target = tmp_path / "tool"
     target.write_bytes(b"inert")
     monkeypatch.setattr(native, "windows_roots", lambda: (tmp_path,))
-    monkeypatch.setattr(native.sys, "platform", platform)
+    monkeypatch.setattr(native, "NATIVE_WINDOWS", False)
     assert native._link_count_ok(target, 1)
     assert not native._link_count_ok(target, 2)
     assert not native._link_count_ok(target, 4)
@@ -486,7 +535,7 @@ def test_property_link_count_is_admitted_only_when_one_or_a_windows_installation
 ):
     root, other = link_files
     with (
-        mock.patch.object(native.sys, "platform", platform),
+        mock.patch.object(native, "NATIVE_WINDOWS", platform == "win32"),
         mock.patch.object(native, "windows_roots", lambda: (root,)),
     ):
         admitted = native._link_count_ok((root if inside else other) / "tool", links)

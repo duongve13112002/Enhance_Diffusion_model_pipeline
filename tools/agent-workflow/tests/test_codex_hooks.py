@@ -22,7 +22,7 @@ from test_cli_worker_codex import THREAD_A, TOOLS, World, cb, cw, worker_dict
 
 
 @pytest.fixture
-def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+def world(tmp_path: Path, copied_hook_imports: None, monkeypatch: pytest.MonkeyPatch) -> World:
     return World(tmp_path, monkeypatch)
 
 

@@ -13,7 +13,7 @@ A broken rule fails the handoff.
 7. **Leave nothing running:** stop every process you started, only by recorded PID (never name/command line).
 8. **Clean up** scratch before handoff (keep small cited reports); never recurse through links/junctions.
 9. **Configuration:** CLAUDE.md section 5 and the template's audit.
-10. **Test slots (dec. 197):** run every pytest, mutant or probe through the limiter (absolute paths): `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B D:/Project_github/Enhance_Diffusion_model_pipeline/tools/agent-workflow/test_slot.py -- <interpreter> -m pytest ...`. It allows 4 test commands at once (`.tmp/pm-state/test-slots/max`, else 2); never bypass.
+10. **Test slots (dec. 197):** run every pytest, mutant or probe through the limiter (absolute paths): `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B D:/Project_github/Enhance_Diffusion_model_pipeline/tools/agent-workflow/test_slot.py -- <interpreter> -m pytest ...`. It allows 2 test commands at once (`.tmp/pm-state/test-slots/max`, else 1); never bypass.
 11. **Economy (dec. 244):** final reply about 10 short lines (details in task file; reviewers: full findings index, dec. 353); small tool output (`pytest -q`, grep/tail).
 12a. **GPU for models (dec. 383):** allowed model work uses the GPU via the profile's device setting, chunked with cool-down; busy: wait or report, never fall back to CPU.
 13. **Hooks:** obey `[ctx-nudge]`, `[loop-warning]`.

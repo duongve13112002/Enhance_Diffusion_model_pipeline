@@ -1,4 +1,4 @@
-"""Validated loader for `memory_hooks.json`, the settings of the session-memory hooks (decision 353).
+"""Validated loader for `memory_hooks.json`, the agent-workflow settings (decision 353).
 
 Every field is required; there is no source default. A missing or invalid field does not fail the whole file: `get()`
 raises `NotConfigured` for that field only, so a consumer switches off the block that needs it and prints
@@ -101,6 +101,20 @@ SPEC: dict[str, Callable[[object], object]] = {
     "recall_chunk_chars": _int(1),
     "recall_limit": _int(1),
     "recall_excerpt_chars": _int(1),
+    "cache_miss_min_shrink_tokens": _int(0),
+    "worker_log_read_chunk_bytes": _int(1),
+    "worker_ownerless_lock_grace_seconds": _int(1),
+    "ctx_nudge_read_chunk_bytes": _int(1),
+    "precompact_replace_attempts": _int(1),
+    "session_context_min_cut_keep_chars": _int(1),
+    "session_context_notice_reserve_chars": _int(1),
+    "purge_archive_max_report_bytes": _int(1),
+    "test_slot_max_count": _int(1),
+    "test_slot_missing_max_count": _int(1),
+    "test_slot_ownerless_lock_grace_seconds": _int(1),
+    "shared_file_lock_timeout_seconds": _int(1),
+    "shared_file_lock_retry_milliseconds": _int(1),
+    "codex_usage_read_chunk_bytes": _int(1),
 }
 
 
@@ -156,7 +170,8 @@ class Settings:
         return text[: HOOK_CONTEXT_MAX_CHARS - len(marker)] + marker
 
 
-def load(path: Path = CONFIG_PATH) -> Settings:
+def load(path: Path | None = None) -> Settings:
+    path = CONFIG_PATH if path is None else path
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
@@ -179,4 +194,19 @@ def load(path: Path = CONFIG_PATH) -> Settings:
     if isinstance(inbox, int) and isinstance(events, int) and inbox > events:
         values.pop("inbox_max_chars")
         problems["inbox_max_chars"] = "must not exceed pm_events_max_chars"
+    slot_max = values.get("test_slot_max_count")
+    missing_count = values.get("test_slot_missing_max_count")
+    if isinstance(slot_max, int) and isinstance(missing_count, int) and missing_count > slot_max:
+        values.pop("test_slot_missing_max_count")
+        problems["test_slot_missing_max_count"] = "must not exceed test_slot_max_count"
+    total = values.get("total_inject_chars")
+    reserve = values.get("session_context_notice_reserve_chars")
+    keep = values.get("session_context_min_cut_keep_chars")
+    if isinstance(total, int) and isinstance(reserve, int):
+        if reserve >= total:
+            values.pop("session_context_notice_reserve_chars")
+            problems["session_context_notice_reserve_chars"] = "must be below total_inject_chars"
+        elif isinstance(keep, int) and keep > total - reserve:
+            values.pop("session_context_min_cut_keep_chars")
+            problems["session_context_min_cut_keep_chars"] = "must fit in the unreserved context"
     return Settings(values, problems, unknown, None)

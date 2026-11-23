@@ -17,7 +17,21 @@ import unicodedata
 import uuid
 from collections.abc import Iterator, Mapping
 from pathlib import Path
+from types import ModuleType
 from typing import Any
+
+
+def shared_file_module() -> ModuleType:
+    source = Path(__file__).resolve().with_name("shared_file.py")
+    spec = importlib.util.spec_from_file_location("codex_shared_file", source)
+    if spec is None or spec.loader is None:
+        raise ValueError("missing host shared-file implementation")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+shared_file = shared_file_module()
 
 
 def native_module() -> Any:
@@ -86,6 +100,9 @@ TRUST_FILES = (
     "native_authority.py",
     "owned_process_tree.py",
     "codex_hooks.py",
+    "shared_file.py",
+    "memory_hooks_config.py",
+    "memory_hooks.json",
     "guard_config.json",
     "hooks/codex_guard.py",
     "hooks/tool_guard.py",
@@ -360,18 +377,32 @@ def prepare(worker: Mapping[str, Any]) -> Path:
     return policy
 
 
-# The version check lives in codex_backend.binary_gate (decision 647): native identity, owned runner, codex_version.
+def append_receipt(
+    receipt: Path, record: Mapping[str, Any], *, deadline: float | None = None
+) -> None:
+    no_links(receipt)
+    data = (json.dumps(record) + "\n").encode("utf-8")
+    shared_file.append_bytes(receipt, data, deadline=deadline)
+
+
 def receipt_records(receipt: Path, thread: str | None) -> Iterator[dict[str, Any]]:
     """Read launch-bound receipts without performing image custody."""
     no_links(receipt)
+    with shared_file.locked(receipt):
+        yield from _receipt_records(receipt, thread)
+
+
+def _receipt_records(receipt: Path, thread: str | None) -> Iterator[dict[str, Any]]:
     try:
-        stream = receipt.open(encoding="utf-8-sig")
+        fd = shared_file.open_file(receipt, os.O_RDONLY)
     except FileNotFoundError:
         raise ValueError("no hook receipt: the host hooks did not run in this turn") from None
-    with stream:
-        for line in stream:
+    with os.fdopen(fd, "rb") as stream:
+        for index, line in enumerate(stream):
             try:
-                item = json.loads(line)
+                if not line.endswith(b"\n"):
+                    raise ValueError("unterminated record")
+                item = json.loads(line.decode("utf-8-sig" if index == 0 else "utf-8"))
             except ValueError:
                 raise ValueError("invalid host hook receipt") from None
             if not isinstance(item, dict) or "agent_id" in item or "agent_type" in item:

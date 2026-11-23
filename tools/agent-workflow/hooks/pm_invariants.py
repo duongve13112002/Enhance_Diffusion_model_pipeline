@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any, NamedTuple, NoReturn
 
 HERE = Path(__file__).resolve().parent
+NATIVE_WINDOWS = hasattr(sys, "getwindowsversion")
 DEFAULT_CONFIG = HERE / "pm_invariants_config.json"
 SCHEMA_VERSION = (
     2  # protocol-bound: the layout this module reads (2: supervisor_heartbeat_file added)
@@ -246,7 +247,7 @@ def names_project(line: str, identity: Identity) -> bool:
 
 
 def _run_lines(argv: list[str], timeout: int) -> list[str] | None:
-    flags = WINDOWS_NO_WINDOW if sys.platform == "win32" else 0
+    flags = WINDOWS_NO_WINDOW if NATIVE_WINDOWS else 0
     try:
         proc = subprocess.run(
             argv, capture_output=True, timeout=timeout, check=False, creationflags=flags
@@ -261,7 +262,7 @@ def _run_lines(argv: list[str], timeout: int) -> list[str] | None:
 def process_command_lines(timeout: int) -> list[str] | None:
     """Command line of every running process, or None when the platform gives no list. Windows: CIM through
     PowerShell (`wmic` is gone from current Windows); Linux: /proc; others: `ps`."""
-    if sys.platform == "win32":
+    if NATIVE_WINDOWS:
         shell = shutil.which("powershell") or shutil.which("pwsh")
         if not shell:
             return None

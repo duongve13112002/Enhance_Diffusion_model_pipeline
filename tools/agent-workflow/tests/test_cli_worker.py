@@ -7,8 +7,12 @@ import json
 import os
 import subprocess
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Any, cast
 
 import pytest
+
+WorkerEntry = dict[str, Any]
+RegistryFixture = tuple[Path, list[WorkerEntry]]
 
 SCRIPT = Path(__file__).resolve().parents[1] / "cli_worker.py"
 spec = importlib.util.spec_from_file_location("cli_worker", SCRIPT)
@@ -186,12 +190,17 @@ def test_nudge_hook_receives_the_window(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 @pytest.fixture
-def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, list[dict]]:
+def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> RegistryFixture:
     monkeypatch.setattr(cw, "REGISTRY", tmp_path / "cli-workers.json")
     monkeypatch.setattr(cw, "LOCK", tmp_path / "cli-workers.lock")
     monkeypatch.setattr(cw, "venv_python", lambda: "py")
-    turns: list[dict] = []
-    monkeypatch.setattr(cw, "run_turn", lambda name, worker, *a, **k: turns.append(worker) or 0)
+    turns: list[WorkerEntry] = []
+
+    def run_turn(_name: str, worker: WorkerEntry, *_args: Any, **_kwargs: Any) -> int:
+        turns.append(worker)
+        return 0
+
+    monkeypatch.setattr(cw, "run_turn", run_turn)
     msg = tmp_path / "brief.md"
     msg.write_text("hi", encoding="utf-8")
     monkeypatch.setattr(cw, "ROOT", tmp_path)
@@ -215,15 +224,17 @@ def cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, msg: Path, *args: str) 
     ]
     base += ["--cwd", str(tmp_path / "wt"), "--message-file", str(msg), "--cache-ttl", "5m"]
     monkeypatch.setattr("sys.argv", [*base, *args])
-    return cw.main()
+    return cast(int, cw.main())
 
 
-def stored(tmp_path: Path) -> dict:
-    return json.loads((tmp_path / "cli-workers.json").read_text(encoding="utf-8"))["w"]
+def stored(tmp_path: Path) -> WorkerEntry:
+    return cast(
+        WorkerEntry, json.loads((tmp_path / "cli-workers.json").read_text(encoding="utf-8"))["w"]
+    )
 
 
 def test_start_stores_the_default_window_and_a_custom_one(
-    registry: tuple[Path, list[dict]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    registry: RegistryFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     msg, turns = registry
     cli(monkeypatch, tmp_path, msg)
@@ -235,7 +246,7 @@ def test_start_stores_the_default_window_and_a_custom_one(
 
 
 def test_start_off_stores_null_and_out_of_range_is_refused(
-    registry: tuple[Path, list[dict]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    registry: RegistryFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     msg, _ = registry
     with pytest.raises(SystemExit):
@@ -246,7 +257,7 @@ def test_start_off_stores_null_and_out_of_range_is_refused(
 
 
 def test_start_refuses_a_nudge_at_or_above_the_window(
-    registry: tuple[Path, list[dict]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    registry: RegistryFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     msg, _ = registry
     with pytest.raises(SystemExit, match="below"):
@@ -256,7 +267,7 @@ def test_start_refuses_a_nudge_at_or_above_the_window(
 
 
 def test_send_keeps_the_stored_window_and_legacy_workers_stay_unset(
-    registry: tuple[Path, list[dict]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    registry: RegistryFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     msg, turns = registry
     # The suite also runs inside a worker, whose ambient environment already carries the variable.
@@ -305,11 +316,11 @@ def notify(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, text: str) -> int:
     monkeypatch.setattr(
         "sys.argv", ["cli_worker.py", "notify", "--name", "w", "--message-file", str(msg)]
     )
-    return cw.main()
+    return cast(int, cw.main())
 
 
 def test_notify_queues_and_appends_for_a_busy_worker(
-    registry: tuple[Path, list[dict]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    registry: RegistryFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(cw, "INBOX", tmp_path / "inbox")
     write_registry(tmp_path)
@@ -317,7 +328,7 @@ def test_notify_queues_and_appends_for_a_busy_worker(
     assert notify(monkeypatch, tmp_path, "second") == 0
     text = (tmp_path / "inbox" / "sid-9.md").read_text(encoding="utf-8")
     assert text.index("first") < text.index("second") and "---" in text
-    assert [p.name for p in (tmp_path / "inbox").iterdir()] == ["sid-9.md"]  # no temp file left
+    assert sorted(p.name for p in (tmp_path / "inbox").iterdir()) == ["sid-9.md", "sid-9.md.mutex"]
 
 
 @pytest.mark.parametrize(
@@ -330,10 +341,10 @@ def test_notify_queues_and_appends_for_a_busy_worker(
     ],
 )
 def test_notify_refuses_what_cannot_be_delivered(
-    registry: tuple[Path, list[dict]],
+    registry: RegistryFixture,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    entry: dict,
+    entry: WorkerEntry,
     text: str,
     error: str,
 ) -> None:
@@ -437,12 +448,12 @@ def test_profile_loader_refuses_unknown_role_and_bad_files(tmp_path: Path) -> No
 def profile_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, msg: Path, *args: str) -> int:
     base = ["cli_worker.py", "start", "--name", "w", "--cwd", str(tmp_path / "wt")]
     monkeypatch.setattr("sys.argv", [*base, "--message-file", str(msg), *args])
-    return cw.main()
+    return cast(int, cw.main())
 
 
 @pytest.mark.parametrize("role", sorted(PROFILE_TABLE))
 def test_start_with_a_profile_records_its_values(
-    registry: tuple[Path, list[dict]],
+    registry: RegistryFixture,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     role: str,
@@ -459,7 +470,7 @@ def test_start_with_a_profile_records_its_values(
 
 
 def test_explicit_flags_override_the_profile(
-    registry: tuple[Path, list[dict]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    registry: RegistryFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     msg, _ = registry
     common = ["--profile", "dev-large", "--model", "haiku", "--effort", "low"]
@@ -485,7 +496,7 @@ def test_explicit_flags_override_the_profile(
 
 
 def test_profile_supplies_model_and_effort_when_present(
-    registry: tuple[Path, list[dict]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    registry: RegistryFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     msg, _ = registry
     path = write_profiles(tmp_path, {"r": {**GOOD, "model": "sonnet", "effort": "high"}})
@@ -499,7 +510,7 @@ def test_profile_supplies_model_and_effort_when_present(
 
 
 def test_start_refuses_missing_settings_and_unknown_profile(
-    registry: tuple[Path, list[dict]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    registry: RegistryFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     msg, _ = registry
     with pytest.raises(SystemExit):  # no model, effort or TTL and no profile
@@ -520,7 +531,7 @@ def test_start_refuses_missing_settings_and_unknown_profile(
 
 
 def test_start_without_a_profile_is_unchanged_and_status_shows_the_profile(
-    registry: tuple[Path, list[dict]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    registry: RegistryFixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     msg, _ = registry
     cli(monkeypatch, tmp_path, msg)
@@ -708,7 +719,7 @@ def test_purge_transcript_continues_past_a_failed_entry_and_reports_it(
 
 
 def test_retire_purge_transcript_exits_non_zero_listing_both_kinds(
-    registry: tuple[Path, list[dict]],
+    registry: RegistryFixture,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],

@@ -10,7 +10,10 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from types import ModuleType
 
 import hypothesis
 import pytest
@@ -29,6 +32,33 @@ settings.register_profile("explore", max_examples=2000, database=None, deadline=
 settings.load_profile("ci")
 
 GITATTRIBUTES = "* text=auto\n*.md text eol=lf\n*.py text eol=lf\n*.txt text eol=lf\n*.png binary\n"
+
+
+@contextmanager
+def copied_hook_import_scope(root: Path) -> Iterator[None]:
+    """Isolate copies of hooks that normally run in their own interpreter."""
+    root = root.resolve()
+    search_path = sys.path.copy()
+    loaded = sys.modules.copy()
+    try:
+        yield
+    finally:
+        sys.path[:] = search_path
+        for name, module in tuple(sys.modules.items()):
+            if module is loaded.get(name) or not isinstance(module, ModuleType):
+                continue
+            origin = vars(module).get("__file__")
+            if isinstance(origin, str) and Path(origin).is_relative_to(root):
+                if name in loaded:
+                    sys.modules[name] = loaded[name]
+                else:
+                    del sys.modules[name]
+
+
+@pytest.fixture
+def copied_hook_imports(tmp_path: Path) -> Iterator[None]:
+    with copied_hook_import_scope(tmp_path):
+        yield
 
 
 def git(repo: Path, *args: str) -> str:

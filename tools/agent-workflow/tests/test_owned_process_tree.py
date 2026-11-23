@@ -95,7 +95,7 @@ class Group:
 
 
 @pytest.fixture
-def owned_world(tmp_path):
+def owned_world(tmp_path, request):
     events = []
     worker = {"session_id": "synthetic-owned-tree", "cwd": str(tmp_path)}
     proc, group = Process(events), Group(events)
@@ -105,7 +105,7 @@ def owned_world(tmp_path):
         tmp_path / "python.exe",
         tmp_path / "agy_spawn.py",
         lambda *a: True,
-        platform="win32",
+        platform=getattr(request, "param", "win32"),
         job_factory=lambda: group,
     )
     yield SimpleNamespace(
@@ -566,9 +566,9 @@ def test_completed_tree_barrier_precedes_reset_on_every_path(launcher, monkeypat
     assert "tree_unverified" not in entry and "worker_pid" not in entry
 
 
+@pytest.mark.parametrize("owned_world", ["linux"], indirect=True)
 def test_linux_production_refuses_before_wrapper_or_go(owned_world, monkeypatch):
     w = owned_world
-    w.controller.platform = "linux"
     calls = []
     monkeypatch.setattr(
         tree,
@@ -587,11 +587,11 @@ def test_linux_production_refuses_before_wrapper_or_go(owned_world, monkeypatch)
     assert not calls and ("go", tree.GO) not in w.events
 
 
+@pytest.mark.parametrize("owned_world", ["linux"], indirect=True)
 def test_posix_unverifiable_leader_never_opens_gate_and_reaps_childless_wrapper(
     owned_world, monkeypatch
 ):
     w = owned_world
-    w.controller.platform = "linux"
     monkeypatch.setattr(
         tree,
         "POSIX_OS",

@@ -10,12 +10,26 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import importlib.util
 import json
 import math
 from pathlib import Path
 
 JOBS = Path(__file__).resolve().parents[2] / ".tmp" / "cli-jobs"
-MISS_TOKENS = 4096  # a prefix shrink below this is noise (system reminders, tool output)
+WORKFLOW_CONFIG = Path(__file__).resolve().with_name("memory_hooks.json")
+
+
+def miss_threshold() -> int:
+    path = Path(__file__).resolve().with_name("memory_hooks_config.py")
+    spec = importlib.util.spec_from_file_location("cache_memory_config", path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"cache_check: cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        return int(module.load(WORKFLOW_CONFIG).int_("cache_miss_min_shrink_tokens"))
+    except module.NotConfigured as exc:
+        raise SystemExit(f"cache_check: {exc}") from None
 
 
 def calls(log: Path) -> list[dict[str, int]]:
@@ -57,6 +71,7 @@ def main() -> None:
     a = ap.parse_args()
     if not math.isfinite(a.since_hours) or a.since_hours < 0:
         ap.error("--since-hours must be finite and nonnegative")
+    threshold = miss_threshold()
     now = dt.datetime.now().timestamp()
     total_read = total_write = total_input = 0
     misses: list[str] = []
@@ -80,7 +95,7 @@ def main() -> None:
             total_input += sum(c["input"] for c in seq)
             for index, c in enumerate(seq):
                 context = c["input"] + c["read"] + c["write"]
-                if previous_context and c["read"] + MISS_TOKENS < previous_context:
+                if previous_context and c["read"] + threshold < previous_context:
                     where = "turn start (resume)" if index == 0 else f"call {index + 1}"
                     gap = ""
                     if index == 0 and logs.index(log) > 0:

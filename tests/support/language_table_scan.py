@@ -1,9 +1,8 @@
 """AST scan for linguistic tables in application and operator modules.
 
 Literal collections count from their first alphabetic entry, including single characters.
-``maketrans`` is scanned in every scope. Other module/class assignments retain the broad
-word-table heuristic (regex alternations count per branch; long prose is skipped). The registry
-distinguishes wire keys from linguistic rules; size or short spellings never exempt a table.
+``maketrans`` is scanned in every scope. Other module/class assignments count word-like literals
+and count alternations per branch. The registry distinguishes wire keys from linguistic rules.
 """
 
 from __future__ import annotations
@@ -16,8 +15,6 @@ from pathlib import Path
 from tests.support.runtime_scan_scope import source_files
 
 WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
-MIN_ENTRIES = 8
-PROSE_LENGTH = 40
 
 
 @dataclass(frozen=True)
@@ -33,8 +30,6 @@ def _entries(node: ast.AST) -> int:
         if not (isinstance(child, ast.Constant) and isinstance(child.value, str)):
             continue
         text = child.value
-        if len(text) > PROSE_LENGTH and " " in text.strip():
-            continue
         parts = text.split("|") if "|" in text else [text]
         for part in parts:
             stripped = part.strip()
@@ -81,12 +76,7 @@ def scan_module(text: str, filename: str) -> list[FoundTable]:
                     and child.func.attr == "maketrans"
                 )
                 entries = max(entries, 1)
-            collection = any(
-                isinstance(child, ast.Set | ast.List | ast.Tuple | ast.Dict) for child in children
-            )
             if not entries or (in_function and not translation):
-                continue
-            if entries < MIN_ENTRIES and not collection and not translation:
                 continue
             target = node.targets[0] if isinstance(node, ast.Assign) else node.target
             found.append(FoundTable(filename, scope + ast.unparse(target), entries))

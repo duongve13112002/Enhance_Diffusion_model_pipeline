@@ -1,5 +1,5 @@
 {
-  "_comment": "Required session-memory settings. The hook transport permits up to 10000 context characters. Missing or invalid settings emit a visible diagnostic.",
+  "_comment": "Required agent-workflow settings. The hook transport permits up to 10000 context characters. Missing or invalid settings emit a visible diagnostic.",
   "batch_branch": "r3-batch-20261011",
   "git_timeout_seconds": 8,
   "max_branch_lines": 15,
@@ -32,5 +32,19 @@
   "pm_loop_window": 4,
   "recall_chunk_chars": 1500,
   "recall_limit": 10,
-  "recall_excerpt_chars": 160
+  "recall_excerpt_chars": 160,
+  "cache_miss_min_shrink_tokens": 4096,
+  "worker_log_read_chunk_bytes": 262144,
+  "worker_ownerless_lock_grace_seconds": 30,
+  "ctx_nudge_read_chunk_bytes": 262144,
+  "precompact_replace_attempts": 40,
+  "session_context_min_cut_keep_chars": 40,
+  "session_context_notice_reserve_chars": 160,
+  "purge_archive_max_report_bytes": 2097152,
+  "test_slot_max_count": 2,
+  "test_slot_missing_max_count": 1,
+  "test_slot_ownerless_lock_grace_seconds": 30,
+  "shared_file_lock_timeout_seconds": 5,
+  "shared_file_lock_retry_milliseconds": 50,
+  "codex_usage_read_chunk_bytes": 1048576
 }

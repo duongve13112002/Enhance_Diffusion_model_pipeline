@@ -54,10 +54,6 @@ DECISIONS_REL = "tasks/DECISIONS_INDEX.md"
 DECISION_ROW = re.compile(r"^\|\s*(\d+)([a-z]?)\s*\|\s*(\d{4}-\d{2}-\d{2})\s*\|([^|]*)")
 # The project .venv interpreter (CLAUDE.md section 4); its path differs by OS, so it is named, not spelled.
 RECALL_COMMAND = '<.venv python> -B -I tools/agent-workflow/recall.py search "<query>"'
-# Layout of the injection, not a deployment choice: room kept for the one-line notice of omitted blocks, the smallest
-# useful head of a cut block, and the longest git/worktree line.
-NOTICE_RESERVE = 160
-MIN_CUT_KEEP = 40
 GIT_LINE_CHARS = 200
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
@@ -298,13 +294,12 @@ def settled_block(path: Path, head_chars: int) -> str:
     return f"Settled decisions (head of .tmp/pm-state/{SETTLED_NAME}):\n{text}"
 
 
-def assemble(blocks: list[tuple[str, str]], limit: int) -> str:
+def assemble(blocks: list[tuple[str, str]], limit: int, reserve: int, min_cut_keep: int) -> str:
     """Join the (label, text) blocks in priority order into at most `limit` characters.
 
-    A block that does not fit is cut at the space left with an inline marker, or omitted (a head under MIN_CUT_KEEP
-    characters is useless) and named in one final notice, for which `NOTICE_RESERVE` characters stay free.
+    A block that does not fit is cut with an inline marker when its retained head meets the configured minimum.
+    Otherwise it is named in the notice, which uses the reserved space.
     """
-    reserve = min(NOTICE_RESERVE, limit // 4)
     room = limit - reserve
     out: list[str] = []
     used = 0
@@ -321,13 +316,17 @@ def assemble(blocks: list[tuple[str, str]], limit: int) -> str:
             continue
         marker = f"\n[cut: {label} over the injection budget]"
         keep = free - len(marker)
-        if keep >= MIN_CUT_KEEP:
+        if keep >= min_cut_keep:
             out.append(text[:keep].rstrip() + marker)
             used += keep + len(marker) + sep
         else:
             omitted.append(label)
     if omitted:
-        notice = f"[not injected, injection budget: {', '.join(omitted)}]"[: max(reserve - 2, 0)]
+        separator = "\n\n" if out else ""
+        notice_room = reserve - len(separator)
+        notice = f"[not injected, injection budget: {', '.join(omitted)}]"[
+            : notice_room if notice_room > 0 else 0
+        ]
         if notice:
             out.append(notice)
     return "\n\n".join(out)
@@ -369,7 +368,9 @@ def main(argv: list[str] | None = None) -> int:
     headings = setting("tuple_", "inject_headings")
     note_chars = setting("int_", "note_inject_chars")
     total = setting("int_", "total_inject_chars")
-    if total is None:
+    reserve = setting("int_", "session_context_notice_reserve_chars")
+    min_cut_keep = setting("int_", "session_context_min_cut_keep_chars")
+    if total is None or reserve is None or min_cut_keep is None:
         diagnostic = "\n".join(notes)
         if settings is not None:
             diagnostic = settings.bound_context(diagnostic)
@@ -384,7 +385,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return 0
-    room = total - min(NOTICE_RESERVE, total // 4)
+    room = total - reserve
     if note_chars is not None and note_chars > room:
         notes.append(
             f"note_inject_chars {note_chars} is above the room in total_inject_chars ({room}): "
@@ -474,7 +475,7 @@ def main(argv: list[str] | None = None) -> int:
             {
                 "hookSpecificOutput": {
                     "hookEventName": "SessionStart",
-                    "additionalContext": assemble(blocks, total),
+                    "additionalContext": assemble(blocks, total, reserve, min_cut_keep),
                 }
             }
         )

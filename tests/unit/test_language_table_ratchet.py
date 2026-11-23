@@ -1,6 +1,6 @@
 """Ratchet on natural-language word tables in source (T-LANG-MODEL-FIRST, decisions 576/577).
 
-Every module-level table with eight or more alphabetic entries must be in the registry with a class.
+Every detected alphabetic table must be in the registry with a class.
 Only the ``residual-*`` rows and the ``configs/languages`` data files are language lists; their
 count (and their entry count) may only go down. A list moved into JSON stays counted, so deleting a
 table from source without removing its registry row, or adding a new list anywhere, fails here.
@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from image_correction.config import STANDALONE_SECTIONS, RuntimeSettings
-from tests.support.language_table_scan import scan_language_tables
+from tests.support.language_table_scan import FoundTable, scan_language_tables, scan_module
 from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,6 +47,20 @@ RESIDUAL_PREFIX = "residual-"
 
 def registry() -> dict[str, list[dict[str, Any]]]:
     return json.loads(REGISTRY.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("literal", "entries"),
+    [
+        ("sáng|tối", 2),
+        ("một cụm từ được viết dài hơn giới hạn cũ của bộ kiểm tra", 1),
+    ],
+)
+def test_short_alternations_and_long_phrases_are_checked(literal: str, entries: int) -> None:
+    for expression in (repr(literal), repr([literal])):
+        assert scan_module(f"WORDS = {expression}\n", "fixture.py") == [
+            FoundTable("fixture.py", "WORDS", entries)
+        ]
 
 
 def test_every_table_in_source_is_registered_and_every_row_is_real() -> None:

@@ -28,9 +28,13 @@ import os
 import re
 import sys
 from pathlib import Path
+from types import ModuleType
 from typing import Any
+from uuid import uuid4
 
-TAIL_BYTES = 262144
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import shared_file as shared
+
 # State directory: AGENT_WORKFLOW_STATE_DIR, else <project root>/.tmp/pm-state (root = three levels above this file).
 STATE_DIR = Path(
     os.environ.get("AGENT_WORKFLOW_STATE_DIR")
@@ -44,14 +48,18 @@ PM_NOTE = ".tmp/pm-state/pm-continuation.md"
 WORKER_ENV_FLAG = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 
 
-def settings() -> Any:
-    path = Path(__file__).resolve().parents[1] / "memory_hooks_config.py"
-    spec = importlib.util.spec_from_file_location("nudge_memory_config", path)
+def load_tool(name: str) -> ModuleType:
+    path = Path(__file__).resolve().parents[1] / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
-        raise ValueError("memory settings loader unavailable")
+        raise ValueError(f"workflow module unavailable: {path.name}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.load()
+    return module
+
+
+def settings() -> Any:
+    return load_tool("memory_hooks_config").load()
 
 
 def parse_thresholds(text: str) -> list[int]:
@@ -63,43 +71,41 @@ def parse_thresholds(text: str) -> list[int]:
     return values
 
 
-def context_tokens(transcript: Path) -> int | None:
-    """Context size of the latest main-thread assistant message in the transcript tail, or None."""
+def context_tokens(transcript: Path, chunk_bytes: int | None = None) -> int | None:
+    """Context size of the latest main-thread assistant message with valid usage, or None."""
+    if chunk_bytes is None:
+        chunk_bytes = int(settings().int_("ctx_nudge_read_chunk_bytes"))
+    reverse_lines = load_tool("workflow_log").reverse_lf_lines
     try:
         with transcript.open("rb") as fh:
-            fh.seek(0, 2)
-            size = fh.tell()
-            fh.seek(max(0, size - TAIL_BYTES))
-            tail = fh.read().decode("utf-8", errors="replace")
+            size = fh.seek(0, os.SEEK_END)
+            for line in reverse_lines(fh, size, chunk_bytes):
+                try:
+                    entry = json.loads(line.decode("utf-8", errors="replace"))
+                except (ValueError, RecursionError):
+                    continue
+                message = entry.get("message") if isinstance(entry, dict) else None
+                if (
+                    not isinstance(message, dict)
+                    or message.get("role") != "assistant"
+                    or entry.get("isSidechain")
+                ):
+                    continue
+                usage = message.get("usage")
+                if isinstance(usage, dict):
+                    try:
+                        return sum(
+                            int(usage.get(k) or 0)
+                            for k in (
+                                "input_tokens",
+                                "cache_read_input_tokens",
+                                "cache_creation_input_tokens",
+                            )
+                        )
+                    except (TypeError, ValueError, OverflowError):
+                        continue
     except OSError:
         return None
-    for line in reversed(
-        tail.split("\n")
-    ):  # LF only: splitlines would cut a JSON line at a raw U+2028
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        message = entry.get("message") if isinstance(entry, dict) else None
-        if (
-            not isinstance(message, dict)
-            or message.get("role") != "assistant"
-            or entry.get("isSidechain")
-        ):
-            continue
-        usage = message.get("usage")
-        if isinstance(usage, dict):
-            try:
-                return sum(
-                    int(usage.get(k) or 0)
-                    for k in (
-                        "input_tokens",
-                        "cache_read_input_tokens",
-                        "cache_creation_input_tokens",
-                    )
-                )
-            except (TypeError, ValueError, OverflowError):
-                continue  # a malformed usage block must not silence the hook: try the previous message
     return None
 
 
@@ -212,15 +218,17 @@ def loop_lines(
     return []
 
 
-def inbox_lines(inbox: Path, session: str, limit: int) -> list[str]:
-    """Deliver a pending PM message once. Parallel tool calls run several hook processes, so the file is claimed by
-    an atomic rename first: only one process wins, the others see no file."""
-    pending = inbox / f"{session}.md"
-    claimed = inbox / f"{session}.{os.getpid()}.claimed"
+def claim_message(pending: Path, timing: shared.LockTiming | None) -> str:
+    claimed = pending.with_name(f"{pending.name}.{uuid4().hex}.claimed")
     try:
-        os.replace(pending, claimed)
-    except OSError:
-        return []
+        # An absent mailbox can be observed before publication without creating a sidecar.
+        shared.check_path(pending)
+        pending.lstat()
+        with shared.locked(pending, timing=timing):
+            shared.check_path(pending)
+            pending.rename(claimed)
+    except FileNotFoundError:
+        return ""
     try:
         text = claimed.read_bytes().decode("utf-8-sig", errors="replace").strip()
     except OSError:
@@ -228,6 +236,14 @@ def inbox_lines(inbox: Path, session: str, limit: int) -> list[str]:
     finally:
         with contextlib.suppress(OSError):
             claimed.unlink()
+    return text
+
+
+def inbox_lines(
+    inbox: Path, session: str, limit: int, *, timing: shared.LockTiming | None = None
+) -> list[str]:
+    """Deliver a pending PM message once, using the publisher's mutex for the rename."""
+    text = claim_message(inbox / f"{session}.md", timing)
     if not text:
         return []
     if len(text) > limit:
@@ -238,22 +254,12 @@ def inbox_lines(inbox: Path, session: str, limit: int) -> list[str]:
     ]
 
 
-def pm_event_lines(inbox: Path, limit: int) -> list[str]:
+def pm_event_lines(
+    inbox: Path, limit: int, *, timing: shared.LockTiming | None = None
+) -> list[str]:
     """`--role pm`: deliver the worker events that supervisor_events.py queued (decision 353, WP-12), once. The file
     name has a dot, which no sanitized session id can contain, so it never collides with a worker's inbox file."""
-    pending = inbox / PM_EVENTS_NAME
-    claimed = inbox / f"pm.events.{os.getpid()}.claimed"
-    try:
-        os.replace(pending, claimed)
-    except OSError:
-        return []
-    try:
-        text = claimed.read_bytes().decode("utf-8-sig", errors="replace").strip()
-    except OSError:
-        text = ""
-    finally:
-        with contextlib.suppress(OSError):
-            claimed.unlink()
+    text = claim_message(inbox / PM_EVENTS_NAME, timing)
     if not text:
         return []
     if len(text) > limit:
@@ -301,10 +307,16 @@ def main() -> int:
         return 0
     session = re.sub(r"[^A-Za-z0-9_-]", "_", str(event["session_id"]))[:80]
     state_file = Path(a.state_dir) / f"{'pm-' if a.role == 'pm' else ''}{session}.json"
+    transcript = event.get("transcript_path")
     cfg = None
     try:
         cfg = settings()
         thresholds = parse_thresholds(a.thresholds)
+        chunk_bytes = (
+            cfg.int_("ctx_nudge_read_chunk_bytes")
+            if thresholds and isinstance(transcript, str)
+            else None
+        )
         loop_window = cfg.int_(a.role + "_loop_window") if a.loop_window is None else a.loop_window
         if loop_window < 0:
             raise ValueError("loop-window must be nonnegative")
@@ -320,14 +332,19 @@ def main() -> int:
         return 0
     state = load_state(state_file)
     inbox = Path(a.inbox_dir)
-    lines = (
-        inbox_lines(inbox, session, budget) if a.role == "worker" else pm_event_lines(inbox, budget)
-    )
-    transcript = event.get("transcript_path")
+    try:
+        timing = shared.lock_timing(cfg)
+        lines = (
+            inbox_lines(inbox, session, budget, timing=timing)
+            if a.role == "worker"
+            else pm_event_lines(inbox, budget, timing=timing)
+        )
+    except OSError as exc:
+        lines = [f"ctx_nudge: {exc}"]
     if thresholds and isinstance(transcript, str):
         lines += nudge_lines(
             thresholds,
-            context_tokens(Path(transcript)),
+            context_tokens(Path(transcript), chunk_bytes),
             state,
             a.autocompact_window or None,
             a.role,

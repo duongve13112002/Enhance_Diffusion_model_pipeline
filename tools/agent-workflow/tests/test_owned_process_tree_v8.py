@@ -236,7 +236,7 @@ def test_helper_partial_cleanup_retains_exit_fact_pending_and_first_error(
             raise OSError("first stream cleanup failure")
 
         proc.stdin.close = failed_stream
-    monkeypatch.setattr(tree, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(tree, "NATIVE_WINDOWS", True)
     monkeypatch.setattr(tree, "WindowsJob", lambda: group)
     monkeypatch.setattr(tree.subprocess, "Popen", lambda *args, **kw: proc)
     before = set(tree.PENDING)

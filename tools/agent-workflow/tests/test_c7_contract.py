@@ -510,7 +510,9 @@ def test_review_metrics_skips_nonclaude_and_reports_bad_rows(
         (jobs / name / "001.jsonl").write_text("{}\n", encoding="utf-8")
     monkeypatch.setattr(metrics, "JOBS", jobs)
     monkeypatch.setattr(metrics, "REGISTRY", registry)
-    monkeypatch.setattr(sys, "argv", ["workflow_metrics", "--json"])
+    monkeypatch.setattr(
+        sys, "argv", ["workflow_metrics", "--read-weight", "0.1", "--write-weight", "2.0", "--json"]
+    )
     assert metrics.main() == 0
     output = capsys.readouterr()
     assert "broken" in output.err and "undated" in output.err
@@ -630,7 +632,7 @@ def test_review_pm_compaction_override_reaches_runtime_context(
     monkeypatch.setattr(
         nudge, "read_event", lambda: '{"session_id":"p","transcript_path":"fixture"}'
     )
-    monkeypatch.setattr(nudge, "context_tokens", lambda path: 240000)
+    monkeypatch.setattr(nudge, "context_tokens", lambda path, chunk_bytes: 240000)
     monkeypatch.setattr(
         sys,
         "argv",
