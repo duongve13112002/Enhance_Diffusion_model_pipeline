@@ -39,7 +39,7 @@ flowchart LR
 
 ## Tools
 
-Every tool, flag and rollback: [tools README](../tools/agent-workflow/README.md#tools). Also `scripts/agy-runner/` (Gemini runner), `.claude/agents/`, `.claude/skills/` (`config-audit`, `gpu-live-run`, `handoff-report`) and `doc_budgets.json`.
+All tools incl. `decisions_archive.py`, flags, rollback: [tools README](../tools/agent-workflow/README.md#tools). Also `scripts/agy-runner/` (Gemini runner), `.claude/agents/`, `.claude/skills/` (`config-audit`, `gpu-live-run`, `handoff-report`) and `doc_budgets.json`.
 
 ## Orchestration flow (decisions 500-510)
 

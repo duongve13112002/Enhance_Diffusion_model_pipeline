@@ -10,6 +10,7 @@ which note is meant.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import re
 import subprocess
 import sys
@@ -38,6 +39,39 @@ def duplicate_decisions(index_text: str) -> dict[str, list[int]]:
         if match:
             rows[match.group(1)].append(number)
     return {key: lines for key, lines in rows.items() if len(lines) > 1}
+
+
+def shard_decision_lines(root: Path, index_text: str) -> dict[str, list[str]]:
+    """Decision id -> '<shard>:<line>' for every row in the closed-row shards the live index points to."""
+    spec = importlib.util.spec_from_file_location(
+        "decision_rows_shared", Path(__file__).resolve().with_name("decision_rows.py")
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    found: dict[str, list[str]] = defaultdict(list)
+    for shard in module.load_shards(root, index_text):
+        for row in shard.rows:
+            found[row.ident].append(f"{shard.rel}:{row.line}")
+    return found
+
+
+def duplicate_decisions_all(root: Path, index_text: str) -> dict[str, list[str]]:
+    """Duplicates over the live index and its shards: id -> places ('<file>:<line>'), when an id repeats."""
+    places: dict[str, list[str]] = defaultdict(list)
+    for key, lines in duplicate_decisions(index_text).items():
+        places[key] += [f"tasks/DECISIONS_INDEX.md:{n}" for n in lines]
+    live_ids: dict[str, list[str]] = defaultdict(list)
+    for number, line in enumerate(index_text.splitlines(), start=1):
+        match = DECISION_ROW.match(line)
+        if match:
+            live_ids[match.group(1)].append(f"tasks/DECISIONS_INDEX.md:{number}")
+    merged: dict[str, list[str]] = defaultdict(list)
+    for key, where in live_ids.items():
+        merged[key] += where
+    for key, where in shard_decision_lines(root, index_text).items():
+        merged[key] += where
+    return {key: where for key, where in merged.items() if len(where) > 1}
 
 
 def _git_lines(root: Path, *args: str) -> set[str] | None:
@@ -70,8 +104,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"duplicate note N{number}: {', '.join(files)}")
         found += 1
     index = args.root / "tasks" / "DECISIONS_INDEX.md"
-    for key, lines in sorted(duplicate_decisions(index.read_text(encoding="utf-8")).items()):
-        print(f"duplicate decision {key}: lines {', '.join(map(str, lines))} of {index.name}")
+    try:
+        duplicates = duplicate_decisions_all(args.root, index.read_text(encoding="utf-8"))
+    except ValueError as exc:  # DecisionRowsError: an invalid shard or pointer is never skipped
+        print(f"doc_id_unique: {exc}", file=sys.stderr)
+        return 2
+    for key, where in sorted(duplicates.items()):
+        print(f"duplicate decision {key}: {', '.join(where)}")
         found += 1
     print(f"{found} duplicate id(s)")
     return 1 if found else 0
