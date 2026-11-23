@@ -2,6 +2,169 @@
 
 R-IDs: R-261. Branch `r3-neg-fold-ocr` from batch `50e3a48c`. Source clusters: `tasks/R3_CI_TRIAGE_93_TASK.md` rows C11, C21, C30.
 
+## Acceptance documentation Step 0 (decision 336, R-261)
+
+Scope is the docs pass for decisions 680, 681 and 683. The brief identifies the accepted source as `fa868a3e`, merged in `723f2cab`, with worktree HEAD `8a6f8f9a`. The implementation history below records the earlier worker state.
+
+### Unknowns and failure modes
+
+- The policy controls correction's reuse of a frozen generation bundle. Confusing it with generation's `untrusted_ledger.negation_judge.unknown_policy`, fresh retrieval, or ordinary verified-bundle reuse would misstate its reach. Unproven polarity, known exclusions, bundle admission failures and the acceptance cap have distinct meanings.
+- The order check's `taken` values are exact source spans of ENTITY carriers named by this command's `covered_by`. Same spelling elsewhere and other commands' carriers supply no authority. A rejected fold retains the command and its obligations.
+- The OCR ceiling is the native signed int32 width. The count stays configurable and invalid values fail profile validation before worker allocation. A generic shared-resources statement currently obscures this exception.
+- The live decisions index is already over its budget by 26,620 characters. Its hook expects `applied: pending` or a list of repository paths. A hybrid marker is malformed. Archiving needs to keep verbatim rows discoverable by the index and its readers.
+- The requested two-arm image comparison is pending. Historical CPU evidence, pre-existing live runs and the merged option must retain their actual scopes.
+
+### Ranked questions for PM review
+
+1. Who owns the decisions-index budget repair? Proposed answer: PM coordinates same-change archiving with existing readers and retains the three rows in the live index. Defer the marker edit until that scope is assigned. Keep the 35,000-character limit.
+2. Where should decision 683's remaining work stay visible? Proposed answer: use a valid `applied:` path marker for the profile option, followed by a separate measurement-pending statement in the rule cell. Keep the entire pre-registration and both-arms instruction in that cell and link to it from R-261.
+
+### Research evidence
+
+| Question | Source and version | Read | Finding | Class |
+|---|---|---|---|---|
+| What can a checker fold? | `src/image_correction/requirement_ledger.py:2251-2271` in the brief's merged worktree, `contracts/REQUIREMENT_PLANNER.md:32-39` | Raw | `taken` must be an exact-span subset of this command's declared ENTITY carriers. The existing non-order and missing-hash refusals still apply. | Source-verified |
+| Where is the OCR range enforced? | `src/image_correction/config.py:6480-6490`, `src/image_correction/ocr_worker_core.py:84,125-130`, this task's implementation audit | Raw source and audit summary | The profile refuses counts outside `1..2,147,483,647` or of a non-integer type. The worker guards the same range and uses `wait_limits.bounded_int32` at the native call. The implementation audit records the installed Torch header check. | Source-verified |
+| What does the reuse option admit and record? | `src/image_correction/config.py:8713,15057-15058`, `auto_reference_keywords.py:115-175`, `auto_reference_stage.py:452-510,685-690,829-862`, `auto_reference_evidence.py:451-460,814-831`, `generation_pipeline.py:5603-5622,5656-5668`, `generation_correction_skip.py:30-55,68-96` (paths under `src/image_correction/`) | Raw | Exact required `refuse`/`allow` policy. The scoped `allow` path uses already-matched requirements, enforces the existing exclusions, verifies bundle identity, keyword/facet binding and expiry, and makes no fresh retrieval call. It records actual reuse and matched IDs in correction evidence and actual reuse in the bound generation correction outcome. The negation cap remains unliftable. The refusal value is omitted from the compatible runtime identity projection, while the resolved profile still declares it. | Source-verified |
+| How do docs markers and budgets work? | `tools/agent-workflow/decisions_applied.py:26-68`, `tools/agent-workflow/doc_budgets.json`, `tools/agent-workflow/hooks/session_context.py:177` | Raw | Paths only in an applied marker. Measure decoded Unicode characters with universal newlines. | Source-verified |
+
+### Per-file plan after PM approval
+
+Sizes are current pre-plan Unicode character counts, with CRLF/CR normalized to LF, using `tools/agent-workflow/doc_budgets.json`. “Unlisted” means the project map sets no budget for that path. File lines refer to the pre-plan documents.
+
+| File and lines | Gap and planned edit | Characters / budget |
+|---|---|---:|
+| `configs/README.md:69,78-79,287-288,711,781,784` | Link the fold guard to its contract. Add the OCR native-width exception link beside the shared resources rule. Own the new required `correction.references.frozen_reuse_unproven_negation` key beside the generate-then-correct configuration and link to it from the related reference-settings entry. Show exact `refuse`/`allow`, all 16 visible declarations explicitly set to `refuse`, no source default, missing/null/unknown refusal, a profile example, and the config-identity treatment. Link to the flow contract for behavior. | 265,028 / unlisted |
+| `docs/generation-pipeline.md:26,144,171,194,197` | Own the correction-handoff behavior and evidence fields for decision 683. The current handoff description omits the opt-in and the blanket correction keyword claim omits frozen reuse. Describe matched frozen requirements, existing exclusion/admission checks, success and refusal markers (`frozen_reused_under_unproven_negation`, `frozen_unproven_requirement_ids`, `frozen_reuse_refused_under_unproven_negation` in correction evidence, with the success marker in the generation correction outcome), and ordinary fresh retrieval as a separate path. Add `auto_reference_negation_scope_unproven` to the cap discussion and distinguish it from the generation-stage `negation_scope_unproven` reason. Point readers to the settings and skip-rule owners. | 63,322 / unlisted |
+| `contracts/REQUIREMENT_PLANNER.md:32-42` | Own the 680 admission rule by extending the existing failure list with `taken` outside the exact source spans of this command's declared ENTITY carriers. Include the own-carrier cross-segment control. | 41,280 / unlisted |
+| `prompts/vlm/requirement-planner.md:9-11,57` | Link the command guidance to the corresponding contract so readers can find the checker validation after the planner reply. Keep the runtime prompt and wire schema as recorded. | 18,769 / unlisted |
+| `docs/note/R3-ocr-readers.md:14-16,30-35` | Own the 681 operator rule. Add `ocr.resources.cpu_threads`, required strict integer `1..2,147,483,647`, load-time refusal before worker division, shared sink conversion, and existing CPU evidence. O4 live evidence predates 681. | 4,858 / unlisted |
+| `docs/note/R3-CEILING-SWEEP.md:11,23,25` | The OCR thread row still claims an inline native bound. Replace that claim with the shared conversion and link the load-time refusal to the OCR note. The adjacent unsigned frame-width row concerns a distinct limit. | 7,245 / unlisted |
+| `docs/note/R3-always-image.md:49-51` | Clarify that the skip allowlist recognizes `auto_reference_negation_scope_unproven`, with a link to the generation flow. Keep the existing exact `completed_unverified`/reason requirements and `always` behavior as the skip contract. | 12,799 / unlisted |
+| `docs/note/R3-auto-add.md:22-30` | The older `negation_judgement` row describes exclusion and refusal without the frozen exception. Keep the row scoped to the original fresh reference behavior and link the later option for a frozen generation handoff. | 19,743 / unlisted |
+| `docs/note/N078-generation-pipeline-design.md:102-105,167-168,219-221` | Add a short current-implementation pointer in 3.7 to the authoritative frozen handoff description. Keep the dated proposal and its separate generation-retrieval negation row as evidence. | 49,242 / unlisted |
+| `docs/note/README.md:33,42,159` | Refresh the OCR and ceiling entries with the 681 source/CPU verification scope and link from the automatic-reference note entry to the current 683 behavior. Reuse existing entries. | 105,720 / unlisted |
+| `tasks/REQUIREMENTS.md:64,341,346` | Add a short R-261 evidence pointer for 680/681/683 and link to the 683 decision for pending measurement. Preserve the gate, its status, and the unrelated R-050 and R-266 claims. | 78,692 / unlisted |
+| `tasks/DECISIONS_INDEX.md:206-209` | Set the exact markers below. Keep the pending measurement in the 683 rule cell, with the user quotes and condition for completion. Existing budget deficit needs PM-coordinated same-change repair. | 61,620 / 35,000 |
+| `tasks/R3_NEG_FOLD_OCR_TASK.md` (this section) | Record Step 0 and the handoff. After approval record doc checks with the acceptance work, preserving the earlier runtime report. | 44,123 / unlisted |
+
+Planned markers, each backed by implementation paths:
+
+- 680: `applied: src/image_correction/requirement_ledger.py, contracts/REQUIREMENT_PLANNER.md`
+- 681: `applied: src/image_correction/config.py, src/image_correction/ocr_worker_core.py, docs/note/R3-ocr-readers.md`
+- 683: `applied: src/image_correction/config.py, src/image_correction/auto_reference_stage.py, docs/generation-pipeline.md`. Rule cell addition: “Profile option applied in `723f2cab`. Measurement pending for the pre-registered negation cases on the Codex image tool and FLUX.2 Klein, under both `refuse` and `allow`.” The existing requirement to show the case list before running and show the images stays in the rule cell.
+
+### Sibling sweep and disposition
+
+The scoped search covered `docs/` (including `docs/note/`), `README.md`, `configs/README*`, `contracts/`, `prompts/`, `tasks/REQUIREMENTS.md`, `tasks/DECISIONS_INDEX.md` and the two rule files. Search families included `correction.references`, `negation_judgement`, frozen bundles and reuse, `cpu_threads`, OCR resources and `ocr-v1`, `covered_by`, fold/check and `taken`, and cap/skip reason vocabularies. Edited candidates are in the plan above. Other pertinent hits:
+
+| Files and lines | Disposition |
+|---|---|
+| `README.md:3,218`, `docs/README.md:19`, `contracts/README.md:7,41,43,57` | Current service/wire summaries already link to the owners. The affected OCR config is service-side. Historical bundle schema and signal contracts carry no setting or cap inventory. |
+| `docs/deployment.md:308,415`, `docs/gpu-execution.md:87,97,120`, `docs/note/R3-service-resources-audit.md:66,86,95,119,122`, `docs/note/R3-service-scaling-design.md:7,40,67`, `docs/note/R3-text-check.md:10,26,32` | Current topology and service descriptions, or scoped planning evidence. The shared admission figures and reader-selection contract require no change. |
+| `docs/note/N067-feature-configuration-matrix.md:3,94,141-142`, `docs/note/R3-config-effect-findings.md:297-303`, `docs/note/R3-vlm-gaps-1a.md:11,18-24`, `docs/note/README.md:155` | N067 and the findings table are dated inventories. Judge provider, reference wiring and lifecycle sibling entries still apply. The current configuration guide owns the new key. |
+| `docs/architecture.md:173`, `docs/retrieval.md:30-35,48,51`, `docs/knowledge-platform.md:5,21,24,168`, `docs/verification.md:13-15`, `docs/editors.md:113` | Existing projections, rights, bundle integrity and identity-cap rules still apply. The correction handoff owns the new opt-in. |
+| `docs/note/N075-automatic-mode-gate-map.md:25,32,74`, `docs/note/N085-generation-reference-verification.md:19-21,61-62`, `docs/note/R3-automatic-concept-retrieval.md:68-82,96-98` | Existing support authority, every-member-kept check and concept-route checks still apply. |
+| `docs/note/R3-model-memory-pass.md:7,12,21`, `docs/note/README.md:138,197`, `prompts/README.md:43`, `prompts/vlm/generation-reference-verify.md:5`, `prompts/vlm/model-memory-confirm.md:5`, `prompts/vlm/merged-vlm.md:42` | Narrow cap/route descriptions. Model-memory eligibility remains limited to `identity_unreferenced`. Existing reference and concept prompt scopes still apply. |
+| `prompts/README.md:20,54`, `docs/note/R3-vast-round-plan.md:153-166`, `docs/note/README.md:188` | Planner prompt index and checker qualification procedure. Decision 680 changes the application's fold admission. Previously recorded checker counts retain their measured scope. |
+| `docs/note/N003-reference-knowledge-architecture.md:146`, `docs/note/N042-astra-pipeline-audit-1.md:246`, `docs/note/N056-semantic-negation-and-count-truth.md:63,209`, `docs/note/N077-generate-then-correct-flow.md:7,30,50`, `docs/note/N086-model-capability-vs-guardrails.md:17,31`, `docs/note/R3-experiment-gap-audit.md:3,43,71,113,127,129,133,239-240`, `docs/note/R3-fable-pipeline-review.md:29,65,109,140`, `docs/note/R3-requirement-experiment-assessment.md:91,115`, `docs/note/R3-pipeline-survey.md:216,221,223,251` | Historical design, analysis and audit snapshots. The older negation-cap discussion is scoped to its inspected release and existing cases. |
+| `AGENTS.md:88` and `CLAUDE.md:88`, `tasks/STATUS.md` | Existing rules still cover negation and configuration. Both rule files measured 28,951 / 29,000 characters and had identical SHA-256. Status is PM-owned. |
+
+### Finish checks and handoff
+
+- After PM approval, reconcile the approved doc edits with the source and existing audit below. Check links, cross-references, exact marker syntax/paths and the final character budgets, including the existing decisions-index deficit. Verify the pending measurement language and inspect the docs-only diff within the PM's Git rules. Runtime tests and the Codex image tool / FLUX.2 Klein comparison are `not_run` for Step 0.
+- **Current status** — `REVIEWING`. Step 0 awaits the PM's plan read per `tasks/PM_WORKFLOW_RULES.md:22`.
+- **What was already done** — Inspected the merged source and the configuration, contract and cap siblings. Checked current sizes and produced the per-file plan. Scoped PowerShell `Select-String` supplied the search because `rg` was unavailable. Local recall used `recall.py build --db .tmp/negdocs/recall.sqlite` and searches for `frozen reuse unproven negation` and `taken OCR threads` against that database.
+- **What the next agent must do** — Review the plan and coordinate the existing index budget deficit before applying the accepted docs pass. Host policy refused the scratch cleanup command. The local recall database `.tmp/negdocs/recall.sqlite` measured 12,759,040 bytes before that refusal.
+- **What must not be repeated** — Reuse the recorded runtime checks and leave the two-arm measurement to its registered PM run. Keep PM-owned state files and both rule files outside the edit set.
+
+## Decisions-index budget repair Step 0 (decision 336, R-261)
+
+### Unknowns and failure modes
+
+- Moving a table row changes the marker checker's input and can remove a pending decision from SessionStart. A search hit in an archive does not restore either behavior. The archives also contain historical copies of live rows, so counting every match would change the baseline by including duplicate or out-of-scope rows.
+- Moving a row verbatim can also strand an `archive/...` relative link under `tasks/archive/`. The first candidate, 341, already has such a link. A compatible migration needs to preserve the link target without editing the moved line.
+- The baseline checker depends on the existence of each local marker path under `--root .`. Decision 654's marker is unresolved in this worktree. The brief keeps row 654 live and excludes local PM-state edits.
+
+### Ranked questions for PM review
+
+1. Can the workflow readers and their regression tests be changed before any migration? Proposed answer: add explicit canonical-archive discovery to the checker and pending-decision hook, keep historical snapshots out of the counted row set, and verify provenance and deduplication. Align the settled index and canonical uniqueness checks with the same row set if those readers must resolve all moved decisions. This is outside the current write scope.
+2. What evidence path should decision 654 use in a worktree? Proposed answer: have the PM identify a real repository path that records or verifies the decision without exposing the local profile. The current local-only path cannot satisfy `bad 0` here.
+
+### Plan and stop check
+
+1. Measured `tasks/DECISIONS_INDEX.md` at **61,620 Unicode characters**, **208 dated decision rows** and **zero dated decision rows before 340**. The budget is 35,000. Preserving its header and legend and moving any actual row would reduce the default checker's count. The oldest live row is `tasks/DECISIONS_INDEX.md:30` (341, `applied: pending`). It would disappear from SessionStart's pending input.
+2. Identified `tasks/archive/DECISIONS_INDEX-applied-20261121.md:1-6` as the existing dated verbatim-move precedent. Its scope is applied and superseded rows. Pending rows need an explicit destination with compatible reader discovery, a live pointer, and verified link targets for their verbatim lines. Existing archives remain untouched.
+3. Ran the baseline command from this worktree before any move: `D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B -I tools/agent-workflow/decisions_applied.py check --root .`. Exit **1**, `rows from 340: 208; applied 15; pending 192`, `bad 1`. It reported `DECISIONS_INDEX.md:180 decision 654: unresolved applied marker` (the CLI places backticks around `applied:`). Source scope is the live file at `decisions_applied.py:23,115,127-139`, with lower bound 340 at `memory_hooks.json:25`.
+4. Stop before the first move, per the brief. After the blockers are addressed in authorized scope, move the oldest eligible rows in current file order, keep 640 onward and the header/legend live, compare exact moved bytes and aggregate canonical row count, confirm 35,000 characters or fewer and checker `bad 0`, then apply the approved docs plan and run the reader tests once through the limiter. Check links and protected-file hashes there. The index still measures 61,620 characters with 208 dated rows. No post-move checker, pytest, formatter, mutation or live run was performed.
+
+### Reader class sweep and research evidence
+
+Source-verified in this worktree using `git grep -l DECISIONS_INDEX -- tools tests`, a line-number search for index paths and discovery keys, and raw source reads. Scoped recall queried `verbatim archive decision index pending row` against `.tmp/negdocs/recall.sqlite`. The baseline checker result above is a direct CLI observation.
+
+| Reader or test | Archive behavior |
+|---|---|
+| `tools/agent-workflow/decisions_applied.py:23,82-99,115,127-139` | Live only by default. `--index` supplies one file. Every moved live row currently contributes to the baseline count. Blocks the move. |
+| `tools/agent-workflow/hooks/session_context.py:273-287,415-425` | Pending and bad-marker display scans only live text. Moving row 341 removes it from this input. Blocks the move. |
+| `tools/agent-workflow/hooks/session_context.py:122-140,443-450` | Newest-row summary takes only live text. The budget warning reads the live file size at line 177. The separate settled summary reads generated state at line 290. |
+| `tools/agent-workflow/recall.py:43-52,152-173,209-214,493-505` | Full-text build indexes all `tasks/archive/*.md` and recognizes dated decision rows. `build --settled` reads the live file plus `DECISIONS_INDEX-[0-9]*.md`, so the dated applied archive pattern is outside that reader's scope. |
+| `tools/agent-workflow/hooks/question_guard.py:115-135,155-159`, `tools/agent-workflow/guard_config.json:77-78` | ID validation searches both live and `DECISIONS_INDEX-*.md` archives. It validates ID presence. |
+| `tools/agent-workflow/doc_id_unique.py:33-41,72-76`, `tests/unit/test_r3_audit_nonhook.py:312-322,339-345` | Live-only decision uniqueness check, with synthetic and real-live-file coverage. Uniqueness across canonical live and moved rows would be outside its current view. |
+| `tests/unit/test_config_key_effect.py:118-126,233-265,705`, `tests/unit/test_warm_pool_config.py:301-315` | Both search the live index and `DECISIONS_INDEX-*.md` for decision provenance. The allowlist module names the provenance rule at `tests/support/config_effect_allowlist.py:32`. |
+| `tests/unit/test_r3_memory_hooks_session.py:332-350,475-484`, `tools/agent-workflow/tests/test_session_context.py:125-165`, `tools/agent-workflow/tests/test_standing_rules.py:196-204,232` | Live-only fixtures, summaries or live-budget assertions. No test in these readers supplies an archived pending row. |
+| `tests/unit/test_r3_memory_hooks_tools.py:238-245,348-458`, `tools/agent-workflow/tests/test_recall.py:48-74,255-283` | Recall fixtures cover search, including a numbered archive in the unit suite. Marker checks scan a supplied text or single `--index` path. |
+| `tools/agent-workflow/tests/test_question_guard.py:101-106,336-340,379`, `tools/agent-workflow/tests/test_c7_contract.py:464-467,602` | Question tests include a numbered archive fixture; C7 supplies explicit fixture paths and a live fixture for the session check. |
+| `tools/agent-workflow/README.md:281-296`, `tools/agent-workflow/audit_brief.md:24-25,37`, `scripts/r3_e2e/unblind_e2e_results.py:12` | Documentation or provenance citations. Audit brief directs humans to archive copies. The script's reference is in its docstring. |
+
+### Repair handoff
+
+- **Current status** — `BLOCKED` on archive-aware readers and existing marker 654. The stop criterion fired before any migration or acceptance-doc edit.
+- **What was already done** — Recorded the measured baseline and complete reader sweep. Changed only this task file. Read-only Git diff scoped to the planned paths showed only this file before adding this section.
+- **What the next agent must do** — Obtain scope for the affected readers/tests and a valid marker for 654, then carry out the migration and approved docs pass together. The PM owns removal of the 12,759,040-byte `.tmp/negdocs/recall.sqlite` retained after the previous host-policy refusal.
+- **What must not be repeated** — Preserve the pending row and checker count. Reuse the baseline command result for these bytes. The single foreground test run belongs after a verified reader and docs delta.
+
+## Acceptance documentation completion report (R-261)
+
+- **Configuration impact** — None. This pass documents merged behavior and edits no runtime setting, profile or code. The runtime configuration audit and test evidence remain in the implementation report below.
+- **Step 1** — Documented the 680 carrier guard in the planner contract and linked it from the configuration and prompt guides. Documented the 681 profile-load rule and worker sink in the OCR note and refreshed the ceiling note and note index.
+  Documented the 683 configuration, handoff fields and unliftable cap in the configuration and generation guides. Linked the flow from the ADD, always-image and generation-design notes and recorded the scope in R-261.
+- **Step 2** — Updated only the approved 680/681/683 markers and the 683 rule-cell sentence. A byte comparison against `HEAD` confirmed **208 dated rows before and after** and the exact three changes.
+  Decision 654 remains byte-identical. The row and source commit `34e22178` both specify the Git-ignored local profile as the only application site. Neither establishes a moved path or typo.
+- **Step 3** — Ran the canonical project Python `-B -I tools/agent-workflow/decisions_applied.py check --root .`. Exit 1 with `rows from 340: 208; applied 18; pending 189` and `bad 1`. The sole message was ``DECISIONS_INDEX.md:180 decision 654: unresolved `applied:` marker``. The three approved markers resolved.
+  Ran a local link and diff check. All **31** unique page/link pairs on edited lines resolved, including Markdown fragments. `git diff --check HEAD` over the planned files passed. `AGENTS.md`, `CLAUDE.md`, `tasks/STATUS.md`, archives and runtime paths matched `HEAD`.
+- **Step 4** — Unit and contract tests: ran the canonical project Python `-B .tmp/negdocs/run_reader_tests.py`. It asserted the worktree `src/image_correction/__init__.py` import origin and invoked the canonical `test_slot.py -- <canonical-python> -B -m pytest -q -n 2 -p no:cacheprovider -o pythonpath=<worktree>/src --basetemp=<scratch>/pytest <36 node selectors>`. `TEMP`, `TMP` and `HYPOTHESIS_STORAGE_DIRECTORY` used the same owned run directory under `.tmp/negdocs/`.
+  One foreground run, exit 0, **109 passed in 40.17s** across nine modules. Unit coverage used `test_config_key_effect`, `test_r3_audit_nonhook`, `test_r3_memory_hooks_session`, `test_r3_memory_hooks_tools` and `test_warm_pool_config`. Workflow coverage used `test_c7_contract`, `test_question_guard`, `test_recall` and `test_session_context`.
+- Ruff formatting, mutations, GPU/model/provider calls and image quality comparison were `not_run` for this docs-only scope. The two-arm experiment is pending under decision 683.
+
+### Character budgets
+
+`tools/agent-workflow/doc_budgets.json` project limits, measured as decoded Unicode characters with normalized newlines. Unlisted paths have no configured budget.
+
+| File | Final characters | Budget |
+|---|---:|---:|
+| `configs/README.md` | 266,068 | Unlisted |
+| `contracts/REQUIREMENT_PLANNER.md` | 41,550 | Unlisted |
+| `docs/generation-pipeline.md` | 64,770 | Unlisted |
+| `docs/note/N078-generation-pipeline-design.md` | 49,424 | Unlisted |
+| `docs/note/R3-CEILING-SWEEP.md` | 7,310 | Unlisted |
+| `docs/note/R3-always-image.md` | 12,974 | Unlisted |
+| `docs/note/R3-auto-add.md` | 19,950 | Unlisted |
+| `docs/note/R3-ocr-readers.md` | 5,476 | Unlisted |
+| `docs/note/README.md` | 105,928 | Unlisted |
+| `prompts/vlm/requirement-planner.md` | 18,917 | Unlisted |
+| `tasks/DECISIONS_INDEX.md` | 62,051 | 35,000 |
+| `tasks/REQUIREMENTS.md` | 78,853 | Unlisted |
+| `tasks/R3_NEG_FOLD_OCR_TASK.md` | 71,053 | Unlisted |
+
+The decisions index exceeded its limit both before (**61,620 / 35,000**) and after (**62,051 / 35,000**). PM decision pending user review: repair the budget in a separate archive-aware reader task. The checker and SessionStart currently read the live file, so moving pending rows would lose checked and displayed decisions.
+
+### Acceptance handoff
+
+- **Current status** — `REVIEWING`. Approved docs completed locally and left uncommitted.
+- **What was already done** — Applied all 12 planned documentation/index edits and recorded the evidence here. The approved markers resolved, links passed and the foreground reader test run passed.
+- **What the next agent must do** — Handle the separate archive-aware budget repair and the pre-registered 683 image comparison. PM removes the retained `.tmp/negdocs/recall.sqlite` (12,759,040 bytes).
+- **What must not be repeated** — Reuse the recorded reader run and preserve row 654's local-only evidence until a valid repository path is established.
+
 ## User decisions (verbatim source: `tasks/DECISIONS_INDEX.md` rows 680, 681, 683)
 
 | Decision | User's words | Required behaviour |

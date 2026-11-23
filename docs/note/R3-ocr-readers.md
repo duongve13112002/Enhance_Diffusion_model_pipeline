@@ -13,6 +13,7 @@ Purpose: one place for what the OCR service is, how to run it, what is verified.
 
 - Local readers run as worker subprocesses (`ocr-worker-1`, framed JSON on stdin/stdout, `ocr_worker_wire.py`) in their own venvs: `.venv-ocr-surya` (`requirements-ocr-surya.txt`) and `.venv-ocr-paddle` (`requirements-ocr-paddle.txt`). Workers import neither `image_correction`, FastAPI nor Pydantic.
 - Weights: `models/ocr/surya-0.17.1/...`, `models/ocr/paddleocr-vl-1.6-<revision>`; verified (size, hash) before every start. Cache `.cache/ocr`, temp `.tmp/ocr`.
+- `ocr.resources.cpu_threads` is required. Decision 681 refuses any value outside the strict integer range 1 to 2,147,483,647 at profile load, before worker allocation. The ceiling comes from the native signed int32 argument. The worker validates the count and passes it through `wait_limits.bounded_int32` to `torch.set_num_threads`.
 - CUDA profiles use `resources.share: time_shared`; `exclusive` on CUDA is refused by name (the host GPU lease is taken per load and released on drain; holding a GPU for the service lifetime needs the per-GPU ledger).
 
 ## Lifecycle and failure semantics
@@ -28,6 +29,7 @@ Purpose: one place for what the OCR service is, how to run it, what is verified.
 | Claim | Status |
 |---|---|
 | Wire, bounds, signals, admission, lifecycle, failure paths | verified, CPU tests with labelled doubles (`tests/unit/test_ocr_*.py`) |
+| Native thread count at profile load and worker init (681) | CPU tests cover invalid and missing values, exact endpoints and the per-worker override with a Torch double ([implementation evidence](../../tasks/R3_NEG_FOLD_OCR_TASK.md#configuration-audit)). O4 predates this change. |
 | Real listener keeps the signal routes JSON under idle connections and held requests | verified (`test_ocr_server.py`, real uvicorn on loopback) |
 | Hard-killed front leaves no busy worker | verified on Windows (Job object); Linux `prctl` logic unit-tested with a libc double, real call `not_run` |
 | Surya, PaddleOCR-VL and VLM accuracy and 8 GB latency, peak VRAM, release | verified live in O4 (task file, canonical `runs/r3-ocr-readers/`), before the O5 fixes |
