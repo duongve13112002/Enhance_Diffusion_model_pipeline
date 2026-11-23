@@ -18,6 +18,12 @@ import pytest
 
 from tests.support import le_cap_inventory as inventory
 from tests.support import le_cap_scan as scan
+from tests.support.ratchet_witnesses import (
+    assert_source_witnesses,
+    cap_witnesses,
+    load_manifest,
+    manifest_witnesses,
+)
 from tests.support.source_root import source_root
 
 # Lower these in the change that drops caps (A3/A4); the tests below fail when a ceiling is stale.
@@ -60,6 +66,10 @@ def test_no_row_outlives_its_cap(found: list[scan.Cap], document: dict[str, Any]
     present = {cap.key for cap in found}
     stale = [row["key"] for row in _rows(document) if row["key"] not in present]
     assert not stale, f"{len(stale)} inventory row(s) without a cap in the source: {stale[:5]}"
+
+
+def test_every_cap_has_a_matching_full_call_witness(found: list[scan.Cap]) -> None:
+    assert_source_witnesses(cap_witnesses(found), manifest_witnesses(load_manifest(), "C13"))
 
 
 def test_row_keys_are_unique(document: dict[str, Any]) -> None:

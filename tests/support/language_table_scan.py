@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from tests.support.ast_bindings import Bindings
 from tests.support.runtime_scan_scope import source_files
 
 WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
@@ -22,6 +23,16 @@ class FoundTable:
     file: str
     name: str
     entries: int
+
+
+@dataclass(frozen=True)
+class TableOccurrence:
+    table: FoundTable
+    line: int
+    statement: str
+    # Owners of the names the statement reads, and the names no binding form defines.
+    binding_evidence: tuple[str, ...] = ()
+    unbound: tuple[str, ...] = ()
 
 
 def _entries(node: ast.AST) -> int:
@@ -38,10 +49,12 @@ def _entries(node: ast.AST) -> int:
     return count
 
 
-def scan_module(text: str, filename: str) -> list[FoundTable]:
-    found: list[FoundTable] = []
+def scan_occurrences(text: str, filename: str) -> list[TableOccurrence]:
+    """Keep the full statement for each hit, including repeated names in the same scope."""
+    found: list[TableOccurrence] = []
     registered_translations: set[int] = set()
     tree = ast.parse(text, filename=filename)
+    bindings = Bindings(tree)
 
     def collect(body: list[ast.stmt], scope: str = "", in_function: bool = False) -> None:
         for node in body:
@@ -79,7 +92,9 @@ def scan_module(text: str, filename: str) -> list[FoundTable]:
             if not entries or (in_function and not translation):
                 continue
             target = node.targets[0] if isinstance(node, ast.Assign) else node.target
-            found.append(FoundTable(filename, scope + ast.unparse(target), entries))
+            table = FoundTable(filename, scope + ast.unparse(target), entries)
+            evidence, unbound = bindings.evidence(node.value)
+            found.append(TableOccurrence(table, node.lineno, ast.unparse(node), evidence, unbound))
 
     collect(tree.body)
     inline = 0
@@ -91,16 +106,24 @@ def scan_module(text: str, filename: str) -> list[FoundTable]:
             and id(node) not in registered_translations
         ):
             inline += 1
-            found.append(
-                FoundTable(filename, f"<inline-maketrans-{inline}>", max(_entries(node), 1))
-            )
+            table = FoundTable(filename, f"<inline-maketrans-{inline}>", max(_entries(node), 1))
+            evidence, unbound = bindings.evidence(node)
+            found.append(TableOccurrence(table, node.lineno, ast.unparse(node), evidence, unbound))
+    return found
+
+
+def scan_module(text: str, filename: str) -> list[FoundTable]:
+    return [occurrence.table for occurrence in scan_occurrences(text, filename)]
+
+
+def scan_language_occurrences(root: Path) -> list[TableOccurrence]:
+    found: list[TableOccurrence] = []
+    for path in source_files(root / "src"):
+        found.extend(
+            scan_occurrences(path.read_text(encoding="utf-8"), path.relative_to(root).as_posix())
+        )
     return found
 
 
 def scan_language_tables(root: Path) -> list[FoundTable]:
-    found: list[FoundTable] = []
-    for path in source_files(root / "src"):
-        found.extend(
-            scan_module(path.read_text(encoding="utf-8"), path.relative_to(root).as_posix())
-        )
-    return found
+    return [occurrence.table for occurrence in scan_language_occurrences(root)]

@@ -16,6 +16,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from tests.support.ast_bindings import Bindings
 from tests.support.runtime_scan_scope import source_files as scoped_source_files
 
 CAP_KEYWORD = "le"
@@ -68,6 +69,11 @@ class Cap:
     value: str
     bounds: str
     annotation: str
+    line: int
+    call: str
+    binding_evidence: tuple[str, ...]
+    # Names read by the call that no binding form defines: the witness refuses such a row.
+    unbound: tuple[str, ...] = ()
 
 
 def source_files(source: Path) -> list[Path]:
@@ -78,10 +84,13 @@ def source_files(source: Path) -> list[Path]:
 
 
 class _Collector(ast.NodeVisitor):
-    def __init__(self) -> None:
+    def __init__(self, tree: ast.Module) -> None:
         self.scopes: list[str] = []
         self.targets: list[tuple[str, str]] = []
-        self.rows: list[tuple[str, str, str, str, str, str]] = []
+        self.bindings = Bindings(tree)
+        self.rows: list[
+            tuple[str, str, str, str, str, str, int, str, tuple[str, ...], tuple[str, ...]]
+        ] = []
 
     def _scoped(self, node: ast.AST, name: str) -> None:
         self.scopes.append(name)
@@ -116,7 +125,21 @@ class _Collector(ast.NodeVisitor):
         self.targets.pop()
 
     def visit_Call(self, node: ast.Call) -> None:
-        for value in cap_values(node):
+        values = cap_values(node)
+        if not values:
+            self.generic_visit(node)
+            return
+        operands = [
+            kw.value
+            for kw in node.keywords
+            if kw.arg in {CAP_KEYWORD, MAXIMUM_KEYWORD, *BOUND_KEYWORDS}
+        ]
+        if callee_name(node) in POSITIONAL_CAP_CALLEES and node.args:
+            operands.append(node.args[0])
+        # Ambiguous candidates stay in, so changing any same-named owner also stales the witness.
+        bindings, unbound = self.bindings.evidence(node.func, *operands)
+        call = ast.unparse(node)
+        for value in values:
             field, annotation = self.targets[-1] if self.targets else ("-", "")
             bounds = ",".join(
                 f"{kw.arg}={ast.unparse(kw.value)}"
@@ -130,7 +153,11 @@ class _Collector(ast.NodeVisitor):
                     ast.unparse(node.func),
                     value,
                     bounds,
-                    annotation[:ANNOTATION_LIMIT],
+                    annotation,
+                    node.lineno,
+                    call,
+                    bindings,
+                    unbound,
                 )
             )
         self.generic_visit(node)
@@ -142,13 +169,40 @@ def scan_modules(modules: Iterable[tuple[str, str]]) -> list[Cap]:
     caps: list[Cap] = []
     seen: Counter[str] = Counter()
     for relative, text in modules:
-        collector = _Collector()
-        collector.visit(ast.parse(text, filename=relative))
-        for scope, field, callee, value, bounds, annotation in collector.rows:
+        tree = ast.parse(text, filename=relative)
+        collector = _Collector(tree)
+        collector.visit(tree)
+        for (
+            scope,
+            field,
+            callee,
+            value,
+            bounds,
+            annotation,
+            line,
+            call,
+            bindings,
+            unbound,
+        ) in collector.rows:
             base = f"{relative}::{scope}::{field}::{value}"
             seen[base] += 1
             key = base if seen[base] == 1 else f"{base}#{seen[base]}"
-            caps.append(Cap(key, relative, scope, field, callee, value, bounds, annotation))
+            caps.append(
+                Cap(
+                    key,
+                    relative,
+                    scope,
+                    field,
+                    callee,
+                    value,
+                    bounds,
+                    annotation[:ANNOTATION_LIMIT],
+                    line,
+                    call,
+                    (annotation, *bindings),
+                    unbound,
+                )
+            )
     return caps
 
 
