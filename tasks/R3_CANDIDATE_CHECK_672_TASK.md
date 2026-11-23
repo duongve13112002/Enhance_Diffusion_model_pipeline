@@ -754,6 +754,63 @@ The unlisted fixture retains a conservative load-time forecast, while provider l
 - **What the next agent must do** — Use authorized historical source bytes to complete the C19 chain before considering a pin change. PM owns integration.
 - **What must not be repeated** — Reuse the passing scoped results and keep C12, C16 and C34 separate from this fix.
 
+## Acceptance docs
+
+R-261, decisions 672/673/676/679. Configuration impact is none because this pass changes documentation only. The runtime configuration audits and focused tests are recorded above.
+
+### Initial completion report
+
+| File updated | Characters before | Characters after | Budget |
+|---|---:|---:|---:|
+| `docs/note/R3-merged-vlm-escalation.md` | 3540 | 5775 | — |
+| `docs/note/R3-haiku-primary-arm.md` | 9192 | 9638 | — |
+| `docs/note/R3-vlm-edit-neutral.md` | 8827 | 8886 | — |
+| `docs/note/R3-config-effect-findings.md` | 68929 | 68962 | — |
+| `docs/note/README.md` | 106215 | 105720 | — |
+| `tasks/REQUIREMENTS.md` | 78323 | 78692 | — |
+| `implementation-notes.md` | 823647 | 826906 | — |
+| `AGENTS.md` | 28999 | 28951 | 29000 |
+| `CLAUDE.md` | 28999 | 28951 | 29000 |
+| `tasks/R3_CANDIDATE_CHECK_672_TASK.md` | 150072 | 153940 | — |
+
+Character counts use UTF-8 with LF normalization. `fc.exe /b AGENTS.md CLAUDE.md` reported `FC: no differences encountered`. `Get-FileHash -Algorithm SHA256` produced identical before/after hashes for both overlays. The Haiku header at lines 14–16 agrees with the profile-wide scope confirmed in the brief for 679. The local decision index has rows 672, 673 and 676 and ends at 678. The brief supplied the 679 confirmation.
+
+### Class sweep
+
+- Updated live references in the merged VLM design, Haiku arm, provider-neutral edit note, config-effect findings, both rule files and implementation notes. The R-261 register and note index also reflect the accepted behavior.
+- Already correct for this change: `docs/verification.md` (qualified count), `docs/note/R3-vlm-gaps-1a.md` (provider eligibility) and `docs/note/R3-vlm-gaps-1b.md` (reference, memory and qualified concept routes). Decision and task history records the behavior at the time of each decision or attempt.
+- The QA follow-up below resolves the original config README scope gap and documents why WP8 consumers protect the three prompt files.
+
+### Research evidence
+
+| Question | Primary evidence | Finding |
+|---|---|---|
+| Which routes are refused on load? | Raw source, `config.py:11664–11709,12149–12175,15554` and `requirement_runtime.py:1237–1255` | Haiku checks compound limits. Cloud manifest forecasts check the registered demand against finite windows. |
+| What may the rewrite judge attest? | Raw source, `merged_vlm_service.py:866–872`, `merged_vlm_edit.py:679`, decision rows and brief | The author checks text under the allowlist and `trust_all`. Imaging attestation has its own configured verifier gates. |
+| What did the reviews disclose? | First Sonnet review, `.tmp/cc672-review-sonnet.md` and Integration fix above | F-C through F-F and P3-1 through P3-4 are recorded in the implementation notes. The current test asserts the historical overlay replay for P3-2. C19 remains red pending the full historical byte witness. |
+
+### QA follow-up
+
+| File | Characters before | Characters after | Result |
+|---|---:|---:|---|
+| `prompts/README.md` | 23621 | 23621 | WP8 byte consumer. Template registration also checked at `tests/unit/test_merged_vlm_equivalence.py:80`. |
+| `prompts/vlm/merged-vlm.md` | 16609 | 16609 | WP8 byte consumer. Code-owned system blocks also checked at `tests/unit/test_merged_vlm_contract.py:642`. |
+| `prompts/vlm/merged-vlm-equivalence.md` | 7982 | 7982 | WP8 byte consumer. Code-owned system block also checked at `tests/unit/test_merged_vlm_equivalence.py:73`. |
+| `configs/README.md` | 264518 | 265028 | Corrected rewrite routing, verifier eligibility and historical replay scope. |
+| `implementation-notes.md` | 826906 | 828486 | Added P3-1 through P3-4 with source and test lines. |
+| `tasks/R3_CANDIDATE_CHECK_672_TASK.md` | 153940 | 155176 | Updated acceptance handoff. |
+
+`Select-String` in `src/` and `tests/` found the named prompt consumers. `src/image_correction/wp8_evaluation.py:1234–1242` reads and hashes every file under `prompts/` when it builds the implementation closure. Freeze creation binds that closure at line 1856, reload compares it at 2049, and `tests/unit/test_wp8_evaluation.py:2342–2347` asserts rejection after a prompt-byte change. All three prompt SHA-256 values match the pre-edit readings. The prior sweep's stale prompt prose is still present under the byte gate.
+
+Counts use UTF-8 with LF normalization. The QA follow-up files have no entries in `tools/agent-workflow/doc_budgets.json`. Runtime tests, Ruff and mutants were `not_run` for this docs-only follow-up.
+
+### Handoff
+
+- **Current status** — Acceptance-doc follow-up complete under the brief's prompt-byte gate. Changes are uncommitted.
+- **What was already done** — Corrected the config README, recorded P3-1 through P3-4, and checked SHA-256 equality on the three WP8-bound prompt files. Character counts are above.
+- **What the next agent must do** — PM owns integration and the `applied:` markers. A later prompt-prose update must account for the WP8 freeze digests.
+- **What must not be repeated** — Preserve the pinned prompt and YAML bytes in this pass. Reuse accepted runtime evidence and keep C19 red pending the full historical witness.
+
 
 
 
