@@ -226,6 +226,9 @@ from image_correction.mixed_span_repair import (
     reply_is_bound,
     split_queries,
 )
+from image_correction.mixed_span_repair import (
+    MAX_SPLIT_KEY_CHARACTERS as _MAX_SPLIT_ID_CHARACTERS,
+)
 from image_correction.model_memory_pass import Item as ModelMemoryItem
 from image_correction.model_memory_stage import (
     CandidateImage as ModelMemoryCandidate,
@@ -338,7 +341,6 @@ class _Binding:
 REWRITE_WITHDRAWN_MIXED_SPAN: Final = "mixed_span_disputed"
 # Protocol-bound: the suffix of a split keyword's knowledge requirement id (``<parent>.split<n>``).
 _SPLIT_ID_SUFFIX: Final = ".split"
-_MAX_SPLIT_ID_CHARACTERS: Final = 128
 
 
 async def _split_once(

@@ -75,7 +75,16 @@ _REPLY_STAGES: frozenset[str] = frozenset(
     }
 )
 _REPLY_KEYS = frozenset({"schema_version", "stage", "sha256", "content"})
+# Protocol-bound: the call record (Codex delta A). The pipeline writes, with the reply, the
+# SHA-256 of the exact request bytes it sent and (split calls) the ledger requirement the call
+# split, so the replay binds a reply to its request and parent without trusting the evidence or
+# the model's echo. A record without them keeps the v1 bytes exactly.
+AUTO_REFERENCE_CALL_REPLY_VERSION = "auto-reference-reply-v2"
+_CALL_REPLY_KEYS = _REPLY_KEYS | {"request_sha256", "owner"}
+_SPLIT_STAGE = "requirement_split_span"
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+# The ``RegistryId`` grammar (contracts): an owner is a ledger requirement id.
+_OWNER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
 
 
 class StoredReplyError(ValueError):
@@ -84,17 +93,36 @@ class StoredReplyError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class StoredReply:
-    """One received reply: its stage, the client digest and the exact UTF-8 text."""
+    """One received reply: its stage, the client digest and the exact UTF-8 text.
+
+    A call record (v2) also names ``request_sha256``, the digest of the request bytes sent, and
+    for a split call its ``owner`` (the split ledger requirement); a split record has both.
+    """
 
     stage: ReplyStage
     sha256: str
     content: str
+    request_sha256: str | None = None
+    owner: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.stage, str) or self.stage not in _REPLY_STAGES:
             raise StoredReplyError("stored reply stage is invalid")
         if not isinstance(self.sha256, str) or _SHA256.fullmatch(self.sha256) is None:
             raise StoredReplyError("stored reply digest is invalid")
+        if self.request_sha256 is not None and (
+            not isinstance(self.request_sha256, str)
+            or _SHA256.fullmatch(self.request_sha256) is None
+        ):
+            raise StoredReplyError("stored reply request digest is invalid")
+        if self.owner is not None and (
+            not isinstance(self.owner, str) or _OWNER.fullmatch(self.owner) is None
+        ):
+            raise StoredReplyError("stored reply owner is invalid")
+        if self.owner is not None and (self.stage != _SPLIT_STAGE or self.request_sha256 is None):
+            raise StoredReplyError("only a split call record names its owner")
+        if self.stage == _SPLIT_STAGE and (self.request_sha256 is None) != (self.owner is None):
+            raise StoredReplyError("a split call record names its request and its owner")
         if not isinstance(self.content, str):
             raise StoredReplyError("stored reply content must be text")
         try:
@@ -108,16 +136,21 @@ class StoredReply:
         return f"StoredReply(stage={self.stage!r}, sha256={self.sha256!r}, content=<redacted>)"
 
     def encode(self) -> bytes:
-        """Canonical record bytes; equal replies give equal (content-addressed) artifacts."""
+        """Canonical record bytes; equal records give equal (content-addressed) artifacts."""
 
-        return _canonical(
-            {
-                "schema_version": AUTO_REFERENCE_REPLY_VERSION,
-                "stage": self.stage,
-                "sha256": self.sha256,
-                "content": self.content,
-            }
-        )
+        record: dict[str, Any] = {
+            "schema_version": AUTO_REFERENCE_REPLY_VERSION,
+            "stage": self.stage,
+            "sha256": self.sha256,
+            "content": self.content,
+        }
+        if self.request_sha256 is not None:
+            record.update(
+                schema_version=AUTO_REFERENCE_CALL_REPLY_VERSION,
+                request_sha256=self.request_sha256,
+                owner=self.owner,
+            )
+        return _canonical(record)
 
 
 def _canonical(value: Mapping[str, Any]) -> bytes:
@@ -151,14 +184,25 @@ def decode_reply(data: bytes) -> StoredReply:
         )
     except (UnicodeDecodeError, json.JSONDecodeError, JsonDepthError, JsonEncodingError) as error:
         raise StoredReplyError("stored reply is not JSON") from error
-    if not isinstance(payload, dict) or set(payload) != _REPLY_KEYS:
+    if not isinstance(payload, dict):
         raise StoredReplyError("stored reply fields are invalid")
-    if payload["schema_version"] != AUTO_REFERENCE_REPLY_VERSION:
+    version = payload.get("schema_version")
+    if version == AUTO_REFERENCE_REPLY_VERSION:
+        keys = _REPLY_KEYS
+    elif version == AUTO_REFERENCE_CALL_REPLY_VERSION:
+        keys = _CALL_REPLY_KEYS
+    else:
         raise StoredReplyError("stored reply version is unsupported")
+    if set(payload) != keys:
+        raise StoredReplyError("stored reply fields are invalid")
+    if version == AUTO_REFERENCE_CALL_REPLY_VERSION and payload["request_sha256"] is None:
+        raise StoredReplyError("a call record names its request digest")
     reply = StoredReply(
         stage=cast(ReplyStage, payload["stage"]),
         sha256=payload["sha256"],
         content=payload["content"],
+        request_sha256=payload.get("request_sha256"),
+        owner=payload.get("owner"),
     )
     if reply.encode() != data:
         raise StoredReplyError("stored reply is not canonical")
@@ -367,6 +411,7 @@ def _purge_targets(
 
 
 __all__ = [
+    "AUTO_REFERENCE_CALL_REPLY_VERSION",
     "AUTO_REFERENCE_REPLY_MEDIA_TYPE",
     "AUTO_REFERENCE_REPLY_VERSION",
     "AutoReferencePurgeError",

@@ -35,11 +35,22 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from itertools import pairwise
-from typing import Any, Final, Literal, Protocol
+from typing import Any, Final, Literal, Protocol, get_args
 
+from image_correction.auto_reference_evidence import (
+    MAX_STATED_ATTRIBUTE_CHARACTERS,
+    MAX_STATED_ITEMS,
+)
 from image_correction.concept_selection_prompts import read_strict_reply
 from image_correction.config import KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS
+from image_correction.contracts import RegistryId
 from image_correction.requirement_ledger import PlannerAttemptOutcome
+
+# Protocol-bound (the ``RegistryId`` bound, read from that type): a split key
+# ``<parent>.split<n>`` is a requirement id, so a longer key is refused explicitly.
+MAX_SPLIT_KEY_CHARACTERS: int = next(
+    item.max_length for item in get_args(RegistryId)[1:] if getattr(item, "max_length", None)
+)
 
 # Protocol-bound: the closed admission cause of a disputed requirement the repair did not split.
 ADMISSION_MIXED_SPAN_UNREPAIRED: Final = "mixed_span_unrepaired"
@@ -355,16 +366,23 @@ def split_queries(items: Sequence[BoundSplitItem], prompt: str) -> tuple[SplitQu
         spans = sorted([(item.start, item.end), *((a.start, a.end) for a in attributes)])
         text = " ".join(prompt[a:b] for a, b in spans)
         query = unicodedata.normalize("NFC", " ".join(text.split()))
+        # Equal attribute texts are stated once, as on the ledger path (``_stated``).
+        stated = tuple(
+            sorted(
+                {
+                    unicodedata.normalize("NFC", " ".join(prompt[a.start : a.end].split()))
+                    for a in attributes
+                }
+            )
+        )
+        # Codex B: every bound the keyword evidence holds is checked here, so a query the
+        # evidence cannot record is refused explicitly (recorded unsupported), never a crash.
         supported = (
             bool(query)
             and len(query) <= KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS
             and not any(unicodedata.category(c) in {"Cc", "Cf", "Cs"} for c in query)
-        )
-        stated = tuple(
-            sorted(
-                unicodedata.normalize("NFC", " ".join(prompt[a.start : a.end].split()))
-                for a in attributes
-            )
+            and len(stated) <= MAX_STATED_ITEMS
+            and all(0 < len(value) <= MAX_STATED_ATTRIBUTE_CHARACTERS for value in stated)
         )
         queries.append(SplitQuery(item.start, item.end, query, supported, stated))
     queries.sort(key=lambda item: item.start)

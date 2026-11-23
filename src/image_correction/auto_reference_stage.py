@@ -76,6 +76,7 @@ from image_correction.auto_reference_evidence import (
     AutoNegationJudgement,
     AutoNegationVerdict,
     AutoReferenceEvidence,
+    AutoUnsupportedSubSpan,
     DecisionReason,
     ReferenceConsistency,
     cap_reasons_for,
@@ -101,7 +102,7 @@ from image_correction.auto_reference_negation_judge import (
     NegationRun,
     run_negation_judgement,
 )
-from image_correction.auto_reference_split_replay import replay_split_repair
+from image_correction.auto_reference_split_replay import admitted_sub_spans, replay_split_repair
 from image_correction.auto_reference_synthesis import (
     PLACEMENT_ALLOW_CLOUD,
     PLACEMENT_ORIGINAL_PROMPT_SHA256,
@@ -162,7 +163,6 @@ from image_correction.mixed_span_repair import (
     merge_admission,
     render_split_request,
     reply_is_bound,
-    split_queries,
 )
 from image_correction.model_text_reader import ModelTextReader
 from image_correction.observation_audit import PlacementLimits
@@ -445,14 +445,20 @@ class AutoReferenceStage:
         verdicts = run.verdicts
         decisions = polarity_decisions(ledger, original, self._planner_settings)
         by_id = {item.id: item for item in ledger.requirements}
-        disputed = [
-            entry.requirement_id
-            for entry in extraction.excluded
-            if verdicts.get(entry.requirement_id, "affirmed") != "affirmed"
-            and checked_item_ok(decisions.get(entry.requirement_id))
-            and entry.requirement_id in by_id
-            and by_id[entry.requirement_id].kind is RequirementKind.ENTITY
-        ]
+        position = {item.id: index for index, item in enumerate(ledger.requirements)}
+        # Codex delta A: ledger order, so the calls, the re-judge questions and the outcomes have
+        # one canonical order the replay rebuilds from the ledger (never from the evidence).
+        disputed = sorted(
+            (
+                entry.requirement_id
+                for entry in extraction.excluded
+                if verdicts.get(entry.requirement_id, "affirmed") != "affirmed"
+                and checked_item_ok(decisions.get(entry.requirement_id))
+                and entry.requirement_id in by_id
+                and by_id[entry.requirement_id].kind is RequirementKind.ENTITY
+            ),
+            key=position.__getitem__,
+        )
         if not disputed:
             return unchanged
         # One optional call stays reserved for the re-judge (Q4).
@@ -469,6 +475,7 @@ class AutoReferenceStage:
         split_replies: list[StoredReply] = []
         split_reply_of: dict[str, str] = {}
         split_call_of: dict[str, int] = {}
+        unsupported: dict[str, tuple[tuple[int, int], ...]] = {}
         calls = 0
         for parent_id in disputed:
             parent = by_id[parent_id]
@@ -500,20 +507,25 @@ class AutoReferenceStage:
                 else:
                     calls -= 1  # nothing was sent (the parent span did not render)
                 if received is not None:
+                    assert sent is not None  # a reply answers a sent request
                     split_reply_of[parent_id] = received.sha256
-                    stored = StoredReply(
-                        stage="requirement_split_span",
-                        sha256=received.sha256,
-                        content=received.content,
+                    # The call record: the reply with the digest of the request bytes sent and
+                    # the requirement it split (one record per call, even for equal bytes).
+                    split_replies.append(
+                        StoredReply(
+                            stage="requirement_split_span",
+                            sha256=received.sha256,
+                            content=received.content,
+                            request_sha256=sent,
+                            owner=parent_id,
+                        )
                     )
-                    if stored not in split_replies:  # equal bytes are stored once
-                        split_replies.append(stored)
             if code is None:
-                # Source order: sub-span ``n`` is the n-th recorded sub-span (``split_key``).
-                queries = sorted(
-                    (query for query in split_queries(items, raw) if query.supported),
-                    key=lambda query: query.start,
-                )
+                # Source order: sub-span ``n`` is the n-th admitted sub-span (``split_key``);
+                # a sub-span that cannot be a keyword is recorded, never dropped (Q5).
+                queries, refused = admitted_sub_spans(items, raw, parent_id)
+                if refused:
+                    unsupported[parent_id] = refused
                 if not queries:
                     code = SPLIT_NO_KEYWORD
                 pending.extend((parent_id, number, query) for number, query in enumerate(queries))
@@ -599,6 +611,10 @@ class AutoReferenceStage:
                     split_reply_sha256=split_reply_of.get(parent_id),
                     sub_spans=tuple(sorted(spans.get(parent_id, ()), key=lambda item: item.start)),
                     split_call=split_call_of.get(parent_id),
+                    unsupported_sub_spans=tuple(
+                        AutoUnsupportedSubSpan(start=start, end=end)
+                        for start, end in unsupported.get(parent_id, ())
+                    ),
                 )
                 for parent_id in disputed
             ),
@@ -716,15 +732,20 @@ class AutoReferenceStage:
         )
         extraction = repair.extraction
         if len(negation_runs) > first_runs:
-            # The re-judge of split keywords is stored like the first judgement's replies, and
-            # every split reply is stored under its own stage (the evidence names both).
+            # The re-judge of split keywords is stored as a call record: its reply with the
+            # digest of the request bytes sent (question list included), which the replay
+            # re-renders from the ledger and the stored split records (Codex delta A).
+            rejudge_run = negation_runs[-1]
             negation_replies = (
                 *negation_replies,
                 *(
                     StoredReply(
-                        stage="negation_judgement", sha256=item.sha256, content=item.content
+                        stage="negation_judgement",
+                        sha256=item.sha256,
+                        content=item.content,
+                        request_sha256=rejudge_run.request_sha256,
                     )
-                    for item in negation_runs[-1].replies
+                    for item in rejudge_run.replies
                 ),
             )
         negation_replies = (*negation_replies, *repair.replies)

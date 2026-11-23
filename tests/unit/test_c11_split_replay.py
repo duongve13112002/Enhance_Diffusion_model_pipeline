@@ -12,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import unicodedata
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +69,18 @@ CAT_DOG = "cat dog"
 CAT_DOG_SPLIT = [("cat", "entity", "affirmative", -1), ("dog", "entity", "affirmative", -1)]
 
 
+class _CallSplitter(_SyncSplitter):
+    """Labelled double: split call ``k`` returns ``replies[k]`` (one reply per sent call)."""
+
+    def __init__(self, replies: list[Any]) -> None:
+        super().__init__(None)
+        self.replies = replies
+
+    def split(self, request: Any, *, owner_run_id: str, timeout_seconds: float) -> Any:
+        self.calls += 1
+        return self.replies[self.calls - 1]
+
+
 def _replay() -> Any:
     # Imported in the test body so the reproductions collect at the pre-fix commit too.
     from image_correction.auto_reference_split_replay import replay_split_repair
@@ -84,12 +97,17 @@ def split_run(
     items: list[tuple[str, str, str, int]],
     rejudge: dict[str, str],
     answered: tuple[tuple[int, str], ...],
+    splits: list[list[tuple[str, str, str, int]]] | None = None,
+    rejudge_key: Callable[[int, int, str], str] | None = None,
+    repair_max_calls: int | None = None,
 ) -> tuple[Any, Any, str, Service]:
     """Run the real stage; one disputed affirmative ENTITY per line (one prompt segment each).
 
     Every line is judged ``negated`` as a whole, split by the same labelled reply ``items``
-    (bound inside each parent's own span) and re-judged per sub-span by ``rejudge``. The service
-    double answers ``answered`` ((split number, query)) for every parent.
+    (bound inside each parent's own span; ``splits`` gives call ``k`` its own items instead) and
+    re-judged per sub-span by ``rejudge`` (by object text) or ``rejudge_key`` (by split key and
+    object text). The service double answers ``answered`` ((split number, query)) for every
+    parent. ``repair_max_calls`` is the split budget (default: one call per line).
     """
 
     root.mkdir(parents=True, exist_ok=True)
@@ -126,7 +144,19 @@ def split_run(
     def answer(item: str) -> str:
         return "negated" if len(double.calls) == 1 else rejudge.get(item, "unknown")
 
-    double = NegationDouble(answer=answer)
+    def by_key(body: dict[str, Any]) -> dict[str, Any]:
+        if rejudge_key is None or len(double.calls) == 1:
+            return body
+        asked = {item["keyword_id"]: item for item in double.calls[-1]["payload"]["keywords"]}
+        verdicts = []
+        for entry in body["verdicts"]:
+            item = asked[entry["keyword_id"]]
+            parent, _, number = item["requirement_id"].rpartition(".split")
+            verdict = rejudge_key(ids.index(parent), int(number), item["object"])
+            verdicts.append({**entry, "verdict": verdict})
+        return {**body, "verdicts": verdicts}
+
+    double = NegationDouble(answer=answer, mutate=by_key)
     entries = [
         (
             split_key(parent, number),
@@ -142,7 +172,10 @@ def split_run(
         build_bundle(entries or unused, job_id="auto-job", ledger_sha256=ledger.sha256)
     )
     fields = LanguageFieldsSettings.model_validate(
-        required_language_fields(repair_max_calls=len(lines), reader_max_calls=2)
+        required_language_fields(
+            repair_max_calls=len(lines) if repair_max_calls is None else repair_max_calls,
+            reader_max_calls=2,
+        )
     )
     policy = CorrectionPolicy(max_extra_vlm_calls=len(lines) + 1)
     payload = assemble_audit_plan(
@@ -177,7 +210,11 @@ def split_run(
         project_root=root,
         max_source_bytes=1_000_000,
         clock=lambda: NOW,
-        span_splitter=_SyncSplitter(_reply(prompt, items)),
+        span_splitter=(
+            _SyncSplitter(_reply(prompt, items))
+            if splits is None
+            else _CallSplitter([_reply(prompt, call) for call in splits])
+        ),
         model_text_reader=clear_reader(),  # type: ignore[no-untyped-call]
     )
     monkeypatch.setattr(stage_module, "polarity_decisions", lambda *a: dict.fromkeys(ids, "ok"))
@@ -397,7 +434,7 @@ def _v1(document: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def test_f3_base_v1_evidence_still_validates_and_replays(
+def test_f3_base_v1_evidence_still_validates_and_a_repaired_one_never_replays(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     rejudge = {"Cô gái": "negated", "áo dài đỏ": "affirmed"}
@@ -413,7 +450,10 @@ def test_f3_base_v1_evidence_still_validates_and_replays(
     }
     single = _v1({**document, "keywords": [{**base_keyword, "requirement_id": parent}]})
     evidence = AutoReferenceEvidence.model_validate(single)
-    _replay()(evidence, prompt=prompt, ledger=ledger, replies=result.replies)
+    # Q2 (fix round 2): the base shape still validates, but no v1 record binds its re-judge to
+    # its questions, so the replay refuses the admitted keyword (old evidence never reauthorized).
+    with pytest.raises(ValueError, match="v1 split repair cannot bind"):
+        _replay()(evidence, prompt=prompt, ledger=ledger, replies=result.replies)
     # Base v1 (b): several affirmed sub-spans stay excluded under ``split_several_affirmed``.
     both, _, _, _ = _c11(project_tmp / "both", monkeypatch)
     several = both.evidence.model_dump(mode="json")

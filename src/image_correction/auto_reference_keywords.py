@@ -9,8 +9,8 @@ from typing import Literal
 
 from image_correction.audit_plan import AuditPlan, EditOperationKind, RequirementKind
 from image_correction.auto_reference_evidence import (
+    MAX_STATED_ATTRIBUTE_CHARACTERS,
     MAX_STATED_ITEMS,
-    MAX_STATED_TEXT_CHARACTERS,
     AutoExcludedRequirement,
 )
 from image_correction.config import (
@@ -344,7 +344,8 @@ def _stated(
     texts: list[str] = []
     for item in sorted(attributes, key=lambda value: (value.source.start or 0, value.id)):
         text = unicodedata.normalize("NFC", item.source.excerpt)
-        if len(text) > MAX_STATED_TEXT_CHARACTERS:
+        # The split path's bound (Q4): an attribute is part of its admitted query.
+        if len(text) > MAX_STATED_ATTRIBUTE_CHARACTERS:
             return None
         if text not in texts:
             texts.append(text)

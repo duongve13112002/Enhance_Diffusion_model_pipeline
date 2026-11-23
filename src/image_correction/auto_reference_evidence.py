@@ -27,6 +27,7 @@ from image_correction.auto_reference_judge_receipt import (
     KIND_NEGATION,
     JudgeExecutionReceipt,
 )
+from image_correction.config import KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS
 from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
 from image_correction.licence_provenance import LicenceEntry
 from image_correction.merged_concept_evidence import (
@@ -175,10 +176,14 @@ _FROZEN_ADMISSION_FAILURES = frozenset(
 CAP_REASON_BUNDLE_EXPIRED = "bundle_expired"
 RetrievalFailure = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 DetailCode = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
-# Protocol-bound bounds of recorded stated text: the A2 facet schema's value bound and a
-# keyword's dependent count within one bounded plan.
+# Protocol-bound bounds of recorded stated text: the A2 facet schema's value bound (facet values
+# only) and a keyword's dependent count within one bounded plan.
 MAX_STATED_TEXT_CHARACTERS = 1_024
 MAX_STATED_ITEMS = 64
+# Artifact-bound (PM ruling R-W, Codex B): a stated attribute is part of its keyword's admitted
+# query, so its width is the admitted query bound (the knowledge query wire bound), no new number.
+MAX_STATED_ATTRIBUTE_CHARACTERS = KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS
+StatedAttribute = Annotated[str, Field(min_length=1, max_length=MAX_STATED_ATTRIBUTE_CHARACTERS)]
 # Protocol-bound: one placement call per job plus at most one schema repair
 # (``PlacementLimits.max_schema_repairs`` is 0 or 1), with headroom for its record.
 MAX_PLACEMENT_REPLIES = 4
@@ -252,11 +257,11 @@ class AutoKeywordOutcome(AutoEvidenceModel):
 
     keyword_id: str = Field(pattern=_KEYWORD_ID.pattern)
     requirement_id: RegistryId
-    query: str = Field(min_length=1, max_length=4_096)
+    query: str = Field(min_length=1, max_length=KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS)
     # The trusted affirmative ATTRIBUTE dependents the audit and identity judgement
     # compare the reference against (T2), and the subset sent as A2 facets. Every facet
     # name not stated is unconstrained (decision 157 Q1).
-    stated_attributes: tuple[StatedText, ...] = Field(default=(), max_length=MAX_STATED_ITEMS)
+    stated_attributes: tuple[StatedAttribute, ...] = Field(default=(), max_length=MAX_STATED_ITEMS)
     stated_facets: tuple[AutoStatedFacet, ...] = Field(default=(), max_length=MAX_STATED_ITEMS)
     facet_constraint: FacetConstraint = "facet_unconstrained"
     resolution: KeywordResolution
@@ -505,6 +510,18 @@ class AutoMixedSpanSubSpan(AutoEvidenceModel):
     verdict: Literal["affirmed", "negated", "unknown", "not_asked"]
 
 
+class AutoUnsupportedSubSpan(AutoEvidenceModel):
+    """An affirmative ENTITY sub-span the split proposed that cannot become a keyword (v2).
+
+    Its query is over the admitted query bound, holds a control character, states more than
+    ``MAX_STATED_ITEMS`` attributes, or its split key exceeds the registry id bound; it is
+    recorded (never silently dropped), never asked and never queried.
+    """
+
+    start: StrictInt = Field(ge=0)
+    end: StrictInt = Field(ge=1)
+
+
 class AutoMixedSpanOutcome(AutoEvidenceModel):
     """C11 e3 on the edit path: the repair outcome of one disputed requirement.
 
@@ -525,6 +542,10 @@ class AutoMixedSpanOutcome(AutoEvidenceModel):
     split_reply_sha256: Sha256Digest | None
     sub_spans: tuple[AutoMixedSpanSubSpan, ...] = Field(default=(), max_length=MAX_AUTO_KEYWORDS)
     split_call: StrictInt | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    # v2 only (Q5): the proposed sub-spans that cannot become keywords, in source order.
+    unsupported_sub_spans: tuple[AutoUnsupportedSubSpan, ...] = Field(
+        default=(), max_length=MAX_AUTO_KEYWORDS, exclude_if=lambda value: not value
+    )
 
     @property
     def affirmed(self) -> int:
@@ -544,18 +565,20 @@ class AutoMixedSpanOutcome(AutoEvidenceModel):
             raise ValueError("a coded outcome carries no affirmed sub-span (v1: several, coded)")
         if (self.parent_start is None) != (self.parent_end is None):
             raise ValueError("a parent span names both ends")
-        if self.sub_spans and (self.split_reply_sha256 is None or self.parent_start is None):
+        proposed = (*self.sub_spans, *self.unsupported_sub_spans)
+        if proposed and (self.split_reply_sha256 is None or self.parent_start is None):
             raise ValueError("a sub-span needs its split reply and its bound parent span")
         if self.parent_start is not None and self.parent_end is not None:
             if self.parent_end <= self.parent_start:
                 raise ValueError("a parent span must be non-empty")
-            cursor = self.parent_start
-            for item in self.sub_spans:
-                if item.start < cursor or item.end <= item.start or item.end > self.parent_end:
-                    raise ValueError(
-                        "sub-spans are non-empty, ordered, disjoint and inside the parent span"
-                    )
-                cursor = item.end
+            for spans in (self.sub_spans, self.unsupported_sub_spans):
+                cursor = self.parent_start
+                for item in spans:
+                    if item.start < cursor or item.end <= item.start or item.end > self.parent_end:
+                        raise ValueError(
+                            "sub-spans are non-empty, ordered, disjoint and inside the parent span"
+                        )
+                    cursor = item.end
         return self
 
 
@@ -822,7 +845,11 @@ class AutoReferenceEvidence(AutoEvidenceModel):
             raise ValueError("a v1 evidence has no sub-span keyword")
         if repair is None:
             return
-        if repair.per_call or repair.rejudge_request_sha256 is not None:
+        if (
+            repair.per_call
+            or repair.rejudge_request_sha256 is not None
+            or any(item.unsupported_sub_spans for item in repair.outcomes)
+        ):
             raise ValueError("a v1 split repair has no per-call binding")
         if any((item.code is None) != (item.affirmed == 1) for item in repair.outcomes):
             raise ValueError("a v1 repaired requirement has exactly one affirmed sub-span")
@@ -1189,6 +1216,7 @@ __all__ = [
     "FROZEN_BUNDLE_ABSENT",
     "FROZEN_BUNDLE_EXPIRED",
     "MAX_PLACEMENT_REPLIES",
+    "MAX_STATED_ATTRIBUTE_CHARACTERS",
     "MAX_STATED_ITEMS",
     "MAX_STATED_TEXT_CHARACTERS",
     "MAX_SUB_SPAN_SUBJECT_CHARACTERS",
