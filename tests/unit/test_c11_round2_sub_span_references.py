@@ -339,9 +339,10 @@ def test_a_non_noun_phrase_quote_or_two_requirements_on_one_edit_are_refused(
     assert edit_subjects(plan, []) is None
 
 
-def test_r1_two_outcomes_never_share_one_split_reply(
+def test_r1_two_outcomes_never_share_one_split_call(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Fix round F2: identity is the call, not the reply bytes (equal parent text, equal bytes).
     document, _ = _dumped(project_tmp, monkeypatch)
     repair = dict(document["mixed_span_repair"])
     [outcome] = repair["outcomes"]
@@ -351,8 +352,16 @@ def test_r1_two_outcomes_never_share_one_split_reply(
         "code": "split_not_affirmed",
         "sub_spans": [],
     }
-    with pytest.raises(ValidationError, match="each split reply belongs to one"):
+    with pytest.raises(ValidationError, match="each split call belongs to exactly one"):
         AutoMixedSpanRepair.model_validate({**repair, "outcomes": [outcome, twin]})
+    second_call = {
+        **repair,
+        "split_calls": 2,
+        "split_request_sha256s": repair["split_request_sha256s"] * 2,
+        "split_reply_sha256s": repair["split_reply_sha256s"] * 2,
+        "outcomes": [outcome, {**twin, "split_call": 1}],
+    }
+    AutoMixedSpanRepair.model_validate(second_call)
     AutoMixedSpanRepair.model_validate({**repair, "outcomes": [outcome]})
 
 

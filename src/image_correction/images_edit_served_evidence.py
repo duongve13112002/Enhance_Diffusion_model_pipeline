@@ -398,6 +398,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "polarity_authority.py",
     "auto_reference_negation_judge.py",
     "auto_reference_safety.py",
+    "auto_reference_split_replay.py",
     "auto_reference_stage.py",
     "auto_reference_synthesis.py",
     "auto_references.py",

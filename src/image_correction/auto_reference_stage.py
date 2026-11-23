@@ -79,6 +79,7 @@ from image_correction.auto_reference_evidence import (
     DecisionReason,
     ReferenceConsistency,
     cap_reasons_for,
+    evidence_version,
     split_key,
 )
 from image_correction.auto_reference_judge_receipt import (
@@ -100,6 +101,7 @@ from image_correction.auto_reference_negation_judge import (
     NegationRun,
     run_negation_judgement,
 )
+from image_correction.auto_reference_split_replay import replay_split_repair
 from image_correction.auto_reference_synthesis import (
     PLACEMENT_ALLOW_CLOUD,
     PLACEMENT_ORIGINAL_PROMPT_SHA256,
@@ -461,8 +463,12 @@ class AutoReferenceStage:
         codes: dict[str, str] = {}
         pending: list[tuple[str, int, SplitQuery]] = []
         request_digests: list[str] = []
+        # F2: one reply entry per sent call (``None`` when none came back); a requirement names
+        # its call, so equal reply bytes of two parents with equal text stay two calls.
+        reply_digests: list[str | None] = []
         split_replies: list[StoredReply] = []
         split_reply_of: dict[str, str] = {}
+        split_call_of: dict[str, int] = {}
         calls = 0
         for parent_id in disputed:
             parent = by_id[parent_id]
@@ -488,18 +494,20 @@ class AutoReferenceStage:
                     splitter, raw, (start, end), owner_run_id, timeout
                 )
                 if sent is not None:
+                    split_call_of[parent_id] = len(request_digests)
                     request_digests.append(sent)
+                    reply_digests.append(None if received is None else received.sha256)
                 else:
                     calls -= 1  # nothing was sent (the parent span did not render)
                 if received is not None:
                     split_reply_of[parent_id] = received.sha256
-                    split_replies.append(
-                        StoredReply(
-                            stage="requirement_split_span",
-                            sha256=received.sha256,
-                            content=received.content,
-                        )
+                    stored = StoredReply(
+                        stage="requirement_split_span",
+                        sha256=received.sha256,
+                        content=received.content,
                     )
+                    if stored not in split_replies:  # equal bytes are stored once
+                        split_replies.append(stored)
             if code is None:
                 # Source order: sub-span ``n`` is the n-th recorded sub-span (``split_key``).
                 queries = sorted(
@@ -515,6 +523,7 @@ class AutoReferenceStage:
         spans: dict[str, list[AutoMixedSpanSubSpan]] = {}
         rejudge_calls = 0
         rejudge_digests: tuple[str, ...] = ()
+        rejudge_request: str | None = None
         if pending:
             questions = tuple(
                 NegationQuestion(
@@ -529,6 +538,7 @@ class AutoReferenceStage:
             rejudge_calls = 1
             if len(runs) > before:
                 rejudge_digests = tuple(item.sha256 for item in runs[-1].replies)
+                rejudge_request = runs[-1].request_sha256
             for (parent_id, number, query), question in zip(pending, questions, strict=True):
                 said = None if answers is None else answers.get(question.requirement_id)
                 # Allowlist: anything but the three closed verdicts is recorded ``unknown``.
@@ -576,9 +586,10 @@ class AutoReferenceStage:
             template_sha256=SPLIT_TEMPLATE_SHA256,
             split_calls=calls,
             split_request_sha256s=tuple(request_digests),
-            split_reply_sha256s=tuple(item.sha256 for item in split_replies),
+            split_reply_sha256s=tuple(reply_digests),
             rejudge_calls=rejudge_calls,
             rejudge_reply_sha256s=rejudge_digests,
+            rejudge_request_sha256=rejudge_request,
             outcomes=tuple(
                 AutoMixedSpanOutcome(
                     requirement_id=parent_id,
@@ -587,6 +598,7 @@ class AutoReferenceStage:
                     parent_end=by_id[parent_id].source.end,
                     split_reply_sha256=split_reply_of.get(parent_id),
                     sub_spans=tuple(sorted(spans.get(parent_id, ()), key=lambda item: item.start)),
+                    split_call=split_call_of.get(parent_id),
                 )
                 for parent_id in disputed
             ),
@@ -936,7 +948,7 @@ class AutoReferenceStage:
             repair_spent + audit_extra_spent + max(0, len(placement_replies) - 1)
         )
         evidence = AutoReferenceEvidence(
-            schema_version=AUTO_REFERENCE_EVIDENCE_VERSION,
+            schema_version=evidence_version(repair.evidence),
             trigger=settings.trigger,
             ledger_sha256=ledger.sha256,
             destination="local",
@@ -974,6 +986,14 @@ class AutoReferenceStage:
             *(() if merged is None else merged.replies),
             *replies,
             *placement_replies,
+        )
+        # F1 self-check: the evidence this stage writes must replay from the bytes it stores.
+        replay_split_repair(
+            evidence,
+            prompt=original.raw_content,
+            ledger=ledger,
+            replies=stored,
+            identity=_ledger_identity(ledger),
         )
         pending = (
             None
