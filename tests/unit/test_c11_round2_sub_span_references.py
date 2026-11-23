@@ -81,9 +81,17 @@ C11_SPLIT = [
 ]
 
 
-def _ledger(prompt: str) -> tuple[Any, Any]:
-    """One affirmative ENTITY over the whole sentence, as the recorded C11 planner reply."""
+CAT = "con mèo"
+TAIL = f" và {CAT}"
 
+
+def _ledger(prompt: str) -> tuple[Any, Any]:
+    """One affirmative ENTITY over the C11 sentence, as the recorded C11 planner reply.
+
+    A ``prompt`` that continues past C11 (``TAIL``) adds a second, separate ENTITY.
+    """
+
+    excerpts = [C11] + ([CAT] if prompt != C11 else [])
     original = build_prompt_envelope(
         prompt_id="original-prompt",
         role=PromptRole.ORIGINAL,
@@ -98,7 +106,8 @@ def _ledger(prompt: str) -> tuple[Any, Any]:
                 "contract_version": "3",
                 "coverage_complete": True,
                 "requirements": [
-                    {"segment": 0, "kind": "entity", "excerpt": prompt, "atomic": True}
+                    {"segment": 0, "kind": "entity", "excerpt": excerpt, "atomic": True}
+                    for excerpt in excerpts
                 ],
             }
         ),
@@ -116,6 +125,10 @@ def _plan(ledger: Any, prompt: str, policy: CorrectionPolicy) -> AuditPlan:
         ledger=ledger,
         verdicts=(
             ObservationVerdict(RequirementStatus.VIOLATED, ObservationType.VISIBLE, "Seen."),
+            *(
+                ObservationVerdict(RequirementStatus.SATISFIED, ObservationType.VISIBLE, "Seen.")
+                for _ in ledger.requirements[1:]
+            ),
         ),
         proposals={
             0: EditProposal(
@@ -136,18 +149,27 @@ def c11_edit_run(
     rejudge: dict[str, str],
     keys: tuple[str, ...],
     repair_budget: int = 1,
+    first_verdict: str = "negated",
+    reuse_policy: str = "refuse",
+    frozen: Any = None,
+    with_cat: bool = False,
 ) -> tuple[Any, Any, NegationDouble, Service]:
     """Run the real stage on C11; ``rejudge`` maps a sub-span query to its re-judge verdict.
 
     ``keys`` names the knowledge keys the service double answers (``parent`` for the parent id).
+    ``first_verdict`` is the judgement of the whole sentence; ``frozen`` is a frozen-bundle input.
+    ``with_cat`` appends a second ENTITY the judge leaves ``unknown`` (never a sub-span).
     """
 
-    original, ledger = _ledger(C11)
-    [parent] = ledger.requirements
+    prompt = C11 + TAIL if with_cat else C11
+    original, ledger = _ledger(prompt)
+    parent = ledger.requirements[0]
 
     def answer(item: str) -> str:
         # Call 1 disputes the whole sentence; call 2 (the split re-judge) answers per sub-span.
-        return "negated" if len(double.calls) == 1 else rejudge.get(item, "unknown")
+        if len(double.calls) == 1:
+            return "unknown" if CAT in item else first_verdict
+        return rejudge.get(item, "unknown")
 
     double = NegationDouble(answer=answer)
     queries = {"parent": "áo dài đỏ", "split1": "Cô gái", "split2": "áo dài đỏ"}
@@ -168,9 +190,11 @@ def c11_edit_run(
     fields = LanguageFieldsSettings.model_validate(
         required_language_fields(repair_max_calls=repair_budget, reader_max_calls=2)
     )
-    splitter = _SyncSplitter(_reply(C11, C11_SPLIT))
+    splitter = _SyncSplitter(_reply(prompt, C11_SPLIT))
     stage = AutoReferenceStage(
-        settings=_references(negation_judgement=VLM, trigger="always"),
+        settings=_references(
+            negation_judgement=VLM, trigger="always", frozen_reuse_unproven_negation=reuse_policy
+        ),
         planner_settings=PLANNER.model_copy(update={"language_fields": fields}),
         client_factory=lambda: knowledge_client(service),
         judge=ScriptedJudge(default="mismatch"),
@@ -178,23 +202,24 @@ def c11_edit_run(
         project_root=root,
         max_source_bytes=1_000_000,
         clock=lambda: NOW,
-        span_splitter=splitter,  # type: ignore[arg-type]
-        model_text_reader=clear_reader(),
+        span_splitter=splitter,
+        model_text_reader=clear_reader(),  # type: ignore[no-untyped-call]
     )
     monkeypatch.setattr(stage_module, "polarity_decisions", lambda *a: {parent.id: "ok"})
     monkeypatch.setattr(stage_module, "checked_item_ok", lambda decision: decision == "ok")
     monkeypatch.setattr(stage_module, "_ledger_identity", lambda value: IDENTITY)
     policy = CorrectionPolicy(max_extra_vlm_calls=3)
-    request = _request(original_prompt=C11, policy=policy)
-    with reading_job(C11):
+    request = _request(original_prompt=prompt, policy=policy)
+    with reading_job(prompt):
         result = stage.run(
             request=request,
             original=original,
             source=_source(root),
             explicit_references=False,
+            frozen=frozen,
             ledger=ledger,
-            plan=_plan(ledger, C11, policy),
-            context=AuditPlanValidationContext(original_prompt=C11, policy=policy),
+            plan=_plan(ledger, prompt, policy),
+            context=AuditPlanValidationContext(original_prompt=prompt, policy=policy),
             model_writer=FIXTURE_WRITER,
         )
     return result, parent, double, service
@@ -291,6 +316,10 @@ def test_forged_or_unbound_sub_span_keywords_are_refused(
         with pytest.raises(ValidationError):
             AutoReferenceEvidence.model_validate(row)
         assert name  # every row is refused
+    # Dropping one of the two affirmed sub-spans (a subset of them) is refused by the exact-set
+    # check, not by a duplicate-key check: the kept keyword stands alone and is itself valid.
+    with pytest.raises(ValidationError, match="every affirmed sub-span of a repaired"):
+        AutoReferenceEvidence.model_validate({**document, "keywords": document["keywords"][:1]})
     # A sub-span keyword is never also excluded under its ledger id.
     excluded = {**document, "excluded": [{"requirement_id": parent, "reason": "negated"}]}
     with pytest.raises(ValidationError):
@@ -340,7 +369,7 @@ def test_r2_a_receipt_with_one_extra_failed_negation_call_is_refused(
     _, result = _dumped(project_tmp, monkeypatch)
     evidence = result.evidence
     model = evidence.negation_judgement.model
-    kinds = (
+    kinds: tuple[tuple[Any, str], ...] = (
         *((KIND_NEGATION, item) for item in evidence.negation_judgement.reply_sha256s),
         *((KIND_NEGATION, item) for item in evidence.mixed_span_repair.rejudge_reply_sha256s),
         *((KIND_AUDIT, item) for item in evidence.audit_response_sha256s),
@@ -403,6 +432,38 @@ def test_q5_frozen_reuse_never_carries_a_sub_span_keyword(
     }
     with pytest.raises(ValidationError, match="frozen reuse never carries a sub-span keyword"):
         AutoReferenceEvidence.model_validate(row)
+
+
+def test_q5_stage_refuses_frozen_reuse_for_a_split_run_instead_of_dropping_sub_spans(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction.auto_reference_evidence import FROZEN_BUNDLE_KEYWORD_MISMATCH
+    from image_correction.auto_reference_stage import FrozenBundleInput
+
+    # The whole sentence is unproven (``unknown``) and repaired into two sub-spans, a second
+    # ENTITY stays unproven, the opt-in frozen reuse is allowed and the frozen input holds no
+    # bundle. Without the Q5 guard the stage would enter the allow branch, report
+    # ``frozen_bundle_absent`` and mark the reuse; with it, the split keywords are refused as a
+    # keyword mismatch against the frozen bundle (no sub-span is silently dropped).
+    frozen = FrozenBundleInput(
+        retrieved=None, owner_principal="owner", job_id="auto-job", request_sha256="a" * 64
+    )
+    result, _parent, _, service = c11_edit_run(
+        project_tmp,
+        monkeypatch,
+        rejudge=BOTH,
+        keys=("split1", "split2"),
+        first_verdict="unknown",
+        reuse_policy="allow",
+        frozen=frozen,
+        with_cat=True,
+    )
+    evidence = result.evidence
+    assert evidence.retrieval_failure == FROZEN_BUNDLE_KEYWORD_MISMATCH
+    assert [item.ledger_requirement_id is not None for item in evidence.keywords] == [True, True]
+    assert not evidence.frozen_reuse_refused_under_unproven_negation
+    assert not evidence.frozen_reused_under_unproven_negation
+    assert _sent(evidence) == [] and service.requests == []
 
 
 def test_unsplit_outcomes_keep_their_digest_bytes() -> None:
