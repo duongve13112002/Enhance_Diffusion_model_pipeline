@@ -16,6 +16,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 import image_correction.generation_pipeline as pipeline
+from image_correction.auto_reference_evidence import CAP_REASON_NEGATION_SCOPE
 from image_correction.generation_correction_skip import (
     CORRECTION_UNLIFTABLE_ABSENT,
     CORRECTION_UNLIFTABLE_CAPS,
@@ -57,6 +58,13 @@ def capped(*caps: str) -> tuple[str, ...]:
             capped("reference_not_assignable", "enhancement_timeout"),
             ("enhancement_timeout", "reference_not_assignable"),
             id="all_caps_unliftable",
+        ),
+        pytest.param(
+            UNVERIFIED,
+            {CAP_REASON_NEGATION_SCOPE},
+            capped(CAP_REASON_NEGATION_SCOPE),
+            (CAP_REASON_NEGATION_SCOPE,),
+            id="frozen_negation_scope_cannot_be_lifted",
         ),
         pytest.param(
             FinalResultStatus.NOT_COMPLETED,

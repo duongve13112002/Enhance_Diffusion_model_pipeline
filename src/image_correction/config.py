@@ -28,6 +28,7 @@ from pydantic import (
     StrictInt,
     StrictStr,
     StringConstraints,
+    ValidationError,
     ValidationInfo,
     field_serializer,
     field_validator,
@@ -6427,6 +6428,10 @@ OCR_REMOVED_RESOURCE_KEYS: Final[Mapping[str, str]] = MappingProxyType(
 )
 
 
+class _OcrThreadCountError(ValueError):
+    """Invalid OCR thread count for the native worker interface."""
+
+
 class OcrSettings(FrozenConfigModel):
     """Structural OCR profile DTO; semantic validation belongs to its owned loader.
 
@@ -6469,6 +6474,22 @@ class OcrSettings(FrozenConfigModel):
     cache_path: str | None = Field(min_length=1, max_length=512)
     temp_path: str | None = Field(min_length=1, max_length=512)
     api: OcrApiSettings
+
+    @field_validator("resources", mode="before")
+    @classmethod
+    def validate_native_thread_count(cls, value: object) -> object:
+        # Validate the profile total before the OCR supervisor divides it among workers.
+        if isinstance(value, ResourceSettings):
+            threads = value.cpu_threads
+        elif isinstance(value, Mapping) and "cpu_threads" in value:
+            threads = value["cpu_threads"]
+        else:
+            return value
+        if type(threads) is not int or not 1 <= threads <= INT32_MAX:
+            raise _OcrThreadCountError(
+                f"ocr.resources.cpu_threads must be an integer in [1, {INT32_MAX}]"
+            )
+        return value
 
     @model_validator(mode="before")
     @classmethod
@@ -8689,6 +8710,7 @@ class CorrectionReferenceSettings(FrozenConfigModel):
     judge_max_calls_per_job: CallLimit
     # Required key with no default (G9b, decision 315); always dumped, so a dump loads again.
     negation_judgement: CorrectionNegationJudgementSettings
+    frozen_reuse_unproven_negation: Literal["refuse", "allow"]
 
     @field_validator("judge_provider_id", mode="before")
     @classmethod
@@ -15027,8 +15049,13 @@ def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, An
         # omission here from the model, which now dumps its profile completely).
         if _omit_off_references(references):
             payload["correction"].pop("references", None)
-        elif references is not None and references.negation_judgement.mode == "ledger":
-            payload["correction"]["references"].pop("negation_judgement", None)
+        elif references is not None:
+            block = payload["correction"]["references"]
+            if references.negation_judgement.mode == "ledger":
+                block.pop("negation_judgement", None)
+            # Decision 683: explicitly refusing preserves the original reuse behavior.
+            if references.frozen_reuse_unproven_negation == "refuse":
+                block.pop("frozen_reuse_unproven_negation", None)
         # A disabled object-fit block is inert (nulls only): omit it so OFF digests stay put.
         if not settings.correction.object_fit.enabled:
             payload["correction"].pop("object_fit", None)
@@ -16056,6 +16083,11 @@ def load_runtime_settings(
     except (ValueError, TypeError, OverflowError) as error:
         # OverflowError: an int beyond the float range met a custom ``float()`` or float
         # comparison in a validator; it is a refused value like any other.
+        if isinstance(error, ValidationError):
+            for issue in error.errors(include_input=False):
+                detail = issue.get("ctx", {}).get("error")
+                if isinstance(detail, _OcrThreadCountError):
+                    raise ConfigurationError(str(detail)) from error
         raise ConfigurationError("configuration did not pass validation") from error
     return replace(resolved, config_path=resolved_config)
 

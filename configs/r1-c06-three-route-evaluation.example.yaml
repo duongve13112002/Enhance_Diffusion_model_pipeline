@@ -1257,6 +1257,8 @@ correction:
     max_identity_reference_images: 2
     judge_provider_id: local
     judge_max_calls_per_job: null  # gemini reference_judge calls per job; null = unlimited (window ledger still caps)
+    # allow reuses only a bound frozen bundle when negation scope is unproven.
+    frozen_reuse_unproven_negation: refuse
     negation_judgement:  # clause proof: ledger = planner item polarity, vlm = one VLM call
       mode: ledger
       timeout_seconds: null

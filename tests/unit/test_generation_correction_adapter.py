@@ -65,6 +65,7 @@ from tests.config_factories import (
     generation_correction_payload,
     make_requirement_planner_service,
 )
+from tests.support.generation_polarity import stated_ledger
 from tests.unit.auto_reference_doubles import NOW, Ref, ScriptedJudge, build_bundle
 from tests.unit.test_auto_reference_client import Service
 from tests.unit.test_auto_reference_client import _client as knowledge_client
@@ -817,6 +818,14 @@ class GateRuntime:
                 CorrectionArtifactKind.AUTO_REFERENCE_BUNDLE,
                 outcome.auto_reference_payload.bundle_bytes,
             )
+        if outcome.auto_references is not None:
+            self.store.add(
+                job_id,
+                CorrectionArtifactKind.PLANNING_EVIDENCE,
+                json.dumps(
+                    {"auto_references": outcome.auto_references.model_dump(mode="json")}
+                ).encode(),
+            )
         self.store.jobs[job_id] = Job(state)
         return SimpleNamespace(job_id=job_id, state=state, candidate_review_mode=None), None
 
@@ -869,8 +878,12 @@ def invocation_for(root: Path, submission: Any, source: bytes) -> CorrectionGate
     )
 
 
-def end_to_end(root: Path, clock_now: Any = NOW) -> tuple[Any, ...]:
+def end_to_end(
+    root: Path, clock_now: Any = NOW, *, proven: bool = True, reuse_policy: str = "refuse"
+) -> tuple[Any, ...]:
     ledger = generation_ledger()
+    if proven:
+        ledger = stated_ledger(ledger)
     built, bundle = frozen_service(ledger)
     service = Service(built)
     calls: list[int] = []
@@ -880,7 +893,7 @@ def end_to_end(root: Path, clock_now: Any = NOW) -> tuple[Any, ...]:
         return knowledge_client(service)
 
     stage = AutoReferenceStage(
-        settings=_references(trigger="always"),
+        settings=_references(trigger="always", frozen_reuse_unproven_negation=reuse_policy),
         planner_settings=PLANNER,
         client_factory=factory,
         judge=ScriptedJudge(default="mismatch"),
@@ -935,6 +948,7 @@ async def test_spy01_spy02_spy03_correction_never_plans_retrieves_or_downloads(
     assert gate.auto_references is not None
     assert gate.auto_references.bundle_sha256 == built.bundle.bundle_sha256
     assert gate.auto_references.retrieval_failure is None
+    assert not outcome.frozen_reused_under_unproven_negation
     # The same bundle id/digest and ledger digest appear on the correction side.
     assert outcome.bundle_id == bundle.service_bundle_id == built.bundle.bundle_id
     assert outcome.bundle_sha256 == bundle.service_bundle_sha256
@@ -947,7 +961,7 @@ async def test_exp01_an_expired_bundle_is_text_only_capped_and_not_retrieved(
 ) -> None:
     from datetime import timedelta
 
-    ledger = generation_ledger()
+    ledger = stated_ledger(generation_ledger())
     built, _ = frozen_service(ledger)
     later = built.bundle.expires_at + timedelta(seconds=1)
     corrector, runtime, service, calls, ledger, built, bundle = end_to_end(
@@ -970,6 +984,46 @@ async def test_exp01_an_expired_bundle_is_text_only_capped_and_not_retrieved(
     assert gate.auto_references.retrieval_failure == "frozen_bundle_expired"
     assert "bundle_expired" in gate.auto_references.cap_reasons
     assert gate.status is PreEditorStatus.NEEDS_REVIEW and outcome.passed is False
+    assert not outcome.frozen_reused_under_unproven_negation
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("proven", "bundle_present", "reason", "label"),
+    [
+        (False, True, None, True),
+        (False, False, "frozen_bundle_absent", False),
+        (True, True, None, False),
+    ],
+)
+async def test_frozen_opt_in_label_follows_verified_durable_reuse(
+    tmp_path: Path, proven: bool, bundle_present: bool, reason: str | None, label: bool
+) -> None:
+    corrector, runtime, service, calls, ledger, built, bundle = end_to_end(
+        tmp_path, proven=proven, reuse_policy="allow"
+    )
+    material = (
+        {}
+        if not bundle_present
+        else {
+            "bundle": bundle,
+            "service_bundle_bytes": built.bundle_bytes,
+            "reference_blobs": dict(built.blobs),
+        }
+    )
+    job_handoff = handoff(ledger=ledger, **material)
+    outcome = await asyncio.wait_for(corrector.correct(job_handoff), timeout=30)
+    evidence = runtime.outcomes[0].auto_references
+    assert evidence.retrieval_failure == reason and not calls and not service.requests
+    assert evidence.frozen_reused_under_unproven_negation is label
+    assert outcome.frozen_reused_under_unproven_negation is label
+    if label:
+        from image_correction.generation_pipeline import GenerationPipelineService
+
+        assert "auto_reference_negation_scope_unproven" in outcome.cap_reasons
+        assert not outcome.passed
+        record = GenerationPipelineService._correction_record(job_handoff, outcome)
+        assert record["frozen_reused_under_unproven_negation"] is True
 
 
 # --- entry wiring ----------------------------------------------------------------------------

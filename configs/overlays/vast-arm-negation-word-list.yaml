@@ -9,6 +9,8 @@ merged_vlm:
   mode: "off"
 correction:
   references:
+    # allow reuses only a bound frozen bundle when negation scope is unproven.
+    frozen_reuse_unproven_negation: refuse
     negation_judgement:
       mode: ledger
       timeout_seconds: null

@@ -39,7 +39,7 @@ _VERDICT_EXCLUSION: dict[str, Exclusion | None] = {
 
 @dataclass(frozen=True, slots=True)
 class KeywordCandidate:
-    """One affirmative ENTITY keyword; only ``request`` ones are sent to retrieval."""
+    """One ENTITY query admitted by polarity evidence or restricted to frozen reuse."""
 
     keyword_id: str
     requirement_id: str
@@ -56,6 +56,7 @@ class KeywordExtraction:
     excluded: tuple[AutoExcludedRequirement, ...]
     # Set when no keyword may be emitted because the negative scope is unproven.
     failure: str | None = None
+    frozen_unproven_ids: tuple[str, ...] = ()
 
     @property
     def requested(self) -> tuple[KeywordCandidate, ...]:
@@ -94,6 +95,7 @@ def extract_reference_keywords(
     max_keywords: int,
     removed_requirement_ids: Collection[str] = (),
     negation_judge: NegationJudge | None = None,
+    frozen_requirement_ids: frozenset[str] | None = None,
 ) -> KeywordExtraction:
     """Return the affirmative ENTITY keywords of ``ledger`` in ledger order.
 
@@ -101,7 +103,8 @@ def extract_reference_keywords(
     passes ``None`` with the (normally empty) ``removed_requirement_ids``, which are
     always added to the plan's removals. ``negation_judge`` replaces the planner-item T4
     proof; it is called at most once, with every keyword that passed steps 1-3 and has
-    trusted spans.
+    trusted spans. Frozen reuse can propose unknown queries only for matched requirements
+    in its own bundle. Those proposals still need binding before they can be used.
     """
 
     if type(max_keywords) is not int or max_keywords < 1:
@@ -111,6 +114,9 @@ def extract_reference_keywords(
         raise TypeError("removed_requirement_ids must be a collection of identifiers")
     entities = [item for item in ledger.requirements if item.kind is RequirementKind.ENTITY]
     negative = model_negative_scope(ledger, original)
+    scope_unproven = negative is None
+    if scope_unproven and frozen_requirement_ids is not None:
+        negative = model_negative_scope(ledger, original, require_complete=False)
     if negative is None:
         return KeywordExtraction(candidates=(), excluded=(), failure="negation_scope_unproven")
     decisions = polarity_decisions(ledger, original, planner_settings)
@@ -131,30 +137,50 @@ def extract_reference_keywords(
         # with spans is emitted only when the planner's checked item says it is affirmative
         # (no word is read: decisions 576, 577), unless the VLM judge decides instead.
         if (
-            negation_judge is None
+            (scope_unproven or negation_judge is None)
             and reason is None
-            and query.spans
-            and not checked_item_ok(decisions.get(entity.id))
+            and (scope_unproven or (query.spans and not checked_item_ok(decisions.get(entity.id))))
         ):
             reason = "negation_scope_unproven"
         rows.append((entity, reason, query))
-    if negation_judge is not None:
+    if negation_judge is not None and not scope_unproven:
         judged = _judge(negation_judge, rows, original.raw_content)
         if judged is None:
-            return KeywordExtraction(candidates=(), excluded=(), failure="negation_scope_unproven")
-        rows = judged
+            if frozen_requirement_ids is None:
+                return KeywordExtraction(
+                    candidates=(), excluded=(), failure="negation_scope_unproven"
+                )
+            scope_unproven = True
+            rows = [
+                (entity, "negation_scope_unproven" if reason is None else reason, query)
+                for entity, reason, query in rows
+            ]
+        else:
+            rows = judged
     excluded: list[AutoExcludedRequirement] = []
     candidates: list[KeywordCandidate] = []
+    frozen_unproven: list[str] = []
+    requested_count = 0
     for entity, reason, query in rows:
         if reason is not None:
-            excluded.append(AutoExcludedRequirement(requirement_id=entity.id, reason=reason))
-            continue
+            if (
+                reason == "negation_scope_unproven"
+                and frozen_requirement_ids is not None
+                and entity.id in frozen_requirement_ids
+                and query.supported
+                and requested_count < max_keywords
+            ):
+                frozen_unproven.append(entity.id)
+            else:
+                excluded.append(AutoExcludedRequirement(requirement_id=entity.id, reason=reason))
+                continue
         keyword_id = f"K{len(candidates) + 1}"
         status: KeywordStatus = "request" if query.supported else "query_unsupported"
-        if status == "request" and sum(item.status == "request" for item in candidates) >= (
-            max_keywords
-        ):
-            status = "keyword_limit_exceeded"
+        if status == "request":
+            if requested_count < max_keywords:
+                requested_count += 1
+            else:
+                status = "keyword_limit_exceeded"
         candidates.append(
             KeywordCandidate(
                 keyword_id=keyword_id,
@@ -165,7 +191,12 @@ def extract_reference_keywords(
                 facets=query.facets,
             )
         )
-    return KeywordExtraction(candidates=tuple(candidates), excluded=tuple(excluded))
+    return KeywordExtraction(
+        candidates=tuple(candidates),
+        excluded=tuple(excluded),
+        failure="negation_scope_unproven" if scope_unproven and not frozen_unproven else None,
+        frozen_unproven_ids=tuple(frozen_unproven),
+    )
 
 
 def _judge(
@@ -250,6 +281,7 @@ def _query(
         if (
             start is None
             or end is None
+            or not 0 <= start < end <= len(original.raw_content)
             or item.source.prompt_sha256 != original.sha256
             or unicodedata.normalize("NFC", original.raw_content[start:end])
             != unicodedata.normalize("NFC", item.source.excerpt)

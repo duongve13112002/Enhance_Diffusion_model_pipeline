@@ -65,11 +65,13 @@ V02_TEXT_SHA256 = "dc8c2cb01a6001ed538fe974a5cd50d0176ae01744b240ae5aacb692ed695
 V03_TEXT_SHA256 = "ebbe765cd59f617ba42b310093ab8be3cdd97adbae13131137e97c4cf1ae85e7"
 
 
-def payload_for(prompt: str, specs: tuple[Spec, ...]) -> RequirementPlannerPayload:
+def payload_for(
+    prompt: str, specs: tuple[Spec, ...], carriers: dict[int, tuple[int, ...]] | None = None
+) -> RequirementPlannerPayload:
     envelope = shapes.envelope(prompt)
     segments = segment_prompt(envelope)
     items: list[dict[str, Any]] = []
-    for place, kind, change, flagged, deps in specs:
+    for index, (place, kind, change, flagged, deps) in enumerate(specs):
         excerpt, nth = (place, 0) if isinstance(place, str) else place
         start = -1
         for _ in range(nth + 1):
@@ -85,6 +87,8 @@ def payload_for(prompt: str, specs: tuple[Spec, ...]) -> RequirementPlannerPaylo
             item["change_kind"] = change
         if flagged:
             item["requested_edit"] = True
+        if carriers is not None and index in carriers:
+            item["covered_by"] = carriers[index]
         if deps is not None:
             item["depends_on"] = list(deps)
         elif kind not in {"entity", "global"}:
@@ -106,11 +110,12 @@ def led(
     verdicts: OrderCheckVerdicts | None = None,
     *,
     edit: bool = True,
+    carriers: dict[int, tuple[int, ...]] | None = None,
 ) -> RequirementLedger:
     return ledger_from_planner_payload(
         original=shapes.envelope(prompt),
         enhanced=None,
-        payload=payload_for(prompt, specs),
+        payload=payload_for(prompt, specs, carriers),
         extraction_method=ExtractionMethod.LOCAL,
         provider_id="qwen-requirement-planner",
         attempts=shapes.attempts_for(verdicts),
@@ -246,8 +251,14 @@ Build = Callable[[OrderCheckVerdicts | None], RequirementLedger]
 EMPTY = OrderCheckVerdicts(verdicts={}, response_sha256=None)
 
 
-def on(prompt: str, specs: tuple[Spec, ...], *, edit: bool = True) -> Build:
-    return lambda check: led(prompt, specs, check, edit=edit)
+def on(
+    prompt: str,
+    specs: tuple[Spec, ...],
+    *,
+    edit: bool = True,
+    carriers: dict[int, tuple[int, ...]] | None = None,
+) -> Build:
+    return lambda check: led(prompt, specs, check, edit=edit, carriers=carriers)
 
 
 def edit_shape(rows: tuple[shapes.Row, ...]) -> Build:
@@ -278,7 +289,12 @@ NON_ENTITY = OrderCheckVerdicts(
 STRUCTURAL: tuple[tuple[str, Build, OrderCheckVerdicts, str], ...] = (
     ("hat-order-takes-hat", on(HAT, HAT_SPECS), one(HAT, "Remove", "order", "the hat"), "fold"),
     ("hat-order-takes-nothing", on(HAT, HAT_SPECS), one(HAT, "Remove", "order"), "fold"),
-    ("hat-order-takes-cat", on(HAT, HAT_SPECS), one(HAT, "Remove", "order", "the cat"), "fold"),
+    (
+        "hat-order-takes-cat",
+        on(HAT, HAT_SPECS, carriers={2: (0, 3)}),
+        one(HAT, "Remove", "order", "the cat"),
+        "keep",
+    ),
     ("hat-order-takes-no-entity", on(HAT, HAT_SPECS), NON_ENTITY, "keep"),
     ("hat-depiction", on(HAT, HAT_SPECS), one(HAT, "Remove", "depiction"), "keep"),
     ("hat-unsure", on(HAT, HAT_SPECS), one(HAT, "Remove", "unsure"), "keep"),
@@ -359,13 +375,13 @@ STRUCTURAL: tuple[tuple[str, Build, OrderCheckVerdicts, str], ...] = (
     ),
     (
         "cross-segment-taken-entity",
-        on(CROSS, CROSS_SPECS),
+        on(CROSS, CROSS_SPECS, carriers={2: (0, 3)}),
         one(CROSS, "Remove", "order", "the cat"),
         "keep",
     ),
     (
         "cross-segment-own-entity",
-        on(CROSS, CROSS_SPECS),
+        on(CROSS, CROSS_SPECS, carriers={2: (0, 3)}),
         one(CROSS, "Remove", "order", "the hat"),
         "fold",
     ),
@@ -408,6 +424,63 @@ def test_structural_case(build: Build, check: OrderCheckVerdicts, expect: str) -
 def test_the_generation_job_keeps_its_flagged_event_and_negative() -> None:
     ledger = led(HAT, HAT_SPECS, one(HAT, "Remove", "order", "the hat"), edit=False)
     assert kept(ledger, "event", "Remove") and kept(ledger, "negative", "the hat")
+
+
+@pytest.mark.parametrize("foreign", ["attribute", "identical", "subspan", "sibling", "mixed"])
+def test_taken_must_be_this_commands_exact_entity_carrier(foreign: str) -> None:
+    prompt = "Take off the red hat; remove a scarf beside a hat."
+    own = "the red hat"
+    specs: tuple[Spec, ...] = (
+        (own, "entity", "object_remove", False, None),
+        ("red", "attribute", None, False, (0,)),
+        (("hat", 0), "entity", None, False, None),
+        ("scarf", "entity", "object_remove", False, None),
+        ("Take off", "event", "object_remove", True, (0,)),
+        ("remove", "event", "object_remove", True, (3,)),
+        (own, "negative", "object_remove", True, (0,)),
+        (("hat", 1), "entity", None, False, None),
+    )
+    carriers = {4: (2 if foreign == "identical" else 0, 1, 6), 5: (3,)}
+    taken: dict[str, tuple[str | tuple[str, int], ...]] = {
+        "attribute": ("red",),
+        "identical": (("hat", 1),),
+        "subspan": (("hat", 0),),
+        "sibling": ("scarf",),
+        "mixed": (own, "scarf"),
+    }
+    check = verdicts(prompt, ("Take off", "order", taken[foreign]))
+    assert not kept(led(prompt, specs, carriers=carriers), "event", "Take off")
+    checked = led(prompt, specs, check, carriers=carriers)
+    assert kept(checked, "event", "Take off") and kept(checked, "negative", own)
+
+
+@given(
+    carriers=st.sets(st.integers(0, 2), min_size=1),
+    taken=st.sets(st.integers(0, 2)),
+    split=st.booleans(),
+)
+def test_taken_binding_is_exactly_the_command_carrier_subset(
+    carriers: set[int], taken: set[int], split: bool
+) -> None:
+    entities = ("hat", "scarf", "collar")
+    prompt = ("Remove.\n" if split else "Remove ") + ", ".join(entities)
+    specs: tuple[Spec, ...] = (
+        *((entity, "entity", "object_remove", False, None) for entity in entities),
+        ("Remove", "event", "object_remove", True, tuple(sorted(carriers))),
+        ("hat", "negative", "object_remove", True, (0,)),
+    )
+    graph = {3: (*sorted(carriers), 4)}
+    baseline = led(prompt, specs, carriers=graph)
+    assert not kept(baseline, "event", "Remove")
+    ledger = led(
+        prompt,
+        specs,
+        one(prompt, "Remove", "order", *(entities[i] for i in sorted(taken))),
+        carriers=graph,
+    )
+    assert bool(ledger.folded_fragments) == (taken <= carriers)
+    assert kept(ledger, "event", "Remove") == (not taken <= carriers)
+    assert kept(ledger, "negative", "hat")
 
 
 def test_the_replaced_entity_exemption_needs_the_edit_job_marker() -> None:

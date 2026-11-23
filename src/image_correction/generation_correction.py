@@ -30,6 +30,7 @@ from image_correction.auto_reference_client import (
     RetrievedBundle,
     parse_stored_bundle,
 )
+from image_correction.auto_reference_evidence import AutoReferenceEvidence
 from image_correction.auto_reference_stage import FrozenBundleInput
 from image_correction.automatic_review import (
     AUTOMATIC_DISPOSITION_SCHEMA,
@@ -376,7 +377,9 @@ class InProcessGenerationCorrector:
                 stored.bundle_sha256,
                 stored.ledger_sha256,
             )
-        caps = automatic_cap_reasons(self._store, artifacts)
+        caps, frozen_reuse = _automatic_reference_status(
+            self._store, artifacts, (bundle_id, bundle_sha, prior.ledger_sha256)
+        )
         delivered, cause = verified_automatic_pass(self._store, job, job_id, artifacts, finals)
         if delivered is not None and caps:
             cause = "capped"
@@ -402,6 +405,7 @@ class InProcessGenerationCorrector:
             bundle_sha256=bundle_sha,
             result_sha256=delivered or (finals[-1].sha256 if finals else None),
             cap_reasons=caps,
+            frozen_reused_under_unproven_negation=frozen_reuse,
             # A pass is only what the correction job itself recorded as an automatic pass
             # (never a bare ``completed`` state, which a human review could also reach).
             passed=delivered is not None and not caps,
@@ -501,6 +505,16 @@ def automatic_cap_reasons(store: CorrectionJobStore, artifacts: Any) -> tuple[st
     """The automatic-reference cap reasons of the stored planning evidence; a record that
     exists but cannot be read counts as capped."""
 
+    return _automatic_reference_status(store, artifacts)[0]
+
+
+def _automatic_reference_status(
+    store: CorrectionJobStore,
+    artifacts: Any,
+    expected_bundle: tuple[str | None, str | None, str] | None = None,
+) -> tuple[tuple[str, ...], bool]:
+    """Read caps and verify any reuse label against the stored bundle and prior ledger."""
+
     for item in reversed(list(artifacts)):
         if item.kind not in {
             CorrectionArtifactKind.PLANNING_EVIDENCE,
@@ -511,24 +525,35 @@ def automatic_cap_reasons(store: CorrectionJobStore, artifacts: Any) -> tuple[st
             document = loads_bounded(
                 store.read_artifact(item.artifact_id), max_depth=MAX_STORED_JSON_DEPTH
             )
+            found = _find_automatic_reference_evidence(document)
+            if found is None:
+                continue
+            caps = tuple(found["cap_reasons"])
+            if expected_bundle is None or "frozen_reused_under_unproven_negation" not in found:
+                return caps, False
+            evidence = AutoReferenceEvidence.model_validate(found)
+            if (
+                evidence.bundle_id,
+                evidence.bundle_sha256,
+                evidence.ledger_sha256,
+            ) != expected_bundle:
+                return (_CAP_RECORD_UNREADABLE,), False
+            return caps, evidence.frozen_reused_under_unproven_negation
         except Exception:
-            return (_CAP_RECORD_UNREADABLE,)
-        found = _find_cap_reasons(document)
-        if found is not None:
-            return found
-    return ()
+            return (_CAP_RECORD_UNREADABLE,), False
+    return (), False
 
 
-def _find_cap_reasons(document: object) -> tuple[str, ...] | None:
+def _find_automatic_reference_evidence(document: object) -> Mapping[str, Any] | None:
     if not isinstance(document, Mapping):
         return None
     auto = document.get("auto_references")
     if isinstance(auto, Mapping):
         caps = auto.get("cap_reasons")
         if isinstance(caps, list) and all(isinstance(item, str) for item in caps):
-            return tuple(caps)
+            return auto
     for value in document.values():
-        found = _find_cap_reasons(value)
+        found = _find_automatic_reference_evidence(value)
         if found is not None:
             return found
     return None

@@ -28,6 +28,7 @@ def _load(name: str) -> Any:
 
 
 wire = _load("ocr_worker_wire")
+_load("wait_limits")
 core = _load("ocr_worker_core")
 
 # Artifact-bound: the model card's task prompts, verbatim (same table as ocr_identity).

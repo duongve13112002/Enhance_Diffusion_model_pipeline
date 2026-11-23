@@ -48,6 +48,17 @@ def probe() -> ModuleType:
     return _load("ocr_reader_probe_under_test", SCRIPTS / "ocr_reader_probe.py")
 
 
+def test_reader_probe_loads_worker_core_without_preloaded_siblings(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("ocr_worker_wire", "wait_limits", "ocr_worker_core"):
+        monkeypatch.setitem(sys.modules, name, None)
+        del sys.modules[name]
+    core = probe.worker_core(ROOT / "src" / "image_correction")
+    assert core.wire is sys.modules["ocr_worker_wire"]
+    assert core.bounded_int32 is sys.modules["wait_limits"].bounded_int32
+
+
 def front_arguments(**overrides: Any) -> argparse.Namespace:
     values: dict[str, Any] = {
         "project_root": ROOT,

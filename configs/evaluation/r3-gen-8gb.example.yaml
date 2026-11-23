@@ -2654,6 +2654,8 @@ correction:
       max_passes: 2
       object_overflow_policy: refuse
       pass_timeout_seconds: 60.0
+    # allow reuses only a bound frozen bundle when negation scope is unproven.
+    frozen_reuse_unproven_negation: refuse
     # R3-ADD-OPTIONS option 4: ledger (default) takes keyword polarity from the planner's
     # checked item (needs requirement_planner.language_fields.mode: required, else every
     # keyword is unproven); vlm asks the audit-stage VLM once per job in any language

@@ -13,6 +13,8 @@ correction:
   # the correction principal's key file); trigger, limits and judge stay the base values.
   references:
     mode: auto
+    # allow reuses only a bound frozen bundle when negation scope is unproven.
+    frozen_reuse_unproven_negation: refuse
     knowledge:
       base_url: http://127.0.0.1:8092
       allow_remote_endpoint: false

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import base64
 import importlib.util
 import io
@@ -16,10 +17,44 @@ from PIL import Image
 SOURCES = Path(__file__).resolve().parents[2] / "src" / "image_correction"
 
 
+def test_by_path_core_loaders_register_wait_limits_first() -> None:
+    root = SOURCES.parents[1]
+    for directory in ("scripts", "src", "tests", "tools"):
+        for path in (root / directory).rglob("*.py"):
+            source = path.read_text(encoding="utf-8")
+            if "ocr_worker_core" not in source:
+                continue
+            for node in ast.walk(ast.parse(source, filename=str(path))):
+                if isinstance(node, (ast.For, ast.comprehension)) and isinstance(
+                    node.iter, (ast.Tuple, ast.List)
+                ):
+                    names = [
+                        item.value for item in node.iter.elts if isinstance(item, ast.Constant)
+                    ]
+                    if "ocr_worker_core" in names:
+                        assert "wait_limits" in names[: names.index("ocr_worker_core")], path
+                for _, statements in ast.iter_fields(node):
+                    if not isinstance(statements, list):
+                        continue
+                    loaded_helpers: set[str] = set()
+                    for statement in statements:
+                        if not isinstance(statement, (ast.Assign, ast.Expr, ast.Return)):
+                            continue
+                        call = statement.value
+                        if not isinstance(call, ast.Call):
+                            continue
+                        names = [arg.value for arg in call.args if isinstance(arg, ast.Constant)]
+                        loader = ast.unparse(call.func)
+                        if "ocr_worker_core" in names:
+                            assert loader in loaded_helpers, f"{path}:{call.lineno}"
+                        if "wait_limits" in names:
+                            loaded_helpers.add(loader)
+
+
 @pytest.fixture
 def core(monkeypatch: pytest.MonkeyPatch) -> Any:
     modules: dict[str, Any] = {}
-    for name in ("ocr_worker_wire", "ocr_worker_core"):
+    for name in ("ocr_worker_wire", "wait_limits", "ocr_worker_core"):
         spec = importlib.util.spec_from_file_location(name, SOURCES / f"{name}.py")
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
@@ -60,6 +95,8 @@ def test_valid_cpu_and_cuda_inits_pass(core: Any) -> None:
         {"device": "cuda", "gpu_id": 0, "cap_bytes": 0},
         {"device": "cpu", "gpu_id": 0},
         {"cpu_threads": 0},
+        {"cpu_threads": True},
+        {"cpu_threads": 2**31},
         {"cap_bytes": -1},
         {"cap_bytes": True},
         {"weights": "w"},
@@ -153,6 +190,72 @@ def test_cpu_device_helpers_need_no_torch(core: Any) -> None:
     core.reset_peak(config)
     core.check_peak(config)
     assert core.release_report(config) == {"allocator_bytes": 0, "reserved_bytes": 0}
+
+
+@pytest.mark.parametrize("launcher", ["ocr_worker_paddle", "ocr_worker_surya"])
+def test_reader_launcher_loads_shared_width_without_package_import(
+    launcher: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import builtins
+
+    actual_import = builtins.__import__
+
+    def isolated_import(name: str, *args: Any, **kwargs: Any) -> Any:
+        assert not name.startswith("image_correction")
+        return actual_import(name, *args, **kwargs)
+
+    for name in ("ocr_worker_wire", "wait_limits", "ocr_worker_core"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+        # Register a restoration action even when a launcher adds a previously absent key.
+        monkeypatch.setitem(sys.modules, name, None)
+    monkeypatch.setattr(builtins, "__import__", isolated_import)
+    spec = importlib.util.spec_from_file_location(launcher, SOURCES / f"{launcher}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.core.bounded_int32 is sys.modules["wait_limits"].bounded_int32
+
+
+@pytest.mark.parametrize("value", [1, 7, 2**31 - 1])
+def test_worker_sends_valid_native_threads_unchanged(
+    core: Any, monkeypatch: pytest.MonkeyPatch, value: int
+) -> None:
+    calls: list[int] = []
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(set_num_threads=calls.append))
+    assert core.prepare_device(init(cpu_threads=value))["device"] == "cpu"
+    assert calls == [value]
+
+
+@pytest.mark.parametrize("value", [0, -1, 2**31, True])
+def test_worker_refuses_before_conversion_and_torch(
+    core: Any, monkeypatch: pytest.MonkeyPatch, value: Any
+) -> None:
+    def unexpected(_value: int) -> None:
+        pytest.fail("invalid worker count reached the conversion or native sink")
+
+    monkeypatch.setattr(core, "bounded_int32", unexpected)
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(set_num_threads=unexpected))
+    with pytest.raises(core.WorkerFailure) as refused:
+        core.prepare_device(init(cpu_threads=value))
+    assert refused.value.code == "setup_refused"
+
+
+def test_worker_malformed_init_exits_cleanly(core: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    limit = 4096
+    stdin, stdout = io.BytesIO(), io.BytesIO()
+    config = init()
+    del config["cpu_threads"]
+    core.wire.write_frame(stdin, core.wire.envelope(1, "init", config=config), limit)
+    stdin.seek(0)
+    monkeypatch.setattr(core, "claim_stdout", lambda: stdout)
+    monkeypatch.setattr(core, "die_with_parent", lambda _pid: None)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=stdin))
+    assert (
+        core.serve(lambda _: pytest.fail("worker adapter invoked"), ["worker", "1", "4096", "1"])
+        == 3
+    )
+    stdout.seek(0)
+    assert core.wire.read_frame(stdout, limit)["code"] == "setup_refused"
 
 
 def _fake_cuda_torch(*, allocated_before_clear: int, with_clear: bool = True) -> Any:

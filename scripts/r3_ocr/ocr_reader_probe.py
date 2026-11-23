@@ -47,6 +47,7 @@ def load_module(source: Path, name: str) -> Any:
 
 def worker_core(source: Path) -> Any:
     load_module(source, "ocr_worker_wire")
+    load_module(source, "wait_limits")
     return load_module(source, "ocr_worker_core")
 
 

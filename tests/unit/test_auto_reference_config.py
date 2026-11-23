@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from image_correction.config import (
     CorrectionReferenceKnowledgeSettings,
@@ -64,6 +65,7 @@ def _references(**updates: Any) -> dict[str, Any]:
         "judge_provider_id": "local",
         "judge_max_calls_per_job": None,
         "negation_judgement": {"mode": "ledger", "timeout_seconds": None},
+        "frozen_reuse_unproven_negation": "refuse",
         "synthesize_mismatch_edits": True,
         "mismatch_edit_operation": "replace",
         "synthesize_absent_add": False,
@@ -115,7 +117,63 @@ def test_every_tracked_correction_profile_declares_references_off() -> None:
         assert references["synthesize_mismatch_edits"] is False, path
         assert references["mismatch_edit_operation"] == "replace", path
         assert references["synthesize_absent_add"] is False, path
+        assert references["frozen_reuse_unproven_negation"] == "refuse", path
         CorrectionReferenceSettings.model_validate(references)
+
+
+@pytest.mark.parametrize("value", [None, "ALLOW", "true", "unknown", True])
+def test_invalid_frozen_reuse_policy_is_refused(value: Any) -> None:
+    with pytest.raises(ValidationError, match="frozen_reuse_unproven_negation"):
+        RuntimeSettings.model_validate(
+            _with_references(_references(frozen_reuse_unproven_negation=value))
+        )
+
+
+def test_frozen_reuse_policy_has_no_source_default() -> None:
+    block = _references()
+    del block["frozen_reuse_unproven_negation"]
+    assert CorrectionReferenceSettings.model_fields["frozen_reuse_unproven_negation"].is_required()
+    with pytest.raises(ValidationError, match="correction references must declare every setting"):
+        RuntimeSettings.model_validate(_with_references(block))
+
+
+def test_reference_overlays_and_resolved_profile_require_the_policy() -> None:
+    base = _references()
+    checked = 0
+    for path in tracked_configs(ROOT, "*.yaml", subdir="configs/overlays"):
+        overlay = yaml.safe_load(path.read_text("utf-8"))
+        reference_override = overlay.get("correction", {}).get("references")
+        if not isinstance(reference_override, dict):
+            continue
+        checked += 1
+        assert reference_override["frozen_reuse_unproven_negation"] == "refuse", path
+        assert (
+            CorrectionReferenceSettings.model_validate(
+                {**base, **reference_override}
+            ).frozen_reuse_unproven_negation
+            == "refuse"
+        )
+        with pytest.raises(ValidationError, match="frozen_reuse_unproven_negation"):
+            CorrectionReferenceSettings.model_validate(
+                {**base, **reference_override, "frozen_reuse_unproven_negation": "unknown"}
+            )
+    assert checked >= 4
+
+
+def test_allow_changes_the_active_profile_identity() -> None:
+    raw = _with_references(_references())
+    denied = RuntimeSettings.model_validate(raw)
+    raw["correction"]["references"]["frozen_reuse_unproven_negation"] = "allow"
+    allowed = RuntimeSettings.model_validate(raw)
+    denied_identity = runtime_settings_identity_payload(denied)
+    allowed_identity = runtime_settings_identity_payload(allowed)
+    block = allowed_identity["correction"]["references"]
+    assert block.pop("frozen_reuse_unproven_negation") == "allow"
+    assert allowed_identity == denied_identity
+    assert (
+        denied.model_dump(mode="json")["correction"]["references"]["frozen_reuse_unproven_negation"]
+        == "refuse"
+    )
 
 
 def test_the_commented_client_example_is_a_valid_block() -> None:
