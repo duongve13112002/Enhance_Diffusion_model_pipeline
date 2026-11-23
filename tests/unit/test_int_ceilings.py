@@ -18,12 +18,13 @@ from typing import Annotated, Any
 
 import annotated_types
 import pytest
+from fastapi.testclient import TestClient
 from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import TypeAdapter, ValidationError
 
-from image_correction import knowledge_api
 from image_correction.concept_retrieval_contracts import MAX_WIRE_TEXT_CHARACTERS
+from image_correction.knowledge_api import GatewayPrincipal, create_knowledge_app
 from image_correction.safe_artifact_io import read_at_most
 from image_correction.vlm_evidence import EVIDENCE_WRITE_FAILURE_POLICIES, VlmCompletionEvidenceSink
 from image_correction.wait_limits import (
@@ -37,6 +38,13 @@ from image_correction.wait_limits import (
     milliseconds_to_seconds,
 )
 from tests.unit.ceiling_free_int_fields import CAPPED_INT_FIELDS, CEILING_FREE_INT_FIELDS
+from tests.unit.test_knowledge_api import (
+    FixedAuthorizer,
+    _api_settings,
+    _import_limits,
+    _public_runtime,
+    _store,
+)
 
 _IDS = [f"{cls}.{field}" for _, cls, field, _ in CEILING_FREE_INT_FIELDS]
 _HUGE = (10**18, 2**63, 10**400)
@@ -104,7 +112,6 @@ def test_int_field_accepts_exactly_the_values_above_its_floor(
 _CAPPED_IDS = [f"{cls}.{field}" for _, cls, field, _ in CAPPED_INT_FIELDS]
 _WIDTHS = {
     "CONCEPT_WIRE_TEXT": MAX_WIRE_TEXT_CHARACTERS,
-    "KNOWLEDGE_PAGE": knowledge_api._MAX_PAGE_SIZE,
     "INT32_MAX": INT32_MAX,
     "UINT32_MAX": UINT32_MAX,
     "SQLITE_COUNT_LIMIT_MAX": SQLITE_COUNT_LIMIT_MAX,
@@ -125,6 +132,29 @@ def test_width_bounded_int_field_accepts_its_width_and_refuses_one_more(
     floor, _ = _floor(metadata)
     with pytest.raises(ValidationError):
         adapter.validate_python(floor - 1)
+
+
+def test_knowledge_records_page_limit_follows_the_configured_scan_limit(
+    project_root: Path, project_tmp: Path
+) -> None:
+    # Decision 315 keeps the native SQLite bound above and configures the HTTP page boundary.
+    public_runtime = _public_runtime()
+    settings = _api_settings(record_scan_limit=17, public_page_size=public_runtime.page_size)
+    app = create_knowledge_app(
+        store=_store(project_root, project_tmp),
+        import_limits=_import_limits(),
+        api_settings=settings,
+        public_runtime=public_runtime,
+        record_scan_limit=settings.record_scan_limit,
+        authorizer=FixedAuthorizer(GatewayPrincipal("curator-7")),
+    )
+    with TestClient(app) as client:
+        accepted = client.get("/knowledge-v1/records", params={"limit": settings.record_scan_limit})
+        refused = client.get(
+            "/knowledge-v1/records", params={"limit": settings.record_scan_limit + 1}
+        )
+    assert accepted.status_code == 200, accepted.text
+    assert refused.status_code == 422, refused.text
 
 
 # --- the integer width bounds -------------------------------------------------------------
