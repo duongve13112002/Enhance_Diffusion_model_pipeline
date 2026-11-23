@@ -34,9 +34,25 @@ claude:
   ledger:
     reader_window: store-transfer-649
     budget_binding_migration_from_sha256: 75ba40e13e13f8f70ec558a898e9d2d5278f3c5aa16cea0c8da9acc0b87bcbf7
+    # Decision 687: merged_vlm rises 6 -> 48 inside the same window (24 demo jobs x 2 weighted
+    # calls each); the window's identity ceilings stay in role_ceiling_raise.base, so its budget
+    # hash is unchanged. scripts/raise_window_ceilings.py --apply appends the raise to the ledger.
     named_escalation_role_limits:
-      merged_vlm: 6
+      merged_vlm: 48
       sam_concept: 4
+    role_ceiling_raise:
+      authorizing_decision: "687"
+      window_budget_sha256: 8f67411d94d680c3b3df168f1c2a7b92e5987910455a4d48b7413ca2de903e4b
+      previous_raise_sha256: null
+      base:
+        role_limits:
+          planner: 0
+          audit: 0
+          verification: 5
+          reader: 5000
+        named_escalation_role_limits:
+          merged_vlm: 6
+          sam_concept: 4
     path: ./runs/claude-provider/store-transfer-649.sqlite3
     max_successful_calls: 5000
     # Decision 658: every ceiling is finite in a named window and every profile that shares this
