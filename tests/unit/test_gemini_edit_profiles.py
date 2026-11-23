@@ -380,6 +380,7 @@ def composed(
     root: Path,
     repair: int,
     *,
+    raw: dict[str, Any] | None = None,
     job_modes: tuple[str, ...] = ("edit",),
     mandatory_sam: bool = False,
     **gemini: Any,
@@ -392,7 +393,8 @@ def composed(
     from image_correction.gemini_vlm_manifest import gemini_manifest_document
     from image_correction.gemini_vlm_settings import GeminiVlmSettings
 
-    raw = edit_overlay_raw() if mandatory_sam else edit_raw()
+    if raw is None:
+        raw = edit_overlay_raw() if mandatory_sam else edit_raw()
     raw = with_path(raw, "gemini_vlm.edit_planner", {"repair_attempts": repair})
     raw["gemini_vlm"].update(gemini)
     block = GeminiVlmSettings.model_validate(raw["gemini_vlm"])

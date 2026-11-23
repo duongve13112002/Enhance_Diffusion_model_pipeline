@@ -11144,6 +11144,9 @@ class MergedVlmSettings(FrozenConfigModel):
         return stage
 
 
+_GEMINI_EDIT_REWRITE_CHECK_CALLS = 2  # Protocol-bound: extraction and equivalence.
+
+
 class RuntimeSettings(FrozenConfigModel):
     schema_version: Literal["0.5"] = "0.5"
     profile: str = Field(min_length=1, max_length=128)
@@ -11631,23 +11634,23 @@ class RuntimeSettings(FrozenConfigModel):
                 "and local_timeout_seconds must be null"
             )
         if merged.candidate_check == "structured_then_vlm":
-            assert block.edit_planner is not None
-            plan_calls = 1 + block.edit_planner.repair_attempts
-            checks = 2  # Protocol-bound: one extraction and one equivalence call.
-            verifier = int("edit_verifier" in block.stages)
-            total = plan_calls + checks + verifier
-            if any(
-                not fits_within(total, cap)
-                for cap in (
-                    block.max_calls_per_job,
-                    block.max_calls_per_day,
-                    block.max_calls_per_key_per_day,
-                    block.window.max_window_calls,
-                )
-            ) or not fits_within(plan_calls + checks, block.stage_limit("edit_planner")):
-                raise ValueError(
-                    "gemini_vlm limits cannot hold planning, the rewrite check and verifier"
-                )
+            plan_and_check, total = self._gemini_edit_rewrite_demand(block)
+            for field, cap, demand in (
+                ("max_calls_per_job", block.max_calls_per_job, total),
+                ("max_calls_per_day", block.max_calls_per_day, total),
+                ("max_calls_per_key_per_day", block.max_calls_per_key_per_day, total),
+                ("window.max_window_calls", block.window.max_window_calls, total),
+                (
+                    "stage_limits.edit_planner",
+                    block.stage_limit(GEMINI_EDIT_PLANNER_STAGE),
+                    plan_and_check,
+                ),
+            ):
+                if not fits_within(demand, cap):
+                    raise ValueError(
+                        f"gemini_vlm.{field} cannot hold planning, the rewrite check and "
+                        f"enabled audit and verifier calls: needs {demand}, allows {cap}"
+                    )
         if claude is not None and (
             claude.escalation.allows("merged_vlm_primary") or claude.escalation.allows("merged_vlm")
         ):
@@ -11665,6 +11668,25 @@ class RuntimeSettings(FrozenConfigModel):
                 "gemini_vlm stage edit_planner needs the enabled requirement planner without a "
                 "Claude planner role or Gemini planner fallback beside it"
             )
+
+    def _gemini_edit_audit_calls(self, block: GeminiVlmSettings) -> int:
+        planner = self.requirement_planner
+        if planner is None or GEMINI_AUDIT_STAGE not in block.stages:
+            return 0
+        return self._audit_call_minimum(planner)
+
+    @staticmethod
+    def _audit_call_minimum(planner: RequirementPlannerSettings) -> int:
+        # Protocol-bound: observation-first reads then proposes edits. Full-plan takes one call.
+        return 2 if planner.audit_protocol == "observation_first_v1" else 1
+
+    def _gemini_edit_rewrite_demand(self, block: GeminiVlmSettings) -> tuple[int, int]:
+        """Planner-stage and shared-window demand for one audited rewrite."""
+        assert block.edit_planner is not None
+        plan_and_check = 1 + block.edit_planner.repair_attempts + _GEMINI_EDIT_REWRITE_CHECK_CALLS
+        audit = self._gemini_edit_audit_calls(block)
+        verifier = int(GEMINI_EDIT_VERIFIER_STAGE in block.stages)
+        return plan_and_check, plan_and_check + audit + verifier
 
     def gemini_edit_check_followups(self) -> dict[str, int | None]:
         """Per-job allowances for same-window work that a rewrite check must leave room for."""
@@ -11697,6 +11719,9 @@ class RuntimeSettings(FrozenConfigModel):
             return
 
         followups = self.gemini_edit_check_followups()
+        audit_calls = self._gemini_edit_audit_calls(block)
+        if audit_calls:
+            followups[GEMINI_AUDIT_STAGE] = audit_calls
         job_cap = block.max_calls_per_job
         # Stages outside the merged edit schedule may spend up to the shared job cap. The
         # manifest carries no request details that would justify assuming fewer of those calls.
@@ -11716,9 +11741,12 @@ class RuntimeSettings(FrozenConfigModel):
             for attempt_count in range(1, plan_max + 1):
                 # A successful first plan can fit the optional two-call check even when a
                 # repaired plan has to leave that room for mandatory same-window work.
-                checked = attempt_count + downstream + 2
+                checked = attempt_count + downstream + _GEMINI_EDIT_REWRITE_CHECK_CALLS
                 if fits_within(checked, job_cap):
                     edit_calls = max(edit_calls, checked)
+        if audit_calls:
+            _, combined_demand = self._gemini_edit_rewrite_demand(block)
+            edit_calls = max(edit_calls, combined_demand)
         if job_cap is not None:
             edit_calls = min(edit_calls, job_cap)
         demand = sum(
@@ -12644,9 +12672,7 @@ class RuntimeSettings(FrozenConfigModel):
             return self
         if self.policy.allow_cloud is not True:
             raise ValueError(f"a {provider} audit requires policy.allow_cloud")
-        # Protocol-bound: the calls one audit must be able to make (observation-first reads, then
-        # proposes edits; the full plan is one call). Placement and selection calls come on top.
-        minimum = 2 if planner.audit_protocol == "observation_first_v1" else 1
+        minimum = self._audit_call_minimum(planner)
         if provider == PROVIDER_CLAUDE:
             assert claude is not None
             if not claude.enabled or not planner.enabled:

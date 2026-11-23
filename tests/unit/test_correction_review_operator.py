@@ -11,6 +11,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import FrameType
 from typing import Any, cast
 
 import pytest
@@ -106,6 +107,33 @@ def _remove_test_run(run_dir: Path, expected_parent: Path) -> None:
         if original_error is None:
             raise
         original_error.add_note(f"Test run cleanup failed: {type(cleanup_error).__name__}")
+
+
+def _register_with_exception_location(args: Namespace) -> tuple[int, str | None]:
+    """Observe exceptions swallowed by the CLI on this test's worker thread."""
+    handler = cli_module._correction_review_register
+    failure = None
+
+    def trace(frame: FrameType, event: str, details: Any) -> Any:
+        nonlocal failure
+        if frame.f_code is not handler.__code__:
+            return None
+        if event == "exception":
+            error_type, _, traceback = details
+            while traceback.tb_next is not None:
+                traceback = traceback.tb_next
+            failure = (
+                f"{error_type.__name__} at "
+                f"{traceback.tb_frame.f_code.co_filename}:{traceback.tb_lineno}"
+            )
+        return trace
+
+    previous = sys.gettrace()
+    try:
+        sys.settrace(trace)
+        return handler(args), failure
+    finally:
+        sys.settrace(previous)
 
 
 @pytest.mark.parametrize("primary_failure", [False, True])
@@ -464,15 +492,16 @@ async def test_operator_review_registers_only_current_exact_evidence(
                 review_decision=decision_path,
                 confirm_reviewed_plan=True,
             )
-            assert await asyncio.to_thread(cli_module._correction_review_register, args) == 0
+            status, failure = await asyncio.to_thread(_register_with_exception_location, args)
+            assert status == 0, failure
             assert runtime._closed is True
-            assert (
-                await asyncio.to_thread(
-                    cli_module._correction_review_register,
-                    Namespace(**{**vars(args), "confirm_reviewed_plan": False}),
-                )
-                == 2
+            status, failure = await asyncio.to_thread(
+                _register_with_exception_location,
+                Namespace(**{**vars(args), "confirm_reviewed_plan": False}),
             )
+            assert status == 2
+            assert failure is not None and failure.startswith("OperatorReviewError at ")
+            assert "cli.py:" in failure
             correction = resolved.settings.correction
             assert correction is not None
             oversized = decision_bytes + b" " * correction.service.max_metadata_bytes
