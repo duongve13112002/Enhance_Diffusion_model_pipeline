@@ -600,3 +600,91 @@ The P-F1/P-G4 implementation record identifies the batch service delta at its pl
 - **What the next agent must do** — Review the digest and registry failures separately before accepting the merged result. Use authorized historical sources for exact parent artifacts and a Git-enabled environment for the affected profile and WP8 setup checks. The PM stages and commits.
 - **What must not be repeated** — Reuse the passing scanner, inventory gate and Ruff evidence for these bytes. Keep historical identity pins and authorization limits intact while diagnosing their failed checks.
 
+## Merge-up fix
+
+R-261. Blocked at the brief's projection boundary. The merge-up commit and its parents are PM-reported. Git was excluded from the probe PATH.
+
+### Configuration impact
+
+None. The worktree changes in this turn are confined to this handoff. The diagnostic projected copies of settings in memory.
+
+### Research evidence
+
+| Question | Primary source | Finding |
+|---|---|---|
+| What may the 672-family replay undo? | Decisions 672–674 and `test_call_limit_null.py::restore_pre_672_values` | The candidate mode and the changed effective example job caps are the authorized replay leaves. |
+| Does the Haiku attester affect these pins? | Decision 676, `configs/overlays/claude-haiku-primary-arm.example.yaml:30`, `test_vlm_provider_neutral.py::COMPOSITIONS`, and `config.py::runtime_settings_identity_payload` | Each failing composition includes the arm overlay and the identity payload retains `verification.attesting_providers`. The existing `test_call_limit_null.py::resolved_stack` has a separate decision-676 historical replay path. |
+| Did the finiteness failure reach a profile assertion? | `test_call_limit_null.py:802–825` and `tests/support/tracked_configs.py:18–27` | The test calls `git ls-files` before reading YAML. The previous no-Git run could not reach the finite-value assertions. |
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override and refusal evidence | Retained-literal class |
+|---|---|---|---|---|---|
+| Historical candidate mode and job caps | `merged_vlm.candidate_check` and `claude.escalation.budget.max_calls_per_job` on copied payloads | Probe asserted the current mode and each applicable current cap before reversing the authorized leaves | The 17 hardcode fixture rows | 12 hashes reproduced and five mismatched. No runtime edit or new deployment setting. | test-only for probe values, artifact-bound for expected digests |
+| Finite call limits | Committed-profile test's `CALL_LIMIT_KEYS` and documented nullable cases | Applied the existing line predicate to the 27 documented YAML paths and the separate primary-verifier example | 28 named YAML paths | Zero mismatches. The Git-tracked universe is `not_run`. | test-only for the diagnostic, configurable for the existing profile values |
+
+### Completion report
+
+- Foreground diagnostic in canonical Python 3.12.10: `.tmp/cc672p/run.ps1` called `<project>/.venv/Scripts/python.exe -B <project>/tools/agent-workflow/test_slot.py -- <project>/.venv/Scripts/python.exe -B -u <worktree>/.tmp/cc672p/probe.py`. Import origin was the worktree's `src/image_correction/__init__.py` and Git resolution was `None`. The first invocation stopped on a bare sibling import from a test helper. The scratch runner added the pytest test-module search directory, and the second invocation exited 0.
+- The probe used the same canonical JSON serializer and decision-638 expected digests as the hardcode test. Nine standalone profiles and three compositions reproduced their pins. Four other compositions failed before the known C12 row is counted, for five mismatches total: `dev+arm412`, `dev+base439`, `dev+pc_r1`, `dev+pc_r2`, and `linux-h200+arm412` (C12).
+- First out-of-scope mismatch, `dev+arm412`, at `tests/unit/test_hardcode_profile_migration.py:43`. Expected `2f700618ca51f048511e69cfab59a5a0b09c7a4a1e49436d0dbb90a7fa71bfb8`, observed `87a4f74c736001664f89254cd19d36d4d6d184c313f24484e4226561e63e4c31` after reversing the candidate mode and cap 5 → 3. Its payload retained the independent 676 value `["local", "claude"]`. The four other mismatches also retained that value. The brief requires stopping at this point. No broader replay was applied and C12 was left alone.
+- The finiteness predicate found zero wrong values in 28 task-listed YAML files. `test_call_limit_null.py::test_the_committed_profile_keeps_finite_numbers_and_no_shared_profile_is_unlimited` is Git-backed and remains `not_run` here. No observed finite-to-unlimited regression in the inspected files.
+- Class sweep search used `Select-String` for `profile_identity|previous_digests|RESOLVED_STACK_SHA256|repin_|restore_pre_672` in `tests/unit` and `tests/support`, then read the matching pin consumers. The three requested pytest files and additional committed-profile identity consumers `test_auto_reference_a9.py`, `test_auto_reference_off_golden.py`, `test_object_fit_config.py`, `test_vlm_provider_neutral.py`, `test_repin_638.py`, and `test_attest_listing_paths.py` are `not_run` in this blocked round. The relation-envelope hit pins authorization bytes. Config profiles, key effect, evidence scope, JSON depth, digest suites, importer tests, mutants and Ruff are `not_run` after the stop condition. No test, runtime, profile or digest fixture was edited.
+- Cleanup — The host PreToolUse policy refused the scoped removal of `.tmp/cc672p`. The probe and runner remain. Both command sessions exited.
+
+### Handoff
+
+- **Current status** — BLOCKED. A 672-only replay cannot recover four required composition pins before C12 is counted.
+- **What was already done** — Measured all 17 current pins and checked the finiteness predicate over 28 named files. Preserved all historical pins.
+- **What the next agent must do** — Resolve whether the independent decision-676 historical replay may be reused for the affected identity tests. Run the Git-backed finite-limit node under PM authorization.
+- **What must not be repeated** — Reuse the measured 672-only hashes and keep the C12 investigation separate.
+
+### PM-approved decision-676 replay
+
+- Step 1 — Applied the PM's explicit approval for the Haiku arm's one attester leaf. The limiter-backed preflight recovered all four affected composition pins and all 17 qualification payload pins before pytest. `linux-h200+arm412` also matched the decision-638 current pin in the probe. Its deeper C12 assertion was left in place for pytest.
+- Step 2 — Shared the guarded 672 and 676 replay primitives with the existing stack checks, and applied them to the hardcode, qualification, provider-neutral, decision-638, golden, A9 and object-fit pin checks. The three route-A compositions retain their existing cap of 8. Eight test modules and one support module changed.
+- Step 3 — Reconstructed the two raw Haiku overlays by replacing exact byte sequences for the approved edits and associated comments. The original text for the primary arm was compared with `.tmp/tests/4937f4307c95-309af562/wp8-project/configs/overlays/claude-haiku-primary-arm.example.yaml`. Qualification test output now uses its `tmp_path` so the foreground run keeps the report in its basetemp.
+
+#### Configuration audit
+
+Configuration impact is test-only. No committed profile, runtime setting, digest fixture or authorization artifact was edited.
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Override and refusal evidence | Retained-literal class |
+|---|---|---|---|---|---|
+| Historical candidate check | `merged_vlm.candidate_check` | Assert `structured_then_vlm` before replaying `structured_only` on the in-memory payload. | Nine standalone pinned profiles and eight pinned compositions | Existing hardcode, qualification, provider-neutral, decision-638 and profile golden assertions compare unchanged digests. | test-only replay, artifact-bound digest |
+| Historical resolved budgets | `claude.escalation.budget.max_calls_per_job` | Assert 5 before restoring 3 for sole-arm compositions and restoring the existing 4 for verifier stacks. Route-A generation overrides the cap to 8, which is asserted and retained. | Haiku primary-arm, primary-verifier and route-A-generation examples | Hardcode, qualification, and call-limit stack identity tests. The raw verifier test also asserts the exact current cap line. | test-only replay, artifact-bound digest |
+| Historical Haiku attester | `verification.attesting_providers` | Assert `[local, claude]` before replaying `[local]` for compositions that include the primary arm. | The approved active example and the historical stack constructors | Existing stack leaf comparison plus hardcode and qualification pins. The mutation tests target missing and widened replay. | test-only replay, artifact-bound digest |
+| Raw overlay identity | Historical YAML and SHA-256 | Every current byte sequence being reversed must occur exactly once. The final hash checks every resulting byte. | Haiku primary-arm and primary-verifier examples | Both call-limit and provider-neutral raw pins, plus the qualification file-pin loop. | test-only byte witnesses, artifact-bound digest |
+
+#### Completion report
+
+- Foreground Windows CPU unit and mock-contract run — `.tmp/cc672p2/gate.ps1 -Script pytest` invoked canonical Python 3.12.10 and the root `test_slot.py` with `-B -X faulthandler -m pytest -q -n 2 -p no:cacheprovider -o pythonpath=<worktree>/src --basetemp=<worktree>/.tmp/cc672p2/pytest --junitxml=<worktree>/.tmp/cc672p2/main.xml --tb=short`. Worktree import origin verified. Result **1,232 passed, 2 failed, 4 skipped, zero errors and one warning in 1,439.04 seconds**. Both failures are the same known C12 historical mismatch for `linux-h200+arm412`: expected `1e96838d76a4ec661353e51c2733592415cae904c53ddce362712efacff6d3de`, observed `3af14c14ba25db04ad60f908a4975a7b94eb05e23894b5b31f4c5119ee1ed6f7`. [Batch triage C12](R3_CI_TRIAGE_93_TASK.md).
+- Of 17 hardcode identity rows, **16 passed** and only C12 failed. The additional worker-cadence validation passed. The qualification node passed all 17 resolved identities and nine raw file pins. The four call-limit skips are the documented off-role zero cases.
+
+| Test module | Outcome from foreground JUnit |
+|---|---|
+| `test_hardcode_profile_migration.py` | 17 passed, one C12 failure |
+| `test_qualification_profile_migration.py` | 1 passed |
+| `test_call_limit_null.py` | 628 passed, 4 skipped |
+| `test_vlm_provider_neutral.py` | 173 passed, one C12 failure |
+| `test_repin_638.py` | 31 passed |
+| `test_attest_listing_paths.py` | 38 passed |
+| `test_auto_reference_off_golden.py` | 61 selected profile-pin and profile-load cases passed |
+| `test_auto_reference_a9.py` | 9 selected retry-digest cases passed |
+| `test_object_fit_config.py` | `not_run`. Collection calls Git at line 35, so the disabled and enabled profile-digest tests require the PM environment. |
+| Profile/config and structural gates | Four offline `test_config.py` cases, 24 `test_config_key_effect.py`, 96 `test_evidence_hash_scopes.py` and 150 `test_json_depth.py` passed. |
+
+- Git-dependent nodes `not_run` — `test_call_limit_null.py::test_the_committed_profile_keeps_finite_numbers_and_no_shared_profile_is_unlimited`, `test_config.py::test_every_tracked_planner_profile_declares_the_language_neutral_settings`, and `test_config.py::test_b3_acl_all_tracked_runtime_profiles_still_load`; `test_object_fit_config.py::test_the_disabled_block_leaves_each_pinned_config_digest_unchanged` and `::test_the_enabled_block_changes_each_pinned_config_digest` are blocked at that module's collection. The earlier 28-path finiteness probe measured zero violations.
+- Mutants — `.tmp/cc672p2/gate.ps1 -Script mutant.py -Mutation drop_676` and `-Mutation widen_676` each used the root limiter and a copy of the support module. Both killed at the existing `dev+arm412` digest assertion, one intended failure and zero errors or skips each. Dropping the attester replay produced `87a4f74c…`. Also changing the unrelated `verification.timeout_seconds` produced `7d40be37…`. Expected `2f700618…`. Each mutation was run once.
+- Pin and static audit — `Select-String -AllMatches '[0-9a-f]{64}'` counted 34, 60, 92 and 26 SHA-256 literals respectively in `hardcode_profile_identity.json`, `audit_a1_profile_identity.json`, `repin_638.json`, and `lmf_fixture_plan_previous_digests.json`. The inline pin grep for `0bcd0d375798a5130|efede90f1040ff0|bb9064215f4894` found the original values in both byte-pin consumers. The patch changes no fixture or inline digest literal. `ruff check --no-cache` returned `All checks passed!`; `ruff format --check --no-cache` returned `9 files already formatted`.
+- Scratch and Git — Removed 427 files totaling 807131 bytes from .tmp/cc672p2. All foreground sessions exited. GPU, live, provider and Linux runs `not_run`. Work remains uncommitted.
+
+#### Handoff
+
+- **Current status** — REVIEWING. All authorized pin regressions are resolved in the local test changes. The two known C12 assertions and Git-only checks are separate.
+- **What was already done** — Replayed the approved values, reproduced the original resolved and byte pins, and verified the foreground counts and two mutation kills.
+- **What the next agent must do** — Run the named Git-dependent checks, including the committed-profile finiteness sweep and object-fit pins. PM owns the commit and the C12 investigation.
+- **What must not be repeated** — Reuse these tests on the verified bytes and preserve all pinned digest values.
+
+
+

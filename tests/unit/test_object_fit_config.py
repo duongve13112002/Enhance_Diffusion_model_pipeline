@@ -24,6 +24,7 @@ from image_correction.config import (
 )
 from image_correction.reviewed_authorizations import _canonical_json, runtime_config_sha256
 from tests.support.audit_a1_history import retired_a1_payload
+from tests.support.profile_identity_history import pre_candidate_check_profile_payload
 from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -169,14 +170,14 @@ def test_every_correction_capable_profile_declares_the_option_off(path: Path) ->
 @pytest.mark.parametrize("profile", sorted(PRE_BLOCK_DIGESTS))
 def test_the_disabled_block_leaves_each_pinned_config_digest_unchanged(profile: str) -> None:
     resolved = load_runtime_settings(profile, ROOT)
-    payload = runtime_settings_identity_payload(resolved.settings)
+    payload = pre_candidate_check_profile_payload(resolved.settings)
     assert "object_fit" not in payload["correction"]
     from tests.support.hardcode_profile_history import without_worker_memory_poll
     from tests.support.qualification_migration import without_store_transfer_reader
     from tests.support.repin_638 import pre_638, repin_row
 
     # Decision 638: these pins predate the cd343b60 leaves on the A1 (eba0ce82) tree.
-    assert runtime_config_sha256(resolved) == repin_row("a1", profile)["new"]
+    assert hashlib.sha256(_canonical_json(payload)).hexdigest() == repin_row("a1", profile)["new"]
     payload = retired_a1_payload(pre_638(payload, "a1", profile))
     without_store_transfer_reader(payload)
     without_worker_memory_poll(payload)

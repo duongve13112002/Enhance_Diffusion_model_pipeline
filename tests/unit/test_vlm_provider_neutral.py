@@ -40,7 +40,6 @@ from image_correction.model_artifacts import APPROVED_QWEN_MODEL_ID, APPROVED_VL
 from image_correction.planner_attribution import planner_provider_label
 from image_correction.requirement_ledger import LOCAL_PLANNER_PROVIDER_ID, ExtractionMethod
 from image_correction.requirement_planner import PlannerProviderKind
-from image_correction.reviewed_authorizations import runtime_config_sha256
 from image_correction.vlm_provider_ids import (
     LEGACY_ID_CODE,
     LEGACY_PROVIDER_ALIASES,
@@ -73,6 +72,12 @@ from image_correction.vlm_providers import (
 )
 from tests.support.audit_a1_history import retired_a1_payload
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.profile_identity_history import (
+    pre_672_676_arm_overlay_bytes,
+    pre_672_verifier_overlay_bytes,
+    restore_pre_672_candidate_check,
+    restore_pre_676_attesters,
+)
 from tests.support.qualification_migration import (
     without_fixture_plan,
     without_store_transfer_reader,
@@ -465,6 +470,10 @@ def test_a_pinned_overlay_file_is_byte_identical_to_the_one_the_run_used(name: s
         assert yaml.safe_load(data) == {"merged_vlm": {"mode": "on"}}
         assert hashlib.sha256(data).hexdigest() != PINNED_OVERLAY_SHA256[name]
     else:
+        if name == "claude-haiku-primary-arm":
+            data = pre_672_676_arm_overlay_bytes(data)
+        elif name == "claude-haiku-primary-verifier":
+            data = pre_672_verifier_overlay_bytes(data)
         assert hashlib.sha256(data).hexdigest() == PINNED_OVERLAY_SHA256[name]
 
 
@@ -907,6 +916,23 @@ def canonical_sha256(payload: Mapping[str, Any]) -> str:
     ).hexdigest()
 
 
+def historical_composition_payload(key: str, settings: RuntimeSettings) -> dict[str, Any]:
+    """Replay the candidate check and the effective changes of the Haiku arm overlay."""
+    _, overlays = COMPOSITIONS[key]
+    arm = "claude-haiku-primary-arm" in overlays
+    payload = runtime_settings_identity_payload(settings)
+    generation_override = "route-a-generation" in overlays
+    if arm and generation_override:
+        # This later overlay already supplied 8 before decisions 672-674.
+        assert payload["claude"]["escalation"]["budget"]["max_calls_per_job"] == 8
+    restore_pre_672_candidate_check(
+        payload, previous_claude_cap=3 if arm and not generation_override else None
+    )
+    if arm:
+        restore_pre_676_attesters(payload)
+    return payload
+
+
 def _revert_h200_27b_selection(payload: dict[str, Any]) -> None:
     """Put the Qwen3.5-2B selection back into an identity payload of the H200 profile."""
 
@@ -947,8 +973,9 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     settings = composition(key)
     # Decision 638: MERGED_DIGESTS pin the A1 (eba0ce82) tree; the listed moves alone rebuild
     # that tree's payload from the current one, whose identity is the row's ``new``.
-    assert runtime_config_sha256(SimpleNamespace(settings=settings)) == repin_row("a1", key)["new"]
-    branch = pre_638(runtime_settings_identity_payload(settings), "a1", key)
+    current = historical_composition_payload(key, settings)
+    assert canonical_sha256(current) == repin_row("a1", key)["new"]
+    branch = pre_638(current, "a1", key)
     assert canonical_sha256(branch) == MERGED_DIGESTS[key]
     restored = retired_a1_payload(branch)
     assert canonical_sha256(restored) == _A1_COMPOSITION_IDENTITIES[key]["baseline_serialization"]
@@ -1112,15 +1139,18 @@ def test_the_439_and_451_stacks_resolve_to_the_primary_claude_arm_and_attest_not
     arm = settings.claude.escalation.primary_vlm_arm  # type: ignore[union-attr]
     assert arm.authorizing_decision == ("439" if key == "dev+base439" else "451")
     assert arm.arm_id and arm.max_window_calls
+    historical = historical_composition_payload(key, settings)
+    historical_attesters = tuple(historical["verification"]["attesting_providers"])
     assert (settings.verification.provider_id, settings.verification.attesting_providers) == (
         "claude",
-        ("local",),
+        ("local", "claude"),
     )
     from image_correction.verifier_attestation import verifier_may_attest
 
-    assert not verifier_may_attest(
+    assert verifier_may_attest(
         settings.verification.provider_id, settings.verification.attesting_providers
     )
+    assert not verifier_may_attest(settings.verification.provider_id, historical_attesters)
 
 
 # --- the registry ------------------------------------------------------------------------------

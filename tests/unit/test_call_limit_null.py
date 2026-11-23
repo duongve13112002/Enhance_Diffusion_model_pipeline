@@ -70,6 +70,12 @@ from image_correction.generation_registry import GeminiGeneratorSettings
 from tests.support.audit_a1_history import retired_a1_payload
 from tests.support.cloud_verifier_stack import relative_unverified
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.support.profile_identity_history import (
+    pre_672_676_arm_overlay_bytes,
+    pre_672_verifier_overlay_bytes,
+    restore_pre_672_candidate_check,
+    restore_pre_676_attesters,
+)
 from tests.support.repin_638 import pre_638_stack, stack_row
 from tests.support.tracked_configs import tracked_configs
 from tests.support.vl_binding_history import revert_vl_binding_settings
@@ -875,15 +881,11 @@ def test_the_committed_arm_overlays_and_manifests_are_byte_identical(name: str) 
     elif name == "configs/overlays/claude-haiku-primary-arm.example.yaml":
         assert actual == "bb9064215f4894d62d3d1ed50e8f6595eb3b9e7342256b79ca9de6c8aa32ad68"
         assert yaml.safe_load(data)["verification"] == {"attesting_providers": ["local", "claude"]}
+        assert hashlib.sha256(pre_672_676_arm_overlay_bytes(data)).hexdigest() == PINNED_FILES[name]
     elif name == "configs/overlays/claude-haiku-primary-verifier.example.yaml":
-        # Decision 672 increased the cap to include generation's check. Replay that one line.
-        revised_cap = (
-            b"      max_calls_per_job: 5  "
-            b"# plan, repair, candidate extraction and two default verifications\n"
+        assert (
+            hashlib.sha256(pre_672_verifier_overlay_bytes(data)).hexdigest() == PINNED_FILES[name]
         )
-        assert data.count(revised_cap) == 1
-        prior = data.replace(revised_cap, b"      max_calls_per_job: 4\n")
-        assert hashlib.sha256(prior).hexdigest() == PINNED_FILES[name]
     else:
         assert actual == PINNED_FILES[name]
 
@@ -1297,8 +1299,7 @@ def resolved_stack(
         )
         raw = merged(raw, overlay)
     if historical_unlisted:
-        # Decision 676 changed the active example. Replay the original stack's attester leaf.
-        raw["verification"]["attesting_providers"] = ["local"]
+        restore_pre_676_attesters(raw)
     if "claude-haiku-primary-verifier" in names:
         # The byte-pinned 439 overlay cannot grant sam_concept: the stack runs method B off (G2k).
         raw = relative_unverified(raw)
@@ -1348,22 +1349,14 @@ def test_active_haiku_stack_differs_from_historical_replay_only_by_attesters(
     active = resolved_stack("dev", overlays, decision).model_dump(mode="json")
     historical = STACKS[name]().model_dump(mode="json")
     assert historical["verification"]["attesting_providers"] == ["local"]
-    assert active["verification"]["attesting_providers"] == ["local", "claude"]
-    active["verification"]["attesting_providers"] = ["local"]
+    restore_pre_676_attesters(active)
     assert active == historical
 
 
 def restore_pre_672_values(payload: dict[str, Any], name: str) -> dict[str, Any]:
     """Project a fresh dump onto the candidate-check values used by the saved digests."""
-    merged_settings = payload["merged_vlm"]
-    assert merged_settings["candidate_check"] == "structured_then_vlm"
-    merged_settings["candidate_check"] = "structured_only"
     previous_cap = {"412": 3, "429": 3, "439": 4, "439-attest": 4}.get(name)
-    if previous_cap is not None:
-        budget = payload["claude"]["escalation"]["budget"]
-        assert budget["max_calls_per_job"] == 5
-        budget["max_calls_per_job"] = previous_cap
-    return payload
+    return restore_pre_672_candidate_check(payload, previous_claude_cap=previous_cap)
 
 
 # model_dump_json sha256 of each resolved stack, minus the new ``granted_roles`` leaf. Before the

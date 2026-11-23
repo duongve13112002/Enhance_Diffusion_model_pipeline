@@ -12,6 +12,7 @@ import pytest
 
 from image_correction.config import load_runtime_settings, runtime_settings_identity_payload
 from image_correction.reviewed_authorizations import runtime_config_sha256
+from tests.support.profile_identity_history import pre_candidate_check_profile_payload
 from tests.support.repin_638 import (
     FIXTURE,
     pre_638,
@@ -19,7 +20,7 @@ from tests.support.repin_638 import (
     pre_638_stack,
     repin_row,
 )
-from tests.unit.test_vlm_provider_neutral import composition
+from tests.unit.test_vlm_provider_neutral import composition, historical_composition_payload
 
 ROOT = Path(__file__).resolve().parents[2]
 ROWS = FIXTURE["rows"]
@@ -43,9 +44,14 @@ def _settings(key: str):
 @pytest.mark.parametrize("row", ROWS, ids=lambda row: f"{row['target']}:{row['key']}")
 def test_the_listed_moves_alone_reproduce_the_branch_pin(row: dict[str, Any]) -> None:
     settings = _settings(row["key"])
-    current = runtime_settings_identity_payload(settings)
     resolved = type("Resolved", (), {"settings": settings})()
-    assert runtime_config_sha256(resolved) == _sha(current) == row["new"]
+    assert runtime_config_sha256(resolved) == _sha(runtime_settings_identity_payload(settings))
+    current = (
+        pre_candidate_check_profile_payload(settings)
+        if row["key"].startswith("configs/")
+        else historical_composition_payload(row["key"], settings)
+    )
+    assert _sha(current) == row["new"]
     before = copy.deepcopy(current)
     restored = pre_638(current, row["target"], row["key"])
     assert current == before, "pre_638 must not mutate its input"
