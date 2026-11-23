@@ -36,6 +36,23 @@ from image_correction.qwen_client import (
     qwen_client_config_from_settings,
 )
 from tests.support.tracked_configs import tracked_configs
+from tests.unit.test_concept_cards import settings
+from tests.unit.test_count_removal import (
+    COUNT_REGION,
+    SIDE,
+    SOURCE,
+    T1_PROMPT,
+    column_masks,
+    count_plan,
+    sam_candidates,
+    t1_ledger,
+)
+from tests.unit.test_fix282_count_reading import READING
+from tests.unit.test_fix282_count_reading import plan_for as count_reading_plan
+from tests.unit.test_fix282_multi_kind import MULTI
+from tests.unit.test_fix282_multi_kind import plan_for as multi_kind_plan
+from tests.unit.test_merged_vlm_contract import request
+from tests.unit.test_merged_vlm_equivalence import request_for
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -283,7 +300,6 @@ def _planner_candidate(*, language_fields: bool) -> Callable[[], dict[str, Any]]
 def _merged(*, plan: bool, mode: str) -> Callable[[], dict[str, Any]]:
     def build() -> dict[str, Any]:
         from image_correction.merged_vlm_contract import project_merged_reply_schema
-        from tests.unit.test_merged_vlm_contract import request
 
         return project_merged_reply_schema(request(plan_required=plan, mode=mode))
 
@@ -292,7 +308,6 @@ def _merged(*, plan: bool, mode: str) -> Callable[[], dict[str, Any]]:
 
 def _merged_equivalence() -> dict[str, Any]:
     from image_correction.merged_vlm_equivalence import render_equivalence_request
-    from tests.unit.test_merged_vlm_equivalence import request_for
 
     return dict(render_equivalence_request(request_for()).response_schema)
 
@@ -313,7 +328,6 @@ def _observation() -> dict[str, Any]:
 def _edit(count_removal: bool) -> Callable[[], dict[str, Any]]:
     def build() -> dict[str, Any]:
         from image_correction.observation_audit import edit_schema
-        from tests.unit.test_count_removal import t1_ledger
         from tests.unit.test_observation_audit import policy
 
         return edit_schema(t1_ledger(), (0,), policy(), count_removal=count_removal)
@@ -324,16 +338,6 @@ def _edit(count_removal: bool) -> Callable[[], dict[str, Any]]:
 def _count_removal_selection() -> dict[str, Any]:
     from image_correction.count_removal import removal_task, render_selection_prompt
     from image_correction.language_fields import ledger_count_readings
-    from tests.unit.test_count_removal import (
-        COUNT_REGION,
-        SIDE,
-        SOURCE,
-        T1_PROMPT,
-        column_masks,
-        count_plan,
-        sam_candidates,
-        t1_ledger,
-    )
 
     ledger = t1_ledger()
     plan = count_plan(ledger, T1_PROMPT)
@@ -356,10 +360,9 @@ def _placement(*, ordinal: bool) -> Callable[[], dict[str, Any]]:
         from dataclasses import replace
 
         from image_correction.observation_audit import placement_schema
-        from tests.unit.test_fix282_count_reading import READING, plan_for
 
         limits = replace(READING, ordinal_requests=ordinal)
-        _, ledger, plan = plan_for([("entity", "a second mug")], "mug", limits=limits)
+        _, ledger, plan = count_reading_plan([("entity", "a second mug")], "mug", limits=limits)
         (group,) = plan.groups
         return placement_schema(ledger, group, limits)
 
@@ -368,10 +371,8 @@ def _placement(*, ordinal: bool) -> Callable[[], dict[str, Any]]:
 
 def _placement_batch() -> dict[str, Any]:
     from image_correction.observation_audit import PlacementSession, render_placement_call
-    from tests.unit.test_count_removal import SOURCE
-    from tests.unit.test_fix282_multi_kind import MULTI, plan_for
 
-    prompt, ledger, verdicts, plan, proposals = plan_for()
+    prompt, ledger, verdicts, plan, proposals = multi_kind_plan()
     session = PlacementSession(ledger=ledger, plan=plan, limits=MULTI, original_prompt=prompt)
     call = session.next_call()
     assert call is not None and len(call.groups) == 2, "the batch row needs a two-kind call"
@@ -536,7 +537,6 @@ def _concept_relations() -> dict[str, Any]:
 
 def _concept_card() -> dict[str, Any]:
     from image_correction.concept_cards import card_response_schema
-    from tests.unit.test_concept_cards import settings
 
     return card_response_schema(settings(), 2)
 

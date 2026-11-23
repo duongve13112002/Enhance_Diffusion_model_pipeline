@@ -267,13 +267,33 @@ def test_the_one_v17_prompt_carries_both_instructions_in_the_agreed_order() -> N
         include_source_image=False,
     )
     text = rendered.system_text
-    removal = text.index("set requested_edit true with change_kind")
-    asking_at = text.index("Add the clarification object only for a truly unclear prompt")
-    assert removal < asking_at
-    assert "Never out of caution" in text
-    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V22"
-    assert rendered.response_schema["properties"]["clarification"]
-    assert any(
-        "requested_edit" in branch["properties"]
-        for branch in rendered.response_schema["properties"]["requirements"]["items"]["anyOf"]
+    instructions = (
+        "Set requested_edit true only on a removal/swap's negative and command event",
+        "Each command event supplies covered_by",
+        "Only if truly unclear add clarification: interpretation usable if one best reading "
+        "is executable, none if no reading is; question is one short line in the prompt's "
+        "language.",
+        "Never merely from caution.",
     )
+    offsets = [text.index(instruction) for instruction in instructions]
+    assert offsets == sorted(offsets)
+    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V27"
+    assert (
+        json.loads(rendered.user_text)["output_schema_revision"] == "requirement-planner-wire-v13"
+    )
+
+    schema = rendered.response_schema
+    clarification = schema["properties"]["clarification"]
+    assert "clarification" not in schema["required"]
+    assert set(clarification["required"]) == {"interpretation", "question"}
+    assert clarification["properties"]["interpretation"] == {
+        "type": "string",
+        "enum": ["usable", "none"],
+    }
+    assert clarification["properties"]["question"] == {"type": "string"}
+    independent, dependent = schema["properties"]["requirements"]["items"]["anyOf"]
+    assert {"requested_edit", "covered_by"}.isdisjoint(independent["properties"])
+    assert dependent["properties"]["requested_edit"] == {"type": "boolean"}
+    assert {"negative", "event"} <= set(dependent["properties"]["kind"]["enum"])
+    assert dependent["properties"]["covered_by"]["items"]["type"] == "integer"
+    assert {"requested_edit", "covered_by"}.isdisjoint(dependent["required"])

@@ -15,6 +15,8 @@ from image_correction.merged_vlm_contract import MergedReplyError, validate_inte
 from image_correction.references import ConceptKind, ReferenceConcept
 from image_correction.variant_selection import VariantReading, select_variant, tag_key
 from tests.unit.test_batch_e1b_units import record, settings
+from tests.unit.test_generation_pipeline_runtime import context
+from tests.unit.test_generation_retrieval import PLANNER, _tags
 
 
 @pytest.mark.parametrize("character", ["\ue000", "\U000f0000", "\u0378"])
@@ -207,8 +209,6 @@ def test_pipeline_retrieval_adapter_executes_the_model_variant_api() -> None:
     from image_correction.generation_retrieval import build_generation_keyword_set
     from tests.unit.generation_pipeline_doubles import NOW
     from tests.unit.test_generation_pipeline_failures import PAIR, retrieval_setup
-    from tests.unit.test_generation_pipeline_runtime import context
-    from tests.unit.test_generation_retrieval import PLANNER, _tags
 
     _, stages, _ = retrieval_setup()
     original, ledger = _tags(PAIR)

@@ -21,6 +21,8 @@ from scripts.r3_e2e import unblind_e2e_results as unblind
 from scripts.retrieval_eval import build_concept_cards as cards
 from scripts.retrieval_eval import concept_route_prompts as selection
 from tests.support.c56_policy_fixtures import metric_targets
+from tests.unit.test_e2e_label_tooling import _mixed_cases
+from tests.unit.test_r3_e2e_generation_driver import _case_dict, _plan_dict
 
 
 def test_source_origin() -> None:
@@ -267,8 +269,6 @@ def test_every_metric_target_is_required_and_overridable(key: str) -> None:
 
 
 def test_nondefault_metric_targets_change_the_reported_gate() -> None:
-    from tests.unit.test_e2e_label_tooling import _mixed_cases
-
     cases, prompts = _mixed_cases()
     targets = metric_targets()
     low = unblind.compute_protocol_metrics(
@@ -290,8 +290,6 @@ def test_metric_targets_refuse_non_rates(value) -> None:
 
 
 def test_partial_credit_is_a_required_effective_policy_value() -> None:
-    from tests.unit.test_e2e_label_tooling import _mixed_cases
-
     cases, prompts = _mixed_cases()
     cases[0]["ratings_gen"]["requirements"][0] = "partly"
     policy = metric_targets()
@@ -310,8 +308,6 @@ def test_partial_credit_is_a_required_effective_policy_value() -> None:
 
 
 def test_removed_deadline_and_budget_caps_do_not_override_required_plan_values() -> None:
-    from tests.unit.test_r3_e2e_generation_driver import _case_dict, _plan_dict
-
     raw = _plan_dict(cases=[_case_dict("fixture", "fixture")])
     raw.update(
         job_deadline_seconds=900_000,

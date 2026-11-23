@@ -49,24 +49,17 @@ from image_correction.generation_output_size import (
     select_first_reference,
 )
 from image_correction.generation_registry import batch_measurement_binding
+from tests.support.generation_output_size import BLOCK, CAP, TOLERANCE, block, local
 from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import is_partial_overlay
 from tests.unit.generation_pipeline_doubles import GENERATOR, pipeline_settings
 from tests.unit.test_gemini_generator import gemini_settings
 
 ROOT = Path(__file__).resolve().parents[2]
-CAP = 1_048_576
-TOLERANCE = 0.005
 FLUX_8GB = SizeBounds(16, 64, 1536, CAP)
 FLUX_H200 = SizeBounds(16, 64, 2048, CAP)
 QWEN = SizeBounds(32, 32, 1536, CAP)
 WIDE = SizeBounds(16, 64, 2560, CAP)
-BLOCK: dict[str, Any] = {
-    "policy": "first_reference",
-    "pixel_budget": CAP,
-    "max_aspect_error": TOLERANCE,
-    "aspect_clamp": {"enabled": False, "min": "1:2", "max": "2:1"},
-}
 
 
 def fitted(aspect: tuple[int, int], bounds: SizeBounds = FLUX_8GB, tol: float = TOLERANCE):
@@ -248,14 +241,6 @@ def test_nearest_aspect_ratio_takes_the_first_of_two_equally_near_ratios() -> No
 
 
 # --- the plan and its record ------------------------------------------------------------------
-
-
-def block(**updates: Any) -> GenerationOutputSizeSettings:
-    return GenerationOutputSizeSettings.model_validate({**copy.deepcopy(BLOCK), **updates})
-
-
-def local():
-    return pipeline_settings().generators[GENERATOR]
 
 
 def plan(first: ReferenceDims | None, *, explicit: bool = False, **updates: Any):

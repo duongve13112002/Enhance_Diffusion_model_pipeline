@@ -220,12 +220,50 @@ def test_merged_projection_carries_full_source_and_model_declarations(monkeypatc
     plan = rendered.response_schema["properties"]["plan"]
     assert "coverage_complete" in plan["required"]
     assert '"atomic"' in json.dumps(plan) and '"covered_by"' in json.dumps(plan)
-    assert (
-        merged._template_fingerprint(
-            PROJECTION["modes"][mode]["merged_template_id"], mode == "required"
-        )
-        == PROJECTION["modes"][mode]["merged_template_sha256"]
+    frozen = PROJECTION["modes"][mode]
+    language_fields = mode == "required"
+    current_id = merged.merged_template_id(language_fields)
+    shared = (
+        merged._SYSTEM_WITH_PLAN,
+        merged._SYSTEM_WITHOUT_PLAN,
+        merged.MERGED_PLANNER_WIRE_REVISION,
+        merged._PLANNER_SYSTEM_TEXT,
+        merged._render_illustrations(),
     )
+    adapter = (merged._PLANNER_SCHEMA_TOKEN, merged._MERGED_PLAN_SCHEMA_PATH)
+    tail = (
+        (
+            merged._PLANNER_FIELDS_TEXT,
+            merged._PLANNER_COUNT_NOUN_TEXT,
+            merged._PLANNER_RELATION_TEXT,
+        )
+        if language_fields
+        else ()
+    )
+
+    def digest(*parts: str) -> str:
+        return hashlib.sha256("\0".join(parts).encode()).hexdigest()
+
+    # Invert ae6a52c2: undo the ID bump and remove exactly the two adapter parts.
+    historical_id = frozen["merged_template_id"]
+    historical_digest = frozen["merged_template_sha256"]
+    assert digest(historical_id, *shared, *tail) == historical_digest
+    assert digest(historical_id, *shared, *adapter, *tail) != historical_digest
+    assert digest(current_id, *shared, *tail) != historical_digest
+
+    expected_id, expected_digest = {
+        "off": (
+            "merged_vlm_v11",
+            "1787fdf4677c558509871d07c45240eda371f595ca9e7c440dbabbd259b65909",
+        ),
+        "required": (
+            "merged_vlm_v12",
+            "f0b072046948e21ecef87119681a4cf9e29beef8df5c14a3dcd98a0a5baacb96",
+        ),
+    }[mode]
+    assert current_id == expected_id
+    assert digest(current_id, *shared, *adapter, *tail) == expected_digest
+    assert merged._template_fingerprint(current_id, language_fields) == expected_digest
 
 
 def test_missing_model_coverage_is_refused_before_binding():

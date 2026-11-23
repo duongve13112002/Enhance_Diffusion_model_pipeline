@@ -13,6 +13,13 @@ from tests.unit.test_auto_references import (
     _material,
     _outcomes,
 )
+from tests.unit.test_generation_pipeline_runtime import (
+    FakeEnhancer,
+    context,
+    references_and_images,
+    stages,
+    tags_plan,
+)
 
 
 @pytest.mark.parametrize("role", ["allowed", "prohibited"])
@@ -83,13 +90,6 @@ def test_edit_and_generation_admit_current_receipts_with_zero_runtime_reader_cal
 @pytest.mark.asyncio
 async def test_generation_enhancer_and_roster_never_receive_transfer_metadata():
     from image_correction.prompt_enhancement import EnhancementResult
-    from tests.unit.test_generation_pipeline_runtime import (
-        FakeEnhancer,
-        context,
-        references_and_images,
-        stages,
-        tags_plan,
-    )
 
     enhancer = FakeEnhancer(
         result=EnhancementResult("a better horse", {"composed_prompt_fits": True})

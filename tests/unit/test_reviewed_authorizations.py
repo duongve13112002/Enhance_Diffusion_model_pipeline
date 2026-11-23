@@ -25,6 +25,8 @@ from image_correction.correction_jobs import (
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.reference_pipeline import bind_schema_05_request
 from image_correction.references import BindingDecision
+from image_correction.requirement_ledger import ExtractionMethod
+from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.reviewed_authorizations import (
     ReviewedAuthorizationError,
     ReviewedExecutionAuthorization,
@@ -214,28 +216,77 @@ def _stored_review_probe(support=None, *, frozen_references=None, resolved=None)
     return store, registry, store.bind(authorization, raw_bundle), json.loads(raw_bundle)
 
 
-def test_v2_authorization_exact_bytes_with_empty_a3_route_attempt_fields() -> None:
-    """The pre-A3 v2 wire stays exact even though both runtime fields now exist."""
+def _historical_review_bundle_sha256(authorization: ReviewedExecutionAuthorization) -> str:
+    """Rebuild the synthetic review evidence recorded at 3289f2ef."""
+    bundle = review_bundle(authorization.support_request.reviewed_plan, authorization.audit_context)
+    requirements = tuple(
+        item.model_copy(
+            update={
+                "model_atomic": None,
+                "source": item.source.model_copy(
+                    update={"extraction_method": ExtractionMethod.STRUCTURED, "provider_id": None}
+                ),
+            }
+        )
+        for item in bundle.ledger.requirements
+    )
+    ledger = bundle.ledger.model_copy(
+        update={"model_coverage_complete": None, "requirements": requirements}
+    )
+    historical = bundle.model_copy(
+        update={
+            "ledger": ledger,
+            "ledger_sha256": ledger.sha256,
+            "reconciliation": reconcile_audit_plan(ledger, bundle.audit_plan),
+        }
+    )
+    return hashlib.sha256(historical.model_dump_json().encode()).hexdigest()
+
+
+@pytest.mark.parametrize("explicit_none", [False, True], ids=["default", "explicit-none"])
+def test_v2_authorization_exact_bytes_with_empty_a3_route_attempt_fields(
+    explicit_none: bool,
+) -> None:
+    """Bind both A3 forms to the current fields and the exact pre-change fixture."""
     # The pin predates decision 282c's unset request defaults, so its policy states the
     # values it was recorded with; the wire shape under test is unchanged.
     pinned_policy = _policy().model_copy(update={"max_edit_rounds": 1, "max_reference_images": 8})
     base = _request()
     evidence = replace(base.evidence, policy_sha256=policy_sha256(pinned_policy))
-    _, _, authorization, _ = _stored_review_probe(
+    store, _, authorization, _ = _stored_review_probe(
         replace(base, policy=pinned_policy, evidence=evidence)
     )
     authorization = replace(authorization, created_at=datetime(2028, 1, 1, tzinfo=UTC))
-    support = replace(authorization.support_request, auto_references=None, auto_reference_use=None)
+    if explicit_none:
+        support = replace(
+            authorization.support_request, auto_references=None, auto_reference_use=None
+        )
+        authorization = replace(authorization, support_request=support)
+
+    encoded = encode_reviewed_execution_authorization(authorization)
+    assert decode_reviewed_execution_authorization(encoded) == authorization
+    current = json.loads(encoded)
+    assert current["schema_version"] == "reviewed-execution-authorization-v2"
+    assert current["review_bundle_sha256"] == hashlib.sha256(store.payloads["review"]).hexdigest()
+    assert "auto_references" not in current["support_request"]
+    assert "auto_reference_use" not in current["support_request"]
+    assert current["support_request"]["capabilities"]["reference_manifest_required"] is False
+    assert current["support_request"].get("sam_max_candidates") == 32
+
+    # cd343b60 introduced these two required support fields. Restore the older
+    # input shape only for the frozen-byte check, after checking the current codec.
+    del current["support_request"]["capabilities"]["reference_manifest_required"]
+    del current["support_request"]["sam_max_candidates"]
+    current["review_bundle_sha256"] = _historical_review_bundle_sha256(authorization)
+    historical = json.dumps(
+        current, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode()
     expected = (
         (Path(__file__).parents[1] / "fixtures/reviewed-authorization-v2-a3-pin.json")
         .read_bytes()
         .removesuffix(b"\n")
     )
-    assert encode_reviewed_execution_authorization(authorization) == expected
-    assert (
-        encode_reviewed_execution_authorization(replace(authorization, support_request=support))
-        == expected
-    )
+    assert historical == expected
 
 
 def test_stored_review_current_bundle_resolves_authority() -> None:
