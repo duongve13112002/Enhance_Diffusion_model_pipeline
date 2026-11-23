@@ -241,7 +241,9 @@ def test_a_huge_cap_allocates_nothing_proportional_to_it() -> None:
 
 
 def test_residency_module_imports_no_network_process_or_service_code() -> None:
-    tree = ast.parse((WORKTREE / "src/image_correction/wp8_residency.py").read_text())
+    tree = ast.parse(
+        (WORKTREE / "src/image_correction/wp8_residency.py").read_text(encoding="utf-8")
+    )
     imported = {
         node.module if isinstance(node, ast.ImportFrom) else alias.name
         for node in ast.walk(tree)
