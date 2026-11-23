@@ -38,7 +38,7 @@ from image_correction.claude_settings import (
     ClaudeSettings,
 )
 from image_correction.sqlite_driver import SqliteDriver, SqliteSetupError
-from tests.unit.claude_fixtures import USD_CALL, paths
+from tests.unit.claude_fixtures import USD_CALL, legacy_budget_sha, paths
 from tests.unit.test_claude_ledger_window_roles import window_profile
 
 DIGEST = "8" * 64
@@ -345,14 +345,6 @@ def test_legacy_v2_window_preserves_reader_reservations_and_budget_hash(tmp_path
     open_ledger(tmp_path)
     reopened = ClaudeCallLedger(paths(tmp_path), config.ledger)
     assert reopened.call_limits("old-reader") == store.call_limits("old-reader")
-
-
-def legacy_budget_sha(raw: dict[str, Any]) -> str:
-    budget = {
-        key: raw[key]
-        for key in ("max_successful_calls", "max_api_errors", "role_limits", "reader_window")
-    }
-    return hashlib.sha256(json.dumps(budget, sort_keys=True).encode()).hexdigest()
 
 
 def synthetic_649_profiles() -> tuple[dict[str, Any], dict[str, Any]]:

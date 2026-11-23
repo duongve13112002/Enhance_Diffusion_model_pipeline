@@ -30,7 +30,7 @@ from typing import Any
 import pytest
 import yaml
 from count_qualification_doubles import ScriptedVerifier, cups_case, write_case_images
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
@@ -193,6 +193,8 @@ def capture_preflight(reader: ClaudeCountReader, seen: list[EscalationBatchCapac
     role=st.sampled_from([*CLAUDE_ESCALATION_CALL_ROLES, "audit", "Count", "count ", ""]),
     trigger=st.sampled_from([*CLAUDE_ESCALATION_TRIGGERS, "Primary_count_route", "", "none"]),
 )
+@example(role="sam_concept", trigger="named_sam_concept")
+@example(role="count", trigger="named_sam_concept")
 def test_the_label_pairing_admits_exactly_count_with_its_primary_route(
     role: str, trigger: str
 ) -> None:
@@ -217,7 +219,7 @@ def test_the_label_pairing_admits_exactly_count_with_its_primary_route(
         "primary_count_route",
         "primary_vlm_route",
     }
-    # Each primary role takes only its own label; every other role only the two fallbacks.
+    # Decision 664 adds a named-window pairing alongside the primary and fallback labels.
     own = {
         "count": "primary_count_route",
         "merged_vlm_primary": "primary_vlm_route",
@@ -227,8 +229,13 @@ def test_the_label_pairing_admits_exactly_count_with_its_primary_route(
         "model_memory_confirm": "primary_vlm_route",  # T-E2f
         "sam_concept": "primary_vlm_route",  # T-VLM-GAPS-1B
     }
-    expected = known and (
-        trigger == own[role] if role in own else trigger in {"per_request", "failure_rate_window"}
+    expected = (role, trigger) == ("sam_concept", "named_sam_concept") or (
+        known
+        and (
+            trigger == own[role]
+            if role in own
+            else trigger in {"per_request", "failure_rate_window"}
+        )
     )
     assert escalation_label_admitted(role, trigger) is expected
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
@@ -75,17 +75,20 @@ def test_the_names_of_the_new_role_and_label_are_the_documented_ones() -> None:
     role=st.sampled_from([*CLAUDE_ESCALATION_CALL_ROLES, "other", "", "MERGED_VLM_PRIMARY"]),
     trigger=st.sampled_from([*CLAUDE_ESCALATION_TRIGGERS, "other", "", "Primary_VLM_Route"]),
 )
+@example(role="sam_concept", trigger="named_sam_concept")
+@example(role="merged_vlm_primary", trigger="named_sam_concept")
 def test_property_a_label_is_admitted_exactly_by_the_closed_pairing_table(
     role: str, trigger: str
 ) -> None:
-    # An independent oracle: each primary role takes only its own label; every other role takes
-    # only the two decision-236 labels; anything outside the closed vocabularies takes nothing.
+    # Decision 664 adds a named-window pairing for SAM alongside its primary-arm label.
     if role not in CLAUDE_ESCALATION_CALL_ROLES or trigger not in CLAUDE_ESCALATION_TRIGGERS:
         expected = False
     elif role == CLAUDE_COUNT_ROLE:
         expected = trigger == CLAUDE_COUNT_TRIGGER
     elif role in ARM_ROLES:
-        expected = trigger == CLAUDE_PRIMARY_VLM_TRIGGER
+        expected = trigger == CLAUDE_PRIMARY_VLM_TRIGGER or (
+            role == "sam_concept" and trigger == "named_sam_concept"
+        )
     else:
         expected = trigger in FALLBACKS
     assert escalation_label_admitted(role, trigger) is expected
