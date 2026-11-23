@@ -36,7 +36,11 @@ Missing, empty or unbound declarations review. Code never reconstructs this edge
 from negatives, operation tags, adjacency or containment. A fold records durable
 `model_carriers` IDs; missing historical carrier evidence cannot earn current trust.
 Configured order-check failures, missing reply hashes or non-order verdicts keep the
-command. These model declarations are not proof of semantic accuracy or live quality.
+command. Decision 680 also keeps the command if any `taken` span falls outside the
+exact source spans of the ENTITY carriers named by that command's `covered_by`.
+A carrier from another source segment is eligible when this command names its
+exact span. These model declarations establish structural binding only. Live
+semantic accuracy remains unmeasured.
 
 All source evidence binds by exact text after Unicode NFC only, with raw offsets
 preserved. Case, whitespace, accents and compatibility characters remain distinct.

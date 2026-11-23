@@ -9,6 +9,8 @@ entity indexes in `depends_on` or `[]`; containment never supplies a participant
 Each command event declares `covered_by`, indexes of retained visual requirements
 that cover its intent. Missing, empty, invalid or unbound coverage goes to review.
 No carrier is inferred from words, proximity, containment or operation tags.
+See the [requirement planner contract](../../contracts/REQUIREMENT_PLANNER.md)
+for the application's order-check admission after the planner reply.
 The request carries the entire original prompt, including structure, comments and
 symbols. A repair retains exact obligation spans/kinds/change tags; containment or
 overlap cannot certify a semantic split.
