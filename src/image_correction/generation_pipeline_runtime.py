@@ -34,12 +34,13 @@ import asyncio
 import hashlib
 import threading
 import time
+import unicodedata
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import ValidationError
 
@@ -85,6 +86,11 @@ from image_correction.generation_concept_selection import (
     record_binding,
 )
 from image_correction.generation_jobs import GenerationJobStore, GenerationStoreLimits
+from image_correction.generation_keyword_gate import (
+    KeywordGate,
+    generation_subject_is_safe,
+    keyword_refusal,
+)
 from image_correction.generation_keywords import original_denied_texts
 from image_correction.generation_pipeline import (
     CAP_ENHANCEMENT_TIMEOUT,
@@ -129,6 +135,8 @@ from image_correction.generation_reference_verification import (
     verify_generation_references,
 )
 from image_correction.generation_references import (
+    GenerationExcludedRecord,
+    GenerationKeyword,
     GenerationReferenceBundle,
     GenerationReferenceRecord,
     GenerationRefillCandidate,
@@ -148,6 +156,7 @@ from image_correction.generation_retrieval import (
     GenerationKeywordSet,
     GenerationRetrievalOutcome,
     build_generation_keyword_set,
+    keyword_gate,
     original_prompt_envelope,
     plan_caller_enhanced_keywords,
     retrieve_generation_references,
@@ -186,6 +195,37 @@ from image_correction.image_references import (
 from image_correction.knowledge_auto_bundles import AutoBundleRights
 from image_correction.merged_vlm_generation import MergedGenerationPlan, MergedGenerationStep
 from image_correction.merged_vlm_service import MergedTarget
+from image_correction.mixed_span_repair import (
+    ADMISSION_MIXED_SPAN_UNREPAIRED,
+    SPLIT_BUDGET_EXHAUSTED,
+    SPLIT_CANCELLED,
+    SPLIT_DEPENDANTS,
+    SPLIT_IDENTITY_MISMATCH,
+    SPLIT_NO_KEYWORD,
+    SPLIT_NOT_AFFIRMED,
+    SPLIT_PARENT_UNBOUND,
+    SPLIT_PROVIDER_FAILURE,
+    SPLIT_READER_CAP,
+    SPLIT_READER_FAILED,
+    SPLIT_REJUDGE_FAILED,
+    SPLIT_ROUTE_UNSUPPORTED,
+    SPLIT_TEMPLATE_ID,
+    SPLIT_TEMPLATE_SHA256,
+    SPLIT_TIMEOUT,
+    AsyncSpanSplitter,
+    BoundSplitItem,
+    MergedTransportSplitter,
+    PlannerProviderSplitter,
+    SplitRepairError,
+    bind_split_reply,
+    identity_matches,
+    ledger_planner_identity,
+    merge_admission,
+    negated_spans,
+    render_split_request,
+    reply_is_bound,
+    split_queries,
+)
 from image_correction.model_memory_pass import Item as ModelMemoryItem
 from image_correction.model_memory_stage import (
     CandidateImage as ModelMemoryCandidate,
@@ -212,7 +252,6 @@ from image_correction.reader_judges import (
 from image_correction.reference_generation import ReferenceGenerationClient
 from image_correction.references import StoreReaderPolicy
 from image_correction.requirement_ledger import (
-    PlannerAttemptOutcome,
     PlannerEvidenceIncompleteError,
     RequirementLedger,
 )
@@ -293,9 +332,108 @@ class _Binding:
 
 
 # The only attempt outcomes that return a ledger (``requirement_planner._attempt``).
-_LEDGER_BEARING_OUTCOMES = frozenset(
-    {PlannerAttemptOutcome.SUCCEEDED, PlannerAttemptOutcome.INCOMPLETE_COVERAGE}
-)
+
+
+# Protocol-bound: why a merged job's model-written prompt was withdrawn (C11 e3, Q4).
+REWRITE_WITHDRAWN_MIXED_SPAN: Final = "mixed_span_disputed"
+# Protocol-bound: the suffix of a split keyword's knowledge requirement id (``<parent>.split<n>``).
+_SPLIT_ID_SUFFIX: Final = ".split"
+_MAX_SPLIT_ID_CHARACTERS: Final = 128
+
+
+async def _split_once(
+    splitter: AsyncSpanSplitter,
+    prompt: str,
+    span: tuple[int, int],
+    *,
+    owner_run_id: str,
+    timeout_seconds: float,
+    replies: list[str],
+) -> tuple[str | None, tuple[BoundSplitItem, ...]]:
+    """One split call bounded by ``timeout_seconds``; a closed code or the bound items.
+
+    Cancellation of the job propagates (nothing was changed yet); every other failure is one
+    closed ``split_*`` code and the parent stays excluded.
+    """
+
+    try:
+        request = render_split_request(prompt, span)
+    except SplitRepairError as error:
+        return error.code, ()
+    if timeout_seconds <= 0:
+        return SPLIT_TIMEOUT, ()
+    try:
+        reply = await asyncio.wait_for(
+            splitter.split(request, owner_run_id=owner_run_id, timeout_seconds=timeout_seconds),
+            timeout=timeout_seconds,
+        )
+    except TimeoutError:
+        return SPLIT_TIMEOUT, ()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        return SPLIT_PROVIDER_FAILURE, ()
+    if reply_is_bound(reply):
+        replies.append(reply.sha256)
+        if not identity_matches(splitter.identity, reply):
+            return SPLIT_IDENTITY_MISMATCH, ()
+    try:
+        items = bind_split_reply(
+            reply, prompt=prompt, span=span, request_sha256=request.request_sha256
+        )
+    except SplitRepairError as error:
+        return error.code, ()
+    return None, items
+
+
+def _split_keywords(
+    parent: GenerationKeyword,
+    items: tuple[BoundSplitItem, ...],
+    prompt: str,
+    gate: KeywordGate,
+) -> list[GenerationKeyword]:
+    """One keyword per affirmative ENTITY item, owned by the parent's ledger requirement."""
+
+    keywords: list[GenerationKeyword] = []
+    for number, query in enumerate(split_queries(items, prompt), start=1):
+        requirement_id = f"{parent.requirement_id}{_SPLIT_ID_SUFFIX}{number}"
+        raw = prompt[query.start : query.end]
+        refusal = keyword_refusal((raw,), query.query, gate)
+        subject = unicodedata.normalize("NFC", " ".join(raw.split()))
+        keywords.append(
+            GenerationKeyword(
+                keyword_id=f"{parent.keyword_id}s{number}",
+                requirement_id=requirement_id,
+                ledger_requirement_id=parent.ledger_requirement_id,
+                source="original",
+                query=query.query,
+                status=(
+                    "request"
+                    if query.supported
+                    and refusal is None
+                    and len(requirement_id) <= _MAX_SPLIT_ID_CHARACTERS
+                    else "query_unsupported"
+                ),
+                subject=subject if generation_subject_is_safe(subject) else None,
+                stated_attributes=query.stated_attributes,
+                source_span=(query.start, query.end),
+            )
+        )
+    return keywords
+
+
+def _sub_span(
+    owner: GenerationKeyword, start: int, end: int, polarity: str, verdict: str | None
+) -> dict[str, Any]:
+    """Payload-free evidence of one split sub-span: offsets, polarity and reader verdict."""
+
+    return {
+        "requirement_id": owner.ledger_requirement_id,
+        "start": start,
+        "end": end,
+        "polarity": polarity,
+        "verdict": verdict,
+    }
 
 
 def _planner_identity(plan_ledger: Any) -> tuple[str, str]:
@@ -312,24 +450,10 @@ def _planner_identity(plan_ledger: Any) -> tuple[str, str]:
     fail closed with the redacted planner evidence.
     """
 
-    producers = {
-        item.source.provider_id
-        for item in plan_ledger.requirements
-        if item.source.provider_id is not None
-    }
-    identities = {
-        (attempt.provider_id, attempt.model_id)
-        for attempt in plan_ledger.planner_attempts
-        if attempt.outcome in _LEDGER_BEARING_OUTCOMES
-        and (not producers or attempt.provider_id in producers)
-    }
-    if (
-        len(producers) > 1
-        or len(identities) != 1
-        or any(not provider or not model for provider, model in identities)
-    ):
+    identity = ledger_planner_identity(plan_ledger)
+    if identity is None:
         raise StageFailureError("planner_identity_missing", _planner_record(plan_ledger))
-    return next(iter(identities))
+    return identity
 
 
 def _planner_record(ledger: RequirementLedger) -> dict[str, Any]:
@@ -626,6 +750,24 @@ class ProductionGenerationStages:
                 settings=retrieval,
                 enhanced=enhanced,
             )
+        judge_record: dict[str, Any] | None = None
+        mixed_record: dict[str, Any] | None = None
+        fields = self._planner_settings.language_fields
+        if (
+            untrusted is None
+            and keyword_set is not None
+            and keyword_set.requested
+            and fields.mode == "required"
+            and fields.reviewed_second_reader.mode == "judge"
+        ):
+            # C11 e3: the second reader runs here, before route A and retrieval, so a keyword it
+            # does not affirm can be split by the planner identity and judged again.
+            keyword_set, judge_record, mixed_record = await self._judge_and_repair(
+                context, ledger, keyword_set, identity=(provider_id, model_id), merged=merged
+            )
+            if mixed_record is not None and merged is not None:
+                merged = replace(merged, rewrite_withdrawn=REWRITE_WITHDRAWN_MIXED_SPAN)
+                mixed_record["rewrite_withdrawn"] = True
         return PlanOutcome(
             ledger,
             keyword_set,
@@ -635,7 +777,249 @@ class ProductionGenerationStages:
             merged,
             untrusted=untrusted,
             image_reading=image_reading,
+            keyword_judge_record=judge_record,
+            mixed_span_record=mixed_record,
         )
+
+    def _span_splitter(
+        self, context: StageContext, merged: MergedGenerationPlan | None
+    ) -> AsyncSpanSplitter | None:
+        """The split route of this job's planner identity; ``None`` where none exists.
+
+        Only a local planner route splits (a cloud split would spend outside its counted
+        window); the merged route uses its own text transport, the planner chain its primary
+        provider. A route the code cannot call is ``split_route_unsupported``, never a guess.
+        """
+
+        if self._merged is not None:
+            transport = self._merged.service.transport
+            if (
+                merged is None
+                or not callable(getattr(transport, "complete_text", None))
+                or not transport.descriptor.local_runtime
+            ):
+                return None
+            return MergedTransportSplitter(transport)
+        provider = getattr(self._planner, "primary_provider", None)
+        if provider is None or not provider.descriptor.local_runtime:
+            return None
+        from image_correction.requirement_planner import RequirementPlanningInvocation
+
+        original = original_prompt_envelope(context.job_id, context.submission.prompt)
+        return PlannerProviderSplitter(
+            provider,
+            lambda: RequirementPlanningInvocation(
+                request_id=context.job_id,
+                allow_cloud=False,
+                original_prompt=original,
+                source_image=None,
+                edit_instruction=False,
+            ),
+        )
+
+    async def _judge_and_repair(
+        self,
+        context: StageContext,
+        ledger: RequirementLedger,
+        before: GenerationKeywordSet,
+        *,
+        identity: tuple[str, str],
+        merged: MergedGenerationPlan | None,
+    ) -> tuple[GenerationKeywordSet, dict[str, Any], dict[str, Any] | None]:
+        """Reader call 1, then at most ``mixed_span_repair_max_calls`` splits and one re-judge.
+
+        A requested original keyword the reader answered ``negated`` or ``unknown`` (or a failed
+        reader call) is disputed: the planner called it affirmative, the reader did not. Each
+        disputed keyword is split by the ledger's own planner identity (``mixed_span_repair``);
+        its affirmative ENTITY sub-spans become keywords the reader judges once more, and only an
+        ``affirmed`` one is kept. Any other outcome leaves the parent excluded and counts
+        ``mixed_span_unrepaired``; the reader never runs more than ``max_calls_per_job`` times.
+        """
+
+        fields = self._planner_settings.language_fields
+        cap = fields.reviewed_second_reader.max_calls_per_job or 0
+        first = await run_non_abandonable_thread(
+            partial(self._reader_outcome, context, before, frozenset())
+        )
+        after = apply_judgement(before, first, exposed=frozenset(), unknown_policy="exclude")
+        record = judgement_record(
+            before, after, first, policy="exclude", ledger_mode=TRUSTED_JUDGE_MODE
+        )
+        disputed = [
+            item
+            for item in before.requested
+            if item.source == "original"
+            and (first.verdicts is None or first.verdicts.get(item.keyword_id) != "affirmed")
+            and (first.verdicts is None or first.verdicts.get(item.keyword_id) != "not_plain")
+        ]
+        if not disputed:
+            return after, record, None
+        budget = fields.mixed_span_repair_max_calls or 0
+        timeout = fields.mixed_span_repair_timeout_seconds or 0.0
+        splitter = self._span_splitter(context, merged)
+        prompt = context.submission.prompt
+        gate = keyword_gate(self._settings.retrieval)
+        requirements = {item.id: item for item in ledger.requirements}
+        codes: dict[str, str] = {}
+        minted: dict[str, list[GenerationKeyword]] = {}
+        sub_spans: list[dict[str, Any]] = []
+        reply_sha256s: list[str] = []
+        split_calls = 0
+        for item in disputed:
+            parent = requirements.get(item.ledger_requirement_id)
+            span = item.source_span
+            code: str | None = None
+            if split_calls >= budget:
+                code = SPLIT_BUDGET_EXHAUSTED
+            elif first.verdicts is None:
+                code = SPLIT_READER_FAILED
+            elif cap < first.calls + 1:
+                code = SPLIT_READER_CAP
+            elif splitter is None:
+                code = SPLIT_ROUTE_UNSUPPORTED
+            elif splitter.identity != identity:
+                code = SPLIT_IDENTITY_MISMATCH
+            elif parent is None or span is None:
+                code = SPLIT_PARENT_UNBOUND
+            elif any(parent.id in other.depends_on for other in ledger.requirements):
+                code = SPLIT_DEPENDANTS
+            elif context.cancelled():
+                code = SPLIT_CANCELLED
+            elif context.deadline_monotonic - time.monotonic() <= 0:
+                code = SPLIT_TIMEOUT
+            if code is None and splitter is not None and span is not None:
+                split_calls += 1
+                remaining = context.deadline_monotonic - time.monotonic()
+                code, items = await _split_once(
+                    splitter,
+                    prompt,
+                    span,
+                    owner_run_id=context.job_id,
+                    timeout_seconds=min(timeout, remaining),
+                    replies=reply_sha256s,
+                )
+                if code is None:
+                    keywords = _split_keywords(item, items, prompt, gate)
+                    for start, end in negated_spans(items):
+                        sub_spans.append(_sub_span(item, start, end, "negative", None))
+                    if not any(keyword.status == "request" for keyword in keywords):
+                        code = SPLIT_NO_KEYWORD
+                    else:
+                        minted[item.keyword_id] = keywords
+            if code is not None:
+                codes[item.keyword_id] = code
+        second = JudgeOutcome({}, None)
+        pending = [keyword for keywords in minted.values() for keyword in keywords]
+        judged_by_parent: dict[str, list[GenerationKeyword]] = {}
+        new_excluded: list[GenerationExcludedRecord] = []
+        if pending:
+            exposed = frozenset(keyword.keyword_id for keyword in pending)
+            ask = replace(before, keywords=tuple(pending), excluded=())
+            second = await run_non_abandonable_thread(
+                partial(self._reader_outcome, context, ask, exposed)
+            )
+            judged = apply_judgement(ask, second, exposed=exposed, unknown_policy="exclude")
+            kept = {keyword.keyword_id: keyword for keyword in judged.keywords}
+            for parent_id, keywords in minted.items():
+                verdicts = second.verdicts
+                for keyword in keywords:
+                    verdict = None if verdicts is None else verdicts.get(keyword.keyword_id)
+                    assert keyword.source_span is not None
+                    sub_spans.append(
+                        _sub_span(keyword, *keyword.source_span, "affirmative", verdict)
+                    )
+                survivors = [kept[k.keyword_id] for k in keywords if k.keyword_id in kept]
+                if verdicts is None:
+                    codes[parent_id] = SPLIT_REJUDGE_FAILED
+                elif not any(k.status == "request" for k in survivors):
+                    codes[parent_id] = SPLIT_NOT_AFFIRMED
+                else:
+                    judged_by_parent[parent_id] = survivors
+            repaired_ids = {
+                keyword.ledger_requirement_id
+                for keywords in judged_by_parent.values()
+                for keyword in keywords
+            }
+            new_excluded = [
+                entry for entry in judged.excluded if entry.ledger_requirement_id in repaired_ids
+            ]
+        repaired = {
+            item.ledger_requirement_id for item in disputed if item.keyword_id in judged_by_parent
+        }
+        first_new = after.excluded[len(before.excluded) :]
+        excluded = [
+            *after.excluded[: len(before.excluded)],
+            *(entry for entry in first_new if entry.ledger_requirement_id not in repaired),
+            *new_excluded,
+            *(
+                GenerationExcludedRecord(
+                    source="original", ledger_requirement_id=parent_id, reason="negated"
+                )
+                for parent_id in sorted(repaired)
+                for entry in sub_spans
+                if entry["requirement_id"] == parent_id and entry["polarity"] == "negative"
+            ),
+        ]
+        keywords_out: list[GenerationKeyword] = list(after.keywords)
+        requested = sum(keyword.status == "request" for keyword in keywords_out)
+        for parent_id in (item.keyword_id for item in disputed):
+            for keyword in judged_by_parent.get(parent_id, ()):
+                if keyword.status == "request":
+                    if requested >= self._settings.retrieval.max_keywords:
+                        keyword = replace(keyword, status="keyword_limit_exceeded")
+                    else:
+                        requested += 1
+                keywords_out.append(keyword)
+        result = replace(
+            after,
+            keywords=tuple(keywords_out),
+            excluded=tuple(excluded),
+            admission=merge_admission(
+                after.admission, {ADMISSION_MIXED_SPAN_UNREPAIRED: len(codes)}
+            ),
+        )
+        mixed: dict[str, Any] = {
+            "template_id": SPLIT_TEMPLATE_ID,
+            "template_sha256": SPLIT_TEMPLATE_SHA256,
+            "disputed": len(disputed),
+            "repaired": len(judged_by_parent),
+            "split_calls": split_calls,
+            "reader_calls": first.calls + second.calls,
+            "split_reply_sha256s": reply_sha256s,
+            "rejudge_reply_sha256": second.reply_sha256,
+            "unrepaired": [
+                {"requirement_id": item.ledger_requirement_id, "code": codes[item.keyword_id]}
+                for item in disputed
+                if item.keyword_id in codes
+            ],
+            "sub_spans": sub_spans,
+            "rewrite_withdrawn": False,
+        }
+        return result, record, mixed
+
+    def _reader_outcome(
+        self, context: StageContext, before: GenerationKeywordSet, exposed: frozenset[str]
+    ) -> JudgeOutcome:
+        """One second-reader call over ``before``'s requested keywords (blocking)."""
+
+        fields = self._planner_settings.language_fields
+        reader = fields.reviewed_second_reader
+        if fields.mode != "required" or reader.mode != "judge":
+            return JudgeOutcome(None, JUDGE_UNAVAILABLE)
+        with bound_reader_request_policy(context.submission.allow_cloud is True):
+            return judge_segments(
+                before,
+                prompt=context.submission.prompt,
+                exposed=exposed,
+                verifier=reader_as_verifier(
+                    self._second_reader, request_sha256=before.original_prompt_sha256
+                ),
+                owner_run_id=context.job_id,
+                timeout_seconds=reader.timeout_seconds,
+                remaining_seconds=lambda: context.deadline_monotonic - time.monotonic(),
+                cancelled=context.cancelled,
+                caller_prompt=context.submission.enhanced_prompt,
+            )
 
     async def _read_image_numbers(
         self, context: StageContext, ledger: RequirementLedger
@@ -764,6 +1148,9 @@ class ProductionGenerationStages:
         judge_record: dict[str, Any] | None = None
         if plan.untrusted is not None:
             keyword_set, untrusted_record = self._judge_untrusted(context, plan.untrusted)
+        elif plan.keyword_judge_record is not None:
+            # C11 e3: ``plan`` already asked the second reader (and split what it disputed).
+            judge_record = dict(plan.keyword_judge_record)
         elif keyword_set.requested:
             keyword_set, judge_record = self._judge_trusted(context, keyword_set)
         gemini = self._binding(context.submission.generator_id).gemini
@@ -797,6 +1184,10 @@ class ProductionGenerationStages:
             outcome = replace(outcome, untrusted_record=untrusted_record)
         if judge_record is not None:
             outcome = replace(outcome, keyword_judge_record=judge_record)
+        if plan.keyword_set.admission:
+            outcome = replace(outcome, admission=plan.keyword_set.admission)
+        if plan.mixed_span_record is not None:
+            outcome = replace(outcome, mixed_span_record=plan.mixed_span_record)
         if (
             self._merged is not None
             and plan.merged is not None
@@ -870,25 +1261,8 @@ class ProductionGenerationStages:
         G5c brief), so enhanced jobs keep their references.
         """
 
-        fields = self._planner_settings.language_fields
-        reader = fields.reviewed_second_reader
-        if fields.mode != "required" or reader.mode != "judge":
-            outcome = JudgeOutcome(None, JUDGE_UNAVAILABLE)
-        else:
-            with bound_reader_request_policy(context.submission.allow_cloud is True):
-                outcome = judge_segments(
-                    before,
-                    prompt=context.submission.prompt,
-                    exposed=frozenset(),
-                    verifier=reader_as_verifier(
-                        self._second_reader, request_sha256=before.original_prompt_sha256
-                    ),
-                    owner_run_id=context.job_id,
-                    timeout_seconds=reader.timeout_seconds,
-                    remaining_seconds=lambda: context.deadline_monotonic - time.monotonic(),
-                    cancelled=context.cancelled,
-                    caller_prompt=context.submission.enhanced_prompt,
-                )
+        # Bound through the class so a caller holding only the reader's state can use it.
+        outcome = ProductionGenerationStages._reader_outcome(self, context, before, frozenset())
         after = apply_judgement(before, outcome, exposed=frozenset(), unknown_policy="exclude")
         return after, judgement_record(
             before, after, outcome, policy="exclude", ledger_mode=TRUSTED_JUDGE_MODE

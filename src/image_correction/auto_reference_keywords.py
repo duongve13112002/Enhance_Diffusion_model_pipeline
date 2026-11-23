@@ -22,6 +22,8 @@ from image_correction.polarity_authority import (
     checked_item_ok,
     model_negative_scope,
     polarity_decisions,
+    requirement_polarity_scope,
+    unproven_neighbourhood,
 )
 from image_correction.prompts import PromptEnvelope
 from image_correction.requirement_ledger import LedgerRequirement, RequirementLedger
@@ -57,6 +59,9 @@ class KeywordExtraction:
     # Set when no keyword may be emitted because the negative scope is unproven.
     failure: str | None = None
     frozen_unproven_ids: tuple[str, ...] = ()
+    # Diagnostic only (C11 e4): sorted (closed cause, count) of ``negation_scope_unproven``
+    # exclusions; never an allowed zero-reference reason (decision 538). Payload-free.
+    admission: tuple[tuple[str, int], ...] = ()
 
     @property
     def requested(self) -> tuple[KeywordCandidate, ...]:
@@ -113,9 +118,15 @@ def extract_reference_keywords(
         # A bare string would otherwise be read as a set of one-character identifiers.
         raise TypeError("removed_requirement_ids must be a collection of identifiers")
     entities = [item for item in ledger.requirements if item.kind is RequirementKind.ENTITY]
-    negative = model_negative_scope(ledger, original)
-    scope_unproven = negative is None
-    if scope_unproven and frozen_requirement_ids is not None:
+    # Each requirement is decided by its own items (C11 e2): an unproven one excludes itself and
+    # its neighbourhood, not the whole request. Only a ledger that binds nothing is unproven.
+    scope = requirement_polarity_scope(ledger, original)
+    scope_unproven = scope is None
+    unproven: frozenset[str] = frozenset()
+    negative: frozenset[str] | None = None
+    if scope is not None:
+        negative, unproven = scope
+    elif frozen_requirement_ids is not None:
         negative = model_negative_scope(ledger, original, require_complete=False)
     if negative is None:
         return KeywordExtraction(candidates=(), excluded=(), failure="negation_scope_unproven")
@@ -135,8 +146,10 @@ def extract_reference_keywords(
         query = _query(entity, ledger.requirements, original, negative)
         # A keyword without trusted spans is never requested (query_unsupported below); one
         # with spans is emitted only when the planner's checked item says it is affirmative
-        # (no word is read: decisions 576, 577), unless the VLM judge decides instead.
-        if (
+        # (no word is read: decisions 576, 577), unless the VLM judge decides instead. An
+        # unproven neighbourhood is never put to the judge.
+        withheld = reason is None and unproven_neighbourhood(entity, ledger.requirements, unproven)
+        if withheld or (
             (scope_unproven or negation_judge is None)
             and reason is None
             and (scope_unproven or (query.spans and not checked_item_ok(decisions.get(entity.id))))

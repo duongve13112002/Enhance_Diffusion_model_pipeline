@@ -75,6 +75,24 @@ EXCLUDED_REASONS: Final = (
     "keyword_limit_exceeded",
 )
 REASON_UNKNOWN: Final = "unknown"
+# Protocol-bound: the closed ``retrieval.admission`` causes (C11 e4): the generation extraction's
+# own codes and the ``language_fields.segment_authority`` reasons a withheld keyword can carry.
+ADMISSION_REASONS: Final = (
+    "ledger_unbound",
+    "requirement_unproven",
+    "no_decision",
+    "mode_off",
+    "segment_refused",
+    "segment_unproven",
+    "identity_missing_or_mixed",
+    "identity_unlisted",
+    "second_reader_affirmed_a_negation",
+    "second_reader_negated",
+    "second_reader_absent",
+    "negation_group_checked",
+    # C11 e3: a disputed requirement the split repair left excluded (diagnostic only).
+    "mixed_span_unrepaired",
+)
 
 
 def _is_link(path: Path) -> bool:
@@ -168,6 +186,24 @@ def excluded_reasons(retrieval: Mapping[str, Any]) -> list[str]:
     )
 
 
+def admission_reasons(retrieval: Mapping[str, Any]) -> dict[str, int]:
+    """C11 e4: the closed causes the record gives for ``negation_scope_unproven`` exclusions.
+
+    Diagnostic only, like ``excluded_reasons`` (decision 538): it never changes ``zero_reason``,
+    so an ``admission``-only zero stays ``reason_unrecorded`` and the S25 gate still refuses. A
+    code outside ``ADMISSION_REASONS`` is counted as ``unknown`` and never echoed; a count that is
+    not a positive integer is dropped."""
+
+    block = retrieval.get("admission")
+    if not isinstance(block, Mapping):
+        return {}
+    counts: Counter[str] = Counter()
+    for code, count in block.items():
+        if type(count) is int and count > 0:
+            counts[code if code in ADMISSION_REASONS else REASON_UNKNOWN] += count
+    return dict(sorted(counts.items()))
+
+
 def describe(path: Path, run_dir: Path) -> dict[str, Any]:
     """One job record as the list row; a malformed record is refused, never skipped."""
 
@@ -205,6 +241,7 @@ def row_of(document: Mapping[str, Any], path: Path, run_dir: Path) -> dict[str, 
         "cause": cause,
         "zero_reason": zero_reference_reason(record) if cause == CAUSE_NONE_SENT else None,
         "excluded_reasons": excluded_reasons(retrieval),
+        "admission_reasons": admission_reasons(retrieval),
         "route_a": _route_a(record.get("concept_selection")),
     }
 

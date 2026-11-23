@@ -23,6 +23,7 @@ from image_correction.reviewed_placement import (
     parse_source_attestation,
     proposal_sha256,
 )
+from tests.support.generation_polarity import with_test_authority
 from tests.support.model_text import enable_fixture_reader
 from tests.unit.reviewed_placement_fixtures import (
     persist_placement_fixture,
@@ -56,7 +57,9 @@ def addition_fixture():
     batching = data["correction"]["edit_batching"]["max_edits_per_request_by_route"]
     batching["route-local"] = batching["sdxl-images-edit"]
     resolved = resolve_runtime_settings(
-        RuntimeSettings.model_validate(enable_fixture_reader(data)), root
+        # Test-only LMF-1 authority stand-in: ``auto`` references must be able to admit (e1).
+        RuntimeSettings.model_validate(with_test_authority(enable_fixture_reader(data))),
+        root,
     )
     service = resolved.settings.correction.service
     child = proposal.child_request.model_copy(update={"request_id": "job-1"})

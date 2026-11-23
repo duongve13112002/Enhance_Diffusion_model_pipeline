@@ -404,6 +404,105 @@ class AutoNegationJudgement(AutoEvidenceModel):
         return self
 
 
+class AutoMixedSpanSubSpan(AutoEvidenceModel):
+    """One affirmative ENTITY sub-span a split proposed and the re-judge's verdict on it."""
+
+    start: StrictInt = Field(ge=0)
+    end: StrictInt = Field(ge=1)
+    verdict: Literal["affirmed", "negated", "unknown", "not_asked"]
+
+
+class AutoMixedSpanOutcome(AutoEvidenceModel):
+    """C11 e3 on the edit path: the repair outcome of one disputed requirement.
+
+    Allowlist invariant: sub-spans are non-empty, in source order, pairwise disjoint and inside
+    the parent's ledger span (``parent_start``..``parent_end``, ``None`` only for an unbound
+    parent, which has no sub-span), and come from the recorded split reply
+    ``split_reply_sha256``. An edit requirement is one object of the plan's edits, so it is
+    repaired (``code`` ``None``) by exactly one affirmed sub-span; several affirmed sub-spans
+    keep the exclusion under a code (``split_several_affirmed``), and no other coded outcome
+    carries an affirmed sub-span.
+    """
+
+    requirement_id: RegistryId
+    code: RegistryId | None
+    parent_start: StrictInt | None = Field(ge=0)
+    parent_end: StrictInt | None = Field(ge=1)
+    split_reply_sha256: Sha256Digest | None
+    sub_spans: tuple[AutoMixedSpanSubSpan, ...] = Field(default=(), max_length=MAX_AUTO_KEYWORDS)
+
+    @model_validator(mode="after")
+    def validate_outcome(self) -> AutoMixedSpanOutcome:
+        affirmed = sum(item.verdict == "affirmed" for item in self.sub_spans)
+        if self.code is None and affirmed != 1:
+            raise ValueError("a repaired requirement needs exactly one affirmed sub-span")
+        if self.code is not None and affirmed == 1:
+            raise ValueError("only a repaired requirement has a single affirmed sub-span")
+        if (self.parent_start is None) != (self.parent_end is None):
+            raise ValueError("a parent span names both ends")
+        if self.sub_spans and (self.split_reply_sha256 is None or self.parent_start is None):
+            raise ValueError("a sub-span needs its split reply and its bound parent span")
+        if self.parent_start is not None and self.parent_end is not None:
+            if self.parent_end <= self.parent_start:
+                raise ValueError("a parent span must be non-empty")
+            cursor = self.parent_start
+            for item in self.sub_spans:
+                if item.start < cursor or item.end <= item.start or item.end > self.parent_end:
+                    raise ValueError(
+                        "sub-spans are non-empty, ordered, disjoint and inside the parent span"
+                    )
+                cursor = item.end
+        return self
+
+
+class AutoMixedSpanRepair(AutoEvidenceModel):
+    """C11 e3 split-and-re-judge evidence of one job; each reply digest names a stored artifact."""
+
+    template_id: RegistryId
+    template_sha256: Sha256Digest
+    split_calls: StrictInt = Field(ge=0)
+    split_request_sha256s: tuple[Sha256Digest, ...] = Field(max_length=MAX_AUTO_KEYWORDS)
+    split_reply_sha256s: tuple[Sha256Digest, ...] = Field(max_length=MAX_AUTO_KEYWORDS)
+    rejudge_calls: StrictInt = Field(ge=0)
+    rejudge_reply_sha256s: tuple[Sha256Digest, ...] = Field(max_length=MAX_AUTO_KEYWORDS)
+    outcomes: tuple[AutoMixedSpanOutcome, ...] = Field(min_length=1, max_length=MAX_AUTO_KEYWORDS)
+
+    @model_validator(mode="after")
+    def validate_counts(self) -> AutoMixedSpanRepair:
+        if len(self.split_request_sha256s) != self.split_calls:
+            raise ValueError("every split call names its request digest")
+        if len(self.split_reply_sha256s) > self.split_calls:
+            raise ValueError("more split replies than split calls")
+        if len(self.rejudge_reply_sha256s) > self.rejudge_calls:
+            raise ValueError("more re-judge replies than re-judge calls")
+        if len({item.requirement_id for item in self.outcomes}) != len(self.outcomes):
+            raise ValueError("one outcome per disputed requirement")
+        # C11 fix B (allowlist): a sub-span exists only from a recorded split reply, and a
+        # re-judge call exists exactly when a sub-span was asked; a repaired outcome therefore
+        # stands on at least one split call and reply and one answered re-judge reply.
+        replies = set(self.split_reply_sha256s)
+        if any(
+            item.split_reply_sha256 is not None and item.split_reply_sha256 not in replies
+            for item in self.outcomes
+        ):
+            raise ValueError("a split outcome names a recorded split reply")
+        asked = any(
+            span.verdict != "not_asked" for item in self.outcomes for span in item.sub_spans
+        )
+        if asked != (self.rejudge_calls > 0):
+            raise ValueError("a re-judge call exists exactly when a sub-span was asked")
+        if any(item.code is None for item in self.outcomes) and (
+            self.split_calls < 1
+            or not self.split_reply_sha256s
+            or self.rejudge_calls < 1
+            or not self.rejudge_reply_sha256s
+        ):
+            raise ValueError(
+                "a repaired outcome needs recorded split and re-judge calls and replies"
+            )
+        return self
+
+
 class AutoReferenceEvidence(AutoEvidenceModel):
     """Planning-time evidence carried in the review bundle (no route decision yet)."""
 
@@ -466,6 +565,10 @@ class AutoReferenceEvidence(AutoEvidenceModel):
     # Decision 555 (1A): the planning receipt of a cloud judge (negation and audit calls). Omitted
     # for a local judge, so every local evidence digest is unchanged; required for ``cloud``.
     judge_receipt: JudgeExecutionReceipt | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # C11 e3 (Q1): omitted when no requirement was disputed, so every earlier digest holds.
+    mixed_span_repair: AutoMixedSpanRepair | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
@@ -567,12 +670,24 @@ class AutoReferenceEvidence(AutoEvidenceModel):
         if judgement.failure is not None and (requested - unproven or not (unproven or refusal)):
             raise ValueError("a failed negation judgement refuses every non-frozen keyword")
         expected = {"negated": "negated", "unknown": "negation_scope_unproven"}
+        # C11 e3: a disputed parent the split repair admitted is requested through its affirmed
+        # sub-spans instead of being excluded; only an outcome with no code earns this (its own
+        # validator requires an affirmed sub-span); everything else keeps the exclusion rule.
+        repair = self.mixed_span_repair
+        repaired = (
+            set()
+            if repair is None
+            else {outcome.requirement_id for outcome in repair.outcomes if outcome.code is None}
+        )
         for item in judgement.verdicts:
             if item.verdict == "affirmed":
                 if item.requirement_id not in requested or item.requirement_id in unproven:
                     raise ValueError("an affirmed requirement becomes a keyword")
             elif item.verdict == "unknown" and item.requirement_id in unproven:
                 continue
+            elif item.requirement_id in repaired:
+                if item.requirement_id not in requested or item.requirement_id in excluded:
+                    raise ValueError("a repaired requirement becomes a keyword, never excluded")
             elif excluded.get(item.requirement_id) != expected[item.verdict]:
                 raise ValueError("a negated or unknown verdict excludes its requirement")
 
@@ -592,17 +707,25 @@ class AutoReferenceEvidence(AutoEvidenceModel):
             return
         negation = self.negation_judgement
         negation_calls = sum(1 for item in receipt.calls if item.kind == KIND_NEGATION)
+        # C11 fix A: the edit split re-judge is a second negation call of the same judge, so the
+        # receipt's negation calls are the judgement's, then the repair's re-judge, in order.
+        repair = self.mixed_span_repair
+        rejudge_calls = 0 if repair is None else repair.rejudge_calls
+        rejudge_replies = () if repair is None else repair.rejudge_reply_sha256s
         if (
             receipt.ledger_sha256 != self.ledger_sha256
             or receipt.replies(KIND_AUDIT) != self.audit_response_sha256s
             or receipt.replies(KIND_NEGATION)
-            != (() if negation is None else negation.reply_sha256s)
+            != (*(() if negation is None else negation.reply_sha256s), *rejudge_replies)
             # A call refused before it reached the provider's ledger leaves no receipt entry, so
-            # the receipt never has more negation calls than the judgement recorded.
-            or negation_calls > (0 if negation is None else negation.calls)
+            # the receipt never has more negation calls than the judgement and re-judge recorded.
+            or negation_calls > (0 if negation is None else negation.calls) + rejudge_calls
             or sum(1 for item in receipt.calls if item.kind == KIND_AUDIT) < self.audit_calls
         ):
             raise ValueError("the judge receipt differs from the recorded judge replies")
+        repaired = repair is not None and any(item.code is None for item in repair.outcomes)
+        if repaired and receipt.answered(KIND_NEGATION) < 2:
+            raise ValueError("a repaired requirement needs an answered re-judge call")
         if any(
             item.audit_verdict in {"matches", "mismatch", "absent"} for item in self.keywords
         ) and not receipt.answered(KIND_AUDIT):

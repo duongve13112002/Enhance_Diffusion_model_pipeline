@@ -62,7 +62,7 @@ from image_correction.reviewed_authorizations import (
     ReviewedAuthorizationError,
     runtime_config_sha256,
 )
-from tests.support.generation_polarity import stated_ledger
+from tests.support.generation_polarity import stated_ledger, with_test_authority
 from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.unit.auto_reference_doubles import NOW, plan_double
 from tests.unit.test_auto_reference_client import _client as knowledge_client
@@ -199,8 +199,14 @@ def test_the_key_is_required_dumped_and_ledger_is_left_out_of_the_digest_identit
         mode="ledger", timeout_seconds=None
     )
     assert correction.references.model_dump(mode="json")["negation_judgement"] == LEDGER
-    declared = RuntimeSettings.model_validate(_with_references(reference_block()))
-    vlm = RuntimeSettings.model_validate(_with_references(reference_block(negation_judgement=VLM)))
+    # Test-only LMF-1 authority stand-in: the ledger-mode fixture would otherwise be refused at
+    # load (e1, it could never admit); both profiles carry it, so the digests differ only by mode.
+    declared = RuntimeSettings.model_validate(
+        with_test_authority(_with_references(reference_block()))
+    )
+    vlm = RuntimeSettings.model_validate(
+        with_test_authority(_with_references(reference_block(negation_judgement=VLM)))
+    )
     digests = [runtime_config_sha256(replace(resolved, settings=item)) for item in (declared, vlm)]
     # Pre-mortem 5.5: the mode is bound by the config digest, so resume refuses a change.
     assert digests[0] != digests[1]
@@ -279,7 +285,7 @@ def test_runtime_composes_the_judge_only_in_vlm_mode_and_inertly() -> None:
     stages = {}
     for name, block in (("ledger", LEDGER), ("vlm", VLM)):
         settings = RuntimeSettings.model_validate(
-            _with_references(reference_block(negation_judgement=block))
+            with_test_authority(_with_references(reference_block(negation_judgement=block)))
         )
         stage = auto_reference_stage_from_settings(
             replace(resolved, settings=settings),

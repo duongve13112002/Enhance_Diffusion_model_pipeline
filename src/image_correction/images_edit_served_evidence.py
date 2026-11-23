@@ -446,6 +446,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "fold_order_types.py",
     "image_references.py",
     "language_fields.py",
+    "mixed_span_repair.py",
     "requirement_ledger.py",
     "requirement_planner.py",
     "requirement_reconciliation.py",

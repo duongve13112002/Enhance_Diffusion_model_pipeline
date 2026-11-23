@@ -54,12 +54,25 @@ _LOGGER = logging.getLogger(__name__)
 AUTO_REFERENCE_REPLY_VERSION = "auto-reference-reply-v1"
 AUTO_REFERENCE_REPLY_MEDIA_TYPE = "application/json"
 # ``negation_judgement``: the option-4 VLM negation reply (R3-ADD-OPTIONS); ``merged_vlm``: the
-# merged step reply (R3-MERGED-VLM).
+# merged step reply (R3-MERGED-VLM); ``requirement_split_span``: a C11 e3 split reply (the
+# ``mixed_span_repair`` evidence names its digest).
 ReplyStage = Literal[
-    "reference_audit", "reference_identity", "placement", "negation_judgement", "merged_vlm"
+    "reference_audit",
+    "reference_identity",
+    "placement",
+    "negation_judgement",
+    "merged_vlm",
+    "requirement_split_span",
 ]
 _REPLY_STAGES: frozenset[str] = frozenset(
-    {"reference_audit", "reference_identity", "placement", "negation_judgement", "merged_vlm"}
+    {
+        "reference_audit",
+        "reference_identity",
+        "placement",
+        "negation_judgement",
+        "merged_vlm",
+        "requirement_split_span",
+    }
 )
 _REPLY_KEYS = frozenset({"schema_version", "stage", "sha256", "content"})
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")

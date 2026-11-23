@@ -53,6 +53,50 @@ def required_planner(settings: RequirementPlannerSettings) -> RequirementPlanner
     return settings.model_copy(update={"language_fields": fields})
 
 
+def with_test_authority(data: dict[str, Any]) -> dict[str, Any]:
+    """A profile dict whose ``language_fields`` lists the test-only LMF-1 authority stand-in.
+
+    Labelled test double (C11 e1, edit-path Q5): an ``auto`` references fixture that can never
+    admit is refused at load, so a fixture testing something else lists ``PLANNER_IDENTITY``. The
+    report path and digest are placeholders; no planner composition verifies them here.
+    """
+
+    fields = data["requirement_planner"]["language_fields"]
+    fields["mode"] = "required"
+    # Test-only C11 e3 keys (required under mode required): no split call.
+    fields.setdefault("mixed_span_repair_max_calls", 0)
+    fields.setdefault("mixed_span_repair_timeout_seconds", 30.0)
+    # C11 fix D: load refuses an authority list naming no configured planner identity, so the
+    # stand-in also lists the profile's own local planner model (the double's ledgers name
+    # ``PLANNER_IDENTITY``); both entries are placeholders no composition verifies.
+    identities = [PLANNER_IDENTITY]
+    local = configured_local_planner(data)
+    if local is not None and local not in identities:
+        identities.append(local)
+    fields["authority"] = [
+        {
+            "provider_id": provider,
+            "model": model,
+            "report_path": "runs/double.json",
+            "report_sha256": "0" * 64,
+        }
+        for provider, model in identities
+    ]
+    return data
+
+
+def configured_local_planner(data: Mapping[str, Any]) -> tuple[str, str] | None:
+    """The ``("local", model_id)`` a profile dict's ``vlm.roles.planner`` names, else ``None``."""
+
+    vlm = data.get("vlm")
+    if not isinstance(vlm, Mapping):
+        return None
+    key = (vlm.get("roles") or {}).get("planner")
+    provider = (vlm.get("providers") or {}).get(key) if isinstance(key, str) else None
+    model = provider.get("model_id") if isinstance(provider, Mapping) else None
+    return ("local", model) if isinstance(model, str) else None
+
+
 def planner_attempt() -> PlannerAttemptEvidence:
     """The one attempt of the double: the identity that produced the reply."""
 

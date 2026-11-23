@@ -5190,13 +5190,32 @@ class ReviewedSecondReaderSettings(FrozenConfigModel):
     role: StrictStr
     require_different_model: StrictBool
     timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
+    # C11 e3: the reader calls one generation job or one edit reference stage may make (the first
+    # judgement plus the re-judge of split keywords). Required under ``judge`` and refused under
+    # ``off`` (an ignored value is never kept, decision 315); ``None`` is only that absence, never
+    # a default. No source ceiling: the profile decides.
+    # Omitted from dumps while absent, so every ``off`` profile digest keeps its bytes.
+    max_calls_per_job: StrictInt | None = Field(
+        default=None, ge=1, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
-        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(
+            value, {"max_calls_per_job"}
+        ):
             raise ValueError("reviewed_second_reader must declare every setting explicitly")
         return value
+
+    @model_validator(mode="after")
+    def calls_follow_the_mode(self) -> ReviewedSecondReaderSettings:
+        if (self.mode == "judge") != (self.max_calls_per_job is not None):
+            raise ValueError(
+                "reviewed_second_reader.max_calls_per_job is required under mode judge "
+                "and refused under mode off"
+            )
+        return self
 
     @field_validator("provider_id", mode="before")
     @classmethod
@@ -5253,6 +5272,12 @@ class ImageReaderSettings(FrozenConfigModel):
         return value
 
 
+# Protocol-bound: the C11 e3 keys that exist only under ``language_fields.mode: required``.
+_MIXED_SPAN_KEYS: Final = frozenset(
+    {"mixed_span_repair_max_calls", "mixed_span_repair_timeout_seconds"}
+)
+
+
 class LanguageFieldsSettings(FrozenConfigModel):
     """Model-structured language fields of the planner reply (T-LANG-MODEL-FIRST, 576/577).
 
@@ -5269,13 +5294,41 @@ class LanguageFieldsSettings(FrozenConfigModel):
     reviewed_second_reader: ReviewedSecondReaderSettings
     image_reader: ImageReaderSettings
     model_text_reader: ImageReaderSettings
+    # C11 e3 (``mixed_span_repair``): split calls one job may spend on requirements the planner
+    # called affirmative and the second reader did not affirm (``0``: none, the exclusion stays),
+    # and the timeout of one split call. Both required under ``required`` and refused under
+    # ``off`` (decision 315); ``None`` is only that absence. No source ceiling.
+    # Omitted from dumps while absent, so every ``off`` profile digest keeps its bytes.
+    mixed_span_repair_max_calls: StrictInt | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
+    mixed_span_repair_timeout_seconds: StrictFloat | None = Field(
+        default=None, gt=0, allow_inf_nan=False, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
-        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value, _MIXED_SPAN_KEYS):
             raise ValueError("language_fields must declare every setting explicitly")
         return value
+
+    @model_validator(mode="after")
+    def mixed_span_repair_follows_the_mode(self) -> LanguageFieldsSettings:
+        present = (
+            self.mixed_span_repair_max_calls is not None,
+            self.mixed_span_repair_timeout_seconds is not None,
+        )
+        if present != ((self.mode == "required"),) * 2:
+            raise ValueError(
+                "language_fields.mixed_span_repair_max_calls and "
+                "mixed_span_repair_timeout_seconds are required under mode required "
+                "and refused under mode off"
+            )
+        # Which judge re-judges a split depends on the path that reads the budget (generation:
+        # the second reader; edit: ``references.negation_judgement``), so that cross-field rule
+        # is ``RuntimeSettings.validate_mixed_span_repair_route`` (C11 fix E).
+        return self
 
     @model_validator(mode="after")
     def validate_mode_consistency(self) -> LanguageFieldsSettings:
@@ -12703,6 +12756,128 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "gemini_vlm.window.max_window_calls cannot hold one audit of the configured "
                 f"protocol ({minimum} calls)"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_reference_admission(self) -> RuntimeSettings:
+        """C11 e1 (R-261, S25): refuse automatic references that can never admit a keyword.
+
+        Under ``language_fields.mode: required`` a trusted generation keyword needs a listed
+        authority identity and the second reader's ``affirmed``
+        (``generation_keywords.admitted``), so generation retrieval ``auto`` with an empty
+        ``authority`` or ``reviewed_second_reader.mode`` not ``judge`` sends no reference for any
+        prompt. A correction keyword under ``negation_judgement.mode: ledger`` needs a listed
+        identity (``polarity_authority.checked_item_ok``); under ``vlm`` the judge decides. With
+        ``language_fields.mode: off`` the ledger carries no field record, so no requirement's
+        polarity binds (``polarity_authority.requirement_polarity_scope`` is ``None``) and the
+        trusted second reader is never asked: neither path admits a keyword. The only correction
+        admission left is the labelled frozen-bundle reuse (``frozen_reuse_unproven_negation:
+        allow``, decision 683). One rule refuses every such shape (silent zero-reference jobs).
+        """
+
+        planner = self.requirement_planner
+        if planner is None:
+            return self
+        fields = planner.language_fields
+        required = fields.mode == "required"
+        # C11 fix D: ``polarity_authority`` grants authority only to the ledger producer's exact
+        # ``(provider, model)``, so an entry naming no configured planner identity admits nothing
+        # (every requirement is ``identity_unlisted``). Listing is checked, never just non-empty.
+        identities = self._configured_planner_identities()
+        listed = any((item.provider_id, item.model) in identities for item in fields.authority)
+        pipeline = self.generation_pipeline
+        if (
+            pipeline is not None
+            and pipeline.retrieval.mode == "auto"
+            and not (required and listed and fields.reviewed_second_reader.mode == "judge")
+        ):
+            raise ValueError(
+                "generation_pipeline.retrieval.mode auto can never admit a keyword unless "
+                "requirement_planner.language_fields.mode is required, language_fields."
+                "authority lists a configured planner identity and reviewed_second_reader.mode "
+                "is judge"
+            )
+        references = None if self.correction is None else self.correction.references
+        if (
+            references is not None
+            and references.mode == "auto"
+            and references.frozen_reuse_unproven_negation == "refuse"
+            and not (required and (references.negation_judgement.mode == "vlm" or listed))
+        ):
+            raise ValueError(
+                "correction.references.mode auto with frozen_reuse_unproven_negation refuse can "
+                "never admit a keyword unless requirement_planner.language_fields.mode is "
+                "required and negation_judgement.mode is vlm or language_fields.authority "
+                "lists a configured planner identity"
+            )
+        return self
+
+    def _configured_planner_identities(self) -> frozenset[tuple[str, str]]:
+        """Every ``(provider, model)`` a configured planner writes into a ledger's sources.
+
+        Chain members: ``local_vlm`` is the local planner descriptor's model, ``claude`` and
+        ``claude_escalation`` are ``claude.model_id``, ``gemini`` is the Gemini fallback model;
+        a declared Haiku primary VLM arm (decision 412) plans as ``claude.model_id``. An identity
+        that cannot be derived is left out, so nothing can match it (fail closed).
+        """
+
+        planner = self.requirement_planner
+        if planner is None:
+            return frozenset()
+        claude = self.claude
+        found: set[tuple[str, str]] = set()
+        for kind in planner.chain_kinds:
+            if kind == "local_vlm" and self.vlm is not None:
+                try:
+                    found.add((PROVIDER_LOCAL, self.vlm.descriptor("planner").model_id))
+                except ValueError:
+                    continue
+            elif (kind == "claude" or kind == "claude_escalation") and claude is not None:
+                found.add((PROVIDER_CLAUDE, claude.model_id))
+            elif kind == "gemini":
+                found.add((PROVIDER_GEMINI, planner.gemini_fallback.model))
+        arm = None if claude is None else claude.escalation.primary_vlm_arm
+        if claude is not None and arm is not None and arm.declared:
+            found.add((PROVIDER_CLAUDE, claude.model_id))
+        return frozenset(found)
+
+    @model_validator(mode="after")
+    def validate_mixed_span_repair_route(self) -> RuntimeSettings:
+        """C11 fix E: a split budget above 0 needs the re-judge of a path that reads it.
+
+        Generation (``retrieval.mode: auto``) re-judges with the second reader, so it needs
+        ``reviewed_second_reader.mode: judge`` with ``max_calls_per_job`` of at least 2 (the
+        first reading and the re-judge). The edit path (``correction.references.mode: auto``)
+        re-judges with ``references.negation_judgement``, so it needs ``mode: vlm`` and never
+        reads the second reader's cap. A budget no configured path reads is an ignored setting
+        (decision 315) and is refused too.
+        """
+
+        planner = self.requirement_planner
+        fields = None if planner is None else planner.language_fields
+        if fields is None or (fields.mixed_span_repair_max_calls or 0) == 0:
+            return self
+        pipeline = self.generation_pipeline
+        references = None if self.correction is None else self.correction.references
+        generation = pipeline is not None and pipeline.retrieval.mode == "auto"
+        edit = references is not None and references.mode == "auto"
+        reader = fields.reviewed_second_reader
+        if generation and (reader.mode != "judge" or (reader.max_calls_per_job or 0) < 2):
+            raise ValueError(
+                "language_fields.mixed_span_repair_max_calls above 0 with generation_pipeline."
+                "retrieval.mode auto needs reviewed_second_reader.mode judge with "
+                "max_calls_per_job of at least 2"
+            )
+        if edit and references is not None and references.negation_judgement.mode != "vlm":
+            raise ValueError(
+                "language_fields.mixed_span_repair_max_calls above 0 with correction.references."
+                "mode auto needs references.negation_judgement.mode vlm (the edit re-judge)"
+            )
+        if not (generation or edit):
+            raise ValueError(
+                "language_fields.mixed_span_repair_max_calls above 0 needs generation_pipeline."
+                "retrieval.mode auto or correction.references.mode auto (no path reads it)"
             )
         return self
 

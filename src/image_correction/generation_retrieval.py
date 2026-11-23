@@ -169,6 +169,9 @@ class GenerationKeywordSet:
     enhanced_planner_calls: int
     original_prompt_sha256: str
     enhanced_prompt_sha256: str | None
+    # C11 e4: closed causes of the original ``negation_scope_unproven`` exclusions with counts
+    # (``KeywordExtraction.admission``); diagnostic only, outside the frozen bundle body.
+    admission: tuple[tuple[str, int], ...] = ()
 
     @property
     def requested(self) -> tuple[GenerationKeyword, ...]:
@@ -216,6 +219,11 @@ class GenerationRetrievalOutcome:
     # T-LANG-MODEL-FIRST G5: the payload-free evidence of the second-reader call over a trusted
     # job's keywords; ``None`` for an untrusted job (it has ``untrusted_record``).
     keyword_judge_record: Mapping[str, Any] | None = None
+    # C11 e4: the keyword set's closed admission causes (``job.json`` ``retrieval.admission``);
+    # empty when nothing was withheld as ``negation_scope_unproven``.
+    admission: tuple[tuple[str, int], ...] = ()
+    # C11 e3: the mixed-span split repair evidence of the plan (``None`` when nothing was split).
+    mixed_span_record: Mapping[str, Any] | None = None
 
 
 def original_prompt_envelope(request_id: str, prompt: str) -> PromptEnvelope:
@@ -429,6 +437,7 @@ def build_generation_keyword_set(
         enhanced_planner_calls=calls,
         original_prompt_sha256=original.sha256,
         enhanced_prompt_sha256=enhanced_sha,
+        admission=base.admission,
     )
 
 

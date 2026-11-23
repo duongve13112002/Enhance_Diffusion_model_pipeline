@@ -42,6 +42,7 @@ from image_correction.audit_plan import (
     AuditPlan,
     AuditPlanValidationContext,
     EditOperationKind,
+    RequirementKind,
 )
 from image_correction.audit_receipt import (
     AUDIT_EVIDENCE_SOURCES,
@@ -69,6 +70,9 @@ from image_correction.auto_reference_evidence import (
     FROZEN_BUNDLE_KEYWORD_MISMATCH,
     AuditVerdict,
     AutoExcludedRequirement,
+    AutoMixedSpanOutcome,
+    AutoMixedSpanRepair,
+    AutoMixedSpanSubSpan,
     AutoNegationJudgement,
     AutoNegationVerdict,
     AutoReferenceEvidence,
@@ -83,6 +87,8 @@ from image_correction.auto_reference_judge_receipt import (
 )
 from image_correction.auto_reference_keywords import (
     KeywordCandidate,
+    KeywordExtraction,
+    KeywordStatus,
     NegationQuestion,
     extract_reference_keywords,
 )
@@ -127,9 +133,39 @@ from image_correction.language_fields import (
 )
 from image_correction.merged_concept_evidence import edit_reason_for
 from image_correction.merged_vlm_references import MergedConceptInput
+from image_correction.mixed_span_repair import (
+    ADMISSION_MIXED_SPAN_UNREPAIRED,
+    SPLIT_BUDGET_EXHAUSTED,
+    SPLIT_CANCELLED,
+    SPLIT_DEPENDANTS,
+    SPLIT_IDENTITY_MISMATCH,
+    SPLIT_NO_KEYWORD,
+    SPLIT_NOT_AFFIRMED,
+    SPLIT_PARENT_UNBOUND,
+    SPLIT_PROVIDER_FAILURE,
+    SPLIT_REJUDGE_FAILED,
+    SPLIT_ROUTE_UNSUPPORTED,
+    SPLIT_SEVERAL_AFFIRMED,
+    SPLIT_TEMPLATE_ID,
+    SPLIT_TEMPLATE_SHA256,
+    SPLIT_TIMEOUT,
+    BoundSplitItem,
+    SplitQuery,
+    SplitRepairError,
+    SplitReply,
+    SyncSpanSplitter,
+    bind_split_reply,
+    identity_matches,
+    ledger_planner_identity,
+    merge_admission,
+    render_split_request,
+    reply_is_bound,
+    split_queries,
+)
 from image_correction.model_text_reader import ModelTextReader
 from image_correction.observation_audit import PlacementLimits
 from image_correction.paths import ProjectPathError, resolve_project_path
+from image_correction.polarity_authority import checked_item_ok, polarity_decisions
 from image_correction.prompt_segments import segment_prompt
 from image_correction.prompts import PromptEnvelope
 from image_correction.qwen_client import (
@@ -212,7 +248,11 @@ class AutoReferenceStage:
         cloud_judge: GeminiReferenceJudge | None = None,
         model_text_reader: ModelTextReader | None = None,
         placement_writer_provider_id: str | None = None,
+        span_splitter: SyncSpanSplitter | None = None,
     ) -> None:
+        # C11 e3 (sweep row 13): the planner-stage split route of a disputed keyword; ``None``
+        # where the composition has no local planner client (``split_route_unsupported``).
+        self._span_splitter = span_splitter
         if not isinstance(settings, CorrectionReferenceSettings) or settings.mode != "auto":
             raise ValueError("the automatic reference stage needs references mode auto")
         # Decision 555 (1A): the profile's ``judge_provider_id`` decides which judge runs, and the
@@ -317,7 +357,9 @@ class AutoReferenceStage:
         receipt = cloud.finish(session)
         evidence = result.evidence
         negation = evidence.negation_judgement
-        # The ledger rows were checked by ``finish``; the shared verifier binds the rest.
+        repair = evidence.mixed_span_repair
+        # The ledger rows were checked by ``finish``; the shared verifier binds the rest. The
+        # C11 e3 split re-judge is the second negation call of this judge (fix A).
         verify_judge_receipt(
             receipt,
             expected=cloud.identity,
@@ -326,7 +368,10 @@ class AutoReferenceStage:
             original_prompt_sha256=prompt_sha256,
             reply_digests={
                 KIND_AUDIT: evidence.audit_response_sha256s,
-                KIND_NEGATION: () if negation is None else negation.reply_sha256s,
+                KIND_NEGATION: (
+                    *(() if negation is None else negation.reply_sha256s),
+                    *(() if repair is None else repair.rejudge_reply_sha256s),
+                ),
             },
         )
         payload = evidence.model_dump(mode="python")
@@ -358,6 +403,203 @@ class AutoReferenceStage:
             requirement_segments=requirement_segments(ledger, spans),
             verdicts=None if run is None else run.verdicts,
         )
+
+    def _repair_mixed_spans(
+        self,
+        *,
+        ledger: RequirementLedger,
+        original: PromptEnvelope,
+        extraction: KeywordExtraction,
+        run: NegationRun | None,
+        judge: Callable[[tuple[NegationQuestion, ...]], Mapping[str, str] | None] | None,
+        runs: Sequence[NegationRun],
+        extra_calls_left: int | None,
+        owner_run_id: str,
+        cancelled: Callable[[], bool],
+    ) -> _EditRepair:
+        """C11 e3 on the edit path: split what the negation judge did not affirm, judge again.
+
+        A disputed requirement is an ENTITY whose checked planner item is affirmative and whose
+        judge verdict is not ``affirmed``. It is split by the ledger's own planner identity; when
+        exactly one affirmative ENTITY sub-span is affirmed it becomes the requirement's keyword,
+        up to ``max_keywords`` (the audit ledger is unchanged; several affirmed sub-spans are
+        ``split_several_affirmed``). Anything else keeps the exclusion and counts
+        ``mixed_span_unrepaired``. Splits are bounded by ``mixed_span_repair_max_calls``
+        and, with the one re-judge, by the request's optional VLM calls (``extra_calls_left``).
+        """
+
+        unchanged = _EditRepair(extraction, None, (), 0)
+        fields = self._planner_settings.language_fields
+        budget = fields.mixed_span_repair_max_calls or 0
+        if (
+            fields.mode != "required"
+            or budget == 0
+            or judge is None
+            or run is None
+            or run.verdicts is None
+            or extraction.failure is not None
+        ):
+            return unchanged
+        verdicts = run.verdicts
+        decisions = polarity_decisions(ledger, original, self._planner_settings)
+        by_id = {item.id: item for item in ledger.requirements}
+        disputed = [
+            entry.requirement_id
+            for entry in extraction.excluded
+            if verdicts.get(entry.requirement_id, "affirmed") != "affirmed"
+            and checked_item_ok(decisions.get(entry.requirement_id))
+            and entry.requirement_id in by_id
+            and by_id[entry.requirement_id].kind is RequirementKind.ENTITY
+        ]
+        if not disputed:
+            return unchanged
+        # One optional call stays reserved for the re-judge (Q4).
+        allowed = budget if extra_calls_left is None else min(budget, extra_calls_left - 1)
+        splitter = self._span_splitter
+        identity = _ledger_identity(ledger)
+        raw = original.raw_content
+        codes: dict[str, str] = {}
+        pending: list[tuple[str, int, SplitQuery]] = []
+        request_digests: list[str] = []
+        split_replies: list[StoredReply] = []
+        split_reply_of: dict[str, str] = {}
+        calls = 0
+        for parent_id in disputed:
+            parent = by_id[parent_id]
+            start, end = parent.source.start, parent.source.end
+            code: str | None = None
+            if calls >= allowed:
+                code = SPLIT_BUDGET_EXHAUSTED
+            elif splitter is None:
+                code = SPLIT_ROUTE_UNSUPPORTED
+            elif identity is None or splitter.identity != identity:
+                code = SPLIT_IDENTITY_MISMATCH
+            elif start is None or end is None:
+                code = SPLIT_PARENT_UNBOUND
+            elif any(parent_id in other.depends_on for other in ledger.requirements):
+                code = SPLIT_DEPENDANTS
+            elif cancelled():
+                code = SPLIT_CANCELLED
+            items: tuple[BoundSplitItem, ...] = ()
+            if code is None and splitter is not None and start is not None and end is not None:
+                calls += 1
+                timeout = fields.mixed_span_repair_timeout_seconds or 0.0
+                code, items, sent, received = _split_blocking(
+                    splitter, raw, (start, end), owner_run_id, timeout
+                )
+                if sent is not None:
+                    request_digests.append(sent)
+                else:
+                    calls -= 1  # nothing was sent (the parent span did not render)
+                if received is not None:
+                    split_reply_of[parent_id] = received.sha256
+                    split_replies.append(
+                        StoredReply(
+                            stage="requirement_split_span",
+                            sha256=received.sha256,
+                            content=received.content,
+                        )
+                    )
+            if code is None:
+                queries = [query for query in split_queries(items, raw) if query.supported]
+                if not queries:
+                    code = SPLIT_NO_KEYWORD
+                pending.extend((parent_id, number, query) for number, query in enumerate(queries))
+            if code is not None:
+                codes[parent_id] = code
+        chosen: dict[str, list[SplitQuery]] = {}
+        spans: dict[str, list[AutoMixedSpanSubSpan]] = {}
+        rejudge_calls = 0
+        rejudge_digests: tuple[str, ...] = ()
+        if pending:
+            questions = tuple(
+                NegationQuestion(
+                    requirement_id=f"{parent_id}.split{number + 1}",
+                    text=query.query,
+                    excerpts=(raw[query.start : query.end],),
+                )
+                for parent_id, number, query in pending
+            )
+            before = len(runs)
+            answers = judge(questions)
+            rejudge_calls = 1
+            if len(runs) > before:
+                rejudge_digests = tuple(item.sha256 for item in runs[-1].replies)
+            for (parent_id, _, query), question in zip(pending, questions, strict=True):
+                said = None if answers is None else answers.get(question.requirement_id)
+                # Allowlist: anything but the three closed verdicts is recorded ``unknown``.
+                verdict: Literal["affirmed", "negated", "unknown"] = (
+                    "affirmed"
+                    if said == "affirmed"
+                    else "negated"
+                    if said == "negated"
+                    else "unknown"
+                )
+                spans.setdefault(parent_id, []).append(
+                    AutoMixedSpanSubSpan(start=query.start, end=query.end, verdict=verdict)
+                )
+                if answers is None:
+                    codes[parent_id] = SPLIT_REJUDGE_FAILED
+                elif verdict == "affirmed":
+                    chosen.setdefault(parent_id, []).append(query)
+            for parent_id, _, _ in pending:
+                if answers is not None and parent_id not in chosen:
+                    codes[parent_id] = SPLIT_NOT_AFFIRMED
+            # C11 fix C: an edit requirement is one object of the plan's edits (its edits, the
+            # knowledge request and the evidence are keyed by the ledger id), so several affirmed
+            # sub-spans cannot all be it and none is guessed: the exclusion stays, recorded.
+            for parent_id in [key for key, value in chosen.items() if len(value) > 1]:
+                codes[parent_id] = SPLIT_SEVERAL_AFFIRMED
+                del chosen[parent_id]
+        candidates = list(extraction.candidates)
+        requested = sum(item.status == "request" for item in candidates)
+        for parent_id in disputed:
+            for picked in chosen.get(parent_id, ()):
+                status: KeywordStatus = "request"
+                if requested >= self._settings.max_keywords:
+                    status = "keyword_limit_exceeded"
+                else:
+                    requested += 1
+                candidates.append(
+                    KeywordCandidate(
+                        keyword_id=f"K{len(candidates) + 1}",
+                        requirement_id=parent_id,
+                        query=picked.query,
+                        status=status,
+                        stated_attributes=picked.stated_attributes,
+                    )
+                )
+        evidence = AutoMixedSpanRepair(
+            template_id=SPLIT_TEMPLATE_ID,
+            template_sha256=SPLIT_TEMPLATE_SHA256,
+            split_calls=calls,
+            split_request_sha256s=tuple(request_digests),
+            split_reply_sha256s=tuple(item.sha256 for item in split_replies),
+            rejudge_calls=rejudge_calls,
+            rejudge_reply_sha256s=rejudge_digests,
+            outcomes=tuple(
+                AutoMixedSpanOutcome(
+                    requirement_id=parent_id,
+                    code=None if parent_id in chosen else codes[parent_id],
+                    parent_start=by_id[parent_id].source.start,
+                    parent_end=by_id[parent_id].source.end,
+                    split_reply_sha256=split_reply_of.get(parent_id),
+                    sub_spans=tuple(sorted(spans.get(parent_id, ()), key=lambda item: item.start)),
+                )
+                for parent_id in disputed
+            ),
+        )
+        repaired = replace(
+            extraction,
+            candidates=tuple(candidates),
+            excluded=tuple(
+                entry for entry in extraction.excluded if entry.requirement_id not in chosen
+            ),
+            admission=merge_admission(
+                extraction.admission, {ADMISSION_MIXED_SPAN_UNREPAIRED: len(codes)}
+            ),
+        )
+        return _EditRepair(repaired, evidence, tuple(split_replies), calls + rejudge_calls)
 
     def _run(
         self,
@@ -446,6 +688,33 @@ class AutoReferenceStage:
             StoredReply(stage="negation_judgement", sha256=item.sha256, content=item.content)
             for item in (() if negation_run is None else negation_run.replies)
         )
+        first_runs = len(negation_runs)
+        repair = self._repair_mixed_spans(
+            ledger=ledger,
+            original=original,
+            extraction=extraction,
+            run=negation_run,
+            judge=None if negation_judge is None else judge_negation,
+            runs=negation_runs,
+            extra_calls_left=request.policy.extra_vlm_calls_left(),
+            owner_run_id=f"{request.request_id}.auto-reference-split"[:256],
+            cancelled=cancelled,
+        )
+        extraction = repair.extraction
+        if len(negation_runs) > first_runs:
+            # The re-judge of split keywords is stored like the first judgement's replies, and
+            # every split reply is stored under its own stage (the evidence names both).
+            negation_replies = (
+                *negation_replies,
+                *(
+                    StoredReply(
+                        stage="negation_judgement", sha256=item.sha256, content=item.content
+                    )
+                    for item in negation_runs[-1].replies
+                ),
+            )
+        negation_replies = (*negation_replies, *repair.replies)
+        repair_spent = repair.spent
         retrieved: RetrievedBundle | None = None
         failure: str | None = None
         frozen_reuse_refused = False
@@ -571,7 +840,8 @@ class AutoReferenceStage:
                         source=anchor,
                         items=items,
                         max_references_per_call=settings.max_audit_reference_images,
-                        max_extra_calls=request.policy.extra_vlm_calls_limit(),
+                        # The C11 e3 split and re-judge calls are already spent (Q4).
+                        max_extra_calls=request.policy.extra_vlm_calls_left(repair_spent),
                         owner_run_id=f"{request.request_id}.auto-reference-audit"[:256],
                         remaining_seconds=lambda: 0.0 if cancelled() else 1.0,
                     )
@@ -655,7 +925,7 @@ class AutoReferenceStage:
             for item in decided.placement_replies
         )
         extra_left = request.policy.extra_vlm_calls_left(
-            audit_extra_spent + max(0, len(placement_replies) - 1)
+            repair_spent + audit_extra_spent + max(0, len(placement_replies) - 1)
         )
         evidence = AutoReferenceEvidence(
             schema_version=AUTO_REFERENCE_EVIDENCE_VERSION,
@@ -689,6 +959,7 @@ class AutoReferenceStage:
             frozen_reuse_refused_under_unproven_negation=frozen_reuse_refused,
             frozen_unproven_requirement_ids=extraction.frozen_unproven_ids,
             merged_concepts=None if merged is None else merged.evidence,
+            mixed_span_repair=repair.evidence,
         )
         stored = (
             *negation_replies,
@@ -947,6 +1218,57 @@ def _cloud_placement_receipt(
         protocol="observation_first_v1",
         calls=tuple(calls),
     )
+
+
+def _split_blocking(
+    splitter: SyncSpanSplitter,
+    raw: str,
+    span: tuple[int, int],
+    owner_run_id: str,
+    timeout_seconds: float,
+) -> tuple[str | None, tuple[BoundSplitItem, ...], str | None, SplitReply | None]:
+    """One blocking split call: a closed ``split_*`` code or the bound items, the digest of the
+    sent request payload (``None`` when nothing was sent) and the bound reply to store."""
+
+    try:
+        request = render_split_request(raw, span)
+    except SplitRepairError as error:
+        return error.code, (), None, None
+    sent = hashlib.sha256(request.user_text.encode("utf-8")).hexdigest()
+    try:
+        reply = splitter.split(request, owner_run_id=owner_run_id, timeout_seconds=timeout_seconds)
+    except TimeoutError:
+        return SPLIT_TIMEOUT, (), sent, None
+    except Exception:
+        return SPLIT_PROVIDER_FAILURE, (), sent, None
+    # Only a reply whose digest proves its text is stored; an unbound one is never kept.
+    kept = reply if reply_is_bound(reply) else None
+    if kept is not None and not identity_matches(splitter.identity, kept):
+        return SPLIT_IDENTITY_MISMATCH, (), sent, kept
+    try:
+        items = bind_split_reply(
+            reply, prompt=raw, span=span, request_sha256=request.request_sha256
+        )
+    except SplitRepairError as error:
+        return error.code, (), sent, kept
+    return None, items, sent, kept
+
+
+@dataclass(frozen=True, slots=True)
+class _EditRepair:
+    """The edit-path repair: the extraction, its evidence block, the split replies to store and
+    the optional VLM calls it spent (split calls plus the re-judge)."""
+
+    extraction: KeywordExtraction
+    evidence: AutoMixedSpanRepair | None
+    replies: tuple[StoredReply, ...]
+    spent: int
+
+
+def _ledger_identity(ledger: RequirementLedger) -> tuple[str, str] | None:
+    """The planner identity that produced ``ledger``, or ``None`` when it is not one identity."""
+
+    return ledger_planner_identity(ledger)
 
 
 def _evidence(

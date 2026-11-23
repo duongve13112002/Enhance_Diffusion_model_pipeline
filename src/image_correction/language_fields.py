@@ -34,6 +34,7 @@ from image_correction.requirement_ledger import (
     RequirementLedger,
     RequirementPlannerPayload,
 )
+from image_correction.vlm_provider_ids import PROVIDER_GEMINI, PROVIDER_LOCAL
 
 LanguageFieldsMode = Literal["off", "required"]
 LANGUAGE_FIELDS_MODES: Final[tuple[str, ...]] = ("off", "required")
@@ -556,13 +557,72 @@ class LanguageFieldsAuthorityError(ValueError):
     """An authority entry whose report is missing, altered, failing or for another identity."""
 
 
+# Protocol-bound: the measured and pinned weight digests an LMF-1 report records under
+# ``artifacts`` (``scripts/lmf691_negation.py``, ``artifact_hashes``), per local weight file.
+_ARTIFACT_NAMES: Final = ("gguf", "mmproj")
+
+
+def _bind_artifacts(
+    report: Mapping[str, object],
+    provider_id: str,
+    local_artifacts: tuple[str | None, str | None] | None,
+    gemini_client_pin: str | None,
+) -> None:
+    """The report's recorded weights and client pin are the ones this runtime will run.
+
+    A local identity is a model alias; only the measured GGUF and projector digests say which
+    weights passed. Both must be measured, equal their recorded pins and equal the active vision
+    pins, so a swapped file under the same alias never keeps the pass. A cloud identity has no
+    weights: a cloud report that carries local digests is refused as an identity mix-up. A Gemini
+    report must record the runtime's client pin (fail closed; decision pending user review).
+    """
+
+    artifacts = report.get("artifacts")
+    if provider_id == PROVIDER_LOCAL:
+        if local_artifacts is None:
+            raise LanguageFieldsAuthorityError(
+                "a local authority entry needs a composed local vision runtime to bind"
+            )
+        if not isinstance(artifacts, dict):
+            raise LanguageFieldsAuthorityError("a local authority report records no artifacts")
+        for name, active in zip(_ARTIFACT_NAMES, local_artifacts, strict=True):
+            measured = artifacts.get(f"{name}_sha256")
+            if (
+                not isinstance(measured, str)
+                or measured != artifacts.get(f"{name}_sha256_pinned")
+                or measured != active
+            ):
+                raise LanguageFieldsAuthorityError(
+                    f"the authority report's measured {name} sha256 is not the active runtime's"
+                )
+        return
+    if isinstance(artifacts, dict) and any(
+        artifacts.get(f"{name}{suffix}") is not None
+        for name in _ARTIFACT_NAMES
+        for suffix in ("_sha256", "_sha256_pinned")
+    ):
+        raise LanguageFieldsAuthorityError("a cloud authority report carries local weight hashes")
+    if provider_id == PROVIDER_GEMINI and (
+        gemini_client_pin is None or report.get("gemini_client_pin") != gemini_client_pin
+    ):
+        raise LanguageFieldsAuthorityError(
+            "a gemini authority report must record the runtime's client pin"
+        )
+
+
 def verify_authority_entries(
-    entries: Sequence[tuple[str, str, str, str]], paths: ProjectPaths
+    entries: Sequence[tuple[str, str, str, str]],
+    paths: ProjectPaths,
+    *,
+    local_artifacts: tuple[str | None, str | None] | None,
+    gemini_client_pin: str | None,
 ) -> tuple[tuple[str, str], ...]:
     """The ``(provider_id, model)`` identities a profile may list, each proven by its report.
 
     ``entries`` are ``(provider_id, model, report_path, report_sha256)``. The report is hashed as
-    stored bytes and must name the same identity, be a passing, non-``report_only`` LMF-1 report.
+    stored bytes and must name the same identity, be a passing, non-``report_only`` LMF-1 report,
+    and record the weights (``local_artifacts``: the active vision GGUF and projector pins, or
+    ``None`` without a local vision runtime) or client pin this runtime runs (``_bind_artifacts``).
     Anything else refuses the profile; there is no partial list and no silent drop.
     """
 
@@ -594,6 +654,7 @@ def verify_authority_entries(
             raise LanguageFieldsAuthorityError(
                 "authority report is not a passing LMF-1 report of this identity"
             )
+        _bind_artifacts(report, provider_id, local_artifacts, gemini_client_pin)
         listed.append((provider_id, model))
     return tuple(listed)
 
