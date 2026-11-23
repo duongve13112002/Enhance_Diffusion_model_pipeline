@@ -16,7 +16,7 @@ from scripts.r3_e2e import collect_references as collector
 from scripts.r3_e2e import licence_model as model
 from tests.support import field_readings
 from tests.support.reference_model import model_config, model_session
-from tests.unit.test_r3_e2e_collector import ReplayClient, commons, config, prompts
+from tests.unit.test_r3_e2e_collector import ReplayClient, commons, config, openverse, prompts
 
 
 def test_legacy_count_text_reader_is_refused():
@@ -630,8 +630,6 @@ def test_collector_cli_refuses_an_absent_model_profile_before_loading_inputs(tmp
 
 
 def test_source_maturity_policy_is_required_and_effective():
-    from tests.unit.test_r3_e2e_collector import openverse
-
     record = openverse()
     record["mature"] = True
     session = model_session()

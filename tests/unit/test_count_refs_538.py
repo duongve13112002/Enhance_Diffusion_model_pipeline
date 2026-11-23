@@ -44,7 +44,7 @@ from image_correction.requirement_ledger import (
 from tests.support.generation_polarity import required_planner, stated_ledger
 from tests.unit.auto_reference_doubles import Ref
 from tests.unit.test_generation_pipeline_failures import dated, finished, retrieval_setup
-from tests.unit.test_generation_retrieval import _keyword_set
+from tests.unit.test_generation_retrieval import _keyword_set, _tags, build_generation_keyword_set
 from tests.unit.test_reviewed_ledger_simulation import _settings as planner_profile
 
 Item = tuple[str, str, str, list[int] | None]
@@ -440,7 +440,6 @@ async def test_a_job_record_names_the_negated_entity_it_did_not_request(tmp_path
     settings_, stages, _ = retrieval_setup(refs, text=text)
     # This served planner double explicitly denies this fixture's second entity.
     from image_correction.generation_pipeline import PlanOutcome
-    from tests.unit.test_generation_retrieval import _tags, build_generation_keyword_set
 
     original, typed = _tags(text)
     # The served reply types the denial as NEGATIVE over the same source span as its entity.

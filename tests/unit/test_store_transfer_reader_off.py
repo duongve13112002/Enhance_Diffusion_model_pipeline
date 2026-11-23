@@ -39,6 +39,15 @@ from tests.unit.test_knowledge_index import (
     _store,
     _write,
 )
+from tests.unit.test_r3_e2e_preflight import (
+    ASSET_A,
+    ASSET_B,
+    AUTO_PROFILE,
+    codes,
+    make_tree,
+    run,
+    trimmed,
+)
 from tests.unit.test_store_transfer_config import labelled_vast_window_payload
 
 
@@ -96,16 +105,6 @@ def test_a_stale_policy_is_still_a_setup_error_not_a_drop():
 
 
 def test_preflight_refuses_a_run_whose_reader_off_profile_dropped_references(project_tmp):
-    from tests.unit.test_r3_e2e_preflight import (
-        ASSET_A,
-        ASSET_B,
-        AUTO_PROFILE,
-        codes,
-        make_tree,
-        run,
-        trimmed,
-    )
-
     job, terminal = trimmed([ASSET_A], [(ASSET_B, "dropped_unsafe_transfer_text")])
     job_dir = make_tree(project_tmp, job, terminal)
     off = replace(AUTO_PROFILE, transfer_reader_mode="off")
@@ -118,15 +117,6 @@ def test_preflight_refuses_a_run_whose_reader_off_profile_dropped_references(pro
 
 
 def test_preflight_refuses_the_all_dropped_case_with_the_reader_off_code(project_tmp):
-    from tests.unit.test_r3_e2e_preflight import (
-        ASSET_A,
-        AUTO_PROFILE,
-        codes,
-        make_tree,
-        run,
-        trimmed,
-    )
-
     # The normal reader-off run: every store entry is dropped, so nothing is sent.
     job, terminal = trimmed([], [(ASSET_A, "dropped_unsafe_transfer_text")])
     job_dir = make_tree(project_tmp, job, terminal)

@@ -20,6 +20,15 @@ from tests.unit.generation_retrieval_doubles import (
     keywords_for,
     material_for,
 )
+from tests.unit.test_r3_e2e_preflight import (
+    ASSET_B,
+    AUTO_PROFILE,
+    codes,
+    config,
+    make_tree,
+    run,
+    trimmed,
+)
 from tests.unit.test_support_assembly import _reference_binding
 
 
@@ -147,16 +156,6 @@ def test_generation_structural_subject_refusal_precedes_receipt_check(monkeypatc
 
 @pytest.mark.parametrize("allowed", [[], ["all_references_dropped"]])
 def test_unsafe_transfer_drop_reaches_the_s25_preflight_gate(project_tmp, allowed):
-    from tests.unit.test_r3_e2e_preflight import (
-        ASSET_B,
-        AUTO_PROFILE,
-        codes,
-        config,
-        make_tree,
-        run,
-        trimmed,
-    )
-
     job, terminal = trimmed([], [(ASSET_B, "dropped_unsafe_transfer_text")])
     job_dir = make_tree(project_tmp, job, terminal)
     judge = replace(AUTO_PROFILE, transfer_reader_mode="judge")

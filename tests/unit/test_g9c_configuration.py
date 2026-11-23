@@ -20,6 +20,7 @@ from image_correction.visual_composition import visual_verifier_settings_from_ru
 from image_correction.visual_verifier import VisualVerifierSettings
 from tests.config_factories import verification_settings
 from tests.support.qualification import TEST_QUALIFICATION
+from tests.unit.test_cold_start_harness import FakeRuntime, cycle, make_settings
 from tests.unit.test_model_artifacts import RecordingDownloader, _manifest, _test_root
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -107,7 +108,6 @@ def test_resource_return_uses_the_configured_qualification_tolerance() -> None:
 
 def test_cold_start_clock_slack_changes_measurement_admission() -> None:
     from image_correction.cold_start_harness import HarnessError
-    from tests.unit.test_cold_start_harness import FakeRuntime, cycle, make_settings
 
     with pytest.raises(HarnessError) as caught:
         cycle(FakeRuntime(service_seconds=2.7), settings=make_settings(clock_slack_seconds=0.05))
@@ -123,7 +123,6 @@ def test_cold_start_clock_slack_changes_measurement_admission() -> None:
 @pytest.mark.parametrize("value", [-1.0, True, None, float("nan"), float("inf")])
 def test_cold_start_clock_slack_refuses_invalid_values(value: object) -> None:
     from image_correction.cold_start_harness import HarnessError
-    from tests.unit.test_cold_start_harness import make_settings
 
     with pytest.raises(HarnessError) as caught:
         make_settings(clock_slack_seconds=value)
@@ -143,7 +142,6 @@ def test_cold_start_clock_slack_refuses_invalid_values(value: object) -> None:
 )
 def test_cold_start_time_settings_refuse_non_numeric_values_before_comparison(key: str) -> None:
     from image_correction.cold_start_harness import HarnessError
-    from tests.unit.test_cold_start_harness import make_settings
 
     with pytest.raises(HarnessError) as caught:
         make_settings(**{key: None})

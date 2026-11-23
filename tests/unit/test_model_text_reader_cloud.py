@@ -25,6 +25,7 @@ from image_correction.reader_judges import (
 )
 from image_correction.requirement_runtime import ReaderStageClient, model_text_reader_from_clients
 from tests.support.network_guard import no_network  # noqa: F401
+from tests.unit.test_generation_pipeline_runtime import ledger_with_planner
 from tests.unit.test_model_text_reader import READER, REQUEST, WRITER, field, reader
 
 pytestmark = pytest.mark.usefixtures("no_network")
@@ -54,7 +55,6 @@ def test_absent_canonical_ledger_author_never_becomes_a_string_identity(provider
 @pytest.mark.parametrize("source_provider", ["local", "qwen", "qwen-requirement-planner"])
 def test_author_recovery_uses_the_real_ledger_and_per_requirement_sources(source_provider):
     from tests.unit.test_auto_reference_stage import _ledger
-    from tests.unit.test_generation_pipeline_runtime import ledger_with_planner
 
     _, unclaimed = _ledger(stated=False)
     assert ledger_model_authors(unclaimed) is None

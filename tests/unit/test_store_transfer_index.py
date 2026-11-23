@@ -14,6 +14,7 @@ from image_correction.knowledge_production import ConcreteKnowledgeProductionSer
 from image_correction.knowledge_runtime import KnowledgeRuntimeConfigurationError
 from image_correction.model_text_contract import verify_store_transfer
 from tests.support.store_transfer import fixture_store_policy, labelled_store_reader
+from tests.unit.test_claude_window_escalation import ESCALATION_LIMITS, SOURCE
 from tests.unit.test_knowledge_index import (
     NOW,
     _corpus,
@@ -71,10 +72,6 @@ def test_migrated_649_reader_can_use_store_stamped_before_cutover(project_root, 
     )
     from tests.support.store_transfer import LabelledStoreReader
     from tests.unit.claude_fixtures import legacy_budget_sha, paths, reserve_evaluation
-    from tests.unit.test_claude_window_escalation import (
-        ESCALATION_LIMITS,
-        SOURCE,
-    )
     from tests.unit.test_demo_overlay_655 import _composed
 
     project_paths = paths(project_tmp)

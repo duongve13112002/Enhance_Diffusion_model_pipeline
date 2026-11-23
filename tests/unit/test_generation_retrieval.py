@@ -94,6 +94,7 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.requirement_planner import PlannerBusyError, PlannerProviderError
 from tests.support.generation_polarity import required_planner, stated_ledger
+from tests.support.generation_prose import prose_ledger as _prose
 from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.unit.auto_reference_doubles import JOB_ID, NOW, Ref, build_bundle
 from tests.unit.generation_retrieval_doubles import GENERATION
@@ -517,8 +518,6 @@ def _without_record(ledger: Any) -> Any:
 
 
 def _prose_ledger(text: str, prompt_id: str = "original-prompt") -> tuple[Any, Any]:
-    from tests.unit.test_generation_retrieval_attacks import _prose
-
     return _prose(
         text, [("entity", "A cup", None), ("relation", "on a mat", [])], prompt_id=prompt_id
     )
