@@ -1147,12 +1147,18 @@ Configuration impact: None (test-support code and its tests only; no runtime sou
 - **What the next agent must do** Re-review only the delta (`_lookup`, `_resolve`, `_deferred_annotation_names`, `_discard`).
 - **What must not be repeated** The CPython probe, the src census and the manifest render.
 
-## AUTO PROGRESS 2026-11-24T04:28:00+07:00 (PreCompact, trigger=auto)
+## AUTO PROGRESS 2026-11-24T04:50:34+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-codex-worker):
   - `## r3-t93-ratchet`
+  - `M tasks/R3_T93_RATCHET_EVIDENCE_4C-existing-06.md`
+  - `M tasks/R3_T93_RATCHET_EVIDENCE_4C-existing-07.md`
+  - `M tasks/R3_T93_RATCHET_EVIDENCE_4C-existing-08.md`
+  - `M tasks/R3_T93_RATCHET_TASK.md`
   - `?? tasks/R3_T93_4A_REVIEW_SONNET.md`
+  - `?? tasks/R3_T93_RATCHET_EVIDENCE_4C-existing-09.md`
+  - `?? tasks/R3_T93_RATCHET_EVIDENCE_4C-existing-10.md`
   - `?? tasks/R3_T93_RATCHET_REVIEW_SONNET.md`
   - `?? tests/unit/test_zz_measure_659.py`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4c07/rows_data.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4c07/lit2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4c07/enc.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4c07/codes.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4c07/checks.py`
-- last assistant text: Every row and cap site has a decision now. I'm writing a generator script so the key, line, digest, prior class and all counts come from the manifest rather than from me.
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/tasks/R3_T93_RATCHET_EVIDENCE_4C-existing-08.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/tasks/R3_T93_RATCHET_EVIDENCE_4C-existing-06.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4c10/census.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/tasks/R3_T93_RATCHET_EVIDENCE_4C-existing-10.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4c10/cols.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4c10/stat.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4c10/unreg.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4c10/x4.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4c10/x3.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4c10/x2.py`
+- last assistant text: Adding the R-OVH note to the 08 file's rulings section, then recounting every touched census by script.
