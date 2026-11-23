@@ -5,9 +5,11 @@ A decision row from `applied_from_decision` on (`memory_hooks.json`) carries exa
 not yet applied). A second marker, a placeholder (`none`, `todo`, `n/a`), an absolute or `..` path and, with a root, a
 missing file are errors. `check` prints rows without a valid marker and the `pending` ids, and exits 1 when a marker
 is missing, malformed or unresolved (`pending` is valid). The session-start hook imports `scan` to list pending rows. The index file is PM-owned: this tool
-only reads it. Standard library only (runs with `python -B -I`).
+only reads it. Rows moved to the closed-row shards of `decision_rows.py` are checked like live rows; an invalid shard
+or pointer exits 2. Standard library only (runs with `python -B -I`).
 
 Usage: decisions_applied.py check [--index PATH] [--config PATH] [--root PATH]
+(`--index` defaults to `<root>/tasks/DECISIONS_INDEX.md`; shards are read from `<root>/tasks/archive`.)
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from typing import Any, NamedTuple
 ROOT = Path(__file__).resolve().parents[2]
 INDEX = ROOT / "tasks" / "DECISIONS_INDEX.md"
 CONFIG_MODULE = Path(__file__).resolve().parent / "memory_hooks_config.py"
+ROWS_MODULE = Path(__file__).resolve().parent / "decision_rows.py"
 ROW = re.compile(r"^\|\s*(\d+)([a-z]?)\s*\|\s*(\d{4}-\d{2}-\d{2})\s*\|(.*)$")
 # The marker value runs to the end of its cell (the next `|`) or of the line; `**applied:**` is accepted.
 MARKER = re.compile(r"(?:^|[\s(*_])applied:\**[ \t]*([^|\n]*?)[ \t]*(?:\||$)", re.IGNORECASE)
@@ -38,6 +41,7 @@ class Row(NamedTuple):
     state: str  # applied | pending | missing | malformed | unresolved
     files: tuple[str, ...]
     line: int
+    source: str = ""  # file the row was read from (empty for `scan` over bare text)
 
 
 def path_shaped(item: str) -> bool:
@@ -79,6 +83,32 @@ def exists_inside(root: Path, item: str) -> bool:
         return False
 
 
+def classify(rest: str, root: Path | None) -> tuple[str, tuple[str, ...]]:
+    state, files = parse_marker(rest)
+    if state == "applied" and root is not None and not all(exists_inside(root, i) for i in files):
+        state = "unresolved"
+    return state, files
+
+
+def load_rows_module() -> Any:
+    spec = importlib.util.spec_from_file_location("decision_rows_shared", ROWS_MODULE)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def scan_rows(rows: list[Any], from_decision: int, root: Path | None = None) -> list[Row]:
+    """`scan` over `decision_rows.DecisionRow` items (live plus shards), in the order given."""
+    out: list[Row] = []
+    for row in rows:
+        if row.number < from_decision:
+            continue
+        state, files = classify(row.rest, root)
+        out.append(Row(row.ident, state, files, row.line, row.source))
+    return out
+
+
 def scan(text: str, from_decision: int, root: Path | None = None) -> list[Row]:
     """One `Row` per decision row whose number is at least `from_decision`, in file order.
 
@@ -88,13 +118,7 @@ def scan(text: str, from_decision: int, root: Path | None = None) -> list[Row]:
         match = ROW.match(line.strip())
         if not match or int(match[1]) < from_decision:
             continue
-        state, files = parse_marker(match[4])
-        if (
-            state == "applied"
-            and root is not None
-            and not all(exists_inside(root, i) for i in files)
-        ):
-            state = "unresolved"
+        state, files = classify(match[4], root)
         rows.append(Row(f"{match[1]}{match[2]}", state, files, number))
     return rows
 
@@ -111,7 +135,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     check = sub.add_parser("check", help="report rows without a valid applied marker")
-    check.add_argument("--index", type=Path, default=INDEX)
+    check.add_argument("--index", type=Path, default=None)
     check.add_argument("--config", type=Path, default=None)
     check.add_argument(
         "--root", type=Path, default=ROOT, help="repository root the files must exist in"
@@ -123,16 +147,21 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # NotConfigured, from a module loaded by path (class identity differs)
         print(f"decisions_applied: {exc}", file=sys.stderr)
         return 2
+    index: Path = args.index or args.root / "tasks" / "DECISIONS_INDEX.md"
     try:
-        text = args.index.read_text(encoding="utf-8-sig", errors="replace")
+        rows = scan_rows(load_rows_module().read_rows(args.root, index), from_decision, args.root)
     except OSError as exc:
-        print(f"decisions_applied: cannot read {args.index}: {type(exc).__name__}", file=sys.stderr)
+        print(f"decisions_applied: cannot read {index}: {type(exc).__name__}", file=sys.stderr)
         return 2
-    rows = scan(text, from_decision, args.root)
+    except ValueError as exc:  # DecisionRowsError: an invalid shard or pointer is never skipped
+        print(f"decisions_applied: {exc}", file=sys.stderr)
+        return 2
     bad = [row for row in rows if row.state in BAD_STATES]
     pending = [row.ident for row in rows if row.state == "pending"]
     for row in bad:
-        print(f"{args.index.name}:{row.line} decision {row.ident}: {row.state} `applied:` marker")
+        print(
+            f"{row.source or index.name}:{row.line} decision {row.ident}: {row.state} `applied:` marker"
+        )
     print(
         f"rows from {from_decision}: {len(rows)}; applied {sum(r.state == 'applied' for r in rows)}; "
         f"pending {len(pending)}"

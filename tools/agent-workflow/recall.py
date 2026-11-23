@@ -39,6 +39,7 @@ SETTLED_NAME = "settled.md"
 CONFIG = Path(__file__).resolve().parent / "memory_hooks.json"
 # `python -I` keeps the script directory off sys.path: the settings loader is imported by file path.
 CONFIG_MODULE = Path(__file__).resolve().parent / "memory_hooks_config.py"
+ROWS_MODULE = Path(__file__).resolve().parent / "decision_rows.py"
 # artifact-bound: where decision rows live (live index first, then the numbered archives, never the `-full` copy).
 DECISION_FILES = ("tasks/DECISIONS_INDEX.md",)
 DECISION_ARCHIVE_GLOB = "tasks/archive/DECISIONS_INDEX-[0-9]*.md"
@@ -424,6 +425,15 @@ def _settings(config: Path) -> Any:
     return module.load(config)
 
 
+def _load_rows_module() -> Any:
+    spec = importlib.util.spec_from_file_location("decision_rows_shared", ROWS_MODULE)
+    if spec is None or spec.loader is None:
+        raise RecallError(f"cannot load {ROWS_MODULE.name}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _settled_rows(texts: list[str]) -> dict[tuple[int, str], str]:
     """(number, suffix) -> cleaned rule text; the first source wins for a repeated id."""
     rows: dict[tuple[int, str], str] = {}
@@ -512,6 +522,16 @@ def build_settled(root: Path, out: Path, config: Path = CONFIG) -> int:
             continue
     if not texts:
         raise RecallError("no decision index found for --settled")
+    # Closed-row shards are pointed to by the live index and fail closed: a missing or invalid one is an error.
+    live = root / DECISION_FILES[0]
+    if live.is_file():
+        try:
+            live_text = inside_root(live, root).read_text(encoding="utf-8-sig", errors="replace")
+            rows_module = _load_rows_module()
+            rows_module.rows_from_text(root, live_text)  # also refuses a live/shard duplicate id
+            texts += [s.text for s in rows_module.load_shards(root, live_text)]
+        except (OSError, ValueError) as exc:  # DecisionRowsError is a ValueError (loaded by path)
+            raise RecallError(f"closed-row shards: {exc}") from exc
     text = settled_text(texts, max_chars, line_chars, keywords)
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(f"{out.name}.{os.getpid()}.tmp")
