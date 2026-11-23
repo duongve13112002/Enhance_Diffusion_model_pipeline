@@ -82,6 +82,7 @@ from tests.support.qualification_migration import (
     without_fixture_plan,
     without_store_transfer_reader,
 )
+from tests.support.repin_638 import FIXTURE as REPIN_638_FIXTURE
 from tests.support.repin_638 import pre_638, repin_row
 from tests.support.vl_binding_history import revert_vl_binding_payload
 from tests.unit.claude_fixtures import ROOT
@@ -933,6 +934,36 @@ def historical_composition_payload(key: str, settings: RuntimeSettings) -> dict[
     return payload
 
 
+def restore_historical_h200_concept_retrieval(key: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Recover the H200 overlay value in the pre-transfer and earlier replay stages."""
+    restore = REPIN_638_FIXTURE["composition_restore"]
+    profile = key.split("+", 1)[0]
+    if profile != "linux-h200" or key not in restore["keys"]:
+        return payload
+    concepts = payload["merged_vlm"]["concepts"]
+    archived = concepts.get("retrieval_seconds")
+    # This historical snapshot used the generic 8 GB overlay. The older H200 pin used its override.
+    if type(archived) is not float or archived != 150.0:
+        raise ValueError("historical merged_vlm.concepts.retrieval_seconds must be 150.0")
+    concepts["retrieval_seconds"] = restore["witness"][profile]["retrieval_seconds"]
+    return payload
+
+
+@pytest.mark.parametrize("key", ["dev+arm412", "linux-h200+bare"])
+def test_historical_h200_concept_retrieval_restore_is_scoped(key: str) -> None:
+    payload = {"merged_vlm": {"concepts": {"retrieval_seconds": 150.0}}}
+    assert restore_historical_h200_concept_retrieval(key, payload) == {
+        "merged_vlm": {"concepts": {"retrieval_seconds": 150.0}}
+    }
+
+
+@pytest.mark.parametrize("archived", [20.0, 150, None])
+def test_historical_h200_concept_retrieval_refuses_changed_archive(archived: object) -> None:
+    payload = {"merged_vlm": {"concepts": {"retrieval_seconds": archived}}}
+    with pytest.raises(ValueError, match=r"retrieval_seconds must be 150\.0"):
+        restore_historical_h200_concept_retrieval("linux-h200+arm412", payload)
+
+
 def _revert_h200_27b_selection(payload: dict[str, Any]) -> None:
     """Put the Qwen3.5-2B selection back into an identity payload of the H200 profile."""
 
@@ -982,11 +1013,13 @@ def test_the_resolved_settings_digest_of_each_pinned_composition_is_unchanged_bu
     assert (
         _DECLARED_PRE_A1_MERGED_DIGESTS[key] == (_A1_COMPOSITION_IDENTITIES[key]["declared_pre_a1"])
     )
-    prior = without_store_transfer_reader(restored)
+    prior = restore_historical_h200_concept_retrieval(key, without_store_transfer_reader(restored))
     assert canonical_sha256(prior) == _PRE_TRANSFER_MERGED_DIGESTS[key]
 
     # MERGE-VLMN: the config-cleanup A1 grant leaf is the only key on top of the R1 digests.
-    payload = without_fixture_plan(retired_a1_payload(branch))
+    payload = restore_historical_h200_concept_retrieval(
+        key, without_fixture_plan(retired_a1_payload(branch))
+    )
     # T-FOLD-RISKS (decision 562): the fold check (off) is the very last leaf; deleting it
     # reproduces the pins of the tree before the fold-risks merge.
     planner = payload.get("requirement_planner")
