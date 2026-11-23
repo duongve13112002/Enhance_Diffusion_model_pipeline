@@ -128,11 +128,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="rewrite CRLF working copies of eol=lf files whose index is LF",
     )
-    parser.add_argument(
-        "--timeout", type=int, default=60, help="git timeout in seconds (default 60)"
-    )
+    parser.add_argument("--timeout", type=int, required=True, help="git timeout in seconds")
     parser.add_argument("paths", nargs="*", help="limit to these repository-relative paths")
     args = parser.parse_args(argv)
+    if args.timeout < 1:
+        parser.error("--timeout must be positive")
     tree = Path(args.root).resolve()
     try:
         found = findings(tree, ls_eol(tree, args.paths or None, timeout=args.timeout))

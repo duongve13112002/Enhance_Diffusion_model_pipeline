@@ -8,10 +8,14 @@ table from source without removing its registry row, or adding a new list anywhe
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+from image_correction.config import STANDALONE_SECTIONS, RuntimeSettings
 from tests.support.language_table_scan import scan_language_tables
 from tests.support.tracked_configs import tracked_configs
 
@@ -61,6 +65,49 @@ def test_no_table_grew_beyond_its_registered_entry_count() -> None:
         and table.entries > int(rows[(table.file, table.name)]["entries"])
     ]
     assert not grown, grown
+
+
+def test_standalone_optional_sections_match_the_reviewed_members_and_admission() -> None:
+    name = "STANDALONE_OPTIONAL_SECTIONS"
+    file = "src/image_correction/config.py"
+    row = next(row for row in registry()["tables"] if (row["file"], row["name"]) == (file, name))
+    expected = {role: frozenset(sections) for role, sections in row["schema_members"].items()}
+    tree = ast.parse((ROOT / file).read_text(encoding="utf-8"), filename=file)
+    declaration = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.AnnAssign)
+        and isinstance(node.target, ast.Name)
+        and node.target.id == name
+    )
+    match declaration.value:
+        case ast.Call(
+            func=ast.Name(id="MappingProxyType"), args=[ast.Dict() as roles], keywords=[]
+        ):
+            pass
+        case _:
+            pytest.fail(f"{name} changed its mapping representation")
+    actual: dict[str, frozenset[str]] = {}
+    for key, sections in zip(roles.keys, roles.values, strict=True):
+        role = ast.literal_eval(key)
+        assert isinstance(role, str) and role not in actual
+        match sections:
+            case ast.Call(func=ast.Name(id="frozenset"), args=[ast.Set() as members], keywords=[]):
+                names = [ast.literal_eval(member) for member in members.elts]
+                assert len(set(names)) == len(names)
+                actual[role] = frozenset(names)
+            case _:
+                pytest.fail(f"{name}.{role} changed its section representation")
+    assert actual == expected
+
+    for role, sections in expected.items():
+        base = {"service_profile": role, **dict.fromkeys(STANDALONE_SECTIONS[role], object())}
+        assert RuntimeSettings.restrict_standalone_sections(base) == base
+        allowed = {**base, **dict.fromkeys(sections, object())}
+        assert RuntimeSettings.restrict_standalone_sections(allowed) == allowed
+        for foreign in set().union(*expected.values()) - sections - set(base):
+            with pytest.raises(ValueError, match=f"unrelated sections.*{foreign}"):
+                RuntimeSettings.restrict_standalone_sections({**allowed, foreign: object()})
 
 
 def test_every_row_has_a_known_class_and_a_reason() -> None:

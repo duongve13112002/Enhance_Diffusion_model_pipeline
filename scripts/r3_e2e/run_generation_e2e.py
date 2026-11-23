@@ -103,6 +103,7 @@ from image_correction.generation_pipeline import (
 from image_correction.generation_references import reference_trim_problem
 from image_correction.generation_registry import ASPECT_RATIO_PATTERN, SIZE_PATTERN
 from image_correction.gpu_preflight import RunBinding, add_preflight_argument, enforce_preflight
+from image_correction.image_generation import SEED_LIMIT
 from image_correction.method_comparison import method_labels
 from image_correction.outbound_tls import OutboundTlsError
 from image_correction.paths import ProjectPathError, ProjectPaths
@@ -124,7 +125,6 @@ ACTOR_ID: Final = "r3-e2e-driver"
 # Protocol-bound parser limits: a plan, a prompt or a case count outside these is not a plan.
 MAX_PLAN_BYTES: Final = 1_048_576
 MAX_PROMPT_CHARACTERS: Final = 65_536
-MAX_SEED: Final = 2_147_483_647
 # Protocol-bound: the job store's identifier limit (``generation_jobs._IDENTIFIER``).
 MAX_IDEMPOTENCY_KEY_CHARACTERS: Final = 128
 # Protocol-bound marker (decision 483 batch C): a job set the user has not approved carries it in
@@ -371,7 +371,9 @@ def _parse_case(raw: object) -> CaseSpec:
     n = raw["n"]
     count = None if n is None else _integer(n, "plan_n_invalid", low=1)
     seed = raw["seed"]
-    seed_value = None if seed is None else _integer(seed, "plan_seed_invalid", low=0, high=MAX_SEED)
+    seed_value = (
+        None if seed is None else _integer(seed, "plan_seed_invalid", low=0, high=SEED_LIMIT)
+    )
     allow_cloud = raw["allow_cloud"]
     # null takes the profile's default cloud permission (decision 296d); the Gemini budget
     # guard below treats only an explicit true as a cloud-generator case.

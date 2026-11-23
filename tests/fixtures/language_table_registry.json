@@ -1923,8 +1923,22 @@
    "file": "src/image_correction/config.py",
    "name": "STANDALONE_OPTIONAL_SECTIONS",
    "class": "protocol-bound",
-   "entries": 7,
-   "reason": "wire-vocabulary"
+   "entries": 10,
+   "reason": "These section names define which optional settings the standalone profile validator admits for each service role.",
+   "schema_members": {
+    "correction": [
+     "placement_planning",
+     "placement_semantic_guard",
+     "merged_vlm",
+     "claude",
+     "gemini",
+     "generation_pipeline",
+     "text_verification",
+     "qualification"
+    ],
+    "editor": ["gemini", "qualification"],
+    "knowledge": ["claude", "policy"]
+   }
   },
   {
    "file": "src/image_correction/config.py",

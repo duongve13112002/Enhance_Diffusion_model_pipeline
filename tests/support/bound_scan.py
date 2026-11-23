@@ -43,6 +43,7 @@ class Bound:
     keyword: str
     value: str
     annotation: str
+    call: str
 
 
 def _is_number(node: ast.expr) -> bool:
@@ -60,7 +61,7 @@ class _Collector(ast.NodeVisitor):
         self.kind = kind
         self.scopes: list[str] = []
         self.targets: list[tuple[str, str]] = []
-        self.rows: list[tuple[str, str, str, str, str]] = []
+        self.rows: list[tuple[str, str, str, str, str, str]] = []
 
     def _scoped(self, node: ast.AST, name: str) -> None:
         self.scopes.append(name)
@@ -124,6 +125,7 @@ class _Collector(ast.NodeVisitor):
                     keyword,
                     value,
                     annotation[:ANNOTATION_LIMIT],
+                    ast.unparse(node),
                 )
             )
         self.generic_visit(node)
@@ -137,11 +139,11 @@ def scan_modules(kind: str, modules: Iterable[tuple[str, str]]) -> list[Bound]:
     for relative, text in modules:
         collector = _Collector(kind)
         collector.visit(ast.parse(text, filename=relative))
-        for scope, field, keyword, value, annotation in collector.rows:
+        for scope, field, keyword, value, annotation, call in collector.rows:
             base = f"{kind}::{relative}::{scope}::{field}::{keyword}={value}"
             seen[base] += 1
             key = base if seen[base] == 1 else f"{base}#{seen[base]}"
-            found.append(Bound(key, kind, relative, scope, field, keyword, value, annotation))
+            found.append(Bound(key, kind, relative, scope, field, keyword, value, annotation, call))
     return found
 
 

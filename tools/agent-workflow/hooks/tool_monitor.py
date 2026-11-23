@@ -160,7 +160,9 @@ def eol(event: dict[str, Any], cfg: dict[str, Any]) -> list[str]:
                 continue
             warned.add(key)
             fix = (
-                " Run `python tools/agent-workflow/eol_check.py --fix`." if finding.fixable else ""
+                f" Run `python tools/agent-workflow/eol_check.py --timeout {timeout} --fix`."
+                if finding.fixable
+                else ""
             )
             notes.append(f"[eol-warning] {finding.path}: {finding.problem}.{fix}")
     if notes:

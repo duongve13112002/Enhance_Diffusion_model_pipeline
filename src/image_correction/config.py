@@ -2472,7 +2472,7 @@ class GeminiSettings(FrozenConfigModel):
     bounded by the per-role call ledgers.
     """
 
-    approved_models: tuple[str, ...] = Field(min_length=1, max_length=64)
+    approved_models: tuple[str, ...] = Field(min_length=1)
 
     @field_validator("approved_models")
     @classmethod

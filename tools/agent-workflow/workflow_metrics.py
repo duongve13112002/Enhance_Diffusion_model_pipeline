@@ -13,7 +13,8 @@ A task is one registry worker. Columns:
 - nudge / loop: the hook rules replayed over the transcript with the worker's stored settings.
   Hook output is not echoed in the stream. Agy and Codex use other event schemas.
 
-Usage: python -B workflow_metrics.py [--since TS] [--until TS] [--last N] [--guarded any|yes|no]
+Usage: python -B workflow_metrics.py --read-weight 0.1 --write-weight 2.0
+       [--since TS] [--until TS] [--last N] [--guarded any|yes|no]
                                     [--split TS] [--out FILE] [--json]
 TS is an ISO date or datetime compared with the worker's `created` time (since inclusive, until exclusive).
 --last N keeps the N newest completed workers (retired or idle, at least one log) after the other filters.
@@ -26,6 +27,7 @@ import argparse
 import datetime as dt
 import importlib.util
 import json
+import math
 import os
 import statistics
 import sys
@@ -295,11 +297,15 @@ def main() -> int:
     ap.add_argument("--last", type=int)
     ap.add_argument("--guarded", choices=["any", "yes", "no"], default="any")
     ap.add_argument("--split", help="print the before and after groups around this timestamp")
-    ap.add_argument("--read-weight", type=float, default=0.1)
-    ap.add_argument("--write-weight", type=float, default=2.0)
+    ap.add_argument("--read-weight", type=float, required=True)
+    ap.add_argument("--write-weight", type=float, required=True)
     ap.add_argument("--out")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
+    if not math.isfinite(a.read_weight) or a.read_weight < 0:
+        ap.error("--read-weight must be finite and nonnegative")
+    if not math.isfinite(a.write_weight) or a.write_weight < 0:
+        ap.error("--write-weight must be finite and nonnegative")
     if a.last is not None and a.last < 1:
         raise SystemExit("--last must be at least 1")
     weights = (1.0, a.read_weight, a.write_weight)

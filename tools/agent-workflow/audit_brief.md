@@ -8,7 +8,8 @@ Run preconditions: none
 Task file: tasks/USER_STANDING_RULES.md
 
 <!-- PM: copy to .tmp/pm-state/briefs/audit-<DATE>.msg.md, replace <DATE> (YYYY-MM-DD, from Get-Date) and <SINCE>,
-     run audit_extract.py first, append tasks/AGENT_BRIEF_FOOTER.md (build_briefs.ps1), then start with
+run `audit_extract.py --default-days 3 --max-message-chars 1500 --max-total-chars 40000` first,
+append tasks/AGENT_BRIEF_FOOTER.md (build_briefs.ps1), then start with
      --profile scout --model claude-haiku-5-5 --effort high --cache-ttl 5m. Delete this comment block. -->
 
 # Periodic audit, report only (standing rule S22)

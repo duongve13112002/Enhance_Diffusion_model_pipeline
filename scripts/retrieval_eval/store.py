@@ -408,6 +408,8 @@ def load_real_concepts(
 ) -> list[Concept]:
     """Each keyword folder's ``infor.txt`` through the kb-import parser; read-only."""
 
+    if type(max_bytes) is not int or max_bytes < 1:
+        raise StoreError("max_bytes must be a positive integer")
     concepts: list[Concept] = []
     for entry in sorted(database.iterdir(), key=lambda item: item.name):
         if not _plain_child(entry, database) or not entry.is_dir():
@@ -416,8 +418,14 @@ def load_real_concepts(
         if not _plain_child(infor, entry) or not infor.is_file():
             raise StoreError(f"{entry.name}: {INFOR_NAME} must be a plain file")
         try:
+            with infor.open("rb", buffering=0) as stream:
+                data = stream.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise InforParseError(
+                    "infor_too_large", "infor.txt exceeds the configured byte bound"
+                )
             parsed = parse_infor(
-                infor.read_bytes(),
+                data,
                 max_bytes=max_bytes,
                 max_description_characters=max_description_characters,
             )

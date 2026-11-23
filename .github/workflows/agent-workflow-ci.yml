@@ -70,5 +70,5 @@ jobs:
       - name: Check line endings
         shell: pwsh
         run: |
-          .venv/bin/python tools/agent-workflow/eol_check.py
+          .venv/bin/python tools/agent-workflow/eol_check.py --timeout 60
           exit $LASTEXITCODE

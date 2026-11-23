@@ -7,7 +7,7 @@ skill and agent descriptions on disk (about 4 characters per token; an assumptio
 to disable. The init event carries names only, so the per-item costs are estimates. Turning anything off is the
 user's decision; this script never edits settings.
 
-Usage: python -B -I context_audit.py [--worker NAME | --log FILE] [--out report.md] [--json]
+Usage: python -B -I context_audit.py --usage-logs 300 [--worker NAME | --log FILE] [--out report.md] [--json]
 """
 
 from __future__ import annotations
@@ -304,12 +304,14 @@ def main() -> int:
     ap.add_argument(
         "--usage-logs",
         type=int,
-        default=300,
+        required=True,
         help="newest worker logs scanned for skill and MCP use",
     )
     ap.add_argument("--out")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
+    if a.usage_logs < 1:
+        ap.error("--usage-logs must be positive")
     report = build(find_log(a.worker, a.log), a.usage_logs)
     text = json.dumps(report, indent=1) if a.json else render(report)
     if a.out:

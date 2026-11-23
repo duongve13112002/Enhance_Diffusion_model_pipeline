@@ -34,7 +34,7 @@ under `<root>/.tmp/` (`pm-state/`, `cli-jobs/`, `agy-work/`). Run them from the 
 | `hooks/tool_monitor.py`, `hooks/tool_health.py` | Hook F: PostToolUse/PostToolUseFailure monitor; SessionStart probe (`tool_health.py session-start`), `reset <Tool>`, `status` | stdlib, both |
 | `hooks/worker_progress.py` | Worker PreCompact hook G: `--task-file F` | stdlib, both |
 | `guard_config.json`, `hooks/guard_config.py` | Config of hooks E-G and its validator: every field required, unknown keys refused, `--config` must stay in the root | stdlib, both |
-| `eol_check.py` | Line-ending lint of tracked text files (`eol=lf` working copies, CRLF index copies, lone CR); `--fix` rewrites only files whose index copy is LF, keeps the file mode, never follows or replaces a symlink, and prints each one; runs in CI, while hook F checks files after Write, Edit and shell commands (`[eol-warning]`) | git, both |
+| `eol_check.py --timeout 60` | Line-ending lint of tracked text files (`eol=lf` working copies, CRLF index copies, lone CR). `--fix` rewrites only files whose index copy is LF, keeps the file mode, never follows or replaces a symlink, and prints each one. Hook F checks touched files after Write, Edit and shell commands (`[eol-warning]`). | git, both |
 | `memory_hooks.json` / `memory_hooks_config.py` | Required settings of the session-memory hooks and their validating loader | stdlib, both |
 | `decisions_applied.py` | Lint for the `applied:` marker of decision rows | stdlib, both |
 | `supervisor_events.py` | `poll`: queues "turn done" events for the PM inbox | stdlib, both |
@@ -241,7 +241,7 @@ User decision 2026-10-10: workers compact near 200K tokens, and a nudge at 170K 
 
 ## Context audit
 
-`python -B -I tools/agent-workflow/context_audit.py [--worker NAME | --log FILE] [--usage-logs N] [--out FILE] [--json]` reads the first `system/init` event and first call of a worker log and reports
+`python -B -I tools/agent-workflow/context_audit.py --usage-logs 300 [--worker NAME | --log FILE] [--out FILE] [--json]` reads the first `system/init` event and first call of a worker log and reports
 measured first-call tokens, loaded plugins, skills, agents, MCP servers and tools, estimated cost per plugin (4 characters per token, an assumption) and plugins with no recorded use.
 It changes nothing; turning plugins or connectors off is the user's decision.
 
@@ -260,11 +260,11 @@ It changes nothing; turning plugins or connectors off is the user's decision.
 
 ```text
 # baseline: the last 10 completed unguarded workers before the guard
-python -B tools/agent-workflow/workflow_metrics.py --guarded no --last 10 --until 2026-10-10T19:07:02 --out .tmp/wfguard/metrics-baseline.md
+python -B tools/agent-workflow/workflow_metrics.py --read-weight 0.1 --write-weight 2.0 --guarded no --last 10 --until 2026-10-10T19:07:02 --out .tmp/wfguard/metrics-baseline.md
 # comparison: tasks started after the guard
-python -B tools/agent-workflow/workflow_metrics.py --since 2026-10-10T19:30:00 --guarded yes
+python -B tools/agent-workflow/workflow_metrics.py --read-weight 0.1 --write-weight 2.0 --since 2026-10-10T19:30:00 --guarded yes
 # both groups in one report
-python -B tools/agent-workflow/workflow_metrics.py --split 2026-10-10T19:30:00 --last 10
+python -B tools/agent-workflow/workflow_metrics.py --read-weight 0.1 --write-weight 2.0 --split 2026-10-10T19:30:00 --last 10
 ```
 
 `--since` is inclusive and `--until` exclusive on the worker's `created` time; `AGENT_WORKFLOW_ROOT` points the script at another root's data (read-only).
@@ -320,7 +320,7 @@ PM tooling only; tests in `tests/test_standing_rules.py`, `test_brief_lint.py`, 
 
 Use `brief_lint.py --brief <brief.md>` for the same full check. [audit_brief.md](audit_brief.md) is a scout example.
 - **Run gate.** Before a GPU or paid run: `run_approval_gate.py record --run R --profile configs/... --approved-by "<date, user words>"` once the user approved the profile; after any later change `approve --run R --key <pointer> --to <json> --source "<date, user words>"`; before the run `check --run R --profile configs/...` (the profile is stored and compared as a root-relative path, so `/`, `\` and `./` spellings are one profile; a path outside the root is exit 2; exit 1 = refused: it lists each added, removed or changed key that is not approved). Manifests are untracked (`.tmp/pm-state/approvals/<run>.json`). It sits next to `scripts/gpu_preflight.py` and `scripts/r3_e2e/preflight_check.py`, which it does not replace.
-- **Periodic audit (standing rule S22).** Daily while work is active, before every GPU round and once after T-MEM: (1) `audit_extract.py` writes `.tmp/pm-state/audit/user-words-<date>.md` (the user's typed messages since the newest `audit-<date>.md`; tool output, notifications and assistant text excluded; keys and `.secrets` paths masked); (2) copy `audit_brief.md` to `.tmp/pm-state/briefs/audit-<date>.msg.md`, fill `<DATE>` and `<SINCE>`, append the footer; (3) `cli_worker.py start --name audit-<date> --profile scout --model claude-haiku-5-5 --effort high --cache-ttl 5m --cwd <root> --message-file <brief>`; (4) the agent writes `.tmp/pm-state/audit/audit-<date>.md` and changes nothing; (5) the PM verifies every "not met" against the artifact before acting, turns real gaps into rules or gates, then retires the worker.
+- **Periodic audit (standing rule S22).** Daily while work is active, before every GPU round and once after T-MEM: (1) `audit_extract.py --default-days 3 --max-message-chars 1500 --max-total-chars 40000` writes `.tmp/pm-state/audit/user-words-<date>.md` (the user's typed messages since the newest `audit-<date>.md`; tool output, notifications and assistant text excluded; keys and `.secrets` paths masked); (2) copy `audit_brief.md` to `.tmp/pm-state/briefs/audit-<date>.msg.md`, fill `<DATE>` and `<SINCE>`, append the footer; (3) `cli_worker.py start --name audit-<date> --profile scout --model claude-haiku-5-5 --effort high --cache-ttl 5m --cwd <root> --message-file <brief>`; (4) the agent writes `.tmp/pm-state/audit/audit-<date>.md` and changes nothing; (5) the PM verifies every "not met" against the artifact before acting, turns real gaps into rules or gates, then retires the worker.
 
 ## Question guard (T-AUDIT-GATES G4)
 

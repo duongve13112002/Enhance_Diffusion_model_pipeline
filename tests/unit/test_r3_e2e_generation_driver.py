@@ -340,6 +340,16 @@ def test_plan_non_default_values_reach_the_plan() -> None:
     assert (case.n, case.seed, case.generator_id, case.allow_cloud) == (4, 7, "g", True)
 
 
+def test_plan_seed_covers_the_images_wire_range() -> None:
+    wire_seed = 2**63 - 1
+    document = _plan_dict(cases=[_case_dict("e2e-z", "p", seed=wire_seed)])
+    assert drv.parse_plan(document).cases[0].seed == wire_seed
+    for invalid in (-1, wire_seed + 1):
+        document["cases"][0]["seed"] = invalid
+        with pytest.raises(drv.E2EError, match="plan_seed_invalid"):
+            drv.parse_plan(document)
+
+
 @pytest.mark.parametrize(
     ("mutation", "code"),
     [

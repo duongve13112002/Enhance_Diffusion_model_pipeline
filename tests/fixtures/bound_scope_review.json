@@ -1,0 +1,1835 @@
+{
+  "schema": "bound-scope-review-v1",
+  "rows": [
+    {
+      "key": "scripts-cap::tests/unit/test_t93_required_inputs.py::test_concept_read_stops_at_the_explicit_byte_budget::-::max_bytes=budget",
+      "class": "test-only",
+      "reason": "The test supplies zero and five bytes for the synthetic infor fixture to verify invalid and over-limit refusals before its parser is called.",
+      "call_sha256": "9b4aaabc706844c732d5cbf369b3208bc12764c11abf90581de38c53745bc933"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_t93_required_inputs.py::test_concept_read_stops_at_the_explicit_byte_budget::concepts::max_bytes=len(data)",
+      "class": "test-only",
+      "reason": "The test sets the byte budget to the measured synthetic infor fixture length to verify inclusive acceptance at the file boundary.",
+      "call_sha256": "500451ec62ae588f379dc334c00a57789cc007e784305207ac9cab9f928eb4a7"
+    },
+    {
+      "key": "default-number::image_correction/vast_host.py::build_parser::-::default=0",
+      "class": "protocol-bound",
+      "reason": "Zero is the run-plan selector for an empty prefix of the profile's cut order; the flag is absent and no step is deselected.",
+      "call_sha256": "55482f6c803a6d98a30ea17abe3b5501c4be5440335423ad98657065fc188396"
+    },
+    {
+      "key": "default-number::image_correction/vast_host.py::build_parser::-::default=0#2",
+      "class": "protocol-bound",
+      "reason": "The --listen-port value zero is the absence marker; the proxy request uses its validated configured port in this case.",
+      "call_sha256": "03dec52c8cf829295eaebe0eeb6964b71d1233bf935a405905bb8f6c7a2e2bef"
+    },
+    {
+      "key": "default-number::image_correction/vast_host.py::build_parser::-::default=0#3",
+      "class": "protocol-bound",
+      "reason": "The --upstream-port value zero is the absence marker; the proxy request uses its validated configured port in this case.",
+      "call_sha256": "1779eb630b1076b4bb959d49eee8f7f43841d0e3ad77cbd2b205938cc39d271b"
+    },
+    {
+      "key": "default-number::tools/agent-workflow/hooks/ctx_nudge.py::main::-::default=0",
+      "class": "protocol-bound",
+      "reason": "Zero represents the absence of an automatic compaction window and is converted to None before nudge calculation.",
+      "call_sha256": "77b4ba0d89c5d7873495d32c5c86a8d7e7f2e48cfef1f817a14dcf1e7aa777c7"
+    },
+    {
+      "key": "scripts-cap::scripts/qwen21_condition_size_compare.py::compare::source::max_bytes=selected.max_image_bytes",
+      "class": "configurable",
+      "reason": "read_bounded_project_file uses the required validated LocalEditorSettings.max_image_bytes value forwarded as selected.max_image_bytes.",
+      "call_sha256": "ffdfbdc3be2dbf5318abb5eb045342c96a421627d2a41bb547a9f1713ec3169a",
+      "profile_value": {
+        "name": "LocalEditorSettings.max_image_bytes",
+        "producer": "src/image_correction/config.py",
+        "anchors": [
+          "max_image_bytes: StrictInt = Field(ge=1)"
+        ]
+      }
+    },
+    {
+      "key": "scripts-cap::scripts/qwen21_condition_size_compare.py::compare::prompt::max_bytes=selected.max_prompt_characters * 4",
+      "class": "configurable",
+      "reason": "read_bounded_project_file uses the required validated LocalEditorSettings.max_prompt_characters value forwarded as selected.max_prompt_characters * 4. Four bytes per code point covers UTF-8 decoding; the decoded character count is checked against the same setting.",
+      "call_sha256": "effacee2c245f86de0dc02645b6bd8a28f52210225d0e3dfa117a2fb09c918c2",
+      "profile_value": {
+        "name": "LocalEditorSettings.max_prompt_characters",
+        "producer": "src/image_correction/config.py",
+        "anchors": [
+          "max_prompt_characters: StrictInt = Field(ge=1024)"
+        ]
+      }
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/generate_count_sets.py::CaseSpec::claim_kinds::max_length=2",
+      "class": "protocol-bound",
+      "reason": "Claim kinds are a unique ordered collection of the two defined variants (total and relative), checked in CaseSpec.",
+      "call_sha256": "441e7e8752648c1814b9bdc2527de272db6f2e477e0790a806fadfb739ea82e9"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/licence_model.py::OpenAIChatTransport.__call__::credential::max_bytes=self.config.credential_max_bytes",
+      "class": "configurable",
+      "reason": "SecretLoader uses the required validated RightsModelConfig.credential_max_bytes value forwarded as self.config.credential_max_bytes.",
+      "call_sha256": "3bc6788ee97cab074c2a641e98c3cc3786755d1beddb266563b12ca4a0dcb4f5",
+      "profile_value": {
+        "name": "RightsModelConfig.credential_max_bytes",
+        "producer": "scripts/r3_e2e/licence_model.py",
+        "anchors": [
+          "credential_max_bytes: StrictInt = Field(gt=0)"
+        ]
+      }
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/run_generation_e2e.py::_parse_case::count::low=1",
+      "class": "protocol-bound",
+      "reason": "An explicit images request count denotes a nonempty result, while absence is represented separately by None.",
+      "call_sha256": "e87530e7ce80d20e6a1f935797b8d82b997e274925479bc7121e69a59aff6a5f"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/run_generation_e2e.py::_parse_case::seed_value::low=0",
+      "class": "protocol-bound",
+      "reason": "Zero is the minimum representable seed in the preregistered generation plan format.",
+      "call_sha256": "be7863f105bb454aa6a9adadd71366320068b4542a10d7410065b4b1c7493317"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/run_generation_e2e.py::_parse_case::seed_value::high=SEED_LIMIT",
+      "class": "protocol-bound",
+      "reason": "The plan parser uses the signed 64-bit Images seed wire bound from image_generation. The service applies its separately configured request maximum.",
+      "call_sha256": "be7863f105bb454aa6a9adadd71366320068b4542a10d7410065b4b1c7493317"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/run_generation_e2e.py::parse_plan::-::low=0",
+      "class": "protocol-bound",
+      "reason": "The budget is a count of permitted successes, so the plan parser refuses negative values and preserves an explicit zero.",
+      "call_sha256": "a951a07d853e40e214d5d8681755ff02d6539b6203f915e9cf7a3423d83e85d3"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/run_generation_e2e.py::_plan_numbers::-::low=0.0",
+      "class": "protocol-bound",
+      "reason": "plan_job_deadline_invalid marks a duration domain check; 0.0 is its mathematical lower endpoint and the caller still supplies the duration.",
+      "call_sha256": "b1fbed4e8020891df954fd511dc49e7d20608808690ffaccedc87f9e14442ea5"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/run_generation_e2e.py::_plan_numbers::-::low=0.0#2",
+      "class": "protocol-bound",
+      "reason": "plan_run_deadline_invalid marks a duration domain check; 0.0 is its mathematical lower endpoint and the caller still supplies the duration.",
+      "call_sha256": "60652454ddde4d310edc5de29221d6e208d14cbcc78a2b030fc6f8e4ea156e1e"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/run_generation_e2e.py::_plan_numbers::-::low=0.0#3",
+      "class": "protocol-bound",
+      "reason": "plan_cancel_grace_invalid marks a duration domain check; 0.0 is its mathematical lower endpoint and the caller still supplies the duration.",
+      "call_sha256": "7deb64aac65be35cf73a78967915ddf8f2c9ee5eae69560bb8f3bb830f386357"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/run_generation_e2e.py::_plan_numbers::-::low=0.0#4",
+      "class": "protocol-bound",
+      "reason": "plan_poll_interval_invalid marks a duration domain check; 0.0 is its mathematical lower endpoint and the caller still supplies the duration.",
+      "call_sha256": "7bb00230bfc6cdb35ad42bae183f0e3c2cfe9c6ef51f697f47097a526ea8a017"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/run_generation_e2e.py::_plan_numbers::-::low=0.0#5",
+      "class": "protocol-bound",
+      "reason": "plan_cooldown_invalid marks a duration domain check; 0.0 is its mathematical lower endpoint and the caller still supplies the duration.",
+      "call_sha256": "ea6b053d47f506f97282789288527875d268297e40dc298367fa64f23362b7cd"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/run_generation_e2e.py::run_live::gpu_probe_timeout_seconds::low=0.0",
+      "class": "protocol-bound",
+      "reason": "gpu_probe_timeout_invalid marks a duration domain check; 0.0 is its mathematical lower endpoint and the caller still supplies the duration.",
+      "call_sha256": "340000bf3f7c3424100a2ad68588a070b03f3deb3ed73deb7927a58903a19c93"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/tool_config.py::KnowledgeExportConfig::authority_tier::max_length=128",
+      "class": "protocol-bound",
+      "reason": "The authority label uses the same 128-character field envelope as the emitted knowledge publisher contract.",
+      "call_sha256": "ec123b45af8f89ab5f3766833babfaf7357b67c3e72400064ecf6c9cd8edbb2b"
+    },
+    {
+      "key": "scripts-cap::scripts/retrieval_eval/build_concept_cards.py::command_generate::concepts::max_bytes=arguments.infor_max_bytes",
+      "class": "configurable",
+      "reason": "load_real_concepts receives the operator's required positive infor parse budget; the caller forwards that argument unchanged.",
+      "call_sha256": "29af646f6395e60171e13221e370dbee6c5181df5aeb0a2d044d072837726f2e",
+      "profile_value": {
+        "name": "--infor-max-bytes",
+        "producer": "scripts/retrieval_eval/build_concept_cards.py",
+        "anchors": [
+          "parser.add_argument('--infor-max-bytes', type=_positive_int, required=True)"
+        ]
+      }
+    },
+    {
+      "key": "scripts-cap::scripts/retrieval_eval/build_concept_cards.py::_base::-::max_bytes=arguments.infor_max_bytes",
+      "class": "configurable",
+      "reason": "load_base receives the operator's required positive infor parse budget; the caller forwards that argument unchanged.",
+      "call_sha256": "aba5f1d49e1c210c6bdfc24603fe6a6069072db592a2c178f3868b676f2b0e13",
+      "profile_value": {
+        "name": "--infor-max-bytes",
+        "producer": "scripts/retrieval_eval/build_concept_cards.py",
+        "anchors": [
+          "parser.add_argument('--infor-max-bytes', type=_positive_int, required=True)"
+        ]
+      }
+    },
+    {
+      "key": "scripts-cap::scripts/retrieval_eval/evaluate_concept_retrieval.py::_load_base::-::max_bytes=arguments.infor_max_bytes",
+      "class": "configurable",
+      "reason": "load_base receives the operator's required positive infor parse budget; the caller forwards that argument unchanged.",
+      "call_sha256": "aba5f1d49e1c210c6bdfc24603fe6a6069072db592a2c178f3868b676f2b0e13",
+      "profile_value": {
+        "name": "--infor-max-bytes",
+        "producer": "scripts/retrieval_eval/evaluate_concept_retrieval.py",
+        "anchors": [
+          "parser.add_argument('--infor-max-bytes', type=_positive_int, required=True)"
+        ]
+      }
+    },
+    {
+      "key": "scripts-cap::scripts/retrieval_eval/evaluate_concept_retrieval.py::command_import_base::real::max_bytes=arguments.infor_max_bytes",
+      "class": "configurable",
+      "reason": "load_real_concepts receives the operator's required positive infor parse budget; the caller forwards that argument unchanged.",
+      "call_sha256": "0c912d647b468b4fae1733c2507ce040261445778d5e4c5325b7a155f48df7d1",
+      "profile_value": {
+        "name": "--infor-max-bytes",
+        "producer": "scripts/retrieval_eval/evaluate_concept_retrieval.py",
+        "anchors": [
+          "parser.add_argument('--infor-max-bytes', type=_positive_int, required=True)"
+        ]
+      }
+    },
+    {
+      "key": "scripts-cap::scripts/retrieval_eval/store.py::load_real_concepts::parsed::max_bytes=max_bytes",
+      "class": "configurable",
+      "reason": "The required positive max_bytes limits the infor.txt read before parsing and is passed to parse_infor as the same byte budget.",
+      "call_sha256": "1e7c0802a72d5951aba285db543c58f00bc36b37ca5dc922445b5c2caaf73dd4",
+      "profile_value": {
+        "name": "load_real_concepts.max_bytes",
+        "producer": "scripts/retrieval_eval/store.py",
+        "anchors": [
+          "max_bytes: int"
+        ]
+      }
+    },
+    {
+      "key": "scripts-cap::scripts/retrieval_eval/store.py::load_base::real::max_bytes=max_bytes",
+      "class": "configurable",
+      "reason": "The required load_base keyword argument from the validated command input is forwarded to the real infor parser path.",
+      "call_sha256": "ffe768e6effc98ab3ec5af1a89ab5fa9d54c408c50559ac795c0f486a2df35f0",
+      "profile_value": {
+        "name": "load_base.max_bytes",
+        "producer": "scripts/retrieval_eval/store.py",
+        "anchors": [
+          "max_bytes: int"
+        ]
+      }
+    },
+    {
+      "key": "scripts-cap::scripts/sam_count_sweep.py::command_run::dump::max_bytes=profile.sweep.max_dump_bytes",
+      "class": "configurable",
+      "reason": "read_dump uses the required validated SweepSettings.max_dump_bytes value forwarded as profile.sweep.max_dump_bytes.",
+      "call_sha256": "f40202e7f43c0db09a3734f1b602758546d9ebb86b2d0bee3a29914bb465a294",
+      "profile_value": {
+        "name": "SweepSettings.max_dump_bytes",
+        "producer": "src/image_correction/sam_count_sweep_profile.py",
+        "anchors": [
+          "max_dump_bytes: StrictInt = Field(ge=1)"
+        ]
+      }
+    },
+    {
+      "key": "scripts-cap::scripts/wp13_qwen_live.py::command_run::-::max_bytes=run_plan.max_input_bytes",
+      "class": "configurable",
+      "reason": "_cases uses the required validated RunPlan.max_input_bytes value forwarded as run_plan.max_input_bytes.",
+      "call_sha256": "7bef9a4966f1e8c84b8f178a3017bf2e9cf62d14bac5ba398eaeb1027f603210",
+      "profile_value": {
+        "name": "RunPlan.max_input_bytes",
+        "producer": "scripts/wp13_qwen_live.py",
+        "anchors": [
+          "max_input_bytes: StrictInt = Field(gt=0)"
+        ]
+      }
+    },
+    {
+      "key": "scripts-cap::scripts/wp8_editor_comparison.py::cmd_import_baseline::data::max_bytes=MAX_BASELINE_IMPORT_BYTES",
+      "class": "protocol-bound",
+      "reason": "The closed WP8 baseline import path bounds both its artifact read and its schema decoder with the same fixed frame size.",
+      "call_sha256": "688bbd3e699986ca363bf512fc009e1082ff10f76ca54bf0c96b78b3983e0ff5"
+    },
+    {
+      "key": "scripts-cap::scripts/wp8_editor_comparison.py::cmd_import_scores::data::max_bytes=run.settings.limits.max_manifest_bytes",
+      "class": "configurable",
+      "reason": "score_import_path uses the required validated LimitSettings.max_manifest_bytes value forwarded as run.settings.limits.max_manifest_bytes.",
+      "call_sha256": "b3587ecebf47e7c34c21187677679ddecc1f3480b90b08686b94c16a2ed7cdbb",
+      "profile_value": {
+        "name": "LimitSettings.max_manifest_bytes",
+        "producer": "src/image_correction/wp8_contracts.py",
+        "anchors": [
+          "max_manifest_bytes: StrictInt = Field(ge=1024)"
+        ]
+      }
+    },
+    {
+      "key": "scripts-cap::tests/fixtures/lmf1/build_lmf1.py::_construction::-::high=high",
+      "class": "test-only",
+      "reason": "In _construction, counted supplies the explicitly labelled upper endpoint when constructing a synthetic count-range benchmark case; reviewed input high=high.",
+      "call_sha256": "96d2f1bce76ad7e0992ac427b5115dc8ede47805836195b9be58c4cf42f4e656"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_audit_failure_capture.py::test_the_switch_off_builds_no_writer_and_creates_no_directory.Planner::audit_failure_capture::max_bytes=1000",
+      "class": "test-only",
+      "reason": "In test_the_switch_off_builds_no_writer_and_creates_no_directory.Planner, AuditFailureCaptureSettings exercises capture metadata with a fixture-owned payload budget for both enabled and disabled states; reviewed input max_bytes=1000.",
+      "call_sha256": "e3e04873a201c3e0e1c1d90e096638edd6c0563cea729192e61f890873097470"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_audit_failure_capture.py::test_the_switch_off_builds_no_writer_and_creates_no_directory::-::max_bytes=1000",
+      "class": "test-only",
+      "reason": "In test_the_switch_off_builds_no_writer_and_creates_no_directory, AuditFailureCaptureSettings exercises capture metadata with a fixture-owned payload budget for both enabled and disabled states; reviewed input max_bytes=1000.",
+      "call_sha256": "76fec6b3eeb77fcccd4ffef90640b173e60468a94407949bf7f3ac4932280a44"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_batch_e1_units.py::parsed::-::max_bytes=4096",
+      "class": "test-only",
+      "reason": "In parsed, parse_variants sets the parser budget for synthetic variants, including the byte-count and UTF-8 rejection cases; reviewed input max_bytes=4096.",
+      "call_sha256": "e591c92560c130dcfd0671df10bcd1a458c969bbe7aab898495774e085360e38"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_batch_e1_units.py::test_a_sidecar_over_the_byte_bound_or_not_utf8_refuses::-::max_bytes=5",
+      "class": "test-only",
+      "reason": "In test_a_sidecar_over_the_byte_bound_or_not_utf8_refuses, parse_variants sets the parser budget for synthetic variants, including the byte-count and UTF-8 rejection cases; reviewed input max_bytes=5.",
+      "call_sha256": "5e2e0fd87ff77f0e8ae4e01f77c1267c5f2cdf99ad4f99e1a73bcfdc68e64a5c"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_batch_e1_units.py::test_a_sidecar_over_the_byte_bound_or_not_utf8_refuses::-::max_bytes=50",
+      "class": "test-only",
+      "reason": "In test_a_sidecar_over_the_byte_bound_or_not_utf8_refuses, parse_variants sets the parser budget for synthetic variants, including the byte-count and UTF-8 rejection cases; reviewed input max_bytes=50.",
+      "call_sha256": "f9430845137974a2afb9556ead4de33eaa5f3248ae5523ea46553a2047b8879d"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_ci_failure_invariants.py::test_sibling_decoders_refuse_before_any_recursive_parser::-::max_bytes=len(raw)",
+      "class": "test-only",
+      "reason": "In test_sibling_decoders_refuse_before_any_recursive_parser, decoder passes the measured length of the generated invalid wire payload to the parametrized decoder; reviewed input max_bytes=len(raw).",
+      "call_sha256": "e51d2167528c467303be168ca35479839212f0750b0ecf725620fe82e8bff82d"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_ci_failure_invariants.py::test_sibling_decoders_refuse_before_any_recursive_parser::-::max_bytes=len(raw)#2",
+      "class": "test-only",
+      "reason": "In test_sibling_decoders_refuse_before_any_recursive_parser, decoder passes the measured length of the generated invalid wire payload to the parametrized decoder; reviewed input max_bytes=len(raw).",
+      "call_sha256": "e51d2167528c467303be168ca35479839212f0750b0ecf725620fe82e8bff82d"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_correction_review_operator.py::test_operator_review_registers_only_current_exact_evidence::-::max_bytes=len(decision_bytes)",
+      "class": "test-only",
+      "reason": "In test_operator_review_registers_only_current_exact_evidence, parse_operator_review_decision exercises the review-decision codec with serialized synthetic decisions or invalid input; reviewed input max_bytes=len(decision_bytes).",
+      "call_sha256": "082c549644be5c59246476199773ad285b2079aa13090c3cc2015a6423773a54"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_correction_review_operator.py::test_operator_review_registers_only_current_exact_evidence::-::max_bytes=len(decision_bytes) - 1",
+      "class": "test-only",
+      "reason": "In test_operator_review_registers_only_current_exact_evidence, parse_operator_review_decision exercises the review-decision codec with serialized synthetic decisions or invalid input; reviewed input max_bytes=len(decision_bytes) - 1.",
+      "call_sha256": "45e22a2201438f029b2d8b8898713cbc8e613b54082817d38fbd2bd1e2552541"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_correction_review_operator.py::test_operator_review_registers_only_current_exact_evidence::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_operator_review_registers_only_current_exact_evidence, parse_operator_review_decision exercises the review-decision codec with serialized synthetic decisions or invalid input; reviewed input max_bytes=10000.",
+      "call_sha256": "6fda722a2f2650d875eb351e95ed64bb7d8fd4a5a8bd1ea4dad8f6478b8999d5"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_correction_review_operator.py::test_operator_review_registers_only_current_exact_evidence::-::max_bytes=10000#2",
+      "class": "test-only",
+      "reason": "In test_operator_review_registers_only_current_exact_evidence, parse_operator_review_decision exercises the review-decision codec with serialized synthetic decisions or invalid input; reviewed input max_bytes=10000.",
+      "call_sha256": "1209cf8a0726cb8fe7f4692772c8d96201b11022f9e9272be56fa4cb8a6f670d"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_count_removal_pairs.py::pair_request::payload::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In pair_request, create_support_preview sets a transport budget on the frozen preview produced by a labelled mask executor; reviewed input max_bytes=1000000.",
+      "call_sha256": "a87eb9ab4fb937c05741c8a199f813b9bfd3ee29658a5109426d7553331c60fc"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_count_removal_support.py::count_request::payload::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In count_request, create_support_preview sets a transport budget on the support preview assembled from test masks and explicit count evidence; reviewed input max_bytes=1000000.",
+      "call_sha256": "9a99c2556d28851d3f6a8db45a42ecf5a00db5b71906ab973af09498840534b6"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_count_removal_support.py::mixed_count_request::payload::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In mixed_count_request, create_support_preview sets a transport budget on the support preview assembled from test masks and explicit count evidence; reviewed input max_bytes=1000000.",
+      "call_sha256": "9a99c2556d28851d3f6a8db45a42ecf5a00db5b71906ab973af09498840534b6"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_deterministic_composite.py::test_pixel_bound_and_final_byte_bound_refuse::-::max_bytes=16",
+      "class": "test-only",
+      "reason": "In test_pixel_bound_and_final_byte_bound_refuse, _strategy forces the byte-cap refusal for synthetic source, candidate and support mask inputs; reviewed input max_bytes=16.",
+      "call_sha256": "8608b0b5733468d0c54f0030dc052af897ae36f491ec8ff74598cc14f561c7cf"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_embedding_gemma2_runtime.py::test_backend_text_roles_apply_one_prompt_through_the_real_forward::expected::max_length=128",
+      "class": "test-only",
+      "reason": "In test_backend_text_roles_apply_one_prompt_through_the_real_forward, CharProcessor() sets a tokenizer truncation argument in the Gemma embedding fixture; reviewed input max_length=128.",
+      "call_sha256": "3f64bc77b95dd6bf0f2f67c08b80b0b5b322a4d88c3b4bd6621b2b019eff7879"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_entailment_check.py::test_property_a_higher_floor_never_accepts_more::-::low=st.floats(min_value=0.0, max_value=1.0)",
+      "class": "test-only",
+      "reason": "In test_property_a_higher_floor_never_accepts_more, given generates numeric Hypothesis inputs for the monotonic threshold property over scripted scores; reviewed input low=st.floats(min_value=0.0, max_value=1.0).",
+      "call_sha256": "6ee1811073464a83e294db59ffcc9f7bde2f33702dc5311e4f6c3d8763023be7"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_entailment_check.py::test_property_a_higher_floor_never_accepts_more::-::high=st.floats(min_value=0.0, max_value=1.0)",
+      "class": "test-only",
+      "reason": "In test_property_a_higher_floor_never_accepts_more, given generates numeric Hypothesis inputs for the monotonic threshold property over scripted scores; reviewed input high=st.floats(min_value=0.0, max_value=1.0).",
+      "call_sha256": "6ee1811073464a83e294db59ffcc9f7bde2f33702dc5311e4f6c3d8763023be7"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_flux2_editor.py::test_prompt_limit_boundary_matches_the_pinned_flux_tokenizer::truncated::max_length=FAKE_PROMPT_BUDGET",
+      "class": "test-only",
+      "reason": "In test_prompt_limit_boundary_matches_the_pinned_flux_tokenizer, tokenizer supplies the fake prompt-token budget of the offline tokenizer fixture; reviewed input max_length=FAKE_PROMPT_BUDGET.",
+      "call_sha256": "38b1fe99d8cbedec7fedfb042fc7778dc24b25dc8db7bea43e6d22984a33c4d2"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_flux2_generation.py::test_generation_exact_arguments_count_seed_precision_and_output::-::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_generation_exact_arguments_count_seed_precision_and_output, result.validate_for sets a fixture-image validation budget for generated result and identity assertions; reviewed input max_bytes=1000000.",
+      "call_sha256": "45ea5907320f01d9123880c66e21f0d37985370ae3df83489c72970150853120"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_flux2_generation.py::test_float32_precision_policy_reaches_verified_pipeline::-::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_float32_precision_policy_reaches_verified_pipeline, result.validate_for sets a fixture-image validation budget for generated result and identity assertions; reviewed input max_bytes=1000000.",
+      "call_sha256": "510b3a0117b11179bc80116266b22ce4f9d928bda8503869234884168dd8505e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_flux2_generation.py::test_flux_output_format_and_encoder_policy::-::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_flux_output_format_and_encoder_policy, result.validate_for sets a fixture-image validation budget for generated result and identity assertions; reviewed input max_bytes=1000000.",
+      "call_sha256": "45ea5907320f01d9123880c66e21f0d37985370ae3df83489c72970150853120"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_flux2_reference_smoke.py::test_probe_accepts_bounded_project_local_rgb_png::entry::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_probe_accepts_bounded_project_local_rgb_png, _input_image sets or varies the reader limit for generated reference-image fixtures; reviewed input max_bytes=10000.",
+      "call_sha256": "58bcf99019178c36794b68669ca4fb6c3dd319ce9d8892b9aa952b5699929985"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_flux2_reference_smoke.py::test_probe_rejects_invalid_or_overbudget_image::-::max_bytes=max_bytes",
+      "class": "test-only",
+      "reason": "In test_probe_rejects_invalid_or_overbudget_image, _input_image sets or varies the reader limit for generated reference-image fixtures; reviewed input max_bytes=max_bytes.",
+      "call_sha256": "0db64cdf864398f57735a1bb6590f307c755a3c6e3cad55fba6c8ba9e61bfbad"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_flux2_reference_smoke.py::test_probe_rejects_input_outside_runs::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_probe_rejects_input_outside_runs, _input_image sets or varies the reader limit for generated reference-image fixtures; reviewed input max_bytes=10000.",
+      "call_sha256": "58bcf99019178c36794b68669ca4fb6c3dd319ce9d8892b9aa952b5699929985"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_flux2_reference_smoke.py::test_probe_child_rechecks_hash_and_geometry::entry::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_probe_child_rechecks_hash_and_geometry, _input_image sets or varies the reader limit for generated reference-image fixtures; reviewed input max_bytes=10000.",
+      "call_sha256": "58bcf99019178c36794b68669ca4fb6c3dd319ce9d8892b9aa952b5699929985"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_flux2_reference_smoke.py::_child_launch::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In _child_launch, _input_image sets or varies the reader limit for generated reference-image fixtures; reviewed input max_bytes=10000.",
+      "call_sha256": "3d74a6cdbb2135e483f3d589ac1414eaa893fcc7aaee6fe3b8db084a28c4b1b0"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_flux_prompt_tokens.py::test_the_real_tokenizer_count_matches_the_pinned_encoder_call.kept_by_encoder_call::inputs::max_length=FIXTURE_PROMPT_LIMIT",
+      "class": "test-only",
+      "reason": "In test_the_real_tokenizer_count_matches_the_pinned_encoder_call.kept_by_encoder_call, encoder_tokenizer makes the test encoder call use the fixture cutoff for a tokenization parity check; reviewed input max_length=FIXTURE_PROMPT_LIMIT.",
+      "call_sha256": "c636f8629661624a7330d999ab167e5290387cb8105307e604cb39b568cb1d75"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_generation_count_reseed.py::test_a_planned_round_is_inside_the_range_and_disjoint::-::low=st.integers(0, 50)",
+      "class": "test-only",
+      "reason": "In test_a_planned_round_is_inside_the_range_and_disjoint, given generates the lower value of a numeric Hypothesis input to the reseed property; reviewed input low=st.integers(0, 50).",
+      "call_sha256": "964c68dbddd2f689c909cda13f7b08930b70371b5cbf6a59d5b8d8ef09fb7c64"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_generation_route_split.py::test_merged_response_refuses_a_seed_gap_and_an_empty_call_list::body::max_bytes=100000",
+      "class": "test-only",
+      "reason": "In test_merged_response_refuses_a_seed_gap_and_an_empty_call_list, generation_calls_response sizes serialization of synthetic generation-call records for order and absence checks; reviewed input max_bytes=100000.",
+      "call_sha256": "00dd2d3d53fc3e45b97158379792e87079e8c070fb0f607d9733a56f6abbb1bf"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_generation_route_split.py::test_merged_response_refuses_a_seed_gap_and_an_empty_call_list::-::max_bytes=100000",
+      "class": "test-only",
+      "reason": "In test_merged_response_refuses_a_seed_gap_and_an_empty_call_list, generation_calls_response sizes serialization of synthetic generation-call records for order and absence checks; reviewed input max_bytes=100000.",
+      "call_sha256": "cc36deac60031fafcd8c006d670812a0fc08a0da937df029ad7fd13d3322fffe"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_generation_route_split.py::test_merged_response_refuses_a_seed_gap_and_an_empty_call_list::-::max_bytes=100000#2",
+      "class": "test-only",
+      "reason": "In test_merged_response_refuses_a_seed_gap_and_an_empty_call_list, generation_calls_response sizes serialization of synthetic generation-call records for order and absence checks; reviewed input max_bytes=100000.",
+      "call_sha256": "a3635a493ecbc97898d0dd9378b5235b52b5f19b5f3360a66b9d76ae5c3735dc"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_image_generation.py::test_worker_envelope_binding_and_output_geometry::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_worker_envelope_binding_and_output_geometry, decode_image bounds synthetic PNG decode or result validation for request binding and image geometry tests; reviewed input max_bytes=10000.",
+      "call_sha256": "700e9d53db7a3bc708f76937b9237365781cf965e24da3c32628c0e0dd695d63"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_image_generation.py::test_worker_envelope_binding_and_output_geometry::-::max_bytes=10000#2",
+      "class": "test-only",
+      "reason": "In test_worker_envelope_binding_and_output_geometry, result.validate_for bounds synthetic PNG decode or result validation for request binding and image geometry tests; reviewed input max_bytes=10000.",
+      "call_sha256": "6f535abd4078bc1010fbfdba2555ce28614d3b1a2b8de1af01fcf81af11b0309"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_image_generation.py::test_worker_envelope_binding_and_output_geometry::-::max_bytes=10000#3",
+      "class": "test-only",
+      "reason": "In test_worker_envelope_binding_and_output_geometry, changed.validate_for bounds synthetic PNG decode or result validation for request binding and image geometry tests; reviewed input max_bytes=10000.",
+      "call_sha256": "d77e60e21c01f803932d7565ca3332997ef3cf2a6bf03c3e3068901032bda6ce"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_image_generation.py::test_client_enhanced_round_trip_and_quality_separation.TransportBoundaryDouble.generate::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_client_enhanced_round_trip_and_quality_separation.TransportBoundaryDouble.generate, generated(request, config.identity).response bounds synthetic PNG decode or result validation for request binding and image geometry tests; reviewed input max_bytes=10000.",
+      "call_sha256": "ae6071473b5e1b008dd856f387face71c31b119e55f24e70a542f827cf66bf0e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_image_generation.py::test_encoder_real_pillow_contract::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_encoder_real_pillow_contract, decode_image bounds synthetic PNG decode or result validation for request binding and image geometry tests; reviewed input max_bytes=10000.",
+      "call_sha256": "855f816555949c793dcbd5f23d980276e303c440a59cd3f386b08776ddf920cc"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_image_generation_fix_round.py::test_managed_client_rejects_each_mismatched_receipt.TransportBoundaryDouble.generate::response::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_managed_client_rejects_each_mismatched_receipt.TransportBoundaryDouble.generate, generated(request, config.identity).response sets the wire-budget argument in labelled fixture generation responses for route and identity tests; reviewed input max_bytes=10000.",
+      "call_sha256": "ae6071473b5e1b008dd856f387face71c31b119e55f24e70a542f827cf66bf0e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_image_generation_fix_round.py::test_qualified_requests_keep_heartbeat_and_cache_loaded_source_identity.TransportBoundaryDouble.generate::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_qualified_requests_keep_heartbeat_and_cache_loaded_source_identity.TransportBoundaryDouble.generate, generated(request, config.identity).response sets the wire-budget argument in labelled fixture generation responses for route and identity tests; reviewed input max_bytes=10000.",
+      "call_sha256": "ae6071473b5e1b008dd856f387face71c31b119e55f24e70a542f827cf66bf0e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_image_generation_fix_round.py::test_client_concurrency_override_changes_admission.TransportBoundaryDouble.generate::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_client_concurrency_override_changes_admission.TransportBoundaryDouble.generate, generated(request, config.identity).response sets the wire-budget argument in labelled fixture generation responses for route and identity tests; reviewed input max_bytes=10000.",
+      "call_sha256": "ae6071473b5e1b008dd856f387face71c31b119e55f24e70a542f827cf66bf0e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_image_generation_fix_round.py::test_client_candidate_limit_override_changes_decoding.TransportBoundaryDouble.generate::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_client_candidate_limit_override_changes_decoding.TransportBoundaryDouble.generate, generated(request, bound_config.identity).response sets the wire-budget argument in labelled fixture generation responses for route and identity tests; reviewed input max_bytes=10000.",
+      "call_sha256": "d1132ea3128b04f189848ce00b144bf55dba2f40e5c2a99a446ae2ef12855a09"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_image_generation_fix_round.py::test_qualified_evidence_read_uses_client_total_deadline.TransportBoundaryDouble.generate::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_qualified_evidence_read_uses_client_total_deadline.TransportBoundaryDouble.generate, generated(request, config.identity).response sets the wire-budget argument in labelled fixture generation responses for route and identity tests; reviewed input max_bytes=10000.",
+      "call_sha256": "ae6071473b5e1b008dd856f387face71c31b119e55f24e70a542f827cf66bf0e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_image_generation_fix_round.py::test_client_deadline_checked_after_bounded_output_validation.TransportBoundaryDouble.generate::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_client_deadline_checked_after_bounded_output_validation.TransportBoundaryDouble.generate, generated(request, config.identity).response sets the wire-budget argument in labelled fixture generation responses for route and identity tests; reviewed input max_bytes=10000.",
+      "call_sha256": "ae6071473b5e1b008dd856f387face71c31b119e55f24e70a542f827cf66bf0e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_image_generation_fix_round.py::test_cached_client_binding_owns_configuration_and_metadata_copies.TransportBoundaryDouble.generate::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_cached_client_binding_owns_configuration_and_metadata_copies.TransportBoundaryDouble.generate, generated(request, expected_identity).response sets the wire-budget argument in labelled fixture generation responses for route and identity tests; reviewed input max_bytes=10000.",
+      "call_sha256": "29cffe60b6700771ef1a933bd384e169bbb5b72508008a701101dbf2965e9cfb"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_json_depth.py::invoke_family::-::max_bytes=100000",
+      "class": "test-only",
+      "reason": "In invoke_family, module.load_strict_json provides parser byte limits for synthetic malformed, deep or oversized JSON payloads; reviewed input max_bytes=100000.",
+      "call_sha256": "4437177744f81b96e6958621a337674d9326a38d1bf99244b1b1941576d584ba"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_json_depth.py::invoke_family::-::max_bytes=100000#2",
+      "class": "test-only",
+      "reason": "In invoke_family, module.strict_placement_json provides parser byte limits for synthetic malformed, deep or oversized JSON payloads; reviewed input max_bytes=100000.",
+      "call_sha256": "8197dc62a310f1bb317d0642e86ee08b961e931a7f06555092e42291c56618ba"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_json_depth.py::test_size_and_identity_checks_precede_depth::-::max_bytes=1",
+      "class": "test-only",
+      "reason": "In test_size_and_identity_checks_precede_depth, load_strict_json provides parser byte limits for synthetic malformed, deep or oversized JSON payloads; reviewed input max_bytes=1.",
+      "call_sha256": "d6867b65b5a6ef861240a056d5032acee68187094df311312918d333fa56a16f"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_json_depth.py::test_size_and_identity_checks_precede_depth::-::max_bytes=1000",
+      "class": "test-only",
+      "reason": "In test_size_and_identity_checks_precede_depth, _read_model provides parser byte limits for synthetic malformed, deep or oversized JSON payloads; reviewed input max_bytes=1000.",
+      "call_sha256": "51e1faaeeea667f5911d265af146bfb05349d836ec337fac75c0c14ab050bcc8"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_knowledge_auto_bundle_inputs.py::test_read_blob_returns_verified_bytes_within_the_bound::-::max_bytes=len(data)",
+      "class": "test-only",
+      "reason": "In test_read_blob_returns_verified_bytes_within_the_bound, store.read_blob probes blob reads against test-owned artifacts, size boundaries and tampered bytes; reviewed input max_bytes=len(data).",
+      "call_sha256": "755d5b965a48ead6b4910daeeaeeee85981ea5c14f91cd8fb7dfb952e920719f"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_knowledge_auto_bundle_inputs.py::test_read_blob_returns_verified_bytes_within_the_bound::-::max_bytes=len(data) - 1",
+      "class": "test-only",
+      "reason": "In test_read_blob_returns_verified_bytes_within_the_bound, store.read_blob probes blob reads against test-owned artifacts, size boundaries and tampered bytes; reviewed input max_bytes=len(data) - 1.",
+      "call_sha256": "6a98d42240b4eeea8e3831d7581cbd097c1d58aad68a942984f08cbabd536b38"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_knowledge_auto_bundle_inputs.py::test_read_blob_returns_verified_bytes_within_the_bound::-::max_bytes=len(data)#2",
+      "class": "test-only",
+      "reason": "In test_read_blob_returns_verified_bytes_within_the_bound, store.read_blob probes blob reads against test-owned artifacts, size boundaries and tampered bytes; reviewed input max_bytes=len(data).",
+      "call_sha256": "efea7bf5b8cb3f4d499dc11e389c7cb7cffea5a0ed601b44d6a20c8a647994ea"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_knowledge_auto_bundle_inputs.py::test_read_blob_accepts_only_a_lowercase_sha256::-::max_bytes=len(data)",
+      "class": "test-only",
+      "reason": "In test_read_blob_accepts_only_a_lowercase_sha256, store.read_blob probes blob reads against test-owned artifacts, size boundaries and tampered bytes; reviewed input max_bytes=len(data).",
+      "call_sha256": "514073df2ff5232c94f73f720a39a537433d0b5cc0ee515666d4aa02786dbf13"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_knowledge_auto_bundle_inputs.py::test_read_blob_requires_a_positive_integer_bound::-::max_bytes=bound",
+      "class": "test-only",
+      "reason": "In test_read_blob_requires_a_positive_integer_bound, store.read_blob probes blob reads against test-owned artifacts, size boundaries and tampered bytes; reviewed input max_bytes=bound.",
+      "call_sha256": "d2a61ec0288f1e16800abd029d7660c438cf9c74a5afc68685939758bacbc3fb"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_knowledge_auto_bundle_inputs.py::test_read_blob_refuses_changed_content_without_poisoning_the_store::-::max_bytes=len(data)",
+      "class": "test-only",
+      "reason": "In test_read_blob_refuses_changed_content_without_poisoning_the_store, store.read_blob probes blob reads against test-owned artifacts, size boundaries and tampered bytes; reviewed input max_bytes=len(data).",
+      "call_sha256": "755d5b965a48ead6b4910daeeaeeee85981ea5c14f91cd8fb7dfb952e920719f"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_knowledge_auto_bundle_inputs.py::test_read_blob_refuses_changed_content_without_poisoning_the_store::-::max_bytes=len(data)#2",
+      "class": "test-only",
+      "reason": "In test_read_blob_refuses_changed_content_without_poisoning_the_store, store.read_blob probes blob reads against test-owned artifacts, size boundaries and tampered bytes; reviewed input max_bytes=len(data).",
+      "call_sha256": "755d5b965a48ead6b4910daeeaeeee85981ea5c14f91cd8fb7dfb952e920719f"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_knowledge_auto_bundle_inputs.py::test_read_blob_refuses_a_link_in_place_of_the_blob::-::max_bytes=len(data)",
+      "class": "test-only",
+      "reason": "In test_read_blob_refuses_a_link_in_place_of_the_blob, store.read_blob probes blob reads against test-owned artifacts, size boundaries and tampered bytes; reviewed input max_bytes=len(data).",
+      "call_sha256": "755d5b965a48ead6b4910daeeaeeee85981ea5c14f91cd8fb7dfb952e920719f"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_knowledge_curator_import.py::test_folder_import_builds_the_full_linked_draft_set::stored::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_folder_import_builds_the_full_linked_draft_set, store.read_blob reads a synthetic imported asset through the bounded blob reader for the storage assertion; reviewed input max_bytes=65536.",
+      "call_sha256": "4394cf5fa9a4f0261fa0b1c16a10fa90e4c4682299591d05c668e7fdd8c5744e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_knowledge_index.py::test_runtime_artifact_guard_rejects_windows_junction_metadata::-::max_bytes=32",
+      "class": "test-only",
+      "reason": "In test_runtime_artifact_guard_rejects_windows_junction_metadata, knowledge_production._read_bounded_bytes passes a fixture byte limit to the index reader that the test is exercising; reviewed input max_bytes=32.",
+      "call_sha256": "2957ad2f859bb5bf2cebba98f8ce99ef8ac28541a7f62a97973d2f56f8bf79d4"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_knowledge_infor_import.py::test_byte_and_description_bounds_are_profile_values::-::max_bytes=len(data)",
+      "class": "test-only",
+      "reason": "In test_byte_and_description_bounds_are_profile_values, _parse checks exact-size acceptance and one-byte-under refusal of an explicit infor record; reviewed input max_bytes=len(data).",
+      "call_sha256": "bf3fa713efc788c927f4b931794699256b76880d023bc30f5a506743aa0c6c2a"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_knowledge_infor_import.py::test_byte_and_description_bounds_are_profile_values::-::max_bytes=len(data) - 1",
+      "class": "test-only",
+      "reason": "In test_byte_and_description_bounds_are_profile_values, _refused checks exact-size acceptance and one-byte-under refusal of an explicit infor record; reviewed input max_bytes=len(data) - 1.",
+      "call_sha256": "a6829f54819f74fe665960eb677985895df87d41ab3a9e39660a020d3406dcfc"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_missing_object_placement.py::_frozen_support_request::payload::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In _frozen_support_request, create_support_preview sets the wire limit of the labelled fixture preview in a missing-object scenario; reviewed input max_bytes=1000000.",
+      "call_sha256": "4ee401a3c2d6a214b9301fda23fb6a8370e86220faefcdc71d9e5307a0892443"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_planner_failure_capture.py::test_one_record_per_digest_with_identity_and_classification::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_one_record_per_digest_with_identity_and_classification, capture.save sets the storage bound for synthetic failure records and observes write, refusal or rollback; reviewed input max_bytes=10000.",
+      "call_sha256": "6ee3d0b43785e5b59d27588cfcd82374b94a55f912054a4186eb1de277372029"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_planner_failure_capture.py::test_an_existing_record_is_never_overwritten::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_an_existing_record_is_never_overwritten, capture.save sets the storage bound for synthetic failure records and observes write, refusal or rollback; reviewed input max_bytes=10000.",
+      "call_sha256": "6ee3d0b43785e5b59d27588cfcd82374b94a55f912054a4186eb1de277372029"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_planner_failure_capture.py::test_an_existing_record_is_never_overwritten::-::max_bytes=10000#2",
+      "class": "test-only",
+      "reason": "In test_an_existing_record_is_never_overwritten, capture.save sets the storage bound for synthetic failure records and observes write, refusal or rollback; reviewed input max_bytes=10000.",
+      "call_sha256": "83a3522234b54bbd051c889b3f1a9c4680bfaba8e43d5f4e8776b7fc40ab04c7"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_planner_failure_capture.py::test_an_oversized_or_mislabelled_reply_writes_nothing::-::max_bytes=record_size - 1",
+      "class": "test-only",
+      "reason": "In test_an_oversized_or_mislabelled_reply_writes_nothing, capture.save sets the storage bound for synthetic failure records and observes write, refusal or rollback; reviewed input max_bytes=record_size - 1.",
+      "call_sha256": "70356ab87f688b186e8ed494df8386f22c9a0746f53ce75c77731c33060f09cd"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_planner_failure_capture.py::test_an_oversized_or_mislabelled_reply_writes_nothing::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_an_oversized_or_mislabelled_reply_writes_nothing, capture.save sets the storage bound for synthetic failure records and observes write, refusal or rollback; reviewed input max_bytes=10000.",
+      "call_sha256": "e69a5c9f287ce5ceacd69ae94866468030406a87ddf1066d6f693fa411d761f2"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_planner_failure_capture.py::test_an_oversized_or_mislabelled_reply_writes_nothing::-::max_bytes=10000#2",
+      "class": "test-only",
+      "reason": "In test_an_oversized_or_mislabelled_reply_writes_nothing, capture.save sets the storage bound for synthetic failure records and observes write, refusal or rollback; reviewed input max_bytes=10000.",
+      "call_sha256": "4ca87482a8609dd4d43f3c7124bb1900a420adb667e0638ffaa4583051fc6351"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_planner_failure_capture.py::test_an_oversized_or_mislabelled_reply_writes_nothing::-::max_bytes=record_size",
+      "class": "test-only",
+      "reason": "In test_an_oversized_or_mislabelled_reply_writes_nothing, capture.save sets the storage bound for synthetic failure records and observes write, refusal or rollback; reviewed input max_bytes=record_size.",
+      "call_sha256": "35e508989c2cd004bf9fcf893f07f362660f4aa9ef67d87f6d4aacee9a17e90e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_planner_failure_capture.py::test_the_bound_is_on_the_saved_record_not_the_reply_text::-::max_bytes=300",
+      "class": "test-only",
+      "reason": "In test_the_bound_is_on_the_saved_record_not_the_reply_text, capture.save sets the storage bound for synthetic failure records and observes write, refusal or rollback; reviewed input max_bytes=300.",
+      "call_sha256": "ee6b557fee1df8eda06c9e7c61f7c0811d23dc073572a30e23f2455deb42b3b3"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_planner_failure_capture.py::test_the_bound_is_on_the_saved_record_not_the_reply_text::-::max_bytes=record_size",
+      "class": "test-only",
+      "reason": "In test_the_bound_is_on_the_saved_record_not_the_reply_text, capture.save sets the storage bound for synthetic failure records and observes write, refusal or rollback; reviewed input max_bytes=record_size.",
+      "call_sha256": "724fe231607fff92f81f02fc76910385b3295731f372eda10f20d25c1f1ca27f"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_planner_failure_capture.py::test_a_write_error_is_a_label_and_never_an_exception::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_a_write_error_is_a_label_and_never_an_exception, _capture(tmp_path).save sets the storage bound for synthetic failure records and observes write, refusal or rollback; reviewed input max_bytes=10000.",
+      "call_sha256": "2d329edfc0996b855d41f26944469363d0da0af438ca9197a49252efdcf29ce7"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_planner_failure_capture.py::test_a_directory_that_resolves_outside_the_project_is_refused::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_a_directory_that_resolves_outside_the_project_is_refused, capture.save sets the storage bound for synthetic failure records and observes write, refusal or rollback; reviewed input max_bytes=10000.",
+      "call_sha256": "6ee3d0b43785e5b59d27588cfcd82374b94a55f912054a4186eb1de277372029"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_planner_failure_capture.py::test_the_record_holds_no_credential_header_or_request::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_the_record_holds_no_credential_header_or_request, _capture(tmp_path).save sets the storage bound for synthetic failure records and observes write, refusal or rollback; reviewed input max_bytes=10000.",
+      "call_sha256": "2d329edfc0996b855d41f26944469363d0da0af438ca9197a49252efdcf29ce7"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_planner_failure_capture.py::_write_record::-::max_bytes=100000",
+      "class": "test-only",
+      "reason": "In _write_record, _capture(tmp_path).save sets the storage bound for synthetic failure records and observes write, refusal or rollback; reviewed input max_bytes=100000.",
+      "call_sha256": "ba4be38ad1e21e27a1884b1badd50744581d9f44ca2cdd008a06a4ee2f4b5062"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_plural_bytes_parse_through_operator_and_wp8::parsed::max_bytes=len(payload)",
+      "class": "test-only",
+      "reason": "In test_plural_bytes_parse_through_operator_and_wp8, parse_operator_review_decision sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=len(payload).",
+      "call_sha256": "0418fc2f8fcf1f0b7a6551d5143543b138a4125c02bef75a16e279dbe04f341e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_plural_bytes_parse_through_operator_and_wp8::-::max_bytes=len(payload)",
+      "class": "test-only",
+      "reason": "In test_plural_bytes_parse_through_operator_and_wp8, parse_plan_decision sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=len(payload).",
+      "call_sha256": "eb0f4690aab02288e82526714a5e85c5b4b23fc8a0b05215574359797663dc83"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_plural_bytes_register_and_resolve_exact_frozen_all_set::parsed::max_bytes=len(payload)",
+      "class": "test-only",
+      "reason": "In test_plural_bytes_register_and_resolve_exact_frozen_all_set, parse_operator_review_decision sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=len(payload).",
+      "call_sha256": "0418fc2f8fcf1f0b7a6551d5143543b138a4125c02bef75a16e279dbe04f341e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_plural_bytes_register_and_resolve_exact_frozen_all_set::-::max_bytes=len(payload)",
+      "class": "test-only",
+      "reason": "In test_plural_bytes_register_and_resolve_exact_frozen_all_set, parse_plan_decision sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=len(payload).",
+      "call_sha256": "eb0f4690aab02288e82526714a5e85c5b4b23fc8a0b05215574359797663dc83"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_plural_bytes_mismatched_frozen_set_never_authorizes::parsed::max_bytes=len(payload)",
+      "class": "test-only",
+      "reason": "In test_plural_bytes_mismatched_frozen_set_never_authorizes, parse_plan_decision sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=len(payload).",
+      "call_sha256": "eb0f4690aab02288e82526714a5e85c5b4b23fc8a0b05215574359797663dc83"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_plural_bytes_malformed_decisions_refuse_with_existing_error_mapping::-::max_bytes=len(payload)",
+      "class": "test-only",
+      "reason": "In test_plural_bytes_malformed_decisions_refuse_with_existing_error_mapping, parse_operator_review_decision sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=len(payload).",
+      "call_sha256": "0418fc2f8fcf1f0b7a6551d5143543b138a4125c02bef75a16e279dbe04f341e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_plural_bytes_malformed_decisions_refuse_with_existing_error_mapping::-::max_bytes=len(payload)#2",
+      "class": "test-only",
+      "reason": "In test_plural_bytes_malformed_decisions_refuse_with_existing_error_mapping, parse_plan_decision sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=len(payload).",
+      "call_sha256": "eb0f4690aab02288e82526714a5e85c5b4b23fc8a0b05215574359797663dc83"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_all_versions_keep_strict_scalar_refusals::-::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_all_versions_keep_strict_scalar_refusals, parse_operator_review_decision sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=65536.",
+      "call_sha256": "4fdb03a0c4ce31729bf38cf32f0c8c4dc6b666e288ee6203bf67106eff86dd74"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_legacy_bytes_keep_lax_datetime_and_strict_seed_semantics::parsed::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_legacy_bytes_keep_lax_datetime_and_strict_seed_semantics, parse_operator_review_decision sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=65536.",
+      "call_sha256": "4fdb03a0c4ce31729bf38cf32f0c8c4dc6b666e288ee6203bf67106eff86dd74"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_reference_locator_fields_keep_their_existing_strictness::parsed::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_reference_locator_fields_keep_their_existing_strictness, parse_operator_review_decision sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=65536.",
+      "call_sha256": "4fdb03a0c4ce31729bf38cf32f0c8c4dc6b666e288ee6203bf67106eff86dd74"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_reference_locator_fields_keep_their_existing_strictness::-::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_reference_locator_fields_keep_their_existing_strictness, parse_operator_review_decision sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=65536.",
+      "call_sha256": "a487096f6bf327b5573ad0ff3c0c2068d584b9a071a3b23bd2d53ecef460254f"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_legacy_versions_still_refuse_plural_fields::-::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_legacy_versions_still_refuse_plural_fields, parse_operator_review_decision sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=65536.",
+      "call_sha256": "4fdb03a0c4ce31729bf38cf32f0c8c4dc6b666e288ee6203bf67106eff86dd74"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_decision_bytes_bounds_and_json_failures_remain_closed::-::max_bytes=len(payload)",
+      "class": "test-only",
+      "reason": "In test_decision_bytes_bounds_and_json_failures_remain_closed, parse_operator_review_decision sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=len(payload).",
+      "call_sha256": "69adb2ac53fce1e30f86797a24bdaab084366d66176d4341aa51df2afa3d2365"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_decision_bytes_bounds_and_json_failures_remain_closed::-::max_bytes=len(payload) - 1",
+      "class": "test-only",
+      "reason": "In test_decision_bytes_bounds_and_json_failures_remain_closed, parse_operator_review_decision sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=len(payload) - 1.",
+      "call_sha256": "b9c0b90a825bcbd0189f9445259944e8954612c8fee801f6ae1f42813771f015"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_decision_bytes_bounds_and_json_failures_remain_closed::-::max_bytes=invalid_limit",
+      "class": "test-only",
+      "reason": "In test_decision_bytes_bounds_and_json_failures_remain_closed, parse_operator_review_decision sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=invalid_limit.",
+      "call_sha256": "6eefce4085683496aa26de61cbd3e4a60661efc9fc1948efac22c4d79d6604a6"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_generated_plural_json_arrays_preserve_complete_ordered_ids::parsed::max_bytes=len(payload)",
+      "class": "test-only",
+      "reason": "In test_generated_plural_json_arrays_preserve_complete_ordered_ids, parse_operator_review_decision sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=len(payload).",
+      "call_sha256": "0418fc2f8fcf1f0b7a6551d5143543b138a4125c02bef75a16e279dbe04f341e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_generated_plural_candidate_scalars_never_coerce::-::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_generated_plural_candidate_scalars_never_coerce, parse_operator_review_decision sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=65536.",
+      "call_sha256": "4fdb03a0c4ce31729bf38cf32f0c8c4dc6b666e288ee6203bf67106eff86dd74"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_every_decision_field_preserves_its_existing_python_strictness::-::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_every_decision_field_preserves_its_existing_python_strictness, parse_operator_review_decision sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=65536.",
+      "call_sha256": "4fdb03a0c4ce31729bf38cf32f0c8c4dc6b666e288ee6203bf67106eff86dd74"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_every_decision_field_preserves_its_existing_python_strictness::-::max_bytes=65536#2",
+      "class": "test-only",
+      "reason": "In test_every_decision_field_preserves_its_existing_python_strictness, parse_operator_review_decision sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=65536.",
+      "call_sha256": "4fdb03a0c4ce31729bf38cf32f0c8c4dc6b666e288ee6203bf67106eff86dd74"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_deeply_nested_decision_and_stored_json_refuse_instead_of_crashing::-::max_bytes=len(document)",
+      "class": "test-only",
+      "reason": "In test_deeply_nested_decision_and_stored_json_refuse_instead_of_crashing, parse_operator_review_decision sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=len(document).",
+      "call_sha256": "b02af288a00ab7a1cf4a7522797e8426487a0ddfd7d9d56a64777f2fc201876e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_deeply_nested_decision_and_stored_json_refuse_instead_of_crashing::-::max_bytes=len(document)#2",
+      "class": "test-only",
+      "reason": "In test_deeply_nested_decision_and_stored_json_refuse_instead_of_crashing, parse_plan_decision sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=len(document).",
+      "call_sha256": "676ccf14232b8dcc4eee86ea3a79d105220a2784002dddf7a9c3664a996ba2e7"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_plural_decision_codec.py::test_sibling_stored_byte_decoders_refuse_deep_nesting_with_their_error_class::-::max_bytes=len(raw)",
+      "class": "test-only",
+      "reason": "In test_sibling_stored_byte_decoders_refuse_deep_nesting_with_their_error_class, decode_proposal sets the byte envelope of generated decision or proposal payloads in codec tests; reviewed input max_bytes=len(raw).",
+      "call_sha256": "052f027dbfd1ac17b2753d07a9c9a2fbfcdf3173a6d24ccc58c39c7f23c155d4"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_prompt_enhancement_modes.py::make_client.GeneratorTransportDouble.generate::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In make_client.GeneratorTransportDouble.generate, generated(request, config.identity).response sizes the generated image reply from the labelled enhancement test double; reviewed input max_bytes=10000.",
+      "call_sha256": "ae6071473b5e1b008dd856f387face71c31b119e55f24e70a542f827cf66bf0e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_qwen21_artifacts.py::test_small_tensor_reader_returns_bounded_payloads::-::max_bytes=4",
+      "class": "test-only",
+      "reason": "In test_small_tensor_reader_returns_bounded_payloads, read_safetensors_small_tensors bounds reads from synthetic safetensors files in small-tensor parser tests; reviewed input max_bytes=4.",
+      "call_sha256": "8dab0739dea50d6c1e350dba4f9cf438a314d1afe28ee21152b411ba3118bb7f"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_qwen21_artifacts.py::test_small_tensor_reader_returns_bounded_payloads::-::max_bytes=3",
+      "class": "test-only",
+      "reason": "In test_small_tensor_reader_returns_bounded_payloads, read_safetensors_small_tensors bounds reads from synthetic safetensors files in small-tensor parser tests; reviewed input max_bytes=3.",
+      "call_sha256": "da3789ca51035beb3937b12bc80528d79eb40bbebe47ac47a82bcbc3b24389d2"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_qwen21_artifacts.py::test_small_tensor_reader_returns_bounded_payloads::-::max_bytes=4#2",
+      "class": "test-only",
+      "reason": "In test_small_tensor_reader_returns_bounded_payloads, read_safetensors_small_tensors bounds reads from synthetic safetensors files in small-tensor parser tests; reviewed input max_bytes=4.",
+      "call_sha256": "b75d2624379f17a08e41ef6b1042dba7acf6d592a4ed0367e8382c6a5224e75c"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_qwen21_artifacts.py::test_small_tensor_reader_returns_bounded_payloads::-::max_bytes=0",
+      "class": "test-only",
+      "reason": "In test_small_tensor_reader_returns_bounded_payloads, read_safetensors_small_tensors bounds reads from synthetic safetensors files in small-tensor parser tests; reviewed input max_bytes=0.",
+      "call_sha256": "32632be1f04e3d0c6faffd87ac8529795d1dbf6c0bdd350229284df7f0f883dc"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_qwen21_artifacts.py::test_small_tensor_reader_returns_bounded_payloads::-::max_bytes=4#3",
+      "class": "test-only",
+      "reason": "In test_small_tensor_reader_returns_bounded_payloads, read_safetensors_small_tensors bounds reads from synthetic safetensors files in small-tensor parser tests; reviewed input max_bytes=4.",
+      "call_sha256": "da0d2a1a85ffeca8759e98a77ffeb9e25946349e6cf2baa31533fe102ea68219"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_r3_semantic_attestation.py::test_r3_packet_versions_keep_their_meaning::parsed::max_bytes=4096",
+      "class": "test-only",
+      "reason": "In test_r3_packet_versions_keep_their_meaning, parse_reviewed_fork_packet sets the parser byte budget on constructed fork-packet or attestation evidence; reviewed input max_bytes=4096.",
+      "call_sha256": "c686b6feb2e6fcb7dc7834b10565a9e66e4216c516bc6460f28f11f5945a7dcd"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_r3_semantic_attestation.py::test_r3_parser_bounds_refuse_instead_of_truncating::-::max_bytes=10 * ATTESTATION_MAX_BYTES",
+      "class": "test-only",
+      "reason": "In test_r3_parser_bounds_refuse_instead_of_truncating, parse_final_count_attestation sets the parser byte budget on constructed fork-packet or attestation evidence; reviewed input max_bytes=10 * ATTESTATION_MAX_BYTES.",
+      "call_sha256": "581d775cf911cda33c77c8ba209d04e79e30e1b60cf5b317ff25eba021de5b28"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reference_generation.py::test_flux_backend_passes_the_ordered_list_with_explicit_geometry_in_one_call::-::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_flux_backend_passes_the_ordered_list_with_explicit_geometry_in_one_call, result.validate_for sizes request-bound image responses produced or verified by the labelled offline test adapters; reviewed input max_bytes=1000000.",
+      "call_sha256": "8e34a51bcdcb25eea73f6afcee203fcd7f43df9bfa689a3b861e81289484e76d"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reference_generation.py::TransportBoundaryDouble.edit::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In TransportBoundaryDouble.edit, generated(request, self.identity).response sizes request-bound image responses produced or verified by the labelled offline test adapters; reviewed input max_bytes=10000.",
+      "call_sha256": "2fb0b715061d0e49043c4111bdb999bd1f1316a68c1a4f74946169b5487c5288"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_region_replan_check.py::_verdict::payload::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In _verdict, create_support_preview bounds frozen preview serialization with test-owned query boxes and explicit masks; reviewed input max_bytes=1000000.",
+      "call_sha256": "02d734ba83d621f4c2e3f7e2b891f6341e893d8787f38e1d3c1a444b363e71f4"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_region_replan_check.py::test_the_mask_is_validated_against_the_canvas::payload::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_the_mask_is_validated_against_the_canvas, create_support_preview bounds frozen preview serialization with test-owned query boxes and explicit masks; reviewed input max_bytes=1000000.",
+      "call_sha256": "b03594d8318c59ec2a95f9e70e1509910b8a042fa33190854dc484bc4288c5e6"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_region_replan_check.py::test_an_empty_sam_answer_is_never_in_region::payload::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_an_empty_sam_answer_is_never_in_region, create_support_preview bounds frozen preview serialization with test-owned query boxes and explicit masks; reviewed input max_bytes=1000000.",
+      "call_sha256": "b03594d8318c59ec2a95f9e70e1509910b8a042fa33190854dc484bc4288c5e6"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_region_replan_check.py::test_an_edit_whose_region_has_no_candidate_does_not_count::payload::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_an_edit_whose_region_has_no_candidate_does_not_count, create_support_preview bounds frozen preview serialization with test-owned query boxes and explicit masks; reviewed input max_bytes=1000000.",
+      "call_sha256": "cf2bfd6dd0124e14fea5a4efd13913e360712d432837b3a83990dab858ff9333"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_relation_envelope.py::build_case::frozen::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In build_case, create_support_preview bounds synthetic relation evidence, proposals or review decision payloads for structural checks; reviewed input max_bytes=1000000.",
+      "call_sha256": "9a99c2556d28851d3f6a8db45a42ecf5a00db5b71906ab973af09498840534b6"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_relation_envelope.py::test_a_person_written_reader_stamp_is_refused_at_the_decision_file::-::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_a_person_written_reader_stamp_is_refused_at_the_decision_file, parse_operator_review_decision bounds synthetic relation evidence, proposals or review decision payloads for structural checks; reviewed input max_bytes=65536.",
+      "call_sha256": "7a95d781b76adf80d1861685e9fc2ec92fd1d1c5353714aa6b4be6d24eef139c"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_relation_envelope.py::test_a_person_written_reader_stamp_is_refused_at_the_decision_file::parsed::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_a_person_written_reader_stamp_is_refused_at_the_decision_file, parse_operator_review_decision bounds synthetic relation evidence, proposals or review decision payloads for structural checks; reviewed input max_bytes=65536.",
+      "call_sha256": "ca8022d5fbbc0d3ed7248f48f15f294c3949fb941e915882813e2c057f6cf0fe"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_relation_envelope.py::test_operator_decision_versions::review::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_operator_decision_versions, parse_operator_review_decision bounds synthetic relation evidence, proposals or review decision payloads for structural checks; reviewed input max_bytes=65536.",
+      "call_sha256": "ca8022d5fbbc0d3ed7248f48f15f294c3949fb941e915882813e2c057f6cf0fe"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_relation_envelope.py::test_operator_decision_versions::plain::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_operator_decision_versions, parse_operator_review_decision bounds synthetic relation evidence, proposals or review decision payloads for structural checks; reviewed input max_bytes=65536.",
+      "call_sha256": "3e5e9b89802fe4d640db166d72fd8f8cd70be4a54086badc7ce51ddc4fd4f3a8"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_relation_envelope.py::test_operator_decision_versions::-::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_operator_decision_versions, parse_operator_review_decision bounds synthetic relation evidence, proposals or review decision payloads for structural checks; reviewed input max_bytes=65536.",
+      "call_sha256": "2a5c0095d19c48e5bbf6684269ea337286eeb326301d4838092543cc18adaae1"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_relation_envelope.py::test_operator_decision_versions::-::max_bytes=65536#2",
+      "class": "test-only",
+      "reason": "In test_operator_decision_versions, parse_operator_review_decision bounds synthetic relation evidence, proposals or review decision payloads for structural checks; reviewed input max_bytes=65536.",
+      "call_sha256": "35569cc760cbf2d3140a406effc1133a8bac234f93bcf2a2b00dfa2f45778ce0"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_relation_envelope.py::test_operator_decision_versions::two::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_operator_decision_versions, parse_operator_review_decision bounds synthetic relation evidence, proposals or review decision payloads for structural checks; reviewed input max_bytes=65536.",
+      "call_sha256": "a40ac4b4e1c787426f14396d97c2b92c636160e339be73ab3f91c813aa663d70"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_relation_envelope.py::test_proposal_refuses_without_durable_change::disabled_packet::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_proposal_refuses_without_durable_change, parse_relation_proposal_request bounds synthetic relation evidence, proposals or review decision payloads for structural checks; reviewed input max_bytes=65536.",
+      "call_sha256": "f14da2bfef1f6a26535cbfdad8eb4ef93031be3e2e89bcdc0c3cdfb3596a493f"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_relation_envelope.py::test_proposal_refuses_without_durable_change::packet::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_proposal_refuses_without_durable_change, parse_relation_proposal_request bounds synthetic relation evidence, proposals or review decision payloads for structural checks; reviewed input max_bytes=65536.",
+      "call_sha256": "2e676b61ea9f1cbf626675bbb8297974d265badb04c2d809c0b40d4981a0adb6"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_relation_envelope.py::test_proposal_request_refuses_approval_fields_and_missing_preview::-::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_proposal_request_refuses_approval_fields_and_missing_preview, parse_relation_proposal_request bounds synthetic relation evidence, proposals or review decision payloads for structural checks; reviewed input max_bytes=65536.",
+      "call_sha256": "6a8e585566bb63395be9a969a34afd015a2814cbf1685aa7a69e0ed520caffea"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_relation_envelope.py::test_proposal_request_refuses_approval_fields_and_missing_preview::-::max_bytes=65536#2",
+      "class": "test-only",
+      "reason": "In test_proposal_request_refuses_approval_fields_and_missing_preview, parse_relation_proposal_request bounds synthetic relation evidence, proposals or review decision payloads for structural checks; reviewed input max_bytes=65536.",
+      "call_sha256": "4a5bbdb2d413bd9d6d0142b8d9f47a485b1ca66cfc5b28397a5be4617d126d16"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_relation_envelope.py::test_proposal_request_refuses_approval_fields_and_missing_preview::-::max_bytes=16",
+      "class": "test-only",
+      "reason": "In test_proposal_request_refuses_approval_fields_and_missing_preview, parse_relation_proposal_request bounds synthetic relation evidence, proposals or review decision payloads for structural checks; reviewed input max_bytes=16.",
+      "call_sha256": "f52481c91766f650d1683837937d24debc867b614dcf28e50884447b9592ab82"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_fork.py::test_reviewed_forks_bind_route_and_reference_variants::-::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_reviewed_forks_bind_route_and_reference_variants, parse_reviewed_fork_packet bounds synthetic fork or decision records for codec, reference and invalid-byte assertions; reviewed input max_bytes=1000000.",
+      "call_sha256": "20e66e2d32815f11fe8feaadcd0074006c304d3f0a9e9e3f77b833b39d31b689"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_fork.py::test_review_decision_v2_carries_reference_locators_and_v1_refuses_them::decision::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_review_decision_v2_carries_reference_locators_and_v1_refuses_them, parse_operator_review_decision bounds synthetic fork or decision records for codec, reference and invalid-byte assertions; reviewed input max_bytes=10000.",
+      "call_sha256": "69ed4e82fd69e8c403e845c0e8183f9b63e684668de1f2aed5780d8504199ea2"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_fork.py::test_review_decision_v2_carries_reference_locators_and_v1_refuses_them::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_review_decision_v2_carries_reference_locators_and_v1_refuses_them, parse_operator_review_decision bounds synthetic fork or decision records for codec, reference and invalid-byte assertions; reviewed input max_bytes=10000.",
+      "call_sha256": "900f559144b81b6a709fdce192b38fc21908cceb6f11b028ec62e791851cec4d"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_fork.py::test_review_decision_v2_carries_reference_locators_and_v1_refuses_them::-::max_bytes=10000#2",
+      "class": "test-only",
+      "reason": "In test_review_decision_v2_carries_reference_locators_and_v1_refuses_them, parse_operator_review_decision bounds synthetic fork or decision records for codec, reference and invalid-byte assertions; reviewed input max_bytes=10000.",
+      "call_sha256": "900f559144b81b6a709fdce192b38fc21908cceb6f11b028ec62e791851cec4d"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_fork.py::test_fork_packet_parser_is_bounded_strict_and_closed::parsed::max_bytes=len(encoded)",
+      "class": "test-only",
+      "reason": "In test_fork_packet_parser_is_bounded_strict_and_closed, parse_reviewed_fork_packet bounds synthetic fork or decision records for codec, reference and invalid-byte assertions; reviewed input max_bytes=len(encoded).",
+      "call_sha256": "8e260315ff5204be935a5c769ac8b322ddc2e0f06181b4a9d58651b9ca3f2bbf"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_fork.py::test_fork_packet_parser_is_bounded_strict_and_closed::-::max_bytes=len(encoded) - 1",
+      "class": "test-only",
+      "reason": "In test_fork_packet_parser_is_bounded_strict_and_closed, parse_reviewed_fork_packet bounds synthetic fork or decision records for codec, reference and invalid-byte assertions; reviewed input max_bytes=len(encoded) - 1.",
+      "call_sha256": "afc6bd83c4989ce6960897f6c791197f21e0a0985cf584e46e138c0b49501984"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_fork.py::test_fork_packet_parser_is_bounded_strict_and_closed::-::max_bytes=100",
+      "class": "test-only",
+      "reason": "In test_fork_packet_parser_is_bounded_strict_and_closed, parse_reviewed_fork_packet bounds synthetic fork or decision records for codec, reference and invalid-byte assertions; reviewed input max_bytes=100.",
+      "call_sha256": "649cec05fa5e519480f937bac5dcb293090afba771122d3a19d2244878ed7425"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_fork.py::test_fork_packet_parser_is_bounded_strict_and_closed::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_fork_packet_parser_is_bounded_strict_and_closed, parse_reviewed_fork_packet bounds synthetic fork or decision records for codec, reference and invalid-byte assertions; reviewed input max_bytes=10000.",
+      "call_sha256": "a44d96199ea907bf007a23e355bb1ad2c8de17f29ff652de94087ab56f378201"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_fork.py::test_fork_packet_parser_is_bounded_strict_and_closed::-::max_bytes=0",
+      "class": "test-only",
+      "reason": "In test_fork_packet_parser_is_bounded_strict_and_closed, parse_reviewed_fork_packet bounds synthetic fork or decision records for codec, reference and invalid-byte assertions; reviewed input max_bytes=0.",
+      "call_sha256": "b3234fd8bf73dee9773fd5de77b9a564d9bfb40e8d033d9735a6dd46c740854b"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_placement.py::test_rehashed_candidate_payload_cannot_replace_original_c2_generation::-::max_bytes=1048576",
+      "class": "test-only",
+      "reason": "In test_rehashed_candidate_payload_cannot_replace_original_c2_generation, decode_proposal gives the parser a test-owned envelope for serialized proposal or fork evidence; reviewed input max_bytes=1048576.",
+      "call_sha256": "4a4fd78df79c04f7af02d195d212cf75df446ab6a8d115b7b41c0f654bba8f42"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_placement.py::test_t10_packet_rejects_every_operator_edit::-::max_bytes=1048576",
+      "class": "test-only",
+      "reason": "In test_t10_packet_rejects_every_operator_edit, parse_reviewed_fork_packet gives the parser a test-owned envelope for serialized proposal or fork evidence; reviewed input max_bytes=1048576.",
+      "call_sha256": "92ce434ae8c85be2255b240737c8c049969cec9419181449d6e01eecf6b99c7b"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_placement_properties.py::test_t02_every_schema_field_or_nested_value_is_rejected_or_changes_exact_hash::-::max_bytes=PROPOSAL_MAX_BYTES",
+      "class": "test-only",
+      "reason": "In test_t02_every_schema_field_or_nested_value_is_rejected_or_changes_exact_hash, decode_proposal supplies parser capacity while exercising constructed evidence and mutations for binding and schema properties; reviewed input max_bytes=PROPOSAL_MAX_BYTES.",
+      "call_sha256": "9cd2f78c1d92f3a41a092f79153fc9da29f1c59ea7fbfbd05bd9de6db3bdc53f"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_placement_properties.py::test_t02_every_schema_field_or_nested_value_is_rejected_or_changes_exact_hash::decoded::max_bytes=PROPOSAL_MAX_BYTES",
+      "class": "test-only",
+      "reason": "In test_t02_every_schema_field_or_nested_value_is_rejected_or_changes_exact_hash, decode_proposal supplies parser capacity while exercising constructed evidence and mutations for binding and schema properties; reviewed input max_bytes=PROPOSAL_MAX_BYTES.",
+      "call_sha256": "ba5773682e76bb4bb6cc847ba7a9149bf8bebd6b9302a2f8d4e74044dcbdd774"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_placement_properties.py::test_real_requirement_fixtures_roundtrip_and_revalidate_in_durable_store::decoded::max_bytes=PROPOSAL_MAX_BYTES",
+      "class": "test-only",
+      "reason": "In test_real_requirement_fixtures_roundtrip_and_revalidate_in_durable_store, decode_proposal supplies parser capacity while exercising constructed evidence and mutations for binding and schema properties; reviewed input max_bytes=PROPOSAL_MAX_BYTES.",
+      "call_sha256": "03660a4bf97941232179bd0d14d7185fb61b5c35e57b767b669630912d68c08d"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_placement_properties.py::test_t04_duplicate_keys_refuse_even_when_both_values_are_identical::-::max_bytes=PROPOSAL_MAX_BYTES",
+      "class": "test-only",
+      "reason": "In test_t04_duplicate_keys_refuse_even_when_both_values_are_identical, decode_proposal supplies parser capacity while exercising constructed evidence and mutations for binding and schema properties; reviewed input max_bytes=PROPOSAL_MAX_BYTES.",
+      "call_sha256": "aa47e53f5f53511bccc69d5482d7769778b4070eb6e2401b89b0b11d980400bf"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_placement_properties.py::test_t04_duplicate_key_refusal_applies_at_every_nested_depth::-::max_bytes=PROPOSAL_MAX_BYTES",
+      "class": "test-only",
+      "reason": "In test_t04_duplicate_key_refusal_applies_at_every_nested_depth, strict_placement_json supplies parser capacity while exercising constructed evidence and mutations for binding and schema properties; reviewed input max_bytes=PROPOSAL_MAX_BYTES.",
+      "call_sha256": "66fddc819338a4c24ba6a008b99dbb99937baf0d87af39b275a6caf9eb1e5d6f"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_placement_properties.py::test_t04_nonfinite_values_refuse_at_all_json_depths::-::max_bytes=PROPOSAL_MAX_BYTES",
+      "class": "test-only",
+      "reason": "In test_t04_nonfinite_values_refuse_at_all_json_depths, strict_placement_json supplies parser capacity while exercising constructed evidence and mutations for binding and schema properties; reviewed input max_bytes=PROPOSAL_MAX_BYTES.",
+      "call_sha256": "d0c1ac4d30f5d17290f9aa32e28488344323a0eff80fa29a8d51271c506a0795"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_placement_properties.py::test_t04_wire_type_and_naive_clock_siblings_refuse::-::max_bytes=PROPOSAL_MAX_BYTES",
+      "class": "test-only",
+      "reason": "In test_t04_wire_type_and_naive_clock_siblings_refuse, decode_proposal supplies parser capacity while exercising constructed evidence and mutations for binding and schema properties; reviewed input max_bytes=PROPOSAL_MAX_BYTES.",
+      "call_sha256": "6bdd0f71482d0e62f63c63ab2c83812d87914000772a12c655260b3d7258c500"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_placement_properties.py::test_t04_authority_unknown_fields_refuse::-::max_bytes=PROPOSAL_MAX_BYTES",
+      "class": "test-only",
+      "reason": "In test_t04_authority_unknown_fields_refuse, decode_proposal supplies parser capacity while exercising constructed evidence and mutations for binding and schema properties; reviewed input max_bytes=PROPOSAL_MAX_BYTES.",
+      "call_sha256": "6bdd0f71482d0e62f63c63ab2c83812d87914000772a12c655260b3d7258c500"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_placement_properties.py::test_t04_raw_unicode_spelling_never_reuses_an_exact_identity::decoded::max_bytes=PROPOSAL_MAX_BYTES",
+      "class": "test-only",
+      "reason": "In test_t04_raw_unicode_spelling_never_reuses_an_exact_identity, decode_proposal supplies parser capacity while exercising constructed evidence and mutations for binding and schema properties; reviewed input max_bytes=PROPOSAL_MAX_BYTES.",
+      "call_sha256": "6bdd0f71482d0e62f63c63ab2c83812d87914000772a12c655260b3d7258c500"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_placement_properties.py::test_t04_json_size_bound_and_invalid_utf8_refuse::-::max_bytes=len(payload) - 1",
+      "class": "test-only",
+      "reason": "In test_t04_json_size_bound_and_invalid_utf8_refuse, decode_proposal supplies parser capacity while exercising constructed evidence and mutations for binding and schema properties; reviewed input max_bytes=len(payload) - 1.",
+      "call_sha256": "5b93b9d5596d32c82cf678b2aa8f4b1de23e910e9ceb5e70b74199f71ba817d3"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_placement_properties.py::test_t04_json_size_bound_and_invalid_utf8_refuse::-::max_bytes=PROPOSAL_MAX_BYTES",
+      "class": "test-only",
+      "reason": "In test_t04_json_size_bound_and_invalid_utf8_refuse, decode_proposal supplies parser capacity while exercising constructed evidence and mutations for binding and schema properties; reviewed input max_bytes=PROPOSAL_MAX_BYTES.",
+      "call_sha256": "b91c138f1020de91d03c45ee8cd874c233f2fb187d1d326896c07c51b4a56922"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_reviewed_placement_properties.py::test_t03_generated_full_w2_lifecycle_is_single_use_after_replay_cancel_and_restart.FullPlacementMachine.replay_with_new_nonce_or_hash::-::max_bytes=PROPOSAL_MAX_BYTES",
+      "class": "test-only",
+      "reason": "In test_t03_generated_full_w2_lifecycle_is_single_use_after_replay_cancel_and_restart.FullPlacementMachine.replay_with_new_nonce_or_hash, parse_reviewed_fork_packet supplies parser capacity while exercising constructed evidence and mutations for binding and schema properties; reviewed input max_bytes=PROPOSAL_MAX_BYTES.",
+      "call_sha256": "7ba8f36398d4f906ccc75dbe18cc389b0f1c23d4517f278d895d3ad8d252ef53"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_safe_artifact_io.py::test_regular_artifact_round_trip_and_optional_missing_path::-::max_bytes=len(payload)",
+      "class": "test-only",
+      "reason": "In test_regular_artifact_round_trip_and_optional_missing_path, read_bounded_project_file uses the test artifact byte count or an intentionally invalid bound to exercise safe file IO; reviewed input max_bytes=len(payload).",
+      "call_sha256": "4204b8b7bd7e638299e58b86c5cec71fe84010554ab3e844b9e99c8fe501b3b9"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_safe_artifact_io.py::test_bounded_read_rejects_size_hash_and_missing_file::-::max_bytes=-1",
+      "class": "test-only",
+      "reason": "In test_bounded_read_rejects_size_hash_and_missing_file, read_bounded_project_file uses the test artifact byte count or an intentionally invalid bound to exercise safe file IO; reviewed input max_bytes=-1.",
+      "call_sha256": "345f0494ccf66eaaf127023186bacd63ac54d2234d97fc0a5ce088dba567925c"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_safe_artifact_io.py::test_bounded_read_rejects_size_hash_and_missing_file::-::max_bytes=2",
+      "class": "test-only",
+      "reason": "In test_bounded_read_rejects_size_hash_and_missing_file, read_bounded_project_file uses the test artifact byte count or an intentionally invalid bound to exercise safe file IO; reviewed input max_bytes=2.",
+      "call_sha256": "76b20e46656d72337a843a51454bf15c4bf7d42a77b6e81c4e902e122c89819b"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_safe_artifact_io.py::test_bounded_read_rejects_size_hash_and_missing_file::-::max_bytes=3",
+      "class": "test-only",
+      "reason": "In test_bounded_read_rejects_size_hash_and_missing_file, read_bounded_project_file uses the test artifact byte count or an intentionally invalid bound to exercise safe file IO; reviewed input max_bytes=3.",
+      "call_sha256": "4294ee063ddae2aba49b641bcf77150f1c06b5186b9a12638a4c129f6e376330"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_safe_artifact_io.py::test_bounded_read_rejects_size_hash_and_missing_file::-::max_bytes=3#2",
+      "class": "test-only",
+      "reason": "In test_bounded_read_rejects_size_hash_and_missing_file, read_bounded_project_file uses the test artifact byte count or an intentionally invalid bound to exercise safe file IO; reviewed input max_bytes=3.",
+      "call_sha256": "2ae0fa5e0801eccd4704f95c86b8daf811008ba2592f5365832de10d94013278"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_safe_artifact_io.py::test_bounded_read_rejects_size_hash_and_missing_file::-::max_bytes=3#3",
+      "class": "test-only",
+      "reason": "In test_bounded_read_rejects_size_hash_and_missing_file, read_bounded_project_file uses the test artifact byte count or an intentionally invalid bound to exercise safe file IO; reviewed input max_bytes=3.",
+      "call_sha256": "5027d2b53be3c0a48d31ae4397f5330abbb39bdb250ab3925e168503516c8897"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_safe_artifact_io.py::test_artifact_symlink_is_rejected_before_read::-::max_bytes=7",
+      "class": "test-only",
+      "reason": "In test_artifact_symlink_is_rejected_before_read, read_bounded_project_file uses the test artifact byte count or an intentionally invalid bound to exercise safe file IO; reviewed input max_bytes=7.",
+      "call_sha256": "02f00f9e87e34b96bbc0b28aaae84971f3a777dda3489f7c73f6042e53c8962d"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_safe_artifact_io.py::test_artifact_replacement_before_open_is_detected::-::max_bytes=3",
+      "class": "test-only",
+      "reason": "In test_artifact_replacement_before_open_is_detected, read_bounded_project_file uses the test artifact byte count or an intentionally invalid bound to exercise safe file IO; reviewed input max_bytes=3.",
+      "call_sha256": "0fd0235134cd50a09bf8f0abe45feb06bfa5579bed8ca18618a1ed19d5757f7c"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_safe_artifact_io.py::test_artifact_truncation_during_read_is_detected::-::max_bytes=8",
+      "class": "test-only",
+      "reason": "In test_artifact_truncation_during_read_is_detected, read_bounded_project_file uses the test artifact byte count or an intentionally invalid bound to exercise safe file IO; reviewed input max_bytes=8.",
+      "call_sha256": "66ff7705f80bbc969fcf265f43c8ef2b6a46e7fac2c35288413ae77c377d3c64"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_a_closed_dump_reads_back_complete_and_bound_to_its_header::dump::max_bytes=BIG",
+      "class": "test-only",
+      "reason": "In test_a_closed_dump_reads_back_complete_and_bound_to_its_header, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "cdbac5df539031110a05182968527e6f0e61f4c18d56d0d56a67d3fdb14fe7ef"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_a_dump_cut_anywhere_after_its_header_recovers_what_was_written::dump::max_bytes=BIG",
+      "class": "test-only",
+      "reason": "In test_a_dump_cut_anywhere_after_its_header_recovers_what_was_written, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "cdbac5df539031110a05182968527e6f0e61f4c18d56d0d56a67d3fdb14fe7ef"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_a_dump_cut_anywhere_after_its_header_recovers_what_was_written::-::max_bytes=BIG",
+      "class": "test-only",
+      "reason": "In test_a_dump_cut_anywhere_after_its_header_recovers_what_was_written, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "cdbac5df539031110a05182968527e6f0e61f4c18d56d0d56a67d3fdb14fe7ef"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_no_prefix_past_the_header_ever_reads_as_complete::dump::max_bytes=BIG",
+      "class": "test-only",
+      "reason": "In test_no_prefix_past_the_header_ever_reads_as_complete, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "cdbac5df539031110a05182968527e6f0e61f4c18d56d0d56a67d3fdb14fe7ef"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_a_footer_with_a_failed_image_or_missing_images_is_not_complete::dump::max_bytes=BIG",
+      "class": "test-only",
+      "reason": "In test_a_footer_with_a_failed_image_or_missing_images_is_not_complete, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "cdbac5df539031110a05182968527e6f0e61f4c18d56d0d56a67d3fdb14fe7ef"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_a_footer_with_a_failed_image_or_missing_images_is_not_complete::-::max_bytes=BIG",
+      "class": "test-only",
+      "reason": "In test_a_footer_with_a_failed_image_or_missing_images_is_not_complete, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "cdbac5df539031110a05182968527e6f0e61f4c18d56d0d56a67d3fdb14fe7ef"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_a_defective_dump_refuses_by_line::-::max_bytes=BIG",
+      "class": "test-only",
+      "reason": "In test_a_defective_dump_refuses_by_line, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "cdbac5df539031110a05182968527e6f0e61f4c18d56d0d56a67d3fdb14fe7ef"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_non_finite_numbers_oversized_and_missing_dumps_refuse::-::max_bytes=BIG",
+      "class": "test-only",
+      "reason": "In test_non_finite_numbers_oversized_and_missing_dumps_refuse, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "cdbac5df539031110a05182968527e6f0e61f4c18d56d0d56a67d3fdb14fe7ef"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_non_finite_numbers_oversized_and_missing_dumps_refuse::-::max_bytes=10",
+      "class": "test-only",
+      "reason": "In test_non_finite_numbers_oversized_and_missing_dumps_refuse, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=10.",
+      "call_sha256": "5e3af441d0b2d29525ab476c8c1ef67fb65465b36f75d55438cf5453a0624a98"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_non_finite_numbers_oversized_and_missing_dumps_refuse::-::max_bytes=BIG#2",
+      "class": "test-only",
+      "reason": "In test_non_finite_numbers_oversized_and_missing_dumps_refuse, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "795fa77393bfb8c04e9191caf5fa59ed31945398cc4587d6694b788f7b7fc8f3"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_a_dump_line_or_source_report_nested_past_the_stored_bound_is_refused_before_parsing::-::max_bytes=BIG",
+      "class": "test-only",
+      "reason": "In test_a_dump_line_or_source_report_nested_past_the_stored_bound_is_refused_before_parsing, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "cdbac5df539031110a05182968527e6f0e61f4c18d56d0d56a67d3fdb14fe7ef"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_a_query_that_contradicts_itself_or_its_image_is_refused::-::max_bytes=BIG",
+      "class": "test-only",
+      "reason": "In test_a_query_that_contradicts_itself_or_its_image_is_refused, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "cdbac5df539031110a05182968527e6f0e61f4c18d56d0d56a67d3fdb14fe7ef"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_an_image_records_each_phrase_once::-::max_bytes=BIG",
+      "class": "test-only",
+      "reason": "In test_an_image_records_each_phrase_once, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "cdbac5df539031110a05182968527e6f0e61f4c18d56d0d56a67d3fdb14fe7ef"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_a_run_writes_a_complete_bound_dump_and_unloads_every_adapter::dump::max_bytes=BIG",
+      "class": "test-only",
+      "reason": "In test_a_run_writes_a_complete_bound_dump_and_unloads_every_adapter, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "0e06a46f93f69827a093cfbdc39ce0a1bf658c7894435b8216cb440f7afa44c0"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_a_failed_image_is_retried_then_recorded_and_the_rest_is_kept::dump::max_bytes=BIG",
+      "class": "test-only",
+      "reason": "In test_a_failed_image_is_retried_then_recorded_and_the_rest_is_kept, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "0e06a46f93f69827a093cfbdc39ce0a1bf658c7894435b8216cb440f7afa44c0"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_a_setup_failure_stops_the_run_unloaded_instead_of_failing_every_image::dump::max_bytes=BIG",
+      "class": "test-only",
+      "reason": "In test_a_setup_failure_stops_the_run_unloaded_instead_of_failing_every_image, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "0e06a46f93f69827a093cfbdc39ce0a1bf658c7894435b8216cb440f7afa44c0"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_cancellation_drains_the_queue_unloads_and_marks_the_dump::dump::max_bytes=BIG",
+      "class": "test-only",
+      "reason": "In test_cancellation_drains_the_queue_unloads_and_marks_the_dump, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "0e06a46f93f69827a093cfbdc39ce0a1bf658c7894435b8216cb440f7afa44c0"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_many_devices_run_images_in_parallel_and_all_are_unloaded::dump::max_bytes=BIG",
+      "class": "test-only",
+      "reason": "In test_many_devices_run_images_in_parallel_and_all_are_unloaded, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "0e06a46f93f69827a093cfbdc39ce0a1bf658c7894435b8216cb440f7afa44c0"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_an_unowned_precision_stops_the_run_at_the_first_image_with_its_evidence::dump::max_bytes=BIG",
+      "class": "test-only",
+      "reason": "In test_an_unowned_precision_stops_the_run_at_the_first_image_with_its_evidence, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "0e06a46f93f69827a093cfbdc39ce0a1bf658c7894435b8216cb440f7afa44c0"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_an_image_error_line_keeps_detail_within_the_record_bound::-::max_bytes=BIG",
+      "class": "test-only",
+      "reason": "In test_an_image_error_line_keeps_detail_within_the_record_bound, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "cdbac5df539031110a05182968527e6f0e61f4c18d56d0d56a67d3fdb14fe7ef"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_an_image_error_line_keeps_detail_within_the_record_bound::-::max_bytes=BIG#2",
+      "class": "test-only",
+      "reason": "In test_an_image_error_line_keeps_detail_within_the_record_bound, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "cdbac5df539031110a05182968527e6f0e61f4c18d56d0d56a67d3fdb14fe7ef"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_a_write_error_in_the_worker_fails_the_run_instead_of_ending_it_empty::dump::max_bytes=BIG",
+      "class": "test-only",
+      "reason": "In test_a_write_error_in_the_worker_fails_the_run_instead_of_ending_it_empty, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "0e06a46f93f69827a093cfbdc39ce0a1bf658c7894435b8216cb440f7afa44c0"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_sam_count_dump.py::test_a_worker_that_vanishes_without_a_trace_fails_the_run::dump::max_bytes=BIG",
+      "class": "test-only",
+      "reason": "In test_a_worker_that_vanishes_without_a_trace_fails_the_run, read_dump reads a synthetic or labelled-double JSONL dump to inspect serialization, missing rows and refusal boundaries; reviewed input max_bytes=BIG.",
+      "call_sha256": "0e06a46f93f69827a093cfbdc39ce0a1bf658c7894435b8216cb440f7afa44c0"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview.py::frozen_request::payload::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In frozen_request, create_support_preview bounds preview production or validation using explicitly supplied query results from test doubles; reviewed input max_bytes=1000000.",
+      "call_sha256": "9a99c2556d28851d3f6a8db45a42ecf5a00db5b71906ab973af09498840534b6"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview.py::test_unicode_query_and_region_scoped_duplicate_ids_roundtrip::payload::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_unicode_query_and_region_scoped_duplicate_ids_roundtrip, create_support_preview bounds preview production or validation using explicitly supplied query results from test doubles; reviewed input max_bytes=1000000.",
+      "call_sha256": "02b71044f652b3a757fa353d7eb0337e2fcd350ded959598e385be8e74176855"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview.py::test_unicode_query_and_region_scoped_duplicate_ids_roundtrip::-::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_unicode_query_and_region_scoped_duplicate_ids_roundtrip, validate_frozen_preview bounds preview production or validation using explicitly supplied query results from test doubles; reviewed input max_bytes=1000000.",
+      "call_sha256": "bbb2c91a41ebd5af011eee5e975432673c015c8a1eda6d3384bdb0a71311f8f7"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview.py::test_unicode_query_and_region_scoped_duplicate_ids_roundtrip::-::max_bytes=1000000#2",
+      "class": "test-only",
+      "reason": "In test_unicode_query_and_region_scoped_duplicate_ids_roundtrip, validate_frozen_preview bounds preview production or validation using explicitly supplied query results from test doubles; reviewed input max_bytes=1000000.",
+      "call_sha256": "8b9b01aa89d8a220861df1ce7f3bb3d81d7e4af3cb1fe3efda4ac8d0fec0b80e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview.py::test_preview_deadline_failure_and_cancel_publish_no_payload::-::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_preview_deadline_failure_and_cancel_publish_no_payload, create_support_preview bounds preview production or validation using explicitly supplied query results from test doubles; reviewed input max_bytes=1000000.",
+      "call_sha256": "b61beab778c046ad07fa82db84113515701de458256a3445539af33abd0046a6"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview.py::test_preview_deadline_failure_and_cancel_publish_no_payload::-::max_bytes=1000000#2",
+      "class": "test-only",
+      "reason": "In test_preview_deadline_failure_and_cancel_publish_no_payload, create_support_preview bounds preview production or validation using explicitly supplied query results from test doubles; reviewed input max_bytes=1000000.",
+      "call_sha256": "bb36cdda5620114c45eccf26e7b9e4bb2f74297061d704790a95d8ed5fe36ccc"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview.py::test_startup_and_partial_response_failure_are_fixed_codes::-::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_startup_and_partial_response_failure_are_fixed_codes, create_support_preview bounds preview production or validation using explicitly supplied query results from test doubles; reviewed input max_bytes=1000000.",
+      "call_sha256": "a0498254aeb13c5ddb043045cac97ac4d5256c8b6bbf35ba7a1257534e2e39dc"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview.py::test_preview_metadata_budget_and_source_pixel_limit_are_effective::-::max_bytes=1",
+      "class": "test-only",
+      "reason": "In test_preview_metadata_budget_and_source_pixel_limit_are_effective, create_support_preview bounds preview production or validation using explicitly supplied query results from test doubles; reviewed input max_bytes=1.",
+      "call_sha256": "3d55065fc3e0518d42ee0adee4cb460c326bd1a1230d24cb9cac23b4f072e6d1"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview.py::test_preview_metadata_budget_and_source_pixel_limit_are_effective::-::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_preview_metadata_budget_and_source_pixel_limit_are_effective, create_support_preview bounds preview production or validation using explicitly supplied query results from test doubles; reviewed input max_bytes=1000000.",
+      "call_sha256": "5fb1f8153642941e1894008e10f093595939c92947a93d174768906f2387277d"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview.py::test_partial_multi_region_response_publishes_nothing::-::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_partial_multi_region_response_publishes_nothing, create_support_preview bounds preview production or validation using explicitly supplied query results from test doubles; reviewed input max_bytes=1000000.",
+      "call_sha256": "02b71044f652b3a757fa353d7eb0337e2fcd350ded959598e385be8e74176855"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview.py::test_shared_response_candidate_ids_remain_region_scoped::payload::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_shared_response_candidate_ids_remain_region_scoped, create_support_preview bounds preview production or validation using explicitly supplied query results from test doubles; reviewed input max_bytes=1000000.",
+      "call_sha256": "26acf1c665fca90f932feab7a40812fad96a3fae03ce8adcd810dd5404b770a9"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview.py::test_shared_response_candidate_ids_remain_region_scoped::preview::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_shared_response_candidate_ids_remain_region_scoped, validate_frozen_preview bounds preview production or validation using explicitly supplied query results from test doubles; reviewed input max_bytes=1000000.",
+      "call_sha256": "bbb2c91a41ebd5af011eee5e975432673c015c8a1eda6d3384bdb0a71311f8f7"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview.py::test_review_required_frozen_response_keeps_single_selection_but_refuses_plural::payload::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_review_required_frozen_response_keeps_single_selection_but_refuses_plural, create_support_preview bounds preview production or validation using explicitly supplied query results from test doubles; reviewed input max_bytes=1000000.",
+      "call_sha256": "9a99c2556d28851d3f6a8db45a42ecf5a00db5b71906ab973af09498840534b6"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview.py::test_expired_deadline_property_makes_no_sam_call::-::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_expired_deadline_property_makes_no_sam_call, create_support_preview bounds preview production or validation using explicitly supplied query results from test doubles; reviewed input max_bytes=1000000.",
+      "call_sha256": "4c8ce608e2338a5b1a9cad5f7255018e306d27c1b6f0f4e6400d0189e82ecda5"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview.py::test_external_identity_override_and_missing_binding_are_effective::-::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_external_identity_override_and_missing_binding_are_effective, create_support_preview bounds preview production or validation using explicitly supplied query results from test doubles; reviewed input max_bytes=1000000.",
+      "call_sha256": "9a99c2556d28851d3f6a8db45a42ecf5a00db5b71906ab973af09498840534b6"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview_attempt2.py::test_all_cap_reaches_real_sam_parser_and_never_authorizes_truncation::payload::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_all_cap_reaches_real_sam_parser_and_never_authorizes_truncation, create_support_preview sets the preview wire budget for synthesized masks, cancellation cases and over-limit evidence; reviewed input max_bytes=1000000.",
+      "call_sha256": "9a99c2556d28851d3f6a8db45a42ecf5a00db5b71906ab973af09498840534b6"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview_attempt2.py::test_all_cap_reaches_real_sam_parser_and_never_authorizes_truncation::preview::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_all_cap_reaches_real_sam_parser_and_never_authorizes_truncation, validate_frozen_preview sets the preview wire budget for synthesized masks, cancellation cases and over-limit evidence; reviewed input max_bytes=1000000.",
+      "call_sha256": "bbb2c91a41ebd5af011eee5e975432673c015c8a1eda6d3384bdb0a71311f8f7"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview_attempt2.py::test_mixed_layout_and_attribute_scope_refuses_before_edit::payload::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_mixed_layout_and_attribute_scope_refuses_before_edit, create_support_preview sets the preview wire budget for synthesized masks, cancellation cases and over-limit evidence; reviewed input max_bytes=1000000.",
+      "call_sha256": "9a99c2556d28851d3f6a8db45a42ecf5a00db5b71906ab973af09498840534b6"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview_attempt2.py::test_wp8_sized_noisy_two_region_preview_fits_explicit_profile_budget::payload::max_bytes=maximum_bytes",
+      "class": "test-only",
+      "reason": "In test_wp8_sized_noisy_two_region_preview_fits_explicit_profile_budget, create_support_preview sets the preview wire budget for synthesized masks, cancellation cases and over-limit evidence; reviewed input max_bytes=maximum_bytes.",
+      "call_sha256": "b567d337a95bc40cdcf1b19bd28e77adda1bd04e01d9338724a3b2638626f85f"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview_attempt2.py::test_real_route_timeout_rewrite_reaches_real_composer_without_sam::payload::max_bytes=1000000",
+      "class": "test-only",
+      "reason": "In test_real_route_timeout_rewrite_reaches_real_composer_without_sam, create_support_preview sets the preview wire budget for synthesized masks, cancellation cases and over-limit evidence; reviewed input max_bytes=1000000.",
+      "call_sha256": "b03594d8318c59ec2a95f9e70e1509910b8a042fa33190854dc484bc4288c5e6"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview_attempt2.py::test_empty_region_preview_has_no_provenance_or_inference_dependency::payload::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_empty_region_preview_has_no_provenance_or_inference_dependency, create_support_preview sets the preview wire budget for synthesized masks, cancellation cases and over-limit evidence; reviewed input max_bytes=10000.",
+      "call_sha256": "4eefdc9414746325b39311815642e6d8facc7fcbc6d65c8da0292fe177489a1a"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview_attempt2.py::test_empty_region_preview_has_no_provenance_or_inference_dependency::preview::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_empty_region_preview_has_no_provenance_or_inference_dependency, validate_frozen_preview sets the preview wire budget for synthesized masks, cancellation cases and over-limit evidence; reviewed input max_bytes=10000.",
+      "call_sha256": "580c221c547ff3221f5d9d4def6427b79cb1bfcaa0c5914b09d118522473a1fe"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_support_preview_operator.py::test_preview_packet_duplicate_keys_and_untrusted_reason_codes_fail_closed::-::max_bytes=100",
+      "class": "test-only",
+      "reason": "In test_preview_packet_duplicate_keys_and_untrusted_reason_codes_fail_closed, parse_support_preview_request bounds the in-memory duplicate-key input that the strict request parser must reject; reviewed input max_bytes=100.",
+      "call_sha256": "51e13f76cbac1ca68945bb9eb75db466fb4911632cbd39e6800e39164ce74576"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_vlm_backend_gateway.py::test_the_real_transport_reads_bounded_bodies_without_proxy_or_redirects::-::max_bytes=100",
+      "class": "test-only",
+      "reason": "In test_the_real_transport_reads_bounded_bodies_without_proxy_or_redirects, get_from_backend varies the byte cap on requests to the test-owned loopback server for gateway and boundary assertions; reviewed input max_bytes=100.",
+      "call_sha256": "bd938eb470aadad54d36282a0d8596a16711903fd97e0a3beb9b79d0a886635c"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_vlm_backend_gateway.py::test_the_real_transport_reads_bounded_bodies_without_proxy_or_redirects::-::max_bytes=100#2",
+      "class": "test-only",
+      "reason": "In test_the_real_transport_reads_bounded_bodies_without_proxy_or_redirects, get_from_backend varies the byte cap on requests to the test-owned loopback server for gateway and boundary assertions; reviewed input max_bytes=100.",
+      "call_sha256": "8a5eac9e3305bba2e2fe9ec4f4d88b8bcdc8ffed12f93b1e74115a751e096c5a"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_vlm_backend_gateway.py::test_the_real_transport_reads_bounded_bodies_without_proxy_or_redirects::-::max_bytes=4096",
+      "class": "test-only",
+      "reason": "In test_the_real_transport_reads_bounded_bodies_without_proxy_or_redirects, get_from_backend varies the byte cap on requests to the test-owned loopback server for gateway and boundary assertions; reviewed input max_bytes=4096.",
+      "call_sha256": "9b0c6222249588ddd3379383a19e30f31aa47b8f09a33cde3f7fabb167666086"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_vlm_backend_gateway.py::test_the_real_transport_reads_bounded_bodies_without_proxy_or_redirects::-::max_bytes=5000",
+      "class": "test-only",
+      "reason": "In test_the_real_transport_reads_bounded_bodies_without_proxy_or_redirects, get_from_backend varies the byte cap on requests to the test-owned loopback server for gateway and boundary assertions; reviewed input max_bytes=5000.",
+      "call_sha256": "762de7add631e0ab61342da70b8dd3a1a91f5ebb3d524e7470f94c15f6487429"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_vlm_backend_gateway.py::test_the_real_transport_reads_bounded_bodies_without_proxy_or_redirects::-::max_bytes=100#3",
+      "class": "test-only",
+      "reason": "In test_the_real_transport_reads_bounded_bodies_without_proxy_or_redirects, get_from_backend varies the byte cap on requests to the test-owned loopback server for gateway and boundary assertions; reviewed input max_bytes=100.",
+      "call_sha256": "da141ea383c1bb5e5b51519f3ad2133b1458533ea21bf97859ce0644d1737138"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_vlm_backend_gateway.py::test_the_real_transport_cuts_a_slow_drip_body_at_the_total_deadline::-::max_bytes=1000",
+      "class": "test-only",
+      "reason": "In test_the_real_transport_cuts_a_slow_drip_body_at_the_total_deadline, get_from_backend varies the byte cap on requests to the test-owned loopback server for gateway and boundary assertions; reviewed input max_bytes=1000.",
+      "call_sha256": "07fe26e5c7f2fe12e7e95ef707b447b1f2208032bcbd7933aaf231e9e99a4647"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_vlm_gaps_1a_capture_overlap.py::test_capture_write_refused_inside_or_around_output_dir::-::max_bytes=100000",
+      "class": "test-only",
+      "reason": "In test_capture_write_refused_inside_or_around_output_dir, planner.save sizes a labelled failure capture while exercising filesystem ownership and overlap handling; reviewed input max_bytes=100000.",
+      "call_sha256": "d5061ddc67cd2b597652c88af8f526a1020db43727c04291699005e56022bc5c"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_vlm_gaps_1a_capture_overlap.py::test_capture_write_unaffected_when_apart::-::max_bytes=100000",
+      "class": "test-only",
+      "reason": "In test_capture_write_unaffected_when_apart, planner_capture(tmp_path).save sizes a labelled failure capture while exercising filesystem ownership and overlap handling; reviewed input max_bytes=100000.",
+      "call_sha256": "c40e9b47cb2a4a19a14f34fcd903ceb1180ee5ef22245e5d12206ae2f2891e75"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_vlm_gaps_1a_capture_overlap.py::test_both_captures_share_the_overlap_predicate::-::max_bytes=100000",
+      "class": "test-only",
+      "reason": "In test_both_captures_share_the_overlap_predicate, planner_capture(tmp_path, neighbours).save sizes a labelled failure capture while exercising filesystem ownership and overlap handling; reviewed input max_bytes=100000.",
+      "call_sha256": "ac30b8ed41e9866abf4603fbca6f90e14b337d1590c794892945dead6a9cdbef"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_vlm_gaps_1a_capture_overlap.py::test_capture_link_swapped_after_load_refused::-::max_bytes=100000",
+      "class": "test-only",
+      "reason": "In test_capture_link_swapped_after_load_refused, planner.save sizes a labelled failure capture while exercising filesystem ownership and overlap handling; reviewed input max_bytes=100000.",
+      "call_sha256": "2c0d17f4aca17868a02b23c4b68f2796b7bde389c9a955e2f752604e775b2c10"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_vlm_gaps_1a_capture_overlap.py::test_a_link_to_the_runs_root_is_refused_at_both_write_sites::-::max_bytes=100000",
+      "class": "test-only",
+      "reason": "In test_a_link_to_the_runs_root_is_refused_at_both_write_sites, planner.save sizes a labelled failure capture while exercising filesystem ownership and overlap handling; reviewed input max_bytes=100000.",
+      "call_sha256": "2c0d17f4aca17868a02b23c4b68f2796b7bde389c9a955e2f752604e775b2c10"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_vlm_selection.py::test_generation_uses_plain_fallback_and_records_reason.GeneratorTransportDouble.generate::-::max_bytes=10000",
+      "class": "test-only",
+      "reason": "In test_generation_uses_plain_fallback_and_records_reason.GeneratorTransportDouble.generate, generated(request, config.identity).response sizes a test-double response while validating route selection and request identity; reviewed input max_bytes=10000.",
+      "call_sha256": "ae6071473b5e1b008dd856f387face71c31b119e55f24e70a542f827cf66bf0e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp12_service_boundary.py::test_validate_file_checks_presence_and_size_without_reading::loader::max_bytes=8",
+      "class": "test-only",
+      "reason": "In test_validate_file_checks_presence_and_size_without_reading, SecretLoader provides a small test limit to a synthetic credential loader fixture; reviewed input max_bytes=8.",
+      "call_sha256": "6f585d247d00c154d04c22daf3fa6b12aa933b646aad6ae240646d6e2a684b5d"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp13_qwen_live.py::test_heldout_sha_refusal::-::max_bytes=1048576",
+      "class": "test-only",
+      "reason": "In test_heldout_sha_refusal, runner._cases bounds fixture cases and synthetic receipt material used by the offline runner tests; reviewed input max_bytes=1048576.",
+      "call_sha256": "0ac4c81241b4e4b88a960a9d309cd2656e7fc47fc2d0a179a1578aab883c0f8a"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp13_qwen_live.py::test_unlabelled_historical_fixtures_are_refused_before_planning::-::max_bytes=1048576",
+      "class": "test-only",
+      "reason": "In test_unlabelled_historical_fixtures_are_refused_before_planning, runner._cases bounds fixture cases and synthetic receipt material used by the offline runner tests; reviewed input max_bytes=1048576.",
+      "call_sha256": "439740c6ab2875cf0733bbb43886232e614606e74a5c4f3b78071ccc42b6118f"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp13_run_plan.py::test_case_schema_and_read_budget_are_supplied_by_the_plan::-::max_bytes=2048",
+      "class": "test-only",
+      "reason": "In test_case_schema_and_read_budget_are_supplied_by_the_plan, runner._cases varies the bound of a test-owned case file to exercise run-plan parser acceptance and refusal; reviewed input max_bytes=2048.",
+      "call_sha256": "487aa48f4ed0451058be99e443025044237df4b8a584d62fb508f76203a5f920"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp13_run_plan.py::test_case_schema_and_read_budget_are_supplied_by_the_plan::-::max_bytes=2048#2",
+      "class": "test-only",
+      "reason": "In test_case_schema_and_read_budget_are_supplied_by_the_plan, runner._cases varies the bound of a test-owned case file to exercise run-plan parser acceptance and refusal; reviewed input max_bytes=2048.",
+      "call_sha256": "3c2b224b9f59ec35b13f5f792eb0ef7c4965f278413ca9bef557a7a8bd63a0e7"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp13_run_plan.py::test_case_schema_and_read_budget_are_supplied_by_the_plan::-::max_bytes=1",
+      "class": "test-only",
+      "reason": "In test_case_schema_and_read_budget_are_supplied_by_the_plan, runner._cases varies the bound of a test-owned case file to exercise run-plan parser acceptance and refusal; reviewed input max_bytes=1.",
+      "call_sha256": "1a8ca2e1bd749494ba3d5f6ae46bc2851f6511dd306c521891c593fdb9f1644e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp13_run_plan.py::test_configured_byte_bound_never_preallocates_it.read::-::max_bytes=limit",
+      "class": "test-only",
+      "reason": "In test_configured_byte_bound_never_preallocates_it.read, runner._cases varies the bound of a test-owned case file to exercise run-plan parser acceptance and refusal; reviewed input max_bytes=limit.",
+      "call_sha256": "1d16c66d37905a5d2fab12990fabc8421896bd61545797965d9039d4618e1735"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_contracts.py::test_strict_yaml_refuses_malformed_input::-::max_bytes=262144",
+      "class": "test-only",
+      "reason": "In test_strict_yaml_refuses_malformed_input, load_strict_yaml bounds generated YAML or JSON sent to the strict contract parser; reviewed input max_bytes=262144.",
+      "call_sha256": "e66c510fa22a4d0b9f9252acce1ced952f31598d63edd15ac235c35d3820067d"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_contracts.py::test_strict_json_refuses_ambiguous_input::-::max_bytes=64",
+      "class": "test-only",
+      "reason": "In test_strict_json_refuses_ambiguous_input, load_strict_json bounds generated YAML or JSON sent to the strict contract parser; reviewed input max_bytes=64.",
+      "call_sha256": "2d7c53b34e6ef1371e2ecede55d3240436a025d1c86e56d0de9fe63af0defbdf"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_evaluation.py::test_fork_packet_refuses_an_f4_placement_decision::-::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_fork_packet_refuses_an_f4_placement_decision, parse_fork_packet sets byte limits on fixture fork packets, reviewer decisions and output from test-owned stores; reviewed input max_bytes=65536.",
+      "call_sha256": "ae19eb43c53c7fbb6ae524ad1c6e99430f55825d62e499b8ab2c0f8fcd8c3e1f"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_evaluation.py::freeze_test_comparison::packet::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In freeze_test_comparison, parse_fork_packet sets byte limits on fixture fork packets, reviewer decisions and output from test-owned stores; reviewed input max_bytes=65536.",
+      "call_sha256": "ae19eb43c53c7fbb6ae524ad1c6e99430f55825d62e499b8ab2c0f8fcd8c3e1f"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_evaluation.py::freeze_test_comparison::body::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In freeze_test_comparison, run.store.read_bytes sets byte limits on fixture fork packets, reviewer decisions and output from test-owned stores; reviewed input max_bytes=65536.",
+      "call_sha256": "b298410939240703bbca3de8dd58d9caf028b5f25ffc8e291a8cad661d87a9bd"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_evaluation.py::freeze_test_comparison::decision::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In freeze_test_comparison, parse_plan_decision sets byte limits on fixture fork packets, reviewer decisions and output from test-owned stores; reviewed input max_bytes=65536.",
+      "call_sha256": "3f64e07f0653340a8a0b277e1f9ee738987401268d928a3e967a1097b40cc9d1"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_evaluation.py::test_fork_and_decision_files_bind_to_the_frozen_row::packet::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_fork_and_decision_files_bind_to_the_frozen_row, parse_fork_packet sets byte limits on fixture fork packets, reviewer decisions and output from test-owned stores; reviewed input max_bytes=65536.",
+      "call_sha256": "946e5b5a98dabfdf88629c6061e0f6ac945ba9a1bac7bd96f1fd968de64bf8b2"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_evaluation.py::test_fork_and_decision_files_bind_to_the_frozen_row::changed::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_fork_and_decision_files_bind_to_the_frozen_row, parse_fork_packet sets byte limits on fixture fork packets, reviewer decisions and output from test-owned stores; reviewed input max_bytes=65536.",
+      "call_sha256": "7595b506ceab068d820af7ad1242f084fa54a522ffeef5cf0b8dc8ee82fcb816"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_evaluation.py::test_fork_and_decision_files_bind_to_the_frozen_row::unchanged_w::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_fork_and_decision_files_bind_to_the_frozen_row, parse_fork_packet sets byte limits on fixture fork packets, reviewer decisions and output from test-owned stores; reviewed input max_bytes=65536.",
+      "call_sha256": "09492a1414e712f8e407f5197360c11b46d9a8d9c94004e94697c11b07d5ff4a"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_evaluation.py::test_fork_and_decision_files_bind_to_the_frozen_row::corrected_w::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_fork_and_decision_files_bind_to_the_frozen_row, parse_fork_packet sets byte limits on fixture fork packets, reviewer decisions and output from test-owned stores; reviewed input max_bytes=65536.",
+      "call_sha256": "67fc2a41dba1324bc4e42437579947b09990b86b58178333f31325abd411b6da"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_evaluation.py::test_fork_and_decision_files_bind_to_the_frozen_row::as_qwen::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_fork_and_decision_files_bind_to_the_frozen_row, parse_fork_packet sets byte limits on fixture fork packets, reviewer decisions and output from test-owned stores; reviewed input max_bytes=65536.",
+      "call_sha256": "8602eea9fabd3855cb44d98613e4fd029046a91e321fb8cfd4fbe0311533e403"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_evaluation.py::test_fork_and_decision_files_bind_to_the_frozen_row::as_simulator::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_fork_and_decision_files_bind_to_the_frozen_row, parse_fork_packet sets byte limits on fixture fork packets, reviewer decisions and output from test-owned stores; reviewed input max_bytes=65536.",
+      "call_sha256": "1f5d5be72b7b3b1b911a104c746550c1dcd06a6968598f2a21d7d8abbf0849c9"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_evaluation.py::test_fork_and_decision_files_bind_to_the_frozen_row::decision::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_fork_and_decision_files_bind_to_the_frozen_row, parse_plan_decision sets byte limits on fixture fork packets, reviewer decisions and output from test-owned stores; reviewed input max_bytes=65536.",
+      "call_sha256": "2552ccdca75f27bef5aafcdcd2fd979172fed3b33ebf33ff4d998030f682ebbc"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_evaluation.py::test_fork_and_decision_files_bind_to_the_frozen_row::-::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_fork_and_decision_files_bind_to_the_frozen_row, parse_plan_decision sets byte limits on fixture fork packets, reviewer decisions and output from test-owned stores; reviewed input max_bytes=65536.",
+      "call_sha256": "f5100163bbeec94292cafbc550471ab0e6c2cf8622db16a36639d4e5bb681f2a"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_evaluation.py::test_fork_and_decision_files_bind_to_the_frozen_row::-::max_bytes=65536#2",
+      "class": "test-only",
+      "reason": "In test_fork_and_decision_files_bind_to_the_frozen_row, parse_plan_decision sets byte limits on fixture fork packets, reviewer decisions and output from test-owned stores; reviewed input max_bytes=65536.",
+      "call_sha256": "a4c2bb7810149067d83c22ff9a50a4e31b09df686c0366db8f7ab0e3fb966195"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_evaluation.py::test_fork_and_decision_files_bind_to_the_frozen_row::-::max_bytes=65536#3",
+      "class": "test-only",
+      "reason": "In test_fork_and_decision_files_bind_to_the_frozen_row, parse_plan_decision sets byte limits on fixture fork packets, reviewer decisions and output from test-owned stores; reviewed input max_bytes=65536.",
+      "call_sha256": "3c991204d4f33dd87ebd3f6a96d0ad0e3a43e0d7c15b7b129a9e210973dd1b30"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_evaluation.py::test_candidate_review_file_is_strict_and_bounded::review::max_bytes=4096",
+      "class": "test-only",
+      "reason": "In test_candidate_review_file_is_strict_and_bounded, parse_candidate_review sets byte limits on fixture fork packets, reviewer decisions and output from test-owned stores; reviewed input max_bytes=4096.",
+      "call_sha256": "961e3d4462e0e0b3da4f3c7d4e88b1e612004adb570356b00f96e0040dcb2f19"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_grounding.py::test_real_v08_review_evidence_makes_the_accepted_gate_unreachable::codes::max_bytes=MAX_PLAN_BUNDLE_BYTES",
+      "class": "test-only",
+      "reason": "In test_real_v08_review_evidence_makes_the_accepted_gate_unreachable, placement_codes_from_evidence limits synthetic evidence documents used to check grounding reason-code extraction and parser refusal; reviewed input max_bytes=MAX_PLAN_BUNDLE_BYTES.",
+      "call_sha256": "0c38e94de012409171a4495396a1b8ef522bb015f567cffe29d6a90184f779d0"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_grounding.py::test_placement_codes_are_ordered_unique_and_refuse_drift::-::max_bytes=4096",
+      "class": "test-only",
+      "reason": "In test_placement_codes_are_ordered_unique_and_refuse_drift, placement_codes_from_evidence limits synthetic evidence documents used to check grounding reason-code extraction and parser refusal; reviewed input max_bytes=4096.",
+      "call_sha256": "80155ba9cb58a2e1faa487264a31284df3a3b0d4003cf25626ff94ff84344381"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_grounding.py::test_placement_codes_are_ordered_unique_and_refuse_drift::-::max_bytes=4096#2",
+      "class": "test-only",
+      "reason": "In test_placement_codes_are_ordered_unique_and_refuse_drift, placement_codes_from_evidence limits synthetic evidence documents used to check grounding reason-code extraction and parser refusal; reviewed input max_bytes=4096.",
+      "call_sha256": "73828531049d13caf61e1037946345823a146dfdcfb71e44e2f281db9039101e"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_grounding.py::test_placement_codes_are_ordered_unique_and_refuse_drift::-::max_bytes=4096#3",
+      "class": "test-only",
+      "reason": "In test_placement_codes_are_ordered_unique_and_refuse_drift, placement_codes_from_evidence limits synthetic evidence documents used to check grounding reason-code extraction and parser refusal; reviewed input max_bytes=4096.",
+      "call_sha256": "12959c259fd77a12a1bab848b087aa8599a63d8acd5d75dec32a52820ecaaebb"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live.py::test_resume_recovers_completed_calibration_without_rebinding_or_redispatch::old_bytes::max_bytes=2097152",
+      "class": "test-only",
+      "reason": "In test_resume_recovers_completed_calibration_without_rebinding_or_redispatch, env.run.store.read_bytes bounds test-owned baseline reads before and after the harness operation; reviewed input max_bytes=2097152.",
+      "call_sha256": "3dd82b6d12595387a4177b146de6ad67e06803bfd085a6007168a56d3072b7de"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live.py::test_resume_recovers_completed_calibration_without_rebinding_or_redispatch::-::max_bytes=2097152",
+      "class": "test-only",
+      "reason": "In test_resume_recovers_completed_calibration_without_rebinding_or_redispatch, env.run.store.read_bytes bounds test-owned baseline reads before and after the harness operation; reviewed input max_bytes=2097152.",
+      "call_sha256": "3dd82b6d12595387a4177b146de6ad67e06803bfd085a6007168a56d3072b7de"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live_io.py::test_job_receipt_parser_accepts_the_server_model::receipt::max_bytes=4096",
+      "class": "test-only",
+      "reason": "In test_job_receipt_parser_accepts_the_server_model, parse_job_receipt bounds serialized synthetic receipts for schema, error and byte-size acceptance checks; reviewed input max_bytes=4096.",
+      "call_sha256": "f388c795684d86ad27f6b05fae4b3d952440c4f81aff01af9cbd464d7b2c75eb"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live_io.py::test_job_receipt_parser_accepts_the_optional_mode_fields::receipt::max_bytes=4096",
+      "class": "test-only",
+      "reason": "In test_job_receipt_parser_accepts_the_optional_mode_fields, parse_job_receipt bounds serialized synthetic receipts for schema, error and byte-size acceptance checks; reviewed input max_bytes=4096.",
+      "call_sha256": "d2221bfb519f2f0f17b15b86af56d030829bcb573b82a7b8500b6b8fd50738fa"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live_io.py::test_job_receipt_parser_accepts_the_server_clarification_and_refuses_malformed_ones::receipt::max_bytes=4096",
+      "class": "test-only",
+      "reason": "In test_job_receipt_parser_accepts_the_server_clarification_and_refuses_malformed_ones, parse_job_receipt bounds serialized synthetic receipts for schema, error and byte-size acceptance checks; reviewed input max_bytes=4096.",
+      "call_sha256": "15223c739aaa51349fc0718b35af4e553ab4e26155264aa0d10cd063635c96bb"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live_io.py::test_job_receipt_parser_accepts_the_server_clarification_and_refuses_malformed_ones::-::max_bytes=4096",
+      "class": "test-only",
+      "reason": "In test_job_receipt_parser_accepts_the_server_clarification_and_refuses_malformed_ones, parse_job_receipt bounds serialized synthetic receipts for schema, error and byte-size acceptance checks; reviewed input max_bytes=4096.",
+      "call_sha256": "c0e6fad6a631826939339137c617401a53acad6e1cf6c9b0a380bd101f8a6141"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live_io.py::test_job_receipt_parser_refuses_a_non_string_optional_mode::-::max_bytes=4096",
+      "class": "test-only",
+      "reason": "In test_job_receipt_parser_refuses_a_non_string_optional_mode, parse_job_receipt bounds serialized synthetic receipts for schema, error and byte-size acceptance checks; reviewed input max_bytes=4096.",
+      "call_sha256": "d303e7eca89c4adea4147dda4f0ec04d12ccc0160cb50b68a5433364dc5cdc7c"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live_io.py::test_job_receipt_parser_refuses_drift::-::max_bytes=4096",
+      "class": "test-only",
+      "reason": "In test_job_receipt_parser_refuses_drift, parse_job_receipt bounds serialized synthetic receipts for schema, error and byte-size acceptance checks; reviewed input max_bytes=4096.",
+      "call_sha256": "2ce49916790701b62054ccae57f4bdd60172893252deb49ada6a2be11c44db12"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live_io.py::test_job_receipt_parser_accepts_a_server_deliverable::receipt::max_bytes=4096",
+      "class": "test-only",
+      "reason": "In test_job_receipt_parser_accepts_a_server_deliverable, parse_job_receipt bounds serialized synthetic receipts for schema, error and byte-size acceptance checks; reviewed input max_bytes=4096.",
+      "call_sha256": "d2221bfb519f2f0f17b15b86af56d030829bcb573b82a7b8500b6b8fd50738fa"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live_io.py::test_job_receipt_parser_accepts_an_absent_deliverable::-::max_bytes=4096",
+      "class": "test-only",
+      "reason": "In test_job_receipt_parser_accepts_an_absent_deliverable, parse_job_receipt bounds serialized synthetic receipts for schema, error and byte-size acceptance checks; reviewed input max_bytes=4096.",
+      "call_sha256": "5a7b5e2f138fa2a2afda84322c4a14656dbca3a507e75818160611c2f26966e5"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live_io.py::test_job_receipt_parser_refuses_a_malformed_deliverable::-::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_job_receipt_parser_refuses_a_malformed_deliverable, parse_job_receipt bounds serialized synthetic receipts for schema, error and byte-size acceptance checks; reviewed input max_bytes=65536.",
+      "call_sha256": "375ce1dec2789ba0fd78109ba0fe131f36d708896f42332cbebe792b56c41bed"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_live_io.py::test_job_receipt_size_is_bounded::-::max_bytes=32",
+      "class": "test-only",
+      "reason": "In test_job_receipt_size_is_bounded, parse_job_receipt bounds serialized synthetic receipts for schema, error and byte-size acceptance checks; reviewed input max_bytes=32.",
+      "call_sha256": "8674f2cf4fe098d75e07d90813cfe76124f912496a96ad1c381e17643dfda346"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_report.py::_build_model_with_summary.read_bytes::-::max_bytes=max_bytes",
+      "class": "test-only",
+      "reason": "In _build_model_with_summary.read_bytes, original_read_bytes forwards the byte bound from the test interception wrapper to the original report reader; reviewed input max_bytes=max_bytes.",
+      "call_sha256": "4c3954ddf863cff3384d03d92c570805b28b4fa414f77461d3f74300eefe5823"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_review_classes.py::test_comparison_revalidates_changed_support_and_packet::data::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_comparison_revalidates_changed_support_and_packet, env.run.store.read_bytes bounds reads and parses of generated reviewer or report artifacts in the fixture evaluation run; reviewed input max_bytes=65536.",
+      "call_sha256": "75208c855070d804234a2f52a8ce6592ddcc8c6aeac54b8233be61390065caf9"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_review_classes.py::test_comparison_revalidates_changed_support_and_packet::decision::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_comparison_revalidates_changed_support_and_packet, parse_plan_decision bounds reads and parses of generated reviewer or report artifacts in the fixture evaluation run; reviewed input max_bytes=65536.",
+      "call_sha256": "28bce23374d4ceb08152443e61b58a31a19a88e21dce596c3e786eaeea1e5dc6"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_review_classes.py::test_first_variant_must_match_the_shared_anchor::data::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_first_variant_must_match_the_shared_anchor, env.run.store.read_bytes bounds reads and parses of generated reviewer or report artifacts in the fixture evaluation run; reviewed input max_bytes=65536.",
+      "call_sha256": "75208c855070d804234a2f52a8ce6592ddcc8c6aeac54b8233be61390065caf9"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_review_classes.py::test_first_variant_must_match_the_shared_anchor::decision::max_bytes=65536",
+      "class": "test-only",
+      "reason": "In test_first_variant_must_match_the_shared_anchor, parse_plan_decision bounds reads and parses of generated reviewer or report artifacts in the fixture evaluation run; reviewed input max_bytes=65536.",
+      "call_sha256": "28bce23374d4ceb08152443e61b58a31a19a88e21dce596c3e786eaeea1e5dc6"
+    },
+    {
+      "key": "scripts-cap::tests/unit/test_wp8_review_classes.py::_f5_report_and_deliver::packet_html::max_bytes=run.settings.limits.max_report_bytes",
+      "class": "test-only",
+      "reason": "In _f5_report_and_deliver, run.store.read_bytes bounds reads and parses of generated reviewer or report artifacts in the fixture evaluation run; reviewed input max_bytes=run.settings.limits.max_report_bytes.",
+      "call_sha256": "f8f713b71f7c7fa38144cad90252a65bcb0f72636cc80326ca381c28f1948988"
+    }
+  ]
+}

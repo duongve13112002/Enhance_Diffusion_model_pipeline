@@ -206,9 +206,12 @@ def main() -> int:
     parser.add_argument("--prompt", required=True)
     parser.add_argument("--output", required=True, help="new JSON record path under runs/")
     parser.add_argument("--max-n", type=int, help="largest n to try (default: request.max_n)")
-    parser.add_argument("--parallel", type=int, default=1, help="concurrent calls to probe")
+    parser.add_argument("--parallel", type=int, required=True, help="concurrent calls to probe")
     add_preflight_argument(parser)
-    return asyncio.run(run(parser.parse_args()))
+    args = parser.parse_args()
+    if args.parallel < 1:
+        parser.error("--parallel must be positive")
+    return asyncio.run(run(args))
 
 
 if __name__ == "__main__":

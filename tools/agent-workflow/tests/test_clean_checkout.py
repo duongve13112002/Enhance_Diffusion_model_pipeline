@@ -43,7 +43,11 @@ def test_log_scanners_treat_missing_jobs_dir_as_empty(
     monkeypatch.setattr(mod, "JOBS", tmp_path / "no-such-dir")
     transcript = tmp_path / "pm.jsonl"
     transcript.write_text("", encoding="utf-8")
-    args = ["--date", "2026-10-10", str(transcript)] if name == "usage_breakdown" else []
+    args = (
+        ["--date", "2026-10-10", str(transcript)]
+        if name == "usage_breakdown"
+        else ["--since-hours", "24"]
+    )
     monkeypatch.setattr(sys, "argv", [name, *args])
     mod.main()
     capsys.readouterr()
