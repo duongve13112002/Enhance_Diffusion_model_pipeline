@@ -1147,6 +1147,91 @@ Configuration impact: None (test-support code and its tests only; no runtime sou
 - **What the next agent must do** Re-review only the delta (`_lookup`, `_resolve`, `_deferred_annotation_names`, `_discard`).
 - **What must not be repeated** The CPython probe, the src census and the manifest render.
 
+## Chunk 4E Step 0
+
+R-261. **Status** PLANNING, plan only; no source, test, tool, registry or evidence file changed. Head `53c88409`. Inventory: [R3_T93_RATCHET_4E_INVENTORY.md](R3_T93_RATCHET_4E_INVENTORY.md) (table counted by script). Implementation needs a separate user command (CLAUDE.md section 13).
+
+### Measured inventory
+
+- **Premise correction:** the brief says 56 reader slices; the manifest has 56 (`4B` 15, `4C` 20 incl. `4C-scripts-01`, `4D` 21: tests 17, tools 2, workflow-tests 2) but **54 evidence files exist**. `4D-workflow-tests-01` (100 rows) and `-02` (11 rows), the `tools/` workflow-test directories, were never read (`4D-tools-01.md:41` names them). Their defects are unknown (Q1).
+- **594 defect rows, 623 sites** = 395 manifest rows (Rows tables) + 199 unregistered-site rows (three grouped rows: `4C-runtime-02` P2 19 sites, `4C-runtime-08` A2 11, A4 2). Per kind (rows / sites): src runtime 535 / 564; scripts 16 / 16; tools 3 / 3; test-side 26 / 26; orphan cleanup 14 / 14 (orphan = the row text says orphan; any domain). Per severity: **P2 5, P3 17, unrated 572** (the evidence rows write a severity only on 17 P3 and, outside the tables, on P2 rows E1 and E2).
+- **Second count** (raw lines with a cell starting `defect`): 663 = 594 + 48 census rows + 17 header cells + 3 `PM rulings` measurement rows (repeat `4B-runtime-10` rows 21, 34, 35) + 1 class-sweep cell (`4C-existing-05:188`); 0 unexplained. **Third check:** manifest-row defects 395 = census tables 391 + prose censuses 3 (`4C-scripts-01`, `4C-runtime-04`, `4C-runtime-08`) + `4D-tests-14` row 84 (PM ruling R-SCOPE after a census of 0). Every row has exactly one turn (script assert).
+- **Pending (not defects):** 75 rows with class `pending` in 15 files (list in the inventory). Of the PM-listed ones (-06 W42 1, -08 U36 1, -10 X6 1, runtime-01 8, runtime-03 12, runtime-05 5, runtime-07 5 = 33) the other 42 are in `4C-existing-02` 4, `-04` 13, `-05` 5, `-07` 6, `-09` 5, `4C-runtime-02` 4, `-09` 1, `4C-scripts-01` 4. Later Job B tables may have closed some (not netted out, `unmeasured`).
+- **Not measured:** the real wrong-result reach of any row (reasoned in the evidence, never run); line counts of repairs (estimates below are `unmeasured`, 35 lines per row = source + tests + profile); which committed profiles each repair touches (160 `*.yaml` under `configs/`, measured with `find`; the per-turn subset comes from the profile loader sweep at each turn).
+
+### Unknowns and failure modes
+
+- Row grouping is script-assigned from owner file, consumer text and rule tags; a few rows may sit in a neighbouring turn (e.g. E20 holds read-byte pass-throughs and image byte limits). Each turn's own Step 0 re-verifies membership at the then-current bytes. Class-name keys that map to exactly one `def`/`class` in `src/image_correction` get a path (`via class name`); 49 inventory lines stay `(class key)`.
+- Severity: PM listed `_PART_NAME`, `MAX_REFERENCES` and the encoding guard as P2; the evidence calls `_PART_NAME` "low" (`4C-runtime-02.md:80`), `MAX_REFERENCES` has no severity (`4C-runtime-03` U3) and the guard "P3" (`4D-tests-16.md:162`). The inventory marks them P2 by the brief and says so.
+- Removing a source ceiling accepts values refused today (behavior) and may widen persisted records (evidence format); the audit-record, knowledge, WP8 and correction-evidence turns need the old reader to keep reading old records (`unmeasured`: any stored record above the old width).
+- `tests/support/` is frozen pending a user decision (`4C-runtime-08.md` "Not run"), so scanner and witness repairs (E24) are blocked until unfrozen.
+
+### Ranked questions
+
+1. **Unread slices.** Run reader slices `4D-workflow-tests-01/-02` (111 rows) before declaring the defect list complete? Recommended: yes, as E27, in parallel with E1-E4; the zero-defect ceiling cannot be claimed without them.
+2. **Severity.** Confirm P2 = the five listed items and that the 572 unrated rows are P3. Recommended: yes.
+3. **Approval scope.** The 4E rule needs approval for behavior or evidence-format changes. Recommended: approve once the behavior class "source ceiling becomes a required profile value, refusal for an absent value" for E5-E20 and E26; approve evidence-format changes per turn (E5, E6, E8, E10, E3 grammar).
+4. **Scanner scope and `tests/support/` unfreeze.** Extend C13 `le_cap_scan` to `scripts/` and `tools/` (and `max_depth=`), and C25 to underscore and digit values? Widening creates new unregistered rows (count `unmeasured`). Recommended: yes, as E24 after the src repairs and before 4F; needs the unfreeze.
+5. **F-NARROW.** Restore the refusal of private-use and unassigned code points (`{"Cc","Cf","Co","Cn","Cs"}`) at 8 sites, or record the relaxation as a decision? Decisions 628-632 do not record it (`4C-runtime-05.md:7`). Recommended: restore (conservative, reversible), as E26.
+
+### Ordered turns (P2, then src P3 by owner, then scripts, tools, test-side, scanner, orphans, readers)
+
+Approval column: **B** behavior change, **F** evidence-format change, **-** none. Size = rows, distinct files (src files only), estimated lines (`unmeasured`); "x n" = split into n worker turns at the 12-file or 25-row bound. Test sets for every turn: `config_profiles` (`test_tracked_config_sweep.py` + owner profile tests), `test_config_key_effect.py`, `test_evidence_hash_scopes.py`, `test_json_depth.py`, digest pins (`test_runtime_pins.py` + affected scoped pins), changed-module importers; then re-extract the affected reader slices at the new bytes and re-run `test_le_cap_ratchet.py` and `test_language_table_ratchet.py`.
+
+| Turn | Scope (owner and schema family) | Rows / sites | Files | Lines | Approval | Configuration impact |
+| --- | --- | --- | --- | --- | --- | --- |
+| E1 | `prompt_enhancement._CLIENT_FAILURE_CODES` (row 87 `4C-existing-07`, coupled row 88) | 1 / 1 | 1 | 80 | B | No profile key: derive the vocabulary from the one export of `qwen_client` codes; one failing test per missing code (14 of 23). |
+| E2 | One shared credential shape: extend `route_a_credential_shape.py` (`sk-proj-`, `hf_`, `AIza`, PEM) and call it from `service_contracts.py:32`; siblings `gemini_vlm_provider.py:121` (35 vs 20) and `vast_host.py:4095` | 1 / 3 | 3 | 120 | B | No profile key (structure, safety-bound). Three-shape test, dummy strings only; import-cycle check (`unmeasured`). |
+| E3 | Reference-count ceilings: `correction_api._PART_NAME` (100 refs), `editor_contracts.MAX_REFERENCES` 64 clamp of `reference_hard_limit` (`editor_client.py:176`) | 2 / 2 | 2 | 100 | B, F (part-name grammar) | Existing keys `max_parts`, `max_reference_images`, `reference_hard_limit` stay the only limits; non-default test with 101 and 65; refusal for absent or invalid. |
+| E4 | `test_text_encoding_guard.SCANNED` covers 4 of the repository's directories; 51 bare `read_text()` in 22 files of `tasks/` and `evaluation-data/` | 1 / 1 | 1 + 22 | 90 | - (test plus `encoding=` in 22 non-runtime scripts) | None; add `tasks`, `evaluation-data` (or derive from `git ls-files`) and fix the 22 files in the same turn. |
+| E5 | Correction, editor, generation limits and evidence widths (`correction_pipeline`, `correction_jobs`, `flux2_private_http`, `generation_*`, `reference_generation`; siblings by slice: `4B-runtime-02` 13, `-04` 7, `-03` 5, `4B-existing-01` 5) | 42 / 42 | 20 | 1,500 | B, F | Producers already driven by `execution.max_edit_rounds`, `max_passes`, `reference_hard_limit`, `candidate_policy`; width follows the producer or a versioned schema (Q3); non-default test above the old width and refusal of an absent key. x2 |
+| E6 | Auto-reference and audit evidence widths (`observation_audit` 8, `auto_reference_evidence` 5, `audit_receipt`, judge receipts) | 22 / 22 | 11 | 800 | B, F | Widths derived from profile counts (`max_audit_reference_images`, placement calls); same tests. |
+| E7 | `config.py` endpoint URL, CORS list, id and text widths (`4B-config-01`: DEF-URL 3, DEF-CORS 2, DEF-ROUTES 3, DEF-ID 6, DEF-TEXT 4, DEF-OCR 2, DEF-PROXY 1) | 21 / 21 | 1 | 750 | B | Remove the 32-origin, 64-route and 2,048-URL ceilings; validators for origin, wildcard, URL and route identity stay; 33-origin and 65-route non-default tests; committed profiles unchanged unless a key is added (`unmeasured`). |
+| E8 | Knowledge payload and curation widths (`knowledge_api` 6, `knowledge_contracts` 5, `auto_bundles` 4, `curator_import`; `4B-runtime-05` 41 rows) | 74 / 74 | 18 + 2 | 2,600 | B, F | R-K1 widths removed or made one profile `knowledge.*` limit; R-PINLEN profile maximum with its minimum bounded by it; `max_search_characters` only if no wire maximum (Chunk 4 candidate). x2 |
+| E9 | Knowledge retrieval, index, embedding, concept limits (`reference_retrieval`, `claude_settings`, `gpu_ledger`, `config.py` 9) | 49 / 49 | 27 | 1,700 | B | Same pattern; weights `1.0` domains (E1 of `4B-existing-03`) become validated floats. x3 |
+| E10 | WP8, evaluation, diagnostic widths (`wp8_live` 10, `wp8_grounding` 6, `evaluation_cases` 5, `wp8_report`, `wp8_evaluation`; `4B-runtime-10` 16, `-09` 12) | 58 / 58 | 15 | 2,000 | B, F | Image bounds (32 MiB, 67,108,864 px, 268,435,456 B) from the route's validated image-byte settings and a bound run manifest (W1 family); live capture and report must agree. x2 |
+| E11 | Preservation metric and label kit | 5 / 5 | 4 | 175 | B | Profile values for colour gain and offset limits, selection seed domain (E4, E5 of `4B-existing-03`). |
+| E12 | GPU, process, Qwen21, SAM3, OCR, vast, smoke (`vast_host` 4, `gpu_preflight_profile` 3, `b3_cluster_smoke` 2) | 23 / 23 | 12 | 800 | B | `gpu.min_reported_fraction` floor 0.5, seed int32 width, probe flags; profile keys required. |
+| E13 | Path-area allowlists naming undocumented areas (`configs` 11+6, `outputs`, `data`, `prompts`, `evaluation-data`; rule tags R-PATH, R-DOCS2, DEF-PATH, R-DATA) incl. grouped sites 19 + 11 + 2 | 54 / 83 | 21 | 1,900 | B | Project-root containment alone, or a required validated `*_area` field; two-area override test, outside-root and junction refusal, area-root-as-run refusal. x2 |
+| E14 | Hard-wired poll, retry and overhead (R-POLL 14, R-RETRY 4, R-OVH 12: `service_drain._POLL_SECONDS` N2, `gpu_lease` 4, `qwen21_qualification._SAMPLE_SECONDS`, `vlm_gateway` 2, `vast_host` `STEP_STOP_SLACK_SECONDS`) | 30 / 30 | 16 | 1,050 | B | New required profile fields, no source default; non-default and absent-refusal tests. x2 |
+| E15 | Silent truncation of evidence text (R-TRUNC; `vlm_diagnostic` 1,024/2,048, `test_ui/runs.py`, `wp8_evaluation` 512) | 16 / 16 | 8 | 560 | B, F | Refuse with a counted reason or carry a count; no silent cut. |
+| E16 | Operator-authored file bounds, WP8 side (R-U13X: `wp8_evaluation` 256 KiB cases, 16 supplement cases) | 16 / 16 | 7 | 560 | B | Profile entry or size field. |
+| E17 | Operator-authored file bounds, other owners (`count_qualification`, `preservation_label_kit`, `method_comparison`, `vast_host`, ...) | 43 / 43 | 26 | 1,500 | B | Same pattern. x3 |
+| E18 | Count, placement, lineage, support limits (`count_qualification`, `sam_count_sweep_profile`, `reviewed_plan_lineage`) | 31 / 31 | 9 | 1,100 | B, F | `MAX_LINEAGE_BYTES` vs schema worst case 1.10 MB (U28), `_MAX_RELATION_GROUPS`, 128-candidate caps. |
+| E19 | VLM, planner, Claude/Gemini and contract text widths (`claude_settings` 3, `service_contracts` 3, `fold_order_check` 2, `prompts`) | 21 / 21 | 14 | 740 | B | Profile or removal; decision-576 check (no word list). x2 |
+| E20 | Residual byte and width ceilings (read-byte pass-throughs M1, image byte limits U36/U37, `inference_steps`) | 26 / 26 | 6 + 6 class keys | 900 | B | Producer chain to a profile value. |
+| E21 | `scripts/` owners (`4C-scripts-01` 11: operator-file bounds D2; `4C-existing-01` 5) | 16 / 16 | 13 | 560 | B | Tool-profile fields; `list_zero_reference_jobs.py` and `rebind_evidence.py` `runs` area. |
+| E22 | `tools/` owners (`codex_backend.REFUSED_EFFORTS`, `shell_targets.SINKS`, `process_guard`) | 3 / 3 | 3 | 105 | B | `REFUSED_EFFORTS` becomes a required profile field (the evidence names `codex_profiles.json`); POSIX sink names derived. |
+| E23 | Test-side defects (copies of profile values R-COPY, hand-listed scan scope R-SCOPE, one-sided probes) incl. non-row R-ONESIDE items (`4D-tests-04` F3, `4D-tests-07` W-B rows 50, 67) | 25 / 25 | 24 | 880 | - | None; each copy imports its source or is bound by a drift test. x2 |
+| E24 | Scanner coverage (non-row; see below) | n/a | tests/support | 600 | F | Frozen `tests/support/` must be unfrozen (Q4). |
+| E25 | Orphan tables (14: `ROLES`, `RESTORATION_STATUSES`, `ENGLISH_TAGS`, `merged_vlm_edit` 2, ...) | 14 / 14 | 11 | 280 | - | None; zero-reader proof per row, then delete. |
+| E26 | F-NARROW: `language_fields._REFUSED_CATEGORIES` plus 7 inline sets `add_counts.py:42`, `auto_reference_keywords.py:304`, `generation_keyword_gate.py:55`, `observation_audit.py:1387`, `references.py:205`, `sam_count_route.py:141`, `reviewed_ledger.py:76` | non-row / 8 | 8 | 200 | B (Q5) | None (Unicode category set, safety-bound); one shared definition. |
+| E27 | Reader turns, non-repair: 75 `pending` rows and slices `4D-workflow-tests-01/-02` | non-row | n/a | 0 | - | None; may add defects. |
+
+Inventory per turn (rows): E1 1, E2 1, E3 2, E4 1, E5 42, E6 22, E7 21, E8 74, E9 49, E10 58, E11 5, E12 23, E13 54, E14 30, E15 16, E16 16, E17 43, E18 31, E19 21, E20 26, E21 16, E22 3, E23 25, E25 14 = 594. Turns E1-E27 plan 27 repair turns, about 43 worker turns after the size splits (`unmeasured`).
+
+### E24, E26, E27 inputs (not table rows)
+
+- **Scanner gaps (E24):** (a) `language_table_scan.py:18` `WORD = [^\W\d_]+`, `:47`, `:92`: a string with `_`, `-` or a digit is not counted; `Qwen21Component.TEXT_ENCODER` (`qwen21_artifacts.py:409`) has no scan entry, manifest row or registry entry; 63 string class members in the 24 owner files of `4C-runtime-08` alone. (b) `AUTOMATIC_GATES` (`automatic_review.py:146`): AST 39, manifest 32, registry 28 (the scanner counts gate descriptions of letters and spaces, not IDs `G01`). (c) C13 `cap_values` keywords are `max_length`, `max_bytes`, `le`, `high`, `low`: no `max_depth=` bound is scanned (e.g. `prompts.py:269-284`, `gpu_ledger.py:217`, `ocr_contracts.py:99`, `wp8_contracts.py:844`). (d) C13 scans `src/image_correction` only (`le_cap_scan.py:73-77`): 33 `scripts/` owner files hold 23 numeric constants, 15 ceilings, 61 floors with no row (`4C-scripts-01` G2). (e) Manifest `entries` differs from the AST member count in 49 of 69 container rows (`4D-tests-17.md:19`, not diagnosed). (f) One digest changed in `4C-existing-04` at the last re-render, row unidentified (`4C-existing-04.md:26`). (g) W-D: the Gemini SDK-client scan (`test_gemini_client_pin.py:758`) skips `evaluation-data` (1 `.py`) and `tasks` (36); 0 `genai` hits today. Done check: each gap has a failing scratch mutation before the fix, then the zero-unregistered, dead, content and occurrence checks of 4F.
+- **E26:** `cbebd5be` narrowed the refused categories 5 to 3 (`language_fields.py:42`, same set at `reviewed_ledger.py:76`); no recorded decision (Q5).
+- **E27 pending:** per file counts in the inventory; each is a reader row owing a class (R-M measurement, R-K4 trace); `4C-existing-06` W42 needs an LMF-1 report (`runs/lmf1`..`lmf3` absent when read) and `4C-existing-10` X6 needs `os.stat` of real WP8 run records.
+
+### Finish line (checkable)
+
+- Inventory file exists; defect total 594 equals the second count (663 minus 69 explained non-rows); every row has a turn; at most 5 questions above; 27 turns with approval flags; `git status` shows only this task file and the inventory (the two untracked review files and `test_zz_measure_659.py` pre-existed).
+- Each later repair turn closes with: Configuration audit rows (profile wiring, non-default override, absent and invalid refusal), the six test sets, reader re-extraction at the new bytes, zero defects admitted, and cleanup of its scratch.
+
+### Configuration impact and audit
+
+None for this Step 0: documentation only; no setting, default, profile or lifecycle changed. The table above is the per-turn plan, not an audit.
+
+### Handoff
+
+- **Current status** PLANNING. Step 0 written; waiting for PM review of Q1-Q5.
+- **What was already done** Parsed 54 evidence files, counted 594 defect rows twice (reconciled), grouped them into E1-E27, added scanner, F-NARROW and pending inputs.
+- **What the next agent must do** Rule on Q1-Q5; start E1-E4 on a separate command; run the two unread slices (E27).
+- **What must not be repeated** The evidence parse (use the inventory); no source, test, registry or evidence edit was made.
+
 ## AUTO PROGRESS 2026-11-24T05:47:23+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-codex-worker):
