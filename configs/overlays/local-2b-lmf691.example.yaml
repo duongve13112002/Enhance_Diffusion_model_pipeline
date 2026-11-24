@@ -21,6 +21,11 @@ requirement_planner:
   language_fields:
     mode: "required"  # off | required; quote it (YAML reads bare off as false)
     max_quote_characters: 64
+    # C11 e3: required under mode required. The harness runs the planner and one reader call per
+    # row and has no split/re-judge path, so the repair budget is 0 (the exclusion stays);
+    # check_runtime refuses any other value. The timeout is required but unused at budget 0.
+    mixed_span_repair_max_calls: 0
+    mixed_span_repair_timeout_seconds: 30.0
     authority: []
     reviewed_second_reader:
       mode: "judge"
@@ -28,6 +33,9 @@ requirement_planner:
       provider_id: local
       require_different_model: false
       timeout_seconds: 30.0
+      # C11 e3: required under judge. The harness makes exactly one reader call per row, so the
+      # cap equals scripts/lmf691_negation.py READER_CALLS_PER_ROW (checked by check_runtime).
+      max_calls_per_job: 1
     image_reader:
       mode: "off"
       role: audit

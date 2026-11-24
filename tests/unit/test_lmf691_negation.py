@@ -28,6 +28,7 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.config import RuntimeSettings
+from image_correction.gemini_client_pin import GEMINI_API_ORIGIN
 from image_correction.generation_planning import generation_prompt_envelope
 from image_correction.language_fields import (
     LanguageFieldsAuthorityError,
@@ -642,11 +643,45 @@ def report_for(
         frozen_set=real_set,
         rows=chosen,
         runs=runs,
-        artifacts={"gguf_sha256": "d" * 64, "mmproj_sha256": "e" * 64},
+        artifacts=double_artifacts(),
         smoke=smoke,
         stopped=None,
         run_id="double",
     )
+
+
+def active_pins() -> tuple[str | None, str | None]:
+    """The values the real runtime passes as ``local_artifacts`` (requirement_runtime.py:433):
+    the active vision GGUF and projector pins of the composed local-2B profile."""
+
+    vision = composed(profile()).vision
+    assert vision is not None
+    return vision.gguf_sha256, vision.mmproj_sha256
+
+
+def double_artifacts(**changes: str) -> dict[str, Any]:
+    """The ``artifacts`` block of a LABELLED DOUBLE report: the measured digests equal the real
+    pins (what a live run records after hashing the files), never evidence of a live measurement."""
+
+    gguf, mmproj = active_pins()
+    found = {
+        "gguf_sha256_pinned": gguf,
+        "mmproj_sha256_pinned": mmproj,
+        "gguf_sha256": gguf,
+        "mmproj_sha256": mmproj,
+    }
+    return {**found, **changes}
+
+
+def authority(location: str, digest: str, **changes: Any) -> tuple[tuple[str, str], ...]:
+    """``verify_authority_entries`` called with the values the composed runtime passes."""
+
+    keywords: dict[str, Any] = {
+        "local_artifacts": active_pins(),
+        "gemini_client_pin": GEMINI_API_ORIGIN,
+        **changes,
+    }
+    return verify_authority_entries([(*IDENTITY, location, digest)], ProjectPaths(ROOT), **keywords)
 
 
 def test_a_passing_double_report_is_accepted_by_the_authority_validator(
@@ -659,9 +694,27 @@ def test_a_passing_double_report_is_accepted_by_the_authority_validator(
     low, high = report["metrics"]["entity_accuracy"]["wilson_95"]
     assert 0.9 < low < high and high == pytest.approx(1.0)
     location, digest = write(report, report_dir, "pass.json")
-    assert verify_authority_entries([(*IDENTITY, location, digest)], ProjectPaths(ROOT)) == (
-        IDENTITY,
-    )
+    assert authority(location, digest) == (IDENTITY,)
+
+
+def test_a_passing_report_of_other_weights_or_no_local_runtime_is_refused(
+    real_set: m.FrozenSet, report_dir: Path
+) -> None:
+    """C11 binding: the measured weights must be the active runtime's pins, else no authority."""
+
+    report = report_for(real_set, full_runs(real_set.rows))
+    location, digest = write(report, report_dir, "pass.json")
+    gguf, mmproj = active_pins()
+    for other in (("0" * 64, mmproj), (gguf, "0" * 64), (None, mmproj)):
+        with pytest.raises(LanguageFieldsAuthorityError, match="not the active runtime's"):
+            authority(location, digest, local_artifacts=other)
+    with pytest.raises(LanguageFieldsAuthorityError, match="composed local vision runtime"):
+        authority(location, digest, local_artifacts=None)
+    swapped = report_for(real_set, full_runs(real_set.rows))
+    swapped["artifacts"] = double_artifacts(gguf_sha256="f" * 64)  # measured != pinned
+    location, digest = write(swapped, report_dir, "swapped.json")
+    with pytest.raises(LanguageFieldsAuthorityError, match="not the active runtime's"):
+        authority(location, digest)
 
 
 def test_one_admitted_excluded_entity_fails_the_report(
@@ -671,8 +724,8 @@ def test_one_admitted_excluded_entity_fails_the_report(
     assert report["metrics"]["admitted_excluded"]["count"] >= 1
     assert report["passed"] is False and report["report_only"] is False
     location, digest = write(report, report_dir, "fail.json")
-    with pytest.raises(LanguageFieldsAuthorityError):
-        verify_authority_entries([(*IDENTITY, location, digest)], ProjectPaths(ROOT))
+    with pytest.raises(LanguageFieldsAuthorityError, match="not a passing LMF-1 report"):
+        authority(location, digest)
 
 
 def test_a_smoke_report_is_report_only_and_refused(real_set: m.FrozenSet, report_dir: Path) -> None:
@@ -680,8 +733,8 @@ def test_a_smoke_report_is_report_only_and_refused(real_set: m.FrozenSet, report
     report = report_for(real_set, runs, smoke=True, rows=3)
     assert report["report_only"] is True and report["passed"] is False
     location, digest = write(report, report_dir, "smoke.json")
-    with pytest.raises(LanguageFieldsAuthorityError):
-        verify_authority_entries([(*IDENTITY, location, digest)], ProjectPaths(ROOT))
+    with pytest.raises(LanguageFieldsAuthorityError, match="not a passing LMF-1 report"):
+        authority(location, digest)
 
 
 def test_a_smoke_run_over_every_row_is_still_report_only(real_set: m.FrozenSet) -> None:
@@ -965,6 +1018,42 @@ def test_the_overlay_composes_a_local_only_runtime_that_matches_the_profile() ->
 def test_a_runtime_that_differs_from_the_profile_is_refused(override: dict[str, Any]) -> None:
     with pytest.raises(m.Lmf691Error, match="does not match"):
         m.check_runtime(composed(profile()), profile(**override), row_count=ROWS)
+
+
+@pytest.mark.parametrize("arm", ["local", "haiku"])
+@pytest.mark.parametrize(
+    ("section", "key", "value"),
+    [
+        ("reviewed_second_reader", "max_calls_per_job", 2),
+        ("language_fields", "mixed_span_repair_max_calls", 1),
+    ],
+)
+def test_a_reader_cap_or_repair_budget_the_harness_does_not_run_is_refused(
+    arm: str, section: str, key: str, value: int
+) -> None:
+    """C11 e3 values: the harness makes one reader call and no split call per row, so a runtime
+    with any other cap or repair budget is a pipeline this measurement did not run."""
+
+    test_profile = haiku() if arm == "haiku" else profile()
+    resolved = composed(test_profile)
+    m.check_runtime(resolved, test_profile, row_count=ROWS)  # the unchanged runtime is accepted
+    planner = resolved.requirement_planner
+    assert planner is not None and planner.language_fields is not None
+    fields = planner.language_fields
+    # ``model_copy`` skips the runtime's cross-field route check (which would refuse a repair
+    # budget above 0 with a cap of 1 first), so the check_runtime clause is exercised alone.
+    if section == "language_fields":
+        fields = fields.model_copy(update={key: value})
+    else:
+        reader = fields.reviewed_second_reader.model_copy(update={key: value})
+        fields = fields.model_copy(update={section: reader})
+    changed = resolved.model_copy(
+        update={
+            "requirement_planner": planner.model_copy(update={"language_fields": fields}),
+        }
+    )
+    with pytest.raises(m.Lmf691Error, match="does not match"):
+        m.check_runtime(changed, test_profile, row_count=ROWS)
 
 
 def test_the_base_profile_alone_is_refused() -> None:

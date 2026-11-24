@@ -907,6 +907,12 @@ def check_runtime(settings: Any, profile: Profile, *, row_count: int) -> None:
         or reader.mode != "judge"
         or reader.provider_id != profile.provider_id
         or reader.timeout_seconds != profile.reader_timeout_seconds
+        # The harness calls the reader directly (one call per row, no re-judge), so the runtime's
+        # own per-job cap is never enforced here: it must equal the calls the harness makes.
+        or reader.max_calls_per_job != READER_CALLS_PER_ROW
+        # No split/re-judge call exists in the harness: any repair budget above 0 would be a
+        # pipeline this measurement did not run (and a Claude window it did not size).
+        or fields.mixed_span_repair_max_calls != 0
         # (A Gemini fallback needs a gemini chain member, which the chain checks refuse.)
         # Composing the runtime always opens the Gemini call ledger (requirement_runtime.py);
         # it must be this run's own pre-registered file, never a shared ledger.
