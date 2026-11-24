@@ -63,9 +63,19 @@ UNRAISED = ("invalid_json", "overloaded", "setup_required", "transport_error")
 REACHING_RAISERS = {"qwen_requirement_provider.py", "requirement_runtime.py"}
 NOT_REACHING_RAISERS = {"audit_provider_clients.py", "concept_provider_clients.py"}
 
-# SHA-256 of the sorted values of ``_LOCAL_MODEL_FAILURE_REASONS`` (row 88) at head 53c88409:
-# this turn must not add an escalation trigger (user rule, decision 700).
-ROW_88_VALUES_SHA256 = "e1462c2cef88b4f571f3e887c7374f604407c478b15ab5b70f4b7c6b2b60c1cb"
+# SHA-256 of the sorted values of ``_LOCAL_MODEL_FAILURE_REASONS`` (row 88): before decision 707
+# (35 values, head 53c88409) and after it (38 values). Decision 707 adds the five model-answer
+# codes below and removes the two values no raiser can produce; nothing else moves.
+ROW_88_VALUES_SHA256_BEFORE_707 = "e1462c2cef88b4f571f3e887c7374f604407c478b15ab5b70f4b7c6b2b60c1cb"
+ROW_88_VALUES_SHA256 = "54ae5b24d0679c11d22778bfbc0eb932f524a09ad025209e4acb92c811a2e432"
+MODEL_ANSWER_CODES_707 = (
+    "response_validation_failed",
+    "unsupported_finish_state",
+    "invalid_repair_response",
+    "repair_validation_failed",
+    "unrepairable_response",
+)
+DEAD_ROW_88_VALUES_707 = ("refused_transport_error", "refused_invalid_json")
 
 
 def _callee(node: ast.Call) -> str:
@@ -574,9 +584,42 @@ def test_a_code_no_raiser_emits_is_no_longer_a_recognised_client_failure(code: s
     assert PromptEnhancer._failure_reason(QwenClientError(code, "m")) == "refused_unknown"
 
 
-def test_row_88_is_unchanged_and_no_new_code_escalates() -> None:
-    digest = hashlib.sha256("\n".join(sorted(_LOCAL_MODEL_FAILURE_REASONS)).encode()).hexdigest()
-    assert digest == ROW_88_VALUES_SHA256 and len(_LOCAL_MODEL_FAILURE_REASONS) == 35
-    newly_recognised = {"refused_" + code for code in MISSING_BEFORE}
-    newly_recognised |= {"refused_" + code for code in image_transfer.IMAGE_TRANSFER_CODES}
-    assert not newly_recognised & _LOCAL_MODEL_FAILURE_REASONS
+def _values_digest(values: set[str] | frozenset[str]) -> str:
+    return hashlib.sha256("\n".join(sorted(values)).encode()).hexdigest()
+
+
+def test_row_88_is_the_decision_707_set_and_only_the_model_answer_codes_were_added() -> None:
+    assert _values_digest(_LOCAL_MODEL_FAILURE_REASONS) == ROW_88_VALUES_SHA256
+    assert len(_LOCAL_MODEL_FAILURE_REASONS) == 38
+    added = {"refused_" + code for code in MODEL_ANSWER_CODES_707}
+    assert added <= _LOCAL_MODEL_FAILURE_REASONS
+    assert not set(DEAD_ROW_88_VALUES_707) & _LOCAL_MODEL_FAILURE_REASONS
+    # The delta is exact: undoing it gives the 35 values of the old pin, so nothing else moved.
+    before = (_LOCAL_MODEL_FAILURE_REASONS - added) | set(DEAD_ROW_88_VALUES_707)
+    assert len(before) == 35 and _values_digest(before) == ROW_88_VALUES_SHA256_BEFORE_707
+
+
+def test_the_other_newly_recognised_codes_still_do_not_escalate() -> None:
+    # Image-transfer and image-budget codes and the setup, identity and evidence codes stay out
+    # (decision 456 for the image and budget ones; decision 707 lists only the five answers).
+    stay_out = set(MISSING_BEFORE) - set(MODEL_ANSWER_CODES_707)
+    stay_out |= set(image_transfer.IMAGE_TRANSFER_CODES)
+    stay_out |= {"image_budget_exceeded", "request_budget_mismatch", "model_mismatch"}
+    assert {"refused_" + code for code in stay_out}.isdisjoint(_LOCAL_MODEL_FAILURE_REASONS) is True
+
+
+def test_the_two_removed_values_are_unreachable_from_every_raiser() -> None:
+    # ``_failure_reason`` yields ``refused_<code>`` only for a code in the client export, and no
+    # exported code spells either removed value; a code outside the export gives refused_unknown.
+    produced = {"refused_" + code for code in QWEN_CLIENT_FAILURE_CODES}
+    produced |= {"refused_unknown", "invalid_output", "enhancer_failed"}
+    assert not set(DEAD_ROW_88_VALUES_707) & produced
+    for value in DEAD_ROW_88_VALUES_707:
+        code = value.removeprefix("refused_")
+        assert PromptEnhancer._failure_reason(QwenClientError(code, "m")) == "refused_unknown"
+    # No source file spells either value as a whole string literal (``refused_invalid_json`` is
+    # a prefix of the live ``refused_invalid_json_structure``, so match the quoted form).
+    for path in sorted(SRC.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        for value in DEAD_ROW_88_VALUES_707:
+            assert f'"{value}"' not in text and f"'{value}'" not in text, (path.name, value)
