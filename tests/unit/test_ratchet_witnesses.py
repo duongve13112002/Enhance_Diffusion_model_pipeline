@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import stat
 import sys
 import types
@@ -68,9 +69,11 @@ CAP_OWNER_FORMS = {
         "f = lambda n=1: call(max_bytes=n)\n",
         "f = lambda n=2: call(max_bytes=n)\n",
     ),
+    # Loop, ``with``, ``except``, ``match`` and walrus targets bind inside a function here: at
+    # module level they are conditional bindings, which the witness refuses (tested separately).
     "for-target": (
-        "for n in (1, 2):\n    call(max_bytes=n)\n",
-        "for n in (1, 2000):\n    call(max_bytes=n)\n",
+        "def f():\n    for n in (1, 2):\n        call(max_bytes=n)\n",
+        "def f():\n    for n in (1, 2000):\n        call(max_bytes=n)\n",
     ),
     "async-for-target": (
         "async def f(src):\n    async for n in src_a:\n        call(max_bytes=n)\n",
@@ -81,12 +84,14 @@ CAP_OWNER_FORMS = {
         "data = [call(max_bytes=n) for n in (1, 2000)]\n",
     ),
     "with-target": (
-        "with opener_a() as r:\n    r.read(max_bytes=5)\n",
-        "with opener_b() as r:\n    r.read(max_bytes=5)\n",
+        "def f():\n    with opener_a() as r:\n        r.read(max_bytes=5)\n",
+        "def f():\n    with opener_b() as r:\n        r.read(max_bytes=5)\n",
     ),
     "except-name": (
-        "try:\n    pass\nexcept OSError as exc:\n    call(max_bytes=exc.n)\n",
-        "try:\n    pass\nexcept ValueError as exc:\n    call(max_bytes=exc.n)\n",
+        "def f():\n    try:\n        pass\n    except OSError as exc:\n"
+        "        call(max_bytes=exc.n)\n",
+        "def f():\n    try:\n        pass\n    except ValueError as exc:\n"
+        "        call(max_bytes=exc.n)\n",
     ),
     "self-attribute": (
         "class R:\n    def __init__(self):\n        self.r = A()\n"
@@ -125,12 +130,16 @@ CAP_OWNER_FORMS = {
         "table = {}\ntable['k'] = 500\ncall(max_bytes=table['k'])\n",
     ),
     "match-capture": (
-        "match x:\n    case [n, *_]:\n        call(max_bytes=n)\n",
-        "match x:\n    case [*_, n]:\n        call(max_bytes=n)\n",
+        "def f():\n    match x:\n        case [n, *_]:\n            call(max_bytes=n)\n",
+        "def f():\n    match x:\n        case [*_, n]:\n            call(max_bytes=n)\n",
     ),
     "walrus-target": (
-        "if (n := 5):\n    call(max_bytes=n)\n",
-        "if (n := 500):\n    call(max_bytes=n)\n",
+        "def f():\n    if (n := 5):\n        call(max_bytes=n)\n",
+        "def f():\n    if (n := 500):\n        call(max_bytes=n)\n",
+    ),
+    "walrus-target-at-module-level": (
+        "data = (n := 5)\ncall(max_bytes=n)\n",
+        "data = (n := 500)\ncall(max_bytes=n)\n",
     ),
     "type-parameter": (
         "def f[T: int](n: T):\n    return call(max_bytes=T)\n",
@@ -173,13 +182,14 @@ TABLE_OWNER_FORMS = {
         "def build(src='abc'):\n    table = str.maketrans(src, 'xyz')\n    return table\n",
         "def build(src='abd'):\n    table = str.maketrans(src, 'xyz')\n    return table\n",
     ),
+    # A class body, not the module: a module-level loop or ``with`` binding is refused.
     "for-target": (
-        "for EXTRA in ('ab', 'cd'):\n    LABELS = ('left', EXTRA)\n",
-        "for EXTRA in ('ab', 'ce'):\n    LABELS = ('left', EXTRA)\n",
+        "class C:\n    for EXTRA in ('ab', 'cd'):\n        LABELS = ('left', EXTRA)\n",
+        "class C:\n    for EXTRA in ('ab', 'ce'):\n        LABELS = ('left', EXTRA)\n",
     ),
     "with-target": (
-        "with opener_a() as handle:\n    LABELS = ('left', handle.words)\n",
-        "with opener_b() as handle:\n    LABELS = ('left', handle.words)\n",
+        "class C:\n    with opener_a() as handle:\n        LABELS = ('left', handle.words)\n",
+        "class C:\n    with opener_b() as handle:\n        LABELS = ('left', handle.words)\n",
     ),
     "attribute-store": (
         "settings.words = ('x',)\nLABELS = ('left', *settings.words)\n",
@@ -234,6 +244,32 @@ def _cases(cases: dict[str, Any]) -> list[Any]:
 
 
 _PRELUDE = "from stubs import call, flag\n"
+
+
+def _assert_refused(rows: list[Any], witnesses: Any, name: str = "", form: str = "") -> None:
+    """The rows read a name with no single proven binding (4A fix round 4).
+
+    A name nothing binds fails at once. Any other refusal becomes a ``refused`` witness: a gate
+    without that exact frozen row names it (file, line, name, form) and fails; frozen verbatim it
+    is admitted, so only reviewed refusals pass.
+    """
+    refusals = [refusal for row in rows for refusal in row.refusals]
+    assert refusals and any(row.unbound for row in rows), [row.binding_evidence for row in rows]
+    if name or form:
+        assert any(
+            refusal.name == (name or refusal.name) and form in refusal.form for refusal in refusals
+        ), refusals
+    if any(refusal.form == "unbound" for refusal in refusals):
+        with pytest.raises(witness.UnboundOwnerError, match="unbound owner"):
+            witnesses(rows)
+        return
+    found = witnesses(rows)
+    assert any(item.refused for item in found)
+    expected = r"refused source witness.*snippet\.py.*line \d+: .*"
+    expected += f"{re.escape(name)}: [^;]*{re.escape(form)}" if name and form else ""
+    with pytest.raises(witness.WitnessError, match=expected):
+        witness.assert_source_witnesses(found, [])
+    witness.assert_source_witnesses(found, found)
 
 
 @pytest.mark.parametrize(
@@ -298,9 +334,7 @@ _PRELUDE = "from stubs import call, flag\n"
 def test_cap_witness_refuses_when_the_live_binding_cannot_be_fixed(source: str) -> None:
     caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + source)])
     assert len(caps) == 1
-    assert caps[0].unbound, caps[0].binding_evidence
-    with pytest.raises(witness.UnboundOwnerError, match="unbound owner"):
-        witness.cap_witnesses(caps)
+    _assert_refused(caps, witness.cap_witnesses)
 
 
 # Cases are (source, statements the evidence must contain, statements it must not contain).
@@ -308,11 +342,8 @@ def test_cap_witness_refuses_when_the_live_binding_cannot_be_fixed(source: str) 
     ("source", "included", "excluded"),
     _cases(
         {
-            "global-declaration-binds-the-module-name": (
-                "def setup():\n    global LIMIT\n    LIMIT = 5\n\n\ndata = call(max_bytes=LIMIT)\n",
-                ["LIMIT = 5"],
-                [],
-            ),
+            # A ``global``/``nonlocal`` write is refused (round 4); a declaration that only reads
+            # still resolves.
             "global-skips-the-enclosing-function": (
                 "n = 1\n\n\ndef f():\n    n = 2\n\n    def g():\n        global n\n"
                 "        return call(max_bytes=n)\n",
@@ -330,12 +361,6 @@ def test_cap_witness_refuses_when_the_live_binding_cannot_be_fixed(source: str) 
                 "        return call(max_bytes=n)\n",
                 ["n = 2"],
                 ["n = 1"],
-            ),
-            "nonlocal-assignment-binds-the-enclosing-function": (
-                "def f():\n    n = 2\n\n    def g():\n        nonlocal n\n        n = 3\n"
-                "        return call(max_bytes=n)\n",
-                ["n = 2", "n = 3"],
-                [],
             ),
             "unrelated-function-assignment-is-not-evidence": (
                 "LIMIT = 5\n\n\ndef unrelated():\n    LIMIT = 9\n    return LIMIT\n\n\n"
@@ -370,7 +395,8 @@ def test_cap_witness_refuses_when_the_live_binding_cannot_be_fixed(source: str) 
                 ["LIMIT = 5"],
             ),
             "except-name-inside-the-handler": (
-                "try:\n    pass\nexcept OSError as exc:\n    data = call(max_bytes=exc.n)\n",
+                "def f():\n    try:\n        pass\n    except OSError as exc:\n"
+                "        return call(max_bytes=exc.n)\n",
                 ["except OSError as exc"],
                 [],
             ),
@@ -655,8 +681,7 @@ def test_a_deferred_annotation_reading_a_class_name_is_refused(source: str) -> N
     caps = le_cap_scan.scan_modules([("snippet.py", source)])
     assert len(caps) == 1
     assert caps[0].unbound == ("N",), caps[0].binding_evidence
-    with pytest.raises(witness.UnboundOwnerError, match="unbound owner"):
-        witness.cap_witnesses(caps)
+    _assert_refused(caps, witness.cap_witnesses, "N", "deferred class annotation")
 
 
 def test_a_deferred_annotation_reading_a_module_name_is_resolved() -> None:
@@ -695,9 +720,7 @@ def test_an_unrelated_same_name_edit_does_not_stale_the_witness() -> None:
 )
 def test_table_witness_refuses_when_the_live_binding_cannot_be_fixed(source: str) -> None:
     hits = language_table_scan.scan_occurrences(source, "snippet.py")
-    assert hits and any(hit.unbound for hit in hits)
-    with pytest.raises(witness.UnboundOwnerError, match="unbound owner"):
-        witness.table_witnesses(hits)
+    _assert_refused([hit for hit in hits if hit.unbound], witness.table_witnesses)
 
 
 def _labels_hit(source: str) -> language_table_scan.TableOccurrence:
@@ -720,10 +743,11 @@ def test_table_witness_evidence_follows_python_scoping() -> None:
     assert "EXTRA = ('y',)" not in hit.binding_evidence
 
 
-def test_table_global_declaration_binds_the_module_name() -> None:
+def test_table_global_write_is_refused() -> None:
     source = "def setup():\n    global EXTRA\n    EXTRA = ('x',)\n\n\nLABELS = ('left', *EXTRA)\n"
     hit = _labels_hit(source)
-    assert not hit.unbound and "EXTRA = ('x',)" in hit.binding_evidence
+    assert "EXTRA = ('x',)" in hit.binding_evidence  # the candidate still binds the digest
+    _assert_refused([hit], witness.table_witnesses, "EXTRA", "global write")
 
 
 def test_table_witness_refuses_a_name_no_binding_form_defines() -> None:
@@ -953,3 +977,319 @@ def test_witnesses_ignore_line_shifts_and_comments(shift: int) -> None:
     assert shifted_table[0].line != original_table[0].line
     witness.assert_source_witnesses(shifted_cap, original_cap)
     witness.assert_source_witnesses(shifted_table, original_table)
+
+
+# 4A fix round 4: a module name the binder cannot prove is refused, never resolved by a guess.
+# Readers of ``LIMIT``: the module, a function, a class-body fallback to the module and the header
+# of a generic class nested in a class (the round-3 retest form). All cases live in decorators or
+# functions: a module-level table here would join the scanned C25 census.
+def _round4_readers() -> pytest.MarkDecorator:
+    return pytest.mark.parametrize(
+        "reader",
+        _cases(
+            {
+                "module": "data = call(max_bytes=LIMIT)\n",
+                "function": "def read():\n    return call(max_bytes=LIMIT)\n",
+                "class-body-fallback": (
+                    "class Reader:\n    LIMIT = 3\n    data = call(max_bytes=LIMIT)\n"
+                ),
+                "nested-generic-class-header": (
+                    "class Outer:\n    LIMIT = 3\n\n    class Inner[T](call(max_bytes=LIMIT)):\n"
+                    "        pass\n"
+                ),
+            }
+        ),
+    )
+
+
+@_round4_readers()
+@pytest.mark.parametrize(
+    ("form", "expected"),
+    _cases(
+        {
+            "del-and-rebind": ("LIMIT = 5\ndel LIMIT\nLIMIT = 6\n", "del"),
+            "del-through-global": (
+                "LIMIT = 5\n\n\ndef drop():\n    global LIMIT\n    del LIMIT\n\n\n",
+                "global write",
+            ),
+            "assigned-twice": ("LIMIT = 5\nLIMIT = 6\n", "rebound"),
+            "augmented": ("LIMIT = 5\nLIMIT += 1\n", "rebound"),
+            "imported-twice": ("from a import LIMIT\nfrom b import LIMIT\n", "rebound"),
+            "dotted-imports": ("import LIMIT.a\nimport LIMIT.b\n", "rebound"),
+            "def-and-assign": ("LIMIT = 5\n\n\ndef LIMIT():\n    pass\n\n\n", "rebound"),
+            "class-and-assign": ("LIMIT = 5\n\n\nclass LIMIT:\n    pass\n\n\n", "rebound"),
+            "walrus-and-assign": ("LIMIT = 5\nprint(LIMIT := 6)\n", "rebound"),
+            "type-alias-and-assign": ("LIMIT = 5\ntype LIMIT = int\n", "rebound"),
+            "global-write-only": (
+                "def setup():\n    global LIMIT\n    LIMIT = 5\n\n\n",
+                "global write",
+            ),
+            "global-write-and-assign": (
+                "LIMIT = 5\n\n\ndef reset():\n    global LIMIT\n    LIMIT = 6\n\n\n",
+                "global write",
+            ),
+            "global-augmented-write": (
+                "LIMIT = 5\n\n\ndef bump():\n    global LIMIT\n    LIMIT += 1\n\n\n",
+                "global write",
+            ),
+            "global-for-write": (
+                "LIMIT = 5\n\n\ndef loop():\n    global LIMIT\n    for LIMIT in (1, 2):\n"
+                "        pass\n\n\n",
+                "global write",
+            ),
+            "star-import": ("from owner import *\nLIMIT = 5\n", "star import"),
+            "if": ("if flag:\n    LIMIT = 5\n", "conditional binding"),
+            "if-else": ("if flag:\n    LIMIT = 5\nelse:\n    LIMIT = 6\n", "conditional binding"),
+            "guarded-import": ("if flag:\n    from a import LIMIT\n", "conditional binding"),
+            "try-import": (
+                "try:\n    from a import LIMIT\nexcept ImportError:\n    LIMIT = None\n",
+                "conditional binding",
+            ),
+            "except-as": (
+                "try:\n    pass\nexcept OSError as LIMIT:\n    pass\n",
+                "conditional binding",
+            ),
+            "match-capture": (
+                "match flag:\n    case LIMIT:\n        pass\n",
+                "conditional binding",
+            ),
+            "for-target": ("for LIMIT in (1, 2):\n    pass\n", "conditional binding"),
+            "while": ("while flag:\n    LIMIT = 5\n", "conditional binding"),
+            "with-target": ("with flag as LIMIT:\n    pass\n", "conditional binding"),
+            "def-under-if": ("if flag:\n\n    def LIMIT():\n        pass\n", "conditional binding"),
+            "walrus-in-if-test": ("if (LIMIT := 5):\n    pass\n", "conditional binding"),
+            "annotation-only": ("LIMIT: int\n", "no assignment"),
+            "globals-subscript-store": (
+                "LIMIT = 5\nglobals()['LIMIT'] = 6\n",
+                "namespace write (globals())",
+            ),
+            "globals-update": (
+                "LIMIT = 5\nglobals().update(LIMIT=6)\n",
+                "namespace write (globals())",
+            ),
+            "globals-alias": ("LIMIT = 5\nnamespace = globals()\n", "namespace write (globals())"),
+            "globals-in-a-function": (
+                "LIMIT = 5\n\n\ndef patch():\n    globals()['LIMIT'] = 6\n\n\n",
+                "namespace write (globals())",
+            ),
+            "globals-as-an-argument": (
+                "LIMIT = 5\nexec('LIMIT = 6', globals())\n",
+                "namespace write (globals())",
+            ),
+            "vars-at-module-scope": (
+                "LIMIT = 5\nvars()['LIMIT'] = 6\n",
+                "namespace write (vars())",
+            ),
+            "locals-at-module-scope": (
+                "LIMIT = 5\nlocals()['LIMIT'] = 6\n",
+                "namespace write (locals())",
+            ),
+            "exec-without-globals": (
+                "LIMIT = 5\nexec('LIMIT = 6')\n",
+                "namespace write (exec without globals)",
+            ),
+            "eval-with-none-globals": (
+                "LIMIT = 5\neval('0', None)\n",
+                "namespace write (eval without globals)",
+            ),
+            "exec-in-a-function": (
+                "LIMIT = 5\n\n\ndef run():\n    exec('pass')\n\n\n",
+                "namespace write (exec without globals)",
+            ),
+            "own-module-object": (
+                "import sys\nLIMIT = 5\nsetattr(sys.modules[__name__], 'LIMIT', 6)\n",
+                "namespace write (sys.modules[__name__])",
+            ),
+        }
+    ),
+)
+def test_an_unprovable_module_binding_is_refused(form: str, expected: str, reader: str) -> None:
+    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + form + reader)])
+    assert len(caps) == 1
+    _assert_refused(caps, witness.cap_witnesses, "LIMIT", expected)
+    labels = language_table_scan.scan_occurrences(
+        _PRELUDE + form + "LABELS = ('left', *LIMIT)\n", "snippet.py"
+    )
+    _assert_refused([_labels_hit_of(labels)], witness.table_witnesses, "LIMIT", expected)
+
+
+def _labels_hit_of(hits: list[language_table_scan.TableOccurrence]) -> Any:
+    (hit,) = (item for item in hits if item.table.name == "LABELS")
+    return hit
+
+
+@_round4_readers()
+@pytest.mark.parametrize(
+    ("form", "evidence"),
+    _cases(
+        {
+            "single-assignment": ("LIMIT = 5\n", "LIMIT = 5"),
+            "annotated-assignment": ("LIMIT: int = 5\n", "LIMIT: int = 5"),
+            "single-import": ("from a import LIMIT\n", "from a import LIMIT"),
+            "global-declaration-that-only-reads": (
+                "LIMIT = 5\n\n\ndef peek():\n    global LIMIT\n    return LIMIT\n\n\n",
+                "LIMIT = 5",
+            ),
+            "globals-subscript-read": ("LIMIT = 5\nseen = globals()['LIMIT']\n", "LIMIT = 5"),
+            "globals-membership": ("LIMIT = 5\nseen = 'LIMIT' in globals()\n", "LIMIT = 5"),
+            "globals-get": ("LIMIT = 5\nseen = globals().get('LIMIT')\n", "LIMIT = 5"),
+            "vars-of-another-object": ("LIMIT = 5\nvars(flag)['x'] = 1\n", "LIMIT = 5"),
+            "vars-in-a-function": (
+                "LIMIT = 5\n\n\ndef names():\n    return vars()\n\n\n",
+                "LIMIT = 5",
+            ),
+            "exec-with-explicit-globals": ("LIMIT = 5\nexec('x = 1', {})\n", "LIMIT = 5"),
+        }
+    ),
+)
+def test_a_single_unconditional_module_binding_is_accepted(
+    form: str, evidence: str, reader: str
+) -> None:
+    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + form + reader)])
+    assert len(caps) == 1 and not caps[0].unbound and not caps[0].refusals, caps[0].refusals
+    assert evidence in caps[0].binding_evidence
+    assert not any(item.refused for item in witness.cap_witnesses(caps))
+    hit = _labels_hit_of(
+        language_table_scan.scan_occurrences(
+            _PRELUDE + form + "LABELS = ('left', *LIMIT)\n", "snippet.py"
+        )
+    )
+    assert not hit.refusals and evidence in hit.binding_evidence
+
+
+@pytest.mark.parametrize(
+    ("source", "name", "form"),
+    _cases(
+        {
+            "nonlocal-write": (
+                "def outer():\n    n = 1\n\n    def bump():\n        nonlocal n\n        n = 2\n\n"
+                "    return call(max_bytes=n)\n",
+                "n",
+                "nonlocal write",
+            ),
+            "builtin-under-a-namespace-write": (
+                "exec('pass')\ndata = call(max_bytes=max)\n",
+                "max",
+                "namespace write (exec without globals)",
+            ),
+            "builtin-under-a-star-import": (
+                "from owner import *\ndata = call(max_bytes=max)\n",
+                "max",
+                "star import",
+            ),
+        }
+    ),
+)
+def test_other_unprovable_reads_are_refused(source: str, name: str, form: str) -> None:
+    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + source)])
+    _assert_refused(caps, witness.cap_witnesses, name, form)
+
+
+@pytest.mark.parametrize(
+    ("source", "evidence"),
+    _cases(
+        {
+            "nonlocal-that-only-reads": (
+                "def outer():\n    n = 1\n\n    def peek():\n        nonlocal n\n"
+                "        return n\n\n    return call(max_bytes=n)\n",
+                "n = 1",
+            ),
+            # Rebinding inside a function stays out of the round-4 scope; both are evidence.
+            "function-branch-bindings": (
+                "def f():\n    if flag:\n        n = 1\n    else:\n        n = 2\n"
+                "    return call(max_bytes=n)\n",
+                "n = 2",
+            ),
+            "function-local-in-a-star-module": (
+                "from owner import *\n\n\ndef f(n):\n    return n.read(max_bytes=n)\n",
+                "def f(n)",
+            ),
+        }
+    ),
+)
+def test_other_single_owner_reads_are_accepted(source: str, evidence: str) -> None:
+    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + source)])
+    assert len(caps) == 1 and not caps[0].refusals, caps[0].refusals
+    assert any(evidence in item for item in caps[0].binding_evidence), caps[0].binding_evidence
+
+
+def test_a_refused_row_stales_when_a_candidate_changes() -> None:
+    before, after = (
+        witness.cap_witnesses(
+            le_cap_scan.scan_modules(
+                [
+                    (
+                        "snippet.py",
+                        _PRELUDE + f"LIMIT = 5\nLIMIT = {n}\ndata = call(max_bytes=LIMIT)\n",
+                    )
+                ]
+            )
+        )
+        for n in (6, 7)
+    )
+    assert before[0].refused and after[0].refused
+    witness.assert_source_witnesses(before, before)
+    with pytest.raises(witness.WitnessError, match=r"refused source witness.*LIMIT: rebound"):
+        witness.assert_source_witnesses(after, before)
+
+
+def test_an_unbound_name_names_its_file_and_line() -> None:
+    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + "data = call(max_bytes=MISSING)\n")])
+    with pytest.raises(witness.UnboundOwnerError, match=r"MISSING.*snippet\.py.*\(line 2\)"):
+        witness.cap_witnesses(caps)
+
+
+def test_the_manifest_carries_a_refused_row_under_its_own_status(tmp_path: Path) -> None:
+    source = _PRELUDE + "LIMIT = 5\nLIMIT = 6\ndata = call(max_bytes=LIMIT)\n"
+    caps = le_cap_scan.scan_modules([("image_correction/snippet.py", source)])
+    document = witness.build_manifest(caps, [], {"rows": []}, {"tables": [], "reasons": {}})
+    (row,) = document["slices"][0]["rows"]
+    assert document["slices"][0]["id"].startswith("4B-runtime")  # grouped by registry status
+    assert row[-2] == witness.REFUSED_STATUS and row[4].startswith("refused: LIMIT: rebound ")
+    copy = tmp_path / "manifest.json"
+    copy.write_text(witness.render_manifest(document), encoding="utf-8", newline="\n")
+    frozen = witness.manifest_witnesses(json.loads(copy.read_text(encoding="utf-8")), "C13")
+    witness.assert_source_witnesses(witness.cap_witnesses(caps), frozen)
+    for status, digest in (("unregistered", row[4]), (witness.REFUSED_STATUS, "0" * 64)):
+        tampered = json.loads(copy.read_text(encoding="utf-8"))
+        tampered["slices"][0]["rows"][0][4] = digest
+        tampered["slices"][0]["rows"][0][5] = status
+        with pytest.raises(witness.WitnessError):
+            witness.manifest_witnesses(tampered, "C13")
+
+
+@settings(max_examples=60)
+@given(
+    chosen=st.lists(st.integers(min_value=0, max_value=8), max_size=4),
+)
+def test_a_module_read_is_accepted_only_with_one_unconditional_binding(chosen: list[int]) -> None:
+    """Oracle: accepted iff exactly one plain module binding and no del/branch/global/namespace
+    write; no module binding at all is unbound; anything else is refused."""
+    statements = [
+        ("LIMIT = 5\n", "bind"),
+        ("LIMIT = 6\n", "bind"),
+        ("from a import LIMIT\n", "bind"),
+        ("del LIMIT\n", "del"),
+        ("if flag:\n    LIMIT = 7\n", "branch"),
+        ("def g():\n    global LIMIT\n    LIMIT = 8\n", "global"),
+        ("globals()['LIMIT'] = 9\n", "namespace"),
+        ("OTHER = 1\n", "other"),
+        ("def h():\n    LIMIT = 10\n    return LIMIT\n", "other"),
+    ]
+    picked = [statements[index] for index in chosen]
+    kinds = [kind for _, kind in picked]
+    source = _PRELUDE + "".join(text for text, _ in picked) + "data = call(max_bytes=LIMIT)\n"
+    (cap,) = le_cap_scan.scan_modules([("snippet.py", source)])
+    module_records = [kind for kind in kinds if kind in {"bind", "del", "branch", "global"}]
+    # A namespace write also refuses every other module or builtin name read (``call``).
+    others = {refusal.name for refusal in cap.refusals} - {"LIMIT"}
+    assert others == ({"call"} if "namespace" in kinds else set()), cap.refusals
+    limit = [refusal.form for refusal in cap.refusals if refusal.name == "LIMIT"]
+    if not module_records:
+        assert limit == ["unbound"]
+    elif kinds.count("bind") == 1 and module_records == ["bind"] and "namespace" not in kinds:
+        assert not cap.refusals
+        bound = next(text for text, kind in picked if kind == "bind").strip()
+        assert bound in cap.binding_evidence and "LIMIT = 10" not in cap.binding_evidence
+    else:
+        assert len(limit) == 1 and limit[0] != "unbound", cap.refusals

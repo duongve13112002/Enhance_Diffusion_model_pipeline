@@ -16,7 +16,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from tests.support.ast_bindings import Bindings
+from tests.support.ast_bindings import Bindings, Refusal
 from tests.support.runtime_scan_scope import source_files as scoped_source_files
 
 CAP_KEYWORD = "le"
@@ -74,6 +74,8 @@ class Cap:
     binding_evidence: tuple[str, ...]
     # Names read by the call that no binding form defines: the witness refuses such a row.
     unbound: tuple[str, ...] = ()
+    # Why each refused name has no single proven binding (form and line).
+    refusals: tuple[Refusal, ...] = ()
 
 
 def source_files(source: Path) -> list[Path]:
@@ -89,7 +91,19 @@ class _Collector(ast.NodeVisitor):
         self.targets: list[tuple[str, str]] = []
         self.bindings = Bindings(tree)
         self.rows: list[
-            tuple[str, str, str, str, str, str, int, str, tuple[str, ...], tuple[str, ...]]
+            tuple[
+                str,
+                str,
+                str,
+                str,
+                str,
+                str,
+                int,
+                str,
+                tuple[str, ...],
+                tuple[str, ...],
+                tuple[Refusal, ...],
+            ]
         ] = []
 
     def _scoped(self, node: ast.AST, name: str) -> None:
@@ -137,7 +151,7 @@ class _Collector(ast.NodeVisitor):
         if callee_name(node) in POSITIONAL_CAP_CALLEES and node.args:
             operands.append(node.args[0])
         # Ambiguous candidates stay in, so changing any same-named owner also stales the witness.
-        bindings, unbound = self.bindings.evidence(node.func, *operands)
+        bindings, unbound, refusals = self.bindings.explain(node.func, *operands)
         call = ast.unparse(node)
         for value in values:
             field, annotation = self.targets[-1] if self.targets else ("-", "")
@@ -158,6 +172,7 @@ class _Collector(ast.NodeVisitor):
                     call,
                     bindings,
                     unbound,
+                    refusals,
                 )
             )
         self.generic_visit(node)
@@ -183,6 +198,7 @@ def scan_modules(modules: Iterable[tuple[str, str]]) -> list[Cap]:
             call,
             bindings,
             unbound,
+            refusals,
         ) in collector.rows:
             base = f"{relative}::{scope}::{field}::{value}"
             seen[base] += 1
@@ -201,6 +217,7 @@ def scan_modules(modules: Iterable[tuple[str, str]]) -> list[Cap]:
                     call,
                     (annotation, *bindings),
                     unbound,
+                    refusals,
                 )
             )
     return caps

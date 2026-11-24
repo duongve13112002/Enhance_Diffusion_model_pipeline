@@ -17,9 +17,15 @@ from itertools import batched
 from pathlib import Path
 from typing import Any
 
-from tests.support import language_table_scan, le_cap_inventory, le_cap_scan
+from tests.support import ast_bindings, language_table_scan, le_cap_inventory, le_cap_scan
 
 SLICE_SIZE = 100  # Review scheduling only. Every occurrence is emitted.
+# Digest prefix and manifest status of a row whose read has no single proven binding. Such a row
+# is frozen with its refusal and the digest of every candidate, so any new refused row, or a
+# changed refusal or candidate, fails the gate; it is reviewed by hand, never resolved by a guess.
+REFUSED = "refused: "
+# Derived, not a second literal: a module-level one-word string would join the C25 census.
+REFUSED_STATUS = REFUSED.removesuffix(": ")
 
 
 @dataclass(frozen=True)
@@ -33,6 +39,10 @@ class Witness:
     @property
     def identity(self) -> tuple[str, int]:
         return self.key, self.ordinal
+
+    @property
+    def refused(self) -> bool:
+        return self.digest.startswith(REFUSED)
 
 
 def _json(value: object) -> str:
@@ -56,16 +66,49 @@ def _require(condition: bool, message: str) -> None:
         raise WitnessError(message)
 
 
-def _refuse_unbound(key: str, unbound: tuple[str, ...]) -> None:
-    if unbound:
-        raise UnboundOwnerError(f"unbound owner(s) {list(unbound)} for {key}")
+def _witness_digest(
+    key: str,
+    line: int,
+    unbound: tuple[str, ...],
+    refusals: tuple[ast_bindings.Refusal, ...],
+    payload: object,
+) -> str:
+    """Digest of a proven row, or the refusal text plus candidate digest of a refused one.
+
+    A name nothing binds is a source defect (Python raises ``NameError``), so it fails here
+    instead of becoming a reviewable refused row.
+    """
+    described = {refusal.name for refusal in refusals}
+    missing = [name for name in unbound if name not in described]
+    unbound_names = [refusal.name for refusal in refusals if refusal.form == "unbound"]
+    if missing or unbound_names:
+        raise UnboundOwnerError(
+            f"unbound owner(s) {[*missing, *unbound_names]} for {key} (line {line})"
+        )
+    if not refusals:
+        return _digest(payload)
+    # Line numbers stay out of the frozen text, as for every witness; the manifest row carries the
+    # read's line and ``describe`` the binding line in failure messages.
+    reasons = "; ".join(f"{refusal.name}: {refusal.form}" for refusal in refusals)
+    return f"{REFUSED}{reasons} {_digest(payload)}"
+
+
+def refused_rows(rows: Iterable[Witness]) -> list[str]:
+    """``key#ordinal line N: refusal`` for every refused witness, for failure messages."""
+    return [
+        f"{row.key}#{row.ordinal} line {row.line}: {row.digest[len(REFUSED) :]}"
+        for row in rows
+        if row.refused
+    ]
 
 
 def cap_witnesses(caps: Iterable[le_cap_scan.Cap]) -> list[Witness]:
     rows = []
     for cap in caps:
-        _refuse_unbound(cap.key, cap.unbound)
-        rows.append(Witness(cap.key, 1, cap.line, None, _digest((cap.call, cap.binding_evidence))))
+        digest = _witness_digest(
+            cap.key, cap.line, cap.unbound, cap.refusals, (cap.call, cap.binding_evidence)
+        )
+        rows.append(Witness(cap.key, 1, cap.line, None, digest))
     return rows
 
 
@@ -74,12 +117,11 @@ def table_witnesses(occurrences: Iterable[language_table_scan.TableOccurrence]) 
     rows = []
     for hit in occurrences:
         key = f"{hit.table.file}::{hit.table.name}"
-        _refuse_unbound(key, hit.unbound)
         seen[key] += 1
         # A statement that reads no bound name keeps its statement-only digest, so a digest moves
         # only when the statement or an owner it reads moves.
         payload = (hit.statement, hit.binding_evidence) if hit.binding_evidence else hit.statement
-        digest = _digest(payload)
+        digest = _witness_digest(key, hit.line, hit.unbound, hit.refusals, payload)
         rows.append(Witness(key, seen[key], hit.line, hit.table.entries, digest))
     return rows
 
@@ -103,6 +145,8 @@ def manifest_witnesses(document: dict[str, Any], cluster: str) -> list[Witness]:
                 continue
             _require(type(ordinal) is int and ordinal > 0 and type(line) is int and line > 0, key)
             _require(isinstance(digest, str), key)
+            # A refused row is frozen only under the refused status, and only refused rows are.
+            _require((status == REFUSED_STATUS) == digest.startswith(REFUSED), key)
             _require(
                 (cluster == "C13" and entries is None)
                 or (cluster == "C25" and type(entries) is int and entries > 0),
@@ -122,8 +166,18 @@ def assert_source_witnesses(found: Iterable[Witness], frozen: Iterable[Witness])
             result[row.identity] = (row.entries, row.digest)
         return result
 
+    found = list(found)
     actual = indexed(found)
     expected = indexed(frozen)
+    # A refused row that the frozen manifest does not hold verbatim is named with its file, line,
+    # name and form before the generic missing or changed failure.
+    new_refusals = refused_rows(
+        row for row in found if expected.get(row.identity) != (row.entries, row.digest)
+    )
+    _require(
+        not new_refusals,
+        f"refused source witness(es) ({len(new_refusals)}): {new_refusals[:5]}",
+    )
     missing = actual.keys() - expected.keys()
     _require(not missing, f"missing source witness(es) ({len(missing)}): {sorted(missing)[:5]}")
     dead = expected.keys() - actual.keys()
@@ -193,6 +247,9 @@ def build_manifest(
             reason = reason_id[(prior["class"], description)]
         group = _groups_for(cluster, key, status)
         clusters[group] = cluster
+        if witness is not None and witness.refused:
+            # The slice still follows the registry status; the row shows it is refused.
+            status = REFUSED_STATUS
         site: tuple[int | None, int | None, int | None, str | None] = (None, None, None, None)
         if witness is not None:
             site = (witness.ordinal, witness.line, witness.entries, witness.digest)

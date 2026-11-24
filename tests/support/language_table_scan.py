@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from tests.support.ast_bindings import Bindings
+from tests.support.ast_bindings import Bindings, Refusal
 from tests.support.runtime_scan_scope import source_files
 
 WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
@@ -33,6 +33,7 @@ class TableOccurrence:
     # Owners of the names the statement reads, and the names no binding form defines.
     binding_evidence: tuple[str, ...] = ()
     unbound: tuple[str, ...] = ()
+    refusals: tuple[Refusal, ...] = ()
 
 
 def _entries(node: ast.AST) -> int:
@@ -93,8 +94,10 @@ def scan_occurrences(text: str, filename: str) -> list[TableOccurrence]:
                 continue
             target = node.targets[0] if isinstance(node, ast.Assign) else node.target
             table = FoundTable(filename, scope + ast.unparse(target), entries)
-            evidence, unbound = bindings.evidence(node.value)
-            found.append(TableOccurrence(table, node.lineno, ast.unparse(node), evidence, unbound))
+            evidence, unbound, refusals = bindings.explain(node.value)
+            found.append(
+                TableOccurrence(table, node.lineno, ast.unparse(node), evidence, unbound, refusals)
+            )
 
     collect(tree.body)
     inline = 0
@@ -107,8 +110,10 @@ def scan_occurrences(text: str, filename: str) -> list[TableOccurrence]:
         ):
             inline += 1
             table = FoundTable(filename, f"<inline-maketrans-{inline}>", max(_entries(node), 1))
-            evidence, unbound = bindings.evidence(node)
-            found.append(TableOccurrence(table, node.lineno, ast.unparse(node), evidence, unbound))
+            evidence, unbound, refusals = bindings.explain(node)
+            found.append(
+                TableOccurrence(table, node.lineno, ast.unparse(node), evidence, unbound, refusals)
+            )
     return found
 
 

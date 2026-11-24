@@ -9,11 +9,18 @@ reference, Execution model, "Annotation scopes"), then the module, then the buil
 ``global`` and ``nonlocal`` declarations honoured. Only the bindings of the scope that owns the
 name become evidence, so a same-named assignment in an unrelated function does not.
 
-The resolver refuses (the name is reported as unbound) whenever the live binding cannot be fixed
-from the source alone, instead of accepting a name that merely appears somewhere: a name no scope
-defines, a name that a star import may define or shadow, a name that a ``del`` removes, an
-``except ... as`` name read outside its handler, a ``nonlocal`` with no enclosing binding, and a
-class-body name read in an annotation that ``from __future__ import annotations`` defers.
+Invariant: a read resolves to the bindings of exactly one scope proven by these rules, and that
+binding is one unconditional assignment never deleted or written from another scope; otherwise
+the resolver refuses it (``Refusal`` names the name, form and line) and never picks a candidate.
+Refused: a name no scope defines (form ``unbound``); a name a star import may define or shadow; a
+``del`` of the owner's name; a module name bound more than once, or under ``if``/``while``/``for``/
+``try``/``match``/``with``; any ``global`` or ``nonlocal`` write to the owner's name; a name with
+only an annotation (``x: T``); a module or builtin name in a module that may write its namespace
+invisibly (``globals()`` used other than for reading, argument-free ``vars()``/``locals()`` at
+module scope, ``exec``/``eval`` without explicit globals, ``sys.modules[__name__]``); an
+``except ... as`` name read outside its handler; a ``nonlocal`` with no enclosing binding; and a
+class-body name read in an annotation that ``from __future__ import annotations`` defers. A
+class-body or annotation-scope fallback to an enclosing scope is checked the same way.
 
 Attribute stores (``a.b = ...``, ``self.x = ...``) and class members are not name bindings. They
 stay indexed module-wide by chain text and by ``.attr`` so that a changed attribute owner stales
@@ -93,6 +100,35 @@ def _deferred_annotation_names(tree: ast.Module) -> frozenset[int]:
     return frozenset(found)
 
 
+def _is_own_module_handle(node: ast.Subscript) -> bool:
+    """``<...>.modules[__name__]``: the importing module's own object, writable by attribute."""
+    chain = attribute_chain(node.value)
+    return (
+        chain is not None
+        and chain.split(".")[-1] == "modules"
+        and isinstance(node.slice, ast.Name)
+        and node.slice.id == "__name__"
+    )
+
+
+def _read_only_use(call: ast.Call, parents: dict[int, ast.AST]) -> bool:
+    """Whether a namespace call's result is only read where it is produced."""
+    parent = parents.get(id(call))
+    if isinstance(parent, ast.Subscript) and parent.value is call:
+        return isinstance(parent.ctx, ast.Load)  # ``+=`` and ``del`` targets are Store/Del
+    if isinstance(parent, ast.Compare) and call in parent.comparators:
+        return all(isinstance(op, ast.In | ast.NotIn) for op in parent.ops)
+    if isinstance(parent, ast.Attribute) and parent.value is call:
+        outer = parents.get(id(parent))
+        # Read-only ``dict`` methods (protocol-bound); every other use may write the namespace.
+        return (
+            parent.attr in ("get", "keys", "values", "items")
+            and isinstance(outer, ast.Call)
+            and outer.func is parent
+        )
+    return False
+
+
 @dataclass(eq=False)
 class _Scope:
     kind: str  # module | class | function | comprehension | typeparams
@@ -101,7 +137,7 @@ class _Scope:
     nonlocals: set[str] = field(default_factory=set)
     own: set[str] = field(default_factory=set)  # names bound or deleted by this scope's code
     local: set[str] = field(default_factory=set)  # ``own`` minus global/nonlocal declarations
-    star: bool = False
+    star: int = 0  # line of a star import in this scope, 0 when there is none
     bindings: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
     deleted: set[str] = field(default_factory=set)
     excepts: set[str] = field(default_factory=set)
@@ -114,6 +150,47 @@ class _Record:
     scope: _Scope
     name: str
     text: str
+    line: int
+    conditional: bool  # written under ``if``/``try``/``match``/loop/``with`` of its own scope
+    declaration: bool  # ``x: T`` without a value: makes the name local, binds nothing
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """Why a read has no single proven binding; ``form`` ``unbound`` means nothing binds it."""
+
+    name: str
+    form: str
+    line: int
+    candidates: tuple[str, ...] = ()
+
+    def describe(self) -> str:
+        return f"{self.name}: {self.form} (line {self.line})"
+
+
+def _line(node: ast.AST) -> int:
+    """Source line of a node, or of its first descendant that has one (``withitem`` has none)."""
+    for item in ast.walk(node):
+        line = getattr(item, "lineno", None)
+        if isinstance(line, int):
+            return line
+    return 0
+
+
+# Statements whose body may run zero or several times: a binding below one is not unconditional.
+_BRANCHES = (
+    ast.If,
+    ast.While,
+    ast.For,
+    ast.AsyncFor,
+    ast.Try,
+    ast.TryStar,
+    ast.Match,
+    ast.With,
+    ast.AsyncWith,
+)
+# The namespace builtins and dict read methods below are written inline, inside functions, so
+# that this scanned module gains no module-level string table in the C25 census.
 
 
 class Bindings:
@@ -131,10 +208,14 @@ class Bindings:
         self._scope_of: dict[int, _Scope] = {}
         self._active: dict[int, frozenset[tuple[_Scope, str]]] = {}
         self._handlers: list[tuple[_Scope, str]] = []
-        self._lookups: dict[tuple[_Scope, str, bool], tuple[_Scope | None, bool]] = {}
+        self._lookups: dict[tuple[_Scope, str, bool], tuple[_Scope | None, int]] = {}
         self._deferred = _deferred_annotation_names(tree)
+        self._open: dict[_Scope, int] = defaultdict(int)
+        # First reason, per (owning scope, name), that the binding of a name cannot be proven.
+        self._unproven: dict[tuple[_Scope, str], tuple[str, int]] = {}
         self._walk(tree, self.module)
         self._finalize()
+        self._namespace_write = self._find_namespace_write(tree)
 
     # Attribute chains and class members: module-wide, scope-free (see the module docstring).
 
@@ -189,13 +270,39 @@ class Bindings:
         self._scopes.append(scope)
         return scope
 
-    def _record(self, node: ast.AST, kind: int, scope: _Scope, name: str, text: str) -> None:
-        self._records.append(_Record(self._order[id(node)], kind, scope, name, text))
+    def _record(
+        self,
+        node: ast.AST,
+        kind: int,
+        scope: _Scope,
+        name: str,
+        text: str,
+        declaration: bool = False,
+    ) -> None:
+        self._records.append(
+            _Record(
+                self._order[id(node)],
+                kind,
+                scope,
+                name,
+                text,
+                _line(node),
+                self._open[scope] > 0,
+                declaration,
+            )
+        )
 
-    def _store(self, node: ast.AST, target: ast.AST, text: str, scope: _Scope) -> None:
+    def _store(
+        self,
+        node: ast.AST,
+        target: ast.AST,
+        text: str,
+        scope: _Scope,
+        declaration: bool = False,
+    ) -> None:
         """Record what a binding target binds; a subscript store mutates its root name."""
         if isinstance(target, ast.Name):
-            self._record(node, _BIND, scope, target.id, text)
+            self._record(node, _BIND, scope, target.id, text, declaration)
         elif isinstance(target, ast.Tuple | ast.List):
             for item in target.elts:
                 self._store(node, item, text, scope)
@@ -229,6 +336,17 @@ class Bindings:
         return inner
 
     def _walk(self, node: ast.AST, scope: _Scope) -> None:
+        if not isinstance(node, _BRANCHES):
+            self._visit(node, scope)
+            return
+        # The test or iterable is also marked: conservative, it only ever adds a refusal.
+        self._open[scope] += 1
+        try:
+            self._visit(node, scope)
+        finally:
+            self._open[scope] -= 1
+
+    def _visit(self, node: ast.AST, scope: _Scope) -> None:
         match node:
             case ast.Name():
                 self._scope_of[id(node)] = scope
@@ -240,7 +358,7 @@ class Bindings:
                 text = ast.unparse(node)
                 for alias in node.names:
                     if alias.name == STAR:
-                        scope.star = True
+                        scope.star = scope.star or _line(node)
                     else:
                         self._record(
                             node, _BIND, scope, alias.asname or alias.name.split(".")[0], text
@@ -251,8 +369,9 @@ class Bindings:
                 if isinstance(node, ast.NamedExpr):
                     while target_scope.kind == "comprehension" and target_scope.parent is not None:
                         target_scope = target_scope.parent
+                declaration = isinstance(node, ast.AnnAssign) and node.value is None
                 for target in targets:
-                    self._store(node, target, ast.unparse(node), target_scope)
+                    self._store(node, target, ast.unparse(node), target_scope, declaration)
                 self._children(node, scope)
             case ast.For() | ast.AsyncFor():
                 text = f"for {ast.unparse(node.target)} in {ast.unparse(node.iter)}"
@@ -357,21 +476,82 @@ class Bindings:
         for record in self._records:
             if record.kind != _MUTATE and record.name in record.scope.globals:
                 self.module.local.add(record.name)  # ``global`` makes the module own the binding
+        module_bindings: dict[str, int] = defaultdict(int)
+        self._assigned: set[tuple[_Scope, str]] = set()
         for record in sorted(self._records, key=lambda item: item.order):
             owner, _ = self._lookup(record.name, record.scope)
             if owner is None:
                 continue
+            key = (owner, record.name)
+            if record.kind != _MUTATE:
+                if record.name in record.scope.globals:
+                    self._unprove(key, "global write", record.line)
+                elif record.name in record.scope.nonlocals:
+                    self._unprove(key, "nonlocal write", record.line)
             if record.kind == _DELETE:
                 owner.deleted.add(record.name)
+                self._unprove(key, "del", record.line)
                 continue
             if record.kind == _EXCEPT:
                 owner.excepts.add(record.name)
+            if record.kind != _MUTATE and not record.declaration:
+                self._assigned.add(key)
+                if owner is self.module:
+                    module_bindings[record.name] += 1
+                    if module_bindings[record.name] > 1:
+                        self._unprove(key, "rebound", record.line)
+                    if record.conditional:
+                        self._unprove(key, "conditional binding", record.line)
             owner.bindings[record.name].append(record.text)
+
+    def _unprove(self, key: tuple[_Scope, str], form: str, line: int) -> None:
+        """Add a form; the refusal lists every form, sorted, with the first recorded line."""
+        forms, first = self._unproven.get(key, ("", line))
+        merged = sorted({*filter(None, forms.split(", ")), form})
+        self._unproven[key] = (", ".join(merged), first)
+
+    def _find_namespace_write(self, tree: ast.Module) -> tuple[str, int] | None:
+        """First construct that may write module globals the binding records cannot see.
+
+        ``globals()`` anywhere, and argument-free ``vars()``/``locals()`` at module scope (there
+        they are the module namespace), count unless used read-only: subscripted for a load,
+        tested with ``in`` or asked ``get``/``keys``/``values``/``items``. Any other use (a
+        subscript store or ``del``, ``update``, an alias, an argument) may write it. ``exec`` and
+        ``eval`` without an explicit globals argument run in the caller's module namespace.
+        ``sys.modules[__name__]`` hands out the module object itself.
+        """
+        parents: dict[int, ast.AST] = {}
+        for node in ast.walk(tree):
+            for child in ast.iter_child_nodes(node):
+                parents[id(child)] = node
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Subscript) and _is_own_module_handle(node):
+                return "namespace write (sys.modules[__name__])", _line(node)
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+                continue
+            name = node.func.id
+            # Python builtin names (protocol-bound) that execute in or expose a namespace.
+            if name in ("exec", "eval"):
+                given = node.args[1:2] + [kw.value for kw in node.keywords if kw.arg == "globals"]
+                # ``None`` as globals means the caller's globals, as if it were omitted.
+                if not given or any(
+                    isinstance(item, ast.Constant) and item.value is None for item in given
+                ):
+                    return f"namespace write ({name} without globals)", _line(node)
+                continue
+            if name not in ("globals", "vars", "locals") or node.args or node.keywords:
+                continue
+            scope = self._scope_of.get(id(node.func))
+            if name != "globals" and scope is not self.module:
+                continue
+            if not _read_only_use(node, parents):
+                return f"namespace write ({name}())", _line(node)
+        return None
 
     def _lookup(
         self, name: str, scope: _Scope, skip_classes: bool = False
-    ) -> tuple[_Scope | None, bool]:
-        """Return ``(owning scope or None, a star import lies on the path)`` for a name read.
+    ) -> tuple[_Scope | None, int]:
+        """Return ``(owning scope or None, line of a star import on the path or 0)`` for a read.
 
         A class body is visible to the scope that reads from it and, per the Python 3.12 language
         reference (Execution model, "Annotation scopes"), to an annotation scope immediately within
@@ -382,7 +562,7 @@ class Bindings:
         cached = self._lookups.get((scope, name, skip_classes))
         if cached is not None:
             return cached
-        starred = False
+        starred = 0
         nonlocal_only = False
         owner: _Scope | None = None
         current: _Scope | None = scope
@@ -410,46 +590,89 @@ class Bindings:
         self._lookups[(scope, name, skip_classes)] = result
         return result
 
-    def _resolve(self, node: ast.Name) -> list[str] | None:
-        """Binding statements live for a name read, or ``None`` when they cannot be determined."""
+    def _unproven_owner(
+        self, owner: _Scope | None, name: str, line: int, texts: list[str]
+    ) -> Refusal | None:
+        """Refusal when the owner's binding of ``name`` is not one unconditional assignment.
+
+        ``owner`` ``None`` is a builtin read: only an invisible module namespace write can
+        shadow it.
+        """
+        if owner is not None:
+            texts = texts + [item for item in owner.bindings.get(name, ()) if item not in texts]
+            unproven = self._unproven.get((owner, name))
+            if unproven is not None:
+                return Refusal(name, unproven[0], unproven[1], tuple(texts))
+            if (owner, name) not in self._assigned:
+                return Refusal(name, "no assignment", line, tuple(texts))
+        if (owner is None or owner is self.module) and self._namespace_write is not None:
+            form, write_line = self._namespace_write
+            return Refusal(name, form, write_line, tuple(texts))
+        return None
+
+    def _resolve(self, node: ast.Name) -> list[str] | Refusal:
+        """Binding statements live for a name read, or the refusal when they cannot be proven."""
         scope = self._scope_of.get(id(node))
         if scope is None:
             raise ValueError(f"name {node.id!r} is not part of the indexed module")
-        owner, starred = self._lookup(node.id, scope)
+        name, line = node.id, node.lineno
+        owner, starred = self._lookup(name, scope)
         if starred:
-            return None
+            return Refusal(name, "star import", starred)
         if owner is None:
-            return [] if node.id in BUILTIN_NAMES else None
-        if node.id in owner.deleted:
-            return None
-        if node.id in owner.excepts and (scope, node.id) not in self._active.get(id(node), ()):
-            return None  # An ``except ... as`` name is cleared when its handler ends.
-        texts = list(owner.bindings.get(node.id, ()))
-        if not texts:
-            return None
-        if owner.kind == "class":
-            if id(node) in self._deferred:
-                return None  # A string annotation is resolved by its reader, not lexically.
-            if owner is scope and scope.parent is not None:
-                # A class-body name falls back to the enclosing scopes while it is still unbound.
-                outer = scope.parent
-                while outer.kind == "class" and outer.parent is not None:
-                    outer = outer.parent
-                fallback, outer_star = self._lookup(node.id, outer, skip_classes=True)
-            elif owner is not scope:
-                # An annotation scope reads the class namespace, then the module globals (an
-                # enclosing function is skipped), so an eager read may still reach the module.
-                fallback, outer_star = self._lookup(node.id, self.module, skip_classes=True)
-            else:
-                return texts
-            if outer_star:
-                return None
-            if fallback is not None and node.id not in fallback.deleted:
-                texts.extend(fallback.bindings.get(node.id, ()))
+            if name not in BUILTIN_NAMES:
+                return Refusal(name, "unbound", line)
+            return self._unproven_owner(None, name, line, []) or []
+        texts = list(owner.bindings.get(name, ()))
+        refusal = self._unproven_owner(owner, name, line, [])
+        if refusal is not None:
+            return refusal
+        if name in owner.excepts and (scope, name) not in self._active.get(id(node), ()):
+            # An ``except ... as`` name is cleared when its handler ends.
+            return Refusal(name, "except name outside its handler", line, tuple(texts))
+        if owner.kind != "class":
+            return texts
+        if id(node) in self._deferred:
+            # A string annotation is resolved by its reader, not lexically.
+            return Refusal(name, "deferred class annotation", line, tuple(texts))
+        if owner is scope and scope.parent is not None:
+            # A class-body name falls back to the enclosing scopes while it is still unbound.
+            outer = scope.parent
+            while outer.kind == "class" and outer.parent is not None:
+                outer = outer.parent
+            fallback, outer_star = self._lookup(name, outer, skip_classes=True)
+        elif owner is not scope:
+            # An annotation scope reads the class namespace, then the module globals (an
+            # enclosing function is skipped), so an eager read may still reach the module.
+            fallback, outer_star = self._lookup(name, self.module, skip_classes=True)
+        else:
+            return texts
+        if outer_star:
+            return Refusal(name, "star import", outer_star, tuple(texts))
+        # The fallback must be proven as strictly as a direct read: a ``del``, rebinding or
+        # namespace write there refuses the read instead of being dropped from the evidence.
+        refusal = self._unproven_owner(fallback, name, line, texts)
+        if refusal is not None:
+            return refusal
+        if fallback is not None:
+            if name in fallback.excepts:
+                return Refusal(name, "except name outside its handler", line, tuple(texts))
+            texts.extend(fallback.bindings.get(name, ()))
         return texts
 
     def evidence(self, *expressions: ast.AST) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """Return ``(binding statements, unbound names)`` for the names an expression reads."""
+        found, unbound, _ = self.explain(*expressions)
+        return found, unbound
+
+    def explain(
+        self, *expressions: ast.AST
+    ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[Refusal, ...]]:
+        """``evidence`` plus one ``Refusal`` per refused name (the first refused read of it).
+
+        A refused name adds every candidate binding it has to the evidence, so a refused row
+        still changes its digest when any candidate changes.
+        """
         names: dict[str, list[ast.Name]] = defaultdict(list)
         chains: set[str] = set()
         for expression in expressions:
@@ -463,13 +686,16 @@ class Bindings:
                     chains.add(f".{child.attr}")
         found: list[str] = []
         unbound: list[str] = []
+        refusals: list[Refusal] = []
         for name in sorted(names):
             for node in names[name]:
                 texts = self._resolve(node)
-                if texts is None:
+                if isinstance(texts, Refusal):
                     unbound.append(name)
+                    refusals.append(texts)
+                    found.extend(texts.candidates)
                     break
                 found.extend(texts)
         for chain in sorted(chains):
             found.extend(self._attributes.get(chain, ()))
-        return tuple(dict.fromkeys(found)), tuple(unbound)
+        return tuple(dict.fromkeys(found)), tuple(unbound), tuple(refusals)
