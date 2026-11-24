@@ -1,0 +1,39 @@
+# Decision-693 Haiku arm of the 691 negation measurement (R-261; decisions 689, 691, 693):
+# scripts/lmf691_negation.py. LABELLED ARM: Claude Haiku 5.5 for both roles (planner and second
+# reader), never Qwen 2B evidence. It runs only if the Qwen3.5-2B arm
+# (configs/evaluation/lmf691-negation.example.yaml) fails, on the same frozen set, and needs the
+# PM's per-run go. Every key is required and an unknown key is refused (decision 315). The run
+# merges base_profile with overlays into runtime_profile_path (deleted after loading) and refuses
+# the composed runtime unless the Claude block, window and caps equal the values below.
+schema_version: lmf691-negation-profile/1
+base_profile: configs/evaluation/r3-gen-8gb.example.yaml
+overlays:
+  - configs/overlays/haiku-lmf691.example.yaml
+# Relative to --project-root (runtime state); every other path is read from the script's checkout.
+# load_runtime_settings approves only configs/; the file is gitignored (configs/evaluation/*.local.yaml),
+# written for the run and deleted after loading; an existing file is refused.
+runtime_profile_path: configs/evaluation/zz-lmf691-haiku-runtime.local.yaml
+# Must equal requirement_planner.gemini_call_ledger_path (the runtime always opens this ledger).
+gemini_call_ledger_path: ./.tmp/lmf691-haiku/gemini-call-ledger.sqlite3
+output_directory: runs/lmf691-haiku
+manifest_path: tests/fixtures/lmf691/manifest.json
+# The same 74-row set as the local arm, frozen by user decision 692 (2026-11-24).
+manifest_sha256: b62e0facc131d6c8581eb9e9bc197b3b6d1604bec28dce0612f49fb014eddb98
+# The identity under test; the report names it and the authority entry must equal it.
+provider_id: claude
+model_id: claude-haiku-5-5
+# Decision 693: the arm's own Claude ledger window; must equal the stem of claude.ledger.path
+# (runs/claude-provider/lmf691-haiku.sqlite3), whose budget hash binds the caps below.
+claude_window: lmf691-haiku
+thresholds:
+  min_entity_accuracy: 0.90  # decision 691
+  max_admitted_excluded: 0  # decision 691: no excluded entity may earn request authority
+# Decision 693: at most 222 calls = 74 rows x (2 planner calls + 1 reader call); must equal
+# claude.ledger.max_successful_calls. A row that could cross the cap is not started.
+max_calls: 222
+planner_attempts: 2  # 1 call + claude.roles.planner_primary.repair_attempts (1); ceiling 74 x 2
+planner_timeout_seconds: 180.0  # must equal requirement_planner.request_timeout_seconds
+reader_timeout_seconds: 30.0  # must equal reviewed_second_reader.timeout_seconds
+max_quote_characters: 64  # must equal language_fields.max_quote_characters
+deadline_seconds: 3600.0  # no row starts after this many seconds of the run
+max_consecutive_failures: 5  # stop after this many incomplete rows in a row (decision 695)
