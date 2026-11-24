@@ -8,3 +8,7 @@
 ## Open question for the user (as of 2026-11-23)
 
 Planner output cap (board `q-20261030-planner-output-tokens`, 2026-10-30): A raise `claude.max_output_tokens` to 16384 + 1 retest call (recommended), B keep 8192 with lower effort + 1 retest, C keep. Reference with an unreadable count (board `q-20261030-reference-count-language`): A still send the reference, count stays a verified requirement, only zero/negation blocks (recommended); B planner-declared count; C per-language numeral lists. Later: the user's go for the L40S rental (417).
+
+## Row replaced 2026-11-24 21:1x (verbatim)
+
+| Codex hooks / Antigravity worker | 596-606, 615, 618; R-261 | Codex hooks live (`7e23f5f9`). T-AGY-PARITY: v6 reviewed (Codex + Gemini REVISE, F1-F4); v7 fix round running; up to 3 fix rounds (618). Then PM applies to `r3-agy-apply`, host run, Codex + Gemini delta review, batch, fingerprint requalification, push + one CI (with `r3-codex-parity`). Old agy flow kept until then (606). T-AGY-JOBLIST (creation-time job association) is its own task with a pre-mortem (618) | `R3_AGY_PARITY_TASK.md` (worktree) |
