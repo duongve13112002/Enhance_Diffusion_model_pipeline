@@ -45,6 +45,7 @@ from image_correction.auto_reference_artifacts import (
     AutoReferenceCallRecord,
     AutoReferenceRecord,
     StoredReply,
+    call_records_digest,
 )
 from image_correction.auto_reference_evidence import (
     AUTO_REFERENCE_EVIDENCE_SPLIT_VERSION,
@@ -58,6 +59,10 @@ from image_correction.auto_reference_negation_judge import (
     negation_request_text,
     negation_wire_ids,
     parse_negation_verdicts,
+)
+from image_correction.correction_jobs import (
+    AUTO_REFERENCE_RECORDS_CURRENT,
+    AUTO_REFERENCE_RECORDS_LEGACY,
 )
 from image_correction.mixed_span_repair import (
     MAX_SPLIT_KEY_CHARACTERS,
@@ -145,27 +150,53 @@ def replay_split_repair(
     ledger: RequirementLedger,
     replies: Iterable[AutoReferenceRecord],
     identity: tuple[str, str] | None,
+    records_format: str | None,
 ) -> None:
     """Refuse a split repair (and its sub-span keywords) the stored records do not reproduce.
 
     ``replies`` is every stored record of the job: the replies and the call records.
     ``identity`` is the ledger's planner identity (``ledger_planner_identity``), the only
-    identity the stage lets split a requirement.
+    identity the stage lets split a requirement. ``records_format`` is the job's
+    ``auto_reference_records`` field, written by the store at job creation (round 4, F2): it
+    alone selects the legacy reader; a job without it is refused, never read as legacy.
     """
 
+    if records_format not in (AUTO_REFERENCE_RECORDS_LEGACY, AUTO_REFERENCE_RECORDS_CURRENT):
+        raise SplitReplayError("a job names the format of its stored auto-reference records")
+    strict = records_format == AUTO_REFERENCE_RECORDS_CURRENT
     repair = evidence.mixed_span_repair
     stored, calls = _partition(replies)
     if repair is None:
         if calls:
             raise SplitReplayError("a stored call record needs its recorded split repair")
+        if strict and any(_split_class(item) for item in stored):
+            raise SplitReplayError("a stored split or re-judge reply needs its recorded repair")
         return
     if _sha256(prompt) != ledger.original_prompt_sha256 or evidence.ledger_sha256 != ledger.sha256:
         raise SplitReplayError("a split repair replays against its own prompt and ledger")
     if evidence.schema_version != AUTO_REFERENCE_EVIDENCE_SPLIT_VERSION:
         if calls:
             raise SplitReplayError("a v1 split repair has no call record")
+        if strict:
+            raise SplitReplayError("a call-record job records its split repair as v2")
         _replay_v1(evidence, prompt=prompt, ledger=ledger, stored=stored, identity=identity)
         return
+    if (strict or repair.call_records_sha256 is not None) and (
+        repair.call_records_sha256 != call_records_digest(calls)
+    ):
+        raise SplitReplayError("the evidence binds every stored call record")
+    if strict:
+        # Q3: every request-less re-judge-stage reply is a first-judgement reply the evidence
+        # names (a duplicate or an extra copy of a call-bound reply is refused).
+        first = evidence.negation_judgement
+        named = () if first is None else first.reply_sha256s
+        found = Counter(
+            item.sha256
+            for item in stored
+            if item.stage == _REJUDGE_STAGE and item.request_sha256 is None
+        )
+        if found != Counter(named):
+            raise SplitReplayError("every stored first-judgement reply is named by the evidence")
     if any(item.ledger_sha256 != ledger.sha256 for item in calls):
         raise SplitReplayError("a call record belongs to the evidence's ledger")
     position = {item.id: index for index, item in enumerate(ledger.requirements)}
@@ -263,6 +294,14 @@ def replay_split_repair(
             or keyword.stated_attributes != query.stated_attributes
         ):
             raise SplitReplayError("a sub-span keyword is its own prompt slice and query")
+
+
+def _split_class(item: StoredReply) -> bool:
+    """A stored split reply or call-bound re-judge reply (only a split repair writes one)."""
+
+    return item.stage == SPLIT_STAGE or (
+        item.stage == _REJUDGE_STAGE and item.request_sha256 is not None
+    )
 
 
 def _match_replies(
@@ -453,6 +492,11 @@ def _replay_rejudge(
     )
     wire_ids = negation_wire_ids(questions)
     answers: dict[str, str] | None = None
+    first = evidence.negation_judgement
+    # Q2: no profile key names a separate re-judge model, so an answered re-judge is answered
+    # by the model that answered the first judgement; another model is recorded as failed.
+    if record.code is None and (first is None or record.model_id != first.model):
+        raise SplitReplayError("an answered re-judge names the first judgement's model")
     if record.code is None:
         content = next(
             (

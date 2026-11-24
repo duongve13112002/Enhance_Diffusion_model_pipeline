@@ -250,17 +250,27 @@ def run_negation_judgement(
 
 
 def _bound(reply: object) -> bool:
-    """A reply counts only when its digest is the SHA-256 of its exact UTF-8 text."""
+    """A reply counts only when its digest is the SHA-256 of its exact UTF-8 text.
 
-    return (
+    C11 round 4 (F3): content or a model name that is not UTF-8 text (a lone surrogate) is an
+    unbound reply, never an exception: such text could not be stored or recorded either.
+    """
+
+    if not (
         isinstance(reply, NegationJudgeReply)
         and isinstance(reply.content, str)
         and isinstance(reply.sha256, str)
         and _SHA256.fullmatch(reply.sha256) is not None
         and isinstance(reply.model, str)
         and 1 <= len(reply.model) <= 256
-        and hashlib.sha256(reply.content.encode("utf-8")).hexdigest() == reply.sha256
-    )
+    ):
+        return False
+    try:
+        reply.model.encode("utf-8")
+        content = reply.content.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return hashlib.sha256(content).hexdigest() == reply.sha256
 
 
 def response_schema(keyword_ids: Sequence[str], request_sha256: str) -> dict[str, Any]:

@@ -244,8 +244,12 @@ class AutoReferenceCallRecord:
         else:
             if self.owner is not None or self.provider_id is not None:
                 raise StoredReplyError("a re-judge call record names no requirement or provider")
-            if self.model_id is not None and self.reply_sha256 is None:
-                raise StoredReplyError("a re-judge call record names a model only with a reply")
+            # Round 4 (F1): the model is named exactly when a reply was kept, and the one
+            # re-judge call of a repair is call 0.
+            if (self.model_id is None) != (self.reply_sha256 is None):
+                raise StoredReplyError("a re-judge call record names a model exactly with a reply")
+            if self.call not in (None, 0):
+                raise StoredReplyError("a repair sends one re-judge call")
 
     def __repr__(self) -> str:
         return (
@@ -276,6 +280,17 @@ class AutoReferenceCallRecord:
 _MAX_CALL_NUMBER = 1_000_000
 
 AutoReferenceRecord = StoredReply | AutoReferenceCallRecord
+
+
+def call_records_digest(records: Iterable[AutoReferenceCallRecord]) -> str:
+    """The digest of a set of call records, independent of storage order (C11 round 4).
+
+    SHA-256 over the sorted SHA-256 hex digests of each record's canonical bytes, one per line,
+    so a record changed, added, removed or duplicated changes it.
+    """
+
+    lines = sorted(hashlib.sha256(item.encode()).hexdigest() for item in records)
+    return hashlib.sha256("\n".join(lines).encode("ascii")).hexdigest()
 
 
 def _canonical(value: Mapping[str, Any]) -> bytes:
