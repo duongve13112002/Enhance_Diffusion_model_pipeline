@@ -12,11 +12,17 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from tests.support.ast_bindings import Bindings, Refusal
+from tests.support.ast_bindings import (
+    Bindings,
+    Refusal,
+    StarSource,
+    project_reader,
+    project_star_source,
+)
 from tests.support.runtime_scan_scope import source_files as scoped_source_files
 
 CAP_KEYWORD = "le"
@@ -86,10 +92,10 @@ def source_files(source: Path) -> list[Path]:
 
 
 class _Collector(ast.NodeVisitor):
-    def __init__(self, tree: ast.Module) -> None:
+    def __init__(self, tree: ast.Module, star_source: StarSource | None = None) -> None:
         self.scopes: list[str] = []
         self.targets: list[tuple[str, str]] = []
-        self.bindings = Bindings(tree)
+        self.bindings = Bindings(tree, star_source)
         self.rows: list[
             tuple[
                 str,
@@ -178,14 +184,28 @@ class _Collector(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def scan_modules(modules: Iterable[tuple[str, str]]) -> list[Cap]:
-    """Caps of ``(relative path, source text)`` pairs, keyed and ordered deterministically."""
+def scan_modules(
+    modules: Iterable[tuple[str, str]], read: Callable[[str], bytes | None] | None = None
+) -> list[Cap]:
+    """Caps of ``(relative path, source text)`` pairs, keyed and ordered deterministically.
+
+    A star import binds to the given modules first, then to ``read`` (project files by relative
+    path); a star source found in neither is a hard error.
+    """
+
+    pairs = list(modules)
+    given = {relative: text.encode("utf-8") for relative, text in pairs}
+
+    def project(relative: str) -> bytes | None:
+        if relative in given:
+            return given[relative]
+        return read(relative) if read is not None else None
 
     caps: list[Cap] = []
     seen: Counter[str] = Counter()
-    for relative, text in modules:
+    for relative, text in pairs:
         tree = ast.parse(text, filename=relative)
-        collector = _Collector(tree)
+        collector = _Collector(tree, project_star_source(relative, project))
         collector.visit(tree)
         for (
             scope,
@@ -227,6 +247,9 @@ def scan(source: Path) -> list[Cap]:
     """Every ``le=`` cap of the runtime source under ``source``."""
 
     return scan_modules(
-        (path.relative_to(source).as_posix(), path.read_text(encoding="utf-8"))
-        for path in source_files(source)
+        (
+            (path.relative_to(source).as_posix(), path.read_text(encoding="utf-8"))
+            for path in source_files(source)
+        ),
+        project_reader(source),
     )

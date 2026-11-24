@@ -1833,3 +1833,96 @@ R-261, decision 699 round 2 of 2 (the last), with E1-E4 fix round 2 (drift extra
 - **What was already done** Read binder, witness digest and drift extractor; census of every unproven form in four trees; prototype refused-row delta for V1/V2/broad at committed `config.py` bytes; raiser-reference census in src.
 - **What the next agent must do** Rule Q1-Q5; build failing-first per finding; same-bytes render to confirm the expected manifest diff; Codex check after (decision 699, last round).
 - **What must not be repeated** The census and prototype delta (`census5b.txt`, `limits5.txt`).
+
+### 4A fix round 5 build
+
+R-261, decision 699 round 2 of 2 (last), with E1-E4 fix round 2. PM answers Q1 V1, Q2-Q5 yes. No commit. Configuration impact: None (test support and its tests only; no `src/`, profile, inventory JSON or manifest written). Changed: `tests/support/ast_bindings.py`, `le_cap_scan.py`, `language_table_scan.py`, `tests/unit/test_ratchet_witnesses.py`, `tests/unit/test_client_failure_codes.py`. Retained literals: refusal form texts and `star source ... sha256` cause text `test-only`; `("exec", "eval")`, the `namespace_names` tuple, `("f_globals", "f_locals")`, `"builtins"`, `"logging"`/`"getLogger"`, `"image_transfer"`/`"image_correction"` and the `_BRANCHES`/lazy expression node types `protocol-bound` (Python builtin, stdlib and project module names, CPython grammar). All are inline in functions: the scanned changed files gain no C25 row (`own_rows5.txt`).
+
+**Change.**
+- B1: a per-frame lazy counter (a comprehension belongs to its frame) is raised for `BoolOp` operands after the first, `IfExp` branches, `Compare` comparators after the first, comprehension and generator content after the first iterable, and `assert`. A module binding recorded there is refused as `lazy expression binding`.
+- B2 (V1): `_find_namespace_writes` returns **every** writer with its module-level statement. `exec`/`eval` count unless a globals argument is given and every namespace argument is a `{}` display (`*args`/`**kw` count too). Further writers: any non-call reference to builtin `globals`/`vars`/`locals`/`exec`/`eval`, `__builtins__`, `builtins.<ns>` through `import builtins [as x]`, `from builtins import <ns>|*`, `.f_globals`/`.f_locals`, and `__name__` as a subscript key or a call argument (positional or keyword) except `logging.getLogger` with `logging` = `import logging`. Builtin names shadowed by a source binding are skipped (the HEAD binder refused a module-level call of a locally defined `vars`).
+- B3: every `Refusal` carries candidates plus causes: the module-level statement of every record of the name (binding, `del`, `global`/`nonlocal` write, branch, mutation), every namespace writer, every star import statement and `star source <path> sha256 <hex>` of each project source it may load. Absolute star imports are looked up from every directory above the importer, and every existing match is frozen; star imports inside a source are followed. A star import without a project source raises `StarSourceError` (Q2). The scanners pass `project_star_source` (in-memory modules first, then `project_reader(root)`, which is root-contained).
+- A-F3 (Q5): `Bindings.proven_module_binding` returns the single module statement of a proven read, else `None`. The extractor takes a `Name` code only from a proven module `NAME = "<str>"` or an `image_correction.image_transfer` import, and `image_transfer.X` only when `image_transfer` is imported from `image_correction`. Raisers are `QwenClientError`, `JsonStructureError`, import aliases and subclasses (to a fixpoint). Any other raiser reference outside an annotation, `except` type, `isinstance`/`issubclass` argument or class base is unresolved.
+
+**Failing first (HEAD support modules from `git show`, swap plugin, limiter).**
+- Ratchet round-5 selection: `158 failed, 48 passed` on HEAD. The 154 refusal-side tests all fail on HEAD (140 = 35 forms x 4 readers, 8 cause-staleness, 5 star, 1 CPython oracle). Of the 52 controls, 4 also fail on HEAD: `shadowed-vars` x 4, because HEAD over-refuses.
+- Drift (`drift_head_probe.txt`): HEAD lets 7 of 8 fixtures through with no drift (local shadow, constructor alias, import alias, subclass, `partial`, namespace write over a constant, transfer module never imported); the new extractor catches all 8.
+
+**Tests.** `test_ratchet_witnesses.py` 529 (was 322; the new-code run of both files was `1 failed, 610 passed` before the `from . import *` path fix, then 82 of them are the drift file):
+- `test_a_round5_unprovable_form_is_refused`: 35 forms x 4 readers, each also as a C25 table.
+- `test_a_round5_single_binding_control_is_accepted`: 13 controls x 4 readers.
+- `test_a_refused_row_stales_when_any_cause_changes`: 8 pairs (writer value, second writer, exec code, branch test, `del` context, guarded `global` writer, lazy walrus guard, own-module writer).
+- Star source freezing: owner and transitive source edits stale the row.
+- Hard error: 3 forms plus a resolver-less `Bindings`.
+- Candidate paths.
+- Hypothesis CPython oracle: an accepted read equals the executed value; a `NameError` read is refused. It executes in a `{}` display so the scanned module writes no namespace.
+- Existing star cases now pass an `owner.py`; 4 form texts renamed (`exec`/`eval without a fresh dict`, `[__name__] key`).
+
+`test_client_failure_codes.py` 82 (mutant control run): 11 no-origin cases, 3 alias/subclass collections, a type-use control, a binder-resolved function read; `qualified_transfer_name` now imports `image_transfer`.
+
+**Mutants (9, scratch copies, limiter, foreground; `mutants5.log`). All 9 KILLED.** Controls: ratchet `206 passed`, drift `82 passed`.
+
+| Mutant | Failed |
+| --- | --- |
+| M1 `BoolOp` not lazy | 14 |
+| M2 comprehension not lazy | 25 |
+| M3 `assert` not lazy | 4 |
+| M4 exec name namespace accepted (old `None`-only rule) | 20 |
+| M5 globals alias ignored | 12 |
+| M6 causes not frozen | 9 |
+| M7 first writer only | 1 |
+| M8 binder accepts a non-module owner | 40 |
+| M9 raiser references ignored | 4 |
+
+**Render (scratch only, not installed; `render5.py`, `render5.txt`).** HEAD binder vs new binder over the same bytes; G01's three files read from `git show HEAD:`, its untracked test and `test_zz_measure_659.py` skipped.
+- 5,155 rows each; **31 rows differ**, every other row is byte-identical.
+- 27 are the round-4 refused rows, digest only.
+- 4 are `test_linux_process_ownership.py` `CERTIFYING_STREAMS`, `INVALID_IDS_FRAMES`, `LATCHING_FRAMES`, `LINUX_ONLY`: digest+status `unregistered` -> `refused`.
+- A source edit of this round also moves `tests/unit/test_client_failure_codes.py::_EXTRA_SHAPES#1` (the fixture gained its import; `own_rows5.txt`). It is not a binder change; the PM's install will show it.
+
+**Q4 hand class of the 4 new rows: `test-only`.** They are Linux process-ownership protocol frame tables (`:413`, `:1032`, `:2374`) and a skip marker (`:1215`). The module's only `exec` (`:4445`) runs inside `installed_send_fds` with globals = the local dict built at `:4441` (stdlib `send_fds` compiled for the test), so it writes no module global. The refusal is conservative: the binder cannot prove a name is a fresh dict.
+
+**Checks.**
+- `ruff format --check --no-cache` (5 files): `5 files already formatted`.
+- `ruff check --no-cache`: `All checks passed!` (the first run found 2 SIM102, 1 E501 and 1 RUF100, fixed before this run).
+- mypy (`MYPYPATH=src`): `Success: no issues found in 5 source files`. The first invocation lacked `MYPYPATH` and analysed the installed package (3 `import-untyped`), a configuration rerun, not a code finding.
+- Focused pytest (limiter, `-n 2`): `test_ratchet_witnesses`, `test_client_failure_codes`, `test_client_code_tables`, `test_le_cap_ratchet`, `test_language_table_ratchet`, `test_le_cap_scan`, `test_c56_scan_coverage`, `test_bound_scan`, `test_bound_scope_ratchet`, `test_evidence_hash_scopes`, `test_json_depth`, `test_config_key_effect`, `test_runtime_pins`, `test_tracked_config_sweep`: `7 failed, 1009 passed, 1 warning`.
+  - 4 are the recorded backlog: `test_counts_match`, `test_every_cap_is_classified`, both C25 registry tests.
+  - 2 are the witness gates against the installed manifest (not reinstalled, by order); the C25 gate names exactly `refused source witness(es) (31)`.
+  - 1, `test_no_row_outlives_its_cap`, fails identically under the HEAD binder (3 `config.py` rows: the parallel G01 working-tree edits).
+- Named sets `config_profiles`, `digest_pins`, `changed_module_importers` are covered by the files above.
+- Not run:
+  - Hypothesis `explore` profile (reviewer hunt).
+  - Ubuntu CI, full suite and `test_zz_measure_659`: excluded by brief.
+  - A manifest install: PM, after G01.
+- A first mutant run was started in the background by mistake, stopped (TaskStop) before any mutant finished (empty log), and rerun in the foreground; no process left.
+- Scratch: about 212 MB deleted (mypy cache, basetemps after removing the two test-owned `escape` links with `rmdir`, mutant copies, HEAD copies). Kept 14 small scripts and reports (≈57 KB).
+
+**Configuration audit.** No service, backend, profile key or default changed; every row is n/a. Retained literals are classified above (`test-only`, `protocol-bound`); no `defect`.
+
+#### 4A closing known-limits record (decision 699; after the last round)
+
+Counts are occurrences / modules for src, tests, scripts, tools; sources `limits5.txt` and `census5b.txt` (committed `config.py` bytes).
+
+| Form (accepted, not refused) | src | tests | scripts | tools |
+| --- | --- | --- | --- | --- |
+| Function-scope (scope, name) bound more than once (a parameter plus a reassignment counts) | 3,257 / 371 | 4,010 / 787 | 613 / 83 | 641 / 86 |
+| Function-scope name bound only under a branch | 12,491 / 440 | 16,891 / 1,058 | 2,759 / 96 | 2,211 / 105 |
+| Walrus in a lazy position inside a function (boolop, comprehension, lambda; Q3) | **25** (8, 15, 2) | 6 (+2 assert) | 6 | 3 |
+| Class-body name bound more than once | 0 | 2 / 2 | 0 | 0 |
+| Attribute store on an imported module name | 5 / 3 | 40 / 8 | 0 | 0 |
+| `setattr`/`delattr` on an imported module name | 0 | 3 / 2 | 0 | 0 |
+| `monkeypatch.setattr` | 0 | 3,277 / 460 | 0 | 746 / 51 |
+| `getattr` / `setattr` / `delattr` with a computed name | 175/81, 9/6, 1/1 | 285, 23, 2 | 25, 0, 0 | 10, 5, 0 |
+| `.__dict__` | 1 / 1 | 23 / 12 | 0 | 1 / 1 |
+| `sys.modules` aliased or passed whole without `__name__` (V2, not adopted; rows V2 would refuse) | 0 | 18 rows | 0 | 1 row |
+| Store to `builtins.<name>` | 0 | 0 | 0 | 0 |
+| Class-body read that runs before its class binding with no outer binding | `unmeasured` (needs per-class execution order; no census written) | | | |
+
+#### 4A fix round 5 build handoff
+
+- **Current status** Built and checked; the manifest was rendered to scratch only; the 31 refused rows are classified.
+- **What was already done** B1-B3 and A-F3 fixed as classes; failing first on HEAD (154 refusal tests, 7 of 8 drift escapes); 9 mutants killed; same-bytes render diff of exactly 31 rows; known-limits record written.
+- **Note** HEAD moved from `e165c412` to `4d2655c5` (G01 committed) during this build; `render5.py` read `git show HEAD:` at its run time, which is unrecorded. The 31-row result is a same-bytes binder diff and holds for either. The install must render on the final bytes.
+- **What the next agent must do** Codex check of the delta (last round under 699). PM: install the manifest once after G01, then both gates must pass with the 31 refused rows plus the `_EXTRA_SHAPES` source-edit row.
+- **What must not be repeated** The same-bytes render, the 9 mutants, the HEAD failing-first replays, the Q4 hand read.

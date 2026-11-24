@@ -19,6 +19,7 @@ import pytest
 from image_correction import image_transfer, prompt_enhancement, qwen_client
 from image_correction.prompt_enhancement import _LOCAL_MODEL_FAILURE_REASONS, PromptEnhancer
 from image_correction.qwen_client import QWEN_CLIENT_FAILURE_CODES, QwenClientError
+from tests.support.ast_bindings import Bindings
 
 SRC = Path(qwen_client.__file__).resolve().parent
 _RAISERS = {"QwenClientError", "JsonStructureError"}
@@ -94,85 +95,156 @@ class RaiseSites:
     unresolved: tuple[str, ...]
 
 
-def _module_strings(tree: ast.Module) -> dict[str, str]:
-    """Top-level ``NAME = "text"`` (also annotated) assignments of a module."""
+def _proven_statement(bindings: Bindings, node: ast.Name) -> ast.stmt | None:
+    """The one module statement the shared binder proves ``node`` takes its value from.
 
-    values: dict[str, str] = {}
-    for node in tree.body:
-        target: ast.expr | None = None
-        value: ast.expr | None = None
-        if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            target, value = node.targets[0], node.value
-        elif isinstance(node, ast.AnnAssign):
-            target, value = node.target, node.value
-        if (
-            isinstance(target, ast.Name)
-            and isinstance(value, ast.Constant)
-            and isinstance(value.value, str)
-        ):
-            values[target.id] = value.value
-    return values
+    ``None`` for a refused read (rebound, conditional, deleted, namespace write, ...), a local
+    shadow, a parameter, a class-body name or a name nothing binds (fix round 2, A-F3).
+    """
+    text = bindings.proven_module_binding(node)
+    return None if text is None else ast.parse(text).body[0]
 
 
-def _resolve(
-    expr: ast.expr, constants: dict[str, str], literals: set[str], resolved: set[str]
-) -> bool:
-    """Collect the codes ``expr`` can take; False when any branch is not resolvable."""
+def _transfer_module(statement: ast.stmt | None, name: str) -> bool:
+    """``statement`` imports ``name`` (no alias) from ``image_correction.image_transfer``."""
+    return (
+        isinstance(statement, ast.ImportFrom)
+        and (statement.module or "").split(".")[-1] == "image_transfer"
+        and any(alias.name == name and alias.asname is None for alias in statement.names)
+    )
+
+
+def _resolve(expr: ast.expr, bindings: Bindings, literals: set[str], resolved: set[str]) -> bool:
+    """Collect the codes ``expr`` can take; False when any branch has no proven origin."""
 
     if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
         literals.add(expr.value)
         return True
     if isinstance(expr, ast.IfExp):
         # Both branches are evaluated (no short circuit): a half-resolved expression fails.
-        body = _resolve(expr.body, constants, literals, resolved)
-        orelse = _resolve(expr.orelse, constants, literals, resolved)
+        body = _resolve(expr.body, bindings, literals, resolved)
+        orelse = _resolve(expr.orelse, bindings, literals, resolved)
         return body and orelse
-    name = expr.id if isinstance(expr, ast.Name) else None
-    if (
-        isinstance(expr, ast.Attribute)
-        and isinstance(expr.value, ast.Name)
-        and expr.value.id == "image_transfer"
-    ):
-        name = expr.attr
-        constants = {name: getattr(image_transfer, name, None)}  # type: ignore[dict-item]
-    if name is not None:
-        value = constants.get(name, getattr(image_transfer, name, None))
-        if isinstance(value, str):
-            resolved.add(value)
-            return True
+    value: object = None
+    if isinstance(expr, ast.Name):
+        statement = _proven_statement(bindings, expr)
+        if isinstance(statement, ast.Assign | ast.AnnAssign):
+            targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
+            if [ast.unparse(target) for target in targets] == [expr.id] and isinstance(
+                statement.value, ast.Constant
+            ):
+                value = statement.value.value
+        elif _transfer_module(statement, expr.id):
+            value = getattr(image_transfer, expr.id, None)
+    elif isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name):
+        # ``image_transfer.NAME`` only when ``image_transfer`` is the imported module itself.
+        statement = _proven_statement(bindings, expr.value)
+        if (
+            isinstance(statement, ast.ImportFrom)
+            and (statement.module or "").split(".")[-1] == "image_correction"
+            and any(
+                alias.name == expr.value.id == "image_transfer" and alias.asname is None
+                for alias in statement.names
+            )
+        ):
+            value = getattr(image_transfer, expr.attr, None)
+    if isinstance(value, str):
+        resolved.add(value)
+        return True
     return False
 
 
+def _reference_name(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+        return node.id
+    if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+        return node.attr
+    return None
+
+
+def _type_use(node: ast.AST, parents: dict[int, ast.AST]) -> bool:
+    """A raiser reference that constructs nothing: an annotation, an ``except`` type, an
+    ``isinstance``/``issubclass`` argument or a class base (tuples and ``|`` unions included)."""
+    child, current = node, parents.get(id(node))
+    while current is not None:
+        if isinstance(current, ast.arg) and current.annotation is child:
+            return True
+        if isinstance(current, ast.FunctionDef | ast.AsyncFunctionDef) and current.returns is child:
+            return True
+        if isinstance(current, ast.AnnAssign) and current.annotation is child:
+            return True
+        if isinstance(current, ast.stmt | ast.arg):
+            break
+        child, current = current, parents.get(id(current))
+    child, current = node, parents.get(id(node))
+    while isinstance(current, ast.Tuple) or (
+        isinstance(current, ast.BinOp) and isinstance(current.op, ast.BitOr)
+    ):
+        child, current = current, parents.get(id(current))
+    if isinstance(current, ast.ExceptHandler):
+        return current.type is child
+    if isinstance(current, ast.Call) and _callee(current) in ("isinstance", "issubclass"):
+        return child in current.args[1:]
+    return isinstance(current, ast.ClassDef) and child in current.bases
+
+
 def scan_raise_sites(source: str) -> RaiseSites:
-    """Read every raise-call shape: positional or ``code=``, conditionals, names, defaults."""
+    """Read every raise-call shape: positional or ``code=``, conditionals, names, defaults.
+
+    A code name counts only when the shared binder proves its one module binding; a raiser is
+    ``QwenClientError``, ``JsonStructureError``, an import alias or a subclass of one, and any
+    other reference to a raiser (an alias, ``partial``, an argument, a return value) is an
+    unresolved site, because a call through it is invisible here.
+    """
 
     tree = ast.parse(source)
-    constants = _module_strings(tree)
+    bindings = Bindings(tree)
+    parents = {id(child): node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    raisers = set(_RAISERS)
+    grown = True
+    while grown:
+        before = len(raisers)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                raisers |= {a.asname for a in node.names if a.name in raisers and a.asname}
+            elif isinstance(node, ast.ClassDef) and any(
+                _reference_name(base) in raisers for base in node.bases
+            ):
+                raisers.add(node.name)
+        grown = len(raisers) > before
     literals: set[str] = set()
     resolved: set[str] = set()
     unresolved: list[str] = []
-    raisers = 0
+    raise_calls = 0
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or _callee(node) not in _RAISERS:
+        name = _reference_name(node)
+        if name not in raisers:
             continue
-        raisers += 1
-        keywords = {keyword.arg: keyword.value for keyword in node.keywords}
-        if any(isinstance(arg, ast.Starred) for arg in node.args) or None in keywords:
-            unresolved.append(ast.unparse(node))  # ``*args`` or ``**kwargs`` hides the code
+        parent = parents.get(id(node))
+        if not (isinstance(parent, ast.Call) and parent.func is node):
+            if not _type_use(node, parents):
+                unresolved.append(f"raiser reference: {ast.unparse(parent or node)}")
             continue
-        if node.args:
-            expr: ast.expr | None = node.args[0]
+        raise_calls += 1
+        keywords = {keyword.arg: keyword.value for keyword in parent.keywords}
+        if any(isinstance(arg, ast.Starred) for arg in parent.args) or None in keywords:
+            unresolved.append(ast.unparse(parent))  # ``*args`` or ``**kwargs`` hides the code
+            continue
+        if parent.args:
+            expr: ast.expr | None = parent.args[0]
         else:
             expr = keywords.get("code")
         if expr is None:
-            if _callee(node) == "JsonStructureError":
+            if name == "JsonStructureError":
                 literals.add(JSON_STRUCTURE_DEFAULT)
             else:
-                unresolved.append(ast.unparse(node))  # no code at all
+                unresolved.append(ast.unparse(parent))  # no code at all
             continue
-        if not _resolve(expr, constants, literals, resolved):
+        if not _resolve(expr, bindings, literals, resolved):
             unresolved.append(ast.unparse(expr))
-    return RaiseSites(raisers, frozenset(literals), frozenset(resolved), tuple(sorted(unresolved)))
+    return RaiseSites(
+        raise_calls, frozenset(literals), frozenset(resolved), tuple(sorted(unresolved))
+    )
 
 
 def _raise_sites(path: Path) -> RaiseSites:
@@ -287,6 +359,7 @@ _EXTRA_SHAPES = {
     "json_structure_positional": 'raise JsonStructureError("zz_new_code")',
     "json_structure_keyword": 'raise JsonStructureError(code="zz_new_code")',
     "qualified_transfer_name": (
+        "from image_correction import image_transfer\n"
         "raise QwenClientError(image_transfer.IMAGE_TRANSFER_UNFITTABLE, 'm')"
     ),
     "module_constant": 'ZZ = "zz_new_code"\nraise QwenClientError(ZZ, "m")',
@@ -339,6 +412,107 @@ def test_an_unresolved_code_expression_fails_the_drift_test(extra: str) -> None:
     _codes, unpinned = _drift(QWEN_CLIENT_SOURCE + "\n" + extra + "\n")
 
     assert unpinned
+
+
+# Fix round 2 (Codex x-t93r4 A-F3): a code or a raiser whose origin the shared binder cannot prove.
+@pytest.mark.parametrize(
+    "extra",
+    [
+        pytest.param(
+            'ZZ = "deadline_exceeded"\n\n\ndef shadowed():\n    ZZ = "zz_new_code"\n'
+            '    raise QwenClientError(ZZ, "m")\n',
+            id="local-shadow-of-a-module-constant",
+        ),
+        pytest.param(
+            'ZZ = "deadline_exceeded"\nZZ = "zz_new_code"\nraise QwenClientError(ZZ, "m")\n',
+            id="rebound-module-constant",
+        ),
+        pytest.param(
+            'if flag:\n    ZZ = "zz_new_code"\nelse:\n    ZZ = "deadline_exceeded"\n'
+            'raise QwenClientError(ZZ, "m")\n',
+            id="conditional-module-constant",
+        ),
+        pytest.param(
+            'ZZ = "deadline_exceeded"\nglobals()["ZZ"] = "zz_new_code"\n'
+            'raise QwenClientError(ZZ, "m")\n',
+            id="namespace-write-over-a-constant",
+        ),
+        pytest.param(
+            'def parameter(ZZ="zz_new_code"):\n    raise QwenClientError(ZZ, "m")\n',
+            id="parameter-code",
+        ),
+        pytest.param(
+            "raise QwenClientError(image_transfer.IMAGE_TRANSFER_UNFITTABLE, 'm')\n",
+            id="transfer-module-never-imported",
+        ),
+        pytest.param(
+            "from elsewhere import image_transfer\n"
+            "raise QwenClientError(image_transfer.IMAGE_TRANSFER_UNFITTABLE, 'm')\n",
+            id="transfer-module-from-another-package",
+        ),
+        pytest.param(
+            'Error = QwenClientError\nraise Error("zz_new_code", "m")\n', id="constructor-alias"
+        ),
+        pytest.param(
+            'import functools\nraise functools.partial(QwenClientError, "zz_new_code")("m")\n',
+            id="partial-of-the-raiser",
+        ),
+        pytest.param('make(QwenClientError, "zz_new_code")\n', id="raiser-passed-as-argument"),
+        pytest.param("def factory():\n    return QwenClientError\n", id="raiser-returned"),
+    ],
+)
+def test_a_code_or_raiser_without_a_proven_origin_fails_the_drift_test(extra: str) -> None:
+    _codes, unpinned = _drift(QWEN_CLIENT_SOURCE + "\n" + extra)
+
+    assert unpinned, extra
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        pytest.param(
+            "from image_correction.qwen_client import QwenClientError as E\n"
+            'raise E("zz_new_code", "m")\n',
+            id="import-alias",
+        ),
+        pytest.param(
+            "class LocalError(QwenClientError):\n    pass\n\n\n"
+            'raise LocalError("zz_new_code", "m")\n',
+            id="subclass",
+        ),
+        pytest.param(
+            'class Deeper(JsonStructureError):\n    pass\n\n\nraise Deeper(code="zz_new_code")\n',
+            id="subclass-of-a-subclass",
+        ),
+    ],
+)
+def test_a_code_raised_through_an_alias_or_subclass_is_collected(extra: str) -> None:
+    codes, unpinned = _drift(QWEN_CLIENT_SOURCE + "\n" + extra)
+
+    assert codes == {"zz_new_code"} and not unpinned
+
+
+def test_type_uses_of_the_raiser_add_no_site_and_no_drift() -> None:
+    extra = (
+        "def typed(error: QwenClientError) -> QwenClientError | None:\n"
+        "    held: QwenClientError = error\n"
+        "    try:\n        pass\n"
+        "    except (QwenClientError, ValueError):\n        pass\n"
+        "    except QwenClientError | OSError:\n        pass\n"
+        "    if isinstance(error, (QwenClientError, OSError)) or issubclass(type(error), "
+        "QwenClientError):\n        return held\n"
+        "    return None\n"
+    )
+    before = scan_raise_sites(QWEN_CLIENT_SOURCE)
+    after = scan_raise_sites(QWEN_CLIENT_SOURCE + "\n" + extra)
+
+    assert after == before and _drift(QWEN_CLIENT_SOURCE + "\n" + extra) == (set(), Counter())
+
+
+def test_a_function_reading_the_module_constant_is_resolved_through_the_binder() -> None:
+    extra = 'ZZ = "zz_new_code"\n\n\ndef reader():\n    raise QwenClientError(ZZ, "m")\n'
+
+    assert _drift(QWEN_CLIENT_SOURCE + "\n" + extra) == ({"zz_new_code"}, Counter())
 
 
 def test_a_pinned_passthrough_that_disappears_or_multiplies_fails_the_drift_test() -> None:

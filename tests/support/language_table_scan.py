@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from tests.support.ast_bindings import Bindings, Refusal
+from tests.support.ast_bindings import Bindings, Refusal, project_reader, project_star_source
 from tests.support.runtime_scan_scope import source_files
 
 WORD = re.compile(r"[^\W\d_]+", re.UNICODE)
@@ -50,12 +51,18 @@ def _entries(node: ast.AST) -> int:
     return count
 
 
-def scan_occurrences(text: str, filename: str) -> list[TableOccurrence]:
-    """Keep the full statement for each hit, including repeated names in the same scope."""
+def scan_occurrences(
+    text: str, filename: str, read: Callable[[str], bytes | None] | None = None
+) -> list[TableOccurrence]:
+    """Keep the full statement for each hit, including repeated names in the same scope.
+
+    A star import binds to ``read`` (project files by relative path); with no such file it is a
+    hard error.
+    """
     found: list[TableOccurrence] = []
     registered_translations: set[int] = set()
     tree = ast.parse(text, filename=filename)
-    bindings = Bindings(tree)
+    bindings = Bindings(tree, project_star_source(filename, read or (lambda _relative: None)))
 
     def collect(body: list[ast.stmt], scope: str = "", in_function: bool = False) -> None:
         for node in body:
@@ -123,9 +130,12 @@ def scan_module(text: str, filename: str) -> list[FoundTable]:
 
 def scan_language_occurrences(root: Path) -> list[TableOccurrence]:
     found: list[TableOccurrence] = []
+    read = project_reader(root)
     for path in source_files(root / "src"):
         found.extend(
-            scan_occurrences(path.read_text(encoding="utf-8"), path.relative_to(root).as_posix())
+            scan_occurrences(
+                path.read_text(encoding="utf-8"), path.relative_to(root).as_posix(), read
+            )
         )
     return found
 

@@ -16,7 +16,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from tests.support import language_table_scan, le_cap_scan
+from tests.support import ast_bindings, language_table_scan, le_cap_scan
 from tests.support import ratchet_witnesses as witness
 
 
@@ -246,6 +246,11 @@ def _cases(cases: dict[str, Any]) -> list[Any]:
 _PRELUDE = "from stubs import call, flag\n"
 
 
+def _owner_source(relative: str) -> bytes | None:
+    """The project file a snippet's ``from owner import *`` loads (4A fix round 5)."""
+    return b"LIMIT = 7\nEXTRA = ('x',)\n" if relative == "owner.py" else None
+
+
 def _assert_refused(rows: list[Any], witnesses: Any, name: str = "", form: str = "") -> None:
     """The rows read a name with no single proven binding (4A fix round 4).
 
@@ -332,7 +337,7 @@ def _assert_refused(rows: list[Any], witnesses: Any, name: str = "", form: str =
     ),
 )
 def test_cap_witness_refuses_when_the_live_binding_cannot_be_fixed(source: str) -> None:
-    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + source)])
+    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + source)], _owner_source)
     assert len(caps) == 1
     _assert_refused(caps, witness.cap_witnesses)
 
@@ -719,14 +724,14 @@ def test_an_unrelated_same_name_edit_does_not_stale_the_witness() -> None:
     ),
 )
 def test_table_witness_refuses_when_the_live_binding_cannot_be_fixed(source: str) -> None:
-    hits = language_table_scan.scan_occurrences(source, "snippet.py")
+    hits = language_table_scan.scan_occurrences(source, "snippet.py", _owner_source)
     _assert_refused([hit for hit in hits if hit.unbound], witness.table_witnesses)
 
 
 def _labels_hit(source: str) -> language_table_scan.TableOccurrence:
     (hit,) = (
         item
-        for item in language_table_scan.scan_occurrences(source, "snippet.py")
+        for item in language_table_scan.scan_occurrences(source, "snippet.py", _owner_source)
         if item.table.name == "LABELS"
     )
     return hit
@@ -1086,29 +1091,29 @@ def _round4_readers() -> pytest.MarkDecorator:
             ),
             "exec-without-globals": (
                 "LIMIT = 5\nexec('LIMIT = 6')\n",
-                "namespace write (exec without globals)",
+                "namespace write (exec without a fresh dict)",
             ),
             "eval-with-none-globals": (
                 "LIMIT = 5\neval('0', None)\n",
-                "namespace write (eval without globals)",
+                "namespace write (eval without a fresh dict)",
             ),
             "exec-in-a-function": (
                 "LIMIT = 5\n\n\ndef run():\n    exec('pass')\n\n\n",
-                "namespace write (exec without globals)",
+                "namespace write (exec without a fresh dict)",
             ),
             "own-module-object": (
                 "import sys\nLIMIT = 5\nsetattr(sys.modules[__name__], 'LIMIT', 6)\n",
-                "namespace write (sys.modules[__name__])",
+                "namespace write ([__name__] key)",
             ),
         }
     ),
 )
 def test_an_unprovable_module_binding_is_refused(form: str, expected: str, reader: str) -> None:
-    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + form + reader)])
+    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + form + reader)], _owner_source)
     assert len(caps) == 1
     _assert_refused(caps, witness.cap_witnesses, "LIMIT", expected)
     labels = language_table_scan.scan_occurrences(
-        _PRELUDE + form + "LABELS = ('left', *LIMIT)\n", "snippet.py"
+        _PRELUDE + form + "LABELS = ('left', *LIMIT)\n", "snippet.py", _owner_source
     )
     _assert_refused([_labels_hit_of(labels)], witness.table_witnesses, "LIMIT", expected)
 
@@ -1170,7 +1175,7 @@ def test_a_single_unconditional_module_binding_is_accepted(
             "builtin-under-a-namespace-write": (
                 "exec('pass')\ndata = call(max_bytes=max)\n",
                 "max",
-                "namespace write (exec without globals)",
+                "namespace write (exec without a fresh dict)",
             ),
             "builtin-under-a-star-import": (
                 "from owner import *\ndata = call(max_bytes=max)\n",
@@ -1181,7 +1186,7 @@ def test_a_single_unconditional_module_binding_is_accepted(
     ),
 )
 def test_other_unprovable_reads_are_refused(source: str, name: str, form: str) -> None:
-    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + source)])
+    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + source)], _owner_source)
     _assert_refused(caps, witness.cap_witnesses, name, form)
 
 
@@ -1208,7 +1213,7 @@ def test_other_unprovable_reads_are_refused(source: str, name: str, form: str) -
     ),
 )
 def test_other_single_owner_reads_are_accepted(source: str, evidence: str) -> None:
-    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + source)])
+    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + source)], _owner_source)
     assert len(caps) == 1 and not caps[0].refusals, caps[0].refusals
     assert any(evidence in item for item in caps[0].binding_evidence), caps[0].binding_evidence
 
@@ -1293,3 +1298,328 @@ def test_a_module_read_is_accepted_only_with_one_unconditional_binding(chosen: l
         assert bound in cap.binding_evidence and "LIMIT = 10" not in cap.binding_evidence
     else:
         assert len(limit) == 1 and limit[0] != "unbound", cap.refusals
+
+
+# 4A fix round 5 (Codex x-t93r4 B1-B3): a binding whose execution count or namespace is not proven
+# is refused, and a refused row freezes every cause. Cases live in decorators (see ``_cases``).
+@_round4_readers()
+@pytest.mark.parametrize(
+    ("form", "expected"),
+    _cases(
+        {
+            # B1: a walrus where the expression may run zero (or many) times.
+            "walrus-second-and-operand": ("False and (LIMIT := 7)\n", "lazy expression binding"),
+            "walrus-second-or-operand": ("True or (LIMIT := 7)\n", "lazy expression binding"),
+            "walrus-third-operand": ("flag and flag and (LIMIT := 7)\n", "lazy expression"),
+            "walrus-conditional-body": ("(LIMIT := 7) if flag else 0\n", "lazy expression"),
+            "walrus-conditional-orelse": ("0 if flag else (LIMIT := 7)\n", "lazy expression"),
+            "walrus-chained-comparison": ("0 > 1 < (LIMIT := 7)\n", "lazy expression"),
+            "walrus-list-comprehension": ("[(LIMIT := n) for n in ()]\n", "lazy expression"),
+            "walrus-comprehension-condition": ("[n for n in () if (LIMIT := n)]\n", "lazy"),
+            "walrus-set-comprehension": ("{(LIMIT := n) for n in ()}\n", "lazy expression"),
+            "walrus-dict-comprehension": ("{n: (LIMIT := n) for n in ()}\n", "lazy expression"),
+            "walrus-generator-expression": ("g = ((LIMIT := n) for n in (1,))\n", "lazy"),
+            "walrus-nested-comprehension": ("[[(LIMIT := m) for m in n] for n in ()]\n", "lazy"),
+            "walrus-in-assert": ("assert (LIMIT := 7)\n", "lazy expression binding"),
+            # B2: exec/eval whose namespace is not a fresh dict display.
+            "exec-name-none": (
+                "LIMIT = 5\nns = None\nexec('LIMIT = 7', ns)\n",
+                "namespace write (exec without a fresh dict)",
+            ),
+            "exec-name-dict": (
+                "LIMIT = 5\nns = {}\nexec('x = 1', ns)\n",
+                "namespace write (exec without a fresh dict)",
+            ),
+            "exec-dict-call": (
+                "LIMIT = 5\nexec('x = 1', dict())\n",
+                "namespace write (exec without a fresh dict)",
+            ),
+            "exec-keyword-none": (
+                "LIMIT = 5\nexec('x = 1', globals=None)\n",
+                "namespace write (exec without a fresh dict)",
+            ),
+            "exec-locals-name": (
+                "LIMIT = 5\nns = {}\nexec('x = 1', {}, ns)\n",
+                "namespace write (exec without a fresh dict)",
+            ),
+            "exec-locals-only": (
+                "LIMIT = 5\nexec('x = 1', locals={})\n",
+                "namespace write (exec without a fresh dict)",
+            ),
+            "exec-starred": (
+                "LIMIT = 5\nexec(*flag)\n",
+                "namespace write (exec without a fresh dict)",
+            ),
+            "eval-attribute": (
+                "LIMIT = 5\neval('0', flag.space)\n",
+                "namespace write (eval without a fresh dict)",
+            ),
+            # B2: references to the namespace builtins other than the recognised calls.
+            "alias-of-globals": (
+                "LIMIT = 5\ng = globals\ng()['LIMIT'] = 8\n",
+                "namespace write (alias of globals)",
+            ),
+            "alias-of-exec": (
+                "LIMIT = 5\nrun = exec\nrun('LIMIT = 8')\n",
+                "namespace write (alias of exec)",
+            ),
+            "vars-passed-on": ("LIMIT = 5\nflag(vars)\n", "namespace write (alias of vars)"),
+            "builtins-attribute": (
+                "import builtins\nLIMIT = 5\nbuiltins.exec('LIMIT = 8')\n",
+                "namespace write (builtins.exec)",
+            ),
+            "builtins-module-alias": (
+                "import builtins as b\nLIMIT = 5\nb.globals()['LIMIT'] = 8\n",
+                "namespace write (builtins.globals)",
+            ),
+            "from-builtins-import": (
+                "from builtins import exec as run\nLIMIT = 5\nrun('LIMIT = 8')\n",
+                "namespace write (from builtins import)",
+            ),
+            "dunder-builtins": (
+                "LIMIT = 5\n__builtins__['exec']('LIMIT = 8')\n",
+                "namespace write (__builtins__)",
+            ),
+            "frame-globals": (
+                "import sys\nLIMIT = 5\nsys._getframe().f_globals['LIMIT'] = 8\n",
+                "namespace write (.f_globals)",
+            ),
+            "frame-locals": (
+                "import sys\nLIMIT = 5\nsys._getframe().f_locals['LIMIT'] = 8\n",
+                "namespace write (.f_locals)",
+            ),
+            # B2 V1: ``__name__`` handed to anything but ``logging.getLogger`` (own module).
+            "module-table-alias": (
+                "import sys\nLIMIT = 5\nm = sys.modules\nsetattr(m[__name__], 'LIMIT', 8)\n",
+                "namespace write ([__name__] key)",
+            ),
+            "modules-get": (
+                "import sys\nLIMIT = 5\nsys.modules.get(__name__).LIMIT = 8\n",
+                "namespace write (__name__ argument)",
+            ),
+            "dunder-import": (
+                "LIMIT = 5\n__import__(__name__).LIMIT = 8\n",
+                "namespace write (__name__ argument)",
+            ),
+            "import-module-keyword": (
+                "import importlib\nLIMIT = 5\nimportlib.import_module(name=__name__).LIMIT = 8\n",
+                "namespace write (__name__ argument)",
+            ),
+            "get-logger-of-another-module": (
+                "import mylog as logging\nLIMIT = 5\nlogging.getLogger(__name__).LIMIT = 8\n",
+                "namespace write (__name__ argument)",
+            ),
+        }
+    ),
+)
+def test_a_round5_unprovable_form_is_refused(form: str, expected: str, reader: str) -> None:
+    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + form + reader)])
+    assert len(caps) == 1
+    _assert_refused(caps, witness.cap_witnesses, "LIMIT", expected)
+    hits = language_table_scan.scan_occurrences(
+        _PRELUDE + form + "LABELS = ('left', *LIMIT)\n", "snippet.py"
+    )
+    _assert_refused([_labels_hit_of(hits)], witness.table_witnesses, "LIMIT", expected)
+
+
+@_round4_readers()
+@pytest.mark.parametrize(
+    ("form", "evidence"),
+    _cases(
+        {
+            "walrus-first-and-operand": ("(LIMIT := 7) and flag\n", "LIMIT := 7"),
+            "walrus-conditional-test": ("0 if (LIMIT := 7) else 1\n", "LIMIT := 7"),
+            "walrus-first-comparator": ("0 < (LIMIT := 7) < 9\n", "LIMIT := 7"),
+            "walrus-statement": ("(LIMIT := 7)\n", "LIMIT := 7"),
+            "walrus-call-argument": ("flag(LIMIT := 7)\n", "LIMIT := 7"),
+            "walrus-in-a-lambda": (
+                "LIMIT = 5\nf = lambda: (LIMIT := 1) and LIMIT\n",
+                "LIMIT = 5",
+            ),
+            "exec-fresh-dict": ("LIMIT = 5\nexec('x = 1', {})\n", "LIMIT = 5"),
+            "exec-fresh-dicts": ("LIMIT = 5\nexec('x = 1', {}, {'y': 2})\n", "LIMIT = 5"),
+            "eval-fresh-dict-keyword": ("LIMIT = 5\neval('0', globals={})\n", "LIMIT = 5"),
+            "get-logger": (
+                "import logging\nLIMIT = 5\nlog = logging.getLogger(__name__)\n",
+                "LIMIT = 5",
+            ),
+            "main-guard": ("LIMIT = 5\nflag(__name__ == '__main__')\n", "LIMIT = 5"),
+            "shadowed-vars": (
+                "LIMIT = 5\n\n\ndef vars():\n    return {}\n\n\nseen = vars()\n",
+                "LIMIT = 5",
+            ),
+            "eval-method-of-an-object": ("LIMIT = 5\nflag.eval()\n", "LIMIT = 5"),
+        }
+    ),
+)
+def test_a_round5_single_binding_control_is_accepted(form: str, evidence: str, reader: str) -> None:
+    caps = le_cap_scan.scan_modules([("snippet.py", _PRELUDE + form + reader)])
+    assert len(caps) == 1 and not caps[0].refusals, caps[0].refusals
+    assert any(evidence in item for item in caps[0].binding_evidence), caps[0].binding_evidence
+    assert not any(item.refused for item in witness.cap_witnesses(caps))
+    hit = _labels_hit_of(
+        language_table_scan.scan_occurrences(
+            _PRELUDE + form + "LABELS = ('left', *LIMIT)\n", "snippet.py"
+        )
+    )
+    assert not hit.refusals and any(evidence in item for item in hit.binding_evidence)
+
+
+def _round5_rows(source: str) -> list[Any]:
+    caps = le_cap_scan.scan_modules(
+        [("snippet.py", _PRELUDE + source + "data = call(max_bytes=LIMIT)\n")]
+    )
+    rows = witness.cap_witnesses(caps)
+    assert len(rows) == 1 and rows[0].refused, rows
+    return rows
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    _cases(
+        {
+            "writer-value": (
+                "LIMIT = 5\nglobals()['LIMIT'] = 7\n",
+                "LIMIT = 5\nglobals()['LIMIT'] = 8\n",
+            ),
+            "second-writer": (
+                "LIMIT = 5\nglobals()['X'] = 1\nglobals()['LIMIT'] = 7\n",
+                "LIMIT = 5\nglobals()['X'] = 1\nglobals()['LIMIT'] = 8\n",
+            ),
+            "exec-code": ("LIMIT = 5\nexec('LIMIT = 7')\n", "LIMIT = 5\nexec('LIMIT = 8')\n"),
+            "branch-test": ("if flag:\n    LIMIT = 5\n", "if not flag:\n    LIMIT = 5\n"),
+            "del-context": (
+                "LIMIT = 5\nif flag:\n    del LIMIT\nLIMIT = 6\n",
+                "LIMIT = 5\nif not flag:\n    del LIMIT\nLIMIT = 6\n",
+            ),
+            "global-writer-guard": (
+                "LIMIT = 5\n\n\ndef reset():\n    global LIMIT\n    if flag:\n        LIMIT = 7\n",
+                "LIMIT = 5\n\n\ndef reset():\n    global LIMIT\n    if not flag:\n"
+                "        LIMIT = 7\n",
+            ),
+            "lazy-walrus-guard": ("False and (LIMIT := 7)\n", "flag and (LIMIT := 7)\n"),
+            "own-module-writer": (
+                "import sys\nLIMIT = 5\nsetattr(sys.modules[__name__], 'LIMIT', 7)\n",
+                "import sys\nLIMIT = 5\nsetattr(sys.modules[__name__], 'LIMIT', 8)\n",
+            ),
+        }
+    ),
+)
+def test_a_refused_row_stales_when_any_cause_changes(before: str, after: str) -> None:
+    frozen, edited = _round5_rows(before), _round5_rows(after)
+    witness.assert_source_witnesses(frozen, frozen)
+    assert frozen[0].digest != edited[0].digest
+    with pytest.raises(witness.WitnessError, match=r"refused source witness.*LIMIT: "):
+        witness.assert_source_witnesses(edited, frozen)
+
+
+def test_a_star_refusal_freezes_every_source_it_may_load() -> None:
+    source = _PRELUDE + "from owner import *\ndata = call(max_bytes=LIMIT)\n"
+
+    def rows(owner: bytes, deeper: bytes) -> list[Any]:
+        files = {"owner.py": owner, "deeper.py": deeper}
+        return witness.cap_witnesses(le_cap_scan.scan_modules([("snippet.py", source)], files.get))
+
+    frozen = rows(b"from deeper import *\nLIMIT = 7\n", b"OTHER = 1\n")
+    assert frozen[0].refused and "star import" in frozen[0].digest
+    for edited in (
+        rows(b"from deeper import *\nLIMIT = 8\n", b"OTHER = 1\n"),
+        rows(b"from deeper import *\nLIMIT = 7\n", b"LIMIT = 9\n"),
+    ):
+        assert edited[0].digest != frozen[0].digest
+        with pytest.raises(witness.WitnessError, match="star import"):
+            witness.assert_source_witnesses(edited, frozen)
+    assert rows(b"from deeper import *\nLIMIT = 7\n", b"OTHER = 1\n") == frozen
+
+
+@pytest.mark.parametrize(
+    ("importer", "source", "files"),
+    _cases(
+        {
+            "no-project-source": ("snippet.py", "from owner import *\n", {}),
+            "relative-past-the-root": ("snippet.py", "from .. import *\n", {"__init__.py": b""}),
+            "star-inside-the-source": (
+                "snippet.py",
+                "from owner import *\n",
+                {"owner.py": b"from missing import *\n"},
+            ),
+        }
+    ),
+)
+def test_a_star_import_without_a_project_source_is_a_hard_error(
+    importer: str, source: str, files: dict[str, bytes]
+) -> None:
+    with pytest.raises(ast_bindings.StarSourceError, match="star import"):
+        le_cap_scan.scan_modules([(importer, source)], files.get)
+    with pytest.raises(ast_bindings.StarSourceError, match="star import"):
+        language_table_scan.scan_occurrences(source, importer, files.get)
+    with pytest.raises(ast_bindings.StarSourceError, match="no project source resolver"):
+        ast_bindings.Bindings(ast.parse(source))
+
+
+def test_a_star_source_is_looked_up_from_every_base_above_the_importer() -> None:
+    absolute = ast_bindings._star_candidates("src/pkg/snippet.py", "pkg.owner", 0)
+    assert absolute == [
+        "src/pkg/pkg/owner.py",
+        "src/pkg/pkg/owner/__init__.py",
+        "src/pkg/owner.py",
+        "src/pkg/owner/__init__.py",
+        "pkg/owner.py",
+        "pkg/owner/__init__.py",
+    ]
+    assert ast_bindings._star_candidates("src/pkg/snippet.py", None, 1) == ["src/pkg/__init__.py"]
+    assert ast_bindings._star_candidates("src/pkg/snippet.py", "x", 2) == [
+        "src/x.py",
+        "src/x/__init__.py",
+    ]
+    assert ast_bindings._star_candidates("snippet.py", None, 2) == []
+    resolve = ast_bindings.project_star_source(
+        "src/pkg/snippet.py", {"src/pkg/owner.py": b"A = 1\n", "pkg/owner.py": b"A = 2\n"}.get
+    )
+    sibling = resolve("owner", 0)
+    assert [text.split(" sha256 ")[0] for text in sibling] == ["star source src/pkg/owner.py"]
+    # Two bases hold ``pkg/owner.py``: either may be imported, so both are frozen.
+    both = resolve("pkg.owner", 0)
+    assert [text.split(" sha256 ")[0] for text in both] == [
+        "star source pkg/owner.py",
+        "star source src/pkg/owner.py",
+    ]
+
+
+@settings(max_examples=80, deadline=None)
+@given(chosen=st.lists(st.integers(min_value=0, max_value=10), min_size=1, max_size=4))
+def test_an_accepted_module_read_matches_cpython_execution(chosen: list[int]) -> None:
+    """Oracle (CPython): whenever the binder accepts ``LIMIT``, executing the module binds it to
+    the value of its one evidence binding; a read that raises ``NameError`` is always refused."""
+    pool = [
+        "LIMIT = 5\n",
+        "False and (LIMIT := 6)\n",
+        "True and (LIMIT := 7)\n",
+        "[(LIMIT := n) for n in ()]\n",
+        "[(LIMIT := n) for n in (8,)]\n",
+        "0 if True else (LIMIT := 9)\n",
+        "(LIMIT := 10) if True else 0\n",
+        "(LIMIT := 11) or 0\n",
+        "ns = None\nexec('LIMIT = 12', ns)\n",
+        "exec('LIMIT = 13', {})\n",
+        "0 < 1 > (LIMIT := 14)\n",
+    ]
+    body = "".join(pool[index] for index in chosen)
+    (cap,) = le_cap_scan.scan_modules(
+        [("snippet.py", _PRELUDE + body + "data = call(max_bytes=LIMIT)\n")]
+    )
+    sink: list[int] = []
+    try:
+        # A fresh dict display: this scanned module must not write its own namespace.
+        exec(body + "sink.append(LIMIT)\n", {"sink": sink})
+    except NameError:
+        assert cap.refusals, cap.binding_evidence
+        return
+    if cap.refusals:
+        return  # conservative refusals are allowed; acceptance must be exact
+    values = [
+        int(match)
+        for item in cap.binding_evidence
+        for match in re.findall(r"LIMIT :?= (\d+)", item)
+    ]
+    assert values == sink, (body, cap.binding_evidence)
