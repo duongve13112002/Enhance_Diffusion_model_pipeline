@@ -1,5 +1,5 @@
 {
-  "_comment": "Worker CLI binaries and homes for Claude Code and Antigravity (decisions 647, 648), validated by cli_binary.load_runtime and (antigravity) by scripts/agy-runner/agy-binary.ps1; README.md 'Worker CLI binaries'. command is one executable: a bare name found on the PATH, or an absolute path to the native executable (no shim). install_dirs lists the only directories it may live in (`~` is the launcher's user profile; a bare name found on the PATH elsewhere, or a path outside them, is refused). version is `installed` or an exact x.y.z. home is `default` (the CLI's own home; an ambient CLAUDE_CONFIG_DIR is removed from the child) or, for claude only, a path exported as CLAUDE_CONFIG_DIR. binary_change is refuse|reverify (reverify re-runs every check on a changed binary and records it only if all pass). check_timeout_seconds bounds `claude --version`. antigravity runs as the restricted account `account` (decision 648) and has no documented home override, so its home is `default` only; its version is read from the file, never by launching it.",
+  "_comment": "Worker CLI binaries and homes for Claude Code and Antigravity (decisions 647, 648), validated by cli_binary.load_runtime and (antigravity) by scripts/agy-runner/agy-binary.ps1; README.md 'Worker CLI binaries'. command is one executable: a bare name found on the PATH, or an absolute path to the native executable (no shim). install_dirs lists the only directories it may live in (`~` is the launcher's user profile; a bare name found on the PATH elsewhere, or a path outside them, is refused). version is `installed` or an exact x.y.z. home is `default` (the CLI's own home; an ambient CLAUDE_CONFIG_DIR is removed from the child) or, for claude only, a path exported as CLAUDE_CONFIG_DIR. binary_change is refuse|reverify (reverify re-runs every check on a changed binary and records it only if all pass). check_timeout_seconds bounds `claude --version`. antigravity runs as the restricted account `account` (decision 648) and has no documented home override, so its home is `default` only; its version is read from the file, never by launching it. antigravity.review (decision 713) configures gemini-review.ps1, the read-only review launcher that runs agy under the operator account behind hooks/agy_review_guard.py: model; timeout_minutes (agy's own --print-timeout); deadline_seconds (the launcher's own wall-clock bound on the agy process); hook_timeout_seconds (a slow hook denies, so it bounds false denials only); max_snapshot_files and max_snapshot_bytes bound the PM-built snapshot; agent_config_names are entry names refused anywhere in a snapshot (agy could load rules, skills, MCP servers or hooks from them; must include .agents; the values are conservative, not measured); builds lists the agy SHA-256 values the launcher accepts, each with the hook matcher form of that build and status probed (its hook and stream contract was measured by a live probe) or unprobed (listed, contract still unmeasured: a run on it is reported as not live evidence). An unlisted SHA-256 is refused before any hook is installed.",
   "claude": {
     "command": "claude",
     "install_dirs": ["~/.local/bin"],
@@ -14,6 +14,22 @@
     "account": "agy-runner",
     "version": "installed",
     "home": "default",
-    "binary_change": "reverify"
+    "binary_change": "reverify",
+    "review": {
+      "model": "gemini-4-neon-high",
+      "timeout_minutes": 20,
+      "deadline_seconds": 1500,
+      "hook_timeout_seconds": 20,
+      "max_snapshot_files": 2000,
+      "max_snapshot_bytes": 67108864,
+      "agent_config_names": [".agents", ".gemini"],
+      "builds": [
+        {
+          "sha256": "eaec8e3fc809df032dd8c496a86f6d53351942ec6c5cb7215d04f2c72a85bff8",
+          "matcher": "*",
+          "status": "unprobed"
+        }
+      ]
+    }
   }
 }

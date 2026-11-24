@@ -20,6 +20,8 @@ import pytest
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
+from review_cases import REVIEW_BOUNDARY, REVIEW_MUTATIONS, REVIEW_OVERRIDE  # noqa: E402
+
 import cli_binary as cbin  # noqa: E402
 
 DRIVER = Path(__file__).with_name("agy_lib_driver.ps1")
@@ -387,7 +389,7 @@ def test_an_invalid_antigravity_field_is_refused_by_both(tmp_path: Path, label: 
 
 
 @pytest.mark.parametrize(
-    "key", ["command", "install_dirs", "account", "version", "home", "binary_change"]
+    "key", ["command", "install_dirs", "account", "version", "home", "binary_change", "review"]
 )
 def test_a_missing_antigravity_field_is_refused_by_both(tmp_path: Path, key: str) -> None:
     doc = copy.deepcopy(committed())
@@ -423,6 +425,81 @@ def test_an_override_of_each_antigravity_field_is_accepted_by_both(tmp_path: Pat
     assert got["value"]["install_dirs"][0] == "C:\\Other"
     assert not got["value"]["install_dirs"][1].startswith("~")
     assert python_runtime(doc) is None
+
+
+def test_the_committed_review_profile_loads_in_both_with_the_pinned_build() -> None:
+    doc = committed()
+    review = cbin.validate_block("antigravity", doc["antigravity"])["review"]
+    assert review["model"] == "gemini-4-neon-high" and review["agent_config_names"][0] == ".agents"
+    assert review["builds"] == doc["antigravity"]["review"]["builds"]
+    assert (
+        review["builds"][0]["status"] == "unprobed"
+    )  # no live probe has run on this build (decision 713)
+
+
+@pytest.mark.parametrize("label", sorted(REVIEW_MUTATIONS))
+def test_an_invalid_review_field_is_refused_by_both(tmp_path: Path, label: str) -> None:
+    key, value = REVIEW_MUTATIONS[label]
+    doc = copy.deepcopy(committed())
+    doc["antigravity"]["review"][key] = value
+    assert not runtime_result(tmp_path, doc)["ok"], f"PowerShell accepted {label}"
+    assert python_runtime(doc) is not None, f"Python accepted {label}"
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["model", "timeout_minutes", "deadline_seconds", "hook_timeout_seconds", "max_snapshot_files",
+     "max_snapshot_bytes", "agent_config_names", "builds"],
+)  # fmt: skip
+def test_a_missing_review_field_is_refused_by_both(tmp_path: Path, key: str) -> None:
+    doc = copy.deepcopy(committed())
+    del doc["antigravity"]["review"][key]
+    got = runtime_result(tmp_path, doc)
+    assert not got["ok"] and f"missing field '{key}'" in got["error"]
+    assert "missing field" in (python_runtime(doc) or "")
+
+
+@pytest.mark.parametrize("bad", [None, "x", [], 5])
+def test_a_review_that_is_not_an_object_and_an_unknown_review_key_are_refused_by_both(
+    tmp_path: Path, bad: object
+) -> None:
+    doc = copy.deepcopy(committed())
+    doc["antigravity"]["review"] = bad
+    assert not runtime_result(tmp_path, doc)["ok"] and python_runtime(doc) is not None
+    doc = copy.deepcopy(committed())
+    doc["antigravity"]["review"]["extra"] = 1
+    assert not runtime_result(tmp_path, doc)["ok"] and python_runtime(doc) is not None
+
+
+def test_an_override_of_each_review_field_is_accepted_and_returned_by_both(tmp_path: Path) -> None:
+    doc = copy.deepcopy(committed())
+    over = copy.deepcopy(REVIEW_OVERRIDE)
+    doc["antigravity"]["review"] = over
+    got = runtime_result(tmp_path, doc)
+    assert got["ok"], got["error"]
+    seen = got["value"]["review"]
+    assert {k: seen[k] for k in over if k != "builds"} == {
+        k: v for k, v in over.items() if k != "builds"
+    }
+    assert [b["sha256"] for b in seen["builds"]] == ["b" * 64, "c" * 64] and seen["builds"][0][
+        "matcher"
+    ] == ".*"
+    assert cbin.validate_block("antigravity", doc["antigravity"])["review"] == over
+
+
+def test_the_largest_accepted_number_of_each_field_and_the_one_ascii_fold_agree_in_both(
+    tmp_path: Path,
+) -> None:
+    """B3/B4: the boundary values (Int32 ms deadline, Int32, Int64) and `.agent\\u017f` (not `.agents`) load in both."""
+    doc = copy.deepcopy(committed())
+    doc["antigravity"]["review"] = copy.deepcopy(REVIEW_BOUNDARY)
+    got = runtime_result(tmp_path, doc)
+    assert got["ok"], got["error"]
+    seen = got["value"]["review"]
+    for key in ("timeout_minutes", "deadline_seconds", "hook_timeout_seconds", "max_snapshot_files",
+                "max_snapshot_bytes", "agent_config_names"):  # fmt: skip
+        assert seen[key] == REVIEW_BOUNDARY[key], key
+    assert cbin.validate_block("antigravity", doc["antigravity"])["review"] == REVIEW_BOUNDARY
 
 
 WRAPPER = TOOLS.parents[1] / "scripts" / "agy-runner" / "agy-job.ps1"
