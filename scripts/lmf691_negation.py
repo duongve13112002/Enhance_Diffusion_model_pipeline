@@ -797,6 +797,7 @@ def live_executor(runtime: Any, profile: Profile) -> RowExecutor:
         run_negation_judgement,
     )
     from image_correction.generation_planning import plan_generation_prompt
+    from image_correction.reader_judges import bound_reader_request_policy
 
     async def execute(row: Row) -> RowRun:
         started = time.perf_counter()
@@ -828,16 +829,23 @@ def live_executor(runtime: Any, profile: Profile) -> RowExecutor:
                 return RowRun(
                     row.id, ledger, None, "replied", "no_questions", planner_calls, 0, detail
                 )
+
+            def read() -> Any:
+                # A cloud reader refuses unless the request's cloud policy is bound where it
+                # calls (reader_judges.py); the planner gets the same value as ``allow_cloud``.
+                # Bound inside the worker thread, as the production gate does.
+                with bound_reader_request_policy(profile.cloud):
+                    return run_negation_judgement(
+                        runtime.second_reader,
+                        questions=questions,
+                        request_text=row.prompt,
+                        ledger=ledger,
+                        timeout_seconds=profile.reader_timeout_seconds,
+                        owner_run_id=f"lmf691-{row.id}",
+                    )
+
             # The reader is a synchronous leased client call; keep it off the event loop.
-            judged = await asyncio.to_thread(
-                run_negation_judgement,
-                runtime.second_reader,
-                questions=questions,
-                request_text=row.prompt,
-                ledger=ledger,
-                timeout_seconds=profile.reader_timeout_seconds,
-                owner_run_id=f"lmf691-{row.id}",
-            )
+            judged = await asyncio.to_thread(read)
         except Exception as error:  # the row keeps its planner evidence; the run is incomplete
             detail["reader_error"] = type(error).__name__
             detail["seconds"] = round(time.perf_counter() - started, 3)

@@ -1747,3 +1747,81 @@ def test_the_planner_request_allows_cloud_only_on_a_cloud_arm(
 
     run = asyncio.run(once())
     assert seen == [allowed] and run.planner_status == "error"
+
+
+def run_reader_with_policy_probe(
+    monkeypatch: pytest.MonkeyPatch, test_profile: m.Profile
+) -> tuple[m.RowRun, list[Any]]:
+    """Run one row whose reader is the real cloud judge adapter behind a labelled client double.
+
+    The judge double sits where ``run_negation_judgement`` calls it: it records the request policy
+    the reader sees (``READER_REQUEST_ALLOW_CLOUD``) and the refusal code the real cloud judge
+    gives. A reply schema without a pinned digest stops the real judge right after the policy
+    check, so no client is ever opened."""
+
+    import image_correction.auto_reference_negation_judge as judge_module
+    import image_correction.generation_planning as planning_module
+    from image_correction.reader_judges import READER_REQUEST_ALLOW_CLOUD, reader_judge
+
+    item, _ = correct_n01()
+    item = m.Row("N01", item.prompt, item.langs, item.category, item.flags, item.entities)
+    ledger = double_ledger(item, [("red car", "affirmative", 0), ("people", "negative", 0)])
+    seen: list[Any] = []
+
+    async def planner_double(*_args: Any, **_kwargs: Any) -> RequirementLedger:
+        return ledger
+
+    def client_context() -> Any:
+        raise AssertionError("labelled double: the policy check must stop the call first")
+
+    cloud_judge = reader_judge("claude", client_context, profile_allow_cloud=True)
+
+    def reader_double(_judge: Any, **_kwargs: Any) -> Any:
+        policy = READER_REQUEST_ALLOW_CLOUD.get()
+        try:
+            cloud_judge(
+                system_text="s",
+                user_text="u",
+                owner_run_id="o",
+                response_schema={},
+                timeout_seconds=1.0,
+            )
+        except judge_module.NegationJudgeError as error:
+            seen.append((policy, error.code))
+        raise OSError("labelled double: no reader reply")
+
+    monkeypatch.setattr(planning_module, "plan_generation_prompt", planner_double)
+    monkeypatch.setattr(judge_module, "run_negation_judgement", reader_double)
+    runtime = SimpleNamespace(planner=object(), second_reader=object())
+    execute = m.live_executor(runtime, test_profile)
+    return asyncio.run(execute(item)), seen
+
+
+def test_a_cloud_arm_reader_call_sees_the_request_cloud_policy_bound_true(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without the binding the Haiku reader ended ``reader_cloud_not_allowed`` with no reply
+    (``runs/lmf691-haiku/20261124T064632Z``); bound, it passes the policy check and reaches the
+    reply-schema check instead."""
+
+    from image_correction.reader_judges import (
+        READER_CLOUD_NOT_ALLOWED,
+        READER_REQUEST_ALLOW_CLOUD,
+        READER_REQUEST_UNBOUND,
+    )
+
+    run, seen = run_reader_with_policy_probe(monkeypatch, haiku())
+    assert seen == [(True, READER_REQUEST_UNBOUND)] and seen[0][1] != READER_CLOUD_NOT_ALLOWED
+    assert run.reader_status == "failed"
+    # The binding is scoped to the call: nothing leaks into the caller's context.
+    assert READER_REQUEST_ALLOW_CLOUD.get() is None
+
+
+def test_a_local_arm_reader_call_never_sees_a_true_cloud_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from image_correction.reader_judges import READER_CLOUD_NOT_ALLOWED
+
+    run, seen = run_reader_with_policy_probe(monkeypatch, profile())
+    assert seen == [(False, READER_CLOUD_NOT_ALLOWED)]
+    assert run.reader_status == "failed"
