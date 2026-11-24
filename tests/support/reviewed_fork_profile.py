@@ -87,11 +87,16 @@ def required_language_fields(
     }
 
 
-# The three leaves the labelled judge-reader fork variant may change, and their values. The
+# The leaves the labelled judge-reader fork variant may change, and their values. The
 # profile validators tie them together: ``language_fields.mode off`` takes no judge reader, and
 # a judge consumer reader requires ``knowledge.index.transfer_reader`` to match it.
-JUDGE_READER_FORK_LEAVES: dict[tuple[str, ...], str] = {
+#
+# C11 e3: ``required`` also needs the split-call pair, which an ``off`` dump omits; the values are
+# the committed overlays' (``configs/overlays/vast-generation.yaml``: no split call, 30.0 s).
+JUDGE_READER_FORK_LEAVES: dict[tuple[str, ...], Any] = {
     ("requirement_planner", "language_fields", "mode"): "required",
+    ("requirement_planner", "language_fields", "mixed_span_repair_max_calls"): 0,
+    ("requirement_planner", "language_fields", "mixed_span_repair_timeout_seconds"): 30.0,
     ("requirement_planner", "language_fields", "model_text_reader", "mode"): "judge",
     ("knowledge", "index", "transfer_reader", "mode"): "judge",
 }
@@ -126,7 +131,7 @@ def judge_reader_fork_variant_test_only(resolved: Any, project_root: Any) -> Any
         node = payload
         for key in path[:-1]:
             node = node[key]
-        if path[-1] not in node:
+        if path[-1] not in node and not path[-1].startswith("mixed_span_repair_"):
             raise KeyError("test-only fork variant: missing leaf " + ".".join(path))
         node[path[-1]] = value
     varied = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)

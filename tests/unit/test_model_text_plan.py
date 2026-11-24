@@ -62,7 +62,8 @@ def test_unsupported_owned_template_refuses_instead_of_raising_key_error():
     edit = result.plan.edits[0].model_copy(update={"operation": EditOperationKind.REMOVE})
     malformed = result.plan.model_copy(update={"edits": (edit,)})
     with pytest.raises(ValueError, match="exact system template"):
-        _plan_text_fields(malformed, {edit.id: [fixture.BENCH_ID]}, WRITER)
+        # C11 round 2: an owner is an ``EditOwner`` ``(ledger id, sub-span subject)`` pair.
+        _plan_text_fields(malformed, {edit.id: [(fixture.BENCH_ID, None)]}, WRITER)
 
 
 @pytest.mark.parametrize("configured,writer", [(None, WRITER), (reader(ScriptedReader()), None)])

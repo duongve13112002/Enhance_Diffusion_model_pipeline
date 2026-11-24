@@ -85,6 +85,22 @@ def with_test_authority(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def with_generation_admission(data: dict[str, Any]) -> dict[str, Any]:
+    """``with_test_authority`` plus the ``judge`` second reader that admits a generation keyword.
+
+    Labelled test double (C11 e1): ``generation_pipeline.retrieval.mode: auto`` is refused at load
+    unless ``language_fields`` is ``required``, lists a configured planner identity and has a
+    ``judge`` second reader. The split-call pair stays at 0 calls (the committed overlays' value);
+    the reader's per-job cap is 2, the value ``configs/overlays/vast-generation.yaml`` names for
+    the day a split call is enabled (a judge reader requires its own cap at load).
+    """
+
+    with_test_authority(data)
+    reader = data["requirement_planner"]["language_fields"]["reviewed_second_reader"]
+    reader.update(mode="judge", max_calls_per_job=2)
+    return data
+
+
 def configured_local_planner(data: Mapping[str, Any]) -> tuple[str, str] | None:
     """The ``("local", model_id)`` a profile dict's ``vlm.roles.planner`` names, else ``None``."""
 

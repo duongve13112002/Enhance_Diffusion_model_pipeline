@@ -22,6 +22,7 @@ from image_correction.config import (
     runtime_settings_identity_payload,
     validate_knowledge_client_url,
 )
+from tests.support.generation_polarity import with_test_authority
 from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import is_partial_overlay
 
@@ -90,6 +91,10 @@ def _with_references(block: dict[str, Any] | None) -> dict[str, Any]:
         payload["correction"].pop("references", None)
     else:
         payload["correction"]["references"] = block
+        if block.get("mode") == "auto":
+            # C11 e1: an ``auto`` block that can never admit a keyword is refused at load, so the
+            # fixtures that test something else list the labelled test-only authority stand-in.
+            with_test_authority(payload)
     return payload
 
 

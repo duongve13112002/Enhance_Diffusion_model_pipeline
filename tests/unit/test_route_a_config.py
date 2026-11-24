@@ -26,6 +26,7 @@ from image_correction.config import (
 )
 from image_correction.vlm_provider_ids import PINNED_LEGACY_WINDOWS
 from tests.support.cloud_verifier_stack import relative_unverified
+from tests.support.generation_polarity import with_generation_admission
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.tracked_configs import tracked_configs
 from tests.unit.claude_fixtures import ROOT
@@ -68,6 +69,10 @@ def stack(names: tuple[str, ...] = OVERLAYS) -> dict[str, Any]:
     raw["generation_pipeline"]["generators"]["flux2-klein"]["client"]["request"]["mode"] = (
         "qualification"
     )
+    if raw["generation_pipeline"]["retrieval"]["mode"] == "auto":
+        # C11 e1: the byte-frozen route-A overlay selects ``auto`` retrieval and carries no
+        # admission settings; this labelled test-only stand-in lets the stack load.
+        with_generation_admission(raw)
     return raw
 
 
