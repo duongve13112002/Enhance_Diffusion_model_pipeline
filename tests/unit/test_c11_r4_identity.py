@@ -406,3 +406,63 @@ def test_f3_q2_a_bad_rejudge_reply_records_split_rejudge_failed_and_replays(
         assert _outcome(_redigest(document, calls), prompt, ledger, (*result.replies, *calls)) == (
             "refused"
         )
+
+
+def _judge_items() -> list[Any]:
+    from image_correction.auto_reference_audit import JudgedItem
+    from tests.unit.auto_reference_doubles import inline_png
+
+    return [JudgedItem("k1", "a cat", inline_png("REFERENCE", "r1", 2))]
+
+
+@pytest.mark.parametrize("stage", ["audit", "identity"])
+@pytest.mark.parametrize("raises", [False, True], ids=["returned", "carried_by_error"])
+def test_n1_unencodable_judge_reply_is_unbound_not_an_exception(stage: str, raises: bool) -> None:
+    """C11 N1: a lone surrogate in a judge reply is dropped as unbound; the call is counted."""
+
+    from image_correction.auto_reference_audit import (
+        JudgeReply,
+        JudgeReplyError,
+        run_identity_judgement,
+        run_reference_audit,
+    )
+    from tests.unit.auto_reference_doubles import inline_png
+
+    bad = JudgeReply(sha256="0" * 64, content="a\ud800")
+
+    def judge(**_: Any) -> tuple[str, str]:
+        if raises:
+            raise JudgeReplyError("timeout", (bad,))
+        return bad.content, bad.sha256
+
+    anchor = inline_png("SOURCE", "s1", 1)
+    common: dict[str, Any] = {
+        "items": _judge_items(),
+        "max_references_per_call": 1,
+        "max_extra_calls": 0,
+        "owner_run_id": "run",
+    }
+    if stage == "audit":
+        run = run_reference_audit(judge, source=anchor, **common)
+    else:
+        run = run_identity_judgement(judge, candidate=anchor, **common)
+    assert run.replies == ()
+    assert run.attempted_calls == 1
+    assert run.verdicts == {"k1": "unsupported" if stage == "audit" else "unknown"}
+
+
+def test_n1_a_valid_judge_reply_is_still_kept() -> None:
+    from image_correction.auto_reference_audit import run_reference_audit
+    from tests.unit.auto_reference_doubles import inline_png
+
+    text = "café {}"
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    run = run_reference_audit(
+        lambda **_: (text, digest),
+        source=inline_png("SOURCE", "s1", 1),
+        items=_judge_items(),
+        max_references_per_call=1,
+        max_extra_calls=0,
+        owner_run_id="run",
+    )
+    assert [item.content for item in run.replies] == [text]
