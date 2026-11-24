@@ -365,6 +365,36 @@ def test_a_evidence_call_fields_are_compared_never_trusted(
     assert _refused(document, prompt, ledger, unbound)
 
 
+def test_a_a_stored_record_binds_only_its_own_parent_and_its_own_request(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each record field is a binding: a record naming another parent or request binds nothing."""
+
+    import dataclasses
+
+    result, ledger, prompt, _ = _run(project_tmp, monkeypatch, "distinct")
+    document = result.evidence.model_dump(mode="json")
+    assert not _refused(document, prompt, ledger, result.replies)
+    first, second = _parents(ledger)
+    owners = {first: second, second: first}
+    # The two split records keep their reply and request digests but swap the parent they name.
+    swapped_owner = tuple(
+        dataclasses.replace(item, owner=owners[item.owner])
+        if item.stage == "requirement_split_span"
+        else item
+        for item in result.replies
+    )
+    assert _refused(document, prompt, ledger, swapped_owner)
+    # The re-judge record keeps its reply digest but names the digest of another request.
+    other_request = tuple(
+        dataclasses.replace(item, request_sha256="2" * 64)
+        if item.stage == "negation_judgement" and item.request_sha256 is not None
+        else item
+        for item in result.replies
+    )
+    assert _refused(document, prompt, ledger, other_request)
+
+
 def test_a_v1_repair_that_admitted_a_keyword_is_refused(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
