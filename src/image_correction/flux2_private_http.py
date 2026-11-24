@@ -51,6 +51,7 @@ from image_correction.wait_limits import bounded_wait, milliseconds_to_seconds
 from .auto_reference_access import explicit_bytes
 from .concurrency import QualificationCheck, QualificationCheckError, qualification_failed_check
 from .config import (
+    FLUX2_KLEIN_MAX_REFERENCE_IMAGES,
     FLUX_REFERENCE_MAX_PIXELS,
     LocalEditorSettings,
     ResolvedRuntimeSettings,
@@ -591,11 +592,12 @@ class HttpSentReference(_Evidence):
     already size multiples is sent unchanged, so its two files are equal (WP12-B2e).
     """
 
-    order_index: StrictInt = Field(ge=0, le=2)
-    original_file: Literal[
-        "reference-original-0.png", "reference-original-1.png", "reference-original-2.png"
-    ]
-    sent_file: Literal["reference-sent-0.png", "reference-sent-1.png", "reference-sent-2.png"]
+    # Artifact-bound: the index is below the FLUX.2 Klein model-card reference limit; the
+    # operator's own bound (``reference_hard_limit``) is checked against the report by the
+    # qualification reader. The file names are fixed by the index in ``require_indexed_files``.
+    order_index: StrictInt = Field(ge=0, le=FLUX2_KLEIN_MAX_REFERENCE_IMAGES - 1)
+    original_file: str = Field(min_length=1)
+    sent_file: str = Field(min_length=1)
     record: SentReferenceRecord
 
     @model_validator(mode="after")
@@ -645,7 +647,11 @@ class HttpReferenceCase(_Evidence):
     source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     mask_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     # The digests of the references as sent, in order (the listener's manifest).
-    reference_sha256s: tuple[str, ...] = Field(min_length=1, max_length=3)
+    # Artifact-bound count: at most the FLUX.2 Klein model-card limit; it equals the profile's
+    # ``reference_hard_limit`` (checked where the report is read).
+    reference_sha256s: tuple[str, ...] = Field(
+        min_length=1, max_length=FLUX2_KLEIN_MAX_REFERENCE_IMAGES
+    )
     seed: StrictInt = Field(ge=0, le=0x7FFF_FFFF_FFFF_FFFF)
     output_file: Literal["candidate-flux-http-reference.png"]
     provenance_file: Literal["provenance-flux-http-reference.json"]
@@ -667,7 +673,9 @@ class HttpReferenceCase(_Evidence):
     max_pixels_per_reference: StrictInt = Field(ge=1, le=FLUX_REFERENCE_MAX_PIXELS)
     # Decision 447: the listener's reference size policy the case ran under.
     reference_size_policy: Literal["one_size", "per_reference"]
-    sent_references: tuple[HttpSentReference, ...] = Field(min_length=1, max_length=3)
+    sent_references: tuple[HttpSentReference, ...] = Field(
+        min_length=1, max_length=FLUX2_KLEIN_MAX_REFERENCE_IMAGES
+    )
 
     @model_validator(mode="after")
     def require_ordered_references(self) -> Self:
@@ -732,7 +740,8 @@ class FluxHttpReport(_Evidence):
     callers: tuple[ServiceCallerEvidence, ServiceCallerEvidence]
     observed_batch: ServiceBatchEvidence
     candidates: tuple[HttpRawCandidate, HttpRawCandidate]
-    exercised_reference_count: StrictInt = Field(ge=0, le=3)
+    # Artifact-bound, as ``HttpReferenceCase.reference_sha256s``; equal to the case's count.
+    exercised_reference_count: StrictInt = Field(ge=0, le=FLUX2_KLEIN_MAX_REFERENCE_IMAGES)
     reference_case: HttpReferenceCase | None
     # Present exactly when the route exercises references (decision 59).
     reference_cap_refusal: HttpReferenceCapRefusal | None

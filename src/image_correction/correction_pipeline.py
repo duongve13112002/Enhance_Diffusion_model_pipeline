@@ -247,7 +247,9 @@ class CorrectionPipelineInput(PipelineModel):
         default=None, repr=False, exclude_if=lambda value: value is None
     )
     requirements: Annotated[tuple[FrozenRequirement, ...], Field(min_length=1, max_length=512)]
-    preservation_goals: Annotated[tuple[FrozenPreservationGoal, ...], Field(max_length=512)] = ()
+    # No count ceiling: the goals are the distinct ``preserve_content`` texts of every edit, which
+    # the plan schema bounds (512 edits, each with its own list), so this follows the plan.
+    preservation_goals: tuple[FrozenPreservationGoal, ...] = ()
     # The job policy's preservation mode and the route strategy that support assembly
     # applied; the pipeline refuses to run when either differs from its own binding.
     requested_preservation_mode: Literal["semantic", "pixel_exact"]
@@ -271,9 +273,10 @@ class CorrectionPipelineInput(PipelineModel):
     )
     # E1c (decision 497): the job's user-supplied reference ids, in send order. Each is carried
     # by every kept edit ahead of its reviewed and automatic ids; omitted from dumps when the
-    # job has none, so a job without them keeps its bytes and digest.
+    # job has none, so a job without them keeps its bytes and digest. No count ceiling: the job
+    # intake and the route's reference limit bound it, so it follows the deployment profile.
     user_reference_ids: tuple[RegistryId, ...] = Field(
-        default=(), max_length=512, exclude_if=lambda value: not value
+        default=(), exclude_if=lambda value: not value
     )
     # B4a (decisions 375-378, 384): the reviewed edits whose own support lies wholly outside
     # the user mask, and the requirements only they served. The edit request omits both; the
@@ -487,23 +490,26 @@ class CorrectionPipelineResult(PipelineModel):
     dropped_edit_ids: tuple[RegistryId, ...] = Field(
         default=(), max_length=512, exclude_if=lambda value: not value
     )
+    # No count ceiling on the pass, verification, reference-input and round lists below: passes
+    # follow the plan's edits and reference closures, and rounds the profile's
+    # ``execution.max_edit_rounds`` (the request schema checks it), so the result follows them.
     multipass: tuple[CorrectionPipelineResult, ...] = Field(
-        default=(), max_length=64, exclude_if=lambda value: not value
+        default=(), exclude_if=lambda value: not value
     )
     multipass_whole_verified: bool = Field(default=False, exclude_if=lambda value: not value)
     multipass_final_verifications: tuple[CorrectionPipelineResult, ...] = Field(
-        default=(), max_length=64, exclude_if=lambda value: not value
+        default=(), exclude_if=lambda value: not value
     )
     reference_pass: ReferencePass | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     multipass_verification_reference_inputs: tuple[ReferenceInputProvenance, ...] = Field(
-        default=(), max_length=64, exclude_if=lambda value: not value
+        default=(), exclude_if=lambda value: not value
     )
     # Decision 282c: every same-editor round of this candidate, the full first round first;
-    # bounded by the request schema's own round limit.
+    # bounded by the profile's ``execution.max_edit_rounds``, not by a source constant.
     edit_rounds: tuple[CorrectionPipelineResult, ...] = Field(
-        default=(), max_length=100, exclude_if=lambda value: not value
+        default=(), exclude_if=lambda value: not value
     )
     # Decision 301d: a batched chain pass ("pass") is composited and verified against the
     # previous candidate through its own support; the chain's whole check ("whole")

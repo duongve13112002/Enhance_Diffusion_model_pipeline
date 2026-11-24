@@ -1919,6 +1919,10 @@ Counts are occurrences / modules for src, tests, scripts, tools; sources `limits
 | Store to `builtins.<name>` | 0 | 0 | 0 | 0 |
 | Class-body read that runs before its class binding with no outer binding | `unmeasured` (needs per-class execution order; no census written) | | | |
 
+#### 4A close (decision 699, PM 2026-11-24 12:5x)
+
+Codex x-t93r5 on 8411c7a5: VERDICT APPROVE (no P0-P2 at a current `src/` site; 974 passed under the `explore` Hypothesis profile). 4A is closed. Known limits added by that review, each reproduced with 0 `src/` sites: (1) B2: `alias = __name__` then `setattr(sys.modules[alias], ...)` escapes V1; a `globals()` write before a later shadowing assignment is accepted (`tests/support/ast_bindings.py:685`). (2) B3: a writer edit is not frozen when a guarded `del` is the primary refusal cause, and a star import hides a writer edit; C13 normalises newlines before hashing in-memory star sources (0 `src/` star imports; `ast_bindings.py:837`, `le_cap_scan.py:197`). (3) A-F3: an import from a fake package path resolves to the real package's code, a read before a later binding resolves to the later value, a computed `getattr` raiser and a raiser passed to a shadowed `isinstance` escape (`tests/unit/test_client_failure_codes.py:108`; 0 affected `src/` sites). Census reproduced by the reviewer: 3,257 repeated function-binding groups and 12,491 singly bound branch-only groups in `src/`, 25 lazy function walruses, 0 class rebindings, 5 + 2 imported-module attribute stores, 2 `vars(imported_module)` writes, computed `getattr`/`setattr`/`delattr` 175/9/1, 1 `.__dict__` read. Next: the PM installs one manifest re-render on final bytes.
+
 #### 4A fix round 5 build handoff
 
 - **Current status** Built and checked; the manifest was rendered to scratch only; the 31 refused rows are classified.
@@ -1926,3 +1930,67 @@ Counts are occurrences / modules for src, tests, scripts, tools; sources `limits
 - **Note** HEAD moved from `e165c412` to `4d2655c5` (G01 committed) during this build; `render5.py` read `git show HEAD:` at its run time, which is unrecorded. The 31-row result is a same-bytes binder diff and holds for either. The install must render on the final bytes.
 - **What the next agent must do** Codex check of the delta (last round under 699). PM: install the manifest once after G01, then both gates must pass with the 31 refused rows plus the `_EXTRA_SHAPES` source-edit row.
 - **What must not be repeated** The same-bytes render, the 9 mutants, the HEAD failing-first replays, the Q4 hand read.
+
+## Chunk 4E group G02 build
+
+R-261. Decisions 700, 702, 703, 315; shared Step 0 (PM Q1-Q5 yes). No commit. Head `8411c7a5`. Scratch `.tmp/t93g02/` (row census `rows.py`).
+
+### YAML profile edits needed: none
+
+No row needs a profile key or value (a row that would need a new key moves out below). `git status -- configs` must stay 0 entries (checked at the end). Rows are inventory rows 11, 12, 21-25, 30-32, 40, 42, 47, 146, 147, 223, 260, 261, 430-432, 465, 466, 478, 485, 489, 518 (27) plus O-1 `MAX_LINEAGE_ITEMS`, O-2 `user_reference_ids`.
+
+### Per-row decision (before code)
+
+| Rows | Decision | Why |
+| --- | --- | --- |
+| `method_comparison` 40, 146, 147, 223, 465, 518 | close: remove the width or count ceiling | each value is matched or contained later (`labels.run_id != run_id`, `set(labels) - case_ids`, `wanted <= case_ids`, `ProjectPaths.resolve`), so an over-long value is refused by that check, not clamped |
+| `method_comparison` 260, 466 (`MAX_RUNS`, `MAX_RUN_CASES`) | close: remove constants | the spec file is the operator's own request; its size stays bounded by the byte bound (rows 430-432, moved out); duplicate run directories stay refused |
+| `method_comparison` 261 `target_percentile` | close: `Literal[50, 95]` becomes strict int `1..100` | same domain as `nearest_rank`; 100 is the mathematical domain of a percentile (new `le` row to classify, see below) |
+| `method_comparison` 430, 431, 432 (`MAX_SPEC_BYTES`, `MAX_LABELS_BYTES`) | **move out (own Step 0)** | R-U13X size bound of an operator file with no owner profile loaded: `read_spec(paths, spec_path)` takes no settings, a key would be new (vast_flow_profile.py owns the flow profile, not a G02 file) |
+| `flux2_private_http` 11, 12, 31, 32 | close: `3`, `2` become the artifact constant `FLUX2_KLEIN_MAX_REFERENCE_IMAGES` (artifact-bound, refused above); the `Literal` file-name triples become `str` checked by the existing index validator | the served count follows `local.reference_hard_limit` (checked at `:974`, `:2169`); old 3-reference records stay valid and serialise identically |
+| `flux2_private_http` 30 `base_url` 2048 | **move out** | same class as G01 rows 6, 10, 20: `config.py` (G01) still holds 2048 for the profile URL; widening one side only moves the refusal |
+| `correction_pipeline` 21, 22, 23, 24, 25 and O-2 | close: remove `max_length` 512 / 100 / 64 / 64 / 64 / 512 | `max_edit_rounds` is `ge=1` only in `config.py:7321`, plans hold up to 512 edits so passes, goals (512 edits x 512 texts) and references exceed the old widths |
+| `correction_pipeline` other 512 widths (`requirements`, `object_fit`, `auto_reference_assignments`, `dropped_*`) | stay, `protocol-bound` | one entry per plan edit or requirement; the plan schema caps both at 512 (`audit_plan.py`, not a G02 file): they follow the plan owner |
+| `images_edit_endpoint` 47 `_MAX_SHORT_FIELD_BYTES` | close for the `model` field: its own limit `_MAX_MODEL_FIELD_BYTES` = `RegistryId` width 128 (protocol-bound, pinned to `contracts.RegistryId` by a test); the other short tokens stay 64 (their regexes end at 46 bytes, protocol-bound) | the served `model_id` is a `RegistryId` up to 128 characters; a 65 to 128 byte model id could never be sent |
+| `reviewed_plan_lineage` 42, 478, 485, 489, O-1 | **move out (own Step 0)** | hash-bound durable record (`lineage_sha256`): removing the 64-id and 64-reference widths needs the byte bound re-derived (64 x 2 x 512 x 131 B is about 8.6 MB against 1 MiB) and the 64 references couple to `editor_contracts.MAX_REFERENCES` (G03); a widening alone only moves the refusal into the byte bound |
+
+Corrected count: 19 rows closed (method_comparison 9, flux2_private_http 4, correction_pipeline 5, images_edit_endpoint 1) plus O-2; 8 rows moved out (430, 431, 432, 30, 42, 478, 485, 489) plus O-1.
+
+### Result
+
+- Source: `method_comparison.py` (`MAX_RUNS`, `MAX_RUN_CASES` deleted; widths and counts gone; `target_percentile` is a strict int 1..100), `flux2_private_http.py` (3 and 2 become `FLUX2_KLEIN_MAX_REFERENCE_IMAGES`, artifact-bound, file-name triples become `str` fixed by the index validator), `correction_pipeline.py` (512/100/64/64/64/512 gone), `images_edit_endpoint.py` (`model` field limit 128 = `RegistryId` width, other short fields keep 64). `reviewed_plan_lineage.py` not edited.
+- Tests: new `tests/unit/test_4e_g02_limits.py` (56 tests, pins digests recorded on HEAD: spec `5762289f...`, 3-reference report `f6d98051...`; Hypothesis property: spec percentile domain equals `nearest_rank` domain); pinned tests edited in `test_method_comparison.py` (10,001 ids no longer a `spec_invalid`; percentile 90 no longer refused, 0/101/90.0/True now). Failing first on a HEAD copy: 27 of 56 failed, the rest are controls.
+- Mutants (scratch copy, one test file, all KILLED): M1 runs ceiling restored, M2 percentile upper bound dropped, M3 reference width literal 3, M4 `user_reference_ids` 512 restored, M5 model field limit 64, M6 order index `le=2`.
+- Sets (limiter, `-n 2`): 33 files, 2929 passed, 5 skipped, 14 failed: 3 of mine (my own helper bug, fixed, rerun: 189 passed in the two files); `test_flux2_private_http.py::test_injected_two_caller_transport_retains_raw_files_without_live_report` fails the same way on HEAD (`probe() got an unexpected keyword argument 'fixture_plan'`, test double, not mine, not edited); `test_le_cap_ratchet` 4, `test_ceiling_compare_ratchet` 3, `test_language_table_ratchet` 3 (the last two are the 4A-binder reds G01 also reported: no registry row names a site I removed, so I do not cause them; `not_run` baseline). `test_bound_scope_ratchet`, `test_tracked_config_sweep`, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`, `test_runtime_pins` passed; no digest pin moved.
+- Checks: `ruff format --check`: `6 files already formatted`; `ruff check`: `All checks passed!`; `mypy` on the 4 changed src files: `Success: no issues found in 4 source files`. `git status -- configs`: 0 entries.
+
+### Stale inventory rows I cause (`tests/support/le_cap_inventory.json`)
+
+- Stale (source site gone, replaced): `image_correction/flux2_private_http.py::HttpSentReference::order_index::2`, `image_correction/flux2_private_http.py::FluxHttpReport::exercised_reference_count::3`.
+- New `le=` sites to classify: `ComparisonSpec::target_percentile::100` (mathematical domain, protocol-bound), `HttpSentReference::order_index::FLUX2_KLEIN_MAX_REFERENCE_IMAGES - 1` and `FluxHttpReport::exercised_reference_count::FLUX2_KLEIN_MAX_REFERENCE_IMAGES` (artifact-bound); new `max_length=FLUX2_KLEIN_MAX_REFERENCE_IMAGES` on `HttpReferenceCase.reference_sha256s` and `.sent_references` (artifact-bound). `test_bound_scope_ratchet` still passes.
+- For the PM, outside G02 files: `vast_flow_profile.py` `_positive_int` still lets a profile name `target_percentile` 101; the spec now refuses it (as before for 99). `base_url` 2048 rows stay coupled to `config.py`.
+
+### Configuration audit
+
+| Item | Source | Profile (committed yaml, 0 edited) | Override test | Refusal test | Literal class |
+| --- | --- | --- | --- | --- | --- |
+| spec run count, case ids count and width, run and labels path width, labels run id and count | no key; the spec file is the operator's request, bounded by its byte bound; matched against plan and containment | none needed | 65 and 200 runs; 10,001 and 12,000 case ids; 129-character id; 513 and 5,000-character paths; 65-character run id with 10,001 labels | empty list, repeated run, empty path, empty/None/5/True run id, unknown case id | configurable (no ceiling) |
+| `target_percentile` | spec value, strict int 1..100 | spec files only (no yaml) | 1, 75, 90, 99, 100 | 0, -1, 101, 95.0, "95", True, None, absent; property: same domain as `nearest_rank` | safety-bound (mathematical domain) |
+| `MAX_SPEC_BYTES`, `MAX_LABELS_BYTES` | unchanged 1 MiB | none | none | existing `spec_too_large` tests | defect, moved out (R-U13X, needs a key) |
+| report reference counts and order index | `FLUX2_KLEIN_MAX_REFERENCE_IMAGES` (config.py:451), equality with `local.reference_hard_limit` checked at `:974`, `:2169` | `reference_hard_limit` key exists in `LocalEditorSettings` | 4 references end to end in `FluxHttpReport` | 5 references, index 4, bad file names, -1, True | artifact-bound |
+| `CorrectionPipelineInput` and result lists | no key; plan and `execution.max_edit_rounds` (`ge=1`, runtime refusal `correction_runtime.py:2152`) | `max_edit_rounds` set in every profile | 513 and 5,000 ids and goals; field has no `MaxLen` | invalid reference ids | configurable (no ceiling); the other 512 widths (`requirements`, `object_fit`, `auto_reference_assignments`, `dropped_*`) stay protocol-bound to the plan schema |
+| Images Edit `model` field | `_MAX_MODEL_FIELD_BYTES` 128 = `RegistryId` width, pinned by a test; other short fields 64 | none | 128-byte model id | 129 bytes and 65-byte `size` refused with `part_too_large` 413 | protocol-bound |
+| `reviewed_plan_lineage` 64/64/64/1 MiB | unchanged | none | none | existing tests | defect, moved out (own Step 0) |
+
+### Moved out in writing
+
+- `method_comparison` 430, 431, 432 (`MAX_SPEC_BYTES`, `MAX_LABELS_BYTES`): R-U13X operator file; `read_spec(paths, spec_path)` has no settings object and the flow profile model is `vast_flow_profile.py` (not a G02 file); a new key is needed.
+- `flux2_private_http` 30 `base_url` 2048: same class as G01 rows 6, 10, 20; `config.py` still holds the profile width.
+- `reviewed_plan_lineage` 42, 478, 485, 489 and O-1: hash-bound durable record (`lineage_sha256`); removing the 64-id and 64-reference widths needs the byte bound re-derived (64 references x 2 lists x 512 ids x about 131 bytes is about 8.6 MB against 1 MiB; the 64 references couple to `editor_contracts.MAX_REFERENCES`, G03). Widening alone only moves the refusal into the byte bound. Proposal: own Step 0 with a derived bound formula and a read-bound decision.
+
+### Handoff
+
+- **Current status** G02 built: 19 rows and O-2 closed, 8 rows and O-1 moved out; 6 of 6 mutants killed; committed profiles unchanged (0 entries); scratch cleaned (scripts kept in `.tmp/t93g02/`).
+- **What was already done** Row census, five source files read, four edited, one new test file, two pinned tests updated, HEAD digests recorded, failing-first, mutants, focused sets, ruff and mypy once.
+- **What the next agent must do** PM: regenerate the `le_cap` rows above; route the 8 moved-out rows and O-1 to their Step 0s; confirm the unrelated red `test_injected_two_caller_transport_retains_raw_files_without_live_report` and the 4A-binder reds.
+- **What must not be repeated** The row census (`rows.txt`) and the six mutants (`mutate.py`).

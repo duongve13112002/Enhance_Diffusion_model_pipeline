@@ -94,6 +94,10 @@ _MASK_BIT_DEPTH = 8
 # every other text field is a short token.
 _MAX_PROMPT_BYTES = 4 * MAX_TRANSPORT_PROMPT
 _MAX_SHORT_FIELD_BYTES = 64
+# Protocol-bound: the ``model`` field carries the served model id, a ``RegistryId`` of at most
+# 128 characters (``contracts.RegistryId``; a test pins the two together). It is compared with
+# the served id in ``build_images_edit_request``, so a longer value could never match.
+_MAX_MODEL_FIELD_BYTES = 128
 _MAX_HEADER_BYTES = 1_024
 _SEED_TEXT = re.compile(r"[0-9]{1,19}")
 # Parser bound of the ``n`` field (protocol-bound, not a product cap: decision 278).
@@ -293,7 +297,13 @@ async def read_images_edit_upload(request: Request, limits: ImagesEditLimits) ->
         buffer = bytearray()
         fields[name] = buffer
         target = buffer
-        target_limit = _MAX_PROMPT_BYTES if name == "prompt" else _MAX_SHORT_FIELD_BYTES
+        target_limit = (
+            _MAX_PROMPT_BYTES
+            if name == "prompt"
+            else _MAX_MODEL_FIELD_BYTES
+            if name == "model"
+            else _MAX_SHORT_FIELD_BYTES
+        )
 
     def on_part_data(data: bytes, start: int, end: int) -> None:
         if target is None:

@@ -717,7 +717,7 @@ def test_a_selection_of_other_cases_is_a_different_prompt_set(project_tmp: Path)
     assert refusal(project_tmp, reused, variant) == "unequal_prompt_sets"
 
 
-@pytest.mark.parametrize("ids", [[], "case-0", [""], [1], [str(index) for index in range(10_001)]])
+@pytest.mark.parametrize("ids", [[], "case-0", [""], [1]])
 def test_an_invalid_case_selection_is_a_refused_spec(project_tmp: Path, ids: Any) -> None:
     reused, variant = _reuse_pair(project_tmp, ["case-0", "case-1"])
     reused["case_ids"] = ids
@@ -1165,7 +1165,10 @@ def test_a_run_outside_runs_is_refused(project_tmp: Path) -> None:
         {"latency_target_seconds": float("nan")},
         {"latency_target_seconds": float("inf")},
         {"latency_target_seconds": "40"},
-        {"target_percentile": 90},
+        {"target_percentile": 0},
+        {"target_percentile": 101},
+        {"target_percentile": 90.0},
+        {"target_percentile": True},
         {"small_n_threshold": 0},
         {"small_n_threshold": True},
         {"schema": "method-comparison-spec/2"},
