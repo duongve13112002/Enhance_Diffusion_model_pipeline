@@ -1147,6 +1147,38 @@ Configuration impact: None (test-support code and its tests only; no runtime sou
 - **What the next agent must do** Re-review only the delta (`_lookup`, `_resolve`, `_deferred_annotation_names`, `_discard`).
 - **What must not be repeated** The CPython probe, the src census and the manifest render.
 
+### 4A fix round 4 — Step 0
+
+R-261, decision 699 round 1 of 2. **Status** PLANNING; no code changed. Head `1021d7f9` (E1-E4 landed after round 3). Configuration impact: None (test support and its tests only). Census: `.tmp/t93fx4/census4.py` (limiter, exit 0, report `census4.txt`); it reuses `Bindings._lookup` and the class fallback of `_resolve`, so a row counts as blocked exactly when its read depends on a refused module (or nonlocal-owner) binding.
+
+**Invariant.** A read resolves to the bindings of exactly one scope proven by the implemented 3.12 rules, and that scope's binding of the name is unconditional, single, never deleted and never written from another scope; otherwise `evidence` refuses it and the witness raises `UnboundOwnerError` naming file, line, name and form. The class-body and annotation-scope fallbacks to the module apply the same check (the round-3 P2 path: today `_resolve` silently drops a deleted fallback, `ast_bindings.py:447`).
+
+**Refusal list, census (modules / names per tree; rows blocked of C13 1,341 and C25 3,794 at this head).**
+
+| Form | src | scripts | tests | tools | Rows blocked |
+| --- | --- | --- | --- | --- | --- |
+| R1 `del` of a module name (module level, or `global` + `del`) | 0 | 0 | 0 | 0 | 0 |
+| R2 module name bound more than once (assign, aug-assign, import incl. `import a.b`/`a.c`, def, class, `for`, `with`, walrus, `except as`, `match`, `type`, `global` writes) | 10 / 17 | 18 / 137 | 10 / 33 | 5 / 5 | 11 (scripts 1, tests 9, tools 1) |
+| R3 `global` or `nonlocal` write to the read name | 33 / 70 | 5 / 11 | 63 / 134 | 5 / 15 | 0 |
+| R4 star import in a module whose module-resolved names (builtins included) are read | 0 | 0 | 0 | 0 | 0 |
+| R5 module binding under `if`/`try`/`except`/`match`/`for`/`while`/`with` (incl. `if TYPE_CHECKING`) | 71 / 193 | 22 / 146 | 8 / 115 | 4 / 33 | 16 (scripts 1, tests 14, tools 1; R2 rows are a subset) |
+| R6 sibling: annotation-only `X: int` counted as a binding today | 0 | 0 | 0 | 0 | 0 |
+| R7 sibling (Q2): module-namespace writes the AST cannot see (measured broadly: any `globals`/`vars`/`exec`/`eval` call) | 3 | 2 | 26 | 3 | 54 broad hits; the 19 src hits are false (`vars(socket)`, `vars(pipeline)`, `vars(model_artifacts)`); narrowed form `unmeasured`, at most 16 test/tool rows (blocked files that also contain `globals()`, `vars()` or `exec(`) |
+
+R2∪R5 blocked rows (16, src 0): `scripts/r3_e2e/pm_verdict.py:59`; `tests/fixtures/precision_entrypoint_probe.py:74,214,230,295,331,332,416,427,448,454,481`; `tests/fixtures/precision_fix1_probe.py:81`; `tests/fixtures/precision_followup_probe.py:55`; `tests/support/vl_embed_plan.py:14`; `tools/agent-workflow/tests/test_process_guard.py:655`.
+
+**Tests (one refusal and one single-binding control per form, readers at module level, function body, class-body fallback and a generic class header nested in a class).** R1 module `del` + rebind (the reproduced P2), `global` + `del`; R2 one case per binding kind listed; R3 `global` write with no module assignment, `nonlocal` write; R4 module read, builtin read, class fallback read (control: function local in the same module accepted); R5 one case per statement kind (control: the same binding unindented); R6 `X: int` alone refused, `X: int = 1` accepted; error text names file, line, name and form. A Hypothesis property: for generated module sources from these forms, `evidence` either refuses or returns exactly the bindings of the owning scope recorded by CPython `symtable` (scope identity only, no execution).
+
+**Mutants (6).** M1 deleted module name ignored; M2 count threshold `> 2`; M3 aug-assign not counted; M4 `global` write not counted; M5 only `If` counted as conditional (not `Try`/`Match`/`With`); M6 class/annotation fallback skips the module check.
+
+**Manifest re-render.** Counts differ from round 3 (C13 1,349 to 1,341, C25 3,787 to 3,794), so first render with the unchanged binder at this head (baseline), then with the new one. Expected: byte-identical to the baseline except the 16 listed rows (Q1 a) and any narrowed R7 rows, each change listed; `unmeasured` until run. Whether the baseline equals the installed manifest is `unmeasured` (E1-E4 may have moved rows).
+
+**Questions (ranked).**
+1. The 16 R2/R5 rows (scripts, tests and tools only; src 0) would stop the render. Recommended: (a) a manifest row status `refused` with form, line and name and no digest, so a new refused row fails the gate and these 16 are read by hand (changes the manifest bytes for those 16 rows). Alternative (b): refuse only in `src/` (hides 16 rows, not recommended).
+2. R7: add the narrowed form (`globals()`, argument-free `vars()`, `exec`/`eval` without explicit namespaces in the module) to the refusal list? Recommended: yes, measured at the first implementation step.
+3. R3 at function scope: `nonlocal` writes refuse the enclosing function's name (0 rows); class-scope rebinding stays out of scope per the brief. Confirm.
+4. `tests/support/` unfrozen for `ast_bindings.py`, `le_cap_scan.py`, `language_table_scan.py`, `ratchet_witnesses.py` and `tests/unit/test_ratchet_witnesses.py`. Confirm.
+
 ## Chunk 4E Step 0
 
 R-261. **Status** PLANNING, plan only; no source, test, tool, registry or evidence file changed. Head `53c88409`. Inventory: [R3_T93_RATCHET_4E_INVENTORY.md](R3_T93_RATCHET_4E_INVENTORY.md) (table counted by script). Implementation needs a separate user command (CLAUDE.md section 13).
@@ -1470,3 +1502,99 @@ Written by the worker's PreCompact hook (mechanical); the sections above stay au
   - `... 45 more lines`
 - last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/src/image_correction/requirement_ledger.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/src/image_correction/planner_attribution.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/src/image_correction/vlm_providers.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4e12/unmapped.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/tasks/R3_T93_RATCHET_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4e12/mutants.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/src/image_correction/route_a_credential_shape.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/tests/unit/test_client_failure_codes.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/tests/fixtures/language_table_registry.json`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4e12/scan_tables.py`
 - last assistant text: Starting with the four sibling tables.
+
+## Chunk 4E turns E1-E4 fix round 1 — Step 0
+
+R-261. Plan only; no source, test, tool or profile changed. Head `1021d7f9`, base `0193afe4`. Decision 700 (stricter or bug-fix, today's values kept) and 130 (class, not instance). Read-only evidence: `git show`, code reads (cited below).
+
+### Facts read
+
+- **F1.** One reader serves both routes: `_read_multipart` (`correction_api.py:530`) takes `part_names` (default `_PART_NAME`); jobs calls it at `correction_jobs_api.py:1216` with defaults, so the new reviewed-execution check `is_reference_part_name(name) and not reference_index_within(name, max_parts)` (`:610`) and the no-leading-zero grammar (`:55`) now refuse a slot part in the reader (`ValueError` -> `correction_submission_invalid`) before `_validate_submission_parts` (`:1937`) can classify it. Base grammar was `reference-[0-9]{1,2}` in both reader and jobs classifier.
+- **F2.** `FluxGlobalEditSettings.reference_hard_limit` is only `ge=0` (`flux2_operations.py:36`); `LocalEditorSettings.validate_generation_listener` (`config.py:3090-3135`) cross-checks the global object but not against `FLUX2_KLEIN_MAX_REFERENCE_IMAGES`; the native-edit check is `config.py:3485-3494` (and `flux2_editor.py:285` at backend build). `editor_service.py:2006` feeds the global limit into `global_edit_capability`. Committed global limits: all 5 profiles with `flux_global_edit` carry `reference_hard_limit: 0`.
+- **F3.** `_raise_site_codes` (`test_client_failure_codes.py:72-90`) reads only `node.args[0]` and only `Constant`/`Name`; a `code=` keyword, an `IfExp`/other expression, or a non-first position is silently dropped. The sibling tests compare `derived == export` only over that same extraction, so an omitted code is invisible too. `QwenClientError.__init__(code, message, *, ...)` (`qwen_client.py:186`).
+- **F4.** `_envelope(100)` = 101 payloads (`test_reference_count_unclamped.py:147`), beyond the old 67 bound, so it is not an old-valid fixture.
+
+### Unknowns, ranked (answers recommended; none blocks building if you accept them)
+
+1. **F1 jobs slot grammar.** Keep the legacy `reference-[0-9]{1,2}` as the jobs-route slot classifier so every input keeps its base code (recommended; classify `protocol-bound` "legacy refusal compatibility", not a count: jobs accept no reference part anyway). Alternative: any digit run is a slot (`reference-100` would change from `correction_submission_invalid` to `mask_in_reference_slot` = a job-result change, goes to the user, 700).
+2. **F2 scope.** Enforce `global.reference_hard_limit <= FLUX2_KLEIN_MAX_REFERENCE_IMAGES` at profile load in `LocalEditorSettings` (named error, like `:3489`); also `<= the native-edit reference_hard_limit`? Recommended: model card only (today's values 0 kept; no relation between the two limits is documented).
+3. **F3 vocabulary of exceptions.** Allow exactly one unresolved expression (the `error.code` passthrough at `qwen_client.py:1325`, and `IMAGE_TRANSFER_UNFITTABLE` at `:1347`) by file:line-free name match on the AST node text; anything else unresolved fails. OK?
+4. **F4 fixture.** Digest `fba74ac6…5e6f` is from Codex's probe on base; I will recompute my own on base via `git show` in `.tmp/`, not copy it.
+5. Any known stored old record for a 64-reference envelope? None known (`unmeasured`).
+
+### Fix per finding (class, siblings)
+
+- **F1** (class: stricter parser changes WHICH refusal code). Reader gets an explicit per-route policy: jobs passes the legacy name grammar and no index check (the count bound `len(payloads) >= max_parts` stays, as on base); reviewed execution keeps canonical names + index below `max_parts`. `_validate_submission_parts` uses the legacy slot matcher. Sweep (script on base vs head, table of inputs -> code, recorded in the task file): slot names `reference-0/00/07/67/68/99/100`, mask-valued and non-mask payloads, both routes (`/v1/correction-jobs` and the edit entry), reviewed-execution envelope with 68, 100, 101 payloads (pydantic `payloads max_length=67` used to refuse; now `check_payload_count`: check that the code is unchanged), `part_name` 33 chars, duplicate names.
+- **F2** (class: validator admits a reference count above a model-card limit). One load-time check for the global object beside the native one. Sweep (grep script over every `reference_hard_limit`, `max_reference_images`, `condition_count`, `reference_cap`, soft limits): `LocalEditorSettings` native/global, `flux2_editor.py:285`, `qwen21_editor.py:302`, `editor_service.py:179,416` and the managed Qwen global (none exists: verify), `OpenAIImagesEditorSettings.max_reference_images` (`config.py:4020`, `:4151` FLUX route vs served, `:4865-4892`), `qwen21_qualification.py:704`, FLUX generation settings; any other uncapped path is fixed here or listed with its owner (E5 owns `REFERENCE_WIRE_MAX_IMAGES`).
+- **F3** (class: AST drift test sees one call shape). One shared extractor: every `QwenClientError(...)`/`JsonStructureError(...)` call, code taken from positional 0 or `code=`; an `IfExp` contributes both branches; `Name` resolved through module constants and `image_transfer`; anything else (non-literal, starred, `**kwargs`) fails unless it is the two named passthroughs. All five tests use it; one new test asserts the export equals the extracted set (a missing OR extra code fails). Sibling: the same extractor already scans other raiser files (`seen`).
+- **F4.** Old-valid fixture of 64 references (63 contiguous + shape of base) computed on base, serialized-record comparison head vs base (`model_dump_json` bytes equal, digest recorded); keep the 100-reference case under its current name as the new-valid case.
+
+### Regression tests (each Codex reproduction first, failing at head `1021d7f9`)
+
+- **HTTP:** jobs submit at `max_parts=68`: mask as `reference-68`, `reference-00`, `reference-07`, `reference-100` -> expected base codes (`mask_in_reference_slot`, `mask_in_reference_slot`, `mask_in_reference_slot`, `correction_submission_invalid`); non-mask slot -> `reference_part_not_accepted`; reviewed route still refuses `reference-00` and index >= `max_parts`.
+- **Profile load:** `flux_global_edit.reference_hard_limit` 5 and 65 refused (named error), 4 accepted, committed 0 kept; non-default at 4.
+- **Drift:** mutation fixtures (tmp module text): code via `code=`, conditional positional, non-first-position, unresolved expression -> each fails; unexported literal fails; omitted exported code fails.
+- **F4:** old-valid 64-reference record identical bytes on head and base.
+- **Mutants (5):** reader policy swapped (jobs gets strict); legacy slot grammar `{1,2}` -> `+`; global ceiling check removed; extractor ignores `code=`; extractor drops `IfExp`.
+
+### Configuration impact
+
+No profile key and no committed profile value changes (global limits stay 0; `max_parts` 68). F2 adds a refusal to an existing key against an `artifact-bound` model-card constant; F1 literal classified `protocol-bound`; F3/F4 `test-only`. Refusal tests as above.
+
+### Handoff
+
+- **Current status** Step 0 written; STOP for PM approval of Q1-Q5; nothing changed but this section.
+- **What was already done** Read of E1-E4 sections, the shared reader and jobs classifier, `FluxGlobalEditSettings` and its listener validator, the drift test, the F4 fixture.
+- **What the next agent must do** Rule on Q1-Q5, then build failing-first per finding; run the base-vs-head probe table before code.
+- **What must not be repeated** The E1-E4 census and mutants of the build sections above.
+
+## Chunk 4E turns E1-E4 fix round 1 build
+
+R-261. Approved by the PM answers (Q1-Q5 as recommended; Q3 amended below); decision 700. No commit. Scratch kept: `.tmp/t93-4e-fix1/{extract_base,run_tests,mutate,digest_probe,census_raise_shapes}.py`; trees, logs and `bt`/`tmp` removed.
+
+### Result
+
+- **F1 (src: `correction_api.py`, `correction_jobs_api.py`).** `_read_multipart` gets `bound_reference_index` (default `True` = reviewed execution: canonical names, index below `max_parts`). The jobs routes pass `part_names=_JOBS_PART_NAME` and `bound_reference_index=False`, and `_validate_submission_parts` classifies slots with `_REFERENCE_PART = reference-[0-9]{1,2}`, the base grammar (`0193afe4:correction_jobs_api.py:1905`); the `is_reference_part_name` import there is gone. Class literal: `protocol-bound` (refusal-code compatibility; it caps no count, a job accepts no reference part).
+- **Base-vs-head table (36 HTTP requests: 9 names x mask/junk x `/v1/correction/jobs` and `/edit-jobs`, `max_parts` 68).** Recorded on base by running the test module against `git show 0193afe4` files; the final module passes on base (`1 passed`) and on the worktree. Head `1021d7f9` failed it. **No row differs from base on the jobs routes**: `reference-0/00/07/67/68/99` -> 422 `mask_in_reference_slot` (mask) / `reference_part_not_accepted` (other bytes); `reference-100`, `-101`, 40 digits -> 422 `correction_submission_invalid` (both). Reviewed reader keeps canonical names and the index bound (4 refusals, 3 admits tested; these are stricter than base by design, E3).
+- **F2 (src: `config.py`).** `LocalEditorSettings.validate_generation_listener` refuses `flux_global_edit.reference_hard_limit > FLUX2_KLEIN_MAX_REFERENCE_IMAGES` when `mode != "disabled"` (named error, as the native one at `validate_deployment_and_limits`); no global <= native rule. Disabled blocks are not checked (the value is unused; the native check likewise applies only when evaluation is enabled).
+- **F3 (test only).** `tests/unit/test_client_failure_codes.py`: one extractor `scan_raise_sites` over every `QwenClientError`/`JsonStructureError` call: positional or `code=`, `IfExp` (both branches), module constants and `image_transfer.NAME`, default code; `*args`, `**kwargs`, no code or any other expression is `unresolved`. Allowed unresolved expressions pinned by file, text and count: `ALLOWED_PASSTHROUGHS` = `error.code` x2 and `repair_request_error.code` x1 in `qwen_client.py`. **Deviation from the Step 0 / Q3 wording:** there are three passthrough sites with two expression texts (`qwen_client.py:900,944,1362`); the PM's second site `IMAGE_TRANSFER_UNFITTABLE` is a resolvable name (no allowance needed). Both directions drift (extra raised code, exported code never raised) fail; the other raiser files must have no unresolved expression.
+- **F4 (test only).** `test_reference_count_unclamped.py`: old-valid 64-reference fixture (65 payloads, inside the old 67) with a pinned serialized digest `4654ca4387576f87f102be566b184ed4d323f437b37bc6e463a76abb48f462a5`, equal on base `0193afe4`, head `1021d7f9` and the worktree (`digest_probe.py`, three runs; a 66-reference record also equal: `32f55b0c…1a97`). Codex's `fba74ac6…5e6f` is **not** comparable: its fixture is not visible to me, so I report both and do not claim equality. The 100-reference case is renamed `..._wider_than_the_old_bound_is_new_valid_only`. Also `test_user_mask_api.py`: the E3 rows `reference-100` (not accepted) and `reference-250` (mask in slot) contradicted the jobs-route rule and are replaced by `test_a_slot_name_of_three_or_more_digits_stays_an_invalid_part_on_the_jobs_routes` (6 cases, `ValueError`, as base).
+
+### Tests, mutants, checks
+
+- Failing first on pristine head files (scratch tree from `git show 1021d7f9`): `test_reference_slot_refusal_codes.py` 1 failed (the table), `test_global_edit_reference_ceiling.py` 3 failed (limits 5, 65, 101: `DID NOT RAISE`). F3: the **old** drift test passed (`45 passed`) against a head `qwen_client.py` with `code="zz_new_code"` and a conditional positional code appended (the Codex defect); the new file fails there (`12 failed`, among them the export-equality test).
+- New: `test_reference_slot_refusal_codes.py` (table + reviewed reader 4 refusals, 3 admits), `test_global_edit_reference_ceiling.py` (committed 0 kept; 5/65/101 refused; 0/1/4 load; independent of the native limit), drift tests (8 shapes, 8 unresolved, pinned count, both directions, partition 14 + 10 + 6 transfer = 30).
+- Final focused runs (limiter, foreground, `-n 2`): A `347 passed, 1 warning` (json depth, config key effect, user mask API, correction API, jobs API, flux reference ceiling, tracked config sweep, runtime pins); B `228 passed` (evidence hash scopes, flux global route/qualification/listener exercise, multireference, count unclamped, text encoding guard); C `484 passed, 1 skipped` (test_config, cold start probe [dir-link privilege skip], wp8 live io, private flux evaluation, global listener admission); last `82 passed` on the three new/changed files. No digest or pin moved. Named sets `config_profiles` / `digest_pins` / `changed_module_importers` have no module of those names: covered by the files above (as in 4E).
+- **Mutants (5, scratch copy, all KILLED):** M1 jobs routes on the strict reader; M2 jobs slot grammar `{1,2}` -> `+`; M3 global ceiling check removed; M4 extractor ignores `code=`; M5 extractor drops conditionals.
+- `ruff format --check --no-cache` (8 files): `8 files already formatted`; `ruff check --no-cache`: `All checks passed!`; mypy (`correction_api`, `correction_jobs_api`, `config`): `Success: no issues found in 3 source files`.
+- Committed profiles unchanged: `git status -- configs` = 0 entries; `configs/*.yaml` = 23 files, 9 carry `reference_hard_limit`; the five with `flux_global_edit` carry 0.
+
+### Configuration audit
+
+| Item | Source | Profile | Override test | Refusal test | Literal class |
+| --- | --- | --- | --- | --- | --- |
+| Jobs-route reference slot name | `_REFERENCE_PART` (`reference-[0-9]{1,2}`), base grammar | n/a | n/a | 36-row table (100/101/40 digits invalid) | protocol-bound (code compatibility, no count) |
+| Reviewed reference index | profile `max_parts` | 68 (unchanged) | `test_reference_count_unclamped` 65/101 | `reference-68` refused | configurable |
+| Global edit reference limit | `flux_global_edit.reference_hard_limit` vs `FLUX2_KLEIN_MAX_REFERENCE_IMAGES` 4 | 0 in all 5 | 0/1/4 load | 5/65/101 refused | configurable below, artifact-bound ceiling |
+| Raise-site codes, pinned passthroughs | `ALLOWED_PASSTHROUGHS` | n/a | n/a | drift fixtures | test-only |
+
+### F2 sweep: validators that admit a reference count, with the limit source
+
+| Validator | Limit source | State |
+| --- | --- | --- |
+| `LocalEditorSettings` native (`config.py:3485-3494`, `reference_evaluation_enabled`) | FLUX 4 / Qwen 9 model card | already refused |
+| `LocalEditorSettings` `flux_global_edit` | FLUX 4 model card | **fixed** (F2) |
+| `Flux2BackendConfig` (`flux2_editor.py:285`), `Qwen21BackendConfig` (`qwen21_editor.py:302`) | 4 / 9 | already refused at backend build |
+| `editor_service._REFERENCE_CAPABILITY_PREFIXES` (`:179`) and `:416` | 4 / 9, capability <= profile hard limit | already bound |
+| `FluxGlobalEditSettings` alone (`flux2_operations.py:36`, `ge=0`) | none in the model; the listener validator owns the card | fixed through `LocalEditorSettings` |
+| `OpenAIImagesEditorSettings.max_reference_images` (`config.py:4020`; served check `:4892`) | client count <= served `global.reference_hard_limit` or native limit | bounded transitively by the two above |
+| `qwen21_qualification.py:704` `condition_count` | `1 + QWEN21_MAX_REFERENCE_IMAGES` | already bounded |
+| `ReferenceGenerationListenerSettings.max_reference_images` (`config.py:2719`) and `reference_generation.py:139,157,196,514` | wire constant `REFERENCE_WIRE_MAX_IMAGES` 10 (Qwen no-source condition limit); **FLUX no-source model-card limit not checked at load, `unmeasured`** | **left**: committed FLUX blocks carry 4, Qwen 10; E5 row 13 owns the wire constant; a FLUX card check needs the card value for no-source generation, decided by the PM, not guessed here |
+| `GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES` (`config.py:2508`) | provider limit | E5 |
+
+### Handoff
+
+- **Current status** F1-F4 fixed and verified as above; jobs-route table equals base; one sibling left (FLUX no-source reference-generation card limit).
+- **What was already done** Source (3 files), tests (5 files), base-vs-head table, failing-first, 5 mutants, lint, scratch cleaned.
+- **What the next agent must do** PM: rule on the FLUX reference-generation card limit (add a load check at 4 or leave to E5). E24: the new test tables (`BASE_CODES`, `ALLOWED_PASSTHROUGHS`, `_EXTRA_SHAPES`) join the unfrozen witness backlog if the language-table scan covers tests.
+- **What must not be repeated** The 36-row table, the digest probe, the five mutants.

@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import ast
 import hashlib
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -70,22 +72,111 @@ def _callee(node: ast.Call) -> str:
     return func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
 
 
-def _raise_site_codes(path: Path) -> tuple[set[str], set[str]]:
-    """The literal codes and the constant names a file raises ``QwenClientError`` with."""
+# The only code expressions a raise site may pass through without a literal, pinned by file and
+# expression text with the number of sites: ``qwen_client`` re-raises a failure it caught from
+# its own request (``error.code`` twice, ``repair_request_error.code`` once). The re-raised code
+# is already one of the file's own literals or an ``image_transfer`` code. Anything else that is
+# not a literal, a conditional of literals or a resolvable constant fails the drift test.
+ALLOWED_PASSTHROUGHS = {
+    ("qwen_client.py", "error.code"): 2,
+    ("qwen_client.py", "repair_request_error.code"): 1,
+}
+JSON_STRUCTURE_DEFAULT = "invalid_json_structure"  # ``JsonStructureError()`` default code
 
+
+@dataclass(frozen=True)
+class RaiseSites:
+    """Every code a module raises ``QwenClientError`` (or a subclass) with, by call shape."""
+
+    raisers: int
+    literals: frozenset[str]
+    resolved: frozenset[str]
+    unresolved: tuple[str, ...]
+
+
+def _module_strings(tree: ast.Module) -> dict[str, str]:
+    """Top-level ``NAME = "text"`` (also annotated) assignments of a module."""
+
+    values: dict[str, str] = {}
+    for node in tree.body:
+        target: ast.expr | None = None
+        value: ast.expr | None = None
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target, value = node.targets[0], node.value
+        elif isinstance(node, ast.AnnAssign):
+            target, value = node.target, node.value
+        if (
+            isinstance(target, ast.Name)
+            and isinstance(value, ast.Constant)
+            and isinstance(value.value, str)
+        ):
+            values[target.id] = value.value
+    return values
+
+
+def _resolve(
+    expr: ast.expr, constants: dict[str, str], literals: set[str], resolved: set[str]
+) -> bool:
+    """Collect the codes ``expr`` can take; False when any branch is not resolvable."""
+
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        literals.add(expr.value)
+        return True
+    if isinstance(expr, ast.IfExp):
+        # Both branches are evaluated (no short circuit): a half-resolved expression fails.
+        body = _resolve(expr.body, constants, literals, resolved)
+        orelse = _resolve(expr.orelse, constants, literals, resolved)
+        return body and orelse
+    name = expr.id if isinstance(expr, ast.Name) else None
+    if (
+        isinstance(expr, ast.Attribute)
+        and isinstance(expr.value, ast.Name)
+        and expr.value.id == "image_transfer"
+    ):
+        name = expr.attr
+        constants = {name: getattr(image_transfer, name, None)}  # type: ignore[dict-item]
+    if name is not None:
+        value = constants.get(name, getattr(image_transfer, name, None))
+        if isinstance(value, str):
+            resolved.add(value)
+            return True
+    return False
+
+
+def scan_raise_sites(source: str) -> RaiseSites:
+    """Read every raise-call shape: positional or ``code=``, conditionals, names, defaults."""
+
+    tree = ast.parse(source)
+    constants = _module_strings(tree)
     literals: set[str] = set()
-    names: set[str] = set()
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+    resolved: set[str] = set()
+    unresolved: list[str] = []
+    raisers = 0
+    for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or _callee(node) not in _RAISERS:
             continue
-        first = node.args[0] if node.args else None
-        if first is None:
-            literals.add("invalid_json_structure")  # ``JsonStructureError()`` default code
-        elif isinstance(first, ast.Constant) and isinstance(first.value, str):
-            literals.add(first.value)
-        elif isinstance(first, ast.Name):
-            names.add(first.id)
-    return literals, names
+        raisers += 1
+        keywords = {keyword.arg: keyword.value for keyword in node.keywords}
+        if any(isinstance(arg, ast.Starred) for arg in node.args) or None in keywords:
+            unresolved.append(ast.unparse(node))  # ``*args`` or ``**kwargs`` hides the code
+            continue
+        if node.args:
+            expr: ast.expr | None = node.args[0]
+        else:
+            expr = keywords.get("code")
+        if expr is None:
+            if _callee(node) == "JsonStructureError":
+                literals.add(JSON_STRUCTURE_DEFAULT)
+            else:
+                unresolved.append(ast.unparse(node))  # no code at all
+            continue
+        if not _resolve(expr, constants, literals, resolved):
+            unresolved.append(ast.unparse(expr))
+    return RaiseSites(raisers, frozenset(literals), frozenset(resolved), tuple(sorted(unresolved)))
+
+
+def _raise_sites(path: Path) -> RaiseSites:
+    return scan_raise_sites(path.read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize("code", MISSING_BEFORE)
@@ -147,44 +238,159 @@ def _row_88_lines() -> set[int]:
 _ROW_88_LINES = _row_88_lines()
 
 
+QWEN_CLIENT_SOURCE = (SRC / "qwen_client.py").read_text(encoding="utf-8")
+
+
+def _drift(
+    source: str,
+    export: frozenset[str] = QWEN_CLIENT_FAILURE_CODES,
+    file_name: str = "qwen_client.py",
+) -> tuple[set[str], Counter[str]]:
+    """Codes raised but not exported (or exported but never raised), and unpinned expressions."""
+
+    sites = scan_raise_sites(source)
+    derived = sites.literals | sites.resolved | image_transfer.IMAGE_TRANSFER_CODES
+    pinned = Counter(
+        {expr: n for (name, expr), n in ALLOWED_PASSTHROUGHS.items() if name == file_name}
+    )
+    unpinned = (Counter(sites.unresolved) - pinned) + (pinned - Counter(sites.unresolved))
+    return set(derived ^ export), unpinned
+
+
 def test_the_export_is_exactly_the_raise_sites_of_qwen_client_plus_the_transfer_codes() -> None:
-    literals, names = _raise_site_codes(SRC / "qwen_client.py")
-    constants = {getattr(image_transfer, name) for name in names if name in dir(image_transfer)}
-    assert names <= set(dir(image_transfer)), names
-    derived = frozenset(literals | constants | image_transfer.IMAGE_TRANSFER_CODES)
-    assert derived == QWEN_CLIENT_FAILURE_CODES
-    # 24 literal codes plus the 6 transfer codes a refused fit passes through (``error.code``).
-    assert len(literals) == 24 and len(QWEN_CLIENT_FAILURE_CODES) == 30
+    assert _drift(QWEN_CLIENT_SOURCE) == (set(), Counter())
+    sites = scan_raise_sites(QWEN_CLIENT_SOURCE)
+    # 24 literal codes plus the 6 transfer codes a refused fit passes through.
+    assert len(sites.literals) == 24 and len(QWEN_CLIENT_FAILURE_CODES) == 30
+    assert sites.resolved <= image_transfer.IMAGE_TRANSFER_CODES
 
 
-def test_the_14_missing_codes_and_the_10_kept_ones_are_all_exported() -> None:
-    assert set(MISSING_BEFORE) | set(KEPT) <= QWEN_CLIENT_FAILURE_CODES
+def test_the_three_re_raised_codes_are_pinned_by_expression_and_count() -> None:
+    sites = scan_raise_sites(QWEN_CLIENT_SOURCE)
+
+    assert Counter(sites.unresolved) == Counter({"error.code": 2, "repair_request_error.code": 1})
+    assert ALLOWED_PASSTHROUGHS == {
+        ("qwen_client.py", "error.code"): 2,
+        ("qwen_client.py", "repair_request_error.code"): 1,
+    }
+
+
+_EXTRA_SHAPES = {
+    "keyword": 'raise QwenClientError(code="zz_new_code", message="m")',
+    "keyword_after_message": 'raise QwenClientError(message="m", code="zz_new_code")',
+    "conditional_positional": (
+        'raise QwenClientError("zz_new_code" if flag else "deadline_exceeded", "m")'
+    ),
+    "conditional_keyword": (
+        'raise QwenClientError(code="deadline_exceeded" if flag else "zz_new_code", message="m")'
+    ),
+    "json_structure_positional": 'raise JsonStructureError("zz_new_code")',
+    "json_structure_keyword": 'raise JsonStructureError(code="zz_new_code")',
+    "qualified_transfer_name": (
+        "raise QwenClientError(image_transfer.IMAGE_TRANSFER_UNFITTABLE, 'm')"
+    ),
+    "module_constant": 'ZZ = "zz_new_code"\nraise QwenClientError(ZZ, "m")',
+    "annotated_constant": 'ZZ: Final = "zz_new_code"\nraise QwenClientError(ZZ, "m")',
+}
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "keyword",
+        "keyword_after_message",
+        "conditional_positional",
+        "conditional_keyword",
+        "json_structure_positional",
+        "json_structure_keyword",
+        "module_constant",
+        "annotated_constant",
+    ],
+)
+def test_an_unexported_code_fails_the_drift_test_in_every_call_shape(shape: str) -> None:
+    extra = _EXTRA_SHAPES[shape]
+
+    codes, unpinned = _drift(QWEN_CLIENT_SOURCE + "\n" + extra + "\n")
+
+    assert codes == {"zz_new_code"}
+    assert not unpinned
+
+
+def test_an_exported_transfer_name_adds_no_drift() -> None:
+    extra = _EXTRA_SHAPES["qualified_transfer_name"]
+
+    assert _drift(QWEN_CLIENT_SOURCE + "\n" + extra + "\n") == (set(), Counter())
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "raise QwenClientError(unknown_name, 'm')",
+        "raise QwenClientError(f'{x}_failed', 'm')",
+        "raise QwenClientError(other.code, 'm')",
+        "raise QwenClientError(*pair)",
+        "raise QwenClientError(**fields)",
+        "raise QwenClientError(message='no code')",
+        "raise QwenClientError('deadline_exceeded' if flag else dynamic, 'm')",
+        "raise QwenClientError(error.code + '_x', 'm')",
+    ],
+)
+def test_an_unresolved_code_expression_fails_the_drift_test(extra: str) -> None:
+    _codes, unpinned = _drift(QWEN_CLIENT_SOURCE + "\n" + extra + "\n")
+
+    assert unpinned
+
+
+def test_a_pinned_passthrough_that_disappears_or_multiplies_fails_the_drift_test() -> None:
+    more = "raise QwenClientError(error.code, 'm')"
+    fewer = QWEN_CLIENT_SOURCE.replace("repair_request_error.code,", "'deadline_exceeded',", 1)
+
+    assert _drift(QWEN_CLIENT_SOURCE + "\n" + more + "\n")[1]
+    assert _drift(fewer)[1]
+
+
+def test_an_exported_code_that_no_site_raises_fails_the_drift_test() -> None:
+    export = QWEN_CLIENT_FAILURE_CODES | {"zz_exported_only"}
+
+    assert _drift(QWEN_CLIENT_SOURCE, export)[0] == {"zz_exported_only"}
+
+
+def test_a_raised_code_missing_from_the_export_fails_the_drift_test() -> None:
+    export = QWEN_CLIENT_FAILURE_CODES - {"unsupported_image"}
+
+    assert _drift(QWEN_CLIENT_SOURCE, export)[0] == {"unsupported_image"}
+
+
+def test_the_14_missing_codes_the_10_kept_ones_and_the_transfer_codes_are_the_export() -> None:
     assert len(MISSING_BEFORE) == 14 and len(KEPT) == 10
+    assert (
+        set(MISSING_BEFORE) | set(KEPT) | image_transfer.IMAGE_TRANSFER_CODES
+        == QWEN_CLIENT_FAILURE_CODES
+    )
 
 
 def test_every_other_raiser_in_src_is_classified_as_reaching_or_not() -> None:
-    seen: dict[str, set[str]] = {}
-    for path in sorted(SRC.glob("*.py")):
+    seen: dict[str, RaiseSites] = {}
+    for path in sorted(SRC.rglob("*.py")):
         if path.name == "qwen_client.py":
             continue
-        literals, _names = _raise_site_codes(path)
-        text = path.read_text(encoding="utf-8")
-        raises = any(
-            isinstance(n, ast.Call) and _callee(n) in _RAISERS for n in ast.walk(ast.parse(text))
-        )
-        if raises:
-            seen[path.name] = literals
+        sites = _raise_sites(path)
+        if sites.raisers:
+            seen[path.relative_to(SRC).as_posix()] = sites
     # A new raiser fails here until it is classified (fail closed).
     assert set(seen) == REACHING_RAISERS | NOT_REACHING_RAISERS, sorted(seen)
     for name in REACHING_RAISERS:
-        assert seen[name] <= QWEN_CLIENT_FAILURE_CODES, (name, seen[name])
+        # A raiser that reaches the enhancer names every code it raises: no unresolved shape,
+        # and each code is in the export.
+        assert not seen[name].unresolved, (name, seen[name].unresolved)
+        assert seen[name].literals | seen[name].resolved <= QWEN_CLIENT_FAILURE_CODES, name
 
 
 def test_no_raiser_of_qwen_client_error_emits_the_four_codes_the_old_list_named_alone() -> None:
     emitted: set[str] = set()
-    for path in sorted(SRC.glob("*.py")):
-        literals, _names = _raise_site_codes(path)
-        emitted |= literals
+    for path in sorted(SRC.rglob("*.py")):
+        sites = _raise_sites(path)
+        emitted |= sites.literals | sites.resolved
     assert not emitted & set(UNRAISED)
     assert not QWEN_CLIENT_FAILURE_CODES & set(UNRAISED)
 

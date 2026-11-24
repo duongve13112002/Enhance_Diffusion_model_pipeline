@@ -144,9 +144,25 @@ def test_envelope_carries_any_reference_count_the_profile_admits(count: int) -> 
         check_payload_count(envelope, make_correction_api_limits(max_parts=count + 1))
 
 
-def test_synthetic_old_grammar_envelope_with_reference_0_to_99_still_validates() -> None:
-    # Synthetic fixture: the widest envelope the old grammar and the old 67-payload bound
-    # could carry shape-wise (references 0..99); stored envelopes never exceeded 64.
+# SHA-256 of ``model_dump_json()`` of the validated 64-reference envelope below, measured on
+# revision 0193afe4 (the old grammar and the old 67-payload bound both admit it) and on the
+# head before this fix: ``.tmp/t93-4e-fix1/digest_probe.py`` (synthetic fixture, no stored
+# record is known). Codex's own probe digest (``fba74ac6…5e6f``) used a fixture this round
+# could not see, so it is not comparable.
+OLD_VALID_64_DIGEST = "4654ca4387576f87f102be566b184ed4d323f437b37bc6e463a76abb48f462a5"
+
+
+def test_synthetic_old_valid_64_reference_envelope_serializes_as_it_did_on_the_base() -> None:
+    envelope = ReviewedCorrectionExecutionEnvelope.model_validate(_envelope(64))
+
+    assert len(envelope.payloads) == 65  # source + 64 references, inside the old 67 bound
+    assert hashlib.sha256(envelope.model_dump_json().encode()).hexdigest() == OLD_VALID_64_DIGEST
+    check_payload_count(envelope, make_correction_api_limits(max_parts=68))
+
+
+def test_synthetic_envelope_wider_than_the_old_bound_is_new_valid_only() -> None:
+    # 100 references (101 payloads) were refused by the old ``max_length=67``: a new-valid
+    # fixture, not a regression fixture for old records.
     envelope = ReviewedCorrectionExecutionEnvelope.model_validate(_envelope(100))
 
     assert [item.part_name for item in envelope.payloads[1:]] == [

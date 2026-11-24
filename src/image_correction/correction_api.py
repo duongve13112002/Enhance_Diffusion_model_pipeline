@@ -532,7 +532,15 @@ async def _read_multipart(
     limits: CorrectionApiLimits,
     *,
     part_names: re.Pattern[str] = _PART_NAME,
+    bound_reference_index: bool = True,
 ) -> tuple[bytes, dict[str, bytes], dict[str, str]]:
+    """Read one strict multipart body.
+
+    ``part_names`` is the route's name grammar. ``bound_reference_index`` refuses a reference
+    slot at or above the profile's ``max_parts`` (reviewed execution); the jobs routes turn it
+    off and keep the base refusal codes, because they accept no reference part at all and only
+    classify the slot names (``correction_jobs_api``).
+    """
     from python_multipart.multipart import (  # 0.0.32 pinned; ``_parseparam`` is its tokeniser
         MultipartParser,
         MultipartState,
@@ -607,7 +615,11 @@ async def _read_multipart(
             or _FILENAME.fullmatch(filename) is None
             or part_names.fullmatch(name) is None
             or name in payloads
-            or (is_reference_part_name(name) and not reference_index_within(name, limits.max_parts))
+            or (
+                bound_reference_index
+                and is_reference_part_name(name)
+                and not reference_index_within(name, limits.max_parts)
+            )
         ):
             raise ValueError("multipart part is invalid")
         if len(payloads) >= limits.max_parts:

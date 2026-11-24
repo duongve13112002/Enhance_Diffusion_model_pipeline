@@ -3109,6 +3109,16 @@ class LocalEditorSettings(FrozenConfigModel):
         if (
             global_edit is not None
             and global_edit.mode != "disabled"
+            and global_edit.reference_hard_limit > FLUX2_KLEIN_MAX_REFERENCE_IMAGES
+        ):
+            # Artifact-bound, as for the native edit route (``validate_deployment_and_limits``): the
+            # global projection feeds the same FLUX.2 Klein reference input.
+            raise ValueError(
+                "flux_global_edit.reference_hard_limit exceeds the FLUX.2 Klein input ceiling"
+            )
+        if (
+            global_edit is not None
+            and global_edit.mode != "disabled"
             and (self.deployment_mode != "managed_local" or self.images_edit is None)
         ):
             raise ValueError("global edit requires the managed Images Edit listener")

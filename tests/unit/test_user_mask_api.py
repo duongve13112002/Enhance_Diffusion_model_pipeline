@@ -679,9 +679,6 @@ def test_a_masked_parent_is_never_forked_by_the_reviewed_fork_path(
         ((("reference-0", "mask"), ("reference-1", b"junk")), MASK_IN_REFERENCE_SLOT),
         ((("reference-0", b"junk"), ("reference-1", b"more")), REFERENCE_PART_NOT_ACCEPTED),
         ((("reference-1", b"junk"), ("guide", "mask")), REFERENCE_PART_NOT_ACCEPTED),
-        # Above the removed two-digit grammar (R3-T93 4E E3): still a reference slot.
-        ((("reference-100", b"junk"),), REFERENCE_PART_NOT_ACCEPTED),
-        ((("reference-250", "mask"),), MASK_IN_REFERENCE_SLOT),
     ],
 )
 def test_every_reference_slot_part_is_classified_before_a_refusal_is_chosen(
@@ -702,6 +699,26 @@ def test_every_reference_slot_part_is_classified_before_a_refusal_is_chosen(
     with pytest.raises(UserMaskError) as caught:
         _validate_submission_parts(metadata, binary, media, 1_000)
     assert caught.value.code == expected
+
+
+@pytest.mark.parametrize("name", ["reference-100", "reference-250", "reference-" + "9" * 40])
+@pytest.mark.parametrize("body", ["mask", b"junk"])
+def test_a_slot_name_of_three_or_more_digits_stays_an_invalid_part_on_the_jobs_routes(
+    name: str, body: bytes | str
+) -> None:
+    """The jobs routes keep the base slot grammar (revision 0193afe4, R3-T93 4E fix round 1).
+
+    ``reference-100`` was never a slot name there: it is an unknown part, not a role mix-up.
+    ``test_reference_slot_refusal_codes`` pins the same answers over HTTP.
+    """
+
+    source, mask = png_bytes(), mask_png()
+    binary = {"source": source, name: mask if body == "mask" else body}
+    media = {"metadata": "application/json", "source": "image/png", name: "image/png"}
+    metadata = metadata_for(source, "slot-wide", None, None)
+    with pytest.raises(ValueError, match="submission parts are invalid") as caught:
+        _validate_submission_parts(metadata, binary, media, 1_000)  # type: ignore[arg-type]
+    assert not isinstance(caught.value, UserMaskError)
 
 
 @pytest.mark.asyncio

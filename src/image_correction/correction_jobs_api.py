@@ -38,11 +38,7 @@ from image_correction.candidate_coordinator import (
     RelationCandidateAttestation,
 )
 from image_correction.contracts import CorrectionRequest, CorrectionRequestV06, RegistryId
-from image_correction.correction_api import (
-    CorrectionApiLimits,
-    _read_multipart,
-    is_reference_part_name,
-)
+from image_correction.correction_api import CorrectionApiLimits, _read_multipart
 from image_correction.correction_gate import CorrectionGateInvocation, PriorGenerationMaterial
 from image_correction.correction_jobs import (
     AutoReferencePurgeError,
@@ -1213,7 +1209,12 @@ def create_correction_jobs_app(
                 deadline_monotonic=deadline,
             )
             async with asyncio.timeout(_remaining_request_seconds(deadline)):
-                metadata, binary, media = await _read_multipart(request, limits.multipart)
+                metadata, binary, media = await _read_multipart(
+                    request,
+                    limits.multipart,
+                    part_names=_JOBS_PART_NAME,
+                    bound_reference_index=False,
+                )
             envelope, source, user_mask = await operations.run(
                 run_non_abandonable_thread(
                     _validate_submission_parts,
@@ -1906,6 +1907,14 @@ def _remaining_request_seconds(deadline_monotonic: float) -> float:
     return remaining
 
 
+# Protocol-bound (refusal-code compatibility with revision 0193afe4, R3-T93 4E fix round 1):
+# the jobs routes accept no reference part, so this grammar only decides which refusal code a
+# reference-slot part gets (a valid mask in a slot, any other slot part, or an unknown name).
+# It caps no reference count: references travel as ids in the submission JSON.
+_REFERENCE_PART = re.compile(r"reference-[0-9]{1,2}")
+_JOBS_PART_NAME = re.compile(rf"(?:metadata|source|guide|mask|{_REFERENCE_PART.pattern})")
+
+
 def _validate_submission_parts(
     metadata: bytes,
     binary: dict[str, bytes],
@@ -1935,7 +1944,7 @@ def _validate_submission_parts(
     slot_masks = 0
     slot_parts = 0
     for name in sorted(binary):
-        if not is_reference_part_name(name):
+        if _REFERENCE_PART.fullmatch(name) is None:
             continue
         slot_parts += 1
         try:
