@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 import yaml
@@ -18,10 +18,7 @@ from image_correction.config import (
     placement_host_contact_fraction,
     runtime_settings_profile_payload,
 )
-from image_correction.observation_audit import (
-    MAX_PLACEMENT_GROUPS,
-    placement_groups,
-)
+from image_correction.observation_audit import placement_groups
 from image_correction.requirement_runtime import placement_limits_from_settings
 from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import is_non_runtime
@@ -227,19 +224,19 @@ def test_placement_worst_case_must_fit_the_planning_stage_deadline() -> None:
     assert RuntimeSettings.model_validate(no_repair).placement_planning is not None
 
 
-@pytest.mark.parametrize("value", [2, 3, MAX_PLACEMENT_GROUPS])
+@pytest.mark.parametrize("value", [2, 3, 8, 9, 100])
 @pytest.mark.parametrize("profile", [EXAMPLE_PROFILE, CORRECTION_PROFILE])
 def test_one_object_kind_per_human_attestation_is_a_load_rule(profile: str, value: int) -> None:
     """One human F4 reply attests one total, so a larger value fails at load, by name.
 
-    The field accepts the wire range 1-8; the profile rule states the capability gap (decision
-    315: not hidden behind a schema clamp). The automatic planner places every kind without
-    this setting (decision 282b).
+    The field accepts any integer of at least 1; the profile rule states the capability gap
+    (decision 315: not hidden behind a schema clamp, so 9 and 100 are refused by the same
+    rule). The automatic planner places every kind without this setting (decision 282b).
     """
     payload = _example_payload(profile)
     assert payload["placement_planning"]["max_placements_per_audit"] == 1
     payload["placement_planning"]["max_placements_per_audit"] = value
-    with pytest.raises(ValueError, match=r"max_placements_per_audit \d is not implemented"):
+    with pytest.raises(ValueError, match=rf"max_placements_per_audit {value} is not implemented"):
         RuntimeSettings.model_validate(payload)
     payload["placement_planning"]["max_placements_per_audit"] = 0
     with pytest.raises(ValueError, match="greater than or equal to 1"):
@@ -286,7 +283,8 @@ def test_each_placement_setting_is_overridable_and_reaches_the_limits(
         ({"min_box_area_fraction": 0.3}, "minimum box area"),
         ({"max_schema_repairs": 2}, "less than or equal"),
         ({"max_placements_per_audit": 2}, "is not implemented"),
-        ({"max_placements_per_audit": 9}, "less than or equal"),
+        ({"max_placements_per_audit": 9}, "is not implemented"),
+        ({"max_placements_per_audit": 0}, "greater than or equal to 1"),
         ({"max_placement_context_bytes": 255}, "greater than or equal to 256"),
         ({"request_timeout_seconds": 121.0}, "vision request timeout"),
         ({"max_occlusion_fraction": "0.3"}, "valid number"),
@@ -418,11 +416,11 @@ def test_host_contact_reaches_support_assembly_only_when_placement_is_enabled() 
 def test_configuration_bounds_match_the_protocol_limits() -> None:
     fields = PlacementPlanningSettings.model_fields
 
-    def upper(name: str) -> int:
-        return cast(int, next(item.le for item in fields[name].metadata if hasattr(item, "le")))
-
-    # The schema ceiling is the wire bound; the one-kind rule is the load validator above.
-    assert upper("max_placements_per_audit") == MAX_PLACEMENT_GROUPS
+    # No source ceiling on the kind count (decision 315): the schema keeps only ``ge=1`` and the
+    # one-kind rule is the load validator above.
+    metadata = fields["max_placements_per_audit"].metadata
+    assert any(getattr(item, "ge", None) == 1 for item in metadata)
+    assert not any(hasattr(item, "le") for item in metadata)
     assert "max_added_instances" not in fields
 
 

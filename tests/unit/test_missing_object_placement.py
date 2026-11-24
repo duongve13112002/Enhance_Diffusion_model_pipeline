@@ -61,7 +61,6 @@ from image_correction.evaluation_replay import (
 from image_correction.masking import validate_mask_png
 from image_correction.observation_audit import (
     MAX_ADDED_INSTANCES,
-    MAX_PLACEMENT_GROUPS,
     MAX_SCENE_OBJECTS,
     PLACEMENT_REVISION,
     EditProposal,
@@ -1197,7 +1196,8 @@ def test_location_phrase_names_the_box_position() -> None:
 def test_placement_limits_reject_values_outside_their_bounds() -> None:
     for changes in (
         {"max_placements_per_audit": 0},
-        {"max_placements_per_audit": MAX_PLACEMENT_GROUPS + 1},
+        {"max_placements_per_audit": -1},
+        {"max_placements_per_audit": True},
         {"max_schema_repairs": 2},
         {"min_box_area_fraction": 0.3},
         {"max_occlusion_fraction": math.nan},

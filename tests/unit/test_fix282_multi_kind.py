@@ -34,7 +34,6 @@ from image_correction.config import PlacementPlanningSettings
 from image_correction.contracts import ImageSize
 from image_correction.observation_audit import (
     MAX_PLACEMENT_CALLS,
-    MAX_PLACEMENT_GROUPS,
     MAX_PLAN_KINDS,
     PLACEMENT_COORDINATE_SCALE,
     PlacementCode,
@@ -135,8 +134,12 @@ def test_automatic_plans_one_group_per_kind_and_the_human_path_keeps_i1() -> Non
     assert human.details[0] == "2 object kinds requested; at most 1 per audit"
     # ``max_placements_per_audit`` is pinned to 1 and bounds no automatic plan.
     assert MULTI.max_placements_per_audit == 1
-    with pytest.raises(ValueError, match="protocol bound"):
-        replace(MULTI, max_placements_per_audit=MAX_PLACEMENT_GROUPS + 1)
+    # No source ceiling (decision 315): a value above the old wire bound of 8 is the profile's
+    # choice here; only a non-integer or a value below 1 is refused.
+    assert replace(MULTI, max_placements_per_audit=9).max_placements_per_audit == 9
+    for bad in (0, -1, True, 1.5):
+        with pytest.raises(ValueError, match="integer of at least 1"):
+            replace(MULTI, max_placements_per_audit=bad)
 
 
 def _noun(index: int) -> str:
@@ -152,10 +155,10 @@ def _many(count: int) -> tuple[list[tuple[str, str]], dict[int, str]]:
 def test_a_reading_plan_has_no_kind_cap_below_the_evidence_bound() -> None:
     # F5: more kinds than the old wire ceiling all plan; only the stored-evidence bound
     # ``MAX_PLAN_KINDS`` is refused, by name.
-    items, targets = _many(MAX_PLACEMENT_GROUPS + 4)
+    items, targets = _many(12)
     wide = replace(MULTI, max_placement_context_bytes=1 << 20)
     _, _, _, plan, _ = plan_for(items, targets, limits=wide)
-    assert len(plan.groups) == MAX_PLACEMENT_GROUPS + 4 and not plan.failures
+    assert len(plan.groups) == 12 and not plan.failures
     items, targets = _many(MAX_PLAN_KINDS + 1)
     _, _, _, over, _ = plan_for(items, targets, limits=wide)
     assert not over.groups

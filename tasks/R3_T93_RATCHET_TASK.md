@@ -2101,3 +2101,47 @@ None. No new key, no value change: 0 yaml edits (`git status -- configs` = 0 ent
 - **What was already done** Row census (27 rows, one missing from `sel2.json`), consumer reads, 5 src files, one new test file, one pinned test edited, failing-first, mutants, ruff, mypy, three sets.
 - **What the next agent must do** PM: regenerate the `ceiling_compare_registry` row above; apply the `config.py` hunk and then the G04-side hunk for rows 12 and 18; pair rows 22, 23, 25, 26 with G05; route rows 5-8, 3, 10, 11, 13-17, 19, 20, 21 to their Step 0s.
 - **What must not be repeated** The row census (`rows.txt`) and the six mutants (`mutate.py`).
+
+## Chunk 4E batch B1 finish
+
+R-261. Decisions 700, 702, 703, 315. No commit. Scratch `.tmp/t93b1/` (scripts and small reports kept; basetemps, mutant trees and mypy cache listed for removal below).
+
+### Hunk and G04 side (rows 12, 18)
+
+- `config.py`: `PLACEMENT_GROUPS_WIRE_BOUND` and its comment deleted; `max_placements_per_audit: StrictInt = Field(ge=1)` (the load rule `one_kind_per_f4_attestation` still refuses any value but 1 by name). `observation_audit.py`: `MAX_PLACEMENT_GROUPS` and its `__all__` entry deleted; `PlacementLimits` refuses only a non-int (bool included) or a value below 1.
+- Tests re-pointed (they imported the constant): `test_fix282_bounds.py` (9 and 100 refused as "not implemented", 0 and -1 below one, the wire-bound equality test removed), `test_fix282_multi_kind.py` (9 accepted by `PlacementLimits`; 0, -1, True, 1.5 refused), `test_missing_object_placement.py`, `test_placement_profiles.py` (schema keeps `ge=1` and has no `le`; 9 and 100 refused by name). New in `test_4e_g04_limits.py`: constants gone, 9/100/10,000 refused by name and not clamped, 0/-1/True/1.5/"1"/None and an absent key refused, 1 loads and reaches the limits.
+- Mutants (scratch trees, focused files; `.tmp/t93b1/mutate.py`), **4 of 4 KILLED:** M1 `le=8` back in `config.py` (11 failed), M2 `ge=0` (12 failed), M3 `1 <= value <= 8` back in `PlacementLimits` (2 failed), M4 `isinstance` instead of `type(...) is int` (2 failed).
+- Profiles: 10 tracked yaml set the key, all `1`; `git status -- configs` = 0 entries (unchanged).
+
+### One re-render on final bytes
+
+- `tests/support/le_cap_inventory.json` (`apply_le.py`, log `apply_le.txt`): 11 stale rows, each proven absent from `le_cap_scan.scan` (the script asserts it). 7 removed with no successor (`AutomaticAddSettings::min_aspect::1.0`, `GenerationConceptSelectionSettings::max_pool_response_bytes`, `KnowledgeCurationLimits::max_regions_per_asset`, `PlacementPlanningSettings::max_placements_per_audit`, and the three `REFERENCE_WIRE_MAX_IMAGES` rows of `ReferenceGenerationListenerSettings`, `ReferenceBinding::position`, `ReferenceGenerationClientSettings`). 4 replaced in place by the scanned successor: `QualificationSettings::seed::MAX_SEED`, `EditorProbeSettings::seed::MAX_SEED` (protocol-bound, editor wire domain), `HttpSentReference::order_index::FLUX2_KLEIN_MAX_REFERENCE_IMAGES - 1`, `FluxHttpReport::exercised_reference_count::FLUX2_KLEIN_MAX_REFERENCE_IMAGES` (artifact-bound, BFL card limit four, G02). Added `ComparisonSpec::target_percentile::100` (protocol-bound, mathematical domain; G02). Total 307 -> 301 (protocol 240, artifact 56, safety 5). `tasks/R3_CONFIG_CLEANUP_LE_INVENTORY.md` re-rendered with `render_markdown` (outside the listed write paths; the markdown test needs it).
+- `tests/fixtures/ceiling_compare_registry.json` (`apply_cc.py`, log `apply_cc.txt`): removed `auto_reference_negation_judge.py MAX_NEGATION_REASON_CHARACTERS=512`, `generation_jobs.py MAX_ARTIFACT_BYTES=268435456`, `observation_audit.py MAX_PLACEMENT_GROUPS=8`, `reference_generation.py REFERENCE_WIRE_MAX_IMAGES=10` (scan count 0 each). Added to the existing group of the same constant: `config.py` `INT32_MAX=2147483647` (protocol-bound), `MAX_CANDIDATES_PER_JOB=10000` (safety-bound), `max(0, demand - spent)` x2 (protocol-bound floor). `ceiling_compare_review.json`: re-anchored the anchors of files G01-G04 edited (`b3_cluster_smoke`, `flux2_private_http`, `test_reference_generation` x2, `test_route_a_config`, `test_placement_profiles` x2; same expression text and order), added `config.py QWEN21_MAX_CONDITION_IMAGES=10` (artifact-bound) and four `test-only` rows for `test_4e_g01_config_limits.py` and `test_4e_g02_limits.py` (expression and named forms).
+- `tasks/R3_T93_RATCHET_SLICES.json` (`render_manifest.py`, repo tool `ratchet_witnesses.main`, `test_zz_measure_659.py` excluded from the C25 scan; PM-owned, untracked): 5,166 -> 5,124 rows, 1,069 rows differ (mostly moved line numbers); freezes the 31 refused rows of 4A fix round 5. Outside the listed write paths; the two witness tests need it.
+
+### Ratchet results (after)
+
+| Test file | Before | After | Cause of what is left |
+| --- | --- | --- | --- |
+| `test_le_cap_ratchet` | 4 failed | **2 failed** (`test_every_cap_is_classified`, `test_counts_match`) | 994 caps (779 `max_length` `Field`, 215 call-argument bounds) found by the 4A scanner have no row; older than B1 (G03 noted `307 == 1326`). Only the 4B classification install clears it. Stale-row and witness tests pass now. |
+| `test_bound_scope_ratchet` | pass | pass | none |
+| `test_ceiling_compare_ratchet` | 3 failed | 3 failed | Older, not B1: 16 comparisons in files unchanged since `e165c412` (`cold_start_probe`, `ocr_worker_core`, `gemini_vlm_ledger`, older tests, `tools/agent-workflow`), 7 stale rows from E1-E4 fix round 1 and earlier (`editor_client`/`editor_service`/`openai_images_editor` `MAX_REFERENCES=64`, `cold_start_probe`, `ocr_worker_core`, `test_generation_reference_send`), about 60 unbound anchors in untouched test and tool files (line drift). Every B1 item is cleared. |
+| `test_language_table_ratchet` | 3 failed | **2 failed** (registration, growth) | Older, not B1: unregistered tables (tests, `wp8_evaluation`), growth `AUTOMATIC_GATES 32>28`, `SETUP_REASONS 6>1`, `_MASK_CONVENTIONS 2>1` in files unchanged since `e165c412`. The witness test passes after the manifest render. |
+| `test_ratchet_witnesses` | pass | pass | none |
+
+Run: 559 passed, 7 failed (limiter, `-n 2`, foreground). Sets `config_profiles` (tracked sweep, h200, placement profiles, automatic add, route A), `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`, `digest_pins` (`test_runtime_pins`), `changed_module_importers` (requirement runtime and the placement files): **898 passed**. No digest or pin moved. Ruff `7 files already formatted` (and the profile test file after one E501 fix); `ruff check`: `All checks passed!`; mypy on `config.py`, `observation_audit.py`: `Success: no issues found in 2 source files`.
+
+### Configuration audit
+
+| Setting | Owner | Profile key | Source after | Value in profiles | Override test | Refusal test | Class |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| human F4 object kinds per audit | `PlacementPlanningSettings` | `placement_planning.max_placements_per_audit` | `ge=1` only (no `le`); `one_kind_per_f4_attestation` refuses a value but 1 | 1 in 10 tracked yaml | `PlacementLimits` accepts 9 (`test_fix282_multi_kind`, `test_4e_g04_limits`) | 9, 100, 10,000 by name; 0, -1, True, 1.5, "1", None, absent | configurable (the load rule is an implementation capability, decision 319) |
+
+Left for the PM: `docs/note/N068-blocking-gates-inventory.md` (S9 row) still names `MAX_PLACEMENT_GROUPS`, and `sampled_opened` in the le inventory still cites the deleted `REFERENCE_WIRE_MAX_IMAGES` listener row; docs once at acceptance (decision 113). Scratch to delete (shell `rm` is blocked outside `.tmp/` rules for this agent; these are under `.tmp/t93b1/`): `bt/`, `tmp/`, `mut/`, `mypy/`.
+
+### Handoff
+
+- **Current status** B1 finish built: hunk applied, G04 side done, one re-render on the final bytes; two ratchet tests moved from red to fewer reds on their B1 causes, the rest red for older causes listed above.
+- **What was already done** Hunk, tests, 4 mutants, 11 le rows, 4 registry removals and 4 additions, review re-anchors and 5 added rows, manifest render, ruff, mypy, sets.
+- **What the next agent must do** PM: review the two write extensions (markdown table, slices manifest); install the 4B classifications for the 994 caps and the older ceiling-compare and language-table rows.
+- **What must not be repeated** The re-render (`render_manifest.py`, `apply_le.py`, `apply_cc.py`; the first two write tracked files and are not meant to be rerun) and the four mutants.

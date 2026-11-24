@@ -9831,11 +9831,6 @@ def _loopback_outbound_destinations(settings: RuntimeSettings) -> list[object]:
     return destinations
 
 
-# Protocol-bound: wire ceiling of ``PlacementLimits``; a test keeps it equal to
-# ``observation_audit.MAX_PLACEMENT_GROUPS``.
-PLACEMENT_GROUPS_WIRE_BOUND = 8
-
-
 class PlacementPlanningSettings(FrozenConfigModel):
     """Bounded Qwen placement of an object that a requirement adds (user decision 123).
 
@@ -9848,10 +9843,11 @@ class PlacementPlanningSettings(FrozenConfigModel):
     """
 
     enabled: StrictBool
-    # Object kinds one human F4 audit may place; one Qwen call (plus repair). The wire bound is
-    # the protocol ceiling. The automatic planner places every object kind of the plan
-    # regardless (decisions 278, 282b) within the planning deadline.
-    max_placements_per_audit: StrictInt = Field(ge=1, le=PLACEMENT_GROUPS_WIRE_BOUND)
+    # Object kinds one human F4 audit may place; one Qwen call (plus repair). No source ceiling
+    # (decision 315); ``one_kind_per_f4_attestation`` refuses any value but 1 by name. The
+    # automatic planner places every object kind of the plan regardless (decisions 278, 282b)
+    # within the planning deadline.
+    max_placements_per_audit: StrictInt = Field(ge=1)
     # D6: UTF-8 bytes of keep and must-not-appear context (prompt lists and their schema
     # sections) one placement call may carry; more refuses as
     # ``placement_context_limit_exceeded``. Size it inside the VLM context window per slot.

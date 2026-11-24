@@ -7,8 +7,9 @@ in ``tasks/R3_T93_RATCHET_TASK.md`` under ``## Chunk 4E group G04 build``.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import pytest
 from hypothesis import given
@@ -16,10 +17,12 @@ from hypothesis import strategies as st
 from pydantic import TypeAdapter, ValidationError
 from test_knowledge_api import _client, _record, _store
 
+from image_correction import config, observation_audit
 from image_correction.auto_reference_negation_judge import (
     NEGATION_VERDICTS,
     parse_negation_verdicts,
 )
+from image_correction.config import RuntimeSettings
 from image_correction.contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT
 from image_correction.correction_gate import PreEditorOutcome, PreEditorStatus
 from image_correction.editor_concurrency_smoke import (
@@ -32,6 +35,7 @@ from image_correction.requirement_ledger import (
     PlannerAttemptKind,
     PlannerAttemptOutcome,
 )
+from image_correction.requirement_runtime import placement_limits_from_settings
 from image_correction.result_gate import (
     ADVISORY_PASS_REASONS,
     MAX_GATE_ADVISORY_CHECK_IDS,
@@ -39,6 +43,7 @@ from image_correction.result_gate import (
     FinalResultDecision,
     FinalResultStatus,
 )
+from tests.unit.test_automatic_add_config import payload
 
 SHA = "a" * 64
 
@@ -241,3 +246,46 @@ def test_record_search_accepts_a_term_above_the_old_width(
         miss = client.get("/knowledge-v1/records", params={"search": "q" * length})
         assert miss.status_code == 200, length
         assert miss.json()["total"] == 0
+
+
+# config.py PlacementPlanningSettings.max_placements_per_audit and observation_audit
+# PlacementLimits: the source ceiling 8 (``PLACEMENT_GROUPS_WIRE_BOUND``,
+# ``MAX_PLACEMENT_GROUPS``) is gone; ``one_kind_per_f4_attestation`` refuses any value but 1.
+def _placement_profile(value: object) -> dict[str, Any]:
+    data = payload()
+    data["placement_planning"]["max_placements_per_audit"] = value
+    return data
+
+
+def test_the_placement_group_ceiling_constants_are_gone() -> None:
+    assert not hasattr(observation_audit, "MAX_PLACEMENT_GROUPS")
+    assert not hasattr(config, "PLACEMENT_GROUPS_WIRE_BOUND")
+
+
+@pytest.mark.parametrize("value", [9, 100, 10_000])
+def test_a_group_count_above_the_old_ceiling_is_refused_by_name_not_clamped(value: int) -> None:
+    with pytest.raises(ValueError, match=rf"max_placements_per_audit {value} is not implemented"):
+        RuntimeSettings.model_validate(_placement_profile(value))
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 1.5, "1", None])
+def test_an_invalid_or_absent_group_count_is_refused(value: object) -> None:
+    with pytest.raises(ValueError, match="max_placements_per_audit"):
+        RuntimeSettings.model_validate(_placement_profile(value))
+    data = payload()
+    del data["placement_planning"]["max_placements_per_audit"]
+    with pytest.raises(ValueError, match="declare every setting explicitly"):
+        RuntimeSettings.model_validate(data)
+
+
+def test_the_one_group_profile_value_still_loads_and_reaches_the_limits() -> None:
+    loaded = RuntimeSettings.model_validate(_placement_profile(1)).placement_planning
+    assert loaded is not None
+    limits = placement_limits_from_settings(loaded)
+    assert limits is not None and limits.max_placements_per_audit == 1
+    # The runtime limits object takes a larger value than the old ceiling (the profile rule,
+    # not a source constant, is what keeps the human path at one kind).
+    assert replace(limits, max_placements_per_audit=9).max_placements_per_audit == 9
+    for bad in (0, -1, True, 1.5):
+        with pytest.raises(ValueError, match="integer of at least 1"):
+            replace(limits, max_placements_per_audit=bad)

@@ -684,9 +684,6 @@
         "image_correction/reference_downscale.py": [
           "FLUX_REFERENCE_MAX_PIXELS=1048576"
         ],
-        "image_correction/reference_generation.py": [
-          "REFERENCE_WIRE_MAX_IMAGES=10"
-        ],
         "image_correction/vlm_diagnostic.py": [
           "GEMINI_INLINE_REQUEST_BYTE_LIMIT=20000000"
         ]
@@ -707,7 +704,6 @@
           "MAX_STATED_TEXT_CHARACTERS=1024"
         ],
         "image_correction/auto_reference_negation_judge.py": [
-          "MAX_NEGATION_REASON_CHARACTERS=512",
           "_MAX_RESPONSE_CHARACTERS=65536"
         ],
         "image_correction/auto_reference_safety.py": [
@@ -834,6 +830,9 @@
       "sites": {
         "image_correction/call_limits.py": [
           "CALL_LIMIT_STORAGE_BOUND=9223372036854775807"
+        ],
+        "image_correction/config.py": [
+          "INT32_MAX=2147483647"
         ],
         "image_correction/editor_safetensors.py": [
           "MAX_TENSOR_DIMENSION=2147483647"
@@ -1149,9 +1148,6 @@
           "MAX_CONFIG_BYTES=262144",
           "MAX_HEADER_VALUE_BYTES=8000"
         ],
-        "image_correction/generation_jobs.py": [
-          "MAX_ARTIFACT_BYTES=268435456"
-        ],
         "image_correction/generation_request_images.py": [
           "_SUBJECT_LIMIT=256"
         ],
@@ -1326,6 +1322,9 @@
           "MAX_GENERATED_SIDE=8192",
           "MAX_PARTS=16"
         ],
+        "image_correction/config.py": [
+          "MAX_CANDIDATES_PER_JOB=10000"
+        ],
         "image_correction/correction_jobs.py": [
           "MAX_UNMET_REQUIREMENTS=256"
         ],
@@ -1411,7 +1410,6 @@
         "image_correction/observation_audit.py": [
           "MAX_ADDED_INSTANCES=64",
           "MAX_EXISTING_INSTANCES=64",
-          "MAX_PLACEMENT_GROUPS=8",
           "MAX_PLAN_KINDS=64"
         ],
         "image_correction/openai_images_editor.py": [
@@ -1590,6 +1588,8 @@
           "max(0.0, deadline - self._clock())"
         ],
         "image_correction/config.py": [
+          "max(0, demand - spent)",
+          "max(0, demand - spent)",
           "max(1, len(devices))",
           "max(1, len(self.replica_device_groups()))"
         ],
