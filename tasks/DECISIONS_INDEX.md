@@ -211,10 +211,15 @@ Closed rows 710, 709 archived verbatim 2026-11-24: [archive/DECISIONS_INDEX-clos
 | 696 | 2026-11-24 | Refines 695: Claude writes code, Codex only reviews (low quota), Gemini reviews too; Codex image generation is free to use (user: "codex nếu dùng tool image generation thì bạn cứ dùng thoải mái nha"). [full] | applied: pending | 695 |
 | 697 | 2026-11-24 | 2B and Haiku both fail 691: C11 stays blocking, honest miss numbers, model-based planner task, re-measure on the frozen 74 rows; no Gemini (1A). [full] | applied: pending | 689, 693 |
 | 698 | 2026-11-24 | Keeps 696: Codex reviews first, builds sparingly; "thoải mái" = Codex image generation only (user: "ưu tiên review"). [full] | applied: pending | 696 |
-| 712 | 2026-11-24 | Q24 B: demo and laptop E2E edit jobs run with automatic references OFF, reported as such; an edit-path reader (Q15 C) is built and measured before the L40S round. [full] | applied: pending | 697, 706 |
-| 711 | 2026-11-24 | "Option A nha" (Q23): `merged_vlm` stays off in the Haiku C11 laptop overlay; measure the real latency in the demo and the laptop E2E. | applied: pending | 706 |
-| 708 | 2026-11-24 | Gemini a full peer (builds and reviews); builds only after `cli_worker --backend agy` acceptance and a bake-off vs a Claude build; interim role documented. [full] | applied: pending (docs for the interim role: `.agents/ORCHESTRATION.md`, `tasks/PM_POLICY.md`) | 696, 709 |
-| 707 | 2026-11-24 | Q18 A, Q19 A: the 5 model-answer codes (`response_validation_failed`, `unsupported_finish_state`, `invalid_repair_response`, `repair_validation_failed`, `unrepairable_response`) join `_LOCAL_MODEL_FAILURE_REASONS` and escalate within approved budgets (image and budget codes stay out, 456); dead `refused_transport_error`, `refused_invalid_json` leave that row. [full] | applied: pending | 456 |
+| 713 | 2026-11-24 | agy: user account + peer hook guard. [full] | applied: pending | 708, 710 |
+| 717 | 2026-11-25 | Q28 A: 712 edit set (45 rows) frozen; paid go <= 135 Haiku calls in `c11-edit712` after build and review. [full] | applied: pending | 712, S04, S05 |
+| 716 | 2026-11-25 | Q27 A: fresh large-build worker above ~200K. [full] | applied: pending | S15 |
+| 715 | 2026-11-25 | Q26 A: 2 pytest if >= 12 GiB free. [full] | applied: pending | 703 |
+| 714 | 2026-11-25 | Q25 A: slot order. [full] | applied: pending | 712, 713 |
+| 712 | 2026-11-24 | Q24 B: edit jobs auto refs OFF; edit-path reader before L40S. [full] | applied: pending | 697, 706 |
+| 711 | 2026-11-24 | Q23 A: `merged_vlm` off in the Haiku C11 overlay; measure latency. [full] | applied: pending | 706 |
+| 708 | 2026-11-24 | Gemini full peer after agy acceptance + bake-off. [full] | applied: pending | 696, 709 |
+| 707 | 2026-11-24 | Q18 A, Q19 A: 5 model-answer codes escalate within budgets; 2 dead codes removed. [full] | applied: pending | 456 |
 | 706 | 2026-11-24 | Q13-17 A: Haiku is the temporary C11 negation authority (planner and reader) for laptop 8 GB generation only; edit C11 stays blocking; byte-identical report copy under `configs/authority/`; window `c11-haiku-laptop` <= 300 calls (laptop E2E, demo); local 2B untrusted, not every model: stay provider-neutral, measure 27B on the L40S. [full] | applied: pending | 697, 693 |
 | 705 | 2026-11-24 | Q12 A: 2B runs a 15-row subset; on fail Haiku runs the full frozen set within 693 (<= 222 calls, `lmf691-haiku`). Result: 2B 0/45, Haiku 208/225 (`runs/lmf691-haiku/20261124T070033Z/lmf1-report.json`). [full] | applied: pending | 693, 697 |
 | 704 | 2026-11-24 | Q11 A: C11 fix round 4 by Opus over the whole class plus one Codex check; 2B run in parallel. [full] | applied: pending | 697 |
