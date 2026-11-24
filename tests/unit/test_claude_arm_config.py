@@ -44,6 +44,7 @@ from image_correction.requirement_runtime import (
     requirement_audit_runtime_from_settings,
 )
 from image_correction.vlm_arm import ARM_DEFAULT_ROUTE, ARM_HAIKU_PRIMARY, vlm_arm_from_settings
+from tests.support.generation_polarity import with_generation_admission
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import tracked_configs
@@ -78,6 +79,12 @@ LMF_OVERLAYS = (
     ROOT / "configs/overlays/haiku-planner-lmf1.example.yaml",
     ROOT / "configs/overlays/haiku-planner-lmf2.example.yaml",
     ROOT / "configs/overlays/haiku-planner-lmf3.example.yaml",
+)
+# Decision 693 harness overlays (merged from r3-lmf691): they switch the whole escalation block off
+# and name only the planner role, so the arm role is neither on nor inherited as on from them.
+LMF691_OVERLAYS = (
+    ROOT / "configs/overlays/haiku-lmf691.example.yaml",
+    ROOT / "configs/overlays/local-2b-lmf691.example.yaml",
 )
 CONCEPTS_OVERLAY = ROOT / "configs/overlays/merged-concepts.example.yaml"
 MANIFEST = ROOT / "configs/evaluation/haiku-arm-jobs.example.json"
@@ -317,6 +324,14 @@ def test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off() -> N
             # (decision 570) and the LMF experiment overlays (decision 563) keep the whole
             # escalation block off and name no role or window.
             assert block["escalation"] == {"enabled": False}
+            continue
+        if path in LMF691_OVERLAYS:
+            # The 691 measurement overlays (decision 693) switch the escalation off and name only
+            # the planner role: no arm role (on or off) and no arm window.
+            assert block["escalation"]["enabled"] is False
+            assert set(block["escalation"]["roles"]) == {"planner"}
+            assert block["escalation"]["roles"]["planner"] == {"enabled": False}
+            assert "primary_vlm_arm" not in block["escalation"]
             continue
         assert block["escalation"]["roles"][ARM_ROLE] == {"enabled": False}, path.name
         assert block["escalation"]["primary_vlm_arm"] == NULL_ARM, path.name
@@ -743,6 +758,9 @@ def primary_check_profile(role: str, cap: int = 2) -> dict[str, Any]:
         pipeline["enabled"] = True
         generator = pipeline["generators"][pipeline["default_generator"]]
         generator["client"]["request"]["mode"] = "qualification"
+        # C11 e1: the byte-frozen route-A overlay selects ``auto`` retrieval and carries no
+        # admission settings; this labelled test-only stand-in lets the stack load.
+        with_generation_admission(raw)
         retrieval = pipeline["retrieval"]
         if role == "concept":
             retrieval["concept_selection"].update(

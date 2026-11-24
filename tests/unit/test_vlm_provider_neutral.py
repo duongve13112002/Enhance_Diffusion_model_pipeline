@@ -33,6 +33,7 @@ from pydantic import ValidationError
 from image_correction import vlm_providers
 from image_correction.config import (
     GenerationConceptSelectionSettings,
+    LanguageFieldsSettings,
     RuntimeSettings,
     runtime_settings_identity_payload,
 )
@@ -71,6 +72,7 @@ from image_correction.vlm_providers import (
     provider_from_registry,
 )
 from tests.support.audit_a1_history import retired_a1_payload
+from tests.support.generation_polarity import with_generation_admission
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.profile_identity_history import (
     pre_672_676_arm_overlay_bytes,
@@ -528,6 +530,10 @@ def stack_439(names: tuple[str, ...] | None = None, *, window: str | None = None
     if window is not None:
         raw["claude"]["escalation"]["primary_vlm_arm"]["authorizing_decision"] = window
     _verifier_only_source_counter(raw)
+    if raw["generation_pipeline"]["retrieval"]["mode"] == "auto":
+        # C11 e1: the byte-frozen route-A overlay selects ``auto`` retrieval and carries no
+        # admission settings; labelled test-only stand-in so the stack loads (no digest is read).
+        with_generation_admission(raw)
     return raw
 
 
@@ -906,7 +912,39 @@ def composition(key: str) -> RuntimeSettings:
             "qualification"
         )
     _verifier_only_source_counter(raw)
-    return RuntimeSettings.model_validate(raw)
+    return _historical_planner_fields(raw)
+
+
+def _historical_planner_fields(raw: dict[str, Any]) -> RuntimeSettings:
+    """Validate ``raw``, then return it with the pinned (pre-C11) ``language_fields``.
+
+    C11 e1 (R-261) refuses ``retrieval.mode auto`` unless ``language_fields`` is ``required`` with
+    a listed planner identity and a ``judge`` second reader, and the composed overlays (the
+    byte-frozen route-A stacks) carry none. The pinned digests describe the composition without
+    those keys, so a labelled test double admits it for validation only and the settings that
+    leave this function keep the composition's own ``language_fields`` (``model_copy`` never
+    re-validates). A composition with no ``auto`` path is validated unchanged.
+    """
+
+    pipeline = raw.get("generation_pipeline") or {}
+    references = (raw.get("correction") or {}).get("references") or {}
+    reaches_admission = (
+        pipeline.get("enabled") and pipeline["retrieval"]["mode"] == "auto"
+    ) or references.get("mode") == "auto"
+    if not reaches_admission:
+        return RuntimeSettings.model_validate(raw)
+    own = copy.deepcopy(raw["requirement_planner"]["language_fields"])
+    with_generation_admission(raw)
+    settings = RuntimeSettings.model_validate(raw)
+    planner = settings.requirement_planner
+    assert planner is not None
+    return settings.model_copy(
+        update={
+            "requirement_planner": planner.model_copy(
+                update={"language_fields": LanguageFieldsSettings.model_validate(own)}
+            )
+        }
+    )
 
 
 def canonical_sha256(payload: Mapping[str, Any]) -> str:

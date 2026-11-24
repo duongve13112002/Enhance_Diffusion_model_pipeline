@@ -105,6 +105,13 @@ def test_every_committed_profile_with_a_claude_block_declares_the_role_off() -> 
             assert block["escalation"]["enabled"] is False
             assert block["escalation"]["roles"] == {"planner": {"enabled": False}}
             continue
+        if path.name in {"haiku-lmf691.example.yaml", "local-2b-lmf691.example.yaml"}:
+            # Decision 693 measurement overlays: the escalation is off and only the planner role
+            # is named, so the merged role is never switched on (or inherited as on) from them.
+            assert block["escalation"]["enabled"] is False
+            assert set(block["escalation"]["roles"]) == {"planner"}
+            assert block["escalation"]["roles"]["planner"] == {"enabled": False}
+            continue
         if path in {PLANNER_EFFORT_OVERLAY, FOLD_CHECK_OVERLAY, *LMF_OVERLAYS}:
             # A fragment applied onto the evaluation profile (T-PLANNER-EFFORT, decision 540;
             # the T-FOLD-ADOPT Haiku-planner overlay, decision 570, and the T-LANG-MODEL-FIRST

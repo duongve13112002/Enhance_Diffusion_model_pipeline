@@ -49,8 +49,8 @@ JUDGE_CALL_KINDS: Final[tuple[str, ...]] = (KIND_AUDIT, KIND_NEGATION)
 # ``rejected`` kept a received reply as evidence but supports no verdict; ``failed`` has no reply.
 JudgeOutcome = Literal["answered", "rejected", "failed"]
 # Protocol-bound: the longest call list one receipt carries. The audit evidence list is at most 64
-# digests (plus failed calls that kept none) and the one negation call; the call budget itself is
-# the profile's.
+# digests (plus failed calls that kept none), the negation call and the split re-judge; the call
+# budget itself is the profile's.
 JUDGE_RECEIPT_MAX_CALLS: Final = 160
 _CONTROL_CHARACTERS = "\r\n\x00"
 _REVISION = re.compile(r"[A-Za-z0-9._:-]{1,128}")
@@ -156,12 +156,16 @@ class JudgeExecutionReceipt(BaseModel):
 def _sequence_valid(kinds: Sequence[str]) -> bool:
     """Whether ``kinds`` is a call sequence the planning stage can have produced (allowlist).
 
-    Planning extracts keywords first (at most one negation call), then audits every matched
-    keyword.
+    Planning extracts keywords first (at most one negation call, then at most one C11 e3 split
+    re-judge, which is a negation call too), then audits every matched keyword. Whether a second
+    negation call is the re-judge the evidence records is bound by the evidence validator
+    (``AutoReferenceEvidence._validate_judge_receipt``), which has the repair record.
     """
 
-    rest = kinds[1:] if kinds and kinds[0] == KIND_NEGATION else kinds
-    return all(item == KIND_AUDIT for item in rest)
+    leading = 0
+    while leading < len(kinds) and leading < 2 and kinds[leading] == KIND_NEGATION:
+        leading += 1
+    return all(item == KIND_AUDIT for item in kinds[leading:])
 
 
 @dataclass(frozen=True, slots=True)

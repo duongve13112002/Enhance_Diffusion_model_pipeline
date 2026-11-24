@@ -503,7 +503,9 @@ def test_missing_audit_reply_fails_durable_reload_t9(tmp_path: Path) -> None:
     # Delete only this test-owned reply; all bundle and image evidence remains intact.
     path = stored.store.artifact_path(record.artifact_id)
     path.unlink()
-    with pytest.raises(ReviewedAuthorizationError, match="automatic reference material changed"):
+    # C11 round 4 (F2): the review binding now replays every stored record of an
+    # automatic-reference job, so the missing reply is refused when the binding reloads.
+    with pytest.raises(AutoReferenceRevokedError, match="stale or unregistered"):
         stored.registry.auto_reference_material(stored.authorization)
 
 

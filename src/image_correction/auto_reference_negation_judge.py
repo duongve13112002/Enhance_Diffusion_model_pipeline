@@ -158,6 +158,41 @@ class NegationRun:
     model: str | None
     # Every received, digest-bound reply (stored as job artifacts before the evidence).
     replies: tuple[NegationJudgeReply, ...]
+    # The sha256 of the request text sent to the judge; ``None`` when nothing was sent.
+    request_sha256: str | None = None
+
+
+def negation_wire_ids(questions: Sequence[NegationQuestion]) -> list[str]:
+    """The reply wire ids: ``N`` + the question order."""
+
+    return [f"N{index}" for index in range(1, len(questions) + 1)]
+
+
+def negation_request_text(
+    questions: Sequence[NegationQuestion], *, request_text: str, ledger: RequirementLedger
+) -> str:
+    """The exact user text of one judgement request (pure; the replay renders it again)."""
+
+    request_sha256 = hashlib.sha256(request_text.encode("utf-8")).hexdigest()
+    payload = {
+        "task": "correction_negation_judgement",
+        "request_text": request_text,
+        "request_sha256": request_sha256,
+        "requirements": [
+            {"id": item.id, "kind": item.kind.value, "text": item.text}
+            for item in ledger.requirements
+        ],
+        "keywords": [
+            {
+                "keyword_id": wire_id,
+                "requirement_id": item.requirement_id,
+                "object": item.text,
+                "excerpts": list(item.excerpts),
+            }
+            for wire_id, item in zip(negation_wire_ids(questions), questions, strict=True)
+        ],
+    }
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 def run_negation_judgement(
@@ -175,7 +210,7 @@ def run_negation_judgement(
     request_sha256 = hashlib.sha256(request_text.encode("utf-8")).hexdigest()
     if request_sha256 != ledger.original_prompt_sha256:
         return NegationRun(None, "request_binding_mismatch", 0, None, ())
-    ids = [f"N{index}" for index in range(1, len(questions) + 1)]
+    ids = negation_wire_ids(questions)
     owners = {wire_id: item.requirement_id for wire_id, item in zip(ids, questions, strict=True)}
     if len(set(owners.values())) != len(owners):
         raise ValueError("each negation question names one requirement")
@@ -183,25 +218,8 @@ def run_negation_judgement(
         return NegationRun({}, None, 0, None, ())
     if cancelled():
         return NegationRun(None, "cancelled", 0, None, ())
-    payload = {
-        "task": "correction_negation_judgement",
-        "request_text": request_text,
-        "request_sha256": request_sha256,
-        "requirements": [
-            {"id": item.id, "kind": item.kind.value, "text": item.text}
-            for item in ledger.requirements
-        ],
-        "keywords": [
-            {
-                "keyword_id": wire_id,
-                "requirement_id": item.requirement_id,
-                "object": item.text,
-                "excerpts": list(item.excerpts),
-            }
-            for wire_id, item in zip(ids, questions, strict=True)
-        ],
-    }
-    user_text = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    user_text = negation_request_text(questions, request_text=request_text, ledger=ledger)
+    sent = hashlib.sha256(user_text.encode("utf-8")).hexdigest()
     try:
         reply = judge(
             system_text=_SYSTEM,
@@ -213,35 +231,46 @@ def run_negation_judgement(
     except NegationJudgeError as error:
         kept = tuple(item for item in error.replies if _bound(item))[-1:]
         code = f"vlm_{error.code}"[:64] if _CODE.fullmatch(error.code) else "vlm_failed"
-        return NegationRun(None, code, 1, None, kept)
+        return NegationRun(None, code, 1, None, kept, sent)
     except Exception:
-        return NegationRun(None, "vlm_failed", 1, None, ())
+        return NegationRun(None, "vlm_failed", 1, None, (), sent)
     if not _bound(reply):
-        return NegationRun(None, "vlm_reply_unbound", 1, None, ())
+        return NegationRun(None, "vlm_reply_unbound", 1, None, (), sent)
     parsed = parse_negation_verdicts(reply.content, ids, request_sha256)
     if parsed is None:
-        return NegationRun(None, "vlm_reply_invalid", 1, reply.model, (reply,))
+        return NegationRun(None, "vlm_reply_invalid", 1, reply.model, (reply,), sent)
     return NegationRun(
         {owners[wire_id]: verdict for wire_id, verdict in parsed.items()},
         None,
         1,
         reply.model,
         (reply,),
+        sent,
     )
 
 
 def _bound(reply: object) -> bool:
-    """A reply counts only when its digest is the SHA-256 of its exact UTF-8 text."""
+    """A reply counts only when its digest is the SHA-256 of its exact UTF-8 text.
 
-    return (
+    C11 round 4 (F3): content or a model name that is not UTF-8 text (a lone surrogate) is an
+    unbound reply, never an exception: such text could not be stored or recorded either.
+    """
+
+    if not (
         isinstance(reply, NegationJudgeReply)
         and isinstance(reply.content, str)
         and isinstance(reply.sha256, str)
         and _SHA256.fullmatch(reply.sha256) is not None
         and isinstance(reply.model, str)
         and 1 <= len(reply.model) <= 256
-        and hashlib.sha256(reply.content.encode("utf-8")).hexdigest() == reply.sha256
-    )
+    ):
+        return False
+    try:
+        reply.model.encode("utf-8")
+        content = reply.content.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return hashlib.sha256(content).hexdigest() == reply.sha256
 
 
 def response_schema(keyword_ids: Sequence[str], request_sha256: str) -> dict[str, Any]:

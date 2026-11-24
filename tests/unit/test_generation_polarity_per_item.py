@@ -269,7 +269,9 @@ def test_overlapping_item_does_not_change_model_affirmative_entity() -> None:
     )
     decided = _decided(envelope, stretched)
     assert decided["A cat on a mat"][0]
-    assert _requested(envelope, stretched) == []  # the negative's own binding is now missing
+    # C11 e2: the negative's own binding is now missing, so only it is unproven; the entity's
+    # own exact item still decides it (an unproven requirement never withholds another).
+    assert _requested(envelope, stretched) == ["A cat on a mat"]
 
 
 def test_mode_off_or_no_record_admits_nothing_and_is_reported() -> None:

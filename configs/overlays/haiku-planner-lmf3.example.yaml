@@ -29,6 +29,9 @@ requirement_planner:
   language_fields:
     mode: "required"  # off | required; quote it (YAML reads bare off as false)
     max_quote_characters: 64
+    # C11 e3: 0 while the second reader is off (a split is admitted only by a re-judge).
+    mixed_span_repair_max_calls: 0
+    mixed_span_repair_timeout_seconds: 30.0  # interim (reader timeout); unmeasured
     authority: []
     reviewed_second_reader:
       mode: "off"

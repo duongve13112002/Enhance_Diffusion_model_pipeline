@@ -50,6 +50,7 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.requirement_planner import PlannerProviderKind
 from tests.config_factories import make_requirement_planner_service
+from tests.support.reviewed_fork_profile import MIXED_SPAN_TEST_KEYS, READER_CAP_TEST_KEY
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -388,6 +389,8 @@ def settings_with(**fields: Any) -> RequirementPlannerSettings:
     raw = copy.deepcopy(
         yaml.safe_load((ROOT / "configs/dev.yaml").read_text("utf-8"))["requirement_planner"]
     )
+    if fields.get("mode") == "required":
+        fields = {**MIXED_SPAN_TEST_KEYS, **fields}
     raw["language_fields"].update(fields)
     return RequirementPlannerSettings.model_validate(raw)
 
@@ -398,8 +401,13 @@ JUDGE = {
     "role": "audit",
     "require_different_model": False,
     "timeout_seconds": 7.5,
+    **READER_CAP_TEST_KEY,
 }
-NO_READER = {**JUDGE, "mode": "off", "timeout_seconds": 5.0}
+NO_READER = {
+    key: value
+    for key, value in {**JUDGE, "mode": "off", "timeout_seconds": 5.0}.items()
+    if key not in READER_CAP_TEST_KEY
+}
 
 
 def stage_decisions(planner: RequirementPlannerSettings, ledger: Any, run: Any) -> Any:

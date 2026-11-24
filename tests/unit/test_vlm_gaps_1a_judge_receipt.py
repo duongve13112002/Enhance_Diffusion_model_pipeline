@@ -160,7 +160,12 @@ def test_kind_confusion_is_refused() -> None:
         ([KIND_NEGATION], True),
         ([], True),
         ([KIND_AUDIT, KIND_NEGATION], False),
-        ([KIND_NEGATION, KIND_NEGATION], False),
+        # C11 fix A: the edit split re-judge is a second negation call (the evidence validator
+        # binds it to the recorded repair); a third, or one after an audit, is never produced.
+        ([KIND_NEGATION, KIND_NEGATION], True),
+        ([KIND_NEGATION, KIND_NEGATION, KIND_AUDIT], True),
+        ([KIND_NEGATION, KIND_NEGATION, KIND_NEGATION], False),
+        ([KIND_NEGATION, KIND_AUDIT, KIND_NEGATION], False),
     ],
 )
 def test_call_sequence_grammar(kinds: list[str], valid: bool) -> None:
@@ -309,8 +314,10 @@ def test_property_only_planning_sequences_construct(kinds: list[str]) -> None:
     """Invariant: a receipt builds only if its kinds are a sequence the planning stage produces."""
 
     calls = [call(kind, index) for index, kind in enumerate(kinds)]
-    rest = kinds[1:] if kinds and kinds[0] == KIND_NEGATION else kinds
-    allowed = all(item == KIND_AUDIT for item in rest)
+    # C11 fix A: at most two negation calls (the judgement, then the split re-judge), all
+    # before the first audit call.
+    negations = [index for index, kind in enumerate(kinds) if kind == KIND_NEGATION]
+    allowed = len(negations) <= 2 and negations == list(range(len(negations)))
     try:
         build(calls)
     except ValidationError:

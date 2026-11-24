@@ -36,6 +36,8 @@ def test_every_model_reader_setting_is_required(key):
 def test_nondefault_required_mode_policy_round_trips_without_reader_fallback():
     raw = fields()
     raw["mode"] = "required"
+    # Test-only C11 e3 keys (required under mode required): no split call.
+    raw.update(mixed_span_repair_max_calls=0, mixed_span_repair_timeout_seconds=30.0)
     raw["model_text_reader"] = {
         "mode": "judge",
         "provider_id": "gemini",
@@ -48,6 +50,7 @@ def test_nondefault_required_mode_policy_round_trips_without_reader_fallback():
     assert checked.model_text_reader.model_dump() == raw["model_text_reader"]
     assert checked.image_reader.mode == "off"
     raw["mode"] = "off"
+    del raw["mixed_span_repair_max_calls"], raw["mixed_span_repair_timeout_seconds"]
     with pytest.raises(ValidationError, match=r"model_text_reader\.mode off"):
         LanguageFieldsSettings.model_validate(raw)
 
@@ -76,6 +79,9 @@ def test_cloud_model_reader_requires_its_own_enabled_window():
     raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     changed = copy.deepcopy(raw)
     changed["requirement_planner"]["language_fields"]["mode"] = "required"
+    changed["requirement_planner"]["language_fields"].update(
+        mixed_span_repair_max_calls=0, mixed_span_repair_timeout_seconds=30.0
+    )  # test-only C11 e3 keys
     changed["requirement_planner"]["language_fields"]["model_text_reader"].update(
         mode="judge", provider_id="claude"
     )

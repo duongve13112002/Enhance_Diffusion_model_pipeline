@@ -1139,6 +1139,26 @@ async def test_a_profile_without_the_role_composes_no_escalation() -> None:
 # --- retrieval passthrough ------------------------------------------------------------------------
 
 
+def test_retrieval_carries_the_keyword_admission_causes_to_the_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # C11 e4: the diagnostic causes travel beside the bundle (never inside its frozen body).
+    from image_correction.generation_retrieval import GenerationRetrievalOutcome
+
+    outcome = GenerationRetrievalOutcome(
+        bundle=SimpleNamespace(references=()),  # type: ignore[arg-type]
+        images={},
+        service_bundle_bytes=None,
+    )
+    monkeypatch.setattr(runtime_module, "retrieve_generation_references", lambda *_, **__: outcome)
+    built, _, _ = stages()
+    causes = (("identity_unlisted", 2),)
+    keywords = SimpleNamespace(requested=(), admission=causes)  # Labelled keyword-set shape.
+    plan = PlanOutcome(ledger_with_planner(), keywords, "qwen", "m")  # type: ignore[arg-type]
+    result = built.retrieve(context(), plan, now=NOW, horizon=NOW, generator_max_reference_images=4)
+    assert result.admission == causes and result.bundle is outcome.bundle
+
+
 def test_retrieval_passes_the_job_id_the_cancel_flag_and_never_a_cloud_route(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1153,7 +1173,8 @@ def test_retrieval_passes_the_job_id_the_cancel_flag_and_never_a_cloud_route(
 
     monkeypatch.setattr(runtime_module, "retrieve_generation_references", retrieve)
     built, _, _ = stages()
-    keywords = SimpleNamespace(requested=())  # Labelled empty keyword-set shape.
+    # Labelled empty keyword-set shape (C11 e4: with no admission causes).
+    keywords = SimpleNamespace(requested=(), admission=())
     plan = PlanOutcome(ledger_with_planner(), keywords, "qwen", "m")  # type: ignore[arg-type]
     result = built.retrieve(context(), plan, now=NOW, horizon=NOW, generator_max_reference_images=4)
     assert result is outcome and seen["job_id"] == JOB

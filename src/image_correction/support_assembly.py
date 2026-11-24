@@ -1985,8 +1985,14 @@ def _reference_bindings(
                 store_transfer_proof=binding.store_transfer_proof,
                 do_not_transfer=do_not_transfer,
                 # R3-A1: the plan's ENTITY noun, or None; an indexed editor prompt then
-                # refuses the reference at compilation rather than invent a noun.
-                subject=reference_subject(plan.requirements, requirement_ids),
+                # refuses the reference at compilation rather than invent a noun. C11 round 2:
+                # a sub-span reference carries its own proven subject (the parent is mixed).
+                subject=(
+                    image_evidence.subject
+                    if isinstance(image_evidence, AutomaticReferenceEvidence)
+                    and image_evidence.subject is not None
+                    else reference_subject(plan.requirements, requirement_ids)
+                ),
             )
         )
     return tuple(result)

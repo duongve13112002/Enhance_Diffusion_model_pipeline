@@ -2480,6 +2480,24 @@ class ReviewedExecutionRegistry:
                     raise ReviewedAuthorizationError(
                         "model-text reading differs from the current profile"
                     )
+            if bundle.auto_references is not None:
+                # C11 fix round (F1): a split repair and its sub-span keywords bind only when the
+                # stored prompt, ledger, stored split / re-judge replies and the stored call
+                # records (the call list, Codex delta 2) reproduce them. Round 4 (F2): replayed
+                # for every automatic-reference job, also one without a repair block, under the
+                # record format the store wrote at job creation (never chosen by absence).
+                from image_correction.auto_reference_artifacts import stored_records
+                from image_correction.auto_reference_split_replay import replay_split_repair
+                from image_correction.mixed_span_repair import ledger_planner_identity
+
+                replay_split_repair(
+                    bundle.auto_references,
+                    prompt=audit_context.original_prompt,
+                    ledger=bundle.ledger,
+                    replies=stored_records(self._store, job_id),
+                    identity=ledger_planner_identity(bundle.ledger),
+                    records_format=job.auto_reference_records,
+                )
             result: dict[str, Any] = {
                 "sha256": record.sha256,
                 "request_id": bundle.request_id,

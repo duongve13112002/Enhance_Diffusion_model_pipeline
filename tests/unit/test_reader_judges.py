@@ -171,7 +171,10 @@ def second_reader(**changes: Any) -> ReviewedSecondReaderSettings:
         "require_different_model": False,
         "timeout_seconds": 3.0,
     }
-    return ReviewedSecondReaderSettings(**{**values, **changes})
+    merged = {**values, **changes}
+    if merged["mode"] == "judge":
+        merged.setdefault("max_calls_per_job", 2)  # test-only C11 e3 reader cap
+    return ReviewedSecondReaderSettings(**merged)
 
 
 def stages(identity: ReaderIdentity, context: Callable[[], Any]) -> dict[str, ReaderStageClient]:

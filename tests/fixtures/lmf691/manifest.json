@@ -1,0 +1,10 @@
+{
+ "schema": "lmf691-manifest/1",
+ "status": "frozen",
+ "frozen_by": "user decision 692 (2026-11-24)",
+ "rows_path": "tests/fixtures/lmf691/rows.jsonl",
+ "rows_sha256": "44f7276e35c6332547accaa5fd117ae4227fa57e24b2cfe98e0499d2ce38f720",
+ "row_count": 74,
+ "label_comparison_path": "tests/fixtures/lmf691/label_comparison.json",
+ "label_comparison_sha256": "2233186621fc159adaf60d3f57b0afae32acb3f14ee7d1e1761f73b6ee9797a2"
+}

@@ -51,7 +51,11 @@ def runtime_for(
         raw["claude"]["ledger"]["role_limits"]["reader"] = 6
     fields = raw["requirement_planner"]["language_fields"]
     fields["mode"] = "required"
-    fields["reviewed_second_reader"].update({"mode": "judge", **(second or {})})
+    # Test-only C11 e3 keys: no split call, reader cap 2.
+    fields.update({"mixed_span_repair_max_calls": 0, "mixed_span_repair_timeout_seconds": 30.0})
+    fields["reviewed_second_reader"].update(
+        {"mode": "judge", "max_calls_per_job": 2, **(second or {})}
+    )
     fields["image_reader"].update({"mode": "judge", **(image or {})})
     loader = DummySecretLoader()
     factory = FakeFactory(FakeClient())

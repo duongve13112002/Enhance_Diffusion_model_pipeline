@@ -60,6 +60,7 @@ from image_correction.concept_cards import ConceptCardSettings
 from image_correction.config import (
     GeminiEditorSettings,
     GenerationConceptSelectionSettings,
+    LanguageFieldsSettings,
     RequirementPlannerSettings,
     RuntimeSettings,
     UniqueKeySafeLoader,
@@ -69,6 +70,7 @@ from image_correction.evaluation_cases import load_evaluation_suite
 from image_correction.generation_registry import GeminiGeneratorSettings
 from tests.support.audit_a1_history import retired_a1_payload
 from tests.support.cloud_verifier_stack import relative_unverified
+from tests.support.generation_polarity import with_generation_admission
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.profile_identity_history import (
     pre_672_676_arm_overlay_bytes,
@@ -1291,6 +1293,7 @@ def resolved_stack(
     decision: str | None = None,
     *,
     historical_unlisted: bool = False,
+    admission: bool = False,
 ) -> Any:
     raw = yaml.safe_load((ROOT / f"configs/{base}.yaml").read_text(encoding="utf-8"))
     for name in names:
@@ -1310,7 +1313,25 @@ def resolved_stack(
     if decision is not None:
         raw = copy.deepcopy(raw)
         raw["claude"]["escalation"]["primary_vlm_arm"]["authorizing_decision"] = decision
-    return RuntimeSettings.model_validate(raw)
+    if not (admission or "route-a-measurement" in names):
+        return RuntimeSettings.model_validate(raw)
+    # C11 e1: the byte-frozen route-A overlays select ``auto`` retrieval and carry no admission
+    # settings, so the loader refuses them today. Labelled test-only reconstruction of the frozen
+    # composition: load with the admission stand-in, then put the stack's own (off) language
+    # fields back unvalidated. No frozen file or pin changes; every other value is the loader's.
+    frozen_fields = LanguageFieldsSettings.model_validate(
+        raw["requirement_planner"]["language_fields"]
+    )
+    standin = copy.deepcopy(raw)
+    with_generation_admission(standin)
+    loaded = RuntimeSettings.model_validate(standin)
+    planner = loaded.requirement_planner
+    assert planner is not None
+    return loaded.model_copy(
+        update={
+            "requirement_planner": planner.model_copy(update={"language_fields": frozen_fields})
+        }
+    )
 
 
 STACKS: dict[str, Callable[[], Any]] = {
@@ -1318,7 +1339,10 @@ STACKS: dict[str, Callable[[], Any]] = {
     "429": lambda: resolved_stack("dev", ARM_OVERLAYS, "429", historical_unlisted=True),
     "439": lambda: resolved_stack("dev", VERIFIER_OVERLAYS, historical_unlisted=True),
     "451": lambda: resolved_stack(
-        "dev", (*ROUTE_A_OVERLAYS, "route-a-measurement"), historical_unlisted=True
+        "dev",
+        (*ROUTE_A_OVERLAYS, "route-a-measurement"),
+        historical_unlisted=True,
+        admission=True,
     ),
     "claude-escalation": lambda: resolved_stack("dev", ("claude-escalation",)),
     # Decision 537 (T-GEMINI-EDIT-FIX2): the same two Claude-verifier stacks with the tracked

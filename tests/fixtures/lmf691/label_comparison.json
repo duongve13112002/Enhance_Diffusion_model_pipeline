@@ -1,0 +1,43 @@
+{
+ "schema": "lmf691-label-comparison/1",
+ "first_labeller": "Step 0 scout (draft v1, 74 rows)",
+ "second_labeller": "Gemini via agy, blind",
+ "compared_by": "implementer reading both tables by meaning (not automated); no row reconciled",
+ "count_rule": "a count is scored only where both labellers state the same count",
+ "row_count": 74,
+ "disagree": {},
+ "count_differs": {
+  "A01": "girl n=1, lantern n=1", "A02": "Cô gái n=1, nón lá n=1", "A03": "老人 n=1",
+  "A04": "少女 n=1", "A05": "cerf-volant n=1", "A06": "Fahrrad n=1", "A09": "perro n=1, gato n=1",
+  "A10": "маяк n=1", "B01": "fox n=1", "B02": "hươu n=1", "B03": "キツネ n=1", "B04": "vélo n=1",
+  "B05": "กระต่าย n=1", "B06": "груша n=1", "B07": "自行车 n=1", "K01": "Cô gái n=1",
+  "K02": "girl n=1", "K03": "女孩 n=1", "K04": "Cô gái n=1, hoa sen n=1", "L01": "wooden sign n=1",
+  "L02": "Biển báo n=1", "L03": "enseigne n=1", "M01": "cô gái n=1, mèo n=1",
+  "M03": "golden retriever n=1", "M07": "perro n=1", "M09": "red bicycle n=1", "M10": "bàn trà n=1",
+  "M12": "chó n=1", "M13": "cáo n=1", "M14": "fox n=1", "N03": "橘猫 n=1", "N06": "bol de soupe n=1",
+  "N10": "оленем n=1", "N12": "घोड़ा n=1", "R01": "cat n=1", "R02": "chó n=1", "R03": "libro n=1",
+  "R04": "고양이 n=1", "R05": "杯子 n=1", "R06": "Lampe n=1", "R07": "ランプ n=1", "R08": "dog n=1",
+  "S05": "手套 n=1 pair", "S06": "Vogel n=1", "S07": "conejo n=1", "S09": "노인 n=1"
+ },
+ "script_flagged": {"arabic": ["N11"], "hindi": ["N12"], "thai": ["A07", "B05", "M09", "N09"]},
+ "for_user": ["A07", "B05", "M04", "M09", "M11", "N07", "N09", "N11", "N12"],
+ "resolved_by_user": {
+  "decision": "692 (2026-11-24)",
+  "confirmed_as_labelled": ["A07", "B05", "M09", "N12"],
+  "was_disputed": {
+   "M04": "scout: one entity 'Sunset の海辺' wanted; second labeller: seaside and sunset wanted (entity split)",
+   "M11": "scout: tulips wanted plus 赤い花 n=2 wanted and n=3 excluded; second labeller has no tulips entity",
+   "N07": "second labeller adds sunset wanted ('al atardecer'); scout labels no time-of-day entity",
+   "N09": "second labeller adds morning wanted ('ตอนเช้า'); scout labels no time-of-day entity",
+   "N11": "second labeller adds sunset wanted ('عند الغروب'); scout labels no time-of-day entity"
+  },
+  "reinstated": {
+   "M04": "Sunset wanted, 海辺 wanted, people excluded",
+   "M11": "tulips (= the red flowers, one entity over 'Tulips: 赤い花') wanted count 2; tulips#3 excluded count 3 on 'three'",
+   "N07": "playa wanted, atardecer wanted, sombrillas excluded",
+   "N09": "ทุ่งดอกทานตะวัน wanted, เช้า wanted, คน excluded",
+   "N11": "مدينة wanted, الغروب wanted, سيارات excluded"
+  },
+  "span_rule": "a time of day is labelled on the noun without its preposition"
+ }
+}

@@ -305,7 +305,11 @@ def test_untrusted_ledger_offsets_make_the_scope_unproven():
     )
     ledger = ledger.model_copy(update={"requirements": (broken,)})
     result = _extract(original, ledger)
-    assert result.failure == "negation_scope_unproven" and result.candidates == ()
+    # C11 e2: the unbound requirement is unproven by itself (excluded), not the whole request.
+    assert result.failure is None and result.candidates == ()
+    assert [(item.requirement_id, item.reason) for item in result.excluded] == [
+        (broken.id, "negation_scope_unproven")
+    ]
     assert ledger.coverage_verdict is CoverageVerdict.TRUSTED
 
 

@@ -614,6 +614,12 @@
       "default": "'oracle'"
     },
     {
+      "key": "cli-default::scripts/lmf691_negation.py::<function>::'command'",
+      "class": "safety-bound",
+      "reason": "fail-closed-restrict",
+      "default": "'plan'"
+    },
+    {
       "key": "field-default::scripts/r3_e2e/generate_count_sets.py::ImageJob::state",
       "class": "protocol-bound",
       "reason": "operator-wire-state",

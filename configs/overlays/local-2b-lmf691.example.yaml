@@ -1,0 +1,65 @@
+# Decision-691 overlay (decisions 576, 689, 691): the local Qwen3.5-2B planner with
+# requirement_planner.language_fields.mode "required" and the local second reader, for the 691
+# negation measurement (scripts/lmf691_negation.py). Local only: no cloud planner, no escalation.
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself. The script
+# merges it over configs/evaluation/r3-gen-8gb.example.yaml into a gitignored configs/evaluation/
+# *.local.yaml file and refuses the result unless it matches configs/evaluation/lmf691-negation.example.yaml (chain,
+# attempts, timeouts, reader, allow_cloud false). The authority list stays empty here: the identity
+# is listed only by a later profile that points at a passing report of this measurement.
+policy:
+  allow_cloud: false
+requirement_planner:
+  # The runtime opens the Gemini call ledger when it is composed, even with no Gemini member;
+  # this run gets its own file (equal to the lmf691 profile's gemini_call_ledger_path, checked).
+  gemini_call_ledger_path: ./.tmp/lmf691/gemini-call-ledger.sqlite3
+  gemini_fallback:
+    enabled: false
+  chain:
+    - member: local_vlm
+      attempts: 2
+  language_fields:
+    mode: "required"  # off | required; quote it (YAML reads bare off as false)
+    max_quote_characters: 64
+    # C11 e3: required under mode required. The harness runs the planner and one reader call per
+    # row and has no split/re-judge path, so the repair budget is 0 (the exclusion stays);
+    # check_runtime refuses any other value. The timeout is required but unused at budget 0.
+    mixed_span_repair_max_calls: 0
+    mixed_span_repair_timeout_seconds: 30.0
+    authority: []
+    reviewed_second_reader:
+      mode: "judge"
+      role: audit
+      provider_id: local
+      require_different_model: false
+      timeout_seconds: 30.0
+      # C11 e3: required under judge. The harness makes exactly one reader call per row, so the
+      # cap equals scripts/lmf691_negation.py READER_CALLS_PER_ROW (checked by check_runtime).
+      max_calls_per_job: 1
+    image_reader:
+      mode: "off"
+      role: audit
+      provider_id: local
+      require_different_model: false
+      timeout_seconds: 30.0
+      max_calls: 1
+    model_text_reader:
+      mode: "off"
+      role: audit
+      provider_id: local
+      require_different_model: false
+      timeout_seconds: 30.0
+      max_calls: 1
+# The runtime refuses an enabled Claude section without policy.allow_cloud; this run sends nothing
+# to any cloud provider.
+claude:
+  enabled: false
+  escalation:
+    enabled: false
+    roles:
+      planner:
+        enabled: false
+    triggers:
+      per_request:
+        enabled: false
+        repair_attempts: 0

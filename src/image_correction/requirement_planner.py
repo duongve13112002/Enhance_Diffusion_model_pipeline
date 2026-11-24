@@ -679,6 +679,12 @@ class RequirementPlannerService:
 
         return self._max_attempts
 
+    @property
+    def primary_provider(self) -> PlannerProvider:
+        """The primary route (C11 e3: a split call is asked of the ledger's own identity)."""
+
+        return self._primary
+
     async def plan(self, invocation: RequirementPlanningInvocation) -> RequirementPlanningResult:
         """Build one ledger without allowing fallback on undeclared failure classes."""
 

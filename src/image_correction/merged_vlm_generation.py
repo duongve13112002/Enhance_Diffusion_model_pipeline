@@ -71,6 +71,10 @@ class MergedGenerationPlan:
     # The source answered ok without a complete identity: the pipeline treats the plan as an
     # untrusted ledger (``ledger_untrusted`` cap, no retrieval, no enhancement).
     concepts_unbound: bool = False
+    # C11 e3 (Q4): the closed code that withdrew the model-written prompt. The second reader did
+    # not affirm a span the merged ledger called affirmative, so the ledger the rewrite was
+    # checked against is in doubt for that span; the plan's own text stands.
+    rewrite_withdrawn: str | None = None
 
     @property
     def call(self) -> MergedCallResult:
@@ -78,10 +82,13 @@ class MergedGenerationPlan:
 
     @property
     def candidate_prompt(self) -> str | None:
-        """The model-written prompt, or None when there is none or it carries reference text."""
+        """The model-written prompt, or None when there is none, it carries reference text or
+        it was withdrawn (``rewrite_withdrawn``)."""
 
         prompt = self.outcome.prompt
-        return None if prompt is None or self.leaks_reference_text(prompt) else prompt
+        if prompt is None or self.rewrite_withdrawn is not None:
+            return None
+        return None if self.leaks_reference_text(prompt) else prompt
 
     @property
     def candidate_image_references(self) -> tuple[EnhancerImageReference, ...]:
@@ -93,6 +100,8 @@ class MergedGenerationPlan:
     def fallback_reason(self) -> str:
         """Why no candidate reaches the enhancer: a leak is not an unavailable call."""
 
+        if self.outcome.prompt is not None and self.rewrite_withdrawn is not None:
+            return self.rewrite_withdrawn
         if self.outcome.prompt is not None and self.candidate_prompt is None:
             return REFERENCE_TEXT_LEAK
         return MERGED_VLM_UNAVAILABLE
@@ -133,6 +142,9 @@ class MergedGenerationPlan:
         if self.retrieval is not None:
             # A sibling key only a retrieval-reporting source adds; other records stay unchanged.
             record["retrieval"] = self.retrieval.record()
+        if self.rewrite_withdrawn is not None:
+            # A sibling key only a withdrawn rewrite adds; every other record keeps its keys.
+            record["rewrite_withdrawn"] = self.rewrite_withdrawn
         return record
 
 

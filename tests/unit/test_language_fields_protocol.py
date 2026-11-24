@@ -99,10 +99,18 @@ SECOND = {
     "role": "prompt_enhancer",
     "require_different_model": True,
     "timeout_seconds": 7.5,
+    "max_calls_per_job": 3,
 }
 
 
 def block(**overrides: Any) -> dict[str, Any]:
+    if overrides.get("mode") == "required":
+        # Test-only C11 e3 keys, required under mode required: no split call.
+        overrides = {
+            "mixed_span_repair_max_calls": 0,
+            "mixed_span_repair_timeout_seconds": 30.0,
+            **overrides,
+        }
     return {
         "mode": "off",
         "max_quote_characters": 64,
@@ -509,6 +517,25 @@ def paths() -> Iterator[ProjectPaths]:
         shutil.rmtree(directory, ignore_errors=True)
 
 
+# Test-only stand-ins of the active vision pins and of the runtime's Gemini client pin.
+GGUF, MMPROJ, PIN = "a" * 64, "b" * 64, "https://pin.test/"
+ACTIVE = (GGUF, MMPROJ)
+
+
+def matching_artifacts(**overrides: Any) -> dict[str, Any]:
+    """The ``artifacts`` block of a live 691-style report run on the active weights."""
+
+    return {
+        "gguf_path": "models/x.gguf",
+        "gguf_sha256_pinned": GGUF,
+        "gguf_sha256": GGUF,
+        "mmproj_path": "models/x-mmproj.gguf",
+        "mmproj_sha256_pinned": MMPROJ,
+        "mmproj_sha256": MMPROJ,
+        **overrides,
+    }
+
+
 def write_report(**overrides: Any) -> tuple[str, str]:
     report = {
         "kind": LMF_REPORT_KIND,
@@ -516,6 +543,7 @@ def write_report(**overrides: Any) -> tuple[str, str]:
         "model": "planner-model",
         "report_only": False,
         "passed": True,
+        "artifacts": matching_artifacts(),
         **overrides,
     }
     data = json.dumps(report).encode()
@@ -524,11 +552,128 @@ def write_report(**overrides: Any) -> tuple[str, str]:
     return location, hashlib.sha256(data).hexdigest()
 
 
+def verify(
+    provider: str,
+    model: str,
+    location: str,
+    digest: str,
+    paths: ProjectPaths,
+    *,
+    local_artifacts: Any = ACTIVE,
+    gemini_client_pin: str | None = PIN,
+) -> tuple[tuple[str, str], ...]:
+    return verify_authority_entries(
+        [(provider, model, location, digest)],
+        paths,
+        local_artifacts=local_artifacts,
+        gemini_client_pin=gemini_client_pin,
+    )
+
+
 def test_a_passing_pinned_report_lists_its_identity(paths: ProjectPaths) -> None:
     location, digest = write_report()
-    assert verify_authority_entries([("local", "planner-model", location, digest)], paths) == (
+    assert verify("local", "planner-model", location, digest, paths) == (
         ("local", "planner-model"),
     )
+
+
+@pytest.mark.parametrize(
+    "artifacts",
+    [
+        # A swapped GGUF or projector: measured and recorded pin agree, the runtime differs.
+        matching_artifacts(gguf_sha256="c" * 64, gguf_sha256_pinned="c" * 64),
+        matching_artifacts(mmproj_sha256="c" * 64, mmproj_sha256_pinned="c" * 64),
+        # The measured file differs from the report's own recorded pin and from the runtime.
+        matching_artifacts(gguf_sha256="c" * 64),
+        matching_artifacts(mmproj_sha256="c" * 64),
+        # Measured equals the runtime, but the report recorded another pin (inconsistent report).
+        matching_artifacts(gguf_sha256_pinned="c" * 64),
+        matching_artifacts(mmproj_sha256_pinned="c" * 64),
+        # A dry run measured nothing.
+        matching_artifacts(gguf_sha256=None),
+        matching_artifacts(mmproj_sha256=None),
+        {k: v for k, v in matching_artifacts().items() if k != "gguf_sha256"},
+        {k: v for k, v in matching_artifacts().items() if k != "mmproj_sha256"},
+        "not-a-block",
+        None,
+    ],
+)
+def test_a_local_report_off_the_active_weights_refuses(paths: ProjectPaths, artifacts: Any) -> None:
+    location, digest = write_report(artifacts=artifacts)
+    with pytest.raises(LanguageFieldsAuthorityError):
+        verify("local", "planner-model", location, digest, paths)
+
+
+def test_a_local_report_without_artifacts_or_without_a_local_runtime_refuses(
+    paths: ProjectPaths,
+) -> None:
+    report = {
+        "kind": LMF_REPORT_KIND,
+        "provider_id": "local",
+        "model": "planner-model",
+        "report_only": False,
+        "passed": True,
+    }
+    data = json.dumps(report).encode()
+    location = ".tmp/lmf-authority-test/report.json"
+    (ROOT / location).write_bytes(data)
+    with pytest.raises(LanguageFieldsAuthorityError, match="records no artifacts"):
+        verify("local", "planner-model", location, hashlib.sha256(data).hexdigest(), paths)
+    location, digest = write_report()
+    with pytest.raises(LanguageFieldsAuthorityError, match="local vision runtime"):
+        verify("local", "planner-model", location, digest, paths, local_artifacts=None)
+    # Active pins that are unset never match a measured digest.
+    with pytest.raises(LanguageFieldsAuthorityError, match="measured gguf"):
+        verify("local", "planner-model", location, digest, paths, local_artifacts=(None, MMPROJ))
+    # Unset everywhere (no measurement, no pin, no active pin) is never a match.
+    location, digest = write_report(
+        artifacts=matching_artifacts(gguf_sha256=None, gguf_sha256_pinned=None)
+    )
+    with pytest.raises(LanguageFieldsAuthorityError, match="measured gguf"):
+        verify("local", "planner-model", location, digest, paths, local_artifacts=(None, MMPROJ))
+
+
+def test_a_cloud_report_binds_identity_only_and_refuses_local_weight_hashes(
+    paths: ProjectPaths,
+) -> None:
+    cloud = {"provider_id": "claude", "model": "claude-haiku-5-5"}
+    location, digest = write_report(**cloud, artifacts=None)
+    assert verify("claude", "claude-haiku-5-5", location, digest, paths, local_artifacts=None) == (
+        ("claude", "claude-haiku-5-5"),
+    )
+    for artifacts in (
+        matching_artifacts(),
+        {"gguf_sha256": None, "gguf_sha256_pinned": GGUF},
+        {"mmproj_sha256": MMPROJ},
+    ):
+        location, digest = write_report(**cloud, artifacts=artifacts)
+        with pytest.raises(LanguageFieldsAuthorityError, match="local weight hashes"):
+            verify("claude", "claude-haiku-5-5", location, digest, paths)
+
+
+@pytest.mark.parametrize(
+    ("recorded", "runtime", "accepted"),
+    [
+        (PIN, PIN, True),
+        (None, PIN, False),
+        ("https://other.test/", PIN, False),
+        (PIN, None, False),
+        # No pin anywhere is never a match.
+        (None, None, False),
+    ],
+)
+def test_a_gemini_entry_needs_the_runtime_client_pin(
+    paths: ProjectPaths, recorded: str | None, runtime: str | None, accepted: bool
+) -> None:
+    extra = {} if recorded is None else {"gemini_client_pin": recorded}
+    location, digest = write_report(provider_id="gemini", model="gemini-x", artifacts=None, **extra)
+    if accepted:
+        assert verify("gemini", "gemini-x", location, digest, paths, gemini_client_pin=runtime) == (
+            ("gemini", "gemini-x"),
+        )
+        return
+    with pytest.raises(LanguageFieldsAuthorityError, match="client pin"):
+        verify("gemini", "gemini-x", location, digest, paths, gemini_client_pin=runtime)
 
 
 @pytest.mark.parametrize(
@@ -545,24 +690,20 @@ def test_a_failing_or_foreign_report_refuses_the_profile(
     paths: ProjectPaths, overrides: dict[str, Any]
 ) -> None:
     location, digest = write_report(**overrides)
-    with pytest.raises(LanguageFieldsAuthorityError):
-        verify_authority_entries([("local", "planner-model", location, digest)], paths)
+    with pytest.raises(LanguageFieldsAuthorityError, match="passing LMF-1 report"):
+        verify("local", "planner-model", location, digest, paths)
 
 
 def test_an_edited_missing_or_unreadable_report_refuses_the_profile(paths: ProjectPaths) -> None:
     location, digest = write_report()
     (ROOT / location).write_bytes(b'{"kind": "lmf1-report", "passed": true}')
     with pytest.raises(LanguageFieldsAuthorityError, match="pinned sha256"):
-        verify_authority_entries([("local", "planner-model", location, digest)], paths)
+        verify("local", "planner-model", location, digest, paths)
     with pytest.raises(LanguageFieldsAuthorityError, match="not readable"):
-        verify_authority_entries(
-            [("local", "planner-model", ".tmp/lmf-authority-test/none.json", digest)], paths
-        )
+        verify("local", "planner-model", ".tmp/lmf-authority-test/none.json", digest, paths)
     (ROOT / location).write_bytes(b"not json")
     with pytest.raises(LanguageFieldsAuthorityError, match="not JSON"):
-        verify_authority_entries(
-            [("local", "planner-model", location, hashlib.sha256(b"not json").hexdigest())], paths
-        )
+        verify("local", "planner-model", location, hashlib.sha256(b"not json").hexdigest(), paths)
 
 
 # ---- every production caller states the mode explicitly ---------------------------------------

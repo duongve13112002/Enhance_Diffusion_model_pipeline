@@ -77,11 +77,13 @@ from image_correction.editor_contracts import (
 )
 from image_correction.knowledge_auto_bundles import (
     AutoBundleEntry,
+    AutoBundleError,
     AutoBundleRights,
     AutoProjectionEntry,
     AutoReferenceBundle,
     bundle_lapse,
     certified_transfer_entry,
+    normalize_ingress_text,
 )
 from image_correction.licence_provenance import LicenceEntry, licence_entry
 from image_correction.qwen_client import InlineImageAttachment, QwenClientError
@@ -147,10 +149,17 @@ class AutoReferenceMaterial:
                 continue
             resolution = resolutions.get(outcome.requirement_id)
             stated = tuple((item.name, item.value) for item in outcome.stated_facets)
+            # The service echoes the query in its normalized wire form (casefolded NFC), as the
+            # generation path compares it (``generation_references``); the evidence keeps the
+            # prompt text, so a capitalized query no longer fails its own bundle.
+            try:
+                wire_query: str | None = normalize_ingress_text(outcome.query, field="keyword")
+            except AutoBundleError:
+                wire_query = None
             if (
                 resolution is None
                 or resolution.status != outcome.resolution
-                or resolution.query_text != outcome.query
+                or resolution.query_text != wire_query
                 or tuple((str(name), str(value)) for name, value in resolution.stated_facets)
                 != stated
             ):
@@ -386,6 +395,8 @@ def _reference_image(blob: AutoReferenceBlob, image_id: str) -> AutomaticReferen
 class _Sent:
     binding_identity: tuple[object, ...]
     subject: str
+    # The sub-span subject sent to the editor (None: support assembly reads the plan text).
+    display: str | None
     bindings: list[ReferenceBinding]
     blob_id: str
     rights: AutoBundleRights
@@ -535,9 +546,19 @@ def allocate_references(
             for text in sorted(binding.allowed_transfers - certified.binding.allowed_transfers)
         )
         binding = certified.binding
-        subject = " ".join(
-            (reference_subject(plan.requirements, (outcome.requirement_id,)) or "").split()
-        ).casefold()
+        # A sub-span keyword names its own subject (C11 round 2, Q2); the parent's text is mixed.
+        named = (
+            outcome.subject
+            if outcome.subject is not None
+            else reference_subject(plan.requirements, (outcome.requirement_id,))
+        )
+        subject = " ".join((named or "").split()).casefold()
+        if outcome.ledger_requirement_id is not None:
+            # The knowledge service keyed the binding by the keyword key; the editor binds it to
+            # the ledger requirement its covering edits name. Only an outcome the evidence proves
+            # a recorded sub-span (``_validate_sub_span_keywords``) gets here; any other key stays
+            # unbound and support assembly refuses it (fail closed).
+            binding = binding.model_copy(update={"requirement_id": outcome.ledger_requirement_id})
         identity = (
             binding.reference_version_id,
             binding.reference_sha256,
@@ -560,6 +581,7 @@ def allocate_references(
         sent[asset_id] = _Sent(
             binding_identity=identity,
             subject=subject,
+            display=outcome.subject,
             bindings=[binding],
             blob_id=entry.blob.blob_id,
             rights=entry.rights,
@@ -647,6 +669,7 @@ def allocate_references(
                 image=_reference_image(
                     material.blobs[item.blob_id], editor_reference_image_id(asset_id)
                 ),
+                subject=item.display,
             )
             for asset_id, item in sent.items()
         }
