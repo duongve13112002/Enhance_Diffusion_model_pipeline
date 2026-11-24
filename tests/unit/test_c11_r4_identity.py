@@ -220,7 +220,8 @@ def test_f2_the_record_format_comes_only_from_the_job_field(
     assert _outcome(document, prompt, ledger, genuine) == "accepted"
     # No field (a row written without it) or an unknown value: refused, never read as legacy.
     for fmt in (None, "", "call-v2", "LEGACY"):
-        assert _outcome(document, prompt, ledger, genuine, fmt) == "refused"  # type: ignore[arg-type]
+        outcome = _outcome(document, prompt, ledger, genuine, fmt)  # type: ignore[arg-type]
+        assert outcome == "refused"
     downgraded = _downgraded(document, ledger)
     AutoReferenceEvidence.model_validate(downgraded)  # shape-valid: only the replay refuses it
     split_only = tuple(item for item in result.replies if item.stage == "requirement_split_span")

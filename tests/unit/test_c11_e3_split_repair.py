@@ -798,7 +798,8 @@ def test_new_keys_load_with_non_default_values() -> None:
 
 
 def test_repair_budget_changes_the_c11_outcome() -> None:
-    reader = lambda: _Reader({"G1": "negated"}, {"G1s1": "affirmed", "G1s2": "affirmed"})  # noqa: E731
+    split = {"G1s1": "affirmed", "G1s2": "affirmed"}
+    reader = lambda: _Reader({"G1": "negated"}, split)  # noqa: E731
     off, _ = _run(_Splitter(_GOOD), reader(), fields=_fields(budget=0))
     on, _ = _run(_Splitter(_GOOD), reader(), fields=_fields(budget=1))
     assert off.requested == () and len(on.requested) == 2
