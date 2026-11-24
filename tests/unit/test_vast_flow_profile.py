@@ -29,6 +29,7 @@ from hypothesis import strategies as st
 
 from image_correction import vast_flow_profile as vfp
 from image_correction.vast_flow_profile import FlowProfileError
+from tests.support.generation_polarity import with_generation_admission
 from tests.support.tracked_configs import copy_tracked_tree
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -126,7 +127,14 @@ def project(tmp_path: Path) -> Path:
         copy_tracked_tree(ROOT, root, name)
     host = load_host_profile(HOST_JSON)
     rendered = render_vast_profile((ROOT / "configs/dev.yaml").read_text("utf-8"), host)
-    (root / BASE_CONFIG).write_text(rendered, encoding="utf-8")
+    # Labelled test double (C11 e1; decisions 691, 693, 697): no committed profile lists a polarity
+    # authority yet, so the committed flow documents are refused at load. This fixture tests the
+    # renderer, so its scratch copy of the rendered base lists the test-only stand-in authority and
+    # a judge second reader; the committed overlays and the real refusal are tested elsewhere.
+    admitted = with_generation_admission(yaml.safe_load(rendered))
+    (root / BASE_CONFIG).write_text(
+        yaml.safe_dump(admitted, sort_keys=False, allow_unicode=True), encoding="utf-8"
+    )
     (root / "configs/evaluation/vast-l40s-embedding.local.yaml").write_text(
         render_vast_embedding_profile(
             (ROOT / "configs/services/embedding.example.yaml").read_text("utf-8"), rendered, host
@@ -493,6 +501,41 @@ def test_set_path_replaces_an_existing_value_and_refuses_a_missing_one() -> None
 # ---------------------------------------------------------------------------------------
 # Rendering
 # ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("flow", ["generation", "edit"])
+def test_the_committed_flow_documents_are_refused_until_an_authority_is_listed(
+    project: Path, flow: str
+) -> None:
+    """Tripwire for the current state (C11 e1; decisions 691, 693, 697), not a goal.
+
+    The committed overlays list no polarity authority, so over the unadmitted rendered base the
+    real loader refuses them; the fixture's stand-in is the only reason the rest of this file
+    renders. The test fails (and goes) the day a committed profile lists an approved authority.
+    """
+
+    from image_correction.vast_host import load_host_profile, render_vast_profile
+
+    plain = render_vast_profile(
+        (ROOT / "configs/dev.yaml").read_text("utf-8"), load_host_profile(HOST_JSON)
+    )
+    (project / BASE_CONFIG).write_text(plain, encoding="utf-8")
+    spec = _spec_with_set_plans(project)
+    _reports(project, spec)
+
+    with pytest.raises(FlowProfileError, match=f"document {flow}-config was refused") as caught:
+        vfp.render_flow(
+            vfp.RenderContext(
+                root=project, spec=spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, built={}
+            ),
+            flow,
+        )
+    causes: list[str] = []
+    error: BaseException | None = caught.value
+    while error is not None:
+        causes.append(str(error))
+        error = error.__cause__
+    assert any("can never admit a keyword" in text for text in causes)
 
 
 def test_every_flow_renders_a_profile_the_real_loader_accepts(project: Path) -> None:

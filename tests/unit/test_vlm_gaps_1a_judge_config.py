@@ -22,6 +22,7 @@ from image_correction.call_limits import CALL_LIMIT_STORAGE_BOUND, admits, valid
 from image_correction.config import CorrectionReferenceSettings
 from image_correction.gemini_vlm_settings import GEMINI_REFERENCE_JUDGE_STAGE
 from image_correction.vlm_provider_ids import PROVIDER_IDS, ProviderIdError, profile_provider_id
+from tests.support.generation_polarity import with_test_authority
 from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import is_partial_overlay
 from tests.unit.test_auto_reference_config import _references
@@ -43,6 +44,9 @@ def judge_raw(**updates: Any) -> dict[str, Any]:
     window["stage_limits"] = {**window["stage_limits"], GEMINI_REFERENCE_JUDGE_STAGE: 50}
     window["max_calls_per_job"] = 8
     raw["correction"]["references"] = _references(judge_provider_id="gemini")
+    # C11 e1: an ``auto`` block that can never admit a keyword is refused at load; the judge
+    # rules below are about the judge, so the labelled test-only authority stand-in admits one.
+    with_test_authority(raw)
     for path, value in updates.items():
         node = raw
         *parents, leaf = path.split("__")
@@ -289,6 +293,8 @@ def judge_only_raw(negation_mode: str, stage_limit: int) -> dict[str, Any]:
     base["correction"]["references"] = _references(
         judge_provider_id="gemini", negation_judgement=negation
     )
+    # C11 e1: the labelled test-only authority stand-in, as in ``judge_raw``.
+    with_test_authority(base)
     return base
 
 

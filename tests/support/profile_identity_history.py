@@ -47,6 +47,21 @@ def pre_672_base_profile_bytes(data: bytes) -> bytes:
     )
 
 
+def pre_683_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse decision 683's two added lines (fa868a3e: frozen-reuse comment and key).
+
+    Each line must occur exactly once, so any other byte change still moves the pin.
+    """
+    without_comment = _replace_overlay_bytes(
+        data,
+        b"    # allow reuses only a bound frozen bundle when negation scope is unproven.\n",
+        b"",
+    )
+    return _replace_overlay_bytes(
+        without_comment, b"    frozen_reuse_unproven_negation: refuse\n", b""
+    )
+
+
 def pre_672_verifier_overlay_bytes(data: bytes) -> bytes:
     return _replace_overlay_bytes(
         data,
