@@ -423,7 +423,7 @@ def test_generation_auto_with_a_listed_identity_and_a_judge_reader_passes_e1() -
     assert ("local", "qwen35-2b") in cast(Any, base)._configured_planner_identities()
     fields = PLANNER.language_fields.model_copy(
         update={
-            "authority": (*PLANNER.language_fields.authority, own),
+            "authority": (own,),
             "reviewed_second_reader": PLANNER.language_fields.reviewed_second_reader.model_copy(
                 update={"mode": "judge"}
             ),
@@ -464,7 +464,7 @@ def test_generation_auto_with_a_listed_identity_and_a_judge_reader_passes_e1() -
             )
         }
     )
-    with pytest.raises(ValueError, match="lists a configured planner identity"):
+    with pytest.raises(ValueError, match="not the primary planner producer"):
         cast(Any, foreign).validate_reference_admission()
 
 
@@ -554,7 +554,7 @@ def test_correction_auto_with_a_ledger_judgement_and_a_foreign_identity_is_refus
     # Fix D (failing before): a listed identity no configured planner writes admits nothing.
     data = _correction_profile(authority=True, judgement="ledger")
     data["requirement_planner"]["language_fields"]["authority"][0]["model"] = "another-model"
-    with pytest.raises(ValidationError, match="lists a configured planner identity"):
+    with pytest.raises(ValidationError, match="not the primary planner producer"):
         RuntimeSettings.model_validate(data)
 
 

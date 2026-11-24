@@ -11200,6 +11200,26 @@ class MergedVlmSettings(FrozenConfigModel):
 _GEMINI_EDIT_REWRITE_CHECK_CALLS = 2  # Protocol-bound: extraction and equivalence.
 
 
+def _planner_member_identity(settings: Any, kind: str) -> tuple[str, str] | None:
+    """The ``(provider, model)`` one planner chain member writes into a ledger, else ``None``.
+
+    ``local_vlm`` is the local planner descriptor's model, ``claude`` and ``claude_escalation``
+    are ``claude.model_id``, ``gemini`` is the Gemini fallback model. An identity that cannot be
+    derived is ``None``, so nothing can match it (fail closed).
+    """
+
+    if kind == "local_vlm" and settings.vlm is not None:
+        try:
+            return (PROVIDER_LOCAL, settings.vlm.descriptor("planner").model_id)
+        except ValueError:
+            return None
+    if kind in ("claude", "claude_escalation") and settings.claude is not None:
+        return (PROVIDER_CLAUDE, settings.claude.model_id)
+    if kind == "gemini":
+        return (PROVIDER_GEMINI, settings.requirement_planner.gemini_fallback.model)
+    return None
+
+
 class RuntimeSettings(FrozenConfigModel):
     schema_version: Literal["0.5"] = "0.5"
     profile: str = Field(min_length=1, max_length=128)
@@ -12785,6 +12805,26 @@ class RuntimeSettings(FrozenConfigModel):
         # ``(provider, model)``, so an entry naming no configured planner identity admits nothing
         # (every requirement is ``identity_unlisted``). Listing is checked, never just non-empty.
         identities = self._configured_planner_identities()
+        # C11 producer check (decision 700): authority counts per job only when every planner
+        # attempt of the job's ledger is the one listed identity (``segment_authority``, which
+        # stays unchanged: an escalated, mixed ledger admits nothing). A job's attempts always
+        # start with the chain's primary, so an identity that is not the primary (an escalation,
+        # a fallback, a declared arm or a non-member) can never be the only producer of any job:
+        # it is refused here instead of loading as a silent zero-reference profile.
+        primary = _planner_member_identity(self, planner.chain_kinds[0])
+        for item in fields.authority:
+            entry = (item.provider_id, item.model)
+            if entry != primary:
+                members = ", ".join(f"{provider}/{model}" for provider, model in sorted(identities))
+                raise ValueError(
+                    "requirement_planner.language_fields.authority lists "
+                    f"{entry[0]}/{entry[1]}, which is not the primary planner producer of the "
+                    "configured chain "
+                    f"(primary: {'/'.join(primary) if primary else 'not derivable'}; "
+                    f"configured producers: {members or 'none'}); a job's ledger starts with the "
+                    "primary, so any other listed identity is never the only producer and would "
+                    "admit nothing"
+                )
         listed = any((item.provider_id, item.model) in identities for item in fields.authority)
         pipeline = self.generation_pipeline
         if (
@@ -12828,15 +12868,9 @@ class RuntimeSettings(FrozenConfigModel):
         claude = self.claude
         found: set[tuple[str, str]] = set()
         for kind in planner.chain_kinds:
-            if kind == "local_vlm" and self.vlm is not None:
-                try:
-                    found.add((PROVIDER_LOCAL, self.vlm.descriptor("planner").model_id))
-                except ValueError:
-                    continue
-            elif (kind == "claude" or kind == "claude_escalation") and claude is not None:
-                found.add((PROVIDER_CLAUDE, claude.model_id))
-            elif kind == "gemini":
-                found.add((PROVIDER_GEMINI, planner.gemini_fallback.model))
+            member = _planner_member_identity(self, kind)
+            if member is not None:
+                found.add(member)
         arm = None if claude is None else claude.escalation.primary_vlm_arm
         if claude is not None and arm is not None and arm.declared:
             found.add((PROVIDER_CLAUDE, claude.model_id))

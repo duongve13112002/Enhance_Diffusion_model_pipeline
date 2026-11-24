@@ -66,13 +66,12 @@ def with_test_authority(data: dict[str, Any]) -> dict[str, Any]:
     # Test-only C11 e3 keys (required under mode required): no split call.
     fields.setdefault("mixed_span_repair_max_calls", 0)
     fields.setdefault("mixed_span_repair_timeout_seconds", 30.0)
-    # C11 fix D: load refuses an authority list naming no configured planner identity, so the
-    # stand-in also lists the profile's own local planner model (the double's ledgers name
-    # ``PLANNER_IDENTITY``); both entries are placeholders no composition verifies.
-    identities = [PLANNER_IDENTITY]
+    # C11 fix D and the producer check: load refuses an entry that is not the chain's only planner
+    # producer, so the stand-in lists the profile's own local planner model alone (a profile with
+    # no local planner keeps ``PLANNER_IDENTITY``); the entry is a placeholder no composition
+    # verifies. Settings loaded from this dict therefore do not list ``PLANNER_IDENTITY``.
     local = configured_local_planner(data)
-    if local is not None and local not in identities:
-        identities.append(local)
+    identities = [PLANNER_IDENTITY] if local is None else [local]
     fields["authority"] = [
         {
             "provider_id": provider,
