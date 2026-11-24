@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import inspect
 import unicodedata
 from collections.abc import Callable
 from pathlib import Path
@@ -96,12 +97,16 @@ def records(result: Any) -> tuple[Any, ...]:
     return (*result.replies, *getattr(result, "calls", ()))
 
 
-def _replay() -> Any:
+def _replay(records_format: str = "call-v1") -> Any:
     # Imported in the test body so the reproductions collect at the pre-fix commit too.
     from image_correction.auto_reference_split_replay import replay_split_repair
 
-    # The labelled planner identity the harness gives the ledger (``_ledger_identity`` double).
-    return functools.partial(replay_split_repair, identity=IDENTITY)
+    # The labelled planner identity the harness gives the ledger (``_ledger_identity`` double);
+    # the job's record format is what the store stamps on a job this code creates (round 4).
+    # A pre-round-4 replay has no format parameter (before/after measurement only).
+    if "records_format" not in inspect.signature(replay_split_repair).parameters:
+        return functools.partial(replay_split_repair, identity=IDENTITY)
+    return functools.partial(replay_split_repair, identity=IDENTITY, records_format=records_format)
 
 
 def split_run(
@@ -451,7 +456,7 @@ def _v1(document: dict[str, Any]) -> dict[str, Any]:
     repair = {
         key: value
         for key, value in document["mixed_span_repair"].items()
-        if key != "rejudge_request_sha256"
+        if key not in {"rejudge_request_sha256", "call_records_sha256"}
     }
     repair["outcomes"] = [
         {key: value for key, value in item.items() if key != "split_call"}
@@ -482,12 +487,16 @@ def test_f3_base_v1_evidence_still_validates_and_a_repaired_one_never_replays(
     evidence = AutoReferenceEvidence.model_validate(single)
     # Q2 (fix round 2): the base shape still validates, but no v1 record binds its re-judge to
     # its questions, so the replay refuses the admitted keyword (old evidence never reauthorized).
-    # A v1 job stored no call record (old records still read: only the replies).
+    # A v1 job stored no call record (old records still read: only the replies). A v1 job is
+    # a job the store stamped ``legacy`` (round 4): only that field selects the v1 reader.
     with pytest.raises(ValueError, match="v1 split repair cannot bind"):
-        _replay()(evidence, prompt=prompt, ledger=ledger, replies=result.replies)
+        _replay("legacy")(evidence, prompt=prompt, ledger=ledger, replies=result.replies)
     # A v1 evidence next to call records is a downgrade of v2 evidence: refused.
     with pytest.raises(ValueError, match="v1 split repair has no call record"):
-        _replay()(evidence, prompt=prompt, ledger=ledger, replies=records(result))
+        _replay("legacy")(evidence, prompt=prompt, ledger=ledger, replies=records(result))
+    # Under the current format, v1 repair evidence is refused whatever the records (F2).
+    with pytest.raises(ValueError, match="records its split repair as v2"):
+        _replay()(evidence, prompt=prompt, ledger=ledger, replies=result.replies)
     # Base v1 (b): several affirmed sub-spans stay excluded under ``split_several_affirmed``.
     both, _, _, _ = _c11(project_tmp / "both", monkeypatch)
     several = both.evidence.model_dump(mode="json")

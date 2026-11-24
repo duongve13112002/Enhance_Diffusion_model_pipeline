@@ -599,6 +599,11 @@ class AutoMixedSpanRepair(AutoEvidenceModel):
     rejudge_request_sha256: Sha256Digest | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # C11 round 4 (F1, F2): ``call_records_digest`` of every stored call record of the repair
+    # (a ``call-v1`` job requires it; absent in older evidence, so its bytes are unchanged).
+    call_records_sha256: Sha256Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @property
     def per_call(self) -> bool:
@@ -848,6 +853,7 @@ class AutoReferenceEvidence(AutoEvidenceModel):
         if (
             repair.per_call
             or repair.rejudge_request_sha256 is not None
+            or repair.call_records_sha256 is not None
             or any(item.unsupported_sub_spans for item in repair.outcomes)
         ):
             raise ValueError("a v1 split repair has no per-call binding")

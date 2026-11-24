@@ -51,7 +51,11 @@ from image_correction.audit_receipt import (
     AuditExecutionReceiptV2,
 )
 from image_correction.audit_service import QwenAuditExecutionReceipt
-from image_correction.auto_reference_artifacts import AutoReferenceCallRecord, StoredReply
+from image_correction.auto_reference_artifacts import (
+    AutoReferenceCallRecord,
+    StoredReply,
+    call_records_digest,
+)
 from image_correction.auto_reference_audit import (
     JudgeCallable,
     run_reference_audit,
@@ -123,6 +127,7 @@ from image_correction.contracts import (
     CorrectionRequest,
     ExtraVlmCallsUnresolvedError,
 )
+from image_correction.correction_jobs import AUTO_REFERENCE_RECORDS_CURRENT
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.knowledge_auto_bundles import (
@@ -573,7 +578,13 @@ class AutoReferenceStage:
             if len(runs) > before:
                 rejudge_digests = tuple(item.sha256 for item in runs[-1].replies)
                 rejudge_request = runs[-1].request_sha256
-                rejudge_model = runs[-1].model
+                # The model the kept reply itself named (also for a reply kept on failure).
+                rejudge_model = runs[-1].replies[0].model if runs[-1].replies else None
+                # Round 4 (Q2): the profile has no separate re-judge model key, so the re-judge
+                # must be answered by the model that answered the first judgement (current
+                # behaviour, never a source constant); another model is a recorded refusal.
+                if rejudge_digests and rejudge_model != run.model:
+                    answers = None
             call_records.append(
                 AutoReferenceCallRecord(
                     kind="rejudge",
@@ -638,6 +649,7 @@ class AutoReferenceStage:
             rejudge_calls=rejudge_calls,
             rejudge_reply_sha256s=rejudge_digests,
             rejudge_request_sha256=rejudge_request,
+            call_records_sha256=call_records_digest(call_records),
             outcomes=tuple(
                 AutoMixedSpanOutcome(
                     requirement_id=parent_id,
@@ -1055,6 +1067,8 @@ class AutoReferenceStage:
             ledger=ledger,
             replies=(*stored, *repair.calls),
             identity=_ledger_identity(ledger),
+            # This code writes the current record format (the store stamps new jobs with it).
+            records_format=AUTO_REFERENCE_RECORDS_CURRENT,
         )
         pending = (
             None

@@ -407,14 +407,23 @@ def _run(
 
 
 def _bound_reply(reply: object) -> bool:
-    """A reply is kept only when its digest is the sha256 of its exact UTF-8 text."""
+    """A reply is kept only when its digest is the sha256 of its exact UTF-8 text.
 
-    return (
+    C11 N1 (F3 class): text that is not UTF-8 (a lone surrogate) is an unbound reply, never an
+    exception: it could not be stored or recorded either, so the call stays an unjudged call.
+    """
+
+    if not (
         isinstance(reply, JudgeReply)
         and isinstance(reply.content, str)
         and isinstance(reply.sha256, str)
-        and hashlib.sha256(reply.content.encode("utf-8")).hexdigest() == reply.sha256
-    )
+    ):
+        return False
+    try:
+        encoded = reply.content.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return hashlib.sha256(encoded).hexdigest() == reply.sha256
 
 
 def _response_schema(keyword_ids: Sequence[str], allowed: tuple[str, ...]) -> dict[str, Any]:

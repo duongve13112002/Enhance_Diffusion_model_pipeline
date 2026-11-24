@@ -401,6 +401,13 @@ class CorrectionStoreLimits(BaseModel):
     retention_seconds: StrictInt = Field(ge=0)
 
 
+AutoReferenceRecordsFormat = Literal["legacy", "call-v1"]
+# Protocol-bound: the record format this code writes (per-call records bound by a digest in the
+# evidence), and the format the migration stamps on jobs created before the column existed.
+AUTO_REFERENCE_RECORDS_CURRENT: Final[AutoReferenceRecordsFormat] = "call-v1"
+AUTO_REFERENCE_RECORDS_LEGACY: Final[AutoReferenceRecordsFormat] = "legacy"
+
+
 @dataclass(frozen=True, slots=True)
 class DurableCorrectionJob:
     """One optimistic-concurrency snapshot read from the durable store."""
@@ -420,6 +427,10 @@ class DurableCorrectionJob:
     effective_preservation_mode: Literal["semantic", "pixel_exact"] | None = None
     preservation_mode_source: Literal["request", "deployment_default"] | None = None
     candidate_review_mode: Literal["automatic", "always_review", "policy_selectable"] | None = None
+    # C11 round 4 (F2): which stored auto-reference record reader applies. Written only by the
+    # store: ``call-v1`` at job creation, ``legacy`` once by the migration for rows that existed
+    # before the column; ``None`` (a row written without it) is refused by the replay.
+    auto_reference_records: AutoReferenceRecordsFormat | None = None
 
     @property
     def deadline_expired(self) -> bool:
@@ -966,8 +977,8 @@ class CorrectionJobStore:
                     (job_id, actor_id, idempotency_key_sha256, request_sha256, state, reason_code,
                      candidate_index, cancel_requested, version, etag, created_at,
                      updated_at, deadline_at, effective_preservation_mode,
-                     preservation_mode_source, candidate_review_mode)
-                VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?)
+                     preservation_mode_source, candidate_review_mode, auto_reference_records)
+                VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job_id,
@@ -982,6 +993,7 @@ class CorrectionJobStore:
                     effective_preservation_mode,
                     preservation_mode_source,
                     candidate_review_mode,
+                    AUTO_REFERENCE_RECORDS_CURRENT,
                 ),
             )
             self._insert_event(
@@ -1288,8 +1300,8 @@ class CorrectionJobStore:
                 "(job_id, actor_id, idempotency_key_sha256, request_sha256, state, reason_code, "
                 "candidate_index, cancel_requested, version, etag, created_at, "
                 "updated_at, deadline_at, effective_preservation_mode, "
-                "preservation_mode_source, candidate_review_mode) "
-                "VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?)",
+                "preservation_mode_source, candidate_review_mode, auto_reference_records) "
+                "VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     publication.child_job_id,
                     publication.parent_actor_id,
@@ -1303,6 +1315,7 @@ class CorrectionJobStore:
                     parent.effective_preservation_mode,
                     parent.preservation_mode_source,
                     parent.candidate_review_mode,
+                    AUTO_REFERENCE_RECORDS_CURRENT,
                 ),
             )
             connection.execute(
@@ -4579,7 +4592,8 @@ class CorrectionJobStore:
                     deadline_at TEXT NOT NULL,
                     effective_preservation_mode TEXT,
                     preservation_mode_source TEXT,
-                    candidate_review_mode TEXT
+                    candidate_review_mode TEXT,
+                    auto_reference_records TEXT
                 );
                 CREATE TABLE IF NOT EXISTS correction_multipass_vlm_budgets (
                     job_id TEXT PRIMARY KEY REFERENCES correction_jobs(job_id),
@@ -4790,6 +4804,17 @@ class CorrectionJobStore:
                 ):
                     if column not in job_columns:
                         connection.execute(f"ALTER TABLE correction_jobs ADD COLUMN {column} TEXT")
+                if "auto_reference_records" not in job_columns:
+                    # C11 round 4 (F2): every row present before this column was created by an
+                    # older binary, so it is stamped legacy here, once, in this transaction; a
+                    # row written later without the field stays NULL and its replay refuses.
+                    connection.execute(
+                        "ALTER TABLE correction_jobs ADD COLUMN auto_reference_records TEXT"
+                    )
+                    connection.execute(
+                        "UPDATE correction_jobs SET auto_reference_records = ?",
+                        (AUTO_REFERENCE_RECORDS_LEGACY,),
+                    )
                 rows = connection.execute(
                     "SELECT schema_version, store_instance_id, commit_generation "
                     "FROM correction_store_meta"
@@ -4919,7 +4944,8 @@ class CorrectionJobStore:
             """
             SELECT job_id, actor_id, request_sha256, state, reason_code, candidate_index,
                    cancel_requested, version, etag, created_at, updated_at, deadline_at,
-                   effective_preservation_mode, preservation_mode_source, candidate_review_mode
+                   effective_preservation_mode, preservation_mode_source, candidate_review_mode,
+                   auto_reference_records
             FROM correction_jobs WHERE job_id = ?
             """,
             (job_id,),
@@ -5083,6 +5109,9 @@ def _job_from_row(row: tuple[object, ...]) -> DurableCorrectionJob:
     review_mode = None if row[14] is None else str(row[14])
     if review_mode not in (None, "automatic", "always_review", "policy_selectable"):
         raise CorrectionJobIntegrityError("stored candidate review mode is invalid")
+    records = None if row[15] is None else str(row[15])
+    if records not in (None, AUTO_REFERENCE_RECORDS_LEGACY, AUTO_REFERENCE_RECORDS_CURRENT):
+        raise CorrectionJobIntegrityError("stored auto-reference record format is invalid")
     if (mode, source) != (None, None) and (
         mode not in ("semantic", "pixel_exact") or source not in ("request", "deployment_default")
     ):
@@ -5105,6 +5134,7 @@ def _job_from_row(row: tuple[object, ...]) -> DurableCorrectionJob:
         candidate_review_mode=cast(
             Literal["automatic", "always_review", "policy_selectable"] | None, review_mode
         ),
+        auto_reference_records=records,
     )
 
 
