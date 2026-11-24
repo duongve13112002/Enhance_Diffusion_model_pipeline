@@ -227,18 +227,29 @@ def render_split_request(prompt: str, span: tuple[int, int]) -> SplitRequest:
 
 
 def reply_is_bound(reply: object) -> bool:
-    """The reply's digest is the SHA-256 of its text and it names an identity."""
+    """The reply's digest is the SHA-256 of its text and it names an identity.
 
-    return (
+    Text that is not UTF-8 (a lone surrogate) is unbound, never an exception: the stage records
+    the call as ``split_reply_unbound`` (Codex delta 2, A2 class).
+    """
+
+    if not (
         isinstance(reply, SplitReply)
         and isinstance(reply.content, str)
         and isinstance(reply.sha256, str)
-        and hashlib.sha256(reply.content.encode("utf-8")).hexdigest() == reply.sha256
         and isinstance(reply.provider_id, str)
         and isinstance(reply.model_id, str)
         and bool(reply.provider_id)
         and bool(reply.model_id)
-    )
+    ):
+        return False
+    try:
+        encoded = reply.content.encode("utf-8")
+        reply.provider_id.encode("utf-8")
+        reply.model_id.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return hashlib.sha256(encoded).hexdigest() == reply.sha256
 
 
 def _clusters(text: str, start: int, end: int) -> list[tuple[int, int]]:

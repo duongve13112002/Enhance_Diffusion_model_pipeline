@@ -34,6 +34,7 @@ from tests.unit.test_c11_split_replay import (
     _refused,
     _replay,
     _sent,
+    records,
     split_run,
 )
 
@@ -271,8 +272,8 @@ def test_a_relabelled_parents_or_calls_never_replay(
     result, ledger, prompt, service, _, forged = _forgery_case(
         project_tmp, monkeypatch, case, plan_name
     )
-    _replay()(result.evidence, prompt=prompt, ledger=ledger, replies=result.replies)
-    assert _refused(forged, prompt, ledger, result.replies)
+    _replay()(result.evidence, prompt=prompt, ledger=ledger, replies=records(result))
+    assert _refused(forged, prompt, ledger, records(result))
     # Refused forgeries admit no editor binding (0 on a shape or replay refusal).
     assert _bindings(result, ledger, prompt, service, forged) == 0
 
@@ -320,7 +321,7 @@ def test_a_evidence_call_fields_are_compared_never_trusted(
         "rejudge_request_recomputed_other": {**repair, "rejudge_request_sha256": "2" * 64},
     }
     for name, row in rows.items():
-        assert _refused({**document, "mixed_span_repair": row}, prompt, ledger, result.replies), (
+        assert _refused({**document, "mixed_span_repair": row}, prompt, ledger, records(result)), (
             name
         )
     # Call numbers are the sent order: swapping two equal-byte calls passes the shape check
@@ -333,7 +334,7 @@ def test_a_evidence_call_fields_are_compared_never_trusted(
     ]
     row = {**data, "mixed_span_repair": {**data["mixed_span_repair"], "outcomes": swapped}}
     AutoReferenceEvidence.model_validate(row)
-    assert _refused(row, twice_prompt, twice_ledger, twice.replies)
+    assert _refused(row, twice_prompt, twice_ledger, records(twice))
     # Outcome order with no re-judge question: only the ledger-order compare refuses it.
     quiet, quiet_ledger, quiet_prompt, _ = split_run(
         project_tmp / "quiet",
@@ -354,7 +355,7 @@ def test_a_evidence_call_fields_are_compared_never_trusted(
         },
     }
     AutoReferenceEvidence.model_validate(reversed_row)
-    assert _refused(reversed_row, quiet_prompt, quiet_ledger, quiet.replies)
+    assert _refused(reversed_row, quiet_prompt, quiet_ledger, records(quiet))
     # A stored record without its call binding (the pre-fix record shape) binds nothing.
     from image_correction.auto_reference_artifacts import StoredReply
 
@@ -362,7 +363,7 @@ def test_a_evidence_call_fields_are_compared_never_trusted(
         StoredReply(stage=item.stage, sha256=item.sha256, content=item.content)
         for item in result.replies
     )
-    assert _refused(document, prompt, ledger, unbound)
+    assert _refused(document, prompt, ledger, (*unbound, *result.calls))
 
 
 def test_a_a_stored_record_binds_only_its_own_parent_and_its_own_request(
@@ -374,7 +375,7 @@ def test_a_a_stored_record_binds_only_its_own_parent_and_its_own_request(
 
     result, ledger, prompt, _ = _run(project_tmp, monkeypatch, "distinct")
     document = result.evidence.model_dump(mode="json")
-    assert not _refused(document, prompt, ledger, result.replies)
+    assert not _refused(document, prompt, ledger, records(result))
     first, second = _parents(ledger)
     owners = {first: second, second: first}
     # The two split records keep their reply and request digests but swap the parent they name.
@@ -384,7 +385,7 @@ def test_a_a_stored_record_binds_only_its_own_parent_and_its_own_request(
         else item
         for item in result.replies
     )
-    assert _refused(document, prompt, ledger, swapped_owner)
+    assert _refused(document, prompt, ledger, (*swapped_owner, *result.calls))
     # The re-judge record keeps its reply digest but names the digest of another request.
     other_request = tuple(
         dataclasses.replace(item, request_sha256="2" * 64)
@@ -392,7 +393,7 @@ def test_a_a_stored_record_binds_only_its_own_parent_and_its_own_request(
         else item
         for item in result.replies
     )
-    assert _refused(document, prompt, ledger, other_request)
+    assert _refused(document, prompt, ledger, (*other_request, *result.calls))
 
 
 def test_a_v1_repair_that_admitted_a_keyword_is_refused(
@@ -415,7 +416,7 @@ def test_a_v1_repair_that_admitted_a_keyword_is_refused(
     [keyword] = document["keywords"]
     base = {k: v for k, v in keyword.items() if k not in {"ledger_requirement_id", "subject"}}
     single = _v1({**document, "keywords": [{**base, "requirement_id": parent}]})
-    assert _refused(single, prompt, ledger, result.replies)
+    assert _refused(single, prompt, ledger, records(result))
 
 
 def test_a_stored_reply_record_round_trips_and_keeps_its_v1_bytes() -> None:
@@ -468,7 +469,7 @@ def test_first_judgement_verdict_is_replayed_against_its_stored_reply(
             "verdicts": [{**first, "verdict": "unknown"}, *judgement["verdicts"][1:]],
         },
     }
-    assert _refused(forged, prompt, ledger, result.replies)
+    assert _refused(forged, prompt, ledger, records(result))
 
 
 def _forgery_plans(parents: list[str]) -> list[list[tuple[str, str]]]:
@@ -514,7 +515,7 @@ def test_property_relabelled_outcomes_calls_and_called_flags_never_change_keywor
             forged = {**document, "mixed_span_repair": {**repair, "outcomes": outcomes}}
         else:
             forged = forge(document, prompt, ledger, chosen)
-        if _refused(forged, prompt, ledger, result.replies):
+        if _refused(forged, prompt, ledger, records(result)):
             return
         genuine = sorted(k["requirement_id"] for k in document["keywords"])
         assert sorted(k["requirement_id"] for k in forged["keywords"]) == genuine
@@ -550,7 +551,7 @@ def test_b_a_long_stated_attribute_builds_its_evidence_in_full(
     result, ledger, prompt, _ = _attribute_run(project_tmp, monkeypatch, [attribute])
     [keyword] = [item for item in result.evidence.keywords if item.ledger_requirement_id]
     assert keyword.stated_attributes == (attribute,) and len(keyword.query) == 1_029
-    _replay()(result.evidence, prompt=prompt, ledger=ledger, replies=result.replies)
+    _replay()(result.evidence, prompt=prompt, ledger=ledger, replies=records(result))
 
 
 @pytest.mark.parametrize(
@@ -579,7 +580,7 @@ def test_b_split_query_bounds_refuse_explicitly_never_crash_or_drop(
         # Recorded at the ENTITY sub-span's own offsets (``cat``).
         assert [(item.start, item.end) for item in outcome.unsupported_sub_spans] == [(0, 3)]
         assert len(_query(prompt)) == 4_098 and len(prompt) == 2_051
-    _replay()(result.evidence, prompt=prompt, ledger=ledger, replies=result.replies)
+    _replay()(result.evidence, prompt=prompt, ledger=ledger, replies=records(result))
     # The record is replayed too: dropping it is refused.
     document = result.evidence.model_dump(mode="json")
     if not admitted:
@@ -589,7 +590,7 @@ def test_b_split_query_bounds_refuse_explicitly_never_crash_or_drop(
             {**document, "mixed_span_repair": {**repair, "outcomes": rows}},
             prompt,
             ledger,
-            result.replies,
+            records(result),
         )
 
 

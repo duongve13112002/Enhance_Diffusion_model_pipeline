@@ -2485,8 +2485,9 @@ class ReviewedExecutionRegistry:
                 and bundle.auto_references.mixed_span_repair is not None
             ):
                 # C11 fix round (F1): a split repair and its sub-span keywords bind only when the
-                # stored prompt, ledger and stored split / re-judge replies reproduce them.
-                from image_correction.auto_reference_artifacts import stored_replies
+                # stored prompt, ledger, stored split / re-judge replies and the stored call
+                # records (the call list, Codex delta 2) reproduce them.
+                from image_correction.auto_reference_artifacts import stored_records
                 from image_correction.auto_reference_split_replay import replay_split_repair
                 from image_correction.mixed_span_repair import ledger_planner_identity
 
@@ -2494,7 +2495,7 @@ class ReviewedExecutionRegistry:
                     bundle.auto_references,
                     prompt=audit_context.original_prompt,
                     ledger=bundle.ledger,
-                    replies=stored_replies(self._store, job_id),
+                    replies=stored_records(self._store, job_id),
                     identity=ledger_planner_identity(bundle.ledger),
                 )
             result: dict[str, Any] = {

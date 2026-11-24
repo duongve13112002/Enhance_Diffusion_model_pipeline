@@ -1,38 +1,51 @@
-"""Replay of the C11 edit-path split repair from stored bytes (R-261; Codex F1, F2, delta A).
+"""Replay of the C11 edit-path split repair from stored bytes (R-261; Codex F1, F2, delta A, A2).
 
 The evidence model checks shape only: it has no prompt and no reply text. This module is the
 binding check. It is pure (no I/O) and runs the same renderers and binders the stage used.
 
-Allowlist invariant (v2): a recorded split repair stands only if the ledger, the stored prompt
-bytes and the stored call records produce it again. Replay inputs are the ledger and the stored
-records alone; every evidence field (outcome order, call numbers, called flags, request and
-reply digests, sub-spans, verdicts, keywords) is only compared with what the replay rebuilds:
+Allowlist invariant (v2): the disputed outcomes, every call (split and re-judge) with its order,
+its outcome (bound, closed code, no reply) and every verdict are rebuilt from the ledger, the
+stored prompt bytes and the stored records alone; every evidence field is only compared with
+them, and any missing, extra, duplicated or reordered record is refused:
 
-* outcomes follow the ledger order, and each parent span is its ledger requirement's span;
-* a parent's split reply is the stored call record that names that parent as its owner and the
-  digest of the request rendered for that parent (the pipeline writes both with the reply, so
-  equal bytes of two parents stay two calls and a reply never moves to another parent);
-* call numbers are the order of the sent calls, and each call's request and reply digests are
-  the rebuilt ones;
+* the pipeline writes one call record per disputed requirement (also one never called) and one
+  per re-judge (``AutoReferenceCallRecord``); the call records are the call list, so a call the
+  evidence adds or removes has no record or an unmatched one;
+* outcomes follow the ledger order, each parent span is its ledger requirement's span, and each
+  outcome has exactly one call record (its owner);
+* a sent call's number is its order among sent calls, and its request digest is re-rendered;
+  every stored split reply is the reply of exactly one call record and names the same parent
+  and request (one source of each fact per record kind, cross-checked);
+* a call's outcome is rebuilt where the stored bytes decide it (the reply's own identity
+  against the ledger's planner identity, the bind result, no keyword, the re-judge result) and
+  compared with the record where only the pipeline saw it (budget, route, cancellation,
+  timeout, provider failure), with ledger-derived limits on those (an unbound parent, a parent
+  with dependants, no ledger identity, a call after the budget ran out);
 * each recorded sub-span (admitted or unsupported) is exactly what its stored reply binds;
 * the re-judge questions are rebuilt in ledger order from those sub-spans, and the re-judge
-  reply is the stored call record of exactly that rebuilt request, so a verdict is read only by
+  reply is the stored reply of exactly that rebuilt request, so a verdict is read only by
   the wire id of the question it answered;
 * each sub-span keyword's subject is exactly ``prompt[start:end]`` (no normalization or case
   folding) and its query and stated attributes are the rebuilt ones.
 
-A v1 (base) repair has no call record, so a v1 repair that admitted a keyword cannot be bound
-and is refused (Q2); a coded-only v1 repair keeps the base shape checks. Anything else raises
-``SplitReplayError``.
+Every outcome the stage records replays as that outcome; ``SplitReplayError`` means the
+evidence or the records disagree (fail closed). A v1 (base) repair has no call record, so a v1
+repair that admitted a keyword cannot be bound and is refused (Q2); a coded-only v1 repair
+keeps the base shape checks.
 """
 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Sequence
+from collections import Counter
+from collections.abc import Callable, Iterable, Sequence
 
 from image_correction.audit_plan import RequirementKind
-from image_correction.auto_reference_artifacts import StoredReply
+from image_correction.auto_reference_artifacts import (
+    AutoReferenceCallRecord,
+    AutoReferenceRecord,
+    StoredReply,
+)
 from image_correction.auto_reference_evidence import (
     AUTO_REFERENCE_EVIDENCE_SPLIT_VERSION,
     AutoMixedSpanOutcome,
@@ -48,14 +61,25 @@ from image_correction.auto_reference_negation_judge import (
 )
 from image_correction.mixed_span_repair import (
     MAX_SPLIT_KEY_CHARACTERS,
+    SPLIT_BUDGET_EXHAUSTED,
+    SPLIT_CANCELLED,
+    SPLIT_DEPENDANTS,
     SPLIT_IDENTITY_MISMATCH,
+    SPLIT_NO_KEYWORD,
+    SPLIT_NOT_AFFIRMED,
+    SPLIT_PARENT_UNBOUND,
+    SPLIT_PROVIDER_FAILURE,
     SPLIT_REJUDGE_FAILED,
+    SPLIT_REPLY_UNBOUND,
+    SPLIT_ROUTE_UNSUPPORTED,
     SPLIT_STAGE,
+    SPLIT_TIMEOUT,
     BoundSplitItem,
     SplitQuery,
     SplitRepairError,
     SplitReply,
     bind_split_reply,
+    identity_matches,
     render_split_request,
     split_queries,
 )
@@ -64,6 +88,10 @@ from image_correction.requirement_ledger import RequirementLedger
 # Protocol-bound: the stored reply stage of the re-judge (the negation judge's stage).
 _REJUDGE_STAGE = "negation_judgement"
 _CLOSED_VERDICTS = frozenset({"affirmed", "negated"})
+# Protocol-bound closed outcomes only the pipeline observes (compared with the call record):
+# of a call never sent (besides the identity refusal), and of a sent call that kept no reply.
+_RUNTIME_NOT_SENT = frozenset({SPLIT_BUDGET_EXHAUSTED, SPLIT_ROUTE_UNSUPPORTED})
+_NO_REPLY = frozenset({SPLIT_TIMEOUT, SPLIT_PROVIDER_FAILURE, SPLIT_REPLY_UNBOUND})
 
 
 class SplitReplayError(ValueError):
@@ -95,12 +123,19 @@ def admitted_sub_spans(
     return tuple(admitted), tuple(refused)
 
 
-def _proven(replies: Iterable[StoredReply]) -> tuple[StoredReply, ...]:
-    kept = tuple(replies)
-    for item in kept:
-        if not isinstance(item, StoredReply) or _sha256(item.content) != item.sha256:
+def _partition(
+    records: Iterable[AutoReferenceRecord],
+) -> tuple[tuple[StoredReply, ...], tuple[AutoReferenceCallRecord, ...]]:
+    replies: list[StoredReply] = []
+    calls: list[AutoReferenceCallRecord] = []
+    for item in records:
+        if isinstance(item, AutoReferenceCallRecord):
+            calls.append(item)
+        elif isinstance(item, StoredReply) and _sha256(item.content) == item.sha256:
+            replies.append(item)
+        else:
             raise SplitReplayError("a stored reply does not prove its digest")
-    return kept
+    return tuple(replies), tuple(calls)
 
 
 def replay_split_repair(
@@ -108,48 +143,91 @@ def replay_split_repair(
     *,
     prompt: str,
     ledger: RequirementLedger,
-    replies: Iterable[StoredReply],
+    replies: Iterable[AutoReferenceRecord],
     identity: tuple[str, str] | None,
 ) -> None:
-    """Refuse a split repair (and its sub-span keywords) the stored bytes do not reproduce.
+    """Refuse a split repair (and its sub-span keywords) the stored records do not reproduce.
 
+    ``replies`` is every stored record of the job: the replies and the call records.
     ``identity`` is the ledger's planner identity (``ledger_planner_identity``), the only
     identity the stage lets split a requirement.
     """
 
     repair = evidence.mixed_span_repair
+    stored, calls = _partition(replies)
     if repair is None:
+        if calls:
+            raise SplitReplayError("a stored call record needs its recorded split repair")
         return
     if _sha256(prompt) != ledger.original_prompt_sha256 or evidence.ledger_sha256 != ledger.sha256:
         raise SplitReplayError("a split repair replays against its own prompt and ledger")
-    stored = _proven(replies)
     if evidence.schema_version != AUTO_REFERENCE_EVIDENCE_SPLIT_VERSION:
+        if calls:
+            raise SplitReplayError("a v1 split repair has no call record")
         _replay_v1(evidence, prompt=prompt, ledger=ledger, stored=stored, identity=identity)
         return
+    if any(item.ledger_sha256 != ledger.sha256 for item in calls):
+        raise SplitReplayError("a call record belongs to the evidence's ledger")
     position = {item.id: index for index, item in enumerate(ledger.requirements)}
     ranks = [position.get(item.requirement_id, -1) for item in repair.outcomes]
     if ranks != sorted(set(ranks)) or -1 in ranks:
         raise SplitReplayError("disputed requirements follow the ledger order")
+    split_records = [item for item in calls if item.kind == "split"]
+    owners = [item.owner for item in split_records]
+    if len(set(owners)) != len(owners) or set(owners) != {
+        item.requirement_id for item in repair.outcomes
+    }:
+        raise SplitReplayError("every disputed requirement has exactly one call record")
+    _match_replies(
+        stored,
+        SPLIT_STAGE,
+        [
+            (item.owner, item.request_sha256, item.reply_sha256)
+            for item in split_records
+            if item.reply_sha256 is not None
+        ],
+        lambda item: (item.owner, item.request_sha256, item.sha256),
+        call_bound_only=False,
+    )
+    by_owner = {item.owner: item for item in split_records}
     queries_of: dict[str, tuple[SplitQuery, ...]] = {}
     pending: list[tuple[AutoMixedSpanOutcome, int, SplitQuery]] = []
     sent = 0
+    exhausted = False
     for outcome in repair.outcomes:
-        queries, refused, request = _rebuild_outcome(
-            outcome, prompt=prompt, ledger=ledger, stored=stored, identity=identity
+        record = by_owner[outcome.requirement_id]
+        if exhausted and record.code != SPLIT_BUDGET_EXHAUSTED:
+            raise SplitReplayError("no split call follows an exhausted split budget")
+        code, queries, refused = _rebuild_outcome(
+            outcome,
+            record,
+            prompt=prompt,
+            ledger=ledger,
+            stored=stored,
+            identity=identity,
+            sent=sent,
         )
-        if outcome.split_call is not None:
-            # Calls are numbered in the order they were sent (ledger order); a call's request
-            # and reply digests are the rebuilt ones (``None``: the call kept no reply).
+        exhausted = code == SPLIT_BUDGET_EXHAUSTED
+        if record.call is not None:
+            # Calls are numbered in the order they were sent (ledger order); the evidence's
+            # call number and digests are compared with the call record.
             if (
                 outcome.split_call != sent
-                or request is None
-                or repair.split_request_sha256s[sent] != request
-                or repair.split_reply_sha256s[sent] != outcome.split_reply_sha256
+                or len(repair.split_request_sha256s) <= sent
+                or len(repair.split_reply_sha256s) <= sent
+                or repair.split_request_sha256s[sent] != record.request_sha256
+                or repair.split_reply_sha256s[sent] != record.reply_sha256
             ):
                 raise SplitReplayError("a split call is the rebuilt call of its parent")
             sent += 1
-        elif outcome.split_reply_sha256 is not None:
-            raise SplitReplayError("a split reply belongs to a sent call")
+        elif outcome.split_call is not None:
+            raise SplitReplayError("a split call is a sent call of its call record")
+        if outcome.split_reply_sha256 != record.reply_sha256:
+            raise SplitReplayError("a split outcome names its call record's reply")
+        if record.code != code:
+            raise SplitReplayError("a call record's outcome is the rebuilt outcome")
+        if code is not None and outcome.code != code:
+            raise SplitReplayError("a coded outcome is its call record's outcome")
         recorded = tuple((item.start, item.end) for item in outcome.sub_spans)
         if recorded != tuple((query.start, query.end) for query in queries):
             raise SplitReplayError("recorded sub-spans are the stored split reply's sub-spans")
@@ -157,9 +235,20 @@ def replay_split_repair(
             raise SplitReplayError("unsupported sub-spans are the stored split reply's")
         queries_of[outcome.requirement_id] = queries
         pending.extend((outcome, number, query) for number, query in enumerate(queries, 1))
-    if sent != repair.split_calls:
+    if (
+        sent != repair.split_calls
+        or len(repair.split_request_sha256s) != sent
+        or len(repair.split_reply_sha256s) != sent
+    ):
         raise SplitReplayError("every split call is a rebuilt call")
-    _replay_rejudge(pending, evidence=evidence, prompt=prompt, ledger=ledger, stored=stored)
+    _replay_rejudge(
+        pending,
+        [item for item in calls if item.kind == "rejudge"],
+        evidence=evidence,
+        prompt=prompt,
+        ledger=ledger,
+        stored=stored,
+    )
     for keyword in evidence.keywords:
         if keyword.ledger_requirement_id is None:
             continue
@@ -176,6 +265,26 @@ def replay_split_repair(
             raise SplitReplayError("a sub-span keyword is its own prompt slice and query")
 
 
+def _match_replies(
+    stored: tuple[StoredReply, ...],
+    stage: str,
+    expected: list[tuple[str | None, ...]],
+    key: Callable[[StoredReply], tuple[str | None, ...]],
+    *,
+    call_bound_only: bool,
+) -> None:
+    """Every stored reply of ``stage`` (``call_bound_only``: every one that names its request)
+    is the reply of exactly one call record, and every recorded reply is stored."""
+
+    found = Counter(
+        key(item)
+        for item in stored
+        if item.stage == stage and (item.request_sha256 is not None or not call_bound_only)
+    )
+    if found != Counter(expected):
+        raise SplitReplayError("every stored call reply is the reply of its call record")
+
+
 def _parent_span(
     outcome: AutoMixedSpanOutcome, ledger: RequirementLedger
 ) -> tuple[int, int] | None:
@@ -188,79 +297,135 @@ def _parent_span(
     return None if start is None or end is None else (start, end)
 
 
+def _renders(prompt: str, span: tuple[int, int]) -> bool:
+    try:
+        render_split_request(prompt, span)
+    except SplitRepairError:
+        return False
+    return True
+
+
+def _not_sent_code(
+    code: str | None,
+    *,
+    span: tuple[int, int] | None,
+    dependants: bool,
+    identity: tuple[str, str] | None,
+    prompt: str,
+) -> str:
+    """The recorded reason a call was never sent, within what the ledger allows (stage order:
+    budget, route, identity, unbound parent, dependants, cancellation, unrenderable span)."""
+
+    if code is None:
+        raise SplitReplayError("a call never sent records its reason")
+    if code in _RUNTIME_NOT_SENT or code == SPLIT_IDENTITY_MISMATCH:
+        return code
+    if identity is None:
+        raise SplitReplayError("a parent without the ledger's planner identity is never split")
+    if span is None:
+        if code != SPLIT_PARENT_UNBOUND:
+            raise SplitReplayError("an unbound parent span is recorded unbound")
+        return code
+    if dependants:
+        if code != SPLIT_DEPENDANTS:
+            raise SplitReplayError("a parent with dependants is recorded so")
+        return code
+    if code == SPLIT_CANCELLED:
+        return code
+    if code == SPLIT_PARENT_UNBOUND and not _renders(prompt, span):
+        return code
+    raise SplitReplayError("a call never sent records its reason")
+
+
 def _rebuild_outcome(
     outcome: AutoMixedSpanOutcome,
+    record: AutoReferenceCallRecord,
     *,
     prompt: str,
     ledger: RequirementLedger,
     stored: tuple[StoredReply, ...],
     identity: tuple[str, str] | None,
-) -> tuple[tuple[SplitQuery, ...], tuple[tuple[int, int], ...], str | None]:
-    """The admitted and refused sub-spans of one parent's stored call, and its request digest."""
+    sent: int,
+) -> tuple[str | None, tuple[SplitQuery, ...], tuple[tuple[int, int], ...]]:
+    """One parent's call outcome, its admitted and its refused sub-spans, from its record."""
 
     span = _parent_span(outcome, ledger)
-    if span is None:
-        if outcome.split_call is not None or outcome.split_reply_sha256 is not None:
-            raise SplitReplayError("a split call needs its bound parent span")
-        return (), (), None
+    dependants = any(outcome.requirement_id in other.depends_on for other in ledger.requirements)
+    if record.request_sha256 is None:
+        code = _not_sent_code(
+            record.code, span=span, dependants=dependants, identity=identity, prompt=prompt
+        )
+        return code, (), ()
+    if record.call != sent:
+        raise SplitReplayError("split calls are numbered in the order they were sent")
+    if identity is None or span is None or dependants:
+        raise SplitReplayError("a split call is sent only for a bound parent")
     try:
         request = render_split_request(prompt, span)
     except SplitRepairError:
-        if outcome.split_call is not None or outcome.split_reply_sha256 is not None:
-            raise SplitReplayError("a recorded split request does not render") from None
-        return (), (), None
-    digest = _sha256(request.user_text)
-    if outcome.split_reply_sha256 is None:
-        return (), (), digest
-    # The call record of THIS parent: written by the pipeline with the reply, naming the parent
-    # it split and the digest of the request it sent. Equal reply bytes of another parent are
-    # another record (another owner), so a reply never moves between parents.
-    record = next(
+        raise SplitReplayError("a recorded split request does not render") from None
+    if _sha256(request.user_text) != record.request_sha256:
+        raise SplitReplayError("a split call record names the request rendered for its parent")
+    if record.reply_sha256 is None:
+        if record.code not in _NO_REPLY:
+            raise SplitReplayError("a split call with no reply records why")
+        return record.code, (), ()
+    content = next(
         (
-            item
+            item.content
             for item in stored
             if item.stage == SPLIT_STAGE
-            and item.owner == outcome.requirement_id
-            and item.sha256 == outcome.split_reply_sha256
-            and item.request_sha256 == digest
+            and item.owner == record.owner
+            and item.request_sha256 == record.request_sha256
+            and item.sha256 == record.reply_sha256
         ),
         None,
     )
-    if record is None:
+    if content is None or record.provider_id is None or record.model_id is None:
         raise SplitReplayError("a split reply is the stored call record of its own parent")
-    # A split call is made only by the ledger's own planner identity (the stage refuses any
-    # other); the stored record keeps the text, so the replay binds it under that identity.
-    if identity is None:
-        raise SplitReplayError("a split call needs the ledger's planner identity")
+    # A2: the identity the reply itself named, never the expected one.
+    reply = SplitReply(content, record.reply_sha256, record.provider_id, record.model_id)
+    if not identity_matches(identity, reply):
+        return SPLIT_IDENTITY_MISMATCH, (), ()
     try:
         items = bind_split_reply(
-            SplitReply(record.content, record.sha256, *identity),
-            prompt=prompt,
-            span=span,
-            request_sha256=request.request_sha256,
+            reply, prompt=prompt, span=span, request_sha256=request.request_sha256
         )
-    except SplitRepairError:
-        return (), (), digest
+    except SplitRepairError as error:
+        return error.code, (), ()
     queries, refused = admitted_sub_spans(items, prompt, outcome.requirement_id)
-    return queries, refused, digest
+    return (None if queries else SPLIT_NO_KEYWORD), queries, refused
 
 
 def _replay_rejudge(
     pending: list[tuple[AutoMixedSpanOutcome, int, SplitQuery]],
+    records: list[AutoReferenceCallRecord],
     *,
     evidence: AutoReferenceEvidence,
     prompt: str,
     ledger: RequirementLedger,
     stored: tuple[StoredReply, ...],
 ) -> None:
-    """Every recorded verdict is the stored re-judge record's verdict for its rebuilt question."""
+    """The re-judge call is its call record; every verdict and re-judged outcome is rebuilt."""
 
     repair = evidence.mixed_span_repair
     assert repair is not None
+    if len(records) > 1:
+        raise SplitReplayError("one re-judge call keeps one call record")
     if not pending:
-        if repair.rejudge_calls or repair.rejudge_request_sha256 is not None:
+        if records or repair.rejudge_calls or repair.rejudge_request_sha256 is not None:
             raise SplitReplayError("a re-judge call needs a rebuilt question")
+        _match_replies(
+            stored,
+            _REJUDGE_STAGE,
+            [],
+            lambda item: (item.request_sha256, item.sha256),
+            call_bound_only=True,
+        )
         return
+    if not records:
+        raise SplitReplayError("a re-judge call has its call record")
+    [record] = records
     questions = tuple(
         NegationQuestion(
             requirement_id=split_key(outcome.requirement_id, number),
@@ -270,37 +435,61 @@ def _replay_rejudge(
         for outcome, number, query in pending
     )
     request = _sha256(negation_request_text(questions, request_text=prompt, ledger=ledger))
-    if repair.rejudge_request_sha256 not in {None, request}:
+    if record.request_sha256 not in {None, request}:
         raise SplitReplayError("the re-judge request is the rebuilt request")
-    if len(repair.rejudge_reply_sha256s) > 1:
-        raise SplitReplayError("one re-judge call keeps at most one reply")
-    answers: dict[str, str] | None = None
+    kept = () if record.reply_sha256 is None else (record.reply_sha256,)
+    if (
+        repair.rejudge_calls != 1
+        or repair.rejudge_request_sha256 != record.request_sha256
+        or tuple(repair.rejudge_reply_sha256s) != kept
+    ):
+        raise SplitReplayError("the re-judge call is its call record")
+    _match_replies(
+        stored,
+        _REJUDGE_STAGE,
+        [(record.request_sha256, item) for item in kept],
+        lambda item: (item.request_sha256, item.sha256),
+        call_bound_only=True,
+    )
     wire_ids = negation_wire_ids(questions)
-    if repair.rejudge_reply_sha256s:
-        # Only the stored call record of exactly the rebuilt request binds a verdict: a reply
-        # to another question list (another order, parent set or call) is never read.
-        record = next(
+    answers: dict[str, str] | None = None
+    if record.code is None:
+        content = next(
             (
-                item
+                item.content
                 for item in stored
                 if item.stage == _REJUDGE_STAGE
-                and item.sha256 == repair.rejudge_reply_sha256s[0]
-                and item.request_sha256 == request
+                and item.request_sha256 == record.request_sha256
+                and item.sha256 == record.reply_sha256
             ),
             None,
         )
-        if record is None:
-            raise SplitReplayError("the re-judge reply is the stored reply to the rebuilt request")
-        answers = parse_negation_verdicts(record.content, wire_ids, _sha256(prompt))
+        answers = (
+            None if content is None else parse_negation_verdicts(content, wire_ids, _sha256(prompt))
+        )
+        if answers is None:
+            raise SplitReplayError("an answered re-judge call keeps its parsable reply")
+    elif record.code != SPLIT_REJUDGE_FAILED:
+        raise SplitReplayError("a re-judge call record is answered or failed")
+    affirmed: dict[str, bool] = {}
     for (outcome, number, _), wire_id in zip(pending, wire_ids, strict=True):
         said = None if answers is None else answers.get(wire_id)
         expected = said if said in _CLOSED_VERDICTS else "unknown"
-        recorded = outcome.sub_spans[number - 1].verdict
-        # A failed call that still kept a parsable reply is recorded ``unknown`` (fail closed).
-        if recorded != expected and not (
-            recorded == "unknown" and outcome.code == SPLIT_REJUDGE_FAILED
-        ):
+        if outcome.sub_spans[number - 1].verdict != expected:
             raise SplitReplayError("a recorded verdict is the stored re-judge reply's verdict")
+        affirmed[outcome.requirement_id] = (
+            affirmed.get(outcome.requirement_id, False) or expected == "affirmed"
+        )
+    for outcome in {item.requirement_id: item for item, _, _ in pending}.values():
+        code = (
+            SPLIT_REJUDGE_FAILED
+            if answers is None
+            else None
+            if affirmed[outcome.requirement_id]
+            else SPLIT_NOT_AFFIRMED
+        )
+        if outcome.code != code:
+            raise SplitReplayError("a re-judged outcome is its re-judge result")
 
 
 def _replay_v1(

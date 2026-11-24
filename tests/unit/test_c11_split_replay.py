@@ -70,15 +70,30 @@ CAT_DOG_SPLIT = [("cat", "entity", "affirmative", -1), ("dog", "entity", "affirm
 
 
 class _CallSplitter(_SyncSplitter):
-    """Labelled double: split call ``k`` returns ``replies[k]`` (one reply per sent call)."""
+    """Labelled double: split call ``k`` returns ``replies[k]`` (one reply per sent call); an
+    exception instance there is raised instead (timeout, provider failure)."""
 
-    def __init__(self, replies: list[Any]) -> None:
+    def __init__(self, replies: list[Any], identity: tuple[str, str] = IDENTITY) -> None:
         super().__init__(None)
         self.replies = replies
+        self._identity = identity
+
+    @property
+    def identity(self) -> tuple[str, str]:
+        return self._identity
 
     def split(self, request: Any, *, owner_run_id: str, timeout_seconds: float) -> Any:
         self.calls += 1
-        return self.replies[self.calls - 1]
+        reply = self.replies[self.calls - 1]
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+
+def records(result: Any) -> tuple[Any, ...]:
+    """Every record the stage stores for the replay: the replies and the call records."""
+
+    return (*result.replies, *getattr(result, "calls", ()))
 
 
 def _replay() -> Any:
@@ -100,6 +115,10 @@ def split_run(
     splits: list[list[tuple[str, str, str, int]]] | None = None,
     rejudge_key: Callable[[int, int, str], str] | None = None,
     repair_max_calls: int | None = None,
+    raw_splits: list[Any] | None = None,
+    splitter_identity: tuple[str, str] = IDENTITY,
+    no_splitter: bool = False,
+    cancelled: Callable[[], bool] | None = None,
 ) -> tuple[Any, Any, str, Service]:
     """Run the real stage; one disputed affirmative ENTITY per line (one prompt segment each).
 
@@ -108,6 +127,8 @@ def split_run(
     re-judged per sub-span by ``rejudge`` (by object text) or ``rejudge_key`` (by split key and
     object text). The service double answers ``answered`` ((split number, query)) for every
     parent. ``repair_max_calls`` is the split budget (default: one call per line).
+    ``raw_splits`` gives call ``k`` a raw reply or an exception to raise; ``splitter_identity``
+    is the identity the splitter names; ``no_splitter`` runs with no splitter (route refused).
     """
 
     root.mkdir(parents=True, exist_ok=True)
@@ -211,9 +232,16 @@ def split_run(
         max_source_bytes=1_000_000,
         clock=lambda: NOW,
         span_splitter=(
-            _SyncSplitter(_reply(prompt, items))
-            if splits is None
-            else _CallSplitter([_reply(prompt, call) for call in splits])
+            None
+            if no_splitter
+            else _CallSplitter(raw_splits, splitter_identity)
+            if raw_splits is not None
+            else _SyncSplitter(_reply(prompt, items))
+            if splits is None and splitter_identity == IDENTITY
+            else _CallSplitter(
+                [_reply(prompt, call) for call in (splits or [items] * len(lines))],
+                splitter_identity,
+            )
         ),
         model_text_reader=clear_reader(),  # type: ignore[no-untyped-call]
     )
@@ -231,6 +259,7 @@ def split_run(
             plan=AuditPlan.validate_payload(payload, context=context),
             context=context,
             model_writer=FIXTURE_WRITER,
+            **({} if cancelled is None else {"cancelled": cancelled}),
         )
     return result, ledger, prompt, service
 
@@ -283,7 +312,7 @@ def test_f1_a_same_length_negated_subject_or_moved_offsets_never_replay(
 ) -> None:
     result, ledger, prompt, _ = _c11(project_tmp, monkeypatch)
     document = result.evidence.model_dump(mode="json")
-    replies = result.replies
+    replies = records(result)
     _replay()(result.evidence, prompt=prompt, ledger=ledger, replies=replies)
     negated = prompt.index("nón lá")
     parent = ledger.requirements[0].id
@@ -310,7 +339,8 @@ def test_f1_a_same_length_negated_subject_or_moved_offsets_never_replay(
     assert refused == dict.fromkeys(rows, True)
     # The stored bytes are required: without the split reply or the re-judge reply nothing binds.
     for stage in ("requirement_split_span", "negation_judgement"):
-        kept = tuple(item for item in replies if item.stage != stage)
+        # The call records stay: only the reply bytes are missing.
+        kept = tuple(item for item in replies if getattr(item, "stage", None) != stage)
         assert _refused(document, prompt, ledger, kept), stage
 
 
@@ -335,7 +365,7 @@ def test_f1_a_forged_affirmed_verdict_never_replays(
         {**kept, "keyword_id": "K2"},
     ]
     forged = _sub_span({**document, "keywords": keywords}, 0, verdict="affirmed")
-    assert _refused(forged, prompt, ledger, result.replies)
+    assert _refused(forged, prompt, ledger, records(result))
 
 
 def _admitted_bindings(
@@ -345,7 +375,7 @@ def _admitted_bindings(
 
     evidence = AutoReferenceEvidence.model_validate(document)
     try:
-        _replay()(evidence, prompt=prompt, ledger=ledger, replies=result.replies)
+        _replay()(evidence, prompt=prompt, ledger=ledger, replies=records(result))
     except ValueError:
         return 0
     forged = dataclasses.replace(result, evidence=evidence)
@@ -379,7 +409,7 @@ def test_f2_two_parents_with_equal_text_each_bind_their_own_call(
     assert [item.split_call for item in repair.outcomes] == [0, 1]
     assert repair.split_reply_sha256s[0] == repair.split_reply_sha256s[1]
     assert repair.split_request_sha256s[0] == repair.split_request_sha256s[1]
-    _replay()(evidence, prompt=prompt, ledger=ledger, replies=result.replies)
+    _replay()(evidence, prompt=prompt, ledger=ledger, replies=records(result))
     document = evidence.model_dump(mode="json")
     assert _admitted_bindings(result, ledger, prompt, service, document) == 4
     # Siblings: one call named by both parents, or a call named by none, is refused.
@@ -412,7 +442,7 @@ def test_f2_cat_dog_twice_admits_all_four(
         answered=((1, "cat"), (2, "dog")),
     )
     assert [subject for _, subject in _sent(result.evidence)] == ["cat", "dog", "cat", "dog"]
-    _replay()(result.evidence, prompt=prompt, ledger=ledger, replies=result.replies)
+    _replay()(result.evidence, prompt=prompt, ledger=ledger, replies=records(result))
 
 
 def _v1(document: dict[str, Any]) -> dict[str, Any]:
@@ -452,8 +482,12 @@ def test_f3_base_v1_evidence_still_validates_and_a_repaired_one_never_replays(
     evidence = AutoReferenceEvidence.model_validate(single)
     # Q2 (fix round 2): the base shape still validates, but no v1 record binds its re-judge to
     # its questions, so the replay refuses the admitted keyword (old evidence never reauthorized).
+    # A v1 job stored no call record (old records still read: only the replies).
     with pytest.raises(ValueError, match="v1 split repair cannot bind"):
         _replay()(evidence, prompt=prompt, ledger=ledger, replies=result.replies)
+    # A v1 evidence next to call records is a downgrade of v2 evidence: refused.
+    with pytest.raises(ValueError, match="v1 split repair has no call record"):
+        _replay()(evidence, prompt=prompt, ledger=ledger, replies=records(result))
     # Base v1 (b): several affirmed sub-spans stay excluded under ``split_several_affirmed``.
     both, _, _, _ = _c11(project_tmp / "both", monkeypatch)
     several = both.evidence.model_dump(mode="json")
@@ -545,7 +579,7 @@ def test_f4_a_long_sub_span_subject_builds_its_evidence(
     [keyword] = result.evidence.keywords
     assert keyword.subject == subject and len(subject) > 1_024
     assert keyword.decision != "reference_edit"  # the editor's own subject limit still applies
-    _replay()(result.evidence, prompt=prompt, ledger=ledger, replies=result.replies)
+    _replay()(result.evidence, prompt=prompt, ledger=ledger, replies=records(result))
     from image_correction.auto_reference_evidence import MAX_SUB_SPAN_SUBJECT_CHARACTERS
 
     prompt_bound = CorrectionRequest.model_fields["original_prompt"].metadata[-1].max_length
@@ -725,7 +759,7 @@ def test_property_every_stored_split_keyword_replays_and_every_mutation_is_refus
     ]
     for result, ledger, prompt, _ in runs:
         assert len([item for item in result.evidence.keywords if item.subject]) == 2
-        _replay()(result.evidence, prompt=prompt, ledger=ledger, replies=result.replies)
+        _replay()(result.evidence, prompt=prompt, ledger=ledger, replies=records(result))
 
     @settings(max_examples=60)
     @given(
@@ -740,6 +774,6 @@ def test_property_every_stored_split_keyword_replays_and_every_mutation_is_refus
         mutated = _mutate(document, prompt, name, index, shift)
         if mutated == document:
             return  # not an effective mutation (e.g. the same slice drawn again)
-        assert _refused(mutated, prompt, ledger, result.replies), name
+        assert _refused(mutated, prompt, ledger, records(result)), name
 
     check()

@@ -153,6 +153,131 @@ class StoredReply:
         return _canonical(record)
 
 
+# Protocol-bound: the call record (Codex delta 2). One per disputed requirement of a split repair
+# (also one never called) and one per re-judge, written by the pipeline with the replies. It
+# names what happened to the call, so the replay rebuilds which calls exist, their order and
+# their outcome from these records, never from the evidence.
+AUTO_REFERENCE_CALL_VERSION = "auto-reference-call-v1"
+CallKind = Literal["split", "rejudge"]
+_CALL_KINDS = frozenset({"split", "rejudge"})
+_CALL_KEYS = frozenset(
+    {
+        "schema_version",
+        "kind",
+        "ledger_sha256",
+        "owner",
+        "call",
+        "request_sha256",
+        "reply_sha256",
+        "provider_id",
+        "model_id",
+        "code",
+    }
+)
+# Protocol-bound grammar of a closed outcome code (the replay checks the closed set itself).
+_CODE = re.compile(r"^split_[a-z_]{1,64}\Z")
+
+
+def _digest_or_none(value: object) -> bool:
+    return value is None or (isinstance(value, str) and _SHA256.fullmatch(value) is not None)
+
+
+def _text_or_none(value: object) -> bool:
+    if value is None:
+        return True
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+@dataclass(frozen=True, slots=True)
+class AutoReferenceCallRecord:
+    """What happened to one call: sent or not, its request and reply digests, who answered.
+
+    ``call`` is the call's number among the sent calls of its kind (``None``: nothing was
+    sent); ``reply_sha256`` names the stored reply (``None``: no reply was kept);
+    ``provider_id`` and ``model_id`` are the identity the reply named (split calls);
+    ``code`` is the closed ``split_*`` outcome of the call (``None``: bound / answered).
+    """
+
+    kind: CallKind
+    ledger_sha256: str
+    owner: str | None
+    call: int | None
+    request_sha256: str | None
+    reply_sha256: str | None
+    provider_id: str | None
+    model_id: str | None
+    code: str | None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, str) or self.kind not in _CALL_KINDS:
+            raise StoredReplyError("call record kind is invalid")
+        if not isinstance(self.ledger_sha256, str) or _SHA256.fullmatch(self.ledger_sha256) is None:
+            raise StoredReplyError("call record ledger digest is invalid")
+        if not _digest_or_none(self.request_sha256) or not _digest_or_none(self.reply_sha256):
+            raise StoredReplyError("call record digest is invalid")
+        if self.call is not None and (
+            type(self.call) is not int or self.call < 0 or self.call > _MAX_CALL_NUMBER
+        ):
+            raise StoredReplyError("call record number is invalid")
+        if (self.call is None) != (self.request_sha256 is None):
+            raise StoredReplyError("a call record numbers exactly a sent call")
+        if self.reply_sha256 is not None and self.request_sha256 is None:
+            raise StoredReplyError("a call record reply answers a sent request")
+        if self.code is not None and (
+            not isinstance(self.code, str) or _CODE.fullmatch(self.code) is None
+        ):
+            raise StoredReplyError("call record code is invalid")
+        if not _text_or_none(self.provider_id) or not _text_or_none(self.model_id):
+            raise StoredReplyError("call record identity is invalid")
+        if self.kind == "split":
+            if not isinstance(self.owner, str) or _OWNER.fullmatch(self.owner) is None:
+                raise StoredReplyError("a split call record names its requirement")
+            named = (self.provider_id is not None, self.model_id is not None)
+            if named != (self.reply_sha256 is not None,) * 2:
+                raise StoredReplyError("a split call record names the identity of its reply")
+        else:
+            if self.owner is not None or self.provider_id is not None:
+                raise StoredReplyError("a re-judge call record names no requirement or provider")
+            if self.model_id is not None and self.reply_sha256 is None:
+                raise StoredReplyError("a re-judge call record names a model only with a reply")
+
+    def __repr__(self) -> str:
+        return (
+            f"AutoReferenceCallRecord(kind={self.kind!r}, owner={self.owner!r}, "
+            f"call={self.call!r}, code={self.code!r})"
+        )
+
+    def encode(self) -> bytes:
+        """Canonical record bytes (every key present; ``null`` where absent)."""
+
+        return _canonical(
+            {
+                "schema_version": AUTO_REFERENCE_CALL_VERSION,
+                "kind": self.kind,
+                "ledger_sha256": self.ledger_sha256,
+                "owner": self.owner,
+                "call": self.call,
+                "request_sha256": self.request_sha256,
+                "reply_sha256": self.reply_sha256,
+                "provider_id": self.provider_id,
+                "model_id": self.model_id,
+                "code": self.code,
+            }
+        )
+
+
+# Protocol-bound: a call number fits the evidence's own call counts (far below this bound).
+_MAX_CALL_NUMBER = 1_000_000
+
+AutoReferenceRecord = StoredReply | AutoReferenceCallRecord
+
+
 def _canonical(value: Mapping[str, Any]) -> bytes:
     return json.dumps(
         value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
@@ -160,7 +285,17 @@ def _canonical(value: Mapping[str, Any]) -> bytes:
 
 
 def decode_reply(data: bytes) -> StoredReply:
-    """Strictly decode one stored record; anything but its canonical form is refused."""
+    """Strictly decode one stored reply; anything but its canonical form is refused."""
+
+    record = decode_record(data)
+    if not isinstance(record, StoredReply):
+        raise StoredReplyError("stored reply version is unsupported")
+    return record
+
+
+def decode_record(data: bytes) -> AutoReferenceRecord:
+    """Strictly decode one stored reply or call record; anything but its canonical form is
+    refused."""
 
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result: dict[str, Any] = {}
@@ -187,6 +322,23 @@ def decode_reply(data: bytes) -> StoredReply:
     if not isinstance(payload, dict):
         raise StoredReplyError("stored reply fields are invalid")
     version = payload.get("schema_version")
+    if version == AUTO_REFERENCE_CALL_VERSION:
+        if set(payload) != _CALL_KEYS:
+            raise StoredReplyError("call record fields are invalid")
+        call = AutoReferenceCallRecord(
+            kind=payload["kind"],
+            ledger_sha256=payload["ledger_sha256"],
+            owner=payload["owner"],
+            call=payload["call"],
+            request_sha256=payload["request_sha256"],
+            reply_sha256=payload["reply_sha256"],
+            provider_id=payload["provider_id"],
+            model_id=payload["model_id"],
+            code=payload["code"],
+        )
+        if call.encode() != data:
+            raise StoredReplyError("call record is not canonical")
+        return call
     if version == AUTO_REFERENCE_REPLY_VERSION:
         keys = _REPLY_KEYS
     elif version == AUTO_REFERENCE_CALL_REPLY_VERSION:
@@ -209,11 +361,14 @@ def decode_reply(data: bytes) -> StoredReply:
     return reply
 
 
-def store_replies(store: CorrectionJobStore, job_id: str, replies: Iterable[StoredReply]) -> None:
-    """Store each reply as a content-addressed job artifact; a failure propagates."""
+def store_replies(
+    store: CorrectionJobStore, job_id: str, replies: Iterable[AutoReferenceRecord]
+) -> None:
+    """Store each reply or call record as a content-addressed job artifact; a failure
+    propagates."""
 
     for reply in replies:
-        if not isinstance(reply, StoredReply):
+        if not isinstance(reply, StoredReply | AutoReferenceCallRecord):
             raise TypeError("only stored reply records are persisted")
         store.add_artifact(
             job_id,
@@ -223,17 +378,23 @@ def store_replies(store: CorrectionJobStore, job_id: str, replies: Iterable[Stor
         )
 
 
-def stored_replies(store: CorrectionJobStore, job_id: str) -> tuple[StoredReply, ...]:
-    """Read and strictly decode every stored reply of one job."""
+def stored_records(store: CorrectionJobStore, job_id: str) -> tuple[AutoReferenceRecord, ...]:
+    """Read and strictly decode every stored reply and call record of one job."""
 
-    replies: list[StoredReply] = []
+    records: list[AutoReferenceRecord] = []
     for record in store.artifacts_for_job(job_id):
         if record.kind is not CorrectionArtifactKind.AUTO_REFERENCE_REPLY:
             continue
         if record.media_type != AUTO_REFERENCE_REPLY_MEDIA_TYPE or record.job_id != job_id:
             raise StoredReplyError("stored reply metadata changed")
-        replies.append(decode_reply(store.read_artifact(record.artifact_id)))
-    return tuple(replies)
+        records.append(decode_record(store.read_artifact(record.artifact_id)))
+    return tuple(records)
+
+
+def stored_replies(store: CorrectionJobStore, job_id: str) -> tuple[StoredReply, ...]:
+    """Read and strictly decode every stored reply of one job (call records are skipped)."""
+
+    return tuple(item for item in stored_records(store, job_id) if isinstance(item, StoredReply))
 
 
 def verify_stored_replies(
@@ -412,18 +573,24 @@ def _purge_targets(
 
 __all__ = [
     "AUTO_REFERENCE_CALL_REPLY_VERSION",
+    "AUTO_REFERENCE_CALL_VERSION",
     "AUTO_REFERENCE_REPLY_MEDIA_TYPE",
     "AUTO_REFERENCE_REPLY_VERSION",
+    "AutoReferenceCallRecord",
     "AutoReferencePurgeError",
+    "AutoReferenceRecord",
+    "CallKind",
     "ReplyStage",
     "RevokedReferences",
     "StoredReply",
     "StoredReplyError",
+    "decode_record",
     "decode_reply",
     "purge_and_report",
     "purge_revoked_references",
     "store_replies",
     "stored_bundle",
+    "stored_records",
     "stored_replies",
     "sweep_auto_reference_retention",
     "verify_stored_replies",

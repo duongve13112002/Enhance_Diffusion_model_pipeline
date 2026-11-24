@@ -51,7 +51,7 @@ from image_correction.audit_receipt import (
     AuditExecutionReceiptV2,
 )
 from image_correction.audit_service import QwenAuditExecutionReceipt
-from image_correction.auto_reference_artifacts import StoredReply
+from image_correction.auto_reference_artifacts import AutoReferenceCallRecord, StoredReply
 from image_correction.auto_reference_audit import (
     JudgeCallable,
     run_reference_audit,
@@ -205,6 +205,8 @@ class AutoReferenceStageResult:
     # blob_id -> (media type, bytes); persisted as content-addressed job artifacts.
     blobs: Mapping[str, tuple[str, bytes]] = field(default_factory=lambda: MappingProxyType({}))
     replies: tuple[StoredReply, ...] = ()
+    # Codex delta 2: the split repair's call records, stored with the replies.
+    calls: tuple[AutoReferenceCallRecord, ...] = ()
     placement_proposal: PendingPlacementEvidence | None = None
     placement_receipt: QwenAuditExecutionReceipt | AuditExecutionReceiptV2 | None = None
     placement_prompt_sha256: str | None = None
@@ -476,6 +478,7 @@ class AutoReferenceStage:
         split_reply_of: dict[str, str] = {}
         split_call_of: dict[str, int] = {}
         unsupported: dict[str, tuple[tuple[int, int], ...]] = {}
+        call_records: list[AutoReferenceCallRecord] = []
         calls = 0
         for parent_id in disputed:
             parent = by_id[parent_id]
@@ -494,6 +497,8 @@ class AutoReferenceStage:
             elif cancelled():
                 code = SPLIT_CANCELLED
             items: tuple[BoundSplitItem, ...] = ()
+            sent: str | None = None
+            received: SplitReply | None = None
             if code is None and splitter is not None and start is not None and end is not None:
                 calls += 1
                 timeout = fields.mixed_span_repair_timeout_seconds or 0.0
@@ -531,6 +536,22 @@ class AutoReferenceStage:
                 pending.extend((parent_id, number, query) for number, query in enumerate(queries))
             if code is not None:
                 codes[parent_id] = code
+            # Codex delta 2: the call record of this parent, written for every disputed parent
+            # (also one never called), so the replay rebuilds which calls happened and how
+            # each ended from the records, never from the evidence.
+            call_records.append(
+                AutoReferenceCallRecord(
+                    kind="split",
+                    ledger_sha256=ledger.sha256,
+                    owner=parent_id,
+                    call=split_call_of.get(parent_id),
+                    request_sha256=sent,
+                    reply_sha256=None if received is None else received.sha256,
+                    provider_id=None if received is None else received.provider_id,
+                    model_id=None if received is None else received.model_id,
+                    code=code,
+                )
+            )
         chosen: dict[str, list[tuple[int, SplitQuery]]] = {}
         spans: dict[str, list[AutoMixedSpanSubSpan]] = {}
         rejudge_calls = 0
@@ -548,9 +569,24 @@ class AutoReferenceStage:
             before = len(runs)
             answers = judge(questions)
             rejudge_calls = 1
+            rejudge_model: str | None = None
             if len(runs) > before:
                 rejudge_digests = tuple(item.sha256 for item in runs[-1].replies)
                 rejudge_request = runs[-1].request_sha256
+                rejudge_model = runs[-1].model
+            call_records.append(
+                AutoReferenceCallRecord(
+                    kind="rejudge",
+                    ledger_sha256=ledger.sha256,
+                    owner=None,
+                    call=None if rejudge_request is None else 0,
+                    request_sha256=rejudge_request,
+                    reply_sha256=rejudge_digests[0] if rejudge_digests else None,
+                    provider_id=None,
+                    model_id=rejudge_model if rejudge_digests else None,
+                    code=SPLIT_REJUDGE_FAILED if answers is None else None,
+                )
+            )
             for (parent_id, number, query), question in zip(pending, questions, strict=True):
                 said = None if answers is None else answers.get(question.requirement_id)
                 # Allowlist: anything but the three closed verdicts is recorded ``unknown``.
@@ -629,7 +665,9 @@ class AutoReferenceStage:
                 extraction.admission, {ADMISSION_MIXED_SPAN_UNREPAIRED: len(codes)}
             ),
         )
-        return _EditRepair(repaired, evidence, tuple(split_replies), calls + rejudge_calls)
+        return _EditRepair(
+            repaired, evidence, tuple(split_replies), calls + rejudge_calls, tuple(call_records)
+        )
 
     def _run(
         self,
@@ -815,6 +853,8 @@ class AutoReferenceStage:
                 ),
                 plan=plan,
                 replies=negation_replies,
+                # Empty here: the repair runs only when extraction has not failed.
+                calls=repair.calls,
                 language_decisions=language_decisions,
             )
         requested = extraction.requested
@@ -1013,7 +1053,7 @@ class AutoReferenceStage:
             evidence,
             prompt=original.raw_content,
             ledger=ledger,
-            replies=stored,
+            replies=(*stored, *repair.calls),
             identity=_ledger_identity(ledger),
         )
         pending = (
@@ -1057,6 +1097,7 @@ class AutoReferenceStage:
                 evidence=evidence,
                 plan=decided.plan,
                 replies=stored,
+                calls=repair.calls,
                 language_decisions=language_decisions,
             )
         media = {
@@ -1073,6 +1114,7 @@ class AutoReferenceStage:
                 {blob_id: (media[blob_id], data) for blob_id, data in retrieved.blobs.items()}
             ),
             replies=stored,
+            calls=repair.calls,
             placement_proposal=pending,
             placement_receipt=receipt,
             placement_prompt_sha256=prompt_digest,
@@ -1306,12 +1348,13 @@ def _split_blocking(
 @dataclass(frozen=True, slots=True)
 class _EditRepair:
     """The edit-path repair: the extraction, its evidence block, the split replies to store and
-    the optional VLM calls it spent (split calls plus the re-judge)."""
+    the optional VLM calls it spent (split calls plus the re-judge), and the call records."""
 
     extraction: KeywordExtraction
     evidence: AutoMixedSpanRepair | None
     replies: tuple[StoredReply, ...]
     spent: int
+    calls: tuple[AutoReferenceCallRecord, ...] = ()
 
 
 def _ledger_identity(ledger: RequirementLedger) -> tuple[str, str] | None:

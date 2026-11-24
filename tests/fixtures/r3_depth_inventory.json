@@ -56,7 +56,7 @@
   },
   {
     "file": "auto_reference_artifacts.py",
-    "function": "decode_reply",
+    "function": "decode_record",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(data.decode('utf-8'), max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=unique, parse_constant=reject_constant)",

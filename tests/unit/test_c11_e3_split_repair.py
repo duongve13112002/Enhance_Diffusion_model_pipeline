@@ -526,13 +526,16 @@ def _edit(
 
     def judge(questions: Any) -> Any:
         asked.append(questions)
-        # Labelled double of ``judge_negation``: it records its run like the real closure.
-        runs.append(NegationRun(answers, None, 1, "m", (rejudge,)))
+        # Labelled double of ``judge_negation``: it records its run like the real closure (a
+        # sent call names its request digest; test-only value).
+        sent = hashlib.sha256(b"rejudge-request").hexdigest()
+        runs.append(NegationRun(answers, None, 1, "m", (rejudge,), sent))
         return answers
 
     repair = AutoReferenceStage._repair_mixed_spans(
         stage,  # type: ignore[arg-type]
-        ledger=SimpleNamespace(requirements=[parent]),  # type: ignore[arg-type]
+        # ``sha256``: the ledger digest the call records name (test-only value).
+        ledger=SimpleNamespace(requirements=[parent], sha256="0" * 64),  # type: ignore[arg-type]
         original=SimpleNamespace(raw_content=EDIT),  # type: ignore[arg-type]
         extraction=KeywordExtraction(
             candidates=(),
