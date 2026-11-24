@@ -57,7 +57,12 @@ from image_correction.auto_reference_synthesis import verify_auto_plan
 from image_correction.claude_call_ledger import StoreTransferWindowError
 from image_correction.concept_retrieval_client import IDENTITY_UNBOUND, ConceptRetrievalClientError
 from image_correction.config import ImageReaderSettings
-from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
+from image_correction.contracts import (
+    PLANNER_ATTEMPT_PROTOCOL_LIMIT,
+    CorrectionRequest,
+    RegistryId,
+    Sha256Digest,
+)
 from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_composition import ReviewedCorrectionComposer
 from image_correction.deliverable_label import REASON_REQUEST_AMBIGUOUS
@@ -232,9 +237,11 @@ class PreEditorOutcome(GateModel):
     request_id: RegistryId
     ledger_sha256: Sha256Digest | None = None
     ledger: SkipValidation[RequirementLedger] | None = None
-    # Optional proof for a failed planner with no ledger; old outcome bytes stay unchanged.
+    # Optional proof for a failed planner with no ledger; old outcome bytes stay unchanged. The
+    # width is the protocol-bound attempt sequence the ledger and the profile
+    # ``requirement_planner.max_attempts`` share, so a run at that profile limit is recordable.
     planner_attempts: tuple[PlannerAttemptEvidence, ...] = Field(
-        default=(), max_length=3, exclude_if=lambda value: not value
+        default=(), max_length=PLANNER_ATTEMPT_PROTOCOL_LIMIT, exclude_if=lambda value: not value
     )
     audit_plan_sha256: Sha256Digest | None = None
     review_bundle: CorrectionReviewBundle | None = None

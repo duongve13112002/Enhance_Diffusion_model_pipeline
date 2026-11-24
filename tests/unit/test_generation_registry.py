@@ -42,7 +42,6 @@ from image_correction.generation_registry import (
     GENERATOR_ID_PATTERN,
     LEGACY_GENERATION_MESSAGE,
     MAX_CANDIDATES_PER_JOB,
-    MAX_GENERATORS,
     PRODUCT_N_SANITY_BOUND,
     REMOVED_N_MAX_MESSAGE,
     DeadlineInfeasibleError,
@@ -322,9 +321,12 @@ def test_generator_ids_must_match_the_grammar_and_the_registry_is_bounded() -> N
         with pytest.raises(ValidationError):
             GenerationPipelineSettings.model_validate(raw)
     many = generation_pipeline_payload(client, generator_id="g0")
-    many["generators"] = {f"g{i}": many["generators"]["g0"] for i in range(MAX_GENERATORS + 1)}
-    with pytest.raises(ValidationError):
-        GenerationPipelineSettings.model_validate(many)
+    # The registry size is the profile's choice (R3-T93 4E G03): no source count cap.
+    many["generators"] = {f"g{i}": many["generators"]["g0"] for i in range(17)}
+    # The registry class itself (the config class also demands every later section).
+    from image_correction.generation_registry import GenerationPipelineSettings as Registry
+
+    assert len(Registry.model_validate(many).generators) == 17
     many["generators"] = {}
     with pytest.raises(ValidationError):
         GenerationPipelineSettings.model_validate(many)

@@ -155,7 +155,7 @@ VALUE_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     "thinking_level": ("high", ("medium", "HIGH", None)),
     "max_calls_per_job": (2, (0, GEMINI_CALL_BUDGET_STORAGE_BOUND + 1, True, "2", 2.5)),
     "max_calls_total": (5_000, (0, GEMINI_CALL_BUDGET_STORAGE_BOUND + 1, 3, True)),
-    "call_ledger_path": ("./runs/gen-gemini.sqlite3", ("", 5, "x" * 513)),
+    "call_ledger_path": ("./runs/gen-gemini.sqlite3", ("", 5)),
     "max_transport_attempts": (7, (0, GEMINI_CALL_BUDGET_STORAGE_BOUND + 1, True)),
     "max_concurrent_requests": (3, (0, True)),
     "request_timeout_seconds": (90.0, (0.0, float("nan"), float("inf"), "90", True)),

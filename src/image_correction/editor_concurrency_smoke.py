@@ -187,7 +187,9 @@ class ServiceResourceEvidence(_EvidenceModel):
     baseline_board_gpu: tuple[GpuBoardSample, ...]
     peak_board_used_mib: tuple[StrictInt, ...]
     after_board_gpu: tuple[GpuBoardSample, ...]
-    workers: tuple[ServiceWorkerCleanupEvidence, ...] = Field(min_length=1, max_length=32)
+    # One item per deployed worker; the worker count is a profile value
+    # (``resources.workers_per_gpu``), so the record carries no topology ceiling (decision 315).
+    workers: tuple[ServiceWorkerCleanupEvidence, ...] = Field(min_length=1)
     scheduler_worker_count_after: Literal[0]
     model_resident_after: Literal[False]
     service_closed: Literal[True]

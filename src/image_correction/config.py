@@ -172,7 +172,7 @@ from .qwen_prompt_contract import (
     require_supported_condition_transport,
     require_supported_qwen_prompt_mapping,
 )
-from .reference_generation import REFERENCE_WIRE_MAX_IMAGES
+from .reference_generation import QWEN21_MAX_CONDITION_IMAGES
 from .resource_admission import check_warm_binding
 from .resource_settings import ResourceCapabilities, ResourceSettings, check_capabilities
 from .rights_classes import (
@@ -2715,7 +2715,8 @@ class ReferenceGenerationListenerSettings(FrozenConfigModel):
     """
 
     enabled: StrictBool
-    max_reference_images: StrictInt = Field(ge=1, le=REFERENCE_WIRE_MAX_IMAGES)
+    # The backend card limit is refused at load by ``LocalEditorSettings`` (artifact-bound).
+    max_reference_images: StrictInt = Field(ge=1)
     max_total_pixels: StrictInt = Field(ge=1)
 
     @model_validator(mode="before")
@@ -3169,6 +3170,17 @@ class LocalEditorSettings(FrozenConfigModel):
         """Refuse an enabled reference-generation listener the runtime cannot honour."""
 
         block = self.reference_generation
+        # Artifact-bound Qwen-Image-2.1 model card (ten, no SOURCE): refused above, never
+        # clamped. FLUX stays the operator's count (decision 229, R-235): BFL documents four,
+        # the pinned pipeline has no count cap (``reference_generation`` note).
+        if (
+            block is not None
+            and self.backend == "qwen_image_2_1"
+            and block.max_reference_images > QWEN21_MAX_CONDITION_IMAGES
+        ):
+            raise ValueError(
+                "reference_generation.max_reference_images exceeds the Qwen card limit"
+            )
         if block is None or not block.enabled:
             return self
         gen = self.images_generations

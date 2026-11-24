@@ -38,6 +38,10 @@ from image_correction.verification_contracts import (
 )
 
 MAX_GATE_REASONS = 512
+# Protocol-bound: the unresolved optional checks of an advisory pass are the optional
+# requirement ids plus the optional preservation ids, each list capped at ``MAX_GATE_REASONS``
+# in ``ResultGateInput``, so the union cannot exceed the sum of the two list bounds.
+MAX_GATE_ADVISORY_CHECK_IDS = 2 * MAX_GATE_REASONS
 EDITOR_PLACED_UNVERIFIED_REASON = "editor_placed_preservation_unverifiable"
 # The gate would pass but holds no exterior reading yet: the pipeline runs one judgement.
 EDITOR_PLACED_EXTERIOR_MISSING_REASON = "editor_placed_exterior_missing"
@@ -178,7 +182,7 @@ class FinalResultDecision(VerificationModel):
     )
     # Optional checks an advisory pass left unresolved; empty (and omitted) otherwise.
     advisory_check_ids: tuple[RegistryId, ...] = Field(
-        default=(), max_length=MAX_GATE_REASONS, exclude_if=lambda value: not value
+        default=(), max_length=MAX_GATE_ADVISORY_CHECK_IDS, exclude_if=lambda value: not value
     )
 
     @model_validator(mode="after")

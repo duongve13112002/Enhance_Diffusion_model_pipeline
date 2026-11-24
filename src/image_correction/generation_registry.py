@@ -60,8 +60,6 @@ GENERATOR_ID_PATTERN = r"[a-z0-9][a-z0-9.-]{0,63}"
 PRODUCT_N_SANITY_BOUND = MAX_CANDIDATES_PER_JOB
 # Protocol-bound parser bound of a generator's dispatch window (``batch.parallel_calls``),
 # the same bound as the client's ``max_concurrent_requests``.
-# Protocol-bound registry size bound (parser sanity, not a product limit).
-MAX_GENERATORS = 16
 # Protocol-bound prompt-budget rule ids (R-245): each names one encoder template and one
 # approved tokenizer artifact, so the rule is the model identity, never a filename guess.
 PROMPT_BUDGET_RULE_FLUX2_KLEIN_4B = "flux2_klein_4b_chat"
@@ -320,7 +318,7 @@ class GeneratorPromptBudgetSettings(GenerationModel):
     """
 
     rule: Literal["flux2_klein_4b_chat", "qwen_image21_raw"]
-    tokenizer_path: StrictStr = Field(min_length=1, max_length=512)
+    tokenizer_path: StrictStr = Field(min_length=1)
     tokenizer_manifest_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
 
     @field_validator("tokenizer_path")
@@ -486,7 +484,7 @@ class GeminiGeneratorSettings(GenerationModel):
     # explicit ``null`` for no limit (the ledger still counts every call; absent is refused).
     max_calls_per_job: CallLimit
     max_calls_total: CallLimit
-    call_ledger_path: StrictStr = Field(min_length=1, max_length=512)
+    call_ledger_path: StrictStr = Field(min_length=1)
     # Explicit safe retries of a rate-limited call (HTTP 429 only); 1 means no retry.
     max_transport_attempts: StrictInt = Field(ge=1, le=GEMINI_CALL_BUDGET_STORAGE_BOUND)
     max_concurrent_requests: StrictInt = Field(ge=1)
@@ -581,9 +579,7 @@ class GenerationPipelineSettings(GenerationModel):
     # Which host class this profile is; only a ``vast`` profile may enable a vast slot.
     host_class: Literal["local", "vast"]
     default_generator: StrictStr
-    generators: dict[StrictStr, AnyGeneratorSettings] = Field(
-        min_length=1, max_length=MAX_GENERATORS
-    )
+    generators: dict[StrictStr, AnyGeneratorSettings] = Field(min_length=1)
     n: ProductCountSettings
 
     @field_validator("default_generator")

@@ -298,7 +298,8 @@ class IndexStatus(StrictApiModel):
 class RetrievalRequest(StrictApiModel):
     requirement_id: str = Field(alias="requirementId", min_length=1, max_length=128)
     query: str = Field(min_length=1, max_length=4_096)
-    language: str = Field(min_length=1, max_length=64)
+    # Carried, never read by a consumer; the whole body is bounded by ``max_request_bytes``.
+    language: str = Field(min_length=1)
     domain: Literal["vietnamese_uniform", "hanoi_landmark", "other"]
     limit: StrictInt = Field(ge=1)
     ledger: RequirementLedger | None = None
@@ -1040,7 +1041,7 @@ def create_knowledge_app(
 
     @router.get("/records")
     async def list_records(
-        search: Annotated[str, Query(max_length=1_024)] = "",
+        search: Annotated[str, Query()] = "",
         state: Annotated[
             Literal["all", "draft", "active", "rejected", "superseded", "withdrawn"],
             Query(),

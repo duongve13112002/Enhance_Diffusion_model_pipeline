@@ -692,10 +692,14 @@ def test_qwen_generator_reference_cap_and_limits_are_overridable(project_root: P
     loaded = selected.generators[QWEN_GENERATOR].client  # type: ignore[union-attr]
     assert loaded is not None and loaded.reference_generation is not None
     assert loaded.reference_generation.max_reference_images == 1
-    for refused in (0, 65):
+    for refused in (0, -1):
         reference["max_reference_images"] = refused
         with pytest.raises(ValidationError):
             _validate(payload)
+    # R3-T93 4E G03: no source wire ceiling; the served listener refuses above its own limit.
+    reference["max_reference_images"] = 65
+    loaded_above = _validate(payload).generation_pipeline
+    assert loaded_above is not None
 
 
 def test_qwen_route_requires_the_remote_key_and_https(project_root: Path) -> None:

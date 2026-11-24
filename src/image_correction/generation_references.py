@@ -282,9 +282,11 @@ class GenerationReferenceRecord(_Model):
     rights_policy_id: RegistryId
     rights_version_id: RegistryId
     rights_payload_sha256: Sha256Digest
-    license_id: str | None = Field(max_length=512)
-    rights_holder: str | None = Field(max_length=1_024)
-    attribution_duties: tuple[str, ...] = Field(max_length=32)
+    # Copies of the store policy: this record never narrows what the policy, the frozen bundle or
+    # the licence record admit, so no width or count is repeated here (R-K1, H5).
+    license_id: str | None
+    rights_holder: str | None
+    attribution_duties: tuple[str, ...]
     # Batch E1b (decision 351): the depicted concept's kind when the asset carries one. Absent
     # from the serialized form (and so from every digest) while None.
     concept_kind: str | None = Field(default=None, exclude_if=lambda value: value is None)

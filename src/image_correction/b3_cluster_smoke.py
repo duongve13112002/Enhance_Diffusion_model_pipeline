@@ -65,6 +65,7 @@ from .editor_concurrency_smoke import run_sdxl_editor_service_concurrency_smoke
 from .endpoint_settings import set_section_url
 from .images_edit_endpoint import IMAGES_EDIT_PATH
 from .images_edit_qualification import (
+    MAX_SEED,
     ImagesEditQualificationError,
     _boundary_transport,
     _checked_json,
@@ -301,8 +302,10 @@ class QualificationSettings(StrictModel):
     source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     output_directory: str
     service_output_directory: str
-    prompt: str = Field(min_length=1, max_length=16384, repr=False)
-    seed: StrictInt = Field(ge=0, le=2_147_483_647)
+    # The prompt length is bounded by the editor profile in ``plan_images_edit_qualification``;
+    # the seed domain is the editor wire domain (``MAX_SEED``, protocol-bound).
+    prompt: str = Field(min_length=1, repr=False)
+    seed: StrictInt = Field(ge=0, le=MAX_SEED)
     strength: float = Field(gt=0, lt=1)
     rounds: StrictInt = Field(ge=1)
     poll_milliseconds: StrictInt = Field(gt=0)
@@ -330,7 +333,7 @@ class ProbeSettings(StrictModel):
 
 
 class EditorProbeSettings(ProbeSettings):
-    seed: StrictInt = Field(ge=0, le=2_147_483_647)
+    seed: StrictInt = Field(ge=0, le=MAX_SEED)  # Editor wire domain, protocol-bound.
     strength: StrictFloat = Field(gt=0, lt=1)
 
 
