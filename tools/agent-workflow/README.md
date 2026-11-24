@@ -55,6 +55,8 @@ under `<root>/.tmp/` (`pm-state/`, `cli-jobs/`, `agy-work/`). Run them from the 
 
 Not moved (still `.tmp/pm-scripts`, session-specific or ad hoc): task scripts, review prompts, scout and checker templates, `verify_any.py`. Every tool that also exists there is older in `.tmp/pm-scripts`; use the tracked one.
 
+**agy prompt files (decision 710, PM mistake 94, measured 2026-11-24 20:23).** A prompt file for `scripts/agy-runner/invoke-job.ps1` must contain no double quotes: `C:/Tools/agy/agy-job.ps1` passes the prompt as one `-p` argument and Windows PowerShell 5.1 splits it at embedded quotes. On a failure, read `.tmp/agy-work/_results/<job>.stderr.txt` first. The runner default model is `gemini-4-neon-high`; roles and limits: [ORCHESTRATION](../../.agents/ORCHESTRATION.md) section 13.
+
 ## Starting workers
 
 ```text
