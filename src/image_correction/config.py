@@ -137,7 +137,6 @@ from .knowledge_contracts import (
     MAX_CONFLICT_PAYLOAD_BYTES,
     MAX_CONFLICT_SUMMARY_CHARS,
     MAX_REGION_LINKS,
-    MAX_REGIONS_PER_ASSET,
 )
 from .knowledge_text_projection import (
     LexicalColumn,
@@ -660,8 +659,6 @@ LOOPBACK_BIND_HOSTS = frozenset({"127.0.0.1", "::1"})
 # A wildcard bind also serves loopback, so a managed profile's own client URL stays on
 # the loopback address of the same family while remote clients use the interface.
 WILDCARD_BIND_LOOPBACK: Mapping[str, str] = MappingProxyType({"0.0.0.0": "127.0.0.1", "::": "::1"})
-# Parser bound for the explicit trusted-proxy list of one listener.
-MAX_TRUSTED_PROXY_ADDRESSES = 16
 _ACTOR_ID_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"
 
 
@@ -690,7 +687,9 @@ class ServiceTlsSettings(FrozenConfigModel):
     mode: Literal["none", "service", "proxy"]
     certificate_file: str | None
     private_key_file: str | None
-    trusted_proxy_addresses: tuple[str, ...] = Field(max_length=MAX_TRUSTED_PROXY_ADDRESSES)
+    # No source count cap (decision 315): the proxy set is the deployment's own list; every
+    # entry must be an explicit loopback network and the set must be unique (``validate_mode``).
+    trusted_proxy_addresses: tuple[str, ...]
 
     @model_validator(mode="after")
     def validate_mode(self) -> ServiceTlsSettings:
@@ -4437,7 +4436,7 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
     http_evidence_path: str | None = None
     http_evidence_sha256: str | None = None
     http_qualification: HttpQualificationSettings | None = None
-    resource_domain: str = Field(min_length=1, max_length=128)
+    resource_domain: str = Field(min_length=1)
     capability_evidence_path: str | None = None
     capability_evidence_sha256: str | None = None
     expected_backend_id: str | None = None
@@ -4457,7 +4456,6 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
 
     @field_validator(
         "model_id",
-        "resource_domain",
         "expected_backend_id",
         "expected_provider_id",
         "expected_model_revision",
@@ -4468,6 +4466,16 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
         if value is None:
             return None
         if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", value) is None:
+            raise ValueError("editor service identity is invalid")
+        return value
+
+    @field_validator("resource_domain")
+    @classmethod
+    def validate_resource_domain(cls, value: str) -> str:
+        """Same alphabet as the other identifiers, no width: the deployment names the domain
+        and only a shared domain name is compared (decision 315)."""
+
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]*", value) is None:
             raise ValueError("editor service identity is invalid")
         return value
 
@@ -5090,7 +5098,7 @@ class SqliteRuntimeIdentity(FrozenConfigModel):
     """Strict portable evidence of the engine measured by the selected adapter."""
 
     driver: Literal["stdlib", "pysqlite3"]
-    module_version: str = Field(min_length=1, max_length=64)
+    module_version: str = Field(min_length=1)
     distribution_version: str = Field(min_length=1, max_length=64)
     sqlite_version: str
     sqlite_source_id: str = Field(min_length=1, max_length=256)
@@ -5143,7 +5151,7 @@ class LanguageFieldAuthorityIdentity(FrozenConfigModel):
     """
 
     provider_id: str
-    model: str = Field(min_length=1, max_length=256)
+    model: str = Field(min_length=1)
     report_path: str = Field(min_length=1, max_length=512)
     report_sha256: Sha256Digest
 
@@ -6387,7 +6395,7 @@ class OcrVlmSettings(FrozenConfigModel):
     allow_remote_endpoint: StrictBool
     api_key_file: str | None
     tls_ca_bundle_file: str | None
-    model_alias: str = Field(min_length=1, max_length=256)
+    model_alias: str = Field(min_length=1)
     prompt: str = Field(min_length=1)
     # Sent on every request so a server launch default can never decide it.
     thinking: StrictBool
@@ -6452,8 +6460,8 @@ class OcrSettings(FrozenConfigModel):
     """
 
     reader: Literal["surya", "paddleocr_vl", "vlm"]
-    model: str = Field(min_length=1, max_length=256)
-    revision: str = Field(min_length=1, max_length=128)
+    model: str = Field(min_length=1)
+    revision: str = Field(min_length=1)
     weights_path: str | None = Field(min_length=1, max_length=512)
     venv_path: str | None = Field(min_length=1, max_length=512)
     dtype: Literal["float32", "bfloat16", "float16"] | None
@@ -6521,7 +6529,8 @@ class OcrSettings(FrozenConfigModel):
 
 
 class KnowledgeCurationLimits(FrozenConfigModel):
-    max_regions_per_asset: StrictInt = Field(ge=1, le=MAX_REGIONS_PER_ASSET)
+    # No source ceiling (decision 315): only ``knowledge_api`` reads this profile value.
+    max_regions_per_asset: StrictInt = Field(ge=1)
     region_min_normalized_area: StrictFloat = Field(gt=0.0, le=1.0)
     max_region_links: StrictInt = Field(ge=1, le=MAX_REGION_LINKS)
     max_conflict_members: StrictInt = Field(ge=2, le=MAX_CONFLICT_MEMBERS)
@@ -6544,7 +6553,9 @@ class KnowledgeApiSettings(FrozenConfigModel):
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
     tls: ServiceTlsSettings
-    allowed_origins: tuple[str, ...] = Field(max_length=32)
+    # No source count cap (decision 315): the origin list is the deployment's own set and each
+    # entry is validated (``_validate_explicit_origins``: unique, canonical, no wildcard).
+    allowed_origins: tuple[str, ...]
     trusted_gateway_required: StrictBool
     development_actor_id: str | None = Field(default=None, min_length=1, max_length=128)
     # The single curator identity a valid inbound key authenticates (R2 WP12-A1).
@@ -7411,7 +7422,9 @@ class CorrectionServiceSettings(FrozenConfigModel):
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
     tls: ServiceTlsSettings
-    allowed_origins: tuple[str, ...] = Field(max_length=32)
+    # No source count cap (decision 315): the origin list is the deployment's own set and each
+    # entry is validated (``_validate_explicit_origins``: unique, canonical, no wildcard).
+    allowed_origins: tuple[str, ...]
     trusted_gateway_required: StrictBool
     development_actor_id: str | None = Field(default=None, min_length=1, max_length=128)
     # The single job owner a valid inbound key authenticates (R2 WP12-A1).
@@ -7640,7 +7653,9 @@ class AutomaticAddSettings(FrozenConfigModel):
     min_area_fraction: StrictFloat = Field(gt=0.0, lt=1.0)
     max_area_fraction: StrictFloat = Field(gt=0.0, le=1.0)
     # Width over height of one selected box in source pixels.
-    min_aspect: StrictFloat = Field(gt=0.0, le=1.0)
+    # No source ceiling on the lower aspect bound (decision 315): ``bounds_are_ordered`` requires
+    # it not to exceed ``max_aspect``, so a landscape-only range is expressible.
+    min_aspect: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_aspect: StrictFloat = Field(ge=1.0, allow_inf_nan=False)
     # R-195: read "a second mug" (2nd..999th) as a final total n and add exactly one object
     # when n - 1 are visible; false keeps it terminal.
@@ -7694,6 +7709,8 @@ class AutomaticAddSettings(FrozenConfigModel):
     def bounds_are_ordered(self) -> AutomaticAddSettings:
         if self.min_area_fraction >= self.max_area_fraction:
             raise ValueError("automatic ADD minimum area must be below the maximum")
+        if self.min_aspect > self.max_aspect:
+            raise ValueError("automatic ADD minimum aspect must not exceed the maximum")
         if (self.editor_placed is None) == self.declares_editor_placed:
             raise ValueError(
                 "automatic ADD editor_placed settings are required exactly for "
@@ -8226,9 +8243,11 @@ class CorrectionCandidatePolicySettings(FrozenConfigModel):
     """
 
     mode: Literal["single", "ordered", "capability_aware"]
-    ordered_service_ids: tuple[str, ...] = Field(min_length=1, max_length=64)
+    # No source count ceiling (decision 315): the deployment's route topology is the limit; each
+    # id keeps its pattern and the lists keep uniqueness (``validate_service_ids``).
+    ordered_service_ids: tuple[str, ...] = Field(min_length=1)
     # Explicit empty lists disable fallback and remain in the settings identity.
-    fallback_service_ids: tuple[str, ...] = Field(max_length=64)
+    fallback_service_ids: tuple[str, ...]
 
     @field_validator("ordered_service_ids", "fallback_service_ids")
     @classmethod
@@ -8823,9 +8842,9 @@ class CorrectionEditBatchingSettings(FrozenConfigModel):
 
     mode: Literal["batched", "one_pass", "sequential"]
     # Each route's own maximum is a profile value: no wire field limits the edit count
-    # (R3-CEILING-SWEEP Q2); the route set size cap is a collection cap (Sweep-2).
+    # (R3-CEILING-SWEEP Q2); the route set is the deployment's own list, with no source count cap.
     max_edits_per_request_by_route: dict[str, Annotated[StrictInt, Field(ge=1)]] = Field(
-        min_length=1, max_length=64
+        min_length=1
     )
     pass_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
 
@@ -8995,7 +9014,9 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     # No source ceiling (decision 315): the upper bound is the job deadline, which must hold the
     # sum of every stage deadline (``GenerationPipelineSettings.concept_selection_fits_in_job``).
     stage_seconds: StrictInt = Field(ge=1)
-    max_pool_response_bytes: StrictInt = Field(ge=1_024, le=268_435_456)
+    # No source ceiling (decision 315): the reader only needs a positive byte bound, so the
+    # profile value is the limit (the 1 KiB floor keeps a reply envelope readable).
+    max_pool_response_bytes: StrictInt = Field(ge=1_024)
     # Decision 446. ``order_policy``: ``planner_order`` spends the cap in the planner's keyword
     # order, ``score_desc`` in descending order of each pool's top retrieval score (ties in planner
     # order); every pool is fetched first either way. ``context_mode``: ``keyword_sentence`` sends

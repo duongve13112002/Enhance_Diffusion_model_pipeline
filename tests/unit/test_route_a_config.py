@@ -198,7 +198,9 @@ ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
     # No source ceiling (decision 315): the job deadline is the only upper bound, see
     # ``test_the_stage_deadline_has_no_source_ceiling_only_the_job_deadline``.
     "stage_seconds": (900, (0, -1, 1.5, "600", None, True, float("inf"), float("nan"))),
-    "max_pool_response_bytes": (2_048, (0, 1_023, 268_435_457, 1.5, "1", None)),
+    # No source ceiling (4E G01, decision 315): above the old 268_435_456 is valid, see
+    # ``tests/unit/test_4e_g01_config_limits.py``.
+    "max_pool_response_bytes": (2_048, (0, 1_023, 1.5, "1", None)),
     # Decision 446: closed vocabularies (what the stage implements) and bounded numbers.
     "order_policy": ("score_desc", ("", "random", "SCORE_DESC", "score-desc", 7, None)),
     "context_mode": ("keyword_sentence", ("", "sentence", "NONE", "keyword", 7, None)),

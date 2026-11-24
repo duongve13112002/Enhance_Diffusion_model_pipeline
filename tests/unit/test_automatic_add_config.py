@@ -121,7 +121,8 @@ def test_an_unknown_value_is_refused() -> None:
         ("max_area_fraction", 0.0),
         ("max_area_fraction", 1.5),
         ("min_aspect", 0.0),
-        ("min_aspect", 1.5),
+        # No source ceiling (4E G01): 1.5 is valid; a value above max_aspect (4.0 here) is not.
+        ("min_aspect", 5.0),
         ("max_aspect", 0.5),
         ("max_aspect", float("nan")),
         ("max_aspect", float("inf")),
