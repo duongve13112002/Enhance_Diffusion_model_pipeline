@@ -37,10 +37,10 @@ EDITOR_PROMPT_REVISION: Literal["V06"] = "V06"
 MAX_GUIDE_IMAGE_BYTES = 32 * 1024 * 1024
 MAX_MASK_IMAGE_BYTES = 32 * 1024 * 1024
 MAX_BINDINGS = 512
-# Protocol-bound (R3-CEILING-SWEEP Q2): the reference list of the versioned editor request
-# (schema 0.1) that the client and every editor service validate with this same value;
-# raising it needs a schema version, so a profile reference count follows it, never the reverse.
-MAX_REFERENCES = 64
+# There is no source ceiling on the reference list: the count is the profile's
+# ``reference_hard_limit`` / ``max_reference_images`` (decision 315, R3-T93 4E E3). A model-card
+# input limit (``config.FLUX2_KLEIN_MAX_REFERENCE_IMAGES``, ``QWEN21_MAX_REFERENCE_IMAGES``) is
+# artifact-bound and refuses a larger profile value at load.
 MAX_TEXT = 4_096
 # Protocol bound of one reference subject noun (R3-A1), as for a transfer entry.
 MAX_REFERENCE_SUBJECT = 256
@@ -347,7 +347,7 @@ class EditBinding(EditorContractModel):
     edit_id: RegistryId
     requirement_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
     region_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
-    reference_ids: Annotated[tuple[RegistryId, ...], Field(max_length=MAX_REFERENCES)] = ()
+    reference_ids: tuple[RegistryId, ...] = ()
     preservation_ids: Annotated[
         tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)
     ]
@@ -502,7 +502,7 @@ class EditorCapabilities(EditorContractModel):
     runtime_revision: RegistryId
     mask_transport: MaskTransport
     reference_support: ReferenceSupport
-    max_reference_images: StrictInt = Field(ge=0, le=MAX_REFERENCES)
+    max_reference_images: StrictInt = Field(ge=0)
     canvas_modes: frozenset[CanvasMode] = Field(min_length=1)
     cancellation: CancellationSupport
     idempotency: IdempotencySupport
@@ -645,7 +645,7 @@ class EditRequest(EditorContractModel):
     ]
     regions: Annotated[tuple[RegionBinding, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
     edits: Annotated[tuple[EditBinding, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
-    references: Annotated[tuple[EditorReferenceBinding, ...], Field(max_length=MAX_REFERENCES)] = ()
+    references: tuple[EditorReferenceBinding, ...] = ()
     selected_mask_transport: MaskTransport
     region_guide: RegionGuideBinding | None = None
     native_mask: NativeMaskBinding | None = None
@@ -849,7 +849,7 @@ def editor_support_issues(request: EditRequest) -> tuple[EditorSupportCode, ...]
 class ReferenceInputProvenance(EditorContractModel):
     """One byte-free reference identity in native input order."""
 
-    order_index: StrictInt = Field(ge=0, lt=MAX_REFERENCES)
+    order_index: StrictInt = Field(ge=0)
     reference_id: RegistryId
     image_id: RegistryId
     role: ReferenceRole
@@ -974,9 +974,7 @@ class RawCandidateProvenance(EditorContractModel):
             payload.pop("source_sha256", None)
         return payload
 
-    reference_inputs: Annotated[
-        tuple[ReferenceInputProvenance, ...], Field(max_length=MAX_REFERENCES)
-    ] = ()
+    reference_inputs: tuple[ReferenceInputProvenance, ...] = ()
 
     @model_validator(mode="after")
     def require_raw_retention(self) -> Self:

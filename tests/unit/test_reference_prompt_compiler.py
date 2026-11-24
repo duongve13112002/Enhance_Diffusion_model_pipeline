@@ -22,7 +22,6 @@ from PIL import Image
 from image_correction.contracts import ImageSize
 from image_correction.edit_compiler import CompiledEditorInstruction, compile_edit_instruction
 from image_correction.editor_contracts import (
-    MAX_REFERENCES,
     CancellationSupport,
     CanvasMode,
     CanvasRequest,
@@ -107,9 +106,11 @@ def _payload(image_id: str, role: ImageRole, data: bytes) -> ImagePayload:
 SOURCE = _payload("source-image", ImageRole.SOURCE, _png(1000))
 GUIDE = _payload("guide-image", ImageRole.REGION_GUIDE, _png(1001))
 MASK = _payload("mask-image", ImageRole.NATIVE_MASK, _png(255, mode="L"))
+# test-only: the reference count these cases scale to (the source no longer has a ceiling).
+REFERENCE_COUNT = 64
 REFERENCE_IMAGES = tuple(
     _payload(f"reference-image-{index}", ImageRole.REFERENCE, _png(index))
-    for index in range(MAX_REFERENCES)
+    for index in range(REFERENCE_COUNT)
 )
 
 
@@ -591,11 +592,11 @@ def test_a_discriminated_name_that_equals_another_subject_is_refused() -> None:
 
 
 def test_sixty_four_references_with_one_noun_are_all_discriminated() -> None:
-    request = build_request(("hat",) * MAX_REFERENCES)
+    request = build_request(("hat",) * REFERENCE_COUNT)
 
     compiled = compile_flux_reference_edit_instruction(request)
 
-    assert named_indexes(compiled) == set(range(1, MAX_REFERENCES + 2))
+    assert named_indexes(compiled) == set(range(1, REFERENCE_COUNT + 2))
     assert "Image 2 shows the hat (1)." in compiled.text
     assert "Image 65 shows the hat (64)." in compiled.text
     gemini = compile_gemini_instruction(request)

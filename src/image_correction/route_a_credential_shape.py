@@ -11,12 +11,18 @@ Unicode-escaped, case-changed, zero-width-split or space-split form. Two checks 
   schema refuses an excerpt that still holds one).
 
 Both are best effort on text the provider already screened; neither is a license to store replies.
+
+``secret_value_shaped`` is the third, unfolded check: the one plain-text credential shape
+(Anthropic, OpenAI, Hugging Face and Google keys, a PEM private-key header) shared by the public
+service contracts, the rented-host credential scan and the Gemini reply check, so no site keeps
+its own.
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable
 from typing import Final
 
 # Protocol-bound: the rounds of escape decoding (a doubly escaped ``\\u0073`` still decodes).
@@ -33,6 +39,24 @@ _BEARER: Final = re.compile(r"bearer\s+[a-z0-9._\-]{16,}")
 _BEARER_SPLIT: Final = re.compile(r"bearer(?=[a-z0-9._\-]*\d)[a-z0-9._\-]{16,}")
 _BEARER_LOOSE: Final = re.compile(r"bearer[a-z0-9._\-]{16,}")
 _CONTROL_ESCAPE: Final = re.compile(r"\\[nrt]")
+# Safety-bound shapes of a credential written out in plain (unfolded) text, the one definition the
+# public-contract check, the rented-host check and the Gemini reply check share. Each prefix has
+# the floor under which no former site lost a match it had: an Anthropic or OpenAI project key is
+# refused from its prefix alone (the host check always did), an ``sk-`` key, a Hugging Face token
+# and a Google key need 20 body characters (the Gemini reply check used 35, the other two 20), and
+# a PEM private-key header is refused whatever its algorithm word. A site that must accept one
+# family names the families it refuses (the rented host keeps the Hugging Face token the project
+# itself places there, and an ``sk-`` plus 20 characters test would refuse about 1 in 10,700 random
+# urlsafe service keys of the host kit, measured).
+_SECRET_FAMILIES: Final = {
+    "anthropic": re.compile(r"sk-ant-"),
+    "openai_project": re.compile(r"sk-proj-"),
+    "openai_key": re.compile(r"sk-[A-Za-z0-9]{20,}"),
+    "huggingface": re.compile(r"hf_[A-Za-z0-9]{20,}"),
+    "google": re.compile(r"AIza[0-9A-Za-z_-]{20,}"),
+    "pem_private_key": re.compile(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"),
+}
+SECRET_FAMILIES: Final = tuple(_SECRET_FAMILIES)
 
 
 def _unescape(text: str) -> str:
@@ -105,6 +129,22 @@ def credential_shaped(text: str) -> bool:
     return _KEY_SPLIT.search(stripped) is not None or _BEARER_SPLIT.search(stripped) is not None
 
 
+def secret_value_shaped(text: str, *, families: Iterable[str] = SECRET_FAMILIES) -> bool:
+    """Whether ``text`` holds a credential of one of ``families`` in plain form (default: every
+    family in ``SECRET_FAMILIES``: an Anthropic key prefix, an OpenAI project key prefix, an
+    ``sk-`` key, a Hugging Face token, a Google key, a PEM private-key header).
+
+    This is the unfolded check of text a host or contract already holds exactly; the folded
+    ``credential_shaped`` is for model replies that may disguise a key. A family name outside
+    ``SECRET_FAMILIES`` is a ``ValueError`` (a misspelt family would otherwise refuse nothing)."""
+
+    chosen = tuple(families)
+    unknown = [name for name in chosen if name not in _SECRET_FAMILIES]
+    if unknown or not chosen:
+        raise ValueError(f"credential families must be a non-empty subset of {SECRET_FAMILIES}")
+    return any(_SECRET_FAMILIES[name].search(text) is not None for name in chosen)
+
+
 def key_split_shaped(text: str) -> bool:
     """Whether ``text`` holds an Anthropic-key shape once its gaps are removed (a looser test than
     ``credential_shaped``: no length or digit floor, so it also fires on a short split key)."""
@@ -118,4 +158,12 @@ def bearer_split_shaped(text: str) -> bool:
     return _BEARER_LOOSE.search(fold(text, keep_space=False)) is not None
 
 
-__all__ = ["bearer_split_shaped", "contains_key", "credential_shaped", "fold", "key_split_shaped"]
+__all__ = [
+    "SECRET_FAMILIES",
+    "bearer_split_shaped",
+    "contains_key",
+    "credential_shaped",
+    "fold",
+    "key_split_shaped",
+    "secret_value_shaped",
+]

@@ -9,7 +9,6 @@ from typing import Any, Literal, Self
 from pydantic import Field, StrictFloat, StrictInt, StrictStr, model_validator
 
 from .editor_contracts import (
-    MAX_REFERENCES,
     ConcurrencyMode,
     EditorCapabilities,
     MaskTransport,
@@ -34,8 +33,8 @@ class FluxGlobalEditSettings(GenerationModel):
     mode: Literal["disabled", "qualification", "qualified"]
     guidance_scale: StrictFloat = Field(ge=1.0, le=1.0)
     inference_steps: StrictInt = Field(ge=1)
-    reference_hard_limit: StrictInt = Field(ge=0, le=MAX_REFERENCES)
-    reference_soft_limit: StrictInt = Field(ge=0, le=MAX_REFERENCES)
+    reference_hard_limit: StrictInt = Field(ge=0)
+    reference_soft_limit: StrictInt = Field(ge=0)
     reference_overflow_mode: Literal["strict", "warning"]
     max_total_reference_pixels: StrictInt = Field(ge=1)
     evidence_path: StrictStr | None

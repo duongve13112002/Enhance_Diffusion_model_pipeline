@@ -1232,12 +1232,241 @@ None for this Step 0: documentation only; no setting, default, profile or lifecy
 - **What the next agent must do** Rule on Q1-Q5; start E1-E4 on a separate command; run the two unread slices (E27).
 - **What must not be repeated** The evidence parse (use the inventory); no source, test, registry or evidence edit was made.
 
-## AUTO PROGRESS 2026-11-24T05:47:23+07:00 (PreCompact, trigger=auto)
+## Chunk 4E turns E1-E2 — Step 0
+
+R-261. Plan only; no source, test, tool or profile changed. Head `53c88409`. Scratch `.tmp/t93-4e12/census_codes.py` (read-only AST census, kept). Decision 700 approval applies (stricter or bug-fix, today's values kept, refusal test, Codex review).
+
+### Measured facts (stdlib `ast` over `src`, text greps)
+
+- **E1 premise differs.** There is **no single export** of `qwen_client` codes today. Literal raise-site codes in `qwen_client.py`: **24** (not 23); `_CLIENT_FAILURE_CODES` lists 14, of which 10 are raised there and 4 (`invalid_json`, `overloaded`, `setup_required`, `transport_error`) are never raised by `qwen_client`. Missing: **14** (`image_budget_exceeded`, `image_hash_mismatch`, `image_manifest_mismatch`, `image_read_failed`, `invalid_image_path`, `invalid_repair_response`, `repair_prompt_failed`, `repair_validation_failed`, `request_budget_mismatch`, `response_schema_required`, `response_validation_failed`, `unrepairable_response`, `unsupported_finish_state`, `unsupported_image`). Further codes pass through non-literally (`qwen_client.py:1325` `error.code`, `:1347` `IMAGE_TRANSFER_UNFITTABLE`): `image_transfer.IMAGE_TRANSFER_CODES` (6, already a closed export) is **also missing** from the list.
+- **Open vocabulary.** `QwenClientError` is also raised with `audit_*` codes by `audit_provider_clients.py:166` and a variable code at `concept_provider_clients.py:304`; so the class is not closed by `qwen_client` alone.
+- **Coupling.** Today an unlisted code gives `refused_unknown` (`prompt_enhancement.py:2168`), which is not in `_LOCAL_MODEL_FAILURE_REASONS` (row 88): no failure window, no Claude escalation. Recognising a code changes only the lineage string; it changes escalation **only** if row 88 also lists it.
+- **Hand copies of the vocabulary (other tables over the same codes):** `vlm_providers._REPLY_CODE_OF_CLIENT_CODE` (7 keys, `:76`), `planner_attribution.py:99`, `qwen_requirement_provider.py:248`, `requirement_ledger.py:151` (enum value), `prompt_enhancement._LOCAL_MODEL_FAILURE_REASONS` (row 88); each is a mapping with its own meaning, to be classified, not merged blindly.
+- **E2 secret shapes in `src/`:** 4 regex sites outside the shared owner family: `service_contracts.py:32` (`hf_{20,}`, `AIza{20,}`, `sk-{20,}`, PEM), `gemini_vlm_provider.py:121` (`AIza{35}`), `vast_host.py:4095` (`sk-ant-` no floor, `AIza{20,}`), plus the owner `route_a_credential_shape.py:28-34` and `route_a_reply_failure.py:56,130` (derived from it). `scripts/`: 0 regex sites; `tools/`: 2 (`audit_extract.py:35`, `recall.py:67-69`, standalone workflow tools, not `src` importers). Grep count over `src`, `scripts`, `tools` for secret prefixes and PEM: 89 hits in 27 files, mostly `mask-` false hits; the real regex list is the one above.
+- **Floors conflict.** `AIza` floor 35 (gemini) vs 20 (the other two); service_contracts misses `sk-ant-`/`sk-proj-` (`sk-{20,}` has no `-` in its class). The shared floor must be the strictest, 20, or the change loosens two sites.
+- **`vast_host` is stdlib-only at import** (docstring `:3-12`, runs on system python 3.10 before `.venv`); a top-level import would break that contract. `image_correction/__init__.py` is 83 bytes with 0 imports, so a lazy import of the leaf works; the leaf must stay stdlib-only and 3.10-clean.
+- **Import cycle:** `route_a_credential_shape` imports only `re`, `unicodedata`, `typing`; a leaf cannot create a cycle; measured again by an import-graph test at implementation. Pins: the file name sits in 4 digest-scoped file lists (`flux2_private_http.py:434`, `gemini_reference_smoke.py:480`, `images_edit_served_evidence.py:461`, `qwen21_qualification.py:554`) and in fixtures (`r3_depth_inventory.json` 10, `language_table_registry.json` 9, `ceiling_compare_registry.json` 6): editing it moves digests and line refs, so re-pin and re-extract in the same turn (not yet measured which pins fail).
+
+### Unknowns and ranked questions
+
+1. **E1 policy.** Which of the 14 new codes are model failures (escalate) and which infrastructure (record nothing)? Recommended: recognise all 14 + the 6 `image_transfer` codes for lineage only; add to `_LOCAL_MODEL_FAILURE_REASONS` only `refused_response_validation_failed`, `refused_unsupported_finish_state`, `refused_invalid_repair_response`, `refused_repair_validation_failed`, `refused_unrepairable_response` (model answered unusable); the image and budget codes stay out (input property, decision 456). The second part changes escalation, so approve it or keep E1 lineage-only.
+2. **E1 export shape.** A frozenset in `qwen_client.py` plus an AST drift test against the raise sites (recommended; one owner, no enum rewrite of about 60 sites) vs a `StrEnum` used at every site. Audit codes stay outside; `_failure_reason` unions `IMAGE_TRANSFER_CODES`.
+3. **E2 floors.** Shared `AIza` floor 20, `sk-` floor 20 including `-`/`_`, `sk-ant-` as the existing 8-character body? Recommended: strictest of each site. Note `vast_host` loses nothing (bare `sk-ant-` stays refused by a separate prefix check).
+4. **E2 `tools/`.** Leave `audit_extract.py` and `recall.py` out (standalone, no `src` import) but record them as classified copies?
+5. **Pins.** Re-pin digest scopes in the same turn (recommended) or a follow-up?
+
+### Plan
+
+- **E1** (about 80 lines): `QWEN_CLIENT_FAILURE_CODES` in `qwen_client.py` (24 literals + passthrough via `IMAGE_TRANSFER_CODES`); `prompt_enhancement._CLIENT_FAILURE_CODES` becomes that export (plus 4 provider codes still produced elsewhere: `overloaded`, `setup_required`, `transport_error`, `invalid_json`, kept by name with their raise-site owners). Bug class: hand copy of an exported vocabulary (fail-open to `unknown`). Sibling sweep: the 5 tables above, each classified; AST drift test over every `QwenClientError(` literal in `src`.
+- **E2** (about 120 lines): extend `route_a_credential_shape.py` with one `secret_shaped(text)` (shapes `sk-ant-`, `sk-proj-`, `sk-`, `hf_`, `AIza`, PEM block begin), called by `service_contracts`, `gemini_vlm_provider` (lazy for `vast_host`). Bug class: secret-shape regex outside the shared owner; sibling sweep: the 4 `src` sites, 0 in `scripts/`, 2 in `tools/` (recorded).
+- **Tests.** E1: 14 parametrized failing-first tests, one per missing code (`refused_<code>` not `refused_unknown`); 6 for the `image_transfer` codes; a test adds a new code through a patched export and sees it recognised without editing `prompt_enhancement`; drift test fails when a raise-site literal is absent from the export. E2: per-site dummy strings built in the test from parts (never a real or realistic key), at the 3 sites: each of the 5 shapes refused; `AIza` + 20..34 chars refused at `gemini_vlm_provider`; stdlib-only AST test of the leaf; `vast_host` still imports with no project import at module level. Hypothesis property: any shape embedded in surrounding text is detected.
+- **Mutants (6):** drop a code from the export; revert `_failure_reason` to the hand list; `sk-` class loses `-`; `AIza{20,}` to `{35}`; PEM alternative removed; vast site left on its own regex.
+- **Test sets:** the six in the brief (`config_profiles` and `digest_pins` through `test_tracked_config_sweep.py`, `test_runtime_pins.py` if they exist as named files; the two module names do not exist, `not_run` as in 4A), plus `test_reply_failure_evidence.py`, `test_route_a_reply_failure.py`, `test_service_contracts.py`, `test_gemini_vlm_provider.py`, `test_vast_host.py`.
+
+### Configuration impact
+
+No profile key: the vocabulary and the credential shapes are safety-bound structure, not a user or deployment choice. Today's values stay in every committed profile (none touched). Refusal tests as above (unlisted code to `unknown`, secret shape refused). Any retained literal (shape prefixes, floors, PEM marker) is classified `safety-bound` in a comment.
+
+### Handoff
+
+- **Current status** Step 0 written; STOP for PM approval; nothing changed outside this task file and scratch.
+- **What was already done** Census of 24 raise-site codes against the hand list, 5 sibling tables, 4 secret-shape sites, `vast_host` stdlib contract, pin scopes.
+- **What the next agent must do** Rule on Q1-Q5, then implement E1 and E2 failing-test first.
+- **What must not be repeated** The raise-site census (`.tmp/t93-4e12/census_codes.py`).
+
+## Chunk 4E turns E3-E4 — Step 0
+
+R-261. Plan only; no source, test, tool or profile changed. Decisions 700 and 702 apply. Scratch `.tmp/t93-4e34/census_scope.py` (read-only AST census over `git ls-files`, kept).
+
+### Measured facts
+
+- **E3 clamps (src, not only the two named).** (1) `correction_api.py:50` `_PART_NAME` `reference-[0-9]{1,2}` (also admits `reference-00`, `-07`; line 176 later demands exact `reference-{index}`). (2) `correction_jobs_api.py:1905` `_REFERENCE_PART`, a second copy of the same grammar (classifies slot parts for the `reference_part_not_accepted` refusal, so a `reference-100` part would skip that branch and hit the generic refusal). (3) `correction_api.py:150` `payloads max_length=67` (= 1 source + 64 refs + guide + mask) and `:97` `part_name max_length=32`. (4) `editor_contracts.py:43` `MAX_REFERENCES = 64`: `Field(max_length/le/lt=MAX_REFERENCES)` at `:350, :505, :648, :852, :978`; checked against profile values at `editor_client.py:176`, `editor_service.py:376`, `flux2_operations.py:37-38`, `openai_images_editor.py:407,409,531`. (5) Model-card constants clamp `reference_hard_limit` at `config.py:3487/3492`, `flux2_editor.py:285`, `qwen21_editor.py:302` (`FLUX2_KLEIN_MAX_REFERENCE_IMAGES` 4, `QWEN21_MAX_REFERENCE_IMAGES` 9), and `REFERENCE_WIRE_MAX_IMAGES` / `GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES` at `config.py:2508, 2719`, `reference_generation.py:139,157,196,514`, `generation_registry.py:503` (E5 row 13 owns the wire constant). Already unbounded: `generation_jobs_api.py:60` `user_reference-(?:0|[1-9][0-9]{0,8})` (precedent).
+- **Committed profiles (script `Grep` over `configs/*.yaml`, 31 files, 198 key lines):** `max_parts` is 68 in every profile that sets it (derived from 64 refs, unchanged); the largest committed `reference_hard_limit` is 4 (`vast-arm-flux-ref-4`), most are 0-3. No committed profile exceeds either clamp, so no profile value changes in E3 (count by script at the turn: files with any of the three keys, expect 31).
+- **Old records:** the grammar change only adds accepted names; 0-99 stay accepted. `unmeasured`: any stored record with reference parts (multipart bodies are not persisted; envelopes carry `part_name` in evidence, to be located at implementation).
+- **E4 (script, `git ls-files '*.py'`):** tracked `.py` by top directory: src 482, scripts 99, tests 1,222, tools 115, tasks 36, evaluation-data 1. Bare `read_text()/write_text()` outside `SCANNED`: **51 calls in 22 files, all in `tasks/`; `evaluation-data` has 0** (premise corrected). Inside `SCANNED`: 0. Sibling gap: the guard ignores text-mode `open()` without encoding (script counts 7: src 1, tests 5, tools 1; text mode and sites unverified, `unmeasured`).
+- **Hand-listed scan scopes in `tests/unit/` (siblings):** `test_call_limit_null.py:981` (src, scripts), `test_claude_usd_all_calls.py:565` (src, scripts, tools, deploy), `test_gemini_client_pin.py:758` (src, scripts, tools; known W-D gap), `test_profile_reader_strictness.py:225` (src, scripts), `test_windows_acl_writer.py:512` (src, scripts, tools); 24 files use `rglob("*.py")`. Precedent for `git ls-files` with git failure as an error and no glob fallback: `tests/support/tracked_configs.py` (read-only here, frozen).
+
+### Ranked questions
+
+1. **E3 model-card constants (4 and 9).** Are `FLUX2_KLEIN_MAX_REFERENCE_IMAGES` / `QWEN21_MAX_REFERENCE_IMAGES` artifact-bound (model-card input limit, keep, classify) or clamps to move into the profile? Recommended: keep as `artifact-bound` with the card cited; remove only `MAX_REFERENCES` 64 and the 100 grammar. Say no and E3 grows by 4 files.
+2. **E3 envelope bound 67.** Derive `payloads` max from the profile (`max_parts`) at validation instead of 67? Recommended: yes, the model validator reads `max_parts` from the limits the endpoint already owns; the static `Field` is dropped and `part_name` keeps a wire width of 32 (`protocol-bound`, 10 digits fit).
+3. **E4 form.** Derived set (`git ls-files '*.py'`, git failure is an error, minimum-count guard) vs the 6-directory list. Recommended: derived, as `tracked_configs.py` does; list form would repeat R-SCOPE.
+4. **E4 `open()` sibling.** Extend the guard to text-mode `open()` in the same turn (7 sites to fix first)? Recommended: yes if the 7 are real; else a separate row.
+5. **Old-record test source.** No stored multipart record is known; use a synthesized envelope with `reference-0..99` as the old-grammar fixture? Recommended: yes, labelled synthetic.
+
+### Plan
+
+- **E3 (about 120 lines).** One shared part-name matcher in `correction_api.py` (grammar `reference-(?:0|[1-9][0-9]*)`, no leading zeros), imported by `correction_jobs_api.py`; the count limit is `max_parts` (already `Field(ge=1)`, refused when absent). `MAX_REFERENCES` removed as a clamp: `reference_hard_limit`, `max_reference_images` and the `reference_ids`/`references` tuples bounded by the profile values and the existing total-bytes and pixel budgets; envelope `payloads` bound from `max_parts`. Bug class: a source constant clamps a profile count (decision 315). Sweep: the 5 groups above, each classified (`configurable`, `artifact-bound`, `protocol-bound`) in a comment; the wire/schema width stays a classified literal, not a count.
+- **E4 (about 90 lines).** `SCANNED` derived from `git ls-files '*.py'` with a coverage guard; `encoding="utf-8"` on the 51 calls (22 files in `tasks/`), counted before/after by `census_scope.py` (51/22 to 0/0); no behaviour change.
+- **Tests.** E3: non-default 101 and 65 references accepted end to end at the parser, the envelope and the editor config; 100 and 64 still accepted; `reference-007`, `reference-` and 33-digit names refused; absent `max_parts` refused at load; `max_parts` 3 refuses a fourth part; both grammars equal (property over generated names, `hypothesis`); old synthesized `reference-0..99` envelope still validates. E4: guard fails on a scratch `tasks/x.py` bare call (mutation) and passes with the derived set.
+- **Mutants (5):** grammar back to `{1,2}`; envelope 67 restored; `MAX_REFERENCES` clamp restored in `editor_client`; second grammar copy left in `correction_jobs_api`; `SCANNED` without `tasks`.
+- **Test sets:** `test_tracked_config_sweep.py`, `test_config.py`, `test_correction_api.py`, `test_correction_jobs_api.py`, `test_editor_contracts.py`, `test_editor_client.py`, `test_editor_service.py`, `test_flux2_editor.py`, `test_config_key_effect.py`, `test_evidence_hash_scopes.py`, `test_json_depth.py`, digest pins (`test_runtime_pins.py`), importers of changed modules, `test_text_encoding_guard.py`; test modules that do not exist by the brief's name are `not_run`. Re-pin digests changed by the edits in the same turn and report them.
+
+### Configuration impact
+
+E3: existing keys `max_parts`, `max_reference_images`, `reference_hard_limit` become the only limits (decision 315); today's values stay in every committed profile (31 files, none edited); refusal test for an absent or invalid key; non-default tests at 101 and 65. E4: none (test scope plus `encoding=` arguments, no runtime behaviour).
+
+### Handoff
+
+- **Current status** Step 0 written; STOP for PM approval of Q1-Q5.
+- **What was already done** Census of the clamp sites, committed-profile values, tracked `.py` by directory, 51/22 bare-call count, sibling scan scopes.
+- **What the next agent must do** Rule on Q1-Q5, then implement E3 and E4 failing-test first.
+- **What must not be repeated** The `.py` census (`.tmp/t93-4e34/census_scope.py`).
+
+## Chunk 4E turns E3-E4 build
+
+R-261. Approved by the PM answers to the Step 0 above (Q1-Q5 as recommended); decisions 700, 702. No commit. Scratch kept: `.tmp/t93-4e34/{census_scope,list_bare,mutate}.py`.
+
+### Result
+
+- **E3 grammar, one owner.** `correction_api.py`: `REFERENCE_PART_PATTERN` = `reference-(?:0|[1-9][0-9]*)` (no width, no leading zero), `reference_part_name`, `is_reference_part_name`, `reference_index_within`, `check_payload_count`. The envelope `payloads` max 67 and `part_name` max 32 are gone; the bound is the profile `max_parts` (payloads at most `max_parts - 1`, every reference index below `max_parts`, also at the multipart reader). `correction_jobs_api._REFERENCE_PART` deleted; it calls the owner.
+- **E3 64 removed.** `editor_contracts.MAX_REFERENCES` deleted (six `Field` bounds, the five importers `editor_client`, `editor_service`, `flux2_operations`, `openai_images_editor`, one test): the profile keys `reference_hard_limit`, `max_reference_images` and the request tuples carry the count; validators keep `>= 0`.
+- **Model cards stay and refuse.** `FLUX2_KLEIN_MAX_REFERENCE_IMAGES` 4 and `QWEN21_MAX_REFERENCE_IMAGES` 9 keep their model-card comments (`config.py:447-452`); a larger profile value is refused at load (`config.py:3485-3494`, named errors; FLUX refusal already tested in `test_flux2_multireference.py`, `test_flux_reference_ceiling.py`; the Qwen refusal had no test, now added). Not clamped anywhere.
+- **E4.** `test_text_encoding_guard` scans `git ls-files -z -- '*.py'` (git failure is an error, no glob fall back, coverage floor 1,000 files and the five directories). Bare `read_text()` before/after by script `list_bare.py`: **51 in 22 files of `tasks/`, 0 elsewhere, to 0 / 0**; `evaluation-data` held 0. Guard extended to builtin `open()` text mode (0 sites). The one real attribute site (`tools/agent-workflow/tests/test_codex_hooks.py:903` `.open("a")`) got `encoding="utf-8"`; the other six candidates read: `cold_start.open(` x3 and `rec.open(` x2 are domain methods, `archive.open("a")` x2 is a zip member name (no text mode). A `Path.open("a")` cannot be told from `ZipFile.open("a")` syntactically, so attribute `open` is not guarded (sibling note for E23).
+
+### Tests, mutants, checks
+
+- New `tests/unit/test_reference_count_unclamped.py` (55 tests): grammar 64/65/100/101/1000/10**30 accepted, leading zero and non-ASCII digits refused, Hypothesis one-spelling property, envelope and multipart at 65 and 101 with refusal at `max_parts` one below, synthetic old `reference-0..99` envelope (`test_synthetic_old_...`), `max_parts` 0/-1/True/None/1.5 refused, missing `max_parts` refused from `configs/services/correction.example.yaml` (68 kept), editor request and capability at 65/101/1000, service and client configs at 65/101 with refusals, `FluxGlobalEditSettings`, Qwen over the model card refused. Extended `test_user_mask_api.py` (100, 250 reference slots) and `test_text_encoding_guard.py` (derived scan set, `open` spellings). Failing-first honestly: source was edited before the tests (the new helper names do not exist at HEAD), so the proof is the mutants below.
+- **Mutants (6, scratch package copy, all killed):** M1 grammar back to `[0-9]{1,2}`; M2 `max_length=67` back; M3 `editor_client` clamp 64; M4 jobs API own regex; M5 `EditorCapabilities le=64`; M6 multipart index check removed. Result: 670 passed on the final focused run (new, correction API and jobs API, user mask, editor contracts, runtime pins, evidence hash scopes, tracked config sweep, codex hooks); the wider earlier run (1,148 passed) added editor client/service, flux, openai editor, key effect, json depth, prompt compiler.
+- Ruff check on the 12 changed code files: `All checks passed!`; `ruff format --check`: `12 files already formatted`; mypy on the 7 src files: `Success: no issues found in 7 source files`. `tasks/reports` scripts are not ruff-clean at HEAD (317 findings before my one-token edit); not changed in style.
+- **Digests moved:** none in `test_runtime_pins.py`, `test_evidence_hash_scopes.py`, `test_tracked_config_sweep.py` (all passed unedited).
+
+### Blocked, for the PM (frozen `tests/support/`, not touched)
+
+- `test_bound_scope_ratchet.py::test_no_row_outlives_its_bound` fails: stale row `src-lt::image_correction/editor_contracts.py::ReferenceInputProvenance::order_index::lt=MAX_REFERENCES` in `tests/support/bound_scope_inventory.json`.
+- `test_le_cap_ratchet.py` stale rows (3) `EditorCapabilities.max_reference_images::MAX_REFERENCES`, `FluxGlobalEditSettings.reference_hard_limit`/`reference_soft_limit::MAX_REFERENCES` and 8 stale witnesses (the five caps above plus `part_name max_length=32`, `payloads max_length=67`, `EditBinding.reference_ids`, `EditRequest.references`) in `tests/support/le_cap_inventory.json`; that test also reports 1,034 unclassified caps and `310 == 1341`, which my change cannot cause (pre-existing inventory state, `unmeasured` at HEAD).
+- `test_language_table_ratchet.py` 3 failures name `route_a_credential_shape.py`, `vast_host.py` and `tests/unit/test_client_failure_codes.py` witnesses: the parallel E1-E2 builder's files, not mine.
+
+### Configuration audit
+
+| Item | Source | Profile | Override test | Refusal test | Literal class |
+| --- | --- | --- | --- | --- | --- |
+| Reference part count | `max_parts` (`CorrectionServiceSettings`, required `ge=1`) | 68 in all 16 files that set it (unchanged; grep count over `configs/*.yaml` including 4 ignored `*.local.yaml` copies) | 65 and 101 references through reader and envelope | missing key, 0/-1/True/None/1.5, one below | configurable |
+| Part-name grammar | `REFERENCE_PART_PATTERN` | n/a | 10**30 index | `reference-00`, non-ASCII digits | protocol-bound (name spelling, no width) |
+| Editor reference limits | `reference_hard_limit`, `max_reference_images` | 31 profile files carry the three keys, none edited; largest hard limit 4 | 65, 101, 1000 | negative, soft above hard, evaluation off with limit | configurable |
+| FLUX.2 Klein 4, Qwen-Image-2.1 9 | `config.py:449,452` | existing | at-card accepted | one above refused at load (named error) | artifact-bound |
+| Siblings left (not E3) | `reviewed_plan_lineage.MAX_LINEAGE_ITEMS` 64 (stored lineage), `GenerationVerificationRequest.references max_length=64`, `CorrectionPipelineInput.user_reference_ids` 512, `REFERENCE_WIRE_MAX_IMAGES`, `GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES` | n/a | n/a | n/a | E5/E18 rows; a 65-reference job is not yet end-to-end until the lineage cap moves |
+| Hand-listed scan scopes (E23 siblings) | `test_call_limit_null.py:981`, `test_claude_usd_all_calls.py:565`, `test_gemini_client_pin.py:758`, `test_profile_reader_strictness.py:225`, `test_windows_acl_writer.py:512` | n/a | n/a | n/a | test-only, listed |
+
+Observable change: `/v1/schemas/reviewed-correction` no longer publishes `maxItems` 67 or `maxLength` 32 for the envelope (served schema, not hashed by any test run here).
+
+### Handoff
+
+- **Current status** E3 and E4 built and verified as above; blocked only on frozen `tests/support/` inventory rows.
+- **What was already done** Source, tests, 51 + 1 encoding fixes, 6 mutants, ruff/mypy, scratch cleaned.
+- **What the next agent must do** Remove the stale `tests/support` rows and witnesses (or unfreeze); then E5/E18 for the lineage and verification 64 caps; E23 for the five scan scopes.
+- **What must not be repeated** The 51-call census and the mutants.
+
+## Chunk 4E turns E1-E2 build
+
+R-261. Approved by the PM (Step 0 answers, decisions 700 and 702). **Progress note (written at the context nudge; final audit below once complete).**
+
+### Done so far (source)
+
+- **E1.** `qwen_client.QWEN_CLIENT_FAILURE_CODES` (24 literal codes + `image_transfer.IMAGE_TRANSFER_CODES` 6 = 30 members; a `Final` frozenset). `prompt_enhancement._CLIENT_FAILURE_CODES` is **deleted**; `_failure_reason` reads `qwen_client.QWEN_CLIENT_FAILURE_CODES` at call time (a code added there is recognised without editing the enhancer). `_LOCAL_MODEL_FAILURE_REASONS` (row 88) untouched: value digest `e1462c2cef88b4f571f3e887c7374f604407c478b15ab5b70f4b7c6b2b60c1cb` (35 values) before and after (test pins it).
+- **Reach (read from the call path).** Reach `_failure_reason` as `QwenClientError`: `qwen_client` (the enhancer's client is `async_qwen_client_from_settings` / the managed pool, `prompt_enhancement.py:957`), `image_transfer` codes only through `qwen_client.py:1325` (`error.code`), `qwen_requirement_provider.py:83,97` and `requirement_runtime.py:1384` (literal `deadline_exceeded`, already a member). Do **not** reach: `audit_provider_clients.py:166` and `concept_provider_clients.py:304` (cloud audit and concept clients; the reader path wraps a client failure in `ModelTextReadingError`, `requirement_runtime.py:954`, before the enhancer sees it). A drift test makes any new raiser file fail until classified.
+- **The 4 listed codes no raiser emits** (`invalid_json`, `overloaded`, `setup_required`, `transport_error`): whole-`src` AST search finds no `QwenClientError(...)` raiser with any of them (only `GenerationError("invalid_json")`, `editor` 429 and the host's `transport_error` reasons, which are other types). **All 4 removed (count 4)**; each now gives `refused_unknown`, tested. Side effects, reported: `refused_overloaded` and `refused_setup_required` are no longer producible, so the double-based tests `test_r3_gen_enhance_deadline.py` (2 sites) and `test_prompt_enhancement_modes.py:568` now raise `model_mismatch` (a recognised, non-escalating code) and expect `refused_model_mismatch`; `test_generation_degraded.py` drops the two stale names from its known-reasons set. Row 88 still lists `refused_transport_error` and `refused_invalid_json`, which are now unreachable (row 88 is unchanged by order): **user question: escalation scope** below.
+- **E2.** `route_a_credential_shape.secret_value_shaped(text, *, families=SECRET_FAMILIES)` with six families (`anthropic` prefix `sk-ant-`, `openai_project` prefix `sk-proj-`, `openai_key` `sk-`+20, `huggingface` `hf_`+20, `google` `AIza`+20, `pem_private_key`); an unknown or empty family list is a `ValueError`. Called by `service_contracts.py` (all families), `gemini_vlm_provider.py` (all families, replaces `AIza{35}`), `vast_host.py` (`_foreign_value_shaped`, lazy import, families `anthropic`, `openai_project`, `google`, `pem_private_key`). Floors: AIza 20 (strictest of 20/20/35).
+- **Finding that changed the plan (measured).** The first shared version used every family at the host and broke `test_vast_host_remote.py::test_crd_clean_host_has_no_findings`: the host's one allowed credential, `.secrets/huggingface.token`, has the `hf_` shape. Also 187 of 2,000,000 random `token_urlsafe(32)` service keys (the host kit's key form) matched the all-family check, against 4 for the old host pattern (`.tmp/t93-4e12/key_false_positive.py`): about 1 in 10,700 keys would be refused by an `sk-`+20 test. So the host names its families and leaves out `huggingface` and `openai_key`; the old host matches (`sk-ant-`, `AIza`+20) all stay (property test).
+- **Pre-existing substring false positive kept:** `sk-`+20 alphanumerics matches inside a longer word (`mask-` + 20 letters), as the old public-contract pattern did; a boundary would lose matches, so it is recorded (test `test_a_word_that_ends_in_sk_dash_and_runs_on_is_still_matched_as_before`), not fixed.
+
+### Tests
+
+- New `tests/unit/test_client_failure_codes.py`, `tests/unit/test_secret_shape_owner.py`; added to `test_gemini_vlm_provider.py` (7 echo shapes dropped, 4 below-floor replies kept); `test_vast_host_runtime.py` HELPER_SOURCES now also guards `route_a_credential_shape.py` against 3.11+ names. Failing first: before the consumer edit `26 failed, 19 passed` (14 missing codes, 6 transfer codes, 4 removed, new-code, no-copy tests); before the site edits 23 of 81 failed. Focused run after: `744 passed, 2 skipped` (8 files), later `597 passed, 2 skipped` (4 files).
+- Sets: `test_evidence_hash_scopes`, `test_runtime_pins`, `test_json_depth`, `test_config_key_effect`: `291 passed, 1 warning`. `test_evidence_hash_scopes.py::test_qwen_http_digest_changes_with_every_scoped_file` and `::test_severity_of_the_four_previously_unhashed_qwen_http_modules_part_one` **failed once** in a 13-file `-n 2` batch (message not captured: output was filtered to names) and passed in two later runs (alone and in the 4-file set); cause `unmeasured`, load or timeout suspected (each runs about 76 s). `config_profiles`, `digest_pins`, `changed_module_importers`: no module of those names; covered by `test_tracked_config_sweep.py`, `test_runtime_pins.py` and the neighbouring suites listed in the report.
+
+### Pins
+
+- Digest pins are computed at run time (the scoped-file tuples in `flux2_private_http.py:434`, `gemini_reference_smoke.py:480`, `images_edit_served_evidence.py:461`, `qwen21_qualification.py:554` list `route_a_credential_shape.py` and `service_contracts.py`); no stored digest of a changed file exists in `tests/fixtures/*.json` or `configs/` (grep of file names: names and line anchors only). `test_evidence_hash_scopes` and `test_runtime_pins` pass at the new bytes.
+- `tests/fixtures/language_table_registry.json` edited by hand: row `_CLIENT_FAILURE_CODES` removed (table deleted), rows `_SECRET_FAMILIES` (3 entries, safety-bound) and `FOREIGN_CREDENTIAL_FAMILIES` (2 entries, safety-bound) added, entry counts from `tests/support/language_table_scan.scan_module` (read only). `test_language_table_ratchet.py` and `test_le_cap_ratchet.py` stay red on the recorded class-registry backlog and other uncommitted edits in this worktree (1,034 unclassified `le=` caps, thousands of unregistered tables); not attributable to this turn beyond the three rows above. After the edit `test_language_table_ratchet.py` + `test_le_cap_ratchet.py`: `7 failed, 13 passed`; the only failure naming this turn is the witness test: **5 tables need a witness row the frozen manifest cannot take** (`route_a_credential_shape._SECRET_FAMILIES`, `vast_host.FOREIGN_CREDENTIAL_FAMILIES`, test-only `UNRAISED`, `_RAISERS`, `HOST_ACCEPTS`); left for E24 (unfreeze). The earlier 4-failure baseline of the task file (two C25 registry tests, two cap tests) was not re-measured on clean bytes: this worktree carries other uncommitted edits (`correction_api.py`, `editor_*`, `flux2_operations.py`, `openai_images_editor.py`), so `test_no_row_outlives_its_cap` and the cap witness test fail on those files, not mine.
+
+### Final checks (one run each, on the final bytes)
+
+- `ruff format --check --no-cache` (13 changed files): `13 files already formatted` after one `ruff format` of `test_client_failure_codes.py` (own file). `ruff check --no-cache`: `All checks passed!`. `mypy` (explicit 6 src files): `Success: no issues found in 6 source files`.
+- Focused pytest (limiter, foreground, `-n 2`): 11 files `1177 passed, 2 skipped`. Named sets `291 passed, 1 warning` (see the one earlier failure above).
+- **Row 88 unchanged:** value digest `e1462c2c…c1cb` (35 values) and assignment source-text digest `5781f7b8d99362753cb4b5cfc4cdbeaa9e2b88dac4d5edc74d387b4463ae68cd`, both identical before and after.
+- **Mutants (8, scratch copy of `src` under `.tmp/t93-4e12/mut/`, removed):** M1 drop a code from the export, M2 enhancer back to a hand list, M3 `AIza` floor 20 to 35, M4 PEM pattern back to the old algorithm list, M5 host keeps its own regex, M6 host refuses every family, M7 public-contract site only `google`, M8 export loses the transfer codes: **8 of 8 killed** (each a real assertion failure). `test_vast_host_remote.py` asserts the import origin is the worktree `src`, so it cannot run on a scratch copy (`not_run` for M5/M6; the owner tests killed them).
+- Import cycle (measured): `route_a_credential_shape` imports only `re`, `unicodedata`, `typing`, `collections.abc` (AST test, `feature_version=(3, 10)`); importing `qwen_client` does not load `prompt_enhancement` (probe); importing `prompt_enhancement` already loads `qwen_client` and `image_transfer`. No cycle. `vast_host` still has no module-level project import (existing test passes).
+
+### Sibling sweep and class record
+
+- **Hand copies of an exported vocabulary (E1):** other tables over `qwen_client` codes are separate vocabularies with their own meaning, left as they are: `vlm_providers._REPLY_CODE_OF_CLIENT_CODE` (7 keys, maps to reply codes), `planner_attribution.py:99`, `qwen_requirement_provider.py:248`, `requirement_ledger.py:151` enum, `prompt_enhancement._LOCAL_MODEL_FAILURE_REASONS` (row 88). None is derived from the export yet; deriving them is a later turn (each decides per code what a failure means). The old hand list had 4 never-raised codes; removed (count 4).
+- **Secret-shape regex outside the owner (E2):** `src`: 3 sites replaced (`service_contracts`, `gemini_vlm_provider`, `vast_host`); `route_a_reply_failure.py:56,130` are scanners built on the same `sk-ant-` prefix for reply evidence (they import the owner's `key_split_shaped`, keep their spelled-out forms) and stay. `scripts/`: 0 regex sites. `tools/`: `audit_extract.py:35` and `recall.py:67-69` stay standalone (Q4), **recorded as siblings for turn E22**.
+- **Known gap, not fixed:** `sk-`+20 alphanumerics matches inside a longer word (`mask-`+20 letters) in the public-contract and reply checks, as before.
+
+### Configuration impact and audit
+
+No profile key, no committed profile changed (none touched; today's values stay): the failure-code vocabulary and the credential shapes are safety-bound structure, not a user or deployment choice.
+
+| Item | Class | Evidence |
+| --- | --- | --- |
+| `qwen_client.QWEN_CLIENT_FAILURE_CODES` (30 codes) | protocol-bound (closed redacted-code vocabulary, drift-tested against the raise sites) | `test_client_failure_codes.py` |
+| `route_a_credential_shape._SECRET_FAMILIES` prefixes and floors (`sk-ant-`, `sk-proj-`, `sk-`+20, `hf_`+20, `AIza`+20, PEM header) | safety-bound | `test_secret_shape_owner.py`, old-match property |
+| `vast_host.FOREIGN_CREDENTIAL_FAMILIES` (4 names) | safety-bound (comment names why `huggingface`, `openai_key` are out; measured 187 of 2,000,000 keys) | `test_secret_shape_owner.py`, `test_vast_host_remote.py::test_crd_*` |
+| Refusal tests | unlisted code gives `refused_unknown` (incl. the 4 removed); unknown or empty family list is `ValueError`; every shape refused at the three sites | same files |
+| Non-default override | a code added to the export is recognised without editing the enhancer; a host family subset is honoured | same files |
+
+No `defect`-class literal retained in the changed path.
+
+### User question: escalation scope (a job-result change; NOT made)
+
+Row 88 stays byte-identical, so no new escalation and no new paid call. If the user wants the model-answer failures to enter the failure window and escalate, add these five reasons to `_LOCAL_MODEL_FAILURE_REASONS`: `refused_response_validation_failed`, `refused_unsupported_finish_state`, `refused_invalid_repair_response`, `refused_repair_validation_failed`, `refused_unrepairable_response`. The image and budget codes stay out (input property, decision 456). Also: row 88 still lists `refused_transport_error` and `refused_invalid_json`, which no raiser can now produce (their codes were removed from the vocabulary); removing them from row 88 is the same kind of change.
+
+### Handoff (E1-E2 build)
+
+- **Current status** Built and tested; no commit. 6 src files, 4 test files changed or added (+3 touched for the removed codes), 1 fixture.
+- **What was already done** Failing-first tests, export and shared owner, three sites rewired, host family refinement after a measured regression, 8 mutants, Ruff and mypy once.
+- **What the next agent must do** Codex review of the delta; PM puts the escalation-scope question and the host-family choice (`openai_key` and `huggingface` not refused at the host) to the user; E24 adds the 5 witness rows.
+- **What must not be repeated** The raise-site census, the 2,000,000-key simulation (`.tmp/t93-4e12/key_false_positive.py`), the mutant run.
+
+### Addendum (PM follow-up: class sweep of the four sibling tables, host match proof)
+
+R-261; decisions 130, 700. No commit. No mapped value changed in any table. New tracked test: `tests/unit/test_client_code_tables.py` (4 tables x 3 checks plus 2 = 14 tests); each table owner has a frozenset next to it with a one-line reason.
+
+1. **Drift sets (measured 2026-11-24 over the 30 exported codes; no table has a key outside the export).**
+   - `vlm_providers._REPLY_CODE_OF_CLIENT_CODE`: 7 mapped; unmapped 23 in `_CLIENT_CODES_WITHOUT_REPLY_CODE` (transport failure, no reply code): `deadline_exceeded`, `evidence_write_failed`, `image_budget_exceeded`, `image_hash_mismatch`, `image_manifest_mismatch`, `image_read_failed`, the 6 `image_transfer_*`, `invalid_image_path`, `invalid_json_structure`, `invalid_repair_response`, `repair_prompt_failed`, `repair_validation_failed`, `request_budget_mismatch`, `response_schema_required`, `response_validation_failed`, `service_unavailable`, `unrepairable_response`, `unsupported_image`.
+   - `planner_attribution._QWEN_DETAILS`: 6 client rows (plus `other_qwen_failure`); unmapped 24 in `_CLIENT_CODES_WITHOUT_QWEN_DETAIL` = the 23 above without `service_unavailable` (mapped here) plus `runtime_response_mismatch` and `unexpected_reasoning_output`.
+   - `requirement_ledger.PlannerQwenFailureCode`: the same 6 client labels; the same 24 unmapped in `QWEN_CODES_WITHOUT_PLANNER_LABEL`.
+   - `qwen_requirement_provider._map_qwen_failure`: `deadline_exceeded` plus 6 response-failure codes; the inline set is hoisted to `_RESPONSE_FAILURE_CLIENT_CODES` with the same 6 members (value unchanged); the other 23 land in `_CLIENT_CODES_AS_PROVIDER_FAILURE` (the 24 above without `deadline_exceeded`).
+   - **Possibly wrong, for the user:** `runtime_response_mismatch` and `unexpected_reasoning_output` are mapped to a reply code in `vlm_providers` (`reasoning_unexpected`) but become `other_qwen_failure` / `PROVIDER_FAILURE` in the three planner tables; `invalid_json_structure`, `response_validation_failed` and `unrepairable_response` (model-answer failures) are `PROVIDER_FAILURE` in the planner while `invalid_completion` is `RESPONSE_FAILURE`. Not changed here.
+2. **Host match proof** (`.tmp/t93-4e12/host_compare.py`, old `sk-ant-|AIza[0-9A-Za-z_-]{20,}` vs `vast_host._foreign_value_shaped`). 2,000,000 `token_urlsafe(32)` keys: old 2, new 2, **lost 0**, gained 0. 16 fixed dummies (built in the script and in `test_the_host_check_matches_every_dummy_the_old_host_pattern_matched`, which reads no file): old 6, new 10, lost 0, gained 4 (`sk-proj-`, two PEM headers; `hf_` and bare `sk-` stay accepted). No family restored; nothing scanned `.secrets/`.
+3. **`test_evidence_hash_scopes` under `-n 2`**: passed (181 passed with `test_secret_shape_owner.py`, 166.9 s). The earlier single failure (message not captured) has not recurred in three later runs (two reruns, this one); cause unknown, no message to quote.
+4. **User questions, no change made:** (a) escalation scope: the 5 model-answer codes (`response_validation_failed`, `unsupported_finish_state`, `invalid_repair_response`, `repair_validation_failed`, `unrepairable_response`) give `refused_*` lineage but are not in `_LOCAL_MODEL_FAILURE_REASONS` (row 88), so they do not escalate to the cloud; should they? (b) Row 88 holds two dead values no code can produce, `refused_transport_error` and `refused_invalid_json`; remove them (stricter, no behaviour change) or keep.
+5. **Checks:** drift and failure-code tests 59 passed; ruff check `All checks passed!`; ruff format `6 files already formatted`; mypy `Success: no issues found in 4 source files`.
+
+### Fix addendum (PM follow-up: stale inventory rows, bounded served schema)
+
+R-261; decision 700. No commit. Scratch kept: `.tmp/t93-4e34/{render,mutate,census_scope,list_bare}.py`, `.tmp/t93-4e34/rendered/` (two regenerated markdown tables, see item 3).
+
+1. **Stale rows removed (4 rows, proof per key).** Source proof: `Grep` of `MAX_REFERENCES|max_length=67|max_length=32` over `editor_contracts.py`, `flux2_operations.py`, `correction_api.py` = no match; `order_index` now `Field(ge=0)` (no `lt`). The ratchets' own scans no longer list the keys.
+   - `tests/support/bound_scope_inventory.json`: `src-lt::image_correction/editor_contracts.py::ReferenceInputProvenance::order_index::lt=MAX_REFERENCES`.
+   - `tests/support/le_cap_inventory.json`: `image_correction/editor_contracts.py::EditorCapabilities::max_reference_images::MAX_REFERENCES`, `image_correction/flux2_operations.py::FluxGlobalEditSettings::reference_hard_limit::MAX_REFERENCES`, `image_correction/flux2_operations.py::FluxGlobalEditSettings::reference_soft_limit::MAX_REFERENCES`; and the file's own header counts `total` 310 to 307, `by_class` protocol-bound 247 to 244 (all three rows were protocol-bound; `test_counts_match` compared them). Nothing else edited; no `tests/support/*.py` touched.
+2. **The 8 stale witnesses are not in `le_cap_inventory.json`.** `ratchet_witnesses.load_manifest()` reads `tasks/R3_T93_RATCHET_SLICES.json` (C13 manifest entries, e.g. line 294), which my limits forbid; they stay for the PM: `correction_api.py::ExecutionBinaryMetadata::part_name::max_length=32`, `...::ReviewedCorrectionExecutionEnvelope::payloads::max_length=67`, `editor_contracts.py::EditBinding::reference_ids::max_length=MAX_REFERENCES`, `...::EditRequest::references::max_length=MAX_REFERENCES`, `...::EditorCapabilities::max_reference_images::MAX_REFERENCES`, plus the three further entries of the same message (`RawCandidateProvenance.reference_inputs`, `FluxGlobalEditSettings` hard and soft; the test output prints five of eight).
+3. **Two derived markdown tables are now stale because of item 1** (they passed before my JSON edit): `tasks/R3_CONFIG_CLEANUP_BOUND_SCOPE.md` (141 to 140 lines, total 112 to 111) and `tasks/R3_CONFIG_CLEANUP_LE_INVENTORY.md` (431 to 428 lines; rows renumber). Writing them is outside my write list, so I rendered them with the support modules' own `render_markdown` into `.tmp/t93-4e34/rendered/R3_CONFIG_CLEANUP_BOUND_SCOPE.md` and `...LE_INVENTORY.md`; copying those two files over the tracked ones fixes both `test_markdown_table_is_the_rendered_inventory`. The diff is the removed rows, the renumbering and the totals line.
+4. **Served schema bounded** (`correction_api.served_envelope_schema`, used by `/v1/schemas/reviewed-correction`): `payloads.maxItems = max_parts - 1` (the metadata part takes one slot; at the committed `max_parts` 68 this is 67, so the old 67 was a real derived value and today's bound is unchanged); `part_name.maxLength = max(len("reference-" + str(max_parts - 1)), len("source"))`, the reader's largest admitted index (12 at 68, stricter than the old 32). Sweep: `model_json_schema` is served nowhere else for the removed constants (`CorrectionExecutionReceipt` carries none; the editor contracts are not served as schemas).
+5. **Tests added** to `test_reference_count_unclamped.py`: committed-profile pin (`max_parts` read from `configs/services/correction.example.yaml`: 68, 67, 12, both at most the old constants), bound follows `max_parts` 2/11/68/202/1001 (the widest envelope fits exactly, served equals the helper), invalid part count refused. Mutants M7 (`maxItems` pinned 67) and M8 (`maxLength` pinned 32) both killed; ruff check `All checks passed!`, ruff format `2 files already formatted`, mypy `Success: no issues found in 1 source file`.
+6. **Rerun** (`test_reference_count_unclamped`, `test_correction_api`, `test_correction_jobs_api`, the three ratchets): 165 passed, 8 failed. Attribution: `le_cap` markdown and `bound_scope` markdown (mine, item 3); `le_cap` `test_every_cap_has_a_matching_full_call_witness` (item 2, SLICES.json); `le_cap` `test_every_cap_is_classified` (1,034 unclassified) and `test_counts_match` (`307 == 1341`): the inventory covers 307 of 1,341 scanned caps, not caused by this change; `language_table` 3 failures name `route_a_credential_shape.py`, `vast_host.py`, `tests/unit/test_client_failure_codes.py`, `test_secret_shape_owner.py` (E1-E2 builder), plus `automatic_review.py::AUTOMATIC_GATES 32 > 28`, `linux_process_ownership.py::SETUP_REASONS 6 > 1`, `openai_images_editor.py::_MASK_CONVENTIONS 2 > 1` (tables I did not touch; same as before this addendum).
+7. **Recorded, not fixed (E5/E18):** lineage cap `MAX_LINEAGE_ITEMS` 64, generation-verification `references max_length=64`, `user_reference_ids` 512.
+8. **PM rulings, follow-up 2:** the two derived tables of item 3 are now written with the Write tool from a fresh `render_markdown` (BOUND_SCOPE 140 lines, LE_INVENTORY 428 lines) and both `test_markdown_table_is_the_rendered_inventory` tests pass (2 passed, `.tmp/t93-4e34/run_md_tests.py`); the 8 stale witnesses in `tasks/R3_T93_RATCHET_SLICES.json` (item 2) are NOT hand-edited, the manifest is re-rendered by its renderer once after 4A fix round 4, and `test_every_cap_has_a_matching_full_call_witness` stays red until then (tracked); `test_every_cap_is_classified` (1,034) and `test_counts_match` (307 vs 1,341) are the registry write-in owed by chunk 4F.
+
+## AUTO PROGRESS 2026-11-24T09:14:27+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-codex-worker):
   - `## r3-t93-ratchet`
-  - `?? tasks/R3_T93_4A_REVIEW_SONNET.md`
-  - `?? tasks/R3_T93_RATCHET_REVIEW_SONNET.md`
-  - `?? tests/unit/test_zz_measure_659.py`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93r08/gen.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93r08/gap.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93r08/variance_probe.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93r08/enumrefs.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93r08/refs.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93r08/unreg.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93r08/rows.py`
-- last assistant text: Status: the 100 rows are classified in my notes. Now closing the two open 4C-runtime-06 items: the '_VARIANCE_FLOOR' pixel scale and the 'TEXT_ENCODER' scanner gap.
+  - `M src/image_correction/correction_api.py`
+  - `M src/image_correction/correction_jobs_api.py`
+  - `M src/image_correction/editor_client.py`
+  - `M src/image_correction/editor_contracts.py`
+  - `M src/image_correction/editor_service.py`
+  - `M src/image_correction/flux2_operations.py`
+  - `M src/image_correction/gemini_vlm_provider.py`
+  - `M src/image_correction/openai_images_editor.py`
+  - `M src/image_correction/planner_attribution.py`
+  - `M src/image_correction/prompt_enhancement.py`
+  - `M src/image_correction/qwen_client.py`
+  - `M src/image_correction/requirement_ledger.py`
+  - `M src/image_correction/route_a_credential_shape.py`
+  - `M src/image_correction/service_contracts.py`
+  - `... 45 more lines`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/src/image_correction/requirement_ledger.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/src/image_correction/planner_attribution.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/src/image_correction/vlm_providers.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4e12/unmapped.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/tasks/R3_T93_RATCHET_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4e12/mutants.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/src/image_correction/route_a_credential_shape.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/tests/unit/test_client_failure_codes.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/tests/fixtures/language_table_registry.json`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-codex-worker/.tmp/t93-4e12/scan_tables.py`
+- last assistant text: Starting with the four sibling tables.

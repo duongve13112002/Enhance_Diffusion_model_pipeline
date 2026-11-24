@@ -29,13 +29,13 @@ for label, relative, old, new, selection in cases:
     subprocess.run([str(PYTHON), "-s", "-B", "-X", "faulthandler", "-c", code], env=env, check=True, cwd=tree)
     if relative:
         path = tree / relative
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         assert text.count(old) == 1, label
         path.write_text(text.replace(old, new), encoding="utf-8", newline="\n")
     args = [str(PYTHON), "-s", "-B", "-X", "faulthandler", "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", f"pythonpath={(tree / 'src').as_posix()}", f"--basetemp={SCRATCH / ('pytest-' + label)}", *selection]
     with (REPORT / f"{label}.txt").open("w", encoding="utf-8", newline="\n") as output:
         result = subprocess.run(args, cwd=tree, env=env, stdout=output, stderr=subprocess.STDOUT)
-    text = (REPORT / f"{label}.txt").read_text()
+    text = (REPORT / f"{label}.txt").read_text(encoding="utf-8")
     if relative is None:
         assert result.returncode == 0, text
     else:

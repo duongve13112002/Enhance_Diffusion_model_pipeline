@@ -17,7 +17,7 @@ def main() -> None:
     marker = str((SCRATCH / f"pytest-{tag}").resolve())
     owned = []
     if "--receipt" in sys.argv:
-        receipt = json.loads(Path(__file__).with_name(f"{tag}-command.json").read_text())
+        receipt = json.loads(Path(__file__).with_name(f"{tag}-command.json").read_text(encoding="utf-8"))
         process = psutil.Process(receipt["pid"])
         assert process.cmdline()[1:] == receipt["argv"][1:]
         owned = [process]

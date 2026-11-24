@@ -318,8 +318,6 @@ async def test_e3_enhancement_capped_unavailable_delivers_the_plain_image_unveri
 SETUP_AND_PRECALL_REASONS = frozenset(
     {
         "enhancer_failed",
-        "refused_overloaded",
-        "refused_setup_required",
         "refused_model_mismatch",
         "refused_runtime_response_mismatch",
         "refused_evidence_write_failed",

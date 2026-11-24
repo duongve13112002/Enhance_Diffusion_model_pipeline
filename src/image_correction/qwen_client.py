@@ -22,7 +22,7 @@ from contextlib import (
 from dataclasses import dataclass, replace
 from pathlib import Path, PureWindowsPath
 from threading import Event
-from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import ValidationError
@@ -40,6 +40,7 @@ from image_correction.client_dispatch import EndpointPool
 from image_correction.endpoint_identity import vlm_identity_of
 from image_correction.endpoint_settings import DispatchSettings
 from image_correction.image_transfer import (
+    IMAGE_TRANSFER_CODES,
     IMAGE_TRANSFER_UNFITTABLE,
     MAX_SOURCE_READ_BYTES,
     ImageTransferError,
@@ -140,6 +141,42 @@ _KNOWN_SCHEMA_LOCATION_PARTS = frozenset(
         "preserve_content",
         "query",
     }
+)
+
+
+# Protocol-bound: the closed vocabulary of ``QwenClientError.code`` this module raises. It is the
+# one export consumers read (the prompt enhancer records a code from it and never copies it);
+# ``tests/unit/test_client_failure_codes.py`` binds it to the raise sites of this file. A refused
+# image fit passes its ``image_transfer`` code through, so those codes are members too. The cloud
+# audit and concept clients raise ``QwenClientError`` with their own codes and are not members.
+QWEN_CLIENT_FAILURE_CODES: Final = frozenset(
+    {
+        "deadline_exceeded",
+        "evidence_write_failed",
+        "image_budget_exceeded",
+        "image_hash_mismatch",
+        "image_manifest_mismatch",
+        "image_read_failed",
+        "invalid_completion",
+        "invalid_image_path",
+        "invalid_json_structure",
+        "invalid_repair_response",
+        "model_mismatch",
+        "repair_prompt_failed",
+        "repair_validation_failed",
+        "request_budget_mismatch",
+        "response_schema_required",
+        "response_too_large",
+        "response_validation_failed",
+        "runtime_response_mismatch",
+        "service_unavailable",
+        "truncated_response",
+        "unexpected_reasoning_output",
+        "unrepairable_response",
+        "unsupported_finish_state",
+        "unsupported_image",
+    }
+    | IMAGE_TRANSFER_CODES
 )
 
 

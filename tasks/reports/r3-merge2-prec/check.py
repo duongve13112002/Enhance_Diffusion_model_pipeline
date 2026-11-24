@@ -35,7 +35,7 @@ def main() -> None:
         args = [str(PYTHON), "-s", "-B", "-X", "faulthandler", "-m", "mypy", "--config-file", "pyproject.toml", "src"]
     elif label in {"pytest", "before"}:
         selection = "before" if label == "before" else sys.argv[2]
-        files = (REPORT / f"{selection}-selection.txt").read_text().splitlines()
+        files = (REPORT / f"{selection}-selection.txt").read_text(encoding="utf-8").splitlines()
         args = [str(PYTHON), "-s", "-B", "-X", "faulthandler", "-m", "pytest", "-q", "-n", "0", "-p", "no:cacheprovider", "-o", f"pythonpath={source.as_posix()}", f"--basetemp={SCRATCH / ('pytest-' + selection)}", f"--junitxml={REPORT / (selection + '.xml')}", *files]
         label = selection
     else:
@@ -46,7 +46,7 @@ def main() -> None:
     receipt = {"label": label, "args": args, "exit_code": result.returncode, "seconds": time.monotonic() - started}
     dump(REPORT / f"{label}-command.json", receipt)
     print(json.dumps(receipt), flush=True)
-    print((REPORT / f"{label}.txt").read_text()[-10000:], flush=True)
+    print((REPORT / f"{label}.txt").read_text(encoding="utf-8")[-10000:], flush=True)
     sys.exit(result.returncode)
 
 

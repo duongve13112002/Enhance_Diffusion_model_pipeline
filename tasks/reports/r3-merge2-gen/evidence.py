@@ -122,7 +122,7 @@ def main() -> None:
         args = [str(PYTHON), "-s", "-B", "-X", "faulthandler", str(Path(__file__)), "child", str(tree), str(SCRATCH / f"{label}-identity.json")]
         commands.append(args)
         subprocess.run(args, env=environment(tree / "src"), cwd=ROOT, check=True)
-        receipts[label] = json.loads((SCRATCH / f"{label}-identity.json").read_text())
+        receipts[label] = json.loads((SCRATCH / f"{label}-identity.json").read_text(encoding="utf-8"))
     for label, ref in (("parent", PARENT), ("incoming", INCOMING), ("base", BASE)):
         expected = pins(ref)
         assert {key: value["digest"] for key, value in receipts[label]["profiles"].items()} == expected, label
@@ -160,20 +160,20 @@ def audit() -> None:
     import yaml
     trees = {label: SCRATCH / label for label in ("parent", "incoming")}
     candidate = SCRATCH / "candidate"
-    members = json.loads((REPORT / "candidate-files.json").read_text())
+    members = json.loads((REPORT / "candidate-files.json").read_text(encoding="utf-8"))
     missing = "<absent>"
     audits = []
     for relative in sorted(members):
         if not relative.endswith(".yaml"):
             continue
-        final = yaml.safe_load((candidate / relative).read_text())
+        final = yaml.safe_load((candidate / relative).read_text(encoding="utf-8"))
         if not isinstance(final, dict):
             continue
         final_leaves = flatten(final)
         by_parent = {}
         for label in ("parent", "incoming"):
             path = trees[label] / relative
-            old = flatten(yaml.safe_load(path.read_text())) if path.is_file() else {}
+            old = flatten(yaml.safe_load(path.read_text(encoding="utf-8"))) if path.is_file() else {}
             by_parent[label] = old
         for key, value in final_leaves.items():
             parents = {label: leaves.get(key, missing) for label, leaves in by_parent.items()}

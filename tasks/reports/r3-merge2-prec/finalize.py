@@ -14,7 +14,7 @@ import xml.etree.ElementTree as ET
 from evidence import ROOT, REPORT, SCRATCH, dump
 
 if sys.argv[1] == 'review':
-    hashes = json.loads((REPORT / 'candidate-files.json').read_text())
+    hashes = json.loads((REPORT / 'candidate-files.json').read_text(encoding="utf-8"))
     changed = []
     for relative, old in hashes.items():
         source = ROOT / relative
@@ -27,13 +27,13 @@ if sys.argv[1] == 'review':
     dump(REPORT / 'candidate-files.json', hashes)
     if not (REPORT / 'final-source-delta.json').exists():
         dump(REPORT / 'final-source-delta.json', dict(changed_after_profile_computation=changed, reason='budget refusal precedes Torch import; no settings/identity projection change'))
-    attribution = json.loads((REPORT / 'pin-attribution.json').read_text())
+    attribution = json.loads((REPORT / 'pin-attribution.json').read_text(encoding="utf-8"))
     for row in attribution:
         if 'incoming_pin' in row:
             row['incoming_computed_digest'] = row.pop('incoming_pin')
     dump(REPORT / 'pin-attribution.json', attribution)
     parent = subprocess.check_output(['git', 'show', 'HEAD:tests/unit/test_auto_reference_off_golden.py'], cwd=ROOT).decode()
-    current = (ROOT / 'tests/unit/test_auto_reference_off_golden.py').read_text()
+    current = (ROOT / 'tests/unit/test_auto_reference_off_golden.py').read_text(encoding="utf-8")
     constants = {}
     for label, text in [('parent', parent), ('candidate', current)]:
         constants[label] = {n.targets[0].id: ast.literal_eval(n.value) for n in ast.parse(text).body if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and n.targets[0].id in {'BASE_EDIT_BUNDLE', 'BASE_EDIT_OUTCOME', 'BASE_NO_OP_OUTCOME'}}

@@ -5001,13 +5001,6 @@
   },
   {
    "file": "src/image_correction/prompt_enhancement.py",
-   "name": "_CLIENT_FAILURE_CODES",
-   "class": "protocol-bound",
-   "entries": 1,
-   "reason": "wire-vocabulary"
-  },
-  {
-   "file": "src/image_correction/prompt_enhancement.py",
    "name": "_LOCAL_MODEL_FAILURE_REASONS",
    "class": "protocol-bound",
    "entries": 1,
@@ -5505,6 +5498,13 @@
   },
   {
    "file": "src/image_correction/route_a_credential_shape.py",
+   "name": "_SECRET_FAMILIES",
+   "class": "safety-bound",
+   "entries": 3,
+   "reason": "Credential-shape families (key prefixes and a PEM header) of the one shared owner; not user language."
+  },
+  {
+   "file": "src/image_correction/route_a_credential_shape.py",
    "name": "__all__",
    "class": "protocol-bound",
    "entries": 1,
@@ -5999,6 +5999,13 @@
    "class": "protocol-bound",
    "entries": 4,
    "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_host.py",
+   "name": "FOREIGN_CREDENTIAL_FAMILIES",
+   "class": "safety-bound",
+   "entries": 2,
+   "reason": "Names of the credential families a rented host refuses, defined by route_a_credential_shape; not user language."
   },
   {
    "file": "src/image_correction/vast_host.py",

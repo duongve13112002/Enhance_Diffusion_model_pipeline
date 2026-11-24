@@ -1077,8 +1077,11 @@ def lease_conflict(harness: GenHarness) -> None:
     failing_context(harness, {}, QwenServiceError("gpu_lease_conflict"))
 
 
-def overloaded(harness: GenHarness) -> None:
-    failing_context(harness, {}, QwenClientError("overloaded", "backpressure"))
+def identity_refused(harness: GenHarness) -> None:
+    # A client failure that is not a model answer: recognised (``refused_model_mismatch``), never
+    # in the failure window and never escalated. (``overloaded`` was dropped from the vocabulary:
+    # no raiser in ``src`` emits it.)
+    failing_context(harness, {}, QwenClientError("model_mismatch", "identity refused"))
 
 
 def hanging_call(harness: GenHarness) -> None:
@@ -1110,7 +1113,7 @@ SWEEP = [
     (cleanup_overrun, ENHANCER_SHUTDOWN_TIMEOUT, "cleanup_deadline", False),
     (child_exit, "enhancer_failed", "none", False),
     (lease_conflict, "enhancer_failed", "none", False),
-    (overloaded, "refused_overloaded", "none", False),
+    (identity_refused, "refused_model_mismatch", "none", False),
     (hanging_call, "timeout", "work_deadline", True),
     (call_deadline, "refused_deadline_exceeded", "call_deadline", True),
 ]
@@ -1335,7 +1338,7 @@ async def test_a_loop_stall_past_both_deadlines_keeps_the_first_deadline_that_ra
     if where == "calls":
         hanging_call(harness)
     if where == "teardown_after_failure":
-        harness.script[REWRITE_STAGE] = [QwenClientError("overloaded", "backpressure")]
+        harness.script[REWRITE_STAGE] = [QwenClientError("model_mismatch", "identity refused")]
     stall_the_loop(harness, where)
     result = await harness.run()
     assert result.enhanced_prompt is None and result.lineage["reason"] == reason

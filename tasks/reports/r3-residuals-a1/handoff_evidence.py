@@ -8,7 +8,7 @@ from check import REPORTS, ROOT
 
 
 def main() -> None:
-    prior = json.loads((ROOT / "tasks/reports/r3-merge2-prec/test-summary.json").read_text())
+    prior = json.loads((ROOT / "tasks/reports/r3-merge2-prec/test-summary.json").read_text(encoding="utf-8"))
     deferred = []
     for row in prior["remaining"]:
         native = (
@@ -28,16 +28,16 @@ def main() -> None:
                 }
             )
     assert len(deferred) == 24
-    completed = json.loads((REPORTS / "affected-focused-command.json").read_text())["argv"]
+    completed = json.loads((REPORTS / "affected-focused-command.json").read_text(encoding="utf-8"))["argv"]
     selections = [argument for argument in completed if argument.startswith("tests/")]
-    partial = (REPORTS / "affected-store.txt").read_text().splitlines()
+    partial = (REPORTS / "affected-store.txt").read_text(encoding="utf-8").splitlines()
     completed_partial = {
         line.split(" ", 1)[0]
         for line in partial
         if line.startswith("tests/") and " PASSED " in line
     }
     pending = []
-    for line in (REPORTS / "residual-collection.txt").read_text().splitlines():
+    for line in (REPORTS / "residual-collection.txt").read_text(encoding="utf-8").splitlines():
         if not line.startswith("tests/") or "::" not in line:
             continue
         if line in completed_partial or any(

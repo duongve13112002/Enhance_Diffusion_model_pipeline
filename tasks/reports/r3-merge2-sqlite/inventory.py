@@ -10,7 +10,7 @@ from tests.support.json_parser_inventory import inventory
 
 REPORT = ROOT / "tasks/reports/r3-merge2-sqlite"
 path = ROOT / "tests/fixtures/r3_depth_inventory.json"
-manifest = json.loads(path.read_text())
+manifest = json.loads(path.read_text(encoding="utf-8"))
 actual = inventory(ROOT / "src/image_correction")
 metadata = {"class", "reason", "upstream", "byte_cap"}
 expected = [{key: value for key, value in row.items() if key not in metadata} for row in manifest]

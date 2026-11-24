@@ -110,11 +110,6 @@
       "reason": "edit-strength"
     },
     {
-      "key": "src-lt::image_correction/editor_contracts.py::ReferenceInputProvenance::order_index::lt=MAX_REFERENCES",
-      "class": "protocol-bound",
-      "reason": "record-index"
-    },
-    {
       "key": "src-lt::image_correction/entailment_check.py::FloorFitSettings::floor_margin::lt=1",
       "class": "protocol-bound",
       "reason": "unit-domain"

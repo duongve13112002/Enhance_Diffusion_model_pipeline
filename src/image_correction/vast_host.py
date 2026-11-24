@@ -4091,8 +4091,26 @@ FOREIGN_ENV_PREFIXES = (
     "VASTAI",
 )
 HF_ENV_NAMES = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN")
-# safety-bound: value shapes of the Anthropic and Google API keys (checked in env and key files).
-FOREIGN_VALUE_PATTERN = re.compile(r"sk-ant-|AIza[0-9A-Za-z_-]{20,}")
+
+
+# safety-bound: the families of ``route_a_credential_shape.SECRET_FAMILIES`` a rented host refuses
+# in an env value or a key file. The Hugging Face family is left out because ``huggingface.token``
+# is the one credential the project places there, and the ``sk-`` plus 20 characters family because
+# about 1 in 10,700 random urlsafe service keys would match it (measured, 2,000,000 keys).
+FOREIGN_CREDENTIAL_FAMILIES = ("anthropic", "openai_project", "google", "pem_private_key")
+
+
+def _foreign_value_shaped(text: str) -> bool:
+    """Whether an env value or key-file text holds a foreign credential shape (checked in env and
+    key files). The shapes are the project's one owner, ``route_a_credential_shape``; it is a leaf
+    that imports only the standard library, and it is imported here, not at module level, because
+    this module must import nothing from the project before the ``.venv`` exists."""
+
+    from image_correction.route_a_credential_shape import secret_value_shaped
+
+    return secret_value_shaped(text, families=FOREIGN_CREDENTIAL_FAMILIES)
+
+
 # safety-bound: the one credential file name a host may hold besides the session service keys.
 HF_TOKEN_NAME = "huggingface.token"
 _SECRET_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -4171,7 +4189,7 @@ def foreign_credential_findings(
             findings.append({"kind": "env_name", "name": name})
         elif upper in HF_ENV_NAMES:
             findings.append({"kind": "env_hf_token", "name": name})
-        elif FOREIGN_VALUE_PATTERN.search(env[name]):
+        elif _foreign_value_shaped(env[name]):
             findings.append({"kind": "env_value", "name": name})
     allowed = {HF_TOKEN_NAME, *allowed_secret_names}
     secrets_dir = resolve_in_root(root, ".secrets")
@@ -4196,7 +4214,7 @@ def foreign_credential_findings(
         except OSError:
             findings.append({"kind": "secret_unreadable", "name": entry.name})
             continue
-        if len(raw) > MAX_TOKEN_BYTES or FOREIGN_VALUE_PATTERN.search(
+        if len(raw) > MAX_TOKEN_BYTES or _foreign_value_shaped(
             raw.decode("latin-1", errors="replace")
         ):
             findings.append({"kind": "secret_value", "name": entry.name})

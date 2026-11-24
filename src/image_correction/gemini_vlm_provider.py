@@ -82,7 +82,7 @@ from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded
 from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
 from image_correction.requirement_planner import PlannerProviderError
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
-from image_correction.route_a_credential_shape import contains_key
+from image_correction.route_a_credential_shape import contains_key, secret_value_shaped
 from image_correction.route_a_reply_capture import CREDENTIAL_IN_REPLY, ReplyCapture
 from image_correction.secrets import SecretLoader
 from image_correction.vlm_provider_ids import PROVIDER_GEMINI
@@ -114,11 +114,11 @@ _SAFETY_FINISH_REASONS: Final = frozenset(
         "IMAGE_RECITATION",
     }
 )
-# Protocol-bound shapes: a ledger call-id prefix, a key (printable ASCII, no whitespace), the
-# Google API key form a reply must not echo, and the receipt-safe model_version.
+# Protocol-bound shapes: a ledger call-id prefix, a key (printable ASCII, no whitespace) and the
+# receipt-safe model_version. (A credential shape a reply must not echo is the shared
+# ``route_a_credential_shape.secret_value_shaped``.)
 _CALL_PREFIX: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 _KEY_SHAPE: Final = re.compile(r"[\x21-\x7e]+\Z")
-_GOOGLE_KEY_SHAPE: Final = re.compile(r"AIza[0-9A-Za-z_-]{35}")
 _MODEL_VERSION: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:-]{0,127}\Z")
 _FINISH_NAME: Final = re.compile(r"[A-Z_]{1,40}\Z")
 
@@ -911,7 +911,7 @@ class GeminiVlmProvider:
             text = self._reply_text(response, receipt)
             digest = _sha256(text.encode())
             receipt["response_sha256"] = digest
-            if contains_key(text, api_key) or _GOOGLE_KEY_SHAPE.search(text) is not None:
+            if contains_key(text, api_key) or secret_value_shaped(text):
                 raise _ReplyDefectError(FAILURE_CREDENTIAL_IN_REPLY)
             seen.text = text
             try:

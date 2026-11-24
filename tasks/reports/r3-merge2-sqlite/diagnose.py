@@ -25,7 +25,7 @@ elif sys.argv[1] == "test":
         result = subprocess.run(args, cwd=tree, env=env, stdout=output, stderr=subprocess.STDOUT)
     dump(REPORT / "parent-authorization-pin-command.json", {"args": args, "exit_code": result.returncode})
     assert result.returncode == 1
-    print((REPORT / "parent-authorization-pin.txt").read_text()[-4000:])
+    print((REPORT / "parent-authorization-pin.txt").read_text(encoding="utf-8")[-4000:])
 elif sys.argv[1] == "diff":
     tree = SCRATCH / "parent"
     sys.path[:0] = [str(tree / "src"), str(tree / "tests/unit"), str(tree)]

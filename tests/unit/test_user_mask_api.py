@@ -679,6 +679,9 @@ def test_a_masked_parent_is_never_forked_by_the_reviewed_fork_path(
         ((("reference-0", "mask"), ("reference-1", b"junk")), MASK_IN_REFERENCE_SLOT),
         ((("reference-0", b"junk"), ("reference-1", b"more")), REFERENCE_PART_NOT_ACCEPTED),
         ((("reference-1", b"junk"), ("guide", "mask")), REFERENCE_PART_NOT_ACCEPTED),
+        # Above the removed two-digit grammar (R3-T93 4E E3): still a reference slot.
+        ((("reference-100", b"junk"),), REFERENCE_PART_NOT_ACCEPTED),
+        ((("reference-250", "mask"),), MASK_IN_REFERENCE_SLOT),
     ],
 )
 def test_every_reference_slot_part_is_classified_before_a_refusal_is_chosen(

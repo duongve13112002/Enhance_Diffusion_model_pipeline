@@ -38,7 +38,11 @@ from image_correction.candidate_coordinator import (
     RelationCandidateAttestation,
 )
 from image_correction.contracts import CorrectionRequest, CorrectionRequestV06, RegistryId
-from image_correction.correction_api import CorrectionApiLimits, _read_multipart
+from image_correction.correction_api import (
+    CorrectionApiLimits,
+    _read_multipart,
+    is_reference_part_name,
+)
 from image_correction.correction_gate import CorrectionGateInvocation, PriorGenerationMaterial
 from image_correction.correction_jobs import (
     AutoReferencePurgeError,
@@ -1902,9 +1906,6 @@ def _remaining_request_seconds(deadline_monotonic: float) -> float:
     return remaining
 
 
-_REFERENCE_PART = re.compile(r"reference-[0-9]{1,2}")
-
-
 def _validate_submission_parts(
     metadata: bytes,
     binary: dict[str, bytes],
@@ -1934,7 +1935,7 @@ def _validate_submission_parts(
     slot_masks = 0
     slot_parts = 0
     for name in sorted(binary):
-        if _REFERENCE_PART.fullmatch(name) is None:
+        if not is_reference_part_name(name):
             continue
         slot_parts += 1
         try:

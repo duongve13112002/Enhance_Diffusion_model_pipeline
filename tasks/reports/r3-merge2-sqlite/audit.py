@@ -5,19 +5,19 @@ import json
 import yaml
 from evidence import ROOT, REPORT, SCRATCH, flatten, dump
 
-members = json.loads((REPORT / "candidate-files.json").read_text())
+members = json.loads((REPORT / "candidate-files.json").read_text(encoding="utf-8"))
 rows = []
 for relative in sorted(members):
     if not relative.endswith(".yaml"):
         continue
-    final = yaml.safe_load((SCRATCH / "candidate" / relative).read_text())
+    final = yaml.safe_load((SCRATCH / "candidate" / relative).read_text(encoding="utf-8"))
     if not isinstance(final, dict):
         continue
     current = flatten(final)
     parents = {}
     for label in ("parent", "incoming"):
         path = SCRATCH / label / relative
-        parents[label] = flatten(yaml.safe_load(path.read_text())) if path.is_file() else {}
+        parents[label] = flatten(yaml.safe_load(path.read_text(encoding="utf-8"))) if path.is_file() else {}
     for key, value in current.items():
         old = {label: leaves.get(key, "<absent>") for label, leaves in parents.items()}
         if all(item == value for item in old.values()):
