@@ -24,6 +24,7 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from image_correction.config import RuntimeSettings
+from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / "configs/evaluation/r3-gen-8gb.example.yaml"
@@ -243,7 +244,7 @@ def test_property_a_list_loads_only_when_every_entry_is_the_primary(
 def test_every_committed_profile_still_lists_no_authority_entry() -> None:
     """The check adds no refusal to a committed profile: none lists an entry (decision 700)."""
 
-    paths = sorted((ROOT / "configs").rglob("*.yaml"))
+    paths = sorted(tracked_configs(ROOT, "*.yaml"))
     listing: dict[str, int] = {}
     for path in paths:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))

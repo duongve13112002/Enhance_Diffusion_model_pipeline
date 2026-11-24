@@ -125,6 +125,8 @@ def test_every_tracked_runtime_profile_declares_the_key() -> None:
         "negation-vlm-spike-profile/1",
         "r3-judging-report-profile-v1",
         # The LMF experiment profiles name a base runtime profile; they are not one themselves.
+        # The decision 691 negation measurement profile names a base runtime profile too.
+        "lmf691-negation-profile/1",
         "lmf1-experiment-profile/1",
         "lmf1-experiment-profile/2",
         "lmf1-experiment-profile/3",

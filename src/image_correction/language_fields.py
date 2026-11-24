@@ -629,7 +629,7 @@ def verify_authority_entries(
     listed: list[tuple[str, str]] = []
     for provider_id, model, report_path, expected in entries:
         try:
-            location = paths.resolve(report_path, require_exists=True)
+            location = paths.resolve_authority_report(report_path, require_exists=True)
             data = (
                 location.read_bytes()
                 if location.stat().st_size <= MAX_AUTHORITY_REPORT_BYTES

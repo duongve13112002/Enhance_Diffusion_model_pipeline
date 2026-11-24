@@ -9,6 +9,7 @@ that hold one audit call. Every ``references`` block names the key.
 
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +23,12 @@ from image_correction.call_limits import CALL_LIMIT_STORAGE_BOUND, admits, valid
 from image_correction.config import CorrectionReferenceSettings
 from image_correction.gemini_vlm_settings import GEMINI_REFERENCE_JUDGE_STAGE
 from image_correction.vlm_provider_ids import PROVIDER_IDS, ProviderIdError, profile_provider_id
-from tests.support.generation_polarity import with_test_authority
+from tests.support.generation_polarity import (
+    EDIT_LEDGER_AUTHORITY_CAUSE,
+    configured_local_planner,
+    with_renderer_reuse_stand_in,
+    with_test_authority,
+)
 from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import is_partial_overlay
 from tests.unit.test_auto_reference_config import _references
@@ -45,8 +51,11 @@ def judge_raw(**updates: Any) -> dict[str, Any]:
     window["max_calls_per_job"] = 8
     raw["correction"]["references"] = _references(judge_provider_id="gemini")
     # C11 e1: an ``auto`` block that can never admit a keyword is refused at load; the judge
-    # rules below are about the judge, so the labelled test-only authority stand-in admits one.
-    with_test_authority(raw)
+    # rules below are about the judge. Decision 706: under ``ledger`` the stand-in lists no
+    # authority, and this profile's Gemini edit planner refuses ``vlm``, so the judge rules load
+    # through the labelled renderer reuse stand-in (it bypasses C11 for this coverage only;
+    # ``test_the_judge_profile_with_its_ledger_judgement_is_refused_by_name`` pins the refusals).
+    with_renderer_reuse_stand_in(with_test_authority(raw))
     for path, value in updates.items():
         node = raw
         *parents, leaf = path.split("__")
@@ -293,9 +302,35 @@ def judge_only_raw(negation_mode: str, stage_limit: int) -> dict[str, Any]:
     base["correction"]["references"] = _references(
         judge_provider_id="gemini", negation_judgement=negation
     )
-    # C11 e1: the labelled test-only authority stand-in, as in ``judge_raw``.
+    # C11 e1: the labelled test-only authority stand-in, as in ``judge_raw``. In ``vlm`` mode the
+    # composition admits for real; in ``ledger`` mode (subject: the ledger mode needs only the
+    # audit call) no authority may be listed (706), so the renderer reuse stand-in loads it.
     with_test_authority(base)
+    if negation_mode == "ledger":
+        with_renderer_reuse_stand_in(base)
     return base
+
+
+def test_the_judge_profile_with_its_ledger_judgement_is_refused_by_name() -> None:
+    # Without the reuse stand-in: no listing (the shared stand-in under ``ledger``) is refused by
+    # e1, and a listed local identity by decision 706.
+    raw = edit_raw()
+    raw["correction"]["references"] = _references(judge_provider_id="gemini")
+    unlisted = with_test_authority(copy.deepcopy(raw))
+    assert unlisted["requirement_planner"]["language_fields"]["authority"] == []
+    refused(unlisted, "can never admit a keyword")
+    listed = copy.deepcopy(unlisted)
+    local = configured_local_planner(listed)
+    assert local is not None
+    listed["requirement_planner"]["language_fields"]["authority"] = [
+        {
+            "provider_id": local[0],
+            "model": local[1],
+            "report_path": "runs/double.json",
+            "report_sha256": "0" * 64,
+        }
+    ]
+    refused(listed, EDIT_LEDGER_AUTHORITY_CAUSE)
 
 
 @pytest.mark.parametrize(

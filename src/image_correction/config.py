@@ -12851,6 +12851,21 @@ class RuntimeSettings(FrozenConfigModel):
                 "required and negation_judgement.mode is vlm or language_fields.authority "
                 "lists a configured planner identity"
             )
+        if (
+            references is not None
+            and references.mode == "auto"
+            and references.negation_judgement.mode == "ledger"
+            and fields.authority
+        ):
+            # Decisions 697, 706: under ``ledger`` a keyword is admitted on the planner's checked
+            # item alone (``polarity_authority``: the reader is assumed to affirm); that role
+            # admitted an excluded entity in the 691 measurement, so no listed authority may
+            # reach the edit path until the ``vlm`` judge or a reader decides it.
+            raise ValueError(
+                "correction.references.mode auto with negation_judgement.mode ledger admits a "
+                "keyword on the planner's checked item alone, so language_fields.authority must "
+                "be empty there (edit C11 stays blocking; use negation_judgement.mode vlm)"
+            )
         return self
 
     def _configured_planner_identities(self) -> frozenset[tuple[str, str]]:

@@ -22,7 +22,11 @@ from image_correction.config import (
     runtime_settings_identity_payload,
     validate_knowledge_client_url,
 )
-from tests.support.generation_polarity import with_test_authority
+from tests.support.generation_polarity import (
+    EDIT_LEDGER_AUTHORITY_CAUSE,
+    with_edit_judge,
+    with_test_authority,
+)
 from tests.support.tracked_configs import tracked_configs
 from tests.support.tracked_profiles import is_partial_overlay
 
@@ -85,17 +89,47 @@ def _references(**updates: Any) -> dict[str, Any]:
     return block
 
 
-def _with_references(block: dict[str, Any] | None) -> dict[str, Any]:
+def _with_references(block: dict[str, Any] | None, *, edit_judge: bool = True) -> dict[str, Any]:
+    """dev with ``block`` as the edit references. ``edit_judge=False`` keeps the block's own
+    negation judgement (a caller testing ``ledger`` itself), so only the stand-in authority
+    rule below applies."""
+
     payload = _dev()
     if block is None:
         payload["correction"].pop("references", None)
+    elif not edit_judge:
+        payload["correction"]["references"] = block
+        if block.get("mode") == "auto":
+            with_test_authority(payload)
     else:
         payload["correction"]["references"] = block
         if block.get("mode") == "auto":
             # C11 e1: an ``auto`` block that can never admit a keyword is refused at load, so the
             # fixtures that test something else list the labelled test-only authority stand-in.
-            with_test_authority(payload)
+            # Decision 706: under ``ledger`` no authority may be listed, so the edit references
+            # use the ``vlm`` judge (dev keeps merged_vlm off, so this composition admits for
+            # real); ``test_the_ledger_edit_block_is_refused_by_name`` pins the ledger refusal.
+            with_test_authority(with_edit_judge(payload))
     return payload
+
+
+def test_the_ledger_edit_block_is_refused_by_name() -> None:
+    # Decision 706 (edit C11 stays blocking): the default ``ledger`` judgement with the listed
+    # stand-in is refused by name; the stand-in alone lists nothing there, which e1 refuses.
+    payload = _dev()
+    payload["correction"]["references"] = _references()
+    unlisted = with_test_authority(copy.deepcopy(payload))
+    assert unlisted["requirement_planner"]["language_fields"]["authority"] == []
+    with pytest.raises(ValidationError, match="can never admit a keyword"):
+        RuntimeSettings.model_validate(unlisted)
+    listed = with_test_authority(with_edit_judge(copy.deepcopy(payload)))
+    listed["correction"]["references"]["negation_judgement"] = {
+        "mode": "ledger",
+        "timeout_seconds": None,
+    }
+    assert listed["requirement_planner"]["language_fields"]["authority"]
+    with pytest.raises(ValidationError, match=EDIT_LEDGER_AUTHORITY_CAUSE):
+        RuntimeSettings.model_validate(listed)
 
 
 def _correction_profiles() -> list[Path]:

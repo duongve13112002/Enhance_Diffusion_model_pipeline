@@ -90,6 +90,9 @@ CLOUD_OPT_IN_FILES = frozenset(
         "configs/overlays/haiku-planner-lmf1.example.yaml",
         "configs/overlays/haiku-planner-lmf2.example.yaml",
         "configs/overlays/haiku-planner-lmf3.example.yaml",
+        # Decision 693 (49b387e9): the labelled Haiku arm of the 691 negation measurement, its own
+        # 222-call window `lmf691-haiku`; the inventory grants no runtime cloud access.
+        "configs/overlays/haiku-lmf691.example.yaml",
         "configs/overlays/planner-effort-ab.example.yaml",
         # Decision 649 (584d3031): the store-transfer overlays state the judge policy the
         # knowledge index binds; the inventory grants no runtime cloud access.

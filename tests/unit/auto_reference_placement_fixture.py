@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from image_correction.config import (
     RuntimeSettings,
@@ -23,7 +24,7 @@ from image_correction.reviewed_placement import (
     parse_source_attestation,
     proposal_sha256,
 )
-from tests.support.generation_polarity import with_test_authority
+from tests.support.generation_polarity import with_edit_judge, with_test_authority
 from tests.support.model_text import enable_fixture_reader
 from tests.unit.reviewed_placement_fixtures import (
     persist_placement_fixture,
@@ -32,14 +33,10 @@ from tests.unit.reviewed_placement_fixtures import (
 )
 
 
-@lru_cache(maxsize=1)
-def addition_fixture():
-    """One deterministic plan/config identity; stores and decisions remain per test."""
-    root = Path(__file__).resolve().parents[2]
+def addition_profile_data(proposal: Any, root: Path) -> dict[str, Any]:
+    """The A3 profile dict (``auto`` references, ``ledger`` judgement) before any stand-in."""
     from tests.unit.test_auto_reference_stage import _references
 
-    value = placement_fixture("A3")
-    proposal = value.proposal
     data = load_runtime_settings("configs/dev.yaml", root).settings.model_dump(mode="python")
     data["placement_planning"] = proposal.placement_settings.model_dump()
     data["placement_semantic_guard"] = proposal.semantic_guard.model_dump()
@@ -56,11 +53,22 @@ def addition_fixture():
     # Decision 301d: every verified route has its own edit-batching maximum.
     batching = data["correction"]["edit_batching"]["max_edits_per_request_by_route"]
     batching["route-local"] = batching["sdxl-images-edit"]
-    resolved = resolve_runtime_settings(
-        # Test-only LMF-1 authority stand-in: ``auto`` references must be able to admit (e1).
-        RuntimeSettings.model_validate(with_test_authority(enable_fixture_reader(data))),
-        root,
-    )
+    return data
+
+
+@lru_cache(maxsize=1)
+def addition_fixture():
+    """One deterministic plan/config identity; stores and decisions remain per test."""
+    root = Path(__file__).resolve().parents[2]
+    value = placement_fixture("A3")
+    proposal = value.proposal
+    data = addition_profile_data(proposal, root)
+    # Test-only LMF-1 authority stand-in: ``auto`` references must be able to admit (e1). Under
+    # ``ledger`` no authority may reach the edit path (decision 706), so the edit references use
+    # the labelled ``vlm`` judge stand-in; ``test_the_ledger_addition_profile_is_refused`` pins
+    # the refusal of the ``ledger`` shape.
+    admitted = with_test_authority(with_edit_judge(enable_fixture_reader(data)))
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(admitted), root)
     service = resolved.settings.correction.service
     child = proposal.child_request.model_copy(update={"request_id": "job-1"})
     proposal = proposal.model_copy(

@@ -14,6 +14,8 @@ import pytest
 
 from image_correction import auto_reference_access as access
 from image_correction.correction_jobs import AutoReferenceRevokedError, CorrectionJobStoreError
+from image_correction.reviewed_authorizations import ReviewedAuthorizationError
+from tests.support.reviewed_fork_profile import HUMAN_REVIEWED_PACKET
 from tests.unit import test_reviewed_ledger_simulation as fixture
 from tests.unit.test_auto_reference_a8 import WAIT, peer_for
 from tests.unit.test_auto_reference_authority import prepared_at
@@ -287,13 +289,16 @@ async def test_lineage_validation_under_b_and_unrelated_write_impact(
     oracle = Connections(monkeypatch)
     owned = tmp_path / ".tmp" / "tests" / "fixture"
     owned.mkdir(parents=True)
+    # Decisions 697, 700: a listed simulated producer is refused at load and an unlisted one earns
+    # no non-removal operation (``test_reviewed_ledger_simulation``), so the measured lineage is a
+    # person-reviewed child on the reachable profile; this test is about store contention.
     h, proposal = await fixture._parent(
-        owned, project_root, monkeypatch, language_fields=fixture.SIMULATION_FIELDS
+        owned, project_root, monkeypatch, language_fields=fixture.UNLISTED_FIELDS
     )
     try:
         result = fixture.fork_reviewed_child(
             h.composition,
-            fixture._v2(h, proposal),
+            fixture._v2(h, proposal, **HUMAN_REVIEWED_PACKET),
             evaluated_at=datetime.now(UTC),
             second_reader=fixture.Judge(),
         )
@@ -348,7 +353,7 @@ async def test_lineage_validation_under_b_and_unrelated_write_impact(
             assert peer.call("parent-cancel:" + parent.job_id) == "committed"
         with (
             store._handoff_reservation(),
-            pytest.raises(fixture.ReviewedAuthorizationError, match="parent binding"),
+            pytest.raises(ReviewedAuthorizationError, match="parent binding"),
         ):
             h.composition.registry.resolve("authorization-a8", actor_id="actor-1")
     finally:

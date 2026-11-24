@@ -18,7 +18,14 @@ from image_correction.claude_call_ledger import claude_window_budget_hash
 from image_correction.claude_settings import ClaudeLedgerSettings
 from image_correction.config import RuntimeSettings, references_without_store_reader
 from image_correction.vast_flow_profile import merge_overlay
-from tests.support.generation_polarity import with_generation_admission
+from tests.support.generation_polarity import (
+    EDIT_JUDGE_STAND_IN,
+    EDIT_LEDGER_AUTHORITY_CAUSE,
+    configured_local_planner,
+    edit_ledger_composition,
+    with_generation_admission,
+    with_renderer_reuse_stand_in,
+)
 from tests.support.profile_identity_history import (
     pre_672_base_profile_bytes,
     pre_683_base_profile_bytes,
@@ -218,10 +225,18 @@ def _admitting(document: dict[str, Any]) -> dict[str, Any]:
 
     No committed profile lists a polarity authority yet, so the committed composition is refused
     at load (``test_the_committed_flow_is_refused_until_an_authority_is_listed``); the flow tests
-    below test the flow companions, so they compose with the stand-in listed.
+    below test the flow companions, so they compose with the stand-in listed. Under the edit
+    flow's ``ledger`` judgement the stand-in lists nothing (decision 706), and the ``vlm`` judge
+    is refused beside ``merged_vlm.mode on``, so the edit flow has no admitting composition
+    (``test_the_edit_flow_with_its_ledger_judgement_admits_no_listed_authority``). The edit-flow
+    tests below test its other values, so they load through the labelled renderer reuse stand-in
+    (PM ruling R1; it bypasses C11 for that coverage only).
     """
 
-    return with_generation_admission(document)
+    admitted = with_generation_admission(document)
+    if edit_ledger_composition(admitted):
+        with_renderer_reuse_stand_in(admitted)
+    return admitted
 
 
 @pytest.mark.parametrize("name", sorted(FLOWS))
@@ -230,6 +245,35 @@ def test_the_committed_flow_is_refused_until_an_authority_is_listed(name: str) -
     # lists an approved authority (decision 691 bar).
     with pytest.raises(ValueError, match="can never admit a keyword"):
         RuntimeSettings.model_validate(_flow_unadmitted(name))
+
+
+def test_the_edit_flow_with_its_ledger_judgement_admits_no_listed_authority() -> None:
+    name = "r3-gen-8gb-correction"
+    # The shared stand-in lists nothing under ``ledger``, so e1 refuses the composition ...
+    unlisted = with_generation_admission(_flow_unadmitted(name))
+    assert unlisted["requirement_planner"]["language_fields"]["authority"] == []
+    with pytest.raises(ValueError, match="can never admit a keyword"):
+        RuntimeSettings.model_validate(unlisted)
+    # ... and listing the profile's own local planner identity is refused by decision 706.
+    listed = with_generation_admission(_flow_unadmitted(name))
+    local = configured_local_planner(listed)
+    assert local is not None
+    listed["requirement_planner"]["language_fields"]["authority"] = [
+        {
+            "provider_id": local[0],
+            "model": local[1],
+            "report_path": "runs/double.json",
+            "report_sha256": "0" * 64,
+        }
+    ]
+    with pytest.raises(ValueError, match=EDIT_LEDGER_AUTHORITY_CAUSE):
+        RuntimeSettings.model_validate(listed)
+    # ... and the ``vlm`` judge, the other admitting edit path, is refused beside the flow's
+    # ``merged_vlm.mode on``.
+    judged = copy.deepcopy(listed)
+    judged["correction"]["references"]["negation_judgement"] = dict(EDIT_JUDGE_STAND_IN)
+    with pytest.raises(ValueError, match=r"merged_vlm\.mode on replaces the negation judge"):
+        RuntimeSettings.model_validate(judged)
 
 
 def _flow_unadmitted(name: str) -> dict[str, Any]:
