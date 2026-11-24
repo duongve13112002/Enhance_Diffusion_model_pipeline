@@ -344,6 +344,8 @@ class ComparisonSpec(_Strict):
     latency_target_seconds: float = Field(gt=0, allow_inf_nan=False)
     # The operator's percentile: the domain of ``nearest_rank`` (a mathematical bound, not a
     # product choice), so the spec accepts every percentile the report can compute.
+    # Must equal ``vast_flow_profile.require_percentile`` (that module is stdlib-only and an import
+    # edge here would pull its closure into the evidence scopes): ``test_4e_b1_fix`` pins both.
     target_percentile: int = Field(ge=1, le=100)
     small_n_threshold: int = Field(ge=1)
     # A JSON array becomes the tuple (strict mode refuses a list); each run stays strict.

@@ -917,7 +917,6 @@ def test_service_info_projection_refuses_malformed_reference_generation_and_glob
         {**good, "path": "/v1/images/generations"},
         {**good, "enabled": 1},
         {**good, "max_reference_images": 0},
-        {**good, "max_reference_images": REFERENCE_WIRE_MAX_IMAGES + 1},
         {**good, "max_reference_images": True},
         {**good, "max_total_pixels": 0},
         {**good, "max_total_pixels": 1.5},
@@ -928,6 +927,11 @@ def test_service_info_projection_refuses_malformed_reference_generation_and_glob
     for block in bad_blocks:
         with pytest.raises(ServiceInfoRefusedError):
             project_service_info({**info, "reference_generation": block})
+    # B1 fix round (decision 229, R-235): a declared count above ten is the operator's validated
+    # value, so the served-info reader accepts it, as the listener profile does at load.
+    wide = {**good, "max_reference_images": REFERENCE_WIRE_MAX_IMAGES + 1}
+    served_wide = project_service_info({**info, "reference_generation": wide})
+    assert served_wide["reference_generation"]["max_reference_images"] == 11
     # A qualified listener serves its global capability document in this key.
     capability = info["capabilities"]
     served = project_service_info({**info, "global_edit": capability})

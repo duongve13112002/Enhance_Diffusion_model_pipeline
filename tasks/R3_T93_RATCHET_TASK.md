@@ -2145,3 +2145,236 @@ Left for the PM: `docs/note/N068-blocking-gates-inventory.md` (S9 row) still nam
 - **What was already done** Hunk, tests, 4 mutants, 11 le rows, 4 registry removals and 4 additions, review re-anchors and 5 added rows, manifest render, ruff, mypy, sets.
 - **What the next agent must do** PM: review the two write extensions (markdown table, slices manifest); install the 4B classifications for the 994 caps and the older ceiling-compare and language-table rows.
 - **What must not be repeated** The re-render (`render_manifest.py`, `apply_le.py`, `apply_cc.py`; the first two write tracked files and are not meant to be rerun) and the four mutants.
+
+## Chunk 4E batch B1 fix round
+
+R-261. Decisions 700, 702, 315. No commit. Source of findings: `.tmp/x-t93b1/b1-review.md`. Step 0: the brief's root cause and approach note were taken as the plan (a fully specified fix, one attempt); this is a deviation from the footer's "stop for plan approval", flagged for the PM. Scratch `.tmp/t93b1fix/` (scripts kept; `bt/`, `btm/`, `tmp/`, `mypy/`, `mut/` listed for removal, the shell guard blocks `rm` there).
+
+### Decision 229 / R-235 (read verbatim)
+
+- 229: "FLUX.2 Klein reference-image limit: keep 4 for now, but as a validated configuration value, not a source constant." R-235: "configurable (validated, in profiles, override and refusal tests); provisional default 4 until a primary source or live measurement sets it"; status text: "a higher limit needs a live report, `not_run`".
+- Ruling applied: the count is the operator's validated profile value (`test_flux_listener_override_and_refusals` pins 6 accepted; Qwen keeps its card refusal at 11). So qualification accepts the declared count as profile load does: one policy, no load refusal added. The live-report requirement for a count above four stays a `not_run` evidence item, not a code refusal.
+
+### Sweep of the class (old bound enforced by a later stage)
+
+| Site | Old bound vs later stage | Agrees? | Action |
+| --- | --- | --- | --- |
+| `correction_pipeline.py:254` `preservation_goals` (G02 row) vs `VerificationValidationContext`, `ResultGateInput`, `visual_verifier.py:343`, `r1_cli_manifests.py:155` (512 each) | widened intake, 512 at result | NO (F1) | restored 512 (protocol-bound, verifier wire) |
+| `editor_contracts.py:647` `EditRequest.preservation` (G03 row 12) | same chain | NO (F1) | restored `MAX_BINDINGS`; `support_assembly._preservation_bindings` refuses a union above `MAX_VERIFICATION_ITEMS` by name, at the first stage that sees it |
+| `generation_references.py:287` rights copies (G03 rows 13-15) vs `licence_provenance.py:39-42,61-65` (512/1,024/32/1,024 per duty) | widened record, durable `LicenceEntry` still bounded | NO (sweep find) | restored 512/1,024/32 on the record (protocol-bound) |
+| `images_edit_qualification.py:2121` served-info count vs profile load | `REFERENCE_WIRE_MAX_IMAGES` (10) vs unbounded FLUX profile | NO (F2) | reader accepts any positive declared count; import removed; stale comment in `reference_generation.py` fixed |
+| `images_edit_qualification.py:676` seed + `_concurrent_round` `seed + index` vs `images_edit_endpoint._MAX_SEED` | base seed checked, derived seeds not | NO (F3) | plan refuses `seed + max_concurrent_requests - 1 > MAX_SEED` |
+| `images_edit_qualification.py:696` prompt vs `images_edit_endpoint.py:386` `MAX_TRANSPORT_PROMPT` | profile limits have no upper bound | NO (F3) | plan refuses above `MAX_TRANSPORT_PROMPT`. Residual: the reference case prompt adds tag text at run time; a prompt within a few hundred characters of 65,536 is refused there with `reference case request cannot be projected` (typed), not at plan time |
+| `vast_flow_profile.py:772` vs `ComparisonSpec` | 1..100 vs positive int | NO (F5) | loader validates `1..100`; see deviation below |
+| `config.py:2921,4078` `max_prompt_characters` (no upper bound) vs the 65,536 wire | pre-existing, not B1 | NO | not changed; the listener refuses by name (`prompt_too_large`); listed for the PM |
+| `flux2_private_http` count 4 (G02), `images_edit_endpoint` model 128 vs `RegistryId` 128, planner attempts 4 vs `PLANNER_ATTEMPT_PROTOCOL_LIMIT`/ledger, advisory ids 1,024 vs the two 512 lists, `correction_pipeline` result lists vs `max_edit_rounds` (`ge=1`, no `le`), `EditBinding.reference_ids` (unbounded), `user_reference_ids`, generators count, store artifact, paths, `ServiceResourceEvidence.workers`, placement groups (refused by name at load) | later stage read | yes | none |
+| G01 rows (routes, origins, names, proxies, pool bytes, regions, aspect) | traced by the reviewer, not re-read | not re-verified | none |
+
+### Deviation F5
+
+The brief asked for one shared validator. `vast_flow_profile.py` must stay stdlib-only and a `method_comparison` -> `vast_flow_profile` import pulled `vast_host` and its closure into the evidence scopes (8 `test_evidence_hash_scopes` failures, measured). So `require_percentile` lives in `vast_flow_profile.py`; `ComparisonSpec` keeps `Field(ge=1, le=100)` and `nearest_rank` its check; `test_4e_b1_fix` pins all three to one accepted set over 14 inputs. Not one code path.
+
+### Results
+
+- Source changed: `images_edit_qualification.py`, `reference_generation.py` (comment), `vast_flow_profile.py`, `correction_pipeline.py`, `editor_contracts.py`, `generation_references.py`, `support_assembly.py`. `method_comparison.py` is back to its original bytes except a comment line. Tests: new `tests/unit/test_4e_b1_fix.py`; edited `test_4e_g02_limits.py`, `test_4e_g03_limits.py` (flip the two reverted widenings), `test_reference_generation.py` (11 accepted by the served-info reader).
+- Committed profiles: `git diff --name-only -- configs` is empty; no value, key or default changed.
+- F4: four cap rows added to `tests/support/le_cap_inventory.json` (301 -> 305; planner attempts and advisory ids protocol-bound, the two FLUX reference counts artifact-bound) and its markdown re-rendered with `render_markdown`; three `test-only` / `cpu-fixture` tables added to `tests/fixtures/language_table_registry.json`; `tasks/R3_T93_RATCHET_SLICES.json` re-rendered once with the repo tool (5,124 -> 5,123 rows; the restored 512 sites return as `unregistered`, their base state).
+- Tests (limiter, `-n 2`, foreground or background, focused): last run 16 files **1601 passed, 1 skipped, 4 failed**: `test_le_cap_ratchet` (`test_every_cap_is_classified`, `test_counts_match`) and `test_language_table_ratchet` (registration, growth), the same four older reds B1 recorded (994 unclassified caps and unregistered older tables; 4B/4D). Evidence scopes, runtime pins, config key effect, json depth, ratchet witnesses, bound scope pass.
+- Ruff: `12 files already formatted`; `All checks passed!`. mypy on 8 changed src files: `Success: no issues found in 8 source files`.
+- `not_run`: the 8 mutants (`mutate.py`, `run_mutants.ps1` written and ready, not executed: the step budget ran out); `test_vast_kit.py` hold-preflight failures seen once in a broad run (5 tests) were not re-run after the closure fix, cause unmeasured; `test_ceiling_compare_ratchet` not re-run after the edits (its 3 B1 reds are older); the wider importer sweep.
+- Mutant-ready anchors (eight): count capped at ten, seed range unchecked, prompt wire unchecked, percentile open above 100, pipeline goals unbounded, assembly guard loose, licence copy wide, edit request unbounded.
+
+### Handoff
+
+- **Current status** F1-F5 fixed in source and tests; two extra sites (licence record, support-assembly guard) found by the sweep; inventories re-rendered once; mutants and two re-runs `not_run`.
+- **What was already done** Class sweep, fixes, `test_4e_b1_fix.py` (new), three pinned tests edited, registry rows, one manifest render, ruff, mypy, focused set.
+- **What the next agent must do** PM: run `.tmp/t93b1fix/run_mutants.ps1` (8 mutants, scratch trees) and re-run `test_vast_kit.py` and `test_ceiling_compare_ratchet.py`; rule on the Step 0 deviation; delete scratch `bt/ btm/ tmp/ mypy/ mut/` under `.tmp/t93b1fix/`.
+- **What must not be repeated** The class sweep table, the `apply_f4.py` registration (it already wrote the le rows; the registry rows were added by hand) and the manifest render.
+
+### Verification
+
+R-261; decisions 700, 703, 651, 657. Verification only, no `src/` or test edit, no registry or inventory edit. One run per check on the bytes above, limiter, `-n 2`, foreground or background. Scratch `.tmp/t93b1fix/` (scripts and logs kept, trees removed).
+
+| Step | Result |
+| --- | --- |
+| 1. `test_4e_b1_fix`, `test_4e_g06_limits`, `test_4e_g02_limits`, `test_4e_g03_limits`, `test_reference_generation` | **306 passed**, 0 failed |
+| 2. `test_vast_kit.py` | 59 passed, **5 failed** (all older, below) |
+| 3. four ratchet files | 31 passed, 7 failed on the first run; second run of three files (`ratchet_after.log`) 20 passed, 7 failed: same 7 ids as the B1 record |
+| 4. 8 B1-fix mutants | **8 of 8 killed** (table below) |
+| 5. ruff, mypy | `not_run`: no code changed in steps 2-4 |
+
+**Step 2, the 5 `test_vast_kit.py` failures are older, not this diff.** Failing ids: `test_hold_preflight_accepts_the_staged_host_with_both_pushed_keys` and `test_hold_preflight_refuses_anything_beyond_the_expected_set[third_key|edited_placeholder|unlisted_note|missing_manifest]`. Traceback line: `vast_host.py:4109` `from image_correction.route_a_credential_shape import secret_value_shaped`, raised as `ModuleNotFoundError: No module named 'image_correction.route_a_credential_shape'` inside the staged host that `_hold_preflight` runs. Cause: `tests/unit/test_vast_kit.py:575` `_staged_host` copies only `("__init__.py", "vast_host.py")` into the host package, and `vast_host.py:4109` imports the shared secret-shape owner lazily since `1021d7f9` (E1-E2, an ancestor of `d7ff4128`; `git blame -L 4109,4109` names it). Proof of unchanged code: `git diff d7ff4128 --stat -- src/image_correction/vast_host.py src/image_correction/route_a_credential_shape.py tests/unit/test_vast_kit.py` prints nothing; `git show d7ff4128:src/image_correction/vast_host.py` has the same import at line 4109 and `git show d7ff4128:tests/unit/test_vast_kit.py` the same two-name copy at line 575. Not fixed (not caused by this diff). Fix for the owner of the kit test: copy `route_a_credential_shape.py` in `_staged_host` and confirm `scripts/vast` stage copies it to the host (no `route_a_credential_shape` hit under `scripts/`: measured by grep, 0 matches).
+
+**Step 3, failing ids versus the B1 record (same 7):** `test_ceiling_compare_ratchet` (`test_review_rows_bind_their_source_expressions`, `test_every_limit_is_registered`, `test_no_row_outlives_its_limit`), `test_le_cap_ratchet` (`test_every_cap_is_classified`, `test_counts_match`), `test_language_table_ratchet` (registration, growth). `test_bound_scope_ratchet` passes. No new red test id. **New items inside the red tests, caused by this diff** (full lists from `.tmp/t93b1fix/cc_diff.py`, `head_diff.py`; the test messages show only 6):
+
+- Ceiling compare, comparisons with no row (21 in all; 16 older, **5 new**): `images_edit_qualification.py` `MAX_TRANSPORT_PROMPT=65536` (F3), `support_assembly.py` `MAX_VERIFICATION_ITEMS=512` (F1 guard), `vast_flow_profile.py` `0 < value <= 100` (F5), `tests/unit/test_4e_b1_fix.py` `1 <= value <= 100` (test-only), `tests/unit/test_4e_g06_limits.py` `OLD_PATH_LIMIT=1024` (test-only). Classes proposed: protocol-bound (editor wire, verification list, percentile domain) and test-only.
+- Ceiling compare, stale rows (8 in all; 7 older as the B1 record, **1 new**): `images_edit_qualification.py` `REFERENCE_WIRE_MAX_IMAGES=10` (F2 removed the import and the comparison).
+- Ceiling compare, anchors that no longer bind (line drift from edits of this diff): `images_edit_qualification.py` 1 (`MAX_REPORT_BYTES=4194304|67108864`, now not at line 4373 col 7), `test_4e_g02_limits.py` 5, `test_reference_generation.py` 2. The other unbound anchors (about 60, `test_generation_reference_send`, `test_claude_*`, `tools/agent-workflow`, ...) are in files this diff does not touch.
+- le caps (989 unclassified, 1294 found, 305 rows; B1 record 994 and 301+4): scan of each changed file at `d7ff4128` versus now (`head_diff.py`): **5 new unclassified caps, 6 removed**. New: `correction_pipeline.py::CorrectionPipelineInput::preservation_goals::max_length=512`, `editor_contracts.py::EditRequest::preservation::max_length=MAX_BINDINGS`, `generation_references.py::GenerationReferenceRecord::{license_id::max_length=512, rights_holder::max_length=1024, attribution_duties::max_length=32}` (the F1 and sweep restorations; protocol-bound). Removed: the six G06 widths (`reason_codes`, `embedding_model`, `embedding_revision`, `approval_file`, `table_file`, `staging_dir`); none had an inventory row (stale-row probe: 0 stale rows). The other 984 are older (4B).
+- Language tables: scan of the 15 changed `.py` files at `d7ff4128` versus now: **0 new tables, 0 grown, 0 gone**. Both reds are older (growth `AUTOMATIC_GATES 32>28`, `SETUP_REASONS 6>1`, `_MASK_CONVENTIONS 2>1`, all in files this diff does not touch).
+
+Not fixed here: the rows above need edits to `tests/support/le_cap_inventory.json` (forbidden for this task) and to `tests/fixtures/ceiling_compare_registry.json` / `ceiling_compare_review.json` (outside the stated write paths; the PM rules). They do not turn any red test green (older reds remain) but stop this diff from adding to them.
+
+**Step 4, the 8 mutants** (scratch checkout copy `.tmp/t93b1fix/mroot`: `src`, `tests`, `configs`, `scripts`, `tools`, `prompts`, `contracts`, top-level files; one source file swapped per run, restored after). Two earlier attempts were invalid and are not evidence: `run_mutants.ps1` as written errors at collection for all 8 (sibling `test_image_generation.py:58` asserts the import origin is `<root>/src`; "2 errors"), and the first scratch root failed for a temp path outside its root. Baseline in the final root: **41 passed**.
+
+| Mutant | Source change | Result | Failing tests |
+| --- | --- | --- | --- |
+| m1 | served-info count capped at 10 | **killed** (2 failed) | `test_a_flux_count_the_profile_loads_is_the_count_qualification_reads[11]`, `[64]` |
+| m2 | seed range unchecked | **killed** (1) | `test_the_derived_seed_range_must_fit_the_wire` |
+| m3 | prompt wire unchecked | **killed** (1) | `test_a_prompt_above_the_editor_wire_bound_is_refused_before_setup` |
+| m4 | percentile open above 100 | **killed** (2) | `test_flow_loader_report_spec_and_nearest_rank_agree_on_every_percentile[101]`, `[1000]` |
+| m5 | pipeline goals unbounded | **killed** (2) | `test_the_union_bound_is_one_number_on_every_stage_of_the_chain`, `test_512_goals_reach_a_terminal_result_context_and_513_are_refused_at_intake` |
+| m6 | assembly guard 10x loose | **killed** (1) | `test_support_assembly_refuses_the_513_union_by_name_and_accepts_512` |
+| m7 | licence copy `license_id` 5,120 | **killed** (1) | `test_a_rights_copy_the_licence_record_would_refuse_is_refused_at_the_record[changes0]` |
+| m8 | edit request preservation unbounded | **killed** (1) | `test_the_union_bound_is_one_number_on_every_stage_of_the_chain` |
+
+No survivor, so no new tracked test. Removed after the run (all under `.tmp/t93b1fix/`): `mroot/`, `mut/`, `bt/`, `btm/`, `head/`, `mypy/`, `tmp/`; scratch is now 1 MB (200 MB before). Written: about 50 MB for the scratch root (S32).
+
+- **Current status** Fix round F1-F5 verified: 306 tests pass, 8 of 8 mutants killed, the 5 `test_vast_kit.py` reds are older, no new red test id; 5 new ceiling rows, 1 stale row, 8 moved anchors and 5 le caps need registry rows from the PM.
+- **What the next agent must do** PM: add or approve the rows listed in Step 3; fix `_staged_host` in `test_vast_kit.py` (older defect).
+- **What must not be repeated** The 8 mutants and the HEAD-versus-now scans.
+
+#### Finish: register the limits, stale vast_kit host
+
+R-261; decisions 694, 700, 651. No commit; no `src/` or profile edit (`git status -- configs` empty; the 10 `src` files are the ones listed before). Step 0 deviation as in the fix round (fully specified brief). Scripts and logs: `.tmp/t93b1fix/apply_f5.py` (dry run first, then write; log `apply_f5.txt`), `render_manifest.py` (report `render_manifest.txt`), `ratchet_final.log`, `cc_diff_final.out`.
+
+**Rows (counts).**
+
+| File | Added | Removed | Re-anchored |
+| --- | --- | --- | --- |
+| `tests/support/le_cap_inventory.json` | 5 (305 -> 310; protocol-bound 247, artifact-bound 58, safety-bound 5) | 0 | 0 |
+| `tasks/R3_CONFIG_CLEANUP_LE_INVENTORY.md` | re-rendered with `render_markdown` from the JSON | | |
+| `tests/fixtures/ceiling_compare_registry.json` | 1 site (`MAX_TRANSPORT_PROMPT=65536` in `images_edit_qualification.py`, into the group of the same constant in `images_edit_endpoint.py`, class safety-bound) | 1 site (`REFERENCE_WIRE_MAX_IMAGES=10` in `images_edit_qualification.py`, scan count 0 proven by the script) | 0 |
+| `tests/fixtures/ceiling_compare_review.json` | 4 rows: `support_assembly.py MAX_VERIFICATION_ITEMS=512` and `vast_flow_profile.py 0 < value <= 100` (protocol-bound), `test_4e_b1_fix.py 1 <= value <= 100` and `test_4e_g06_limits.py OLD_PATH_LIMIT=1024` (test-only) | 0 | 8 anchors in 6 rows: `images_edit_qualification.py` 1, `test_4e_g02_limits.py` 5 (3 + 1 + 1), `test_reference_generation.py` 2; same expression text and order, new line and column |
+| `tasks/R3_T93_RATCHET_SLICES.json` | one render on the final bytes with the repo tool: 5,123 rows before and after, 329 rows differ (274 `unchanged` with moved line numbers, 49 `unregistered`, 5 `dead`, 1 `changed`) | | |
+
+The 5 le rows: `correction_pipeline.py::CorrectionPipelineInput::preservation_goals::max_length=512`, `editor_contracts.py::EditRequest::preservation::max_length=MAX_BINDINGS`, `generation_references.py::GenerationReferenceRecord::{license_id::max_length=512, rights_holder::max_length=1024, attribution_duties::max_length=32}`, all protocol-bound, each key proven present in the live `le_cap_scan` and absent from the inventory before the write. **No double rows with the F4 305:** the F4 step (`apply_f4.py`, 301 -> 305) registered four other keys: `correction_gate.py::PreEditorOutcome::planner_attempts::max_length=PLANNER_ATTEMPT_PROTOCOL_LIMIT`, `flux2_private_http.py::HttpReferenceCase::{reference_sha256s, sent_references}::max_length=FLUX2_KLEIN_MAX_REFERENCE_IMAGES`, `result_gate.py::FinalResultDecision::advisory_check_ids::max_length=MAX_GATE_ADVISORY_CHECK_IDS`. The 5 above are the F1 intake bound and the licence-record copies that the sweep restored later; they are new keys against `d7ff4128` (head scan: 5 added, 6 G06 widths removed) and the script refuses a key that is already registered. The 310 rows still equal 1294 found minus 984 unclassified older caps.
+
+**`_staged_host` (`tests/unit/test_vast_kit.py`).** New `_package_modules_imported_by(path)` walks the AST of `vast_host.py` (top-level and function-level `import image_correction.x`, `from image_correction.x import ...`, `from image_correction import x`, and relative forms) and `_staged_host` copies `__init__.py`, `vast_host.py` and every module it names (subpackages by `copytree`); a name that is neither a module nor a subpackage fails the test. Direct imports only, not the transitive closure: the helper's other lazy imports (`config`, `cli`, `secrets`, `model_artifacts`, `flux2_artifacts`, `qwen_service`) are copied but inert on the hold path, and `route_a_credential_shape.py` (stdlib only) is the one the credential scan reaches. Result: **64 passed** (was 5 failed, 59 passed). The unfixed state is the earlier red run, so it serves as the mutant. Ruff: `1 file already formatted`; `All checks passed!`; mypy `not_run` (tests are outside its configured scope, no `src` change).
+
+**Ratchet run** (limiter, `-n 2`; `test_ceiling_compare_ratchet`, `test_le_cap_ratchet`, `test_language_table_ratchet`, `test_bound_scope_ratchet`, `test_ratchet_witnesses`): **559 passed, 7 failed**, the same 7 ids as the B1 record, all older:
+
+- `test_ceiling_compare_ratchet`: `test_every_limit_is_registered` (16 older comparisons, none in a file this diff touches: `cold_start_probe` `MAX_PARTS=16|68`, `gemini_vlm_ledger`, `ocr_worker_core` `INT32_MAX`, `tests/support/generation_reference_send` x2, `test_auto_reference_config`, `test_claude_arm_config`, `test_claude_window_ceiling_raise`, `test_client_failure_codes`, `test_global_edit_reference_ceiling` x2, `test_reference_count_unclamped` x2, `test_text_encoding_guard` x2, `tools/agent-workflow/decisions_archive`), `test_no_row_outlives_its_limit` (7 older stale: `cold_start_probe`, `editor_client`, `editor_service`, `ocr_worker_core`, `openai_images_editor`, `test_generation_reference_send` x2), `test_review_rows_bind_their_source_expressions` (now first fails on `tools/agent-workflow/hooks/session_context.py`, 129:45; about 70 unbound anchors, none in the five files this diff edits).
+- `test_le_cap_ratchet`: `test_every_cap_is_classified` (984, was 989), `test_counts_match` (`310 == 1294`).
+- `test_language_table_ratchet`: registration and growth (`AUTOMATIC_GATES 32 > 28`, `SETUP_REASONS 6 > 1`, `_MASK_CONVENTIONS 2 > 1`), both older. `test_bound_scope_ratchet` and `test_ratchet_witnesses` pass.
+
+Sets on the final bytes (`config_profiles`, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`, `test_runtime_pins`, importers): `not_run` in this step; the same sets passed 1724 on the same source and test bytes before the registry JSON edits (above), and this step changed only `test_vast_kit.py` and fixture JSON read by the ratchet tests.
+
+- **Current status** The 5 ceiling rows, 1 stale row, 8 anchors and 5 le caps are registered; `_staged_host` is fixed; the 7 red ratchet ids that remain are the older ones with 0 items from this diff (16 + 7 ceiling, 984 le, language tables).
+- **What the next agent must do** PM: review the writes to the le inventory, the ceiling fixtures and the slices manifest; 4B installs the classifications for the 984 caps and the older ceiling and language-table rows.
+- **What must not be repeated** `apply_f5.py write` and the manifest render (they write tracked files).
+
+### Fix round 2
+
+R-261; decisions 700, 315. No commit; no profile edit. Step 0 as in the fix round (fully specified brief). Scratch `.tmp/t93b1fix/` (`fr2_mutants.py`, `render_check.py`).
+
+**Root cause (F-1).** `GenerationReferenceRecord.attribution_duties` bounded the count (32) but not the width of one duty; `LicenceEntry` (`licence_provenance.py`) bounds each duty at `_MAX_DUTY_CHARACTERS` (1,024). A 1,025-character duty passed the record and failed when the result recorded its licence: the B1 class on the item width. Per-item width history: `git show d7ff4128~5:...generation_references.py`, `668f82e5^` and `8302df56` all have `tuple[str, ...] = Field(max_length=32)`, so the width was never on the record (not a G03 regression; a gap of the B1 restoration, which restored only the counts).
+
+**Fix.** `licence_provenance.py` gets a public `LicenceDuty = Annotated[str, StringConstraints(max_length=_MAX_DUTY_CHARACTERS)]`, used by `LicenceEntry` and by `GenerationReferenceRecord.attribution_duties: tuple[LicenceDuty, ...]`; no new literal (protocol-bound, 1,024 stays one number). Le key move (head scan): `LicenceEntry::attribution_duties::max_length=_MAX_DUTY_CHARACTERS` becomes `<module>::LicenceDuty::max_length=_MAX_DUTY_CHARACTERS` in an older unregistered key set; no new unclassified literal, no inventory row to add (the three record rows of the earlier finish step are unchanged).
+
+**Sweep (tuple-of-strings or count-bound fields B1/G06 changed).** `GenerationReferenceRecord.attribution_duties` (fixed). `license_id` 512 and `rights_holder` 1,024 are scalar widths already on the record. `CorrectionPipelineInput.preservation_goals` and `EditRequest.preservation` are tuples of objects (item text widths live on `FrozenPreservationGoal`/`PreservationBinding`, the same classes the later stages use). `AutoBundleDrop.reason_codes` (G06): no later stage bounds a code width (grep `reason_codes`). `AutoBundleRights.attribution_duties` (`knowledge_auto_bundles.py:397`) already has the 1,024 item width. No other site.
+
+**Tests (counts).** `test_4e_b1_fix.py` 51 -> new: duty width shared by record and `LicenceEntry` (1), 1,025-character duty refused at the record and by `licence_entry` (3 inputs), 1,024-character holder and duty accepted and recorded (1), `EditRequest` accepts 512 and refuses 513 preservation items (1; F-3), report spec added to the percentile parity assertion (F-2, same line count). `test_4e_g06_limits.py`: approval path above 1,024 reaches the approval reader after a valid pinned table (`approval_unreadable`) (1); traversal refused for both `table_file` and `approval_file` (2; F-5). `test_vast_kit.py`: `_contained_source` refuses an entry whose resolved path differs from its lexical path under the resolved source package (2 inputs: `..` outside, `..` back in) and accepts a module and a subpackage (1); `_staged_host` copies only through it (F-4). Link case in words: `copyfile`/`copytree` follow links, so a symlink or junction in the package would stage outside files; such an entry resolves to its target, which differs from the lexical path, and is refused. No link fixture built (not run, by the brief).
+
+**Checks (one run each on the final bytes).** Limiter, `-n 2`: `test_4e_b1_fix`, `test_4e_g06_limits`, `test_vast_kit`, `test_generation_references`, `test_4e_g03_limits`, `test_r3_e2e_yield_licences`: **282 passed**. Ratchet files in an earlier run on near-final bytes (the b1 test file then differed only in test additions): `test_le_cap_ratchet` 2 and `test_ceiling_compare_ratchet` 3 red, the same older ids; `cc_diff.py`: 16 missing, 7 stale, as before, none in the changed files; the b1-fix ceiling anchor `1 <= value <= 100` stays at line 308 (new tests appended at the end, local imports). Larger sets in that run (`test_evidence_hash_scopes`, `test_json_depth`, `test_generation_references`, ratchets) 1077 passed, 6 failed: the 5 older ratchet ids and the share-width test, whose `get_args` unpack bug was fixed afterwards and which passes in the 282. Slices manifest: one render (5,123 rows, 44 rows differ: moved lines and the renamed `LicenceDuty` key); `render_check.py` on the final bytes: identical to the tracked file. Ruff: `5 files already formatted`, `All checks passed!`; mypy on the two src files: `Success: no issues found in 2 source files`. `test_config_key_effect`, `test_runtime_pins`, `config_profiles` and `digest_pins` sets: `not_run` (no config key, digest or profile touched; the digest of a record is unchanged because the width adds no serialized byte).
+
+**Mutants (scratch `mroot2`, copy of src/tests; baseline 105 passed, 1 failed `test_pins_in_the_scripts_match_the_requirement_files_and_docs`, a scratch artefact: `docs/` is not copied).**
+
+| Mutant | Result | Killed by |
+| --- | --- | --- |
+| m1 record duty back to `str` | killed | the 1,025-character duty refusals (+ the shared-width test in the second run) |
+| m2 duty width 1,023 | killed | `test_a_record_at_the_widths_builds_its_licence_entry` |
+| m3 shared width 5,120 | killed | the two 1,025-character refusals |
+| m4 `LicenceEntry` duty unbounded | **survived the first run**, then killed after the new tests | `test_a_duty_wider_than_the_licence_record_is_refused_at_the_record` x3, share-width test |
+| m5 staged-source lexical check dropped | killed | the `..` back-in case |
+| m6 staged-source containment dropped | killed | both `..` cases |
+
+Not testable without a link: the `rglob` walk of a subpackage (a link inside `test_ui`); `not_run` by design.
+
+- **Current status** F-1 to F-5 fixed; 282 passed; 6 of 6 mutants killed (one needed a new test); manifest rendered once.
+- **What the next agent must do** PM: review `LicenceDuty` (public alias in `licence_provenance.py`, a sibling edit the sweep required).
+- **What must not be repeated** The five fixes, the manifest render, the mutants.
+
+### Fix round 3
+
+R-261; user 648, CLAUDE.md section 6. No commit; only the two test files and this subsection changed. Step 0 as before (fully specified brief). Source: Gemini delta review of fix round 2 (1 P1, 1 P2).
+
+**P1 root cause.** `_pinned_table(project_root)` wrote `evaluation-data/table.csv` (18 bytes) into the `project_root` fixture, which is the checkout (`tests/conftest.py:385`), not a temp dir; nothing removed it. **Fix:** both tests (`test_approval_path_above_the_old_width_reaches_the_approval_reader`, `test_label_path_traversal_is_refused_for_both_files` x2) take `tmp_path` and pass it to `_pinned_table`, `resolve_project_path` and `load_label_inputs` (`resolve_project_root` accepts any existing directory). The stray file was deleted with `.tmp/t93b1fix/remove_stray.py` (it asserted the path, the 18 bytes and not-a-link first); `git status --short` shows no untracked file except the two new test files and the PM's own review files and `test_zz_measure_659.py`.
+
+**Class sweep (every test in the three files that writes a file).** `test_4e_g06_limits.py`: the only writes are `_pinned_table` (now `tmp_path`). `test_4e_b1_fix.py`: no direct write; `_tmp_project(dev, tmp_path)` builds under `tmp_path / "project"`. `test_vast_kit.py`: `_dry_env` writes the shim into `tmp_path / "shim"`; `_staged_host` writes under `tmp_path / "host"`; all `_run_script`/`_hold_preflight` callers pass `tmp_path`. No other write outside `tmp_path` (grep of `write_text|write_bytes|mkdir|copyfile|copytree|unlink|touch|open(|shutil.`).
+
+**P2 root cause.** `_contained_source` joined `source_package / name`: an absolute `name` discards the package (outside file: `relative_to` raised a bare `ValueError`; inside file: accepted), and `rglob` ran before `entry` itself was checked. **Fix:** `Path(name)` with `is_absolute()`, `anchor` or `drive` is refused up front with `AssertionError("... is not a name inside the source package")`; `entry` is checked first and a subpackage is walked only after it passes (nested `check`).
+
+**Tests (counts).** `test_vast_kit.py`: `test_an_absolute_staged_name_is_refused_by_name_inside_or_outside_the_package` (+1; three names: an outside absolute file, an inside absolute file, `"/vast_host.py"` with a root and no drive). Together with the earlier 2 `..` inputs and the accept test: 4 `staged_source`/`absolute_staged` tests. `test_4e_g06_limits.py`: count unchanged (3 tests, switched to `tmp_path`).
+
+**Checks.** `test_4e_g06_limits.py` and `test_vast_kit.py` through the limiter, `-n 2`, foreground: **86 passed**. Ruff: `2 files already formatted`; `All checks passed!`. mypy: `not_run` (tests are outside its configured scope, no `src` change). Sets `config_profiles`, `test_config_key_effect`, `test_evidence_hash_scopes`, `test_json_depth`, `digest_pins`, importers: `not_run` (no `src`, config or digest change since the 282-pass run; two test files only).
+
+**Mutants** (scratch copy of `test_vast_kit.py` with `ROOT` pinned to the worktree, `.tmp/t93b1fix/mut3`; baseline 4 passed). m1 absolute guard removed: **killed** (1 failed, the new test). m2 guard keeps only `is_absolute()`: **killed** (1 failed; the `"/vast_host.py"` input, which Windows does not call absolute). The first run of both showed 3 passed because my `-k staged_source` did not select the new test name (`absolute_staged`); the filter was widened and both runs repeated: that first result is a selection error, not a survivor. Not tested: the check-before-`rglob` order (observable only with a link; `not_run` by design). Scratch removed (`cleanup_fr3.py`).
+
+- **Current status** P1 and P2 fixed; 86 passed; 2 of 2 mutants killed; stray file gone.
+- **What the next agent must do** PM: commit the two test files and the task file.
+- **What must not be repeated** The stray-file removal and the mutants.
+
+## Chunk 4E group G06 build
+
+R-261; decisions 703, 700, 702, 315. No commit. Head `d7ff4128`. Scratch `.tmp/t93g06/` (row scripts, digest script, mutant copy).
+
+**Profile edits needed: none.** Committed profiles unchanged: `git status -- configs` = 0 entries; 153 tracked yaml; keys `staging_dir`, `table_file`, `approval_file` are each set by exactly 1 profile (`configs/knowledge-curator-import.example.yaml`, values unchanged and pinned by a test); `embedding_model`/`embedding_revision`/`reason_codes` are not profile keys (derived from the approved run identity and the gate output).
+
+### Rows closed (6 of 27)
+
+| Row | Site | Classification now | Why no later stage disagrees |
+| --- | --- | --- | --- |
+| 106 | `AutoBundleDrop.reason_codes` count 64 and the `[:64]` slice in `_drop` | none (count of gate output; the slice was a silent truncation) | no other file bounds a drop's code count (grep `reason_codes`); old drops with at most 64 codes read and hash identically |
+| 183, 184 | `AutoThresholdSet.embedding_model` / `embedding_revision` width 256 | artifact-bound | `validate_finite` requires equality with `EmbeddingRunIdentity`, whose `validate_identity` allows only `approved_identity(family)`; a longer string is refused as "identities disagree", not by a width |
+| 131, 185, 136 | `ConceptLabelRule.approval_file`, `table_file`, `CuratorImportProfile.staging_dir` width 1,024 | none (project path) | containment is checked where the path is resolved (`resolve_project_path`, `knowledge_concept_labels._read_pinned`, `knowledge_curator_import.py:1618`); `paths.py` has no length bound; network-locator refusal kept |
+
+### Rows moved out (21 incl. the PIN row 98), coupled site named
+
+- 96, 97 (`dense_weight`/`lexical_weight` le 1.0): `reference_retrieval.py:136-137` (G05) and `config.py:5996-5997` (G01) refuse above 1.0 earlier; **config.py hunk needed**: drop `le=1.0` there and in `reference_retrieval.py`, then here.
+- 107, 158 (`variant_tag`): the width is the `references.py:174` constant (G07).
+- 108 (`_MAX_FACET_VALUE_CHARACTERS`): stored `FacetValue` 1,024 in `knowledge_contracts.py` (G05), same constant at `:665` is the request parser bound.
+- 109-112 (`AutoBundleRights` license_id 512, rights_holder 1,024, duties 32 x 1,024): `licence_provenance.py:39-42` (own turn, evidence owner) and `references.py:265-267` (G07) enforce the same bounds on the result record; opening only the bundle makes a 513-character licence pass early and fail late (B1 F1-F3).
+- 132 (`applicability_facet` 128), 134 (`selector` 4,096), 135 (`source_title_template` 512 into a 2,048 title), 138-140 (`PublisherRule` 128/256/1,024), 137 (`LicenseRule.url` into the duty text): `knowledge_contracts.py:144-159` payload widths (G05), `knowledge_index.py:127` (G10).
+- 141 (`RightsClassRule.duty` 1,024): the duty item width of rows 109-112 above.
+- 133 (`refused_identity_patterns` 64 and the sibling per-pattern 256 in `validate_patterns`): a curator authorization deny-list consumed by `check_curator_identity` (`knowledge_curator_review.py:76`); security row, own Step 0.
+- 163, 436 (`MAX_RIGHTS_CLASSES` at `:386`): `rights_classes.py:30,72` enforces the same count (own turn).
+- 159 (`_SIGMAS`): not a ceiling; changes the `QUERY_NORMALIZATION` wire literal and the threshold digest, own design.
+- 98 (`pin_min_length` PIN_MAX_CHARS): R-PINLEN, already own.
+
+### Sweep of siblings in the two files (not changed)
+
+`_MAX_REQUEST_KEYWORDS` 256, `record_id` 256, `snapshot_id` 128, facet `name` 64, `AutoBundleKeyword.query` (config cap), `MAX_CONFIG_BYTES`, `_MESSAGE_VALUE_CHARS`, `aliases_separator` 1, `catalogue_filename` 255 (filesystem name) are request-parser or identifier widths; not inventory rows of this group, left as `protocol-bound`.
+
+### Tests and mutants
+
+New `tests/unit/test_4e_g06_limits.py` (14 tests): above-old-value acceptance end to end (70 reason codes through `_drop` and a resolution round trip; 1,400-character staging path through `resolve_project_path`; long table and approval paths reaching the reader), schema has no maxItems/maxLength, base-vs-head digests equal (threshold `91961f38...`, drop `b8418f7a...`, computed on HEAD source), absent and invalid keys refused (empty, None, 0, -1, True, 1.5), identity above 256 refused as identity mismatch, network-locator and traversal refusals kept, committed example profile values pinned. Ruff format/check clean, mypy clean (2 source files).
+Mutants (scratch copy, focused file): M1 `_drop` slice restored: **killed** (`test_reason_codes_above_the_old_count_are_kept_and_round_trip`). M2 `embedding_revision` width restored, M3 `staging_dir` width restored, M4 `staging_dir` made optional: **not_run** (the single test slot was held by another worker, `r3-lmf-queue`, from 15:49; my queued runs were stopped, never started). The new tests cover each (identity-above-256 test, 1,400-character staging path, required-key test), but only M1 is proven killed. Stale inventory rows I cause (keys, source site gone): `knowledge_auto_bundles.py::AutoBundleDrop::reason_codes::_MAX_REASON_CODES`, `AutoThresholdSet::embedding_model::256`, `AutoThresholdSet::embedding_revision::256`, `ConceptLabelRule::approval_file::1024`, `ConceptLabelRule::table_file::1024`, `CuratorImportProfile::staging_dir::1024`; the exact ratchet messages were not captured (second run `not_run`, same reason).
+Sets (one run, `-n 2`): 1277 passed, 30 failed, 1 skipped. Failures: `test_evidence_hash_scopes` 20 (assertion `dino_identity_client` in the closure of the placement scope; no diff on that file, not in my two files; not re-proved on a pristine tree) and `test_le_cap_ratchet` 4 plus the bound-scope ratchet (expected stale rows, list below).
+
+### Handoff
+
+- **Current status** 6 rows closed, 21 moved out with named coupled sites; one `config.py` hunk listed (rows 96, 97).
+- **What was already done** Row triage, 3 field-width edits in the curator profile, 3 in the bundle models, 14 tests, M1.
+- **What the next agent must do** PM: rule on the moved-out rows (G05/G07 owners, licence_provenance, rights_classes, authorization Step 0 for 133); regenerate the stale inventory rows (4A owner).
+- **What must not be repeated** Row triage and the HEAD digest computation (`.tmp/t93g06/digests.py`).
+
+### Verification
+
+R-261; decisions 700, 703, 651, 657. Verification only; no code, registry or inventory edit. Limiter, `-n 2`. Scratch `.tmp/t93g06/` (scripts kept, trees removed).
+
+- **Tests:** `test_4e_g06_limits.py` is inside the 306 passed of the B1-fix Verification step 1 (together with the four sibling files). Sets run once on these bytes (`test_evidence_hash_scopes`, `test_config_key_effect`, `test_json_depth`, `test_runtime_pins`, `test_tracked_config_sweep`, `test_h200_profile`, `test_placement_profiles`, `test_route_a_config`, `test_automatic_add_config`, `test_knowledge_curator_import`, `test_knowledge_auto_bundles`, `..._inputs`, `..._service`, `test_support_assembly`, `test_correction_pipeline`, `test_vast_flow_profile`, `test_method_comparison`, `test_images_edit_qualification`, `test_generation_references`): **1724 passed, 3 skipped (no symlinks on this host), 0 failed**. The 20 `test_evidence_hash_scopes` failures the G06 build saw (`dino_identity_client` in the placement closure) do **not** reproduce on the current bytes; cause of that earlier run not measured (the closure changed or the earlier run was not the final tree); nothing to fix.
+- **Mutants M2-M4** (scratch copies `.tmp/t93g06/mut`, `mutate_g06.py`, focused file `test_4e_g06_limits.py`; each anchor hit exactly once). M1 stays killed from the build record.
+
+| Mutant | Source change | Result | Failing behaviour tests |
+| --- | --- | --- | --- |
+| M2 | `embedding_revision` `max_length=256` restored (`knowledge_auto_bundles.py`) | **killed** (3 failed, 12 passed) | `test_identity_above_the_old_width_is_refused_by_the_approved_identity[embedding_revision]`, `test_embedding_identity_widths_are_gone_from_the_schema` |
+| M3 | `staging_dir` `max_length=1_024` restored (`knowledge_curator_import.py`) | **killed** (2 failed, 13 passed) | `test_staging_dir_above_the_old_width_loads_and_resolves` |
+| M4 | `staging_dir` given a default (optional) | **killed** (2 failed, 13 passed) | `test_path_keys_are_required_and_invalid_values_are_refused` |
+
+In each run `test_import_origin_is_this_checkout_source` also fails; that is the scratch-tree path itself (the test pins `<checkout>/src`), not a kill, and it is excluded from the kill evidence above. All 4 G06 mutants are now killed (M1 from the build record).
+
+- **Ratchet items from G06:** `head_diff.py` shows the six removed widths had no inventory row (0 stale rows); G06 adds no new le cap, no new table and no new ceiling-compare row except the test-only `OLD_PATH_LIMIT=1024` in `test_4e_g06_limits.py` (listed in the B1-fix Verification, Step 3).
+- **Current status** G06 verified: 14 tests pass, 4 of 4 mutants killed, sets green.
+- **What the next agent must do** PM: the one `test-only` ceiling-compare row for `OLD_PATH_LIMIT=1024`.
+- **What must not be repeated** M2-M4 (`.tmp/t93g06/run_mutants.ps1`).

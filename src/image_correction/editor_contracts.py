@@ -640,9 +640,12 @@ class EditRequest(EditorContractModel):
     requirements: Annotated[
         tuple[RequirementBinding, ...], Field(min_length=1, max_length=MAX_BINDINGS)
     ]
-    # The union of distinct ``preserve_content`` texts over every plan edit (512 edits x 512
-    # texts in the plan schema), so it is not bounded by the per-list ``MAX_BINDINGS``.
-    preservation: Annotated[tuple[PreservationBinding, ...], Field(min_length=1)]
+    # Protocol-bound: the union of distinct ``preserve_content`` texts over every plan edit. It is
+    # frozen into the verifier request (512 goals in ``VerificationValidationContext`` and the
+    # gate), so it keeps ``MAX_BINDINGS`` rather than admitting a request no verifier can answer.
+    preservation: Annotated[
+        tuple[PreservationBinding, ...], Field(min_length=1, max_length=MAX_BINDINGS)
+    ]
     regions: Annotated[tuple[RegionBinding, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
     edits: Annotated[tuple[EditBinding, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
     references: tuple[EditorReferenceBinding, ...] = ()

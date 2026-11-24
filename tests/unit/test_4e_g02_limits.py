@@ -44,7 +44,6 @@ from image_correction.method_comparison import (
     read_spec,
 )
 from image_correction.paths import ProjectPaths
-from image_correction.verification_contracts import FrozenPreservationGoal
 
 # --- method_comparison: counts, widths and the percentile ---------------------------------
 
@@ -336,7 +335,6 @@ def _adapter(field: FieldInfo) -> TypeAdapter[Any]:
 @pytest.mark.parametrize(
     ("model", "name"),
     [
-        (CorrectionPipelineInput, "preservation_goals"),
         (CorrectionPipelineInput, "user_reference_ids"),
         (CorrectionPipelineResult, "edit_rounds"),
         (CorrectionPipelineResult, "multipass"),
@@ -349,19 +347,11 @@ def test_the_field_carries_no_source_count_ceiling(model: type[Any], name: str) 
 
 
 @pytest.mark.parametrize("count", [513, 5_000])
-def test_the_pipeline_input_accepts_more_ids_and_goals_than_the_old_512(count: int) -> None:
-    for name, values in (
-        ("user_reference_ids", tuple(f"user-ref-{index}" for index in range(count))),
-        (
-            "preservation_goals",
-            tuple(
-                FrozenPreservationGoal(preservation_id=f"goal-{index}", mandatory=True)
-                for index in range(count)
-            ),
-        ),
-    ):
-        field = CorrectionPipelineInput.model_fields[name]
-        assert len(_adapter(field).validate_python(values)) == count
+def test_the_pipeline_input_accepts_more_user_reference_ids_than_the_old_512(count: int) -> None:
+    # ``preservation_goals`` is protocol-bound to the verifier wire (see ``test_4e_b1_fix``).
+    field = CorrectionPipelineInput.model_fields["user_reference_ids"]
+    values = tuple(f"user-ref-{index}" for index in range(count))
+    assert len(_adapter(field).validate_python(values)) == count
 
 
 def test_the_pipeline_input_still_refuses_an_invalid_reference_id() -> None:

@@ -6867,6 +6867,27 @@
    "class": "protocol-bound",
    "entries": 4,
    "reason": "exports"
+  },
+  {
+   "file": "tests/unit/test_4e_g02_limits.py",
+   "name": "_REFUSAL",
+   "class": "test-only",
+   "entries": 2,
+   "reason": "cpu-fixture"
+  },
+  {
+   "file": "tests/unit/test_4e_g03_limits.py",
+   "name": "CLIENT_BLOCK",
+   "class": "test-only",
+   "entries": 1,
+   "reason": "cpu-fixture"
+  },
+  {
+   "file": "tests/unit/test_4e_g04_limits.py",
+   "name": "SHA",
+   "class": "test-only",
+   "entries": 1,
+   "reason": "cpu-fixture"
   }
  ],
  "data_files": [],

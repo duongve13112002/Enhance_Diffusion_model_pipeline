@@ -644,9 +644,6 @@
         "image_correction/generation_registry.py": [
           "GEMINI_DOCUMENTED_DEFAULT_IMAGE_TOKENS=1120"
         ],
-        "image_correction/images_edit_qualification.py": [
-          "REFERENCE_WIRE_MAX_IMAGES=10"
-        ],
         "image_correction/local_editor.py": [
           "SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS=1024"
         ],
@@ -1379,6 +1376,7 @@
         "image_correction/images_edit_qualification.py": [
           "MAX_CPU_SAMPLES=100000",
           "MAX_SEED=2147483647|9223372036854775807",
+          "MAX_TRANSPORT_PROMPT=65536",
           "_MAX_GPU_ID=99",
           "_MAX_INFORMATIONAL_RESPONSES=8",
           "_MAX_INFO_ITEMS=4096",

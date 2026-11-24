@@ -7,6 +7,7 @@ Syntax and dry-run tests are skipped when no usable bash exists on the machine.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -557,6 +558,78 @@ PLACEHOLDER_TEXT = "tracked placeholder, not a secret\n"
 HOLD_KEYS = (".secrets/qwen-service.api-key", ".secrets/sglang-diffusion-images.api-key")
 
 
+_PYCACHE = shutil.ignore_patterns("__pycache__")
+
+
+def _package_modules_imported_by(path: Path) -> list[str]:
+    """Top-level names under ``image_correction`` that ``path`` imports, at any nesting depth.
+
+    The host helper reaches some of them lazily (the credential scan imports the shared secret
+    shapes inside a function), so the staged tree is derived from the import statements and not
+    from a hand list that the next lazy import would silently outgrow. A name that is neither a
+    module file nor a subpackage of the source package fails the test instead of being skipped.
+    """
+
+    source_package = ROOT / "src/image_correction"
+    names: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                parts = alias.name.split(".")
+                if parts[0] == "image_correction" and len(parts) > 1:
+                    names.add(parts[1])
+        elif isinstance(node, ast.ImportFrom):
+            parts = (node.module or "").split(".") if node.module else []
+            if node.level == 0 and parts[:1] == ["image_correction"]:
+                if len(parts) > 1:
+                    names.add(parts[1])
+                else:
+                    names.update(alias.name for alias in node.names)
+            elif node.level == 1:
+                if parts:
+                    names.add(parts[0])
+                else:
+                    names.update(alias.name for alias in node.names)
+    names.discard("*")
+    missing = sorted(
+        name
+        for name in names
+        if not (source_package / f"{name}.py").is_file() and not (source_package / name).is_dir()
+    )
+    assert not missing, f"{path.name} imports names that are not in the package: {missing}"
+    return sorted(names)
+
+
+def _contained_source(source_package: Path, name: str) -> Path:
+    """The module file or subpackage ``name`` of the source package, proven to stay inside it.
+
+    ``copyfile`` and ``copytree`` follow links, so a link (symlink or junction) in the package
+    would stage files from outside it. Each entry, and every entry below a subpackage, must
+    resolve to the lexical path under the resolved package; any difference means a link, which
+    is refused instead of followed. A name with a drive, a root or an absolute form is refused
+    before any path is built, because joining it would discard the source package; the entry is
+    checked before a subpackage is walked.
+    """
+
+    named = Path(name)
+    if named.is_absolute() or named.anchor or named.drive:
+        raise AssertionError(f"{name!r} is not a name inside the source package")
+    root = source_package.resolve(strict=True)
+    entry = source_package / named
+
+    def check(candidate: Path) -> None:
+        resolved = candidate.resolve(strict=True)
+        lexical = root.joinpath(*candidate.relative_to(source_package).parts)
+        if not resolved.is_relative_to(root) or resolved != lexical:
+            raise AssertionError(f"{candidate} resolves to {resolved}, outside the source package")
+
+    check(entry)
+    if entry.is_dir():
+        for candidate in entry.rglob("*"):
+            check(candidate)
+    return entry
+
+
 def _staged_host(tmp_path: Path) -> Path:
     """A host tree as `stage` leaves it: kit scripts, profiles, the stdlib helper, the tracked
     placeholder with its manifest entry, the HF token and both pushed session keys."""
@@ -572,8 +645,16 @@ def _staged_host(tmp_path: Path) -> Path:
         shutil.copyfile(profile, host / "configs/vast" / profile.name)
     package = host / "src/image_correction"
     package.mkdir(parents=True)
+    source_package = ROOT / "src/image_correction"
     for name in ("__init__.py", "vast_host.py"):
-        shutil.copyfile(ROOT / "src/image_correction" / name, package / name)
+        shutil.copyfile(_contained_source(source_package, name), package / name)
+    for name in _package_modules_imported_by(source_package / "vast_host.py"):
+        if (source_package / name).is_dir():
+            shutil.copytree(
+                _contained_source(source_package, name), package / name, ignore=_PYCACHE
+            )
+        else:
+            shutil.copyfile(_contained_source(source_package, f"{name}.py"), package / f"{name}.py")
     secrets = host / ".secrets"
     secrets.mkdir()
     (secrets / "README.md").write_bytes(PLACEHOLDER_TEXT.encode())
@@ -619,6 +700,34 @@ def _hold_preflight(tmp_path: Path, host: Path) -> subprocess.CompletedProcess[s
         env=env,
         stdin=subprocess.DEVNULL,
     )
+
+
+@pytest.mark.parametrize("name", ["../../README.md", "../image_correction/vast_host.py"])
+def test_the_staged_source_must_stay_under_the_resolved_source_package(name: str) -> None:
+    # Any entry whose resolved path differs from its lexical path under the resolved package is
+    # refused. A link or junction is exactly that case (it resolves to its target), and `..`
+    # reaches the same refusal without building a link: one outside the package, one that
+    # returns into it through another spelling.
+    source_package = ROOT / "src/image_correction"
+    with pytest.raises(AssertionError, match="outside the source package"):
+        _contained_source(source_package, name)
+
+
+def test_an_absolute_staged_name_is_refused_by_name_inside_or_outside_the_package() -> None:
+    # Joining an absolute name would drop the source package: an outside file raised a bare
+    # ValueError and an inside one was accepted. Both are refused up front with the named error.
+    source_package = ROOT / "src/image_correction"
+    for absolute in (ROOT / "README.md", source_package / "vast_host.py"):
+        with pytest.raises(AssertionError, match="not a name inside the source package"):
+            _contained_source(source_package, str(absolute))
+    with pytest.raises(AssertionError, match="not a name inside the source package"):
+        _contained_source(source_package, "/vast_host.py")
+
+
+def test_the_staged_source_accepts_a_module_and_a_subpackage_of_the_package() -> None:
+    source_package = ROOT / "src/image_correction"
+    assert _contained_source(source_package, "vast_host.py").is_file()
+    assert _contained_source(source_package, "test_ui").is_dir()
 
 
 @needs_bash

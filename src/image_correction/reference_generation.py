@@ -89,8 +89,8 @@ QWEN21_MAX_CONDITION_IMAGES = 10
 # client profile value. ``LocalEditorSettings`` refuses a Qwen listener above
 # ``QWEN21_MAX_CONDITION_IMAGES`` at load. FLUX is the operator's count (decision 229, R-235):
 # the BFL Klein guide says "up to four reference images" (N018, N072) and the pinned pipeline
-# has no count cap (``pipeline_flux2_klein.py:766-782``). Only the served-info parser of
-# ``images_edit_qualification`` still reads this name (that file's own group removes it).
+# has no count cap (``pipeline_flux2_klein.py:766-782``). No source reader remains: the served-info
+# parser of ``images_edit_qualification`` accepts the count the listener declares.
 REFERENCE_WIRE_MAX_IMAGES = QWEN21_MAX_CONDITION_IMAGES
 # Protocol-bound capability name and declared extension value of the wire contract.
 REFERENCE_GENERATION_CAPABILITY = "reference_generation"

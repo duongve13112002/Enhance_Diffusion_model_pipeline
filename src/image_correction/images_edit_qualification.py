@@ -101,6 +101,7 @@ from .config import (
 )
 from .contracts import ImageSize
 from .editor_contracts import (
+    MAX_TRANSPORT_PROMPT,
     CancellationSupport,
     CanvasMode,
     CanvasRequest,
@@ -205,11 +206,7 @@ from .reference_downscale import (
     planned_reference_size,
     require_uniform_reference_sizes,
 )
-from .reference_generation import (
-    CANVAS_NONE,
-    REFERENCE_GENERATION_CAPABILITY,
-    REFERENCE_WIRE_MAX_IMAGES,
-)
+from .reference_generation import CANVAS_NONE, REFERENCE_GENERATION_CAPABILITY
 from .reference_prompt_compiler import QWEN_IMAGE_INDEXED_V1, compile_qwen_indexed_instruction
 from .references import ReferenceRole
 from .runtime_pins import (
@@ -675,6 +672,12 @@ def plan_images_edit_qualification(
         raise ImagesEditQualificationError("poll interval is outside its bound")
     if type(seed) is not int or not 0 <= seed <= MAX_SEED:
         raise ImagesEditQualificationError("seed is outside its bound")
+    # The concurrent callers send ``seed + index`` (``_concurrent_round``) and the listener
+    # refuses a seed above ``MAX_SEED``: the whole derived range must fit before setup.
+    if seed + binding.max_concurrent_requests - 1 > MAX_SEED:
+        raise ImagesEditQualificationError(
+            "seed range of the concurrent callers is outside its bound"
+        )
     # Decision 299c: the global projection never takes ``strength`` even when the shared
     # listener lists it for the native route, so the listener list alone cannot demand one.
     accepts_strength = "strength" in local.images_edit.extension_fields and (
@@ -698,6 +701,10 @@ def plan_images_edit_qualification(
         raise ImagesEditQualificationError("prompt is required")
     if len(prompt) > prompt_limit:
         raise ImagesEditQualificationError("prompt exceeds the configured bound")
+    # The profile limits have no upper bound, but the listener refuses a prompt above the
+    # editor wire bound (``prompt_too_large``): refuse it here, before any process starts.
+    if len(prompt) > MAX_TRANSPORT_PROMPT:
+        raise ImagesEditQualificationError("prompt exceeds the editor wire bound")
     if len(references) != binding.max_reference_images:
         raise ImagesEditQualificationError(
             "reference count must equal the binding's max_reference_images"
@@ -2118,7 +2125,10 @@ def _project_reference_generation(value: Any) -> dict[str, Any]:
     mode = value["generation_mode"]
     if mode is not None:
         mode = _info_value(mode, _INFO_GENERATION_MODES, f"{field_name}.generation_mode")
-    if not 1 <= projected["max_reference_images"] <= REFERENCE_WIRE_MAX_IMAGES:
+    # Decision 229 / R-235: the advertised count is the operator's validated profile value (FLUX
+    # may exceed the documented four, Qwen is refused above its card at profile load), so the
+    # served-info reader accepts any positive count the listener declares, as the profile did.
+    if projected["max_reference_images"] < 1:
         _refuse(f"{field_name}.max_reference_images")
     if projected["max_total_pixels"] < 1:
         _refuse(f"{field_name}.max_total_pixels")

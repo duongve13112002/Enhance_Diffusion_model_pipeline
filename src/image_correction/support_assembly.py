@@ -130,7 +130,11 @@ from .user_supplied_references import (
     USER_REFERENCE_ROLE_DESCRIPTION,
     UserSuppliedReference,
 )
-from .verification_contracts import FrozenPreservationGoal, FrozenRequirement
+from .verification_contracts import (
+    MAX_VERIFICATION_ITEMS,
+    FrozenPreservationGoal,
+    FrozenRequirement,
+)
 
 _DEFAULT_DENY_TRANSFER = "all properties not explicitly allowed"
 _REGISTRY_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -2378,6 +2382,10 @@ def _preservation_bindings(
     Mapping[str, str],
 ]:
     texts = tuple(dict.fromkeys(text for edit in plan.edits for text in edit.preserve_content))
+    # Protocol-bound: the union is frozen into the verifier request, the gate and the editor
+    # request (512 goals each), so a plan beyond it is refused here, by name, before any of them.
+    if len(texts) > MAX_VERIFICATION_ITEMS:
+        raise ValueError("the plan's distinct preservation texts exceed the verifier's goal bound")
     by_text = {text: f"preserve-{hashlib.sha256(text.encode()).hexdigest()[:24]}" for text in texts}
     if len(set(by_text.values())) != len(by_text):
         raise ValueError("preservation identity collision")

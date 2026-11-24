@@ -41,6 +41,9 @@ _MAX_HOLDER: Final = 1_024
 _MAX_DUTIES: Final = 32
 _MAX_DUTY_CHARACTERS: Final = 1_024
 
+# One attribution duty at the stored-record width; the generation reference record copies it.
+LicenceDuty = Annotated[str, StringConstraints(max_length=_MAX_DUTY_CHARACTERS)]
+
 # Safety-bound: an attribution licence is a duty even when its duty string is missing; CC0 and
 # every other licence need an explicit duty string. NC/ND licences never reach the store.
 _ATTRIBUTION_FAMILY: Final = re.compile(r"CC[-_ ]?BY(?![A-Za-z])", re.IGNORECASE)
@@ -60,9 +63,7 @@ class LicenceEntry(BaseModel):
     uses: tuple[LicenceUse, ...] = Field(min_length=1, max_length=len(LICENCE_USES))
     license_id: str | None = Field(max_length=_MAX_LICENCE_ID)
     rights_holder: str | None = Field(max_length=_MAX_HOLDER)
-    attribution_duties: tuple[
-        Annotated[str, StringConstraints(max_length=_MAX_DUTY_CHARACTERS)], ...
-    ] = Field(max_length=_MAX_DUTIES)
+    attribution_duties: tuple[LicenceDuty, ...] = Field(max_length=_MAX_DUTIES)
     rights_policy_id: RegistryId
     rights_version_id: RegistryId
     rights_payload_sha256: Sha256Digest

@@ -61,6 +61,7 @@ from image_correction.knowledge_auto_bundles import (
     normalize_ingress_text,
 )
 from image_correction.knowledge_contracts import canonical_json_bytes
+from image_correction.licence_provenance import LicenceDuty
 from image_correction.merged_concept_evidence import MergedConceptEvidence
 from image_correction.reference_prompt_compiler import prompt_image_indexes
 from image_correction.references import BindingDecision, StoreReaderPolicy, StoreTransferPhraseDrop
@@ -282,11 +283,13 @@ class GenerationReferenceRecord(_Model):
     rights_policy_id: RegistryId
     rights_version_id: RegistryId
     rights_payload_sha256: Sha256Digest
-    # Copies of the store policy: this record never narrows what the policy, the frozen bundle or
-    # the licence record admit, so no width or count is repeated here (R-K1, H5).
-    license_id: str | None
-    rights_holder: str | None
-    attribution_duties: tuple[str, ...]
+    # Protocol-bound: these copies feed ``LicenceEntry`` (``licence_provenance``: 512, 1,024, 32
+    # duties of 1,024 characters each, a hash-bound durable record), so the record keeps the same
+    # widths; a wider copy would be admitted here and refused when the result records its licence.
+    # The duty item width is the licence record's own type, not a second literal.
+    license_id: str | None = Field(max_length=512)
+    rights_holder: str | None = Field(max_length=1_024)
+    attribution_duties: tuple[LicenceDuty, ...] = Field(max_length=32)
     # Batch E1b (decision 351): the depicted concept's kind when the asset carries one. Absent
     # from the serialized form (and so from every digest) while None.
     concept_kind: str | None = Field(default=None, exclude_if=lambda value: value is None)

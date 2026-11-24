@@ -247,9 +247,11 @@ class CorrectionPipelineInput(PipelineModel):
         default=None, repr=False, exclude_if=lambda value: value is None
     )
     requirements: Annotated[tuple[FrozenRequirement, ...], Field(min_length=1, max_length=512)]
-    # No count ceiling: the goals are the distinct ``preserve_content`` texts of every edit, which
-    # the plan schema bounds (512 edits, each with its own list), so this follows the plan.
-    preservation_goals: tuple[FrozenPreservationGoal, ...] = ()
+    # Protocol-bound: the goals are the distinct ``preserve_content`` texts of every edit and
+    # travel into the verifier wire schema (``VerificationValidationContext``, ``ResultGateInput``,
+    # ``VisualVerifierRequest``: 512 items each). A wider intake would admit a job whose terminal
+    # result cannot even be constructed, so the pipeline keeps the verifier's bound.
+    preservation_goals: Annotated[tuple[FrozenPreservationGoal, ...], Field(max_length=512)] = ()
     # The job policy's preservation mode and the route strategy that support assembly
     # applied; the pipeline refuses to run when either differs from its own binding.
     requested_preservation_mode: Literal["semantic", "pixel_exact"]

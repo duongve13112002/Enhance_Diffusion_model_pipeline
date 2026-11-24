@@ -274,10 +274,11 @@ def test_record_at_the_old_widths_serializes_identically() -> None:
         {"attribution_duties": tuple(f"d{index}" for index in range(200))},
     ],
 )
-def test_record_rights_copies_follow_the_store_policy_not_a_width(changes: dict[str, Any]) -> None:
-    record = reference_record(**changes)
-    again = GenerationReferenceRecord.model_validate_json(record.model_dump_json())
-    assert again == record
+def test_record_rights_copies_keep_the_licence_record_widths(changes: dict[str, Any]) -> None:
+    # B1 fix round: the copies feed ``LicenceEntry`` (512/1,024/32), so a wider value is refused
+    # at the record, not later when the result records its licence (``test_4e_b1_fix``).
+    with pytest.raises(ValidationError):
+        reference_record(**changes)
 
 
 def test_record_rights_fields_stay_required() -> None:
@@ -344,8 +345,10 @@ def test_fork_packet_paths_have_no_width_and_stay_non_empty() -> None:
 # --- editor_contracts row 12 ----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("count", [513, 600])
-def test_preservation_union_is_not_bounded_by_the_per_list_binding_cap(count: int) -> None:
+@pytest.mark.parametrize("count", [512])
+def test_preservation_union_at_the_verifier_wire_bound_is_accepted(count: int) -> None:
+    # B1 fix round: the union is protocol-bound to the verifier's 512 goals (see
+    # ``test_4e_b1_fix``); the widening of this row was reverted, 513 is refused there.
     payload = request_payload()
     first = payload["preservation"][0]  # type: ignore[index]
     ids = tuple(f"preserve-{index}" for index in range(count))
@@ -366,7 +369,7 @@ def test_preservation_stays_non_empty_and_the_other_lists_keep_their_cap() -> No
     with pytest.raises(ValidationError):
         EditorRequest.model_validate(payload)
     assert has_max_length(EditorRequest, "requirements")
-    assert not has_max_length(EditorRequest, "preservation")
+    assert has_max_length(EditorRequest, "preservation")
 
 
 # --- generation_jobs rows 20, 21 ------------------------------------------------------------------

@@ -150,7 +150,6 @@ AUTO_FACET_NAMES: frozenset[str] = frozenset(
 _MAX_QUERY_INPUT_CHARACTERS = KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS
 _MAX_FACET_VALUE_CHARACTERS = 1_024
 _MAX_REQUEST_KEYWORDS = 256
-_MAX_REASON_CODES = 64
 # Protocol-bound: the concept id and digest alphabets of ``concept-pool-v1`` (exact, ASCII only).
 _CONCEPT_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 _POOL_SHA256_PATTERN = r"^[0-9a-f]{64}$"
@@ -300,8 +299,10 @@ class AutoThresholdSet(_AutoModel):
     fusion_algorithm: str = Field(min_length=1, max_length=64)
     lexical_weight: StrictFloat = Field(ge=0.0, le=1.0)
     dense_weight: StrictFloat = Field(ge=0.0, le=1.0)
-    embedding_model: str = Field(min_length=1, max_length=256)
-    embedding_revision: str = Field(min_length=1, max_length=256)
+    # Artifact-bound: both must equal the approved run identity (``validate_finite``), so the
+    # approved artifact is the only width and no source ceiling repeats it.
+    embedding_model: str = Field(min_length=1)
+    embedding_revision: str = Field(min_length=1)
     dimensions: StrictInt = Field(ge=1)
     embedding_identity: EmbeddingRunIdentity
     record_text_form: TextProjection
@@ -471,7 +472,8 @@ class AutoBundleDrop(_AutoModel):
     reason: DropReason
     raw_cosine: StrictFloat = Field(ge=-1.0, le=1.0)
     fusion_score: StrictFloat = Field(ge=0.0, le=1.0)
-    reason_codes: tuple[str, ...] = Field(max_length=_MAX_REASON_CODES)
+    # Every code the gates produced is kept; the producer no longer truncates it.
+    reason_codes: tuple[str, ...]
 
 
 class AutoKeywordResolution(_AutoModel):
@@ -1394,7 +1396,7 @@ def _drop(
         reason=reason,
         raw_cosine=item.raw_cosine,
         fusion_score=item.fusion_score,
-        reason_codes=tuple(reason_codes)[:_MAX_REASON_CODES],
+        reason_codes=tuple(reason_codes),
     )
 
 
