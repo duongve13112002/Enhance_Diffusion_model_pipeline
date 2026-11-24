@@ -79,6 +79,8 @@ def test_migrated_649_reader_can_use_store_stamped_before_cutover(project_root, 
     ledger_raw = raw["claude"]["ledger"]
     ledger_raw.pop(ESCALATION_LIMITS, None)
     ledger_raw.pop(SOURCE, None)
+    # The pre-cutover profile predates the decision-687 raise: its base ceilings, no record.
+    ledger_raw["role_limits"] = ledger_raw.pop("role_ceiling_raise")["base"]["role_limits"]
     old = RuntimeSettings.model_validate(raw)
     assert old.claude is not None and old.knowledge is not None
     assert old.claude.ledger.reader_window == "store-transfer-649"

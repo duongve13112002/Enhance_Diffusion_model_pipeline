@@ -148,6 +148,59 @@ def test_decision_index_default_size_and_off_switch(hook, monkeypatch, capsys) -
     assert "Newest decisions" not in run(hook, monkeypatch, capsys, event, ("--decisions", "0"))
 
 
+SHARD = "DECISIONS_INDEX-closed-20261123.md"
+
+
+def write_shard(hook, rows: list[str]) -> None:
+    """A closed-row shard plus the live index pointing to it (rows 1.. are pending in the live index)."""
+    rows_module = importlib.util.spec_from_file_location("dr_sc", hook.ROWS_MODULE)
+    module = importlib.util.module_from_spec(rows_module)
+    rows_module.loader.exec_module(module)
+    archive = hook.ROOT / "tasks" / "archive"
+    archive.mkdir(parents=True, exist_ok=True)
+    (hook.ROOT / "a.py").write_text("x", encoding="utf-8")
+    text = f"# s\n\n{module.manifest_line(rows)}\n\n" + "\n".join(rows) + "\n"
+    (archive / SHARD).write_text(text, encoding="utf-8")
+
+
+def test_newest_decisions_include_rows_moved_to_a_shard(hook, monkeypatch, capsys) -> None:
+    write_shard(hook, ["| 900 | 2026-11-01 | moved newest rule | applied: a.py |"])
+    write_decisions(hook, f"[s](archive/{SHARD})\n" + DECISIONS)
+    text = run(
+        hook, monkeypatch, capsys, {"session_id": "s-pm", "source": "startup"}, ("--decisions", "2")
+    )
+    assert "- 900 (2026-11-01): moved newest rule" in text and "- 10a (" in text
+    assert "Pending-decision check failed" not in text
+
+
+def test_pending_block_reads_the_rows_of_a_shard(hook, monkeypatch, capsys) -> None:
+    """F4: shard rows take part in the pending check (applied ones stay quiet, an unresolved one is reported)."""
+    write_shard(
+        hook,
+        [
+            "| 900 | 2026-11-01 | moved rule | applied: a.py |",
+            "| 901 | 2026-11-01 | moved rule with a lost file | applied: gone.py |",
+        ],
+    )
+    write_decisions(
+        hook, f"[s](archive/{SHARD})\n| 902 | 2026-11-02 | live pending rule | applied: pending |\n"
+    )
+    text = run(hook, monkeypatch, capsys, {"session_id": "s-pm", "source": "startup"})
+    assert (
+        "(`applied: pending`): 902." in text
+        and "900" not in text.split("(`applied: pending`)")[1].split("\n")[0]
+    )
+    assert "1 decision row(s) from" in text and "(first: 901)" in text
+    assert "Pending-decision check failed" not in text
+
+
+def test_a_missing_shard_is_reported_without_blocking_the_hook(hook, monkeypatch, capsys) -> None:
+    write_decisions(hook, f"[s](archive/{SHARD})\n" + DECISIONS)
+    text = run(hook, monkeypatch, capsys, {"session_id": "s-pm", "source": "startup"})
+    assert "Pending-decision check failed: DecisionRowsError" in text and SHARD in text
+    assert "- ask before CI" in text and "- 10a (" in text
+
+
 @pytest.mark.parametrize(
     "argv", [("--decisions", "abc"), ("--decisions",), ("--decisions", "-5"), ("--bogus",)]
 )

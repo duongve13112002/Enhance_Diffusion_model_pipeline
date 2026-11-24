@@ -382,6 +382,114 @@ class ClaudeNamedEscalationRoleLimits(ClaudeConfigModel):
         return None
 
 
+class ClaudeRoleCeilingBase(ClaudeConfigModel):
+    """The ceilings a named window's stored budget hash was computed with (its identity)."""
+
+    role_limits: ClaudeRoleLimits
+    named_escalation_role_limits: ClaudeNamedEscalationRoleLimits
+
+
+class ClaudeRoleCeilingRaise(ClaudeConfigModel):
+    """Decision 687: one link of the chain that raises role ceilings inside a named window.
+
+    The profile's ``role_limits`` and ``named_escalation_role_limits`` hold the raised absolute
+    values; ``base`` holds the identity ceilings, so the window keeps its stored budget hash
+    (``window_budget_sha256``) while the ledger's appended chain proves the ceilings in force.
+    The record is hash-bound and chained (``previous_raise_sha256``), not signed: it lives and is
+    checked inside one project root, and an operator applies it explicitly.
+    """
+
+    authorizing_decision: StrictStr
+    window_budget_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    base: ClaudeRoleCeilingBase
+    previous_raise_sha256: StrictStr | None = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @field_validator("authorizing_decision")
+    @classmethod
+    def decision_number(cls, value: str) -> str:
+        # ``[0-9]`` is ASCII only, so a full-width or other script digit never names a decision.
+        if not CLAUDE_ARM_DECISION.fullmatch(value):
+            raise ValueError(
+                "claude.ledger.role_ceiling_raise.authorizing_decision is not a decision number"
+            )
+        return value
+
+
+# Protocol-bound: the ledger fields a window budget hash never covers (connection policy, the
+# rolling period, the migration pointer and the decision-687 raise record).
+_WINDOW_HASH_EXCLUDED: Final = frozenset(
+    {
+        "path",
+        "escalation_window_seconds",
+        "busy_timeout_ms",
+        "sqlite_driver",
+        "sqlite_minimum_version",
+        "sqlite_accepted_risk",
+        "budget_binding_migration_from_sha256",
+        "role_ceiling_raise",
+    }
+)
+# Protocol-bound domain tag of a decision-687 raise digest.
+CLAUDE_CEILING_RAISE_SCHEMA: Final = "claude-role-ceiling-raise/1"
+
+
+def claude_window_identity_sha256(settings: ClaudeLedgerSettings) -> str:
+    """The window budget hash; under a declared raise it is computed with the base ceilings."""
+
+    value = settings.model_dump(exclude=set(_WINDOW_HASH_EXCLUDED))
+    ceiling_raise = settings.role_ceiling_raise
+    if ceiling_raise is not None:
+        value["role_limits"] = ceiling_raise.base.role_limits.model_dump()
+        value["named_escalation_role_limits"] = (
+            ceiling_raise.base.named_escalation_role_limits.model_dump()
+        )
+    if value["role_limits"]["reader"] == 0:
+        del value["role_limits"]["reader"]
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def claude_ledger_ceilings(settings: ClaudeLedgerSettings) -> dict[str, dict[str, int | None]]:
+    """The role ceilings in force, as the exact mapping a raise record stores."""
+
+    named = settings.named_escalation_role_limits
+    return {
+        "role_limits": settings.role_limits.model_dump(),
+        "named_escalation_role_limits": {} if named is None else named.model_dump(),
+    }
+
+
+def claude_ceiling_raise_digest(
+    *,
+    window_budget_sha256: str,
+    previous_raise_sha256: str | None,
+    authorizing_decision: str,
+    ceilings: Mapping[str, Mapping[str, int | None]],
+) -> str:
+    record = {
+        "schema": CLAUDE_CEILING_RAISE_SCHEMA,
+        "window_budget_sha256": window_budget_sha256,
+        "previous_raise_sha256": previous_raise_sha256,
+        "authorizing_decision": authorizing_decision,
+        "ceilings": {key: dict(value) for key, value in ceilings.items()},
+    }
+    encoded = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def claude_ceiling_raise_sha256(settings: ClaudeLedgerSettings) -> str | None:
+    """The digest of the profile's declared raise (``None`` when it declares none)."""
+
+    ceiling_raise = settings.role_ceiling_raise
+    if ceiling_raise is None:
+        return None
+    return claude_ceiling_raise_digest(
+        window_budget_sha256=ceiling_raise.window_budget_sha256,
+        previous_raise_sha256=ceiling_raise.previous_raise_sha256,
+        authorizing_decision=ceiling_raise.authorizing_decision,
+        ceilings=claude_ledger_ceilings(settings),
+    )
+
+
 class ClaudeLedgerSettings(ClaudeConfigModel):
     sqlite_driver: Literal["stdlib", "pysqlite3"]
     sqlite_minimum_version: str
@@ -402,6 +510,11 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
     budget_binding_migration_from_sha256: StrictStr | None = Field(
         default=None, pattern=r"^[0-9a-f]{64}$", exclude_if=lambda value: value is None
     )
+    # Decision 687: a declared in-place raise of this named window's role ceilings (outside the
+    # budget hash; the ledger's appended chain must end in exactly this record).
+    role_ceiling_raise: ClaudeRoleCeilingRaise | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # Length of the rolling "per day" escalation window (seconds); operational, so it is not
     # part of the ledger budget hash and an existing ledger keeps opening. The cutoff is the float
     # ``now - window`` compared with the REAL ``reserved_at`` column; the protocol-bound upper
@@ -416,9 +529,12 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
                 "reader_window",
                 "named_escalation_role_limits",
                 "budget_binding_migration_from_sha256",
+                "role_ceiling_raise",
             }
             if (set(cls.model_fields) - optional) - set(value):
                 raise ValueError("Claude profile must declare every setting explicitly")
+            if "role_ceiling_raise" in value and value["role_ceiling_raise"] is None:
+                raise ValueError("claude.ledger.role_ceiling_raise must be a mapping")
             if (
                 "named_escalation_role_limits" in value
                 and value["named_escalation_role_limits"] is None
@@ -464,7 +580,55 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
                 "claude.ledger.budget_binding_migration_from_sha256 requires "
                 "named_escalation_role_limits"
             )
+        self._check_ceiling_raise()
         return self
+
+    def _check_ceiling_raise(self) -> None:
+        """Decision 687: a raise keeps the window's identity and only lifts finite ceilings."""
+
+        ceiling_raise = self.role_ceiling_raise
+        if ceiling_raise is None:
+            return
+        if (
+            self.reader_window is None
+            or self.named_escalation_role_limits is None
+            or self.budget_binding_migration_from_sha256 is None
+        ):
+            raise ValueError(
+                "claude.ledger.role_ceiling_raise needs a named window with its escalation role "
+                "limits and budget binding migration source"
+            )
+        base = {
+            "role_limits": ceiling_raise.base.role_limits.model_dump(),
+            "named_escalation_role_limits": (
+                ceiling_raise.base.named_escalation_role_limits.model_dump()
+            ),
+        }
+        pairs: list[tuple[int, int]] = []
+        finite = True
+        for group, ceilings in claude_ledger_ceilings(self).items():
+            for role, new in ceilings.items():
+                old = base[group][role]
+                # ``StrictInt`` fields already refuse a bool; ``None`` (no limit) is refused here.
+                if not isinstance(new, int) or not isinstance(old, int):
+                    finite = False
+                    continue
+                pairs.append((new, old))
+        # The total and the per-ceiling ``<= total`` rule are checked above; every ceiling of a
+        # raise is a finite integer, none falls and at least one rises.
+        if (
+            not finite
+            or any(new < old for new, old in pairs)
+            or not any(new > old for new, old in pairs)
+        ):
+            raise ValueError(
+                "claude.ledger.role_ceiling_raise must keep every ceiling finite and at least its "
+                "base value, and raise at least one"
+            )
+        if claude_window_identity_sha256(self) != ceiling_raise.window_budget_sha256:
+            raise ValueError(
+                "claude.ledger.role_ceiling_raise.base does not reproduce the window budget hash"
+            )
 
     def sqlite_policy(self) -> SqlitePolicy:
         return SqlitePolicy(

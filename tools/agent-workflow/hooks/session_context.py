@@ -49,6 +49,7 @@ CONFIG = TOOLS / "memory_hooks.json"
 # Hooks run with `python -I`, which keeps the script directory off sys.path: sibling modules load by file path.
 CONFIG_MODULE = TOOLS / "memory_hooks_config.py"
 APPLIED_MODULE = TOOLS / "decisions_applied.py"
+ROWS_MODULE = TOOLS / "decision_rows.py"
 WORKER_ENV_FLAG = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 DECISIONS_REL = "tasks/DECISIONS_INDEX.md"
 DECISION_ROW = re.compile(r"^\|\s*(\d+)([a-z]?)\s*\|\s*(\d{4}-\d{2}-\d{2})\s*\|([^|]*)")
@@ -271,7 +272,8 @@ def git_block(branch: str, timeout: int, max_branches: int, max_worktrees: int) 
 
 
 def pending_block(index_text: str, from_decision: int, max_rows: int) -> str:
-    rows = load_module(APPLIED_MODULE, "decisions_applied").scan(index_text, from_decision, ROOT)
+    all_rows = load_module(ROWS_MODULE, "decision_rows").rows_from_text(ROOT, index_text)
+    rows = load_module(APPLIED_MODULE, "decisions_applied").scan_rows(all_rows, from_decision, ROOT)
     pending = [row.ident for row in rows if row.state == "pending"]
     bad = [row.ident for row in rows if row.state not in ("applied", "pending")]
     lines = []
@@ -285,6 +287,16 @@ def pending_block(index_text: str, from_decision: int, max_rows: int) -> str:
             f"(first: {bad[0]}); run tools/agent-workflow/decisions_applied.py check."
         )
     return "\n".join(lines)
+
+
+def shard_rows_text(index_text: str) -> str:
+    """Rows moved to closed-row shards, as text for the newest-decisions list; "" when a shard is invalid (the
+    pending-decision block reports why)."""
+    try:
+        lines = load_module(ROWS_MODULE, "decision_rows").shard_row_lines(ROOT, index_text)
+    except (OSError, ValueError):
+        return ""
+    return "\n" + "\n".join(lines) if lines else ""
 
 
 def settled_block(path: Path, head_chars: int) -> str:
@@ -424,7 +436,10 @@ def main(argv: list[str] | None = None) -> int:
         try:
             pending = pending_block(index_text, from_decision, max_pending)
         except Exception as exc:
-            pending = f"Pending-decision check failed: {type(exc).__name__}"
+            detail = (
+                f": {exc}" if isinstance(exc, ValueError) else ""
+            )  # DecisionRowsError names file:line
+            pending = f"Pending-decision check failed: {type(exc).__name__}{detail}"
     branch = setting("str_", "batch_branch")
     git_args = (
         branch,
@@ -447,7 +462,11 @@ def main(argv: list[str] | None = None) -> int:
     if index_text and None not in (default_count, max_count, text_chars):
         count = min(max(default_count if requested is None else requested, 0), max_count)
         try:
-            newest = decision_index(index_text, count, text_chars) if count else ""
+            newest = (
+                decision_index(index_text + shard_rows_text(index_text), count, text_chars)
+                if count
+                else ""
+            )
         except Exception as exc:
             newest = f"Decision index check failed: {type(exc).__name__}"
     try:

@@ -29,6 +29,9 @@ from tests.unit.test_claude_window_escalation import ESCALATION_LIMITS, SOURCE
 
 ROOT = Path(__file__).resolve().parents[2]
 OVERLAY = ROOT / "configs/overlays/demo-8gb-store-reader.yaml"
+# Artifact-bound: the budget hash stored in the real 649 ledger's meta after its one cutover
+# (`.tmp/demo684/probe-ceiling-24.txt:1`, read-only probe). A raise must keep it.
+STORED_649 = "8f67411d94d680c3b3df168f1c2a7b92e5987910455a4d48b7413ca2de903e4b"
 VAST_OVERLAYS = tuple(
     ROOT / f"configs/overlays/vast-{name}.yaml" for name in ("edit", "generation")
 )
@@ -133,17 +136,25 @@ def test_every_named_window_overlay_declares_the_649_target_and_source() -> None
     effective_digests = set()
     for raw_ledger in ledgers:
         ledger = ClaudeLedgerSettings.model_validate(raw_ledger)
+        base = raw_ledger["role_ceiling_raise"]["base"]
         assert ledger.max_successful_calls == 5000
-        assert raw_ledger["role_limits"] == {
-            "planner": 0,
-            "audit": 0,
-            "verification": 5,
-            "reader": 5000,
-        }
-        assert raw_ledger[ESCALATION_LIMITS] == {"merged_vlm": 6, "sam_concept": 4}
-        assert raw_ledger[SOURCE] == legacy_budget_sha(raw_ledger)
+        assert (
+            raw_ledger["role_limits"]
+            == base["role_limits"]
+            == {
+                "planner": 0,
+                "audit": 0,
+                "verification": 5,
+                "reader": 5000,
+            }
+        )
+        # Decision 687: merged_vlm rises 6 -> 48 inside the window; the base keeps its identity.
+        assert raw_ledger[ESCALATION_LIMITS] == {"merged_vlm": 48, "sam_concept": 4}
+        assert base[ESCALATION_LIMITS] == {"merged_vlm": 6, "sam_concept": 4}
+        assert raw_ledger[SOURCE] == legacy_budget_sha(dict(raw_ledger, **base))
+        assert raw_ledger["role_ceiling_raise"]["window_budget_sha256"] == STORED_649
         effective_digests.add(claude_window_budget_hash(ledger))
-    assert len(effective_digests) == 1
+    assert effective_digests == {STORED_649}
 
 
 @pytest.mark.parametrize("name", sorted(BASES))
@@ -172,6 +183,7 @@ def test_a_profile_without_the_window_name_or_its_ceiling_is_refused(name: str) 
         ledger = overlay["claude"]["ledger"]
         if drop == "reader_window":
             del ledger[ESCALATION_LIMITS], ledger[SOURCE], ledger["reader_window"]
+            del ledger["role_ceiling_raise"]
         else:
             ledger["role_limits"]["reader"] = 0
         with pytest.raises(ValueError, match=r"reader_window|role_limits\.reader"):
