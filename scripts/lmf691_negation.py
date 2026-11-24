@@ -77,6 +77,9 @@ EXCLUDED: Final = "excluded"
 _Z95: Final = 1.959963984540054
 # Protocol-bound: the reader call of one row (the planner's own attempts are counted apart).
 READER_CALLS_PER_ROW: Final = 1
+# Protocol-bound: the reader statuses of a measured row (see ``RowRun.complete``); ``failed`` and
+# ``not_run`` are the only incomplete ones.
+READER_MEASURED: Final = frozenset({"answered", "no_questions"})
 Span = tuple[int, int]
 
 
@@ -364,7 +367,13 @@ class RowRun:
 
     @property
     def complete(self) -> bool:
-        return self.planner_status == "replied" and self.reader_status == "answered"
+        """A measured row: the planner replied and the reader either judged or had nothing to judge.
+
+        ``no_questions`` (every planner item negative, or none) is a measurement, not an outage:
+        the entities are scored from the ledger either way. ``failed``, ``not_run`` and a planner
+        ``error`` stay incomplete."""
+
+        return self.planner_status == "replied" and self.reader_status in READER_MEASURED
 
 
 def wilson(successes: int, total: int) -> tuple[float, float] | None:

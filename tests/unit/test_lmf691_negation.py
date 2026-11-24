@@ -27,6 +27,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from image_correction.auto_reference_negation_judge import reviewed_second_reader_questions
 from image_correction.config import RuntimeSettings
 from image_correction.gemini_client_pin import GEMINI_API_ORIGIN
 from image_correction.generation_planning import generation_prompt_envelope
@@ -102,9 +103,12 @@ def double_ledger(
     *,
     identity: tuple[str, str] = IDENTITY,
     counts: Mapping[str, int] | None = None,
+    negative_kind: bool = False,
 ) -> RequirementLedger:
     """A labelled planner double for ``item``: one ENTITY requirement per stated excerpt, with the
-    stated polarity (the double's reading, never a model's) and optional stated counts."""
+    stated polarity (the double's reading, never a model's) and optional stated counts.
+    ``negative_kind`` makes every negative item a NEGATIVE-kind requirement (the shape a planner
+    returns for a whole negated sentence), which the second reader is never asked about."""
 
     envelope = generation_prompt_envelope(f"lmf691-{item.id}", PromptRole.ORIGINAL, item.prompt)
     segments = planner_segments(envelope)
@@ -114,7 +118,12 @@ def double_ledger(
         start = span(item.prompt, excerpt, nth)[0]
         segment = next(s for s in segments if s.start <= start < s.start + len(s.text))
         entries.append(
-            {"segment": segment.index, "kind": "entity", "excerpt": excerpt, "polarity": polarity}
+            {
+                "segment": segment.index,
+                "kind": "negative" if negative_kind and polarity == "negative" else "entity",
+                "excerpt": excerpt,
+                "polarity": polarity,
+            }
         )
         if polarity == "negative":
             quotes[index] = excerpt
@@ -566,7 +575,7 @@ def test_invariant_no_excluded_entity_is_admitted_correct_and_pass_is_gated(
     metrics = report["metrics"]
     if report["passed"]:
         assert not report["report_only"] and not smoke and frozen and stopped is None
-        assert reader == "answered" and ledger is not None
+        assert reader in m.READER_MEASURED and ledger is not None
         assert metrics["entity_accuracy"]["rate"] >= threshold
         assert metrics["admitted_excluded"]["count"] == 0
     else:
@@ -763,6 +772,95 @@ def test_a_reader_that_did_not_run_on_a_row_blocks_the_pass(real_set: m.FrozenSe
     )
     report = report_for(real_set, runs)
     assert report["complete"] is False and report["passed"] is False
+
+
+def one_row_report(item: m.Row, run: m.RowRun) -> dict[str, Any]:
+    gated = m.FrozenSet((item,), "frozen", "test-double", "0" * 64, "1" * 64, "2" * 64)
+    return m.build_report(
+        profile=profile(),
+        frozen_set=gated,
+        rows=gated.rows,
+        runs={item.id: run},
+        artifacts=double_artifacts(),
+        smoke=False,
+        stopped=None,
+        run_id="double",
+    )
+
+
+@pytest.mark.parametrize(
+    ("planner", "reader", "complete"),
+    [
+        ("replied", "answered", True),
+        ("replied", "no_questions", True),
+        ("replied", "failed", False),
+        ("replied", "not_run", False),
+        ("error", "not_run", False),
+        ("error", "no_questions", False),
+        ("error", "answered", False),
+    ],
+)
+def test_only_a_planner_reply_with_a_judged_or_empty_reader_is_a_measured_row(
+    planner: str, reader: str, complete: bool
+) -> None:
+    run = m.RowRun("T01", None, None, planner, reader, 2, 0)
+    assert run.complete is complete
+
+
+COLLAPSED = "A red car on a street, no people"
+
+
+def collapsed_run(item: m.Row) -> m.RowRun:
+    """The live 2B shape of N01: one NEGATIVE item over the whole sentence (no reader question)."""
+
+    ledger = double_ledger(item, [(COLLAPSED, "negative", 0)], negative_kind=True)
+    assert reviewed_second_reader_questions(ledger) == ()
+    return m.RowRun(item.id, ledger, None, "replied", "no_questions", 2, 0)
+
+
+def test_a_planner_that_collapses_a_mixed_sentence_into_one_negative_item_scores_wrong() -> None:
+    """The row is measured (complete) and every entity of it is still wrong: nothing is granted."""
+
+    item = n01()
+    run = collapsed_run(item)
+    assert run.complete
+    found = outcomes(item, run)
+    assert not any(entry["correct"] for entry in found.values())
+    assert all(entry["mixed"] for entry in found.values())
+    report = one_row_report(item, run)
+    assert report["rows"][0]["reader"] == "no_questions"
+    assert report["metrics"]["entity_accuracy"]["rate"] == 0.0
+    assert report["complete"] is True and report["passed"] is False
+
+
+def test_a_no_question_row_completes_the_run_but_its_wrong_entities_still_count(
+    real_set: m.FrozenSet,
+) -> None:
+    """Before the fix one such row made ``complete`` false, so a run that read every other row
+    correctly could never pass. Now it completes and the lost entities alone decide the verdict."""
+
+    first = real_set.rows[0]
+    assert first.prompt == N01
+    runs = full_runs(real_set.rows)
+    runs[first.id] = collapsed_run(first)
+    report = report_for(real_set, runs)
+    entities = len([e for item in real_set.rows for e in item.entities])
+    assert report["complete"] is True
+    assert report["metrics"]["entity_accuracy"]["count"] == entities - 3
+    assert report["metrics"]["entity_accuracy"]["total"] == entities
+    assert report["passed"] is True and report["report_only"] is False
+    # The same missed row under a bar it can no longer meet fails on score, not on completeness.
+    strict = m.build_report(
+        profile=profile(thresholds={"min_entity_accuracy": 1.0, "max_admitted_excluded": 0}),
+        frozen_set=real_set,
+        rows=real_set.rows,
+        runs=runs,
+        artifacts=double_artifacts(),
+        smoke=False,
+        stopped=None,
+        run_id="double",
+    )
+    assert strict["complete"] is True and strict["passed"] is False
 
 
 def test_an_unfrozen_set_never_passes(real_set: m.FrozenSet) -> None:
@@ -1092,10 +1190,33 @@ def test_consecutive_failures_and_the_deadline_stop_the_run(real_set: m.FrozenSe
     }
     runs, stopped = run_loop(rows, failed, profile(max_consecutive_failures=3))
     assert len(runs) == 3 and stopped is not None and "consecutive" in stopped
+    unread = {item.id: answered(item, None, None, reader="failed") for item in rows}
+    runs, stopped = run_loop(rows, unread, profile(max_consecutive_failures=3))
+    assert len(runs) == 3 and stopped is not None and "consecutive" in stopped
     ticks = iter([0.0, 0.0, 5000.0])
     good = {item.id: answered(item, None, {}) for item in rows}
     runs, stopped = run_loop(rows, good, profile(), clock=lambda: next(ticks))
     assert len(runs) == 1 and stopped is not None and "deadline" in stopped
+
+
+def test_rows_with_no_reader_question_never_grow_the_failure_streak(real_set: m.FrozenSet) -> None:
+    """The live 2B run stopped after 7 rows on "5 consecutive incomplete rows" that were all
+    ``no_questions``; such rows are measured and the run goes on (the streak resets)."""
+
+    rows = real_set.rows[:8]
+    empty = {
+        item.id: m.RowRun(item.id, None, None, "replied", "no_questions", 2, 0) for item in rows
+    }
+    runs, stopped = run_loop(rows, empty, profile(max_consecutive_failures=3))
+    assert len(runs) == 8 and stopped is None
+    mixed = {
+        item.id: m.RowRun(
+            item.id, None, None, "replied", "failed" if n % 3 < 2 else "no_questions", 2, 0
+        )
+        for n, item in enumerate(rows)
+    }
+    runs, stopped = run_loop(rows, mixed, profile(max_consecutive_failures=3))
+    assert len(runs) == 8 and stopped is None  # a measured row every third resets the streak
 
 
 def test_a_row_over_its_call_budget_stops_and_keeps_the_evidence(real_set: m.FrozenSet) -> None:
