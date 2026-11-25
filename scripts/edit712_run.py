@@ -1,4 +1,12 @@
-"""Decision-712 live runner: per-row outcomes of the edit second reader (R-261; dec. 712, 717).
+"""Decision-712 live runner: per-row outcomes of the edit second reader (R-261; dec. 712, 717, 725).
+
+Smoke = the same composition with ``--rows E01 --max-calls 3`` and the output directory the full
+run will reuse (a ledger call without its unit record there stops the run: ``lost``). The
+runner enforces the 3; the ledger cap stays the profile's 135. Decision 725: ``bar_725`` judges
+the 717 bar on the rows that are not remove/replace and reports those classes apart ("audit path
+not measured"); ``outcomes.json`` holds exact-span matches only, so
+``edit712_measurement.py score`` on it scores all 45 rows without the 725 split and cannot see
+unlabelled or failed rows: quote ``bar_725``.
 
 LABELLED LIVE SCRIPT. ``plan`` (default) loads and checks everything and sends nothing. ``run``
 needs
@@ -38,6 +46,8 @@ import argparse
 import asyncio
 import hashlib
 import json
+import math
+import os
 import struct
 import sys
 import time
@@ -50,20 +60,20 @@ from typing import Any, Final
 
 import yaml
 
-# Protocol-bound: the overlay triple the edit second reader is defined over (the same triple the
-# overlay's own tests pin) and the optional smoke fragment composed after it.
+# Artifact-bound: the one pre-registered composition the 712 measurement is defined over (decision
+# 717; the compose order named in the edit overlay's own header, pinned by a test). There is no
+# smoke composition: the ledger window hash covers the caps, so a window file created under any
+# other cap refuses to open under this one. The smoke is this composition with ``--rows E01
+# --max-calls 3`` (the runner enforces the 3; the ledger cap stays 135).
 BASE_PROFILE: Final = "configs/evaluation/r3-gen-8gb-correction.example.yaml"
 EDIT_FLOW: Final = "configs/overlays/demo-8gb-edit-flow.yaml"
 EDIT_OVERLAY: Final = "configs/overlays/c11-haiku-laptop-edit.example.yaml"
-SMOKE_OVERLAY: Final = "configs/overlays/c11-edit712-smoke.example.yaml"
-COMPOSITIONS: Final = {
-    "full": (BASE_PROFILE, EDIT_FLOW, EDIT_OVERLAY),
-    "smoke": (BASE_PROFILE, EDIT_FLOW, EDIT_OVERLAY, SMOKE_OVERLAY),
-}
+PINNED_COMPOSITION: Final = (BASE_PROFILE, EDIT_FLOW, EDIT_OVERLAY)
 # Safety-bound: the runtime profile file this run writes under configs/ (the loader approves only
-# that
-# directory) and deletes again; a left-over file is refused, never overwritten.
+# that directory) and deletes again; a left-over file is refused, never overwritten.
 RUNTIME_PROFILE: Final = "configs/edit712-run.local.yaml"
+LOCK_FILE: Final = "run.lock"
+UNIT_FIELDS: Final = ("row", "frozen_sha256", "window", "call_ids", "status", "requested")
 # Protocol-bound: the stage evidence reasons this runner understands (see
 # ``requested_from_evidence``).
 REQUESTED_REASON: Final = "retrieval_unavailable"
@@ -118,12 +128,26 @@ def placeholder_png() -> bytes:
 
 
 def row_classes(root: Path) -> dict[str, str]:
-    """Row id -> class, read from the pinned set bytes (``load_set`` verified the digest first)."""
+    """Row id -> class, read from the set bytes only after their digest equals the pinned one."""
 
-    from scripts.edit712_measurement import FROZEN_SET_PATH
+    from scripts.edit712_measurement import FROZEN_SET_PATH, FROZEN_SET_SHA256
 
-    document = json.loads((root / FROZEN_SET_PATH).read_bytes().decode("utf-8"))
+    data = (root / FROZEN_SET_PATH).read_bytes()
+    if hashlib.sha256(data).hexdigest() != FROZEN_SET_SHA256:
+        raise Edit712RunError("the frozen edit set is not the pinned bytes")
+    document = json.loads(data.decode("utf-8"))
     return {str(raw["id"]): str(raw["class"]) for raw in document["rows"]}
+
+
+def load_pinned_set(root: Path) -> Any:
+    """The frozen set, refused unless its digest is the pinned one (``load_set`` only flags it)."""
+
+    from scripts.edit712_measurement import FROZEN_SET_SHA256, load_set
+
+    frozen = load_set(root)
+    if frozen.sha256 != FROZEN_SET_SHA256:
+        raise Edit712RunError("the frozen edit set is not the pinned bytes")
+    return frozen
 
 
 def select_rows(frozen: Any, wanted: Sequence[str] | None) -> tuple[Any, ...]:
@@ -201,17 +225,17 @@ def class_breakdown(
 # ---------------------------------------------------------------------------------------------
 
 
-def composed_document(code_root: Path, composition: str) -> dict[str, Any]:
+def composed_document(code_root: Path) -> dict[str, Any]:
     from image_correction.vast_flow_profile import merge_overlay
 
-    names = COMPOSITIONS[composition]
+    names = PINNED_COMPOSITION
     document = yaml.safe_load(inside(code_root, names[0]).read_text(encoding="utf-8"))
     for name in names[1:]:
         merge_overlay(document, yaml.safe_load(inside(code_root, name).read_text(encoding="utf-8")))
     return document  # type: ignore[no-any-return]
 
 
-def resolve_settings(code_root: Path, project_root: Path, composition: str) -> Any:
+def resolve_settings(code_root: Path, project_root: Path) -> Any:
     """Write the composed profile under ``project_root``/configs, load it, delete it."""
 
     from image_correction.config import load_runtime_settings
@@ -221,9 +245,7 @@ def resolve_settings(code_root: Path, project_root: Path, composition: str) -> A
         raise Edit712RunError(f"the runtime profile file already exists: {RUNTIME_PROFILE}")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(
-        yaml.safe_dump(
-            composed_document(code_root, composition), sort_keys=False, allow_unicode=True
-        ),
+        yaml.safe_dump(composed_document(code_root), sort_keys=False, allow_unicode=True),
         encoding="utf-8",
     )
     try:
@@ -232,7 +254,7 @@ def resolve_settings(code_root: Path, project_root: Path, composition: str) -> A
         target.unlink(missing_ok=True)
 
 
-def check_runtime(settings: Any, frozen: Any, composition: str) -> None:
+def check_runtime(settings: Any, frozen: Any) -> None:
     """Refuse a runtime that would not make exactly the pre-registered calls of this composition."""
 
     from image_correction.claude_settings import normalized_ledger_path
@@ -240,7 +262,7 @@ def check_runtime(settings: Any, frozen: Any, composition: str) -> None:
     claude = settings.claude
     planner = settings.requirement_planner
     references = None if settings.correction is None else settings.correction.references
-    rows = len(frozen.rows) if composition == "full" else 1
+    rows = len(frozen.rows)
     if claude is None or planner is None or references is None:
         raise Edit712RunError("the runtime has no claude, planner or references section")
     ledger, roles, limits = claude.ledger, claude.roles, claude.ledger.role_limits
@@ -273,6 +295,10 @@ def check_runtime(settings: Any, frozen: Any, composition: str) -> None:
         and reader.max_calls_per_job == 1
         and planner.language_fields.mixed_span_repair_max_calls == 0
         and not references.synthesize_absent_add
+        # The placeholder PNG is never sent to the planner; the planner reads the prompt only.
+        and planner.include_source_image is False
+        and planner.language_fields.mode == "required"
+        and (settings.merged_vlm is None or settings.merged_vlm.mode == "off")
     )
     if not ok:
         raise Edit712RunError("the runtime profile does not match the pre-registered measurement")
@@ -341,6 +367,9 @@ def ledger_spent(path: Path, settings: Any) -> int:
 def ledger_ids(path: Path, settings: Any) -> frozenset[str]:
     from image_correction.claude_call_ledger import read_ledger_call_ids
 
+    # An absent window file holds no call (the first row of a fresh window).
+    if not path.is_file():
+        return frozenset()
     return frozenset(read_ledger_call_ids(path, settings.claude.ledger))
 
 
@@ -364,26 +393,70 @@ def owned_prefixes(row_id: str, reader_provider: str) -> tuple[str, str]:
     return planner_call_id_prefix(request_id_of(row_id)), f"audit-{reader_provider}:{digest}:"
 
 
-def classify_unit(
-    directory: Path, row_id: str, held: frozenset[str], reader_provider: str
-) -> str | None:
-    """``recorded`` (skip), ``lost`` (the ledger holds a call the row owns but no record: no new
-    call)
-    or ``None`` (run it)."""
+def unit_path(directory: Path, row_id: str) -> Path:
+    return directory / "units" / f"{row_id}.json"
 
-    if (directory / "units" / f"{row_id}.json").exists():
+
+def read_unit(directory: Path, row_id: str, frozen_sha256: str, window: str) -> dict[str, Any]:
+    """One unit record, refused unless it is whole, names this row and binds this set and window."""
+
+    path = unit_path(directory, row_id)
+    try:
+        unit = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise Edit712RunError(f"{path}: unreadable unit record ({type(error).__name__})") from None
+    if (
+        not isinstance(unit, dict)
+        or any(name not in unit for name in UNIT_FIELDS)
+        or unit["row"] != row_id
+        or unit["frozen_sha256"] != frozen_sha256
+        or unit["window"] != window
+    ):
+        raise Edit712RunError(f"{path}: the unit record is not this row, set or window")
+    return unit
+
+
+def classify_unit(
+    directory: Path,
+    row_id: str,
+    held: frozenset[str],
+    reader_provider: str,
+    *,
+    frozen_sha256: str,
+    window: str,
+) -> str | None:
+    """``recorded`` (a valid record: skip), ``lost`` (the ledger holds a call the row owns but no
+    record exists: no new call) or ``None`` (run it). A present but invalid record is refused."""
+
+    if unit_path(directory, row_id).exists():
+        read_unit(directory, row_id, frozen_sha256, window)
         return UNIT_RECORDED
     prefixes = owned_prefixes(row_id, reader_provider)
     return UNIT_LOST if any(item.startswith(prefixes) for item in held) else None
 
 
 def write_once(path: Path, data: bytes) -> None:
+    """Create ``path`` whole and never replace it: a sibling temp file is hard-linked into place
+    (the link fails if the target exists), so a crash never leaves a truncated record."""
+
     path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    temporary.write_bytes(data)
     try:
-        with path.open("xb") as handle:
-            handle.write(data)
+        os.link(temporary, path)
     except FileExistsError:
         raise Edit712RunError(f"{path.name}: a record exists and is never overwritten") from None
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def write_derived(path: Path, data: bytes) -> None:
+    """A derived snapshot (the partial outcomes): replaced atomically, never a record."""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    temporary.write_bytes(data)
+    os.replace(temporary, path)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -513,6 +586,7 @@ async def run_row(
         }
         for item in ledger.requirements
     ]
+    record["planner_attempts"] = [item.model_dump(mode="json") for item in ledger.planner_attempts]
     record["language_record"] = (
         None if ledger.language_fields is None else ledger.language_fields.model_dump(mode="json")
     )
@@ -556,10 +630,54 @@ async def run_row(
             plan=plan,
             context=AuditPlanValidationContext(original_prompt=row.instruction, policy=policy),
         )
-        evidence = result.evidence
+    except Exception as error:
+        record["failure"] = f"stage_error:{type(error).__name__}"
+        record["seconds"] = round(time.perf_counter() - started, 3)
+        return record
+    # The paid evidence is kept first; the checks below only decide the row's status.
+    record.update(interpret_stage(result, ledger, row.entities))
+    record["seconds"] = round(time.perf_counter() - started, 3)
+    return record
+
+
+def interpret_stage(result: Any, ledger: Any, entities: Sequence[Any]) -> dict[str, Any]:
+    """What one stage result says about a row. Fail closed: anything that is not exactly "the
+    reader judged and every request stopped at the refused retrieval" is a failed row with no
+    requested keyword, and the received evidence stays in the record."""
+
+    evidence = result.evidence
+    judgement = evidence.negation_judgement
+    fields: dict[str, Any] = {
+        "status": "failed",
+        "failure": None,
+        "requested": [],
+        "unlabelled": [],
+        "keywords": [item.model_dump(mode="json") for item in evidence.keywords],
+        "excluded": [item.model_dump(mode="json") for item in evidence.excluded],
+        "negation_judgement": None if judgement is None else judgement.model_dump(mode="json"),
+        "retrieval_failure": evidence.retrieval_failure,
+        "replies": [
+            {"stage": item.stage, "sha256": item.sha256, "content": item.content}
+            for item in result.replies
+        ],
+    }
+    try:
         asked, other = requested_from_evidence(evidence.keywords)
-        if asked and evidence.retrieval_failure != RETRIEVAL_REFUSED:
-            raise Edit712RunError("a requested keyword without the refused-retrieval record")
+    except Edit712RunError as error:
+        fields["failure"] = f"stage_error:{error}"
+        return fields
+    fields["not_requested"] = [item.keyword_id for item in other]
+    if judgement is not None and judgement.failure is not None:
+        fields["failure"] = f"reader_failure:{judgement.failure}"
+    elif asked and (
+        evidence.retrieval_failure != RETRIEVAL_REFUSED
+        or judgement is None
+        or judgement.mode != "second_reader"
+    ):
+        fields["failure"] = "stage_error:requested_without_reader_and_refused_retrieval"
+    elif not asked and evidence.retrieval_failure is not None:
+        fields["failure"] = f"stage_failure:{evidence.retrieval_failure}"
+    else:
         by_id = {item.id: item for item in ledger.requirements}
         spans = [
             (
@@ -569,32 +687,9 @@ async def run_row(
             )
             for item in asked
         ]
-    except Exception as error:
-        record["failure"] = f"stage_error:{type(error).__name__}"
-        record["seconds"] = round(time.perf_counter() - started, 3)
-        return record
-    labelled, unlabelled = map_requested(spans, row.entities)
-    judgement = evidence.negation_judgement
-    record.update(
-        status="measured",
-        requested=labelled,
-        unlabelled=unlabelled,
-        keywords=[item.model_dump(mode="json") for item in evidence.keywords],
-        excluded=[item.model_dump(mode="json") for item in evidence.excluded],
-        negation_judgement=None if judgement is None else judgement.model_dump(mode="json"),
-        retrieval_failure=evidence.retrieval_failure,
-        stage_failure=None,
-        replies=[
-            {"stage": item.stage, "sha256": item.sha256, "content": item.content}
-            for item in result.replies
-        ],
-        not_requested=[item.keyword_id for item in other],
-    )
-    if judgement is not None and judgement.failure is not None:
-        record["status"] = "failed"
-        record["failure"] = f"reader_failure:{judgement.failure}"
-    record["seconds"] = round(time.perf_counter() - started, 3)
-    return record
+        labelled, unlabelled = map_requested(spans, entities)
+        fields.update(status="measured", requested=labelled, unlabelled=unlabelled)
+    return fields
 
 
 # ---------------------------------------------------------------------------------------------
@@ -632,11 +727,22 @@ async def run_rows(
     done: dict[str, dict[str, Any]] = {}
     for row in rows:
         held = ledger_ids(path, settings)
-        state = classify_unit(directory, row.row_id, held, provider)
+        state = classify_unit(
+            directory,
+            row.row_id,
+            held,
+            provider,
+            frozen_sha256=frozen.sha256,
+            window=frozen.window,
+        )
         if state == UNIT_RECORDED:
             continue
         if state == UNIT_LOST:
-            return done, f"{row.row_id}: the ledger holds a call this row owns but no record exists"
+            return done, (
+                f"{row.row_id}: the ledger holds a call this row owns but "
+                f"{unit_path(directory, row.row_id)} does not exist (use the output directory "
+                "of the earlier run)"
+            )
         spent = ledger_spent(path, settings)
         if spent + frozen.calls_per_row > min(limits.max_calls, frozen.call_cap):
             return done, f"call cap would be crossed ({spent} spent)"
@@ -648,8 +754,10 @@ async def run_rows(
         after = ledger_ids(path, settings)
         record["ledger_calls_total"] = ledger_spent(path, settings)
         record["call_ids"] = sorted(after - held)
+        record["frozen_sha256"] = frozen.sha256
+        record["window"] = frozen.window
         write_once(
-            directory / "units" / f"{row.row_id}.json",
+            unit_path(directory, row.row_id),
             json.dumps(record, ensure_ascii=False, sort_keys=True).encode("utf-8"),
         )
         done[row.row_id] = record
@@ -661,32 +769,72 @@ async def run_rows(
     return done, None
 
 
-def read_units(directory: Path) -> dict[str, dict[str, Any]]:
+def read_units(directory: Path, frozen: Any) -> dict[str, dict[str, Any]]:
+    """Every unit record of the directory, each validated; a file that is not a frozen row is
+    refused."""
+
+    known = {row.row_id for row in frozen.rows}
     units: dict[str, dict[str, Any]] = {}
     for path in sorted((directory / "units").glob("*.json")):
-        units[path.stem] = json.loads(path.read_text(encoding="utf-8"))
+        if path.stem not in known:
+            raise Edit712RunError(f"{path}: not a row of the frozen set")
+        units[path.stem] = read_unit(directory, path.stem, frozen.sha256, frozen.window)
     return units
+
+
+def verify_units_against_ledger(
+    units: Mapping[str, Mapping[str, Any]], held: frozenset[str], reader_provider: str
+) -> None:
+    """The records and the window ledger must say the same: every recorded call id is in the
+    ledger and owned by its row, and the ledger holds no call that no record names."""
+
+    named: set[str] = set()
+    for row_id, unit in units.items():
+        prefixes = owned_prefixes(row_id, reader_provider)
+        for call_id in unit["call_ids"]:
+            if call_id not in held or not call_id.startswith(prefixes):
+                raise Edit712RunError(f"{row_id}: call id {call_id} is not this row's ledger call")
+            named.add(call_id)
+    if named != set(held):
+        raise Edit712RunError("the window ledger holds calls that no unit record names")
 
 
 def bar_725(
     frozen: Any,
     classes: Mapping[str, str],
-    outcomes: Mapping[str, Mapping[str, Sequence[str]]],
+    units: Mapping[str, Mapping[str, Any]],
     calls_used: int,
 ) -> dict[str, Any]:
     """Decision 725: the 717 bar judged by ``score`` (unchanged) on the rows outside the classes
     that need the image audit path; those classes are reported apart, never hidden and never part
-    of the pass."""
+    of the pass.
+
+    ``outcomes.json`` carries only keywords that equal a labelled entity's span, so ``score`` alone
+    cannot see an unlabelled request (a wider phrase around an excluded entity) or a failed row
+    (recorded as nothing requested). The verdict ``passes_717_bar`` is therefore the score's pass
+    AND no failed judged row AND no unlabelled keyword among the judged rows; ``blocked_by`` names
+    what stopped it, and the raw score stays under ``score_ungated``."""
 
     from scripts.edit712_measurement import PASS_BAR_717, score
 
+    every = {row.row_id for row in frozen.rows}
+    if set(units) != every or set(classes) != every:
+        raise Edit712RunError("the 725 bar needs every frozen row in the units and the classes")
+    outcomes = {row_id: {"requested": list(unit["requested"])} for row_id, unit in units.items()}
     rest = tuple(row for row in frozen.rows if classes[row.row_id] not in AUDIT_PATH_CLASSES)
     subset = replace(frozen, rows=rest)
     chosen = {row.row_id: outcomes[row.row_id] for row in rest}
     table = class_breakdown(frozen, classes, outcomes)
+    raw = score(subset, chosen, calls_used=calls_used, bar=PASS_BAR_717)
+    judged = {row.row_id for row in rest}
+    failed = sorted(r for r in judged if units[r]["status"] != "measured")
+    unlabelled = sorted(r for r in judged if units[r]["unlabelled"])
+    blocked = {"failed_rows": failed, "unlabelled_rows": unlabelled}
     return {
         "rows_judged": len(rest),
-        "score": score(subset, chosen, calls_used=calls_used, bar=PASS_BAR_717),
+        "passes_717_bar": bool(raw["passes_717_bar"]) and not failed and not unlabelled,
+        "blocked_by": {name: rows for name, rows in blocked.items() if rows},
+        "score_ungated": raw,
         "audit_path_not_measured": {
             name: dict(entry, label=AUDIT_PATH_LABEL)
             for name, entry in table.items()
@@ -701,22 +849,32 @@ def write_outcomes(
     classes: Mapping[str, str],
     units: Mapping[str, Mapping[str, Any]],
     calls_used: int | None = None,
+    held: frozenset[str] | None = None,
+    reader_provider: str = "claude",
 ) -> dict[str, Any]:
-    """``outcomes.json`` only when every frozen row has a unit record, else
-    ``partial-outcomes.json``; the 725 bar is added for a complete run with a ledger call count."""
+    """``outcomes.json`` (written once; an identical rewrite is accepted) only when every frozen
+    row has a unit record and, if ``held`` is given, the records match the window ledger; else the
+    derived ``partial-outcomes.json`` (replaced each time). The 725 bar is added for a complete,
+    ledger-bound run with a ledger call count."""
 
+    if held is not None:
+        verify_units_against_ledger(units, held, reader_provider)
     outcomes = {row_id: {"requested": list(unit["requested"])} for row_id, unit in units.items()}
     complete = {row.row_id for row in frozen.rows} == set(units)
     name = OUTCOMES_FILE if complete else PARTIAL_FILE
     target = directory / name
-    write_once(target, json.dumps(outcomes, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+    data = json.dumps(outcomes, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    if not complete:
+        write_derived(target, data)
+    elif target.exists() and target.read_bytes() == data:
+        pass
+    else:
+        write_once(target, data)
+        (directory / PARTIAL_FILE).unlink(missing_ok=True)
     failed = sorted(row_id for row_id, unit in units.items() if unit["status"] != "measured")
+    bound = complete and calls_used is not None and held is not None
     return {
-        "bar_725": (
-            bar_725(frozen, classes, outcomes, calls_used)
-            if complete and calls_used is not None
-            else None
-        ),
+        "bar_725": bar_725(frozen, classes, units, calls_used) if bound else None,  # type: ignore[arg-type]
         "file": name,
         "complete": complete,
         "rows": len(units),
@@ -739,47 +897,83 @@ def plan_summary(root: Path) -> dict[str, Any]:
         "window": frozen.window,
         "call_cap": frozen.call_cap,
         "calls_per_row": frozen.calls_per_row,
-        "compositions": {name: list(items) for name, items in COMPOSITIONS.items()},
+        "composition": list(PINNED_COMPOSITION),
         "plan_source": "none",
         "live_run": "not_run",
     }
 
 
 async def live_run(args: argparse.Namespace, code_root: Path, project_root: Path) -> dict[str, Any]:
-    from scripts.edit712_measurement import load_set
-
     check_code_origin(code_root)
-    frozen = load_set(code_root)
+    frozen = load_pinned_set(code_root)
+    classes = row_classes(code_root)
     rows = select_rows(frozen, args.rows)
-    if args.max_calls < frozen.calls_per_row:
-        raise Edit712RunError("--max-calls is below the calls of one row")
-    resolved = resolve_settings(code_root, project_root, args.composition)
-    check_runtime(resolved.settings, frozen, args.composition)
-    path = ledger_file(project_root, resolved.settings)
-    spent = ledger_spent(path, resolved.settings)
+    if args.max_calls < frozen.calls_per_row or args.max_calls > frozen.call_cap:
+        raise Edit712RunError(f"--max-calls must be between {frozen.calls_per_row} and the cap")
+    directory = inside(project_root, args.output_directory)
+    if directory == project_root.resolve() or not directory.is_relative_to(project_root.resolve()):
+        raise Edit712RunError("--output-directory must be a directory below the project root")
+    resolved = resolve_settings(code_root, project_root)
+    check_runtime(resolved.settings, frozen)
+    settings = resolved.settings
+    path = ledger_file(project_root, settings)
+    provider = settings.requirement_planner.language_fields.reviewed_second_reader.provider_id
+    # Every row, not only the selected ones, must be either recorded here or untouched in the
+    # ledger; a call without a record here ends the run before any call.
+    held = ledger_ids(path, settings)
+    for row in frozen.rows:
+        state = classify_unit(
+            directory,
+            row.row_id,
+            held,
+            provider,
+            frozen_sha256=frozen.sha256,
+            window=frozen.window,
+        )
+        if state == UNIT_LOST:
+            raise Edit712RunError(
+                f"{row.row_id}: ledger calls without {unit_path(directory, row.row_id)}; "
+                "use the output directory of the earlier run"
+            )
+    spent = ledger_spent(path, settings)
     if spent + frozen.calls_per_row > min(args.max_calls, frozen.call_cap):
         raise Edit712RunError(f"--max-calls {args.max_calls} leaves no room ({spent} spent)")
-    directory = inside(project_root, args.output_directory)
-    runtime = compose_runtime(project_root, resolved)
+    directory.mkdir(parents=True, exist_ok=True)
+    lock = directory / LOCK_FILE
+    write_once(lock, str(os.getpid()).encode())
     try:
-        done, stopped = await run_rows(
-            runtime,
-            rows,
-            frozen,
-            settings=resolved.settings,
-            project_root=project_root,
-            directory=directory,
-            limits=RunLimits(args.max_calls, args.deadline_seconds, args.max_consecutive_failures),
-        )
+        runtime = compose_runtime(project_root, resolved)
+        try:
+            done, stopped = await run_rows(
+                runtime,
+                rows,
+                frozen,
+                settings=settings,
+                project_root=project_root,
+                directory=directory,
+                limits=RunLimits(
+                    args.max_calls, args.deadline_seconds, args.max_consecutive_failures
+                ),
+            )
+        finally:
+            await runtime.aclose()
+        held = ledger_ids(path, settings)
+        units = read_units(directory, frozen)
+        try:
+            summary = write_outcomes(
+                directory,
+                frozen,
+                classes,
+                units,
+                calls_used=ledger_spent(path, settings) or None,
+                held=held,
+                reader_provider=provider,
+            )
+        except Edit712RunError as error:
+            # The paid rows are recorded; say so and why no verdict is made (never a traceback).
+            summary = {"bar_725": None, "unbound": str(error), "rows": len(units)}
     finally:
-        await runtime.aclose()
-    summary = write_outcomes(
-        directory,
-        frozen,
-        row_classes(code_root),
-        read_units(directory),
-        calls_used=ledger_spent(path, resolved.settings) or None,
-    )
+        lock.unlink(missing_ok=True)
     summary["stopped"] = stopped
     summary["ledger_calls_total"] = ledger_spent(path, resolved.settings)
     summary["run_rows"] = sorted(done)
@@ -791,9 +985,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("command", nargs="?", choices=("plan", "run"), default="plan")
     parser.add_argument("--root", type=Path, required=True, help="the code root (this checkout)")
     parser.add_argument("--project-root", type=Path)
-    parser.add_argument("--composition", choices=sorted(COMPOSITIONS))
     parser.add_argument("--rows", type=lambda value: value.split(","))
-    parser.add_argument("--max-calls", type=int)
+    parser.add_argument(
+        "--max-calls",
+        type=int,
+        help="cumulative ledger calls the window may hold after this run (smoke: 3); the "
+        "ledger cap stays the profile's",
+    )
     parser.add_argument("--deadline-seconds", type=float)
     parser.add_argument("--max-consecutive-failures", type=int)
     parser.add_argument("--output-directory")
@@ -803,7 +1001,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 REQUIRED_RUN_FLAGS: Final = (
     "project_root",
-    "composition",
     "max_calls",
     "deadline_seconds",
     "max_consecutive_failures",
@@ -817,6 +1014,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if str(entry) not in sys.path:
             sys.path.insert(0, str(entry))
     args = build_parser().parse_args(argv)
+    from image_correction.claude_call_ledger import ClaudeLedgerError
+    from image_correction.config import ConfigurationError
+    from scripts.edit712_measurement import Edit712Error
+
     try:
         if args.command == "plan":
             print(json.dumps(plan_summary(args.root.resolve()), indent=1))
@@ -827,15 +1028,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         if (
             missing
             or args.max_calls < 1
+            or not math.isfinite(args.deadline_seconds)
             or args.deadline_seconds <= 0
             or args.max_consecutive_failures < 1
+            or not str(args.output_directory).strip()
         ):
             raise Edit712RunError(f"run needs valid values for: {missing or 'positive limits'}")
         summary = asyncio.run(live_run(args, args.root.resolve(), args.project_root.resolve()))
         print(json.dumps(summary, ensure_ascii=False, indent=1))
-        return 0 if summary["stopped"] is None else 1
-    except Edit712RunError as error:
-        print(f"edit712_run: refused: {error}", file=sys.stderr)
+        return 0 if summary.get("stopped") is None and "unbound" not in summary else 1
+    except (
+        Edit712RunError,
+        Edit712Error,
+        ConfigurationError,
+        ClaudeLedgerError,
+        OSError,
+        ValueError,
+    ) as error:
+        print(f"edit712_run: refused: {type(error).__name__}: {error}", file=sys.stderr)
         return 3
 
 

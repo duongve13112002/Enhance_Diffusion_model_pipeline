@@ -56,9 +56,6 @@ C11_LAPTOP_OVERLAY = "c11-haiku-laptop-gen.example.yaml"
 # Decision 712 (e29664d5): the edit twin, composed after demo-8gb-edit-flow.yaml; same shape (no
 # schema_version, never loaded alone).
 C11_EDIT_OVERLAY = "c11-haiku-laptop-edit.example.yaml"
-# Decision 717: the one-job smoke fragment (cap 3), composed after the edit overlay by
-# scripts/edit712_run.py; same shape (no schema_version, never loaded alone).
-C11_EDIT_SMOKE_OVERLAY = "c11-edit712-smoke.example.yaml"
 
 
 def is_partial_overlay(path: str) -> bool:
@@ -86,7 +83,6 @@ def is_partial_overlay(path: str) -> bool:
                 DEMO_STORE_READER_OVERLAY,
                 C11_LAPTOP_OVERLAY,
                 C11_EDIT_OVERLAY,
-                C11_EDIT_SMOKE_OVERLAY,
                 *DEMO_FLOW_OVERLAYS,
             }
         )

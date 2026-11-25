@@ -1,10 +1,13 @@
-"""CPU tests of the decision-712 live runner (R-261; decisions 712, 717). Fake provider only: no
-provider call, no credential read, no network."""
+"""CPU tests of the decision-712 live runner (R-261; decisions 712, 717, 725). Fake provider only:
+no provider call, no credential read, no network."""
 
 from __future__ import annotations
 
+import argparse
 import asyncio
+import dataclasses
 import json
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -14,7 +17,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from scripts import edit712_run as run
-from scripts.edit712_measurement import load_set
+from scripts.edit712_measurement import FROZEN_SET_PATH, Edit712Error, load_set
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -23,8 +26,13 @@ def entity(text: str, start: int, end: int, expect: bool = True) -> Any:
     return SimpleNamespace(text=text, start=start, end=end, expect_request=expect)
 
 
-def keyword(reason: str) -> Any:
-    return SimpleNamespace(decision_reason=reason, keyword_id="k1")
+def keyword(reason: str, requirement_id: str = "r1") -> Any:
+    return Dump(decision_reason=reason, keyword_id="k1", requirement_id=requirement_id)
+
+
+class Dump(SimpleNamespace):
+    def model_dump(self, mode: str = "json") -> dict[str, Any]:
+        return dict(vars(self))
 
 
 def test_plan_makes_no_call_and_reports_the_pinned_set(capsys: pytest.CaptureFixture[str]) -> None:
@@ -36,25 +44,50 @@ def test_plan_makes_no_call_and_reports_the_pinned_set(capsys: pytest.CaptureFix
         3,
         "not_run",
     )
-    assert out["plan_source"] == "none"
+    assert out["plan_source"] == "none" and out["composition"] == list(run.PINNED_COMPOSITION)
 
 
-@pytest.mark.parametrize("composition", ["full", "smoke"])
-def test_both_compositions_pass_the_runtime_check(composition: str) -> None:
+def test_the_composition_is_the_one_the_edit_overlay_names_and_there_is_no_smoke() -> None:
+    assert run.PINNED_COMPOSITION == (
+        "configs/evaluation/r3-gen-8gb-correction.example.yaml",
+        "configs/overlays/demo-8gb-edit-flow.yaml",
+        "configs/overlays/c11-haiku-laptop-edit.example.yaml",
+    )
+    header = (ROOT / run.PINNED_COMPOSITION[2]).read_text(encoding="utf-8")
+    assert run.PINNED_COMPOSITION[0] in header and run.PINNED_COMPOSITION[1] in header
+    assert not hasattr(run, "COMPOSITIONS") and not hasattr(run, "SMOKE_OVERLAY")
+    assert "--composition" not in run.build_parser().format_help()
+
+
+def test_the_runtime_check_passes_and_leaves_no_profile_file(tmp_path: Path) -> None:
+    project = stage_project(tmp_path)
+    resolved = run.resolve_settings(ROOT, project)
+    run.check_runtime(resolved.settings, load_set(ROOT))
+    assert resolved.settings.claude.ledger.max_successful_calls == 135
+    assert not (project / run.RUNTIME_PROFILE).exists()
+
+
+def test_the_runtime_check_refuses_a_changed_expectation_or_setting(tmp_path: Path) -> None:
+    project = stage_project(tmp_path)
+    settings = run.resolve_settings(ROOT, project).settings
     frozen = load_set(ROOT)
-    resolved = run.resolve_settings(ROOT, ROOT, composition)
-    run.check_runtime(resolved.settings, frozen, composition)
-    ledger = resolved.settings.claude.ledger
-    assert ledger.max_successful_calls == (135 if composition == "full" else 3)
-    assert not (ROOT / run.RUNTIME_PROFILE).exists()
-
-
-def test_runtime_check_refuses_a_cap_that_is_not_the_pre_registered_one() -> None:
-    frozen = load_set(ROOT)
-    resolved = run.resolve_settings(ROOT, ROOT, "smoke")
-    # The smoke cap (3) is not the full cap: checking it as the full composition must refuse.
     with pytest.raises(run.Edit712RunError):
-        run.check_runtime(resolved.settings, frozen, "full")
+        run.check_runtime(settings, dataclasses.replace(frozen, calls_per_row=4))
+    sending = settings.requirement_planner.model_copy(update={"include_source_image": True})
+    with pytest.raises(run.Edit712RunError):
+        run.check_runtime(settings.model_copy(update={"requirement_planner": sending}), frozen)
+
+
+def full_flags(**updates: str) -> list[str]:
+    values = {
+        "--project-root": ".",
+        "--max-calls": "5",
+        "--deadline-seconds": "10",
+        "--max-consecutive-failures": "1",
+        "--output-directory": ".tmp/x",
+    }
+    values.update(updates)
+    return ["run", "--root", ".", "--live", *[x for pair in values.items() for x in pair]]
 
 
 @pytest.mark.parametrize(
@@ -62,49 +95,120 @@ def test_runtime_check_refuses_a_cap_that_is_not_the_pre_registered_one() -> Non
     [
         ["run", "--root", "."],
         ["run", "--root", ".", "--live"],
-        [
-            "run",
-            "--root",
-            ".",
-            "--live",
-            "--project-root",
-            ".",
-            "--composition",
-            "full",
-            "--max-calls",
-            "0",
-            "--deadline-seconds",
-            "10",
-            "--max-consecutive-failures",
-            "1",
-            "--output-directory",
-            ".tmp/x",
-        ],
-        [
-            "run",
-            "--root",
-            ".",
-            "--live",
-            "--project-root",
-            ".",
-            "--composition",
-            "full",
-            "--max-calls",
-            "5",
-            "--deadline-seconds",
-            "10",
-            "--max-consecutive-failures",
-            "1",
-        ],
+        full_flags(**{"--max-calls": "0"}),
+        full_flags(**{"--deadline-seconds": "nan"}),
+        full_flags(**{"--deadline-seconds": "inf"}),
+        full_flags(**{"--deadline-seconds": "-1"}),
+        full_flags(**{"--output-directory": " "}),
+        full_flags(**{"--max-consecutive-failures": "0"}),
+        [x for x in full_flags() if x not in {"--output-directory", ".tmp/x"}],
     ],
 )
-def test_run_refuses_without_live_or_without_a_required_flag(argv: list[str]) -> None:
+def test_run_refuses_without_live_or_with_a_missing_or_invalid_flag(
+    argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
     assert run.main(argv) == 3
+    assert "refused" in capsys.readouterr().err
+
+
+def test_every_refusal_exits_three_without_a_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run.main(["plan", "--root", str(tmp_path)]) == 3  # no set file: OSError
+    bad = tmp_path / FROZEN_SET_PATH
+    bad.parent.mkdir(parents=True)
+    bad.write_bytes((ROOT / FROZEN_SET_PATH).read_bytes() + b" ")
+    assert run.main(["plan", "--root", str(tmp_path)]) == 3  # another digest: Edit712Error
+    err = capsys.readouterr().err
+    assert "Traceback" not in err and err.count("refused") >= 1
+    with pytest.raises(run.Edit712RunError):
+        run.row_classes(tmp_path)
+    with pytest.raises((run.Edit712RunError, Edit712Error)):
+        run.load_pinned_set(tmp_path)
 
 
 def test_outside_path_is_refused(tmp_path: Path) -> None:
     with pytest.raises(run.Edit712RunError):
         run.inside(tmp_path, "../elsewhere")
+
+
+def live_args(**updates: Any) -> argparse.Namespace:
+    values: dict[str, Any] = {
+        "rows": ["E01"],
+        "max_calls": 3,
+        "deadline_seconds": 60.0,
+        "max_consecutive_failures": 1,
+        "output_directory": "runs/edit712-x",
+    }
+    values.update(updates)
+    return argparse.Namespace(**values)
+
+
+@pytest.mark.parametrize(
+    "updates", [{"max_calls": 136}, {"max_calls": 2}, {"output_directory": "."}]
+)
+def test_live_run_refuses_a_bad_cap_or_the_project_root_as_output(
+    tmp_path: Path, updates: dict[str, Any]
+) -> None:
+    project = stage_project(tmp_path)
+    with pytest.raises(run.Edit712RunError):
+        asyncio.run(run.live_run(live_args(**updates), ROOT, project))
+
+
+def test_a_second_runner_in_the_same_directory_is_refused_by_the_lock(tmp_path: Path) -> None:
+    project = stage_project(tmp_path)
+    (project / "runs/edit712-x").mkdir(parents=True)
+    (project / "runs/edit712-x" / run.LOCK_FILE).write_text("1")
+    with pytest.raises(run.Edit712RunError):
+        asyncio.run(run.live_run(live_args(), ROOT, project))
+    assert (project / "runs/edit712-x" / run.LOCK_FILE).exists()
+
+
+def test_a_ledger_call_without_its_record_refuses_before_any_call(tmp_path: Path) -> None:
+    project = stage_project(tmp_path)
+    resolved = run.resolve_settings(ROOT, project)
+    store = reserve_one(resolved, "audit-claude:x:1")
+    assert store is not None
+    with pytest.raises(run.Edit712RunError):
+        asyncio.run(run.live_run(live_args(), ROOT, project))
+
+
+def reserve_one(resolved: Any, call_id: str) -> Any:
+    import hashlib
+
+    from image_correction.claude_call_ledger import ClaudeCallLedger
+    from image_correction.claude_usd_budget import ClaudeUsdCall
+
+    ledger_settings = resolved.settings.claude.ledger
+    usd = resolved.settings.claude.escalation.budget.usd
+    call = ClaudeUsdCall("claude-haiku-5-5", 1_000, 4_096, False)
+    store = ClaudeCallLedger(resolved.project_paths, ledger_settings)
+    reservation = store.reserve(
+        call_id, hashlib.sha256(call_id.encode()).hexdigest(), "planner", usd, call
+    )
+    store.settle(reservation, "succeeded", None)
+    return store
+
+
+def test_the_row_prefixes_name_the_ledger_call_of_a_row(tmp_path: Path) -> None:
+    project = stage_project(tmp_path)
+    resolved = run.resolve_settings(ROOT, project)
+    planner_prefix, _reader = run.owned_prefixes("E01", "claude")
+    reserve_one(resolved, planner_prefix + "1")
+    path = run.ledger_file(project, resolved.settings)
+    held = run.ledger_ids(path, resolved.settings)
+    state = run.classify_unit(
+        tmp_path / "out", "E01", held, "claude", frozen_sha256="s", window="w"
+    )
+    assert state == run.UNIT_LOST and run.ledger_spent(path, resolved.settings) == 1
+
+
+def test_an_absent_window_ledger_holds_nothing(tmp_path: Path) -> None:
+    project = stage_project(tmp_path)
+    settings = run.resolve_settings(ROOT, project).settings
+    path = run.ledger_file(project, settings)
+    assert not path.exists()
+    assert run.ledger_ids(path, settings) == frozenset() and run.ledger_spent(path, settings) == 0
 
 
 def test_row_filter_refuses_unknown_and_repeated_rows() -> None:
@@ -148,34 +252,128 @@ def test_property_every_requested_span_is_labelled_or_unlabelled_never_lost(
     assert all((u["start"], u["end"]) not in known for u in unlabelled)
 
 
+def stage_result(
+    keywords: list[Any],
+    *,
+    failure: str | None,
+    judgement: Any = "default",
+    mode: str = "second_reader",
+) -> Any:
+    if judgement == "default":
+        judgement = Dump(mode=mode, failure=None, calls=1)
+    evidence = SimpleNamespace(
+        keywords=keywords,
+        excluded=[],
+        negation_judgement=judgement,
+        retrieval_failure=failure,
+    )
+    return SimpleNamespace(evidence=evidence, replies=[])
+
+
+FAKE_LEDGER = SimpleNamespace(
+    requirements=[SimpleNamespace(id="r1", source=SimpleNamespace(start=8, end=11, excerpt="hat"))]
+)
+
+
+def test_a_clean_stage_result_is_measured_and_maps_the_exact_span() -> None:
+    result = stage_result([keyword("retrieval_unavailable")], failure=run.RETRIEVAL_REFUSED)
+    got = run.interpret_stage(result, FAKE_LEDGER, [entity("hat", 8, 11)])
+    assert got["status"] == "measured" and got["requested"] == ["hat"] and got["unlabelled"] == []
+
+
+def test_a_wider_requested_phrase_is_unlabelled_and_kept() -> None:
+    result = stage_result([keyword("retrieval_unavailable")], failure=run.RETRIEVAL_REFUSED)
+    got = run.interpret_stage(result, FAKE_LEDGER, [entity("hat", 9, 11)])
+    assert got["requested"] == [] and len(got["unlabelled"]) == 1
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        # a requested keyword whose retrieval was not the refused one (mutant m3 of review B)
+        stage_result([keyword("retrieval_unavailable")], failure=None),
+        stage_result([keyword("retrieval_unavailable")], failure="other"),
+        # a requested keyword with no reader judgement or a different judgement mode
+        stage_result(
+            [keyword("retrieval_unavailable")], failure=run.RETRIEVAL_REFUSED, judgement=None
+        ),
+        stage_result([keyword("retrieval_unavailable")], failure=run.RETRIEVAL_REFUSED, mode="vlm"),
+        # an extraction failure with nothing requested (the stage never reached the reader)
+        stage_result([], failure="negation_scope_unproven", judgement=None),
+        # an unplanned keyword reason
+        stage_result([keyword("retrieved")], failure=None),
+        # the reader failed
+        stage_result(
+            [], failure=None, judgement=Dump(mode="second_reader", failure="vlm_reply_invalid")
+        ),
+    ],
+)
+def test_an_unexpected_stage_result_is_a_failed_row_that_keeps_its_evidence(result: Any) -> None:
+    got = run.interpret_stage(result, FAKE_LEDGER, [entity("hat", 8, 11)])
+    assert got["status"] == "failed" and got["failure"] and got["requested"] == []
+    assert got["keywords"] == [item.model_dump() for item in result.evidence.keywords]
+
+
 def test_placeholder_png_is_a_valid_deterministic_png() -> None:
     data = run.placeholder_png()
     assert data == run.placeholder_png() and data.startswith(b"\x89PNG\r\n\x1a\n")
 
 
-def test_write_once_never_overwrites(tmp_path: Path) -> None:
+def test_write_once_never_overwrites_and_leaves_no_temporary(tmp_path: Path) -> None:
     target = tmp_path / "units" / "E01.json"
     run.write_once(target, b"1")
     with pytest.raises(run.Edit712RunError):
         run.write_once(target, b"2")
-    assert target.read_bytes() == b"1"
+    assert target.read_bytes() == b"1" and [p.name for p in target.parent.iterdir()] == ["E01.json"]
+
+
+def unit(row_id: str, **updates: Any) -> dict[str, Any]:
+    base = {
+        "row": row_id,
+        "frozen_sha256": "s",
+        "window": "w",
+        "call_ids": [run.owned_prefixes(row_id, "claude")[0] + "1"],
+        "status": "measured",
+        "requested": [],
+        "unlabelled": [],
+    }
+    return base | updates
+
+
+def put(directory: Path, record: dict[str, Any]) -> None:
+    run.write_once(run.unit_path(directory, record["row"]), json.dumps(record).encode("utf-8"))
 
 
 def test_resume_classification_record_lost_or_run(tmp_path: Path) -> None:
     prefixes = run.owned_prefixes("E01", "claude")
     held = frozenset({prefixes[0] + "1", prefixes[1] + "abcd"})
-    assert run.classify_unit(tmp_path, "E01", frozenset(), "claude") is None
-    assert (
-        run.classify_unit(tmp_path, "E01", frozenset({prefixes[0] + "1"}), "claude")
-        == run.UNIT_LOST
-    )
-    assert (
-        run.classify_unit(tmp_path, "E01", frozenset({prefixes[1] + "x"}), "claude")
-        == run.UNIT_LOST
-    )
-    assert run.classify_unit(tmp_path, "E02", held, "claude") is None
-    run.write_once(tmp_path / "units" / "E01.json", b"{}")
-    assert run.classify_unit(tmp_path, "E01", held, "claude") == run.UNIT_RECORDED
+    bind = {"frozen_sha256": "s", "window": "w"}
+    assert run.classify_unit(tmp_path, "E01", frozenset(), "claude", **bind) is None
+    only_planner = frozenset({prefixes[0] + "1"})
+    assert run.classify_unit(tmp_path, "E01", only_planner, "claude", **bind) == run.UNIT_LOST
+    only_reader = frozenset({prefixes[1] + "x"})
+    assert run.classify_unit(tmp_path, "E01", only_reader, "claude", **bind) == run.UNIT_LOST
+    assert run.classify_unit(tmp_path, "E02", held, "claude", **bind) is None
+    put(tmp_path, unit("E01"))
+    assert run.classify_unit(tmp_path, "E01", held, "claude", **bind) == run.UNIT_RECORDED
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        b"",
+        b"{",
+        b"[]",
+        b"{}",
+        json.dumps(unit("E02")).encode(),
+        json.dumps(unit("E01", frozen_sha256="other")).encode(),
+        json.dumps(unit("E01", window="other")).encode(),
+    ],
+)
+def test_an_invalid_or_foreign_unit_record_is_refused(tmp_path: Path, bad: bytes) -> None:
+    run.write_once(run.unit_path(tmp_path, "E01"), bad)
+    with pytest.raises(run.Edit712RunError):
+        run.classify_unit(tmp_path, "E01", frozenset(), "claude", frozen_sha256="s", window="w")
 
 
 def frozen_two() -> Any:
@@ -183,19 +381,19 @@ def frozen_two() -> Any:
         SimpleNamespace(row_id="E01", entities=(entity("cat", 0, 3, True),)),
         SimpleNamespace(row_id="E02", entities=(entity("dog", 0, 3, False),)),
     )
-    return SimpleNamespace(rows=rows, calls_per_row=3, call_cap=135)
+    return SimpleNamespace(rows=rows, calls_per_row=3, call_cap=135, sha256="s", window="w")
 
 
 def test_outcomes_json_only_for_a_complete_run(tmp_path: Path) -> None:
     frozen = frozen_two()
     classes = {"E01": "add", "E02": "remove"}
-    unit = {"status": "measured", "requested": ["cat"], "unlabelled": []}
-    first = run.write_outcomes(tmp_path, frozen, classes, {"E01": unit})
+    one = unit("E01", requested=["cat"])
+    first = run.write_outcomes(tmp_path, frozen, classes, {"E01": one})
     assert first["complete"] is False and (tmp_path / run.PARTIAL_FILE).exists()
     assert not (tmp_path / run.OUTCOMES_FILE).exists()
     full = tmp_path / "full"
-    failed = {"status": "failed", "requested": [], "unlabelled": []}
-    done = run.write_outcomes(full, frozen, classes, {"E01": unit, "E02": failed})
+    failed = unit("E02", status="failed")
+    done = run.write_outcomes(full, frozen, classes, {"E01": one, "E02": failed})
     assert done["complete"] is True and done["failed_count"] == 1
     assert json.loads((full / run.OUTCOMES_FILE).read_text()) == {
         "E01": {"requested": ["cat"]},
@@ -207,8 +405,20 @@ def test_outcomes_json_only_for_a_complete_run(tmp_path: Path) -> None:
     }
 
 
-class FakeLedger:
-    """Stands in for the ledger file: ``run_row`` is replaced, so only the loop is under test."""
+def test_a_second_partial_write_replaces_and_a_complete_run_removes_it(tmp_path: Path) -> None:
+    frozen = frozen_two()
+    classes = {"E01": "add", "E02": "remove"}
+    run.write_outcomes(tmp_path, frozen, classes, {"E01": unit("E01")})
+    second = run.write_outcomes(tmp_path, frozen, classes, {"E01": unit("E01", requested=["cat"])})
+    assert second["complete"] is False
+    assert json.loads((tmp_path / run.PARTIAL_FILE).read_text())["E01"] == {"requested": ["cat"]}
+    units = {"E01": unit("E01", requested=["cat"]), "E02": unit("E02")}
+    run.write_outcomes(tmp_path, frozen, classes, units)
+    assert not (tmp_path / run.PARTIAL_FILE).exists() and (tmp_path / run.OUTCOMES_FILE).exists()
+    run.write_outcomes(tmp_path, frozen, classes, units)  # an identical rewrite is accepted
+    changed = {"E01": unit("E01"), "E02": unit("E02")}
+    with pytest.raises(run.Edit712RunError):
+        run.write_outcomes(tmp_path, frozen, classes, changed)
 
 
 def loop_fixture(
@@ -256,7 +466,8 @@ def test_loop_stops_on_consecutive_failures_and_records_each_row(
     seen, settings = loop_fixture(monkeypatch, tmp_path, {"E01": "failed", "E02": "failed"}, set())
     done, stopped = run_loop(settings, tmp_path, max_consecutive_failures=1)
     assert seen == ["E01"] and stopped is not None and list(done) == ["E01"]
-    assert (tmp_path / "out" / "units" / "E01.json").exists()
+    record = json.loads((tmp_path / "out" / "units" / "E01.json").read_text())
+    assert record["frozen_sha256"] == "s" and record["window"] == "w"
 
 
 def test_loop_stops_before_a_row_that_could_cross_the_cap(
@@ -273,14 +484,14 @@ def test_loop_makes_no_new_call_for_a_lost_row(
     owned = run.owned_prefixes("E01", "claude")[0] + "1"
     seen, settings = loop_fixture(monkeypatch, tmp_path, {}, {owned})
     _done, stopped = run_loop(settings, tmp_path)
-    assert seen == [] and stopped is not None and "no record" in stopped
+    assert seen == [] and stopped is not None and "E01.json" in stopped
 
 
 def test_loop_skips_a_recorded_row_and_runs_the_next(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     seen, settings = loop_fixture(monkeypatch, tmp_path, {}, set())
-    run.write_once(tmp_path / "out" / "units" / "E01.json", b"{}")
+    put(tmp_path / "out", unit("E01"))
     _done, stopped = run_loop(settings, tmp_path)
     assert seen == ["E02"] and stopped is None
 
@@ -321,8 +532,9 @@ def test_failed_planner_row_is_recorded_with_empty_requested(tmp_path: Path) -> 
 class ReaderClient:
     """LABELLED FAKE at the Claude SDK seam (``messages.create``); answers the reader call."""
 
-    def __init__(self, verdicts: dict[str, str]) -> None:
+    def __init__(self, verdicts: dict[str, str], *, invalid: bool = False) -> None:
         self.verdicts = verdicts
+        self.invalid = invalid
         self.messages = self
         self.calls: list[dict[str, Any]] = []
 
@@ -330,6 +542,8 @@ class ReaderClient:
         from tests.unit import claude_fixtures as fixtures
 
         self.calls.append(kwargs)
+        if self.invalid:
+            return fixtures.message("{}")
         payload = json.loads(kwargs["messages"][0]["content"][0]["text"])
         reply = {
             "request_sha256": payload["request_sha256"],
@@ -392,8 +606,6 @@ async def fake_planner(_runtime: Any, invocation: Any) -> Any:
 
 
 def stage_project(tmp_path: Path) -> Path:
-    import shutil
-
     from tests.unit import claude_fixtures as fixtures
 
     project = tmp_path / "project"
@@ -408,13 +620,13 @@ def stage_project(tmp_path: Path) -> Path:
 
 
 def run_stage_row(
-    tmp_path: Path, verdicts: dict[str, str]
+    tmp_path: Path, verdicts: dict[str, str], *, invalid: bool = False
 ) -> tuple[dict[str, Any], Any, Path, Any]:
     from tests.unit import claude_fixtures as fixtures
 
     project = stage_project(tmp_path)
-    resolved = run.resolve_settings(ROOT, project, "full")
-    client = ReaderClient(verdicts)
+    resolved = run.resolve_settings(ROOT, project)
+    client = ReaderClient(verdicts, invalid=invalid)
     runtime = run.compose_runtime(
         project,
         resolved,
@@ -443,6 +655,7 @@ def test_one_row_through_the_real_stage_and_a_real_ledger(tmp_path: Path) -> Non
     assert record["status"] == "measured" and record["failure"] is None, record["failure"]
     assert record["plan_source"] == "none" and record["placeholder_source"] is True
     assert record["retrieval_failure"] == "client_setup_failed"
+    assert [a["model_id"] for a in record["planner_attempts"]] == ["claude-haiku-5-5"]
     asked = [k for k in record["keywords"] if k["decision_reason"] == run.REQUESTED_REASON]
     assert [k["requirement_id"] for k in asked] == [record["requirements"][0]["id"]]
     assert record["requested"] == ["hat"] and record["unlabelled"] == []
@@ -461,28 +674,63 @@ def test_a_reader_that_affirms_nothing_requests_nothing_and_is_not_a_failure(
     assert record["status"] == "measured" and record["requested"] == []
 
 
+def test_an_invalid_reader_reply_is_a_failed_row_that_keeps_the_paid_evidence(
+    tmp_path: Path,
+) -> None:
+    record, resolved, project, _client = run_stage_row(tmp_path, {}, invalid=True)
+    assert record["status"] == "failed" and record["requested"] == []
+    assert record["failure"].startswith("reader_failure:")
+    assert record["negation_judgement"]["calls"] == 1 and record["replies"]
+    path = run.ledger_file(project, resolved.settings)
+    assert run.ledger_spent(path, resolved.settings) == 1
+
+
 def perfect_units(frozen: Any) -> dict[str, dict[str, Any]]:
     return {
-        row.row_id: {
-            "status": "measured",
-            "unlabelled": [],
-            "requested": [e.text for e in row.entities if e.expect_request],
-        }
+        row.row_id: unit(
+            row.row_id,
+            frozen_sha256=frozen.sha256,
+            window=frozen.window,
+            requested=[e.text for e in row.entities if e.expect_request],
+        )
         for row in frozen.rows
     }
+
+
+def ledger_of(units: dict[str, dict[str, Any]]) -> frozenset[str]:
+    return frozenset(call for record in units.values() for call in record["call_ids"])
+
+
+def bar_of(tmp_path: Path, units: dict[str, dict[str, Any]], frozen: Any = None) -> dict[str, Any]:
+    frozen = frozen or load_set(ROOT)
+    summary = run.write_outcomes(
+        tmp_path,
+        frozen,
+        run.row_classes(ROOT),
+        units,
+        calls_used=135,
+        held=ledger_of(units),
+    )
+    return summary  # type: ignore[no-any-return]
+
+
+def judged_row(frozen: Any, classes: dict[str, str], *, excluded: bool) -> Any:
+    return next(
+        r
+        for r in frozen.rows
+        if classes[r.row_id] not in run.AUDIT_PATH_CLASSES
+        and any(e.label in {"excluded", "deictic"} for e in r.entities) == excluded
+    )
 
 
 def test_725_bar_is_judged_on_the_rows_outside_remove_and_replace(tmp_path: Path) -> None:
     frozen = load_set(ROOT)
     classes = run.row_classes(ROOT)
-    summary = run.write_outcomes(tmp_path, frozen, classes, perfect_units(frozen), calls_used=135)
-    bar = summary["bar_725"]
+    bar = bar_of(tmp_path, perfect_units(frozen))["bar_725"]
     audit_rows = sum(1 for name in classes.values() if name in run.AUDIT_PATH_CLASSES)
     assert (bar["rows_judged"], audit_rows) == (34, 11)
-    assert (
-        bar["score"]["passes_717_bar"] is True
-        and bar["score"]["correct"] == bar["score"]["entities"]
-    )
+    assert bar["passes_717_bar"] is True and bar["blocked_by"] == {}
+    assert bar["score_ungated"]["correct"] == bar["score_ungated"]["entities"]
     assert set(bar["audit_path_not_measured"]) == run.AUDIT_PATH_CLASSES
     assert {v["label"] for v in bar["audit_path_not_measured"].values()} == {
         "audit path not measured"
@@ -496,8 +744,8 @@ def test_725_a_wrong_answer_in_an_audit_path_row_never_changes_the_bar(tmp_path:
     units = perfect_units(frozen)
     victim = next(r for r in frozen.rows if classes[r.row_id] in run.AUDIT_PATH_CLASSES)
     units[victim.row_id]["requested"] = [e.text for e in victim.entities]
-    bar = run.write_outcomes(tmp_path, frozen, classes, units, calls_used=135)["bar_725"]
-    assert bar["score"]["passes_717_bar"] is True
+    bar = bar_of(tmp_path, units)["bar_725"]
+    assert bar["passes_717_bar"] is True
     shown = bar["audit_path_not_measured"][classes[victim.row_id]]
     assert shown["correct"] < shown["entities"]
 
@@ -506,55 +754,107 @@ def test_725_an_admitted_excluded_entity_outside_those_classes_fails_the_bar(
     tmp_path: Path,
 ) -> None:
     frozen = load_set(ROOT)
+    units = perfect_units(frozen)
+    row = judged_row(frozen, run.row_classes(ROOT), excluded=True)
+    units[row.row_id]["requested"] = [e.text for e in row.entities]
+    bar = bar_of(tmp_path, units)["bar_725"]
+    assert bar["passes_717_bar"] is False
+    assert bar["score_ungated"]["admitted_excluded"] >= 1
+
+
+def test_725_a_failed_judged_row_blocks_the_pass_even_when_the_score_passes(
+    tmp_path: Path,
+) -> None:
+    frozen = load_set(ROOT)
+    units = perfect_units(frozen)
+    row = judged_row(frozen, run.row_classes(ROOT), excluded=True)
+    units[row.row_id].update(status="failed", requested=[])
+    summary = bar_of(tmp_path, units)
+    bar = summary["bar_725"]
+    assert bar["score_ungated"]["passes_717_bar"] is True  # the lossy projection alone passes
+    assert bar["passes_717_bar"] is False and bar["blocked_by"] == {"failed_rows": [row.row_id]}
+    assert summary["failed_rows"] == [row.row_id]
+
+
+def test_725_an_unlabelled_request_on_a_judged_row_blocks_the_pass(tmp_path: Path) -> None:
+    frozen = load_set(ROOT)
+    units = perfect_units(frozen)
+    row = judged_row(frozen, run.row_classes(ROOT), excluded=True)
+    units[row.row_id]["unlabelled"] = [{"start": 0, "end": 99, "excerpt": "a wider phrase"}]
+    bar = bar_of(tmp_path, units)["bar_725"]
+    assert bar["score_ungated"]["passes_717_bar"] is True
+    assert bar["passes_717_bar"] is False and bar["blocked_by"] == {"unlabelled_rows": [row.row_id]}
+
+
+def test_725_a_failed_audit_path_row_does_not_block_the_judged_rows(tmp_path: Path) -> None:
+    frozen = load_set(ROOT)
     classes = run.row_classes(ROOT)
     units = perfect_units(frozen)
-    row = next(
-        r
-        for r in frozen.rows
-        if classes[r.row_id] not in run.AUDIT_PATH_CLASSES
-        and any(e.label in {"excluded", "deictic"} for e in r.entities)
-    )
-    units[row.row_id]["requested"] = [e.text for e in row.entities]
-    summary = run.write_outcomes(tmp_path, frozen, classes, units, calls_used=135)
-    assert summary["bar_725"]["score"]["passes_717_bar"] is False
-    assert summary["bar_725"]["score"]["admitted_excluded"] >= 1
+    row = next(r for r in frozen.rows if classes[r.row_id] in run.AUDIT_PATH_CLASSES)
+    units[row.row_id].update(status="failed", requested=[])
+    summary = bar_of(tmp_path, units)
+    assert summary["bar_725"]["passes_717_bar"] is True
+    assert summary["failed_rows"] == [row.row_id]
 
 
-def test_725_failed_rows_are_counted_beside_the_bar_and_a_partial_run_has_none(
+def test_725_refuses_a_set_without_every_row_and_has_no_bar_for_a_partial_run(
     tmp_path: Path,
 ) -> None:
     frozen = load_set(ROOT)
     classes = run.row_classes(ROOT)
     units = perfect_units(frozen)
-    first = frozen.rows[0].row_id
-    units[first] = {"status": "failed", "unlabelled": [], "requested": []}
-    summary = run.write_outcomes(tmp_path / "a", frozen, classes, units, calls_used=3)
-    assert summary["failed_rows"] == [first] and summary["bar_725"] is not None
-    partial = run.write_outcomes(tmp_path / "b", frozen, classes, {first: units[first]}, 3)
-    assert partial["bar_725"] is None and partial["complete"] is False
+    with pytest.raises(run.Edit712RunError):
+        run.bar_725(frozen, classes, {k: v for k, v in units.items() if k != "E01"}, 135)
+    partial = {"E01": units["E01"]}
+    summary = run.write_outcomes(tmp_path, frozen, classes, partial, 3, ledger_of(partial))
+    assert summary["bar_725"] is None and summary["complete"] is False
 
 
-def test_a_ledger_created_by_the_smoke_cap_refuses_the_full_cap(tmp_path: Path) -> None:
-    """Q2 (measured): the window file binds the profile that created it, so a smoke on the
-    ``c11-edit712`` file would block the 135-call run."""
+def test_725_without_a_ledger_binding_there_is_no_bar(tmp_path: Path) -> None:
+    frozen = load_set(ROOT)
+    units = perfect_units(frozen)
+    summary = run.write_outcomes(tmp_path, frozen, run.row_classes(ROOT), units, calls_used=135)
+    assert summary["bar_725"] is None
 
-    import hashlib
+
+def test_the_records_must_match_the_window_ledger(tmp_path: Path) -> None:
+    frozen = load_set(ROOT)
+    units = perfect_units(frozen)
+    held = ledger_of(units)
+    classes = run.row_classes(ROOT)
+    with pytest.raises(run.Edit712RunError):  # a ledger call that no record names
+        run.write_outcomes(tmp_path / "a", frozen, classes, units, 135, held | {"audit-claude:z:1"})
+    with pytest.raises(run.Edit712RunError):  # a recorded call that the ledger does not hold
+        run.write_outcomes(
+            tmp_path / "b", frozen, classes, units, 135, held - {"x"} - {sorted(held)[0]}
+        )
+    swapped = perfect_units(frozen)
+    swapped["E01"]["call_ids"] = swapped["E02"]["call_ids"]  # a call of another row
+    with pytest.raises(run.Edit712RunError):
+        run.write_outcomes(tmp_path / "c", frozen, classes, swapped, 135, ledger_of(swapped))
+
+
+def test_a_ledger_created_under_another_cap_refuses_the_pinned_cap(tmp_path: Path) -> None:
+    """Q2 (measured): the window file binds the profile that created it, so no smaller-cap run on
+    the ``c11-edit712`` file is possible before the 135-call run."""
 
     from image_correction.claude_call_ledger import ClaudeCallLedger, ClaudeLedgerError
-    from image_correction.claude_usd_budget import ClaudeUsdCall
 
     project = stage_project(tmp_path)
-    smoke = run.resolve_settings(ROOT, project, "smoke")
-    full = run.resolve_settings(ROOT, project, "full")
-    usd = smoke.settings.claude.escalation.budget.usd
-    call = ClaudeUsdCall("claude-haiku-5-5", 1_000, 4_096, False)
-    store = ClaudeCallLedger(smoke.project_paths, smoke.settings.claude.ledger)
-    reservation = store.reserve("probe-1", hashlib.sha256(b"p1").hexdigest(), "planner", usd, call)
-    store.settle(reservation, "succeeded", None)
-    assert smoke.settings.claude.ledger.path == full.settings.claude.ledger.path
+    full = run.resolve_settings(ROOT, project)
+    claude = full.settings.claude
+    small_ledger = claude.ledger.model_copy(
+        update={
+            "max_successful_calls": 3,
+            "role_limits": claude.ledger.role_limits.model_copy(update={"planner": 2, "reader": 1}),
+        }
+    )
+    small = full.settings.model_copy(
+        update={"claude": claude.model_copy(update={"ledger": small_ledger})}
+    )
+    reserve_one(SimpleNamespace(settings=small, project_paths=full.project_paths), "probe-1")
     with pytest.raises(ClaudeLedgerError):
-        ClaudeCallLedger(full.project_paths, full.settings.claude.ledger)
-    ClaudeCallLedger(smoke.project_paths, smoke.settings.claude.ledger)
+        ClaudeCallLedger(full.project_paths, claude.ledger)
 
 
 def test_the_unaudited_plan_is_a_valid_no_edit_plan() -> None:
