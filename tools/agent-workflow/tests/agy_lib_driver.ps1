@@ -51,4 +51,4 @@ try {
     $result.ok = $false
     $result.error = $_.Exception.Message
 }
-ConvertTo-Json -InputObject $result -Compress -Depth 4
+ConvertTo-Json -InputObject $result -Compress -Depth 8

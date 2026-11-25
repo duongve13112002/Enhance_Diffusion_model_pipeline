@@ -241,16 +241,25 @@ def test_property_a_list_loads_only_when_every_entry_is_the_primary(
             _check(stub)
 
 
-def test_every_committed_profile_still_lists_no_authority_entry() -> None:
-    """The check adds no refusal to a committed profile: none lists an entry (decision 700)."""
+def test_only_the_c11_haiku_laptop_overlay_lists_an_authority_entry() -> None:
+    """The check adds no refusal to a committed profile: one labelled overlay lists an entry.
+
+    Decision 700 kept every committed profile at none; decision 706 (97bf3787) added the C11 Haiku
+    laptop generation overlay with exactly one entry (its own producer, the chain's primary); the
+    listing pins that entry's provider and model, not only its count.
+    """
 
     paths = sorted(tracked_configs(ROOT, "*.yaml"))
-    listing: dict[str, int] = {}
+    listing: dict[str, list[tuple[str, str]]] = {}
     for path in paths:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             continue
         fields = (data.get("requirement_planner") or {}).get("language_fields") or {}
         if fields.get("authority"):
-            listing[path.relative_to(ROOT).as_posix()] = len(fields["authority"])
-    assert listing == {}
+            listing[path.relative_to(ROOT).as_posix()] = [
+                (entry["provider_id"], entry["model"]) for entry in fields["authority"]
+            ]
+    assert listing == {
+        "configs/overlays/c11-haiku-laptop-gen.example.yaml": [("claude", "claude-haiku-5-5")]
+    }

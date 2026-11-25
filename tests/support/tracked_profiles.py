@@ -50,6 +50,9 @@ IMAGE_CHANNEL_OVERLAY = "image-channel.example.yaml"
 DEMO_STORE_READER_OVERLAY = "demo-8gb-store-reader.yaml"
 # Decision 655 part 2: the two flow companions that turn the new generation / edit flow on.
 DEMO_FLOW_OVERLAYS = frozenset({"demo-8gb-generation-flow.yaml", "demo-8gb-edit-flow.yaml"})
+# Decision 706 (97bf3787): the C11 Haiku laptop generation fragment, composed after the demo
+# generation flow; it carries no schema_version and is never loaded alone.
+C11_LAPTOP_OVERLAY = "c11-haiku-laptop-gen.example.yaml"
 
 
 def is_partial_overlay(path: str) -> bool:
@@ -71,7 +74,13 @@ def is_partial_overlay(path: str) -> bool:
         and parts[-2:-1] == ["overlays"]
         and (
             parts[-1].startswith("vast-")
-            or parts[-1] in {IMAGE_CHANNEL_OVERLAY, DEMO_STORE_READER_OVERLAY, *DEMO_FLOW_OVERLAYS}
+            or parts[-1]
+            in {
+                IMAGE_CHANNEL_OVERLAY,
+                DEMO_STORE_READER_OVERLAY,
+                C11_LAPTOP_OVERLAY,
+                *DEMO_FLOW_OVERLAYS,
+            }
         )
         and parts[-1].endswith(".yaml")
     )

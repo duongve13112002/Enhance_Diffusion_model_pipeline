@@ -33,6 +33,7 @@ from image_correction.config import RuntimeSettings, load_runtime_settings
 from image_correction.knowledge_auto_bundles import bundle_lapse
 from image_correction.references import RightsDecision
 from tests.config_factories import generation_correction_payload
+from tests.support.generation_polarity import with_edit_judge
 from tests.support.partial_off import without_partial_results
 from tests.unit.auto_reference_doubles import NOW, Ref, build_bundle, plan_double
 from tests.unit.generation_retrieval_doubles import (
@@ -247,6 +248,9 @@ def test_a_margin_below_the_dispatch_safety_margin_is_refused() -> None:
     payload["correction"]["references"] = _references(
         expiry_safety_margin_seconds=30.0, knowledge=client
     )
+    # Decisions 697, 706: the swapped-in ``ledger`` references may list no authority, so the edit
+    # path uses the labelled ``vlm`` judge stand-in (the generation stand-in above stays listed).
+    with_edit_judge(payload)
     generation, _ = _deadlines(payload)
     ok = _with(payload, deadline_margin_seconds=30, max_age_seconds=40_000)
     ok["knowledge"]["auto_bundle"]["min_rights_validity_seconds"] = 40_000
@@ -258,6 +262,11 @@ def test_a_margin_below_the_dispatch_safety_margin_is_refused() -> None:
     off = copy.deepcopy(refused)
     off["correction"]["references"]["mode"] = "off"
     off["correction"]["references"]["knowledge"] = None
+    # The ``vlm`` judge stand-in above needs mode ``auto``; the off block keeps the ledger default.
+    off["correction"]["references"]["negation_judgement"] = {
+        "mode": "ledger",
+        "timeout_seconds": None,
+    }
     assert generation + 29 <= 40_000
     RuntimeSettings.model_validate(off)
 

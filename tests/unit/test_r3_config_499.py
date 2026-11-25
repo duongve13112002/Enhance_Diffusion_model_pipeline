@@ -93,6 +93,9 @@ CLOUD_OPT_IN_FILES = frozenset(
         # Decision 693 (49b387e9): the labelled Haiku arm of the 691 negation measurement, its own
         # 222-call window `lmf691-haiku`; the inventory grants no runtime cloud access.
         "configs/overlays/haiku-lmf691.example.yaml",
+        # Decision 706 (97bf3787): the labelled Haiku 5.5 C11 route of the laptop generation flow,
+        # its own 300-call window `c11-haiku-laptop`; the inventory grants no runtime cloud access.
+        "configs/overlays/c11-haiku-laptop-gen.example.yaml",
         "configs/overlays/planner-effort-ab.example.yaml",
         # Decision 649 (584d3031): the store-transfer overlays state the judge policy the
         # knowledge index binds; the inventory grants no runtime cloud access.

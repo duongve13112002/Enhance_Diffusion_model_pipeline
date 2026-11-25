@@ -63,6 +63,7 @@ from image_correction.mixed_span_repair import (
     split_queries,
 )
 from tests.support.reviewed_fork_profile import required_language_fields
+from tests.unit.test_correction_negation_judgement import VLM, NegationDouble, _tags
 
 C11 = "Cô gái mặc áo dài đỏ, không đội nón lá"
 IDENTITY = ("local", "qwen-test-double")  # test-only stand-in of an LMF-1 listed identity
@@ -725,7 +726,6 @@ def test_edit_stage_dispute_lands_its_repair_evidence_in_the_job_record(
         _source,
     )
     from tests.unit.test_auto_reference_stage import _run as stage_run
-    from tests.unit.test_correction_negation_judgement import VLM, NegationDouble, _tags
 
     prompt = "entity:hat, entity:red cat"
     answers: list[str] = []
@@ -798,7 +798,8 @@ def test_new_keys_load_with_non_default_values() -> None:
 
 
 def test_repair_budget_changes_the_c11_outcome() -> None:
-    reader = lambda: _Reader({"G1": "negated"}, {"G1s1": "affirmed", "G1s2": "affirmed"})  # noqa: E731
+    split = {"G1s1": "affirmed", "G1s2": "affirmed"}
+    reader = lambda: _Reader({"G1": "negated"}, split)  # noqa: E731
     off, _ = _run(_Splitter(_GOOD), reader(), fields=_fields(budget=0))
     on, _ = _run(_Splitter(_GOOD), reader(), fields=_fields(budget=1))
     assert off.requested == () and len(on.requested) == 2
@@ -949,7 +950,6 @@ def _dispute_run(
         _source,
     )
     from tests.unit.test_auto_reference_stage import _run as stage_run
-    from tests.unit.test_correction_negation_judgement import VLM, NegationDouble, _tags
 
     def answer(item: str) -> str:
         # Call 1 disputes the whole span; call 2 (the split re-judge) affirms every sub-span.

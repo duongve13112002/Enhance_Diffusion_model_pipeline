@@ -15,6 +15,7 @@ requirement_planner:
   gemini_call_ledger_path: ./.tmp/lmf691/gemini-call-ledger.sqlite3
   gemini_fallback:
     enabled: false
+    trust_env: false
   chain:
     - member: local_vlm
       attempts: 2

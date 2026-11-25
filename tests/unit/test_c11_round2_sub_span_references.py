@@ -63,6 +63,7 @@ from tests.unit.auto_reference_doubles import (
 from tests.unit.test_auto_reference_client import Service
 from tests.unit.test_auto_reference_client import _client as knowledge_client
 from tests.unit.test_auto_reference_stage import PLANNER, _references, _request, _source
+from tests.unit.test_auto_references import _allocate, _material
 from tests.unit.test_c11_e3_split_repair import IDENTITY, _reply, _SyncSplitter
 from tests.unit.test_correction_negation_judgement import VLM, NegationDouble
 
@@ -511,7 +512,6 @@ def _editor_references(result: Any, service: Service) -> Any:
     """
 
     from image_correction.support_assembly import _reference_bindings
-    from tests.unit.test_auto_references import _allocate, _material
 
     prepared = _allocate(_material(result.evidence, service.built), result.plan)
     request = SimpleNamespace(
