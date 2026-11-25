@@ -27,6 +27,8 @@ from test_cli_worker_agy import agy_world as agy_world
 from test_cli_worker_agy import launcher as launcher
 
 tc = agy.module("agy_turn_check")
+# Labelled test fixture for the profile-supplied result-head caps (no source default exists).
+tc.configure_head(300, 100, 8)
 
 SCHEMAS = {
     "read_file": {"required": ["AbsolutePath"], "optional": []},
@@ -84,7 +86,7 @@ def test_two_guard_receipts_for_one_step_are_incomplete(receipts):
 
 def test_post_receipt_cannot_vouch_for_a_denied_call(receipts):
     """A Post receipt that repeats a denied Pre call must not read as an allowed call, even when the step is not DONE."""
-    write_pre(receipts, 1, "read_file", READ, decision="deny", reason="ordinary:dir_target")
+    write_pre(receipts, 1, "read_file", READ, decision="deny", reason="policy:dir_target")
     write_post(receipts, 1, "read_file", READ)
     verdict = verify(receipts, stream_text([step_event(1, "read_file", READ, state="ERROR")]))
     assert has(verdict, "without a matching allow")
@@ -131,7 +133,7 @@ def test_done_step_after_deny_is_incomplete_and_protected(receipts):
         1,
         "write_file",
         {"TargetFile": "a", "CodeContent": "b"},
-        "ordinary:dir_target",
+        "policy:dir_target",
         state="DONE",
     )
     verdict = verify(receipts, stream_text([step]))
@@ -143,14 +145,14 @@ def test_done_step_after_deny_is_incomplete_and_protected(receipts):
 
 def test_ordinary_denies_are_counted_within_cap_and_strict_roles_refuse_any(receipts):
     args = {"TargetFile": "a", "CodeContent": "b"}
-    steps = [denied_step(receipts, i, "write_file", args, "ordinary:dir_target") for i in (1, 2, 3)]
+    steps = [denied_step(receipts, i, "write_file", args, "policy:dir_target") for i in (1, 2, 3)]
     ok = verify(receipts, stream_text(steps))
     assert ok["reasons"] == [] and len(ok["denies"]) == 3
-    steps.append(denied_step(receipts, 4, "write_file", args, "ordinary:dir_target"))
+    steps.append(denied_step(receipts, 4, "write_file", args, "policy:dir_target"))
     assert has(verify(receipts, stream_text(steps)), "exceed max_denied_calls 3")
     folder = receipts.parent / "strict"
     folder.mkdir()
-    one = denied_step(folder, 1, "write_file", args, "ordinary:dir_target")
+    one = denied_step(folder, 1, "write_file", args, "policy:dir_target")
     assert has(verify(folder, stream_text([one]), strict=True), "the guard denied 1 tool call")
 
 
@@ -176,8 +178,9 @@ def test_unmatched_denied_actions_count_as_protected(receipts):
     folder = receipts.parent / "matched"
     folder.mkdir()
     args = {"TargetFile": "a", "CodeContent": "b"}
-    step = denied_step(folder, 1, "write_file", args, "ordinary:dir_target")
-    assert verify(folder, stream_text([step], denied=[{"tool": "write_file"}]))["reasons"] == []
+    step = denied_step(folder, 1, "write_file", args, "policy:dir_target")
+    entry = {"tool": "write_file", "args": args}  # one entry consumes exactly one Pre deny receipt
+    assert verify(folder, stream_text([step], denied=[entry]))["reasons"] == []
     assert has(
         verify(receipts, stream_text(steps, denied=[{"a": 1}]), strict=True),
         "denied action in its result",
@@ -299,16 +302,18 @@ def test_result_head_sanitizes_and_caps_model_text():
 
 
 def test_protected_watcher_ignores_allow_and_ordinary_and_fires_on_first_protected(receipts):
-    watcher = tc.ProtectedWatcher(receipts, 0)
+    watcher = tc.ProtectedWatcher(receipts, 0, 99)
     write_pre(receipts, 1, "read_file", READ)
-    write_pre(receipts, 2, "write_file", {"a": 1}, decision="deny", reason="ordinary:dir_target")
+    write_pre(receipts, 2, "write_file", {"a": 1}, decision="deny", reason="policy:dir_target")
     assert watcher.poll() is None
     write_pre(
         receipts, 3, "write_file", {"a": 1}, decision="deny", reason="protected:protected_name"
     )
     assert watcher.poll() == "protected denial protected_name"
     (receipts / ("PreToolUse-" + "1" * 32 + ".json")).write_text("{", encoding="utf8")
-    assert tc.ProtectedWatcher(receipts, 0).poll() is not None  # an unreadable receipt is protected
+    assert (
+        tc.ProtectedWatcher(receipts, 0, 99).poll() is not None
+    )  # an unreadable receipt is protected
 
 
 def test_first_protected_denial_stops_owned_tree_before_deadline(launcher):
@@ -365,6 +370,7 @@ def evidence(launcher, tmp_path, monkeypatch):
     state = {
         "log": tmp_path / "log.jsonl", "errors": tmp_path / "err.txt", "policy_file": policy,
         "td": w.ax["config"]["runtime"]["turn_check"], "before": empty, "pins": tc.module_hashes(), "row_before": dict(row),
+        "extra_pins": (),
     }  # fmt: skip
     state["errors"].write_text("", encoding="utf8")
 
@@ -447,7 +453,7 @@ def test_hard_link_in_worktree_skips_acl_reset(launcher):
 
 
 def test_junction_planted_by_shell_is_incomplete_and_not_acl_reset(launcher):
-    import _winapi
+    _winapi = pytest.importorskip("_winapi")  # Windows-only junction primitive; skipped elsewhere
 
     w = launcher
     inner = w.cw.launch_turn
@@ -468,12 +474,15 @@ def test_junction_planted_by_shell_is_incomplete_and_not_acl_reset(launcher):
 # --- tree snapshot and diff ----------------------------------------------------------------------------------------
 
 TD = {
-    "max_files": 1000, "max_bytes": 10**7, "metadata_max_files": 1000, "head_max_chars": 4000,
+    "max_files": 1000, "max_bytes": 10**7, "metadata_max_files": 1000, "metadata_max_bytes": 10**6,
+    "link_scan_max_entries": 10000, "head_max_chars": 4000, "head_reason_chars": 300, "head_item_chars": 100,
+    "head_items": 8,
     "main_exclude": [".git", ".secrets", ".venv", "models", "runs", ".cache", ".tmp"],
     "pm_owned_paths": ["tasks/STATUS.md", "tools/agent-workflow/.tmp"],
     "pinned_files": [".git/config", ".tmp/pm-state/test-slots/max"],
     "pinned_dirs": [".git/hooks", ".git/info"],
     "metadata_roots": [".venv"],
+    "startup_roots": [".venv"],
     "worktree_unwatched": [],
 }  # fmt: skip
 
@@ -617,7 +626,7 @@ def test_reparse_and_hard_link_in_watched_root_is_incomplete(tree):
     after = tree.snap()
     assert any("hard link" in link for link in after["links"])
     assert any("hard link" in r for r in tc.diff_snapshots(after, after, readonly_paths=None))
-    assert any("hard link" in link for link in tc.link_scan(tree.cwd, tree.scratch, []))
+    assert any("hard link" in link for link in tc.link_scan(tree.cwd, 10000))
 
 
 def test_manifest_detects_casefold_collision():

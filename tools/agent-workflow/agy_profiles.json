@@ -12,7 +12,7 @@
     "tree_poll_milliseconds": 100,
     "max_output_bytes": 16777216,
     "env_allow": ["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "LANG"],
-    "extra_deny_paths": [],
+    "extra_deny_paths": [".tmp/pm-state/test-slots/max"],
     "shared_write_paths": [".tmp/pm-state/test-slots"],
     "external_deny_paths": ["<absolute denied auth-file path>", "<absolute denied CLI-state path>"],
     "tool_schemas": {
@@ -37,15 +37,21 @@
       "allowed_tool_classes": ["command", "read", "write"]
     },
     "turn_check": {
-      "max_files": 20000,
-      "max_bytes": 400000000,
-      "metadata_max_files": 500000,
+      "max_files": 25000,
+      "max_bytes": 1000000000,
+      "metadata_max_files": 1000000,
+      "metadata_max_bytes": 50000000,
+      "link_scan_max_entries": 100000,
       "head_max_chars": 4000,
-      "main_exclude": [".git", ".secrets", ".venv", "models", "runs", ".cache", ".tmp"],
-      "pm_owned_paths": ["tasks/STATUS.md", ".agents/registry.json", ".agents/log.md", "tools/agent-workflow/.tmp"],
-      "pinned_files": [".git/config", ".tmp/pm-state/test-slots/max"],
-      "pinned_dirs": [".git/hooks", ".git/info"],
-      "metadata_roots": ["models", "runs", ".venv", ".cache"],
+      "head_reason_chars": 300,
+      "head_item_chars": 100,
+      "head_items": 8,
+      "main_exclude": [".git", ".secrets", ".venv", "models", "runs", ".cache", ".tmp", ".venv-embedding-gemma2", ".venv-ocr-paddle", ".venv-ocr-surya", "frontend/node_modules", "frontend/.pnpm-store", "frontend/.tmp", "frontend/.cache", "wheelhouse", "data/private", ".mypy_cache", ".ruff_cache", ".hypothesis", ".pytest_cache"],
+      "pm_owned_paths": ["tasks/STATUS.md", "tasks/IMPLEMENTATION_PLAN.md", "tasks/DECISIONS_INDEX.md", "PROJECT_CONTEXT.md", ".agents/registry.json", ".agents/log.md", "tools/agent-workflow/.tmp"],
+      "pinned_files": [".git/config", ".git/HEAD", ".git/packed-refs", ".tmp/pm-state/test-slots/max"],
+      "pinned_dirs": [".git/hooks", ".git/info", ".git/refs", ".tmp/pm-state/inbox"],
+      "metadata_roots": ["models", "runs", ".venv", ".cache", ".venv-embedding-gemma2", ".venv-ocr-paddle", ".venv-ocr-surya", "frontend/node_modules", "wheelhouse", "data/private"],
+      "startup_roots": [".venv", ".venv-embedding-gemma2", ".venv-ocr-paddle", ".venv-ocr-surya"],
       "worktree_unwatched": []
     },
     "hooks": {

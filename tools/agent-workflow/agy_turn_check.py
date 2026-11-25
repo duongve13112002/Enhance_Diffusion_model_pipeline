@@ -40,10 +40,18 @@ CODE = re.compile(r"[a-z][a-z0-9_]{0,39}")
 PROTECTED_NAMES = frozenset(
     (".secrets", ".git", ".venv", ".agents", ".claude", ".codex", ".gemini")
 )
+# safety-bound: the credentials folder is never entered, hashed or listed by the host (any casing, any depth).
+SECRETS = ".secrets"
 # safety-bound: Python startup hooks run by every interpreter start; pinned by content inside metadata roots.
 STARTUP_NAME = re.compile(r"(?i)(?:.*\.pth|sitecustomize.*|usercustomize.*)")
-# artifact-bound: receipt reason shape written by the hook ("<class>:<code>").
-REASON = re.compile(r"(ordinary|protected):([a-z][a-z0-9_]{0,39})")
+# protocol-bound: the receipt categories of a Pre receipt. `allow` has an empty reason; a deny writes
+# "<category>:<code>". The fixed receipt key set belongs to the shared 713 review guard (agy_review_guard.py
+# PRE_RECEIPT_KEYS), so the category rides in the reason prefix instead of a new key. `delivery` has no producer in
+# this build (a failed delivery leaves no receipt, which binding reports as "the hook did not run").
+CATEGORIES = ("allow", "policy", "protected", "delivery", "guard_error")
+REASON = re.compile(r"(policy|protected|delivery|guard_error):([a-z][a-z0-9_]{0,39})")
+# Profile-driven display caps for the result head; `configure_head` must run before any text is rendered.
+HEAD: dict[str, int] = {}
 MODULE_PINS = (
     "agy_turn_check.py",
     "agy_hooks.py",
@@ -64,23 +72,49 @@ class Denial(ValueError):  # noqa: N818 - a refusal, not an error; the name is t
 
 
 def classify(exc: BaseException) -> tuple[str, str]:
-    """(class, code) of a guard exception; untyped or malformed codes are protected."""
+    """(class, code) of a guard exception: `ordinary` for an allowlisted code, `protected` for any other typed code,
+    `guard_error` for an untyped exception or a malformed code (counted as protected by the host)."""
     code = getattr(exc, "code", None)
     if isinstance(exc, Denial) and isinstance(code, str) and CODE.fullmatch(code):
         return ("ordinary" if code in ORDINARY_CODES else "protected", code)
-    return ("protected", "untyped")
+    return ("guard_error", "untyped")
 
 
 def reason_text(klass: str, code: str) -> str:
-    return f"{klass}:{code}"
+    """The receipt reason of a deny: its category prefix (`ordinary` is written as `policy`) and the code."""
+    return f"{'policy' if klass == 'ordinary' else klass}:{code}"
 
 
 def parse_reason(reason: object) -> tuple[str, str]:
-    """Read a receipt reason back; anything that is not an exact allowlisted ordinary code is protected."""
+    """Read a receipt reason back; only an exact allowlisted `policy` code is ordinary, everything else is protected
+    (a `guard_error`, a `delivery`, an unknown category or code, an unparsable text)."""
     match = REASON.fullmatch(reason) if isinstance(reason, str) else None
-    if match and match[1] == "ordinary" and match[2] in ORDINARY_CODES:
+    if match and match[1] == "policy" and match[2] in ORDINARY_CODES:
         return ("ordinary", match[2])
     return ("protected", match[2] if match else "unparsed")
+
+
+def configure_head(reason_chars: int, item_chars: int, items: int) -> None:
+    """Set the result-head display caps from the profile; there is no source default (a missing call is refused)."""
+    for name, value in (
+        ("reason_chars", reason_chars),
+        ("item_chars", item_chars),
+        ("items", items),
+    ):
+        if type(value) is not int or value <= 0:
+            raise ValueError(f"head cap {name}: positive integer required")
+    HEAD.update(reason_chars=reason_chars, item_chars=item_chars, items=items)
+
+
+def head_caps() -> dict[str, int]:
+    if not HEAD:
+        raise ValueError("result-head caps are not configured")
+    return HEAD
+
+
+def item(text: object) -> str:
+    """One model-influenced item (a tool name, a path, a code) capped at the profile's item length."""
+    return head_text(text, head_caps()["item_chars"])
 
 
 def review_guard() -> Any:
@@ -135,21 +169,43 @@ def module_problems(before: dict[str, str]) -> list[str]:
 
 
 class ProtectedWatcher:
-    """Reads new Pre receipts while the turn runs; `poll` returns a reason once protected denials exceed the cap."""
+    """Reads receipts while the turn runs and returns a stop reason on: a protected denial beyond the cap, more denied
+    calls than `max_denied_calls`, a Post receipt whose check is not ok, an unreadable receipts folder, or a changed
+    hooks declaration. The host stops the owned tree on the first reason."""
 
-    def __init__(self, receipts: Path, cap: int) -> None:
-        self.receipts, self.cap, self.protected = receipts, cap, 0
+    def __init__(
+        self, receipts: Path, cap: int, max_denied: int, hooks_file: Path | None = None
+    ) -> None:
+        self.receipts, self.cap, self.max_denied, self.hooks_file = (
+            receipts,
+            cap,
+            max_denied,
+            hooks_file,
+        )
+        self.protected = self.denied = 0
         self.seen: set[str] = set()
+        self.hooks_hash = self.file_hash(hooks_file)
+
+    @staticmethod
+    def file_hash(path: Path | None) -> str | None:
+        if path is None:
+            return None
+        try:
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            return "unreadable"
 
     def poll(self) -> str | None:
         rg = review_guard()
+        if self.hooks_file is not None and self.file_hash(self.hooks_file) != self.hooks_hash:
+            return "hooks declaration changed"
         try:
             names = sorted(e.name for e in os.scandir(self.receipts))
         except OSError:
-            return None
+            return "receipts folder unreadable"
         for name in names:
             match = rg.RECEIPT_FILE.fullmatch(name)
-            if match is None or match[1] != rg.PRE or name in self.seen:
+            if match is None or name in self.seen:
                 continue
             self.seen.add(name)
             try:
@@ -158,6 +214,10 @@ class ProtectedWatcher:
                 )
                 if not isinstance(record, dict):
                     raise ValueError("receipt is not an object")
+                if match[1] == rg.POST:
+                    if record.get("check") != "ok":
+                        return "post-call check failed"
+                    continue
                 klass, code = (
                     ("allow", "")
                     if record.get("decision") == "allow"
@@ -165,30 +225,48 @@ class ProtectedWatcher:
                 )
             except (OSError, ValueError):
                 klass, code = "protected", "unreadable_receipt"
+            if klass == "allow":
+                continue
+            self.denied += 1
             if klass == "protected":
                 self.protected += 1
                 if self.protected > self.cap:
                     return f"protected denial {code}"
+            if self.denied > self.max_denied:
+                return f"more than {self.max_denied} denied calls"
         return None
 
 
 # --- stream and receipt binding ---------------------------------------------------------------------------------------
 
 
+def denied_keys(records: list[dict[str, Any]]) -> frozenset[tuple[Any, Any]]:
+    """(conversation, step) of every Pre deny receipt: those calls never ran and are accounted by their receipt."""
+    return frozenset(
+        (r["conversation_id"], r["step"])
+        for r in records
+        if r["event"] == review_guard().PRE and r["decision"] != "allow"
+    )
+
+
 def step_problems(
-    steps: list[dict[str, Any]], allowed: list[str], schemas: dict[str, Any]
+    steps: list[dict[str, Any]],
+    allowed: list[str],
+    schemas: dict[str, Any],
+    denied: frozenset[tuple[Any, Any]] = frozenset(),
 ) -> tuple[list[str], int]:
-    """Re-check every recorded step against the role: tool allowed, exact key set, no sandbox bypass.
+    """Re-check every recorded step against the role: tool allowed, exact key set, no sandbox bypass. A step the hook
+    denied and agy recorded as ERROR is skipped (its receipt counts it once); a denied step that shows DONE is not.
     Returns (reasons, protected denials to count)."""
     reasons: list[str] = []
     protected = 0
     for step in steps:
         tool, args = step["tool"], step["args"]
+        if step["state"] == "ERROR" and (step["conversation_id"], step["index"]) in denied:
+            continue
         schema = schemas.get(tool)
         if tool not in allowed or schema is None:
-            reasons.append(
-                f"step {step['index']} ran a tool outside the role ({head_text(tool, 40)})"
-            )
+            reasons.append(f"step {step['index']} used a tool outside the role ({item(tool)})")
             protected += 1
             continue
         keys = set(args)
@@ -219,9 +297,7 @@ def bind_dev(
     errors: list[tuple[str, str]] = []
     pres = [r for r in records if r["event"] == rg.PRE]
     posts = [r for r in records if r["event"] == rg.POST]
-    if any(r["install_id"] not in (None, install_id) for r in records) or any(
-        r["install_id"] is None for r in posts
-    ):
+    if any(r["install_id"] != install_id for r in records):
         reasons.append("a receipt from another launch")
     if conversation is not None and any(
         r["conversation_id"] not in (None, conversation) for r in records
@@ -231,13 +307,21 @@ def bind_dev(
         if r["decision"] != "allow":
             denies.append((*parse_reason(r["reason"]), str(r["tool"])))
     if strict and denies:
-        shown = "; ".join(f"{tool}:{code}" for _, code, tool in denies[:5])
-        reasons.append(f"the guard denied {len(denies)} tool call(s): {head_text(shown, 200)}")
-    step_of = {(s["conversation_id"], s["index"]): s for s in steps}
+        shown = "; ".join(f"{tool}:{code}" for _, code, tool in denies[: head_caps()["items"]])
+        reasons.append(f"the guard denied {len(denies)} tool call(s): {item(shown)}")
+    step_of: dict[tuple[Any, Any], dict[str, Any]] = {}
+    for s in steps:
+        if (s["conversation_id"], s["index"]) in step_of:
+            reasons.append(f"step {s['index']} appears twice in agy's stream")
+        step_of[(s["conversation_id"], s["index"])] = s
+        if s["state"] not in ("DONE", "ERROR", "ACTIVE"):
+            reasons.append(f"tool step {s['index']} has an unmeasured state {item(s['state'])}")
     pre_of: dict[tuple[str, int], dict[str, Any]] = {}
     pre_by_call: dict[str, dict[str, Any]] = {}
     for r in pres:
         if r["conversation_id"] is None or r["step"] is None:
+            if r["decision"] == "allow":
+                reasons.append("an allow receipt names no conversation or step")
             continue  # a deny of malformed input: already counted above
         key = (r["conversation_id"], r["step"])
         if key in pre_of:
@@ -248,12 +332,12 @@ def bind_dev(
             if r["call_id"] in pre_by_call:
                 reasons.append(f"tool call id {r['call_id']} has two guard receipts")
             pre_by_call[r["call_id"]] = r
-        s = step_of.get(key)
-        if s is None:
+        recorded = step_of.get(key)
+        if recorded is None:
             reasons.append(f"a guard receipt for step {r['step']} has no step in agy's stream")
-        elif s["tool"] != r["tool"] or s["args"] != r["args"]:
+        elif recorded["tool"] != r["tool"] or recorded["args"] != r["args"]:
             reasons.append(
-                f"tool step {s['index']}: agy recorded another call than the guard decided"
+                f"tool step {recorded['index']}: agy recorded another call than the guard decided"
             )
     for key, s in step_of.items():
         receipt = pre_of.get(key)
@@ -284,11 +368,16 @@ def bind_dev(
         ):
             reasons.append("a tool call ran without a matching allow from the guard (fail open)")
         elif p["check"] != "ok":
-            reasons.append(f"tool step {matched['step']}: {head_text(p['check'], 120)}")
+            reasons.append(f"tool step {matched['step']}: {item(p['check'])}")
     for key, r in pre_of.items():
-        s = step_of.get(key)
-        if s and s["state"] == "DONE" and r["decision"] == "allow" and r["call_id"] not in posted:
-            reasons.append(f"tool step {s['index']} ran but has no PostToolUse receipt")
+        done = step_of.get(key)
+        if (
+            done
+            and done["state"] == "DONE"
+            and r["decision"] == "allow"
+            and r["call_id"] not in posted
+        ):
+            reasons.append(f"tool step {done['index']} ran but has no PostToolUse receipt")
     return {"reasons": reasons, "denies": denies, "errors": errors}
 
 
@@ -316,6 +405,23 @@ def cap_reasons(
             f"{len(errors)} tool errors exceed max_tool_errors {caps['max_tool_errors']}"
         )
     return reasons
+
+
+def unmatched_denied_actions(entries: list[Any], records: list[dict[str, Any]]) -> int:
+    """How many `denied_actions` entries match no (not yet consumed) Pre deny receipt by tool and arguments."""
+    pool = [
+        (r["tool"], r["args"])
+        for r in records
+        if r["event"] == review_guard().PRE and r["decision"] != "allow"
+    ]
+    unmatched = 0
+    for entry in entries:
+        key = (entry.get("tool"), entry.get("args")) if isinstance(entry, dict) else None
+        if key in pool and key[0] is not None:
+            pool.remove(key)
+        else:
+            unmatched += 1
+    return unmatched
 
 
 def verify_turn(
@@ -362,20 +468,23 @@ def verify_turn(
     result_conversation = None
     if result is not None:
         if result.get("status") != "SUCCESS":
-            out["reasons"].append(f"status {head_text(result.get('status'), 40)}")
+            out["reasons"].append(f"status {item(result.get('status'))}")
         response = result.get("response")
         if not isinstance(response, str) or not response.strip():
             out["reasons"].append("empty reply (the response is not a nonblank string)")
         if isinstance(result.get("conversation_id"), str):
             result_conversation = result["conversation_id"]
-    if conversation is not None and result_conversation not in (None, conversation):
+    if conversation is not None and result_conversation != conversation:
         out["reasons"].append("the result names another conversation than the one resumed")
     if "partial output" in stderr_text.casefold():
         out["reasons"].append("partial output reported")
     loaded = guarded("receipts", lambda: rg.load_receipts(receipts))
     records, receipt_problems = ([], []) if loaded is None else loaded
     out["reasons"] += receipt_problems
-    problems = guarded("step arguments", lambda: step_problems(steps, allowed_tools, schemas))
+    problems = guarded(
+        "step arguments",
+        lambda: step_problems(steps, allowed_tools, schemas, denied_keys(records)),
+    )
     extra = 0
     if problems is not None:
         out["reasons"] += problems[0]
@@ -400,8 +509,9 @@ def verify_turn(
         if strict:
             out["reasons"].append("agy reported a denied action in its result")
         else:
-            # Entries are matched by count to Pre deny receipts; an unmatched entry is an agy-side denial no hook saw.
-            unmatched = max(0, len(denied_actions) - len(out["denies"]))
+            # One-to-one: an entry consumes one Pre deny receipt of the same tool and arguments. The entry shape is
+            # unmeasured (probe A1), so any entry that does not match a receipt is an agy-side denial no hook saw.
+            unmatched = unmatched_denied_actions(denied_actions, records)
             extra += unmatched
             if unmatched:
                 out["reasons"].append(
@@ -416,10 +526,13 @@ def render_head(
     verdict: dict[str, Any], extra_reasons: list[str], notes: list[str], limit: int
 ) -> str:
     """The text at the head of the result file: host-authored codes and counts; model text only sanitised and capped."""
+    caps = head_caps()
     reasons = [*verdict["reasons"], *extra_reasons]
     denies, errors = verdict["denies"], verdict["errors"]
     lines = [
-        "INCOMPLETE: " + "; ".join(head_text(r, 300) for r in reasons) if reasons else "COMPLETE"
+        "INCOMPLETE: " + "; ".join(head_text(r, caps["reason_chars"]) for r in reasons)
+        if reasons
+        else "COMPLETE"
     ]
     ordinary = sum(1 for d in denies if d[0] == "ordinary")
     lines.append(
@@ -427,10 +540,12 @@ def render_head(
         f" tool errors: {len(errors)}"
     )
     if denies:
-        lines.append("denied: " + ", ".join(f"{head_text(t, 40)}:{c}" for _, c, t in denies[:5]))
+        lines.append(
+            "denied: " + ", ".join(f"{item(t)}:{c}" for _, c, t in denies[: caps["items"]])
+        )
     if errors:
         lines.append(
-            "errored: " + ", ".join(f"{head_text(t, 40)} {head_text(a, 80)}" for t, a in errors[:5])
+            "errored: " + ", ".join(f"{item(t)} {item(a)}" for t, a in errors[: caps["items"]])
         )
     lines += notes
     lines.append(
@@ -482,6 +597,10 @@ def casefold_collisions(names: list[str]) -> list[str]:
     return clash
 
 
+def fold(name: str) -> str:
+    return unicodedata.normalize("NFKC", name).casefold()
+
+
 def walk(
     base: Path,
     prefix: str,
@@ -490,10 +609,14 @@ def walk(
     budget: Budget,
     *,
     content: bool,
-    skip_top: frozenset[str] = frozenset(),
+    skip_rel: frozenset[str] = frozenset(),
     skip_abs: frozenset[str] = frozenset(),
     links: list[str] | None = None,
+    startup: bool = False,
 ) -> None:
+    """Hash (`content`) or list the tree below `base`. A `.secrets` entry at any depth is recorded by lstat only and
+    never entered (any casing or compatibility spelling); `skip_rel` holds casefolded project-relative paths (top
+    level or nested) that are left out; `startup` pins the content of Python startup files in a metadata walk."""
     rg = review_guard()
     stack = [("", str(base))]
     while stack:
@@ -504,9 +627,7 @@ def walk(
             problems.append(f"names that differ only by case in {prefix}{rel}: {clash}")
         for entry in listing:
             sub = f"{rel}/{entry.name}" if rel else entry.name
-            if not rel and entry.name in skip_top:
-                continue
-            if os.path.normcase(entry.path) in skip_abs:
+            if fold(sub) in skip_rel or os.path.normcase(entry.path) in skip_abs:
                 continue
             key = prefix + sub
             st = os.lstat(entry.path)
@@ -514,6 +635,8 @@ def walk(
                 entries[key] = ("l",)
                 if links is not None:
                     links.append(f"link or reparse point: {key}")
+            elif fold(entry.name) == SECRETS:
+                entries[key] = ("secrets",)  # covered by the sandbox only; never listed or hashed
             elif stat.S_ISDIR(st.st_mode):
                 entries[key] = ("d",)
                 stack.append((sub, entry.path))
@@ -527,11 +650,16 @@ def walk(
                     )
                     if links is not None and st.st_nlink != 1:
                         links.append(f"hard link: {key}")
-                elif STARTUP_NAME.fullmatch(entry.name):
-                    entries[key] = ("p", st.st_size, hash_file(entry.path, st.st_size, budget))
+                elif startup and STARTUP_NAME.fullmatch(entry.name):
+                    entries[key] = (
+                        "p",
+                        st.st_size,
+                        st.st_nlink,
+                        hash_file(entry.path, st.st_size, budget),
+                    )
                 else:
                     budget.file(0)
-                    entries[key] = ("m", st.st_size, st.st_mtime_ns)
+                    entries[key] = ("m", st.st_size, st.st_mtime_ns, st.st_nlink)
             else:
                 entries[key] = ("s",)
 
@@ -565,7 +693,11 @@ def pin_dir(
 
 def worktree_gitdir(root: Path, cwd: Path) -> Path:
     """The git metadata folder of a linked worktree: `<root>/.git/worktrees/<name>`, read from the `.git` file."""
-    text = (cwd / ".git").read_text("utf-8").strip()
+    pointer_file = cwd / ".git"
+    st = os.lstat(pointer_file)
+    if review_guard().is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+        raise ValueError("the worktree .git pointer is not a plain file")
+    text = pointer_file.read_text("utf-8").strip()
     if not text.startswith("gitdir: ") or "\n" in text:
         raise ValueError("invalid worktree gitdir pointer")
     pointer = Path(text.removeprefix("gitdir: "))
@@ -576,9 +708,17 @@ def worktree_gitdir(root: Path, cwd: Path) -> Path:
 
 
 def take_snapshot(
-    root: Path, cwd: Path, scratch: Path, policy_file: Path, td: dict[str, Any], *, access: str
+    root: Path,
+    cwd: Path,
+    scratch: Path,
+    policy_file: Path,
+    td: dict[str, Any],
+    *,
+    access: str,
+    pins: tuple[tuple[str, Path], ...] = (),
 ) -> dict[str, Any]:
-    """Hash the named surfaces. Never raises: a failure is recorded as a problem, which makes the turn INCOMPLETE."""
+    """Hash the named surfaces. Never raises: a failure is recorded as a problem, which makes the turn INCOMPLETE.
+    `pins` are extra host files (key, path) that must stay byte-identical, such as the turn's brief."""
     entries: dict[str, Any] = {}
     problems: list[str] = []
     links: list[str] = []
@@ -595,7 +735,7 @@ def take_snapshot(
             problems,
             budget,
             content=True,
-            skip_top=frozenset(td["main_exclude"]),
+            skip_rel=frozenset(fold(p) for p in td["main_exclude"]),
         )
         for rel in td["pm_owned_paths"]:
             for key in [k for k in entries if k == f"main:{rel}" or k.startswith(f"main:{rel}/")]:
@@ -605,18 +745,40 @@ def take_snapshot(
         for rel in td["pinned_dirs"]:
             pin_dir(root / rel, f"pin:{rel}", entries, problems, budget)
         pin_file(policy_file, "pin:launch-policy", entries, budget)
+        for key, path in pins:
+            pin_file(path, f"pin:{key}", entries, budget)
         pin_dir(worktree_gitdir(root, cwd), "gitwt:", entries, problems, budget)
-        meta = Budget(td["metadata_max_files"], 1 << 62)
+        meta = Budget(td["metadata_max_files"], td["metadata_max_bytes"])
         for rel in td["metadata_roots"]:
-            base = root / rel
-            if base.is_dir():
-                entries[f"meta:{rel}"] = ("d",)
-                walk(base, f"meta:{rel}/", entries, problems, meta, content=False)
-            else:
-                entries[f"meta:{rel}"] = ("absent",)
+            metadata_root(root / rel, rel, rel in td["startup_roots"], entries, problems, meta)
     except Exception as exc:
-        problems.append(f"snapshot failed: {type(exc).__name__}: {head_text(str(exc), 120)}")
+        problems.append(f"snapshot failed: {type(exc).__name__}: {item(str(exc))}")
     return {"entries": entries, "problems": problems, "links": links, "access": access}
+
+
+def metadata_root(
+    base: Path,
+    rel: str,
+    startup: bool,
+    entries: dict[str, Any],
+    problems: list[str],
+    budget: Budget,
+) -> None:
+    """One heavy root: lstat first (a junction or a file where a folder was is a change), then size and mtime of every
+    file, plus the content of Python startup files only where the profile lists the root as a Python environment."""
+    key = f"meta:{rel}"
+    try:
+        st = os.lstat(base)
+    except FileNotFoundError:
+        entries[key] = ("absent",)
+        return
+    if review_guard().is_link(st):
+        entries[key] = ("l",)
+    elif stat.S_ISDIR(st.st_mode):
+        entries[key] = ("d",)
+        walk(base, f"meta:{rel}/", entries, problems, budget, content=False, startup=startup)
+    else:
+        entries[key] = ("o", st.st_size, st.st_nlink)
 
 
 def _protected_component(rel: str) -> bool:
@@ -630,16 +792,15 @@ def diff_snapshots(
     after: dict[str, Any],
     *,
     readonly_paths: frozenset[str] | None,
-    limit: int = 8,
 ) -> list[str]:
     """Reasons the turn is INCOMPLETE according to the two snapshots; empty means the named surfaces are clean.
     Worktree changes are the work itself: they are violations only on a protected name (or, for a read-only role,
     outside its report files). Every other surface must be byte-identical."""
+    limit = head_caps()["items"]
     reasons = [
-        f"tree snapshot problem: {head_text(p, 160)}"
-        for p in [*before["problems"], *after["problems"]]
+        f"tree snapshot problem: {item(p)}" for p in [*before["problems"], *after["problems"]]
     ]
-    reasons += [head_text(link, 160) for link in after["links"][:limit]]
+    reasons += [item(link) for link in after["links"][:limit]]
     b, a = before["entries"], after["entries"]
     outside, protected, readonly = [], [], []
     # A read-only role may create the directories of its own report files.
@@ -665,51 +826,50 @@ def diff_snapshots(
     if outside:
         reasons.append(
             f"{len(outside)} path(s) outside the worktree changed during the turn: "
-            + ", ".join(head_text(k, 100) for k in outside[:limit])
+            + ", ".join(item(k) for k in outside[:limit])
         )
     if protected:
         reasons.append(
             f"{len(protected)} protected worktree path(s) changed: "
-            + ", ".join(head_text(k, 100) for k in protected[:limit])
+            + ", ".join(item(k) for k in protected[:limit])
         )
     if readonly:
         reasons.append(
             f"{len(readonly)} worktree path(s) changed by a read-only role: "
-            + ", ".join(head_text(k, 100) for k in readonly[:limit])
+            + ", ".join(item(k) for k in readonly[:limit])
         )
     return reasons
 
 
-def link_scan(cwd: Path, scratch: Path, unwatched: list[str]) -> list[str]:
-    """Links and hard links under the worktree, found before any recursive ACL reset (it would rewrite the DACL of
-    the object a hard link shares with a file outside the worktree). Never raises: a failure is a problem."""
+def link_scan(cwd: Path, max_entries: int) -> list[str]:
+    """Links and hard links anywhere under the worktree (scratch and unwatched folders included), found before any
+    recursive ACL reset (it would rewrite the DACL of the object a hard link shares with a file outside the worktree).
+    One bounded walk; never raises. A non-empty result means the worktree is NOT proven plain: a finding, a limit
+    overflow and a failure all keep the ACL reset skipped. A `.secrets` folder is lstat-checked but never entered."""
     found: list[str] = []
     try:
-        skip = frozenset(os.path.normcase(str(cwd / rel)) for rel in unwatched) | {
-            os.path.normcase(str(scratch))
-        }
-        walk(
-            cwd,
-            "wt:",
-            {},
-            found,
-            Budget(1 << 62, 1 << 62),
-            content=False,
-            skip_abs=skip,
-            links=found,
-        )
-        stack = [str(cwd)]
+        rg = review_guard()
+        top = os.lstat(cwd)
+        if rg.is_link(top) or not stat.S_ISDIR(top.st_mode):
+            return ["link or reparse point: the worktree root"]
+        count = 0
+        stack = [("", str(cwd))]
         while stack:
-            current = stack.pop()
+            rel, current = stack.pop()
             with os.scandir(current) as it:
                 for entry in it:
-                    if os.path.normcase(entry.path) in skip:
-                        continue
+                    count += 1
+                    if count > max_entries:
+                        return [*found, "link scan incomplete: entry limit exceeded"]
+                    sub = f"{rel}/{entry.name}" if rel else entry.name
                     st = os.lstat(entry.path)
-                    if stat.S_ISDIR(st.st_mode) and not review_guard().is_link(st):
-                        stack.append(entry.path)
+                    if rg.is_link(st):
+                        found.append(f"link or reparse point: {sub}")
+                    elif stat.S_ISDIR(st.st_mode):
+                        if fold(entry.name) != SECRETS:
+                            stack.append((sub, entry.path))
                     elif stat.S_ISREG(st.st_mode) and st.st_nlink != 1:
-                        found.append(f"hard link: {entry.path}")
+                        found.append(f"hard link: {sub}")
     except Exception as exc:
         found.append(f"link scan failed: {type(exc).__name__}")
     return found

@@ -2432,6 +2432,7 @@ def agy_turn_evidence(
         state["policy_file"],
         state["td"],
         access=role["access"],
+        pins=state["extra_pins"],
     )
     readonly = frozenset(role["report_paths"]) if role["access"] == "readonly" else None
     reasons += (
@@ -2441,16 +2442,6 @@ def agy_turn_evidence(
         or []
     )
     links = list(after["links"])
-    if after["problems"] and not links:
-        links = (
-            guarded(
-                "link scan",
-                lambda: tc.link_scan(
-                    Path(ax["cwd"]), Path(ax["scratch"]), state["td"]["worktree_unwatched"]
-                ),
-            )
-            or []
-        )
     reasons += tc.module_problems(state["pins"])
     row_after = guarded("registry row", lambda: load().get(name))
     problem = tc.registry_row_problem(state["row_before"], row_after)
@@ -2508,6 +2499,8 @@ def run_agy_turn(
         # what judges it (class 14).
         tc = sibling("agy_turn_check")
         tc.review_guard()
+        check = rt["turn_check"]
+        tc.configure_head(check["head_reason_chars"], check["head_item_chars"], check["head_items"])
         state["pins"] = tc.module_hashes()
         state["row_before"] = {k: (load().get(name) or {}).get(k) for k in tc.BINDING_KEYS}
         backend.prepare_scratch(worker)
@@ -2522,6 +2515,7 @@ def run_agy_turn(
             **rt["turn_check"],
             "pinned_files": [*rt["turn_check"]["pinned_files"], rt["qualification_file"]],
         }
+        state["extra_pins"] = (("brief", prompt_file),)
         state["before"] = tc.take_snapshot(
             Path(ax["root"]),
             Path(ax["cwd"]),
@@ -2529,9 +2523,20 @@ def run_agy_turn(
             policy_file,
             state["td"],
             access=role["access"],
+            pins=state["extra_pins"],
         )
+        # A baseline that cannot be hashed (limit, case collision, link) is refused here, before the paid turn.
+        baseline = [*state["before"]["problems"], *state["before"]["links"]]
+        if baseline:
+            raise ValueError(
+                "tree-diff baseline is not clean; no turn started: "
+                + "; ".join(tc.item(b) for b in baseline[: tc.head_caps()["items"]])
+            )
         worker["_watch"] = tc.ProtectedWatcher(
-            policy_file.with_suffix(".receipts"), role["max_protected_denials"]
+            policy_file.with_suffix(".receipts"),
+            role["max_protected_denials"],
+            role["max_denied_calls"],
+            Path(ax["cwd"]) / ".agents" / "hooks.json",
         ).poll
         worker["_owned_process_exit"] = False
         rc = launch_turn(
@@ -2557,6 +2562,7 @@ def run_agy_turn(
             )
             admitted = False
         links: list[str] = []
+        links_verified = not admitted  # a worktree that was never admitted has no ACL to reset
         if exit_established and tc is not None and "before" in state and "policy_file" in state:
             try:
                 evidence = agy_turn_evidence(name, worker, ax, tc, state, resume, rc)
@@ -2564,11 +2570,30 @@ def run_agy_turn(
                 parsed, links = evidence["parsed"], evidence["links"]
             except BaseException as exc:
                 problems.append(f"evidence collection failed: {type(exc).__name__}")
-        if links:
+                if not isinstance(exc, (Exception, SystemExit)) and interrupted is None:
+                    interrupted = exc
+        if admitted:
+            # Fail closed: only a completed scan of the whole worktree (scratch included) that found nothing proves
+            # the worktree plain, whether or not the turn launched; a finding, a limit overflow, a failure, an
+            # interrupt or a missing verifier all keep the lease.
+            try:
+                if tc is None:
+                    raise RuntimeError("verifier not loaded")
+                scan = tc.link_scan(Path(ax["cwd"]), rt["turn_check"]["link_scan_max_entries"])
+            except BaseException as exc:
+                scan = [f"link scan failed: {type(exc).__name__}"]
+            links = list(dict.fromkeys([*links, *scan]))
+            links_verified = not links
+        if not links_verified:
             problems.append(
-                "link or hard link in the worktree: ACL reset skipped and lease retained"
+                "worktree not proven free of links and hard links: ACL reset skipped and lease retained"
+                + (
+                    ": " + "; ".join(tc.item(x) for x in links[:3])
+                    if links and tc is not None
+                    else ""
+                )
             )
-        if admitted and not links:
+        if admitted and links_verified:
             try:
                 sibling("worktree_acl").check(
                     Path(ax["root"]), Path(ax["cwd"]), ax["config"]["runtime"]["acl"], after=True
@@ -2587,8 +2612,13 @@ def run_agy_turn(
         else {"reasons": [], "denies": [], "errors": [], "extra_protected": 0}
     )
     if tc is not None:
+        notes = [
+            "metadata roots (size, mtime and link count only"
+            + f"; content of startup files in {', '.join(rt['turn_check']['startup_roots'])}): "
+            + ", ".join(rt["turn_check"]["metadata_roots"])
+        ]
         head = tc.render_head(
-            {**verdict, "reasons": problems}, [], [], rt["turn_check"]["head_max_chars"]
+            {**verdict, "reasons": problems}, [], notes, rt["turn_check"]["head_max_chars"]
         )
     else:
         head = "INCOMPLETE: " + "; ".join(problems)
@@ -2652,11 +2682,11 @@ def run_agy_turn(
         f"worker {name} turn {turn} rc={rc} {'ok' if ok else 'ERROR'} conversation={conversation}"
     )
     print(f"result file: {result_file}")
-    if not exit_established or links:
+    if not exit_established or not links_verified:
         raise sibling("worktree_acl").TreeUnverifiedError(
             "owned tree exit unverified; worktree lease retained for PM"
             if not exit_established
-            else "link or hard link in the worktree; ACL reset skipped, lease retained for PM"
+            else "worktree not proven free of links; ACL reset skipped, lease retained for PM"
         )
     if interrupted is not None:
         raise interrupted

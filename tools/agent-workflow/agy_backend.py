@@ -62,13 +62,24 @@ ROLE_KEYS = {
 BUILD_KEYS = {"sha256", "os_version", "matcher", "status", "sandbox"}
 BUILD_STATUS = {"unprobed", "probe", "probed"}
 DENY_MODES = {"counted", "strict"}
-TURN_CHECK_INTS = ("max_files", "max_bytes", "metadata_max_files", "head_max_chars")
+TURN_CHECK_INTS = (
+    "max_files",
+    "max_bytes",
+    "metadata_max_files",
+    "metadata_max_bytes",
+    "link_scan_max_entries",
+    "head_max_chars",
+    "head_reason_chars",
+    "head_item_chars",
+    "head_items",
+)
 TURN_CHECK_LISTS = (
     "main_exclude",
     "pm_owned_paths",
     "pinned_files",
     "pinned_dirs",
     "metadata_roots",
+    "startup_roots",
     "worktree_unwatched",
 )
 HOOK_KEYS = {
@@ -266,11 +277,15 @@ def validate_turn_check(value: object) -> dict[str, Any]:
     for field in TURN_CHECK_LISTS:
         if not isinstance(check[field], list):
             raise ValueError(f"turn_check.{field}: list required")
-        check[field] = [rel_path(p, "turn_check." + field) for p in check[field]]
+        # `worktree_unwatched` names folders inside the worktree: a protected name may never be unwatched there.
+        convert = relative if field == "worktree_unwatched" else rel_path
+        check[field] = [convert(p, "turn_check." + field) for p in check[field]]
         if len(set(check[field])) != len(check[field]):
             raise ValueError(f"turn_check.{field}: duplicate entries")
     if not check["metadata_roots"] or not check["pinned_dirs"]:
         raise ValueError("turn_check: metadata_roots and pinned_dirs may not be empty")
+    if not set(check["startup_roots"]) <= set(check["metadata_roots"]):
+        raise ValueError("turn_check.startup_roots: every entry must also be a metadata root")
     return check
 
 
@@ -343,10 +358,12 @@ def validate_runtime(value: object) -> dict[str, Any]:
             raise ValueError("unrecognized argument type")
         selected = "command_key" if name == "run_command" else "path_key"
         unused = "path_key" if name == "run_command" else "command_key"
+        # The command line is free text; a file path must carry the path rule so the hook resolves it.
+        wanted = "text" if name == "run_command" else "path"
         if (
             schema[unused] is not None
             or plain(schema[selected], selected) not in required
-            or schema["types"][schema[selected]] != "text"
+            or schema["types"][schema[selected]] != wanted
         ):
             raise ValueError("tool must bind a required typed command/path argument")
         if name == "run_command" and schema[selected] != "CommandLine":
@@ -797,10 +814,13 @@ def clean_scratch(worker: Mapping[str, Any]) -> None:
     marker = scratch / ".agy-owner"
     if marker.read_text("utf8") != worker["session_id"] or marker.stat().st_nlink != 1:
         raise ValueError("scratch owner differs; cleanup refused")
-    # Refuse all links before deleting anything; never recurse through a junction.
+    # Refuse all links and hard links before deleting anything; never recurse through a junction.
     for directory, folders, files in os.walk(scratch, followlinks=False):
         for name in (*folders, *files):
             module("worktree_acl").no_links(Path(directory) / name)
+        for name in files:
+            if os.lstat(Path(directory) / name).st_nlink != 1:
+                raise ValueError("scratch holds a hard-linked file; cleanup refused")
     import shutil
 
     shutil.rmtree(scratch)

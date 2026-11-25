@@ -89,21 +89,21 @@ def agy_world(tmp_path, monkeypatch):
             "command_key": None,
             "required": ["AbsolutePath"],
             "optional": [],
-            "types": {"AbsolutePath": "text"},
+            "types": {"AbsolutePath": "path"},
         },
         "write_file": {
             "path_key": "TargetFile",
             "command_key": None,
             "required": ["TargetFile", "CodeContent"],
             "optional": [],
-            "types": {"TargetFile": "text", "CodeContent": "text"},
+            "types": {"TargetFile": "path", "CodeContent": "text"},
         },
         "edit_file": {
             "path_key": "TargetFile",
             "command_key": None,
             "required": ["TargetFile", "TargetContent", "ReplacementContent"],
             "optional": [],
-            "types": {"TargetFile": "text", "TargetContent": "text", "ReplacementContent": "text"},
+            "types": {"TargetFile": "path", "TargetContent": "text", "ReplacementContent": "text"},
         },
     }
     for role in cfg["roles"].values():

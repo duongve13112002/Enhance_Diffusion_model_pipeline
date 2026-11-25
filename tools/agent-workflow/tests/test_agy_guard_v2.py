@@ -130,12 +130,54 @@ def test_untyped_guard_exception_counts_as_protected_denial():
         Denial("Bad Code!", "m"),
         Denial("", "m"),
     ):
-        assert tc.classify(exc) == ("protected", "untyped")
+        assert tc.classify(exc) == ("guard_error", "untyped")  # counted protected by the host
     assert tc.classify(Denial("dir_target", "m")) == ("ordinary", "dir_target")
     assert tc.classify(Denial("write_outside_grants", "m")) == ("protected", "write_outside_grants")
-    assert tc.parse_reason("ordinary:made_up") == ("protected", "made_up")
+    assert tc.parse_reason("policy:made_up") == ("protected", "made_up")
     assert tc.parse_reason(None) == ("protected", "unparsed")
-    assert tc.parse_reason("ordinary:dir_target") == ("ordinary", "dir_target")
+    assert tc.parse_reason("policy:dir_target") == ("ordinary", "dir_target")
+
+
+def test_receipt_category_prefix_round_trips_and_only_policy_is_ordinary():
+    assert tc.reason_text("ordinary", "dir_target") == "policy:dir_target"
+    assert tc.reason_text("protected", "protected_name") == "protected:protected_name"
+    assert tc.reason_text("guard_error", "untyped") == "guard_error:untyped"
+    for klass, code in (
+        ("ordinary", "dir_target"),
+        ("protected", "protected_name"),
+        ("guard_error", "untyped"),
+    ):
+        parsed = tc.parse_reason(tc.reason_text(klass, code))
+        assert (parsed[0] == "ordinary") == (klass == "ordinary")
+    # A forged or reserved category, or an allowlisted code under another category, never reads as ordinary.
+    for reason in (
+        "ordinary:dir_target", "protected:dir_target", "delivery:dir_target", "guard_error:dir_target",
+        "allow:dir_target", "policy:Dir_target", "policy:", " policy:dir_target", "policy:dir_target\n",
+    ):  # fmt: skip
+        assert tc.parse_reason(reason)[0] == "protected", reason
+
+
+def test_head_caps_come_only_from_the_profile_and_refuse_bad_values():
+    saved = dict(tc.HEAD)
+    try:
+        tc.HEAD.clear()
+        with pytest.raises(ValueError, match="not configured"):
+            tc.head_caps()
+        for bad in (0, -1, True, 1.5, "3", None):
+            with pytest.raises(ValueError, match="positive integer"):
+                tc.configure_head(bad, 100, 8)
+            with pytest.raises(ValueError, match="positive integer"):
+                tc.configure_head(300, 100, bad)
+        tc.configure_head(7, 5, 2)
+        assert tc.head_caps() == {"reason_chars": 7, "item_chars": 5, "items": 2}
+        assert (
+            len(tc.item("x" * 50)) == 5
+        )  # the item cap is the profile value, not a source literal
+        tc.configure_head(7, 40, 2)
+        assert len(tc.item("x" * 50)) == 40
+    finally:
+        tc.HEAD.clear()
+        tc.HEAD.update(saved)
 
 
 def test_ordinary_and_protected_denials_come_from_the_code_that_raises(agy_world):

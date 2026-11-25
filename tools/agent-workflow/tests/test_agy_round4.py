@@ -77,7 +77,7 @@ def config_entry(entrypoint, extras, workers):
             for name, schema in data["tool_schemas"].items():
                 if name != "run_command":
                     schema.update(
-                        path_key="TestPath", required=["TestPath"], types={"TestPath": "text"}
+                        path_key="TestPath", required=["TestPath"], types={"TestPath": "path"}
                     )
         principal = data["acl"]
         principal.update(
