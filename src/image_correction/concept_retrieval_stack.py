@@ -38,6 +38,7 @@ from image_correction.concept_pool_stack import (
     RestoredPromptScoring,
     assemble_pool,
     final_scores,
+    log_stage_failure,
     order_pool,
     restore_prompt,
     score_pool,
@@ -205,7 +206,8 @@ class ConceptRetrievalStack:
                 )
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as error:
+            log_stage_failure("restorer", "restorer_failed", error)
             raise StackFailureError("restorer_failed") from None
         restored = outcome.text if outcome.status == RESTORED else None
         return outcome.status, restored
@@ -221,7 +223,8 @@ class ConceptRetrievalStack:
             embedded = await self._embedder.embed_queries(texts)
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as error:
+            log_stage_failure("embedder", "embedder_failed", error)
             raise StackFailureError("embedder_failed") from None
         if len(embedded) != len(texts):
             raise StackFailureError("embedder_failed")
@@ -302,7 +305,8 @@ class ConceptRetrievalStack:
                 )
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as error:
+            log_stage_failure("reranker", "reranker_failed", error)
             raise StackFailureError("reranker_failed") from None
         _, _, final = final_scores(pool, pool_scores.result, pool_scores.restored_result)
         if any(not math.isfinite(value) for value in final.values()):

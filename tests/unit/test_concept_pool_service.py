@@ -426,6 +426,38 @@ async def test_pool_embedder_failure_is_closed(project_tmp: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("text", "setup", "stage", "failure"),
+    [
+        ("phở bò", "embedder", "embedder", "embedder_failed"),
+        ("pho bo", "restorer", "restorer", "restorer_failed"),
+    ],
+)
+async def test_pool_stage_failures_are_logged_with_the_class_only(
+    project_tmp: Path,
+    caplog: pytest.LogCaptureFixture,
+    text: str,
+    setup: str,
+    stage: str,
+    failure: str,
+) -> None:
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="image_correction.concept_pool_stack"):
+        async with harness(project_tmp) as env:
+            if setup == "embedder":
+                env.embedder.fail_queries = True
+            else:
+                env.restorer.fail = True
+            answer = await env.pool(text)
+    assert answer.failure == failure
+    lines = [
+        r.getMessage() for r in caplog.records if r.name == "image_correction.concept_pool_stack"
+    ]
+    assert len(lines) == 1 and f"stage={stage} failure={failure} exception=" in lines[0]
+    assert text not in caplog.text
+
+
+@pytest.mark.parametrize(
     ("text", "code"),
     [
         ("​‍", "text_unusable"),

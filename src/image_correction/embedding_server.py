@@ -13,6 +13,7 @@ import asyncio
 import base64
 import functools
 import json
+import logging
 import struct
 from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager, suppress
@@ -614,7 +615,17 @@ def create_managed_embedding_app(
                 if error.code == "managed_embedding_timeout"
                 else 400
             )
-            return _error_response(status, error.code, "Managed embedding request failed.")
+            # One WARNING per refusal: the status and fixed codes only (the access log has the
+            # status alone, and the body code was never logged).
+            logger.warning(
+                "embedding_request_refused status=%s code=%s cause=%s",
+                status,
+                error.code,
+                error.cause,
+            )
+            return _error_response(
+                status, error.code, "Managed embedding request failed.", cause=error.cause
+            )
         if result.prompt_tokens is None:
             return _error_response(
                 502,
@@ -1013,11 +1024,17 @@ async def _read_request_messages(receive: Receive, limit: int) -> list[Message]:
             return messages
 
 
-def _error_response(status: int, code: str, message: str) -> JSONResponse:
-    return JSONResponse(
-        status_code=status,
-        content={"error": {"message": message, "type": "invalid_request_error", "code": code}},
-    )
+logger = logging.getLogger(__name__)
+
+
+def _error_response(
+    status: int, code: str, message: str, *, cause: str | None = None
+) -> JSONResponse:
+    error: dict[str, str] = {"message": message, "type": "invalid_request_error", "code": code}
+    if cause is not None:
+        # Additive optional field: the backend refusal code (fixed grammar, never text).
+        error["cause"] = cause
+    return JSONResponse(status_code=status, content={"error": error})
 
 
 async def _send_error(send: Send, status: int, code: str, request_id: str) -> None:

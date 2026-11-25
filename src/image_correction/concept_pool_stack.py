@@ -19,10 +19,40 @@ out or miscounted reranker call is an error: no row ever falls back to another o
 from __future__ import annotations
 
 import asyncio
+import logging
+import re
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, get_args
+
+_LOGGER = logging.getLogger(__name__)
+# Protocol-bound: the grammar of a fixed error code a package exception may carry.
+_LOGGED_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+
+def log_stage_failure(stage: str, failure: str, error: BaseException) -> None:
+    """One WARNING for a stage failure the closed retrieval codes collapse (decision 738).
+
+    Only the stage, the closed failure code, the exception class and, for a package-owned
+    exception, its fixed ``code`` are logged; never message, prompt or payload text.
+    """
+
+    code = getattr(error, "code", None)
+    if not (
+        type(error).__module__.startswith("image_correction.")
+        and isinstance(code, str)
+        and _LOGGED_CODE.fullmatch(code)
+    ):
+        code = None
+    _LOGGER.warning(
+        "concept_stage_failed stage=%s failure=%s exception=%s code=%s",
+        stage,
+        failure,
+        type(error).__name__,
+        code,
+    )
+
 
 # Protocol-bound: the origin of a pool candidate; added groups in append order.
 PLAIN = "plain"
@@ -174,6 +204,7 @@ __all__ = [
     "RestorerTimeoutError",
     "assemble_pool",
     "final_scores",
+    "log_stage_failure",
     "order_pool",
     "restore_prompt",
     "score_pairs",

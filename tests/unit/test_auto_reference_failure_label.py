@@ -12,6 +12,7 @@ import itertools
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -28,9 +29,21 @@ from image_correction.correction_gate import (
     PreEditorStatus,
     _auto_reference_failure_detail,
     _blocked,
+    _client_failure_class,
+)
+from tests.unit.test_auto_reference_client import (
+    NOW,
+    REQUEST,
+    Service,
+    _built,
+    _client,
+    _raising,
 )
 from tests.unit.test_auto_reference_client import _client as knowledge_client
 from tests.unit.test_auto_reference_stage import PLANNER, _gate_stage, _gated, _references
+from tests.unit.test_concept_retrieval_client import client_for as concept_client_for
+from tests.unit.test_concept_retrieval_client import request as concept_request
+from tests.unit.test_concept_retrieval_client import run as concept_run
 from tests.unit.test_correction_gate import ScriptedAuditor, _gate_invocation
 
 CLOSED = {
@@ -170,6 +183,102 @@ def test_each_exception_type_maps_to_one_fixed_class(error: Exception, expected:
 
     assert detail == f"auto_reference_failure:stage_run:{expected}"
     assert "secret" not in detail.lower()
+
+
+def _coded(status: int, code: str) -> httpx.Response:
+    return httpx.Response(status, json={"error": {"code": code, "message": "x"}})
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "expected"),
+    [
+        (503, "embedding_timeout", "http_5xx"),
+        (503, "managed_embedding_ram_unavailable", "http_5xx"),
+        (502, "retrieval_timeout", "http_5xx"),
+        (504, "embedding_timeout", "http_5xx"),
+        (429, "embedding_overloaded", "http_4xx"),
+        (409, "idempotency_conflict", "http_4xx"),
+        (401, "key_rejected", "http_401"),
+        (403, "some_forbidden_cause", "http_403"),
+        (410, "whatever", "client_error"),
+    ],
+)
+def test_a_coded_answer_through_the_real_client_keeps_its_code_and_its_status_class(
+    status: int, code: str, expected: str
+) -> None:
+    service = Service(_built())
+    service.queue = [lambda _request: _coded(status, code)] * 10
+
+    with pytest.raises(AutoReferenceClientError) as raised:
+        _client(service, max_attempts=2).retrieve(REQUEST, now=NOW)
+
+    assert (
+        _auto_reference_failure_detail("stage_run", raised.value)
+        == f"auto_reference_failure:stage_run:{expected}"
+    )
+    # A 410 is the fixed bundle_expired code, not a status class.
+    assert raised.value.code == ("bundle_expired" if status == 410 else code)
+    assert raised.value.status == (None if status == 410 else status)
+
+
+def test_a_code_less_5xx_and_a_transport_failure_through_the_real_client() -> None:
+    service = Service(_built())
+    service.queue = [lambda _request: httpx.Response(503)] * 10
+    with pytest.raises(AutoReferenceClientError) as bare:
+        _client(service, max_attempts=2).retrieve(REQUEST, now=NOW)
+    assert (bare.value.code, bare.value.status) == ("knowledge_http_503", 503)
+
+    slow = Service(_built())
+    slow.queue = [
+        lambda _request: _coded(503, "embedding_timeout"),
+        _raising(lambda request: httpx.ReadTimeout("slow", request=request)),
+    ]
+    with pytest.raises(AutoReferenceClientError) as timed_out:
+        _client(slow, max_attempts=2).retrieve(REQUEST, now=NOW)
+    # The last attempt decides: a transport failure carries no stale status from the 503.
+    assert (timed_out.value.code, timed_out.value.status) == ("knowledge_timeout", None)
+    assert _auto_reference_failure_detail("stage_run", timed_out.value).endswith(":timeout")
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [(503, "http_5xx"), (504, "http_5xx"), (429, "http_4xx"), (403, "http_403")],
+)
+def test_the_concept_client_carries_the_status_of_a_coded_answer(
+    status: int, expected: str
+) -> None:
+    client = concept_client_for(lambda _request: _coded(status, "embedding_timeout"))
+    with pytest.raises(ConceptRetrievalClientError) as raised:
+        concept_run(client, concept_request())
+
+    assert (raised.value.code, raised.value.status) == ("embedding_timeout", status)
+    assert (
+        _auto_reference_failure_detail("concept_input", raised.value)
+        == f"auto_reference_failure:concept_input:{expected}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("code", "status", "expected"),
+    [
+        ("embedding_timeout", 503, "http_5xx"),
+        ("embedding_timeout", None, "client_error"),
+        ("knowledge_http_503", None, "http_5xx"),
+        ("knowledge_timeout", None, "timeout"),
+        ("knowledge_timeout", 200, "timeout"),
+        ("service_identity_forbidden", 503, "http_403"),
+    ],
+)
+def test_the_failure_class_prefers_the_carried_status_over_the_code_shape(
+    code: str, status: int | None, expected: str
+) -> None:
+    assert _client_failure_class(code, status) == expected
+
+
+def test_an_out_of_range_status_is_not_carried() -> None:
+    for bad in (0, 99, 600, True):
+        assert AutoReferenceClientError("embedding_timeout", status=bad).status is None  # type: ignore[arg-type]
+        assert ConceptRetrievalClientError("embedding_timeout", status=bad).status is None  # type: ignore[arg-type]
 
 
 def test_an_unknown_site_is_refused() -> None:

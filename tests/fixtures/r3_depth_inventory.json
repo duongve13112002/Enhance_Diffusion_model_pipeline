@@ -2300,6 +2300,17 @@
     "function": "create_image_embeddings",
     "parser": "loads_bounded",
     "ordinal": 1,
+    "call": "loads_bounded(raw_error, max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Non-200 service error body, read in-stream to at most 16 KiB and parsed at the request depth ceiling; only a fixed-grammar error code and cause survive, any parse failure leaves the status-only error.",
+    "byte_cap": "_MAX_ERROR_BODY_BYTES (16 KiB), enforced while streaming before the parse"
+  },
+  {
+    "file": "openai_embeddings.py",
+    "function": "create_image_embeddings",
+    "parser": "loads_bounded",
+    "ordinal": 2,
     "call": "loads_bounded(content, max_depth=MAX_REQUEST_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",

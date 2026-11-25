@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 import time
@@ -137,6 +138,7 @@ from image_correction.openai_embeddings import (
     AsyncOpenAIEmbeddingClient,
     EmbeddingBatchResult,
     EmbeddingRoleProbeEvidence,
+    OpenAIEmbeddingError,
 )
 from image_correction.qwen_embedding_backend import (
     TransformersQwenEmbeddingBackendFactory,
@@ -223,6 +225,48 @@ def _timeout_at_monotonic(deadline: float) -> asyncio.Timeout:
     """
 
     return asyncio.timeout(max(0.0, deadline - time.monotonic()))
+
+
+logger = logging.getLogger(__name__)
+# Protocol-bound: the managed worker codes that mean the embedding service could not serve
+# (the same set the embedding server answers with 503).
+_UNAVAILABLE_EMBEDDING_CODES = frozenset(
+    {
+        "managed_embedding_overloaded",
+        "managed_embedding_backend_unavailable",
+        "managed_embedding_closed",
+        "managed_embedding_failed",
+        "managed_embedding_cleanup_failed",
+    }
+)
+
+
+def _embedding_refusal(error: Exception) -> KnowledgeApiError | None:
+    """The specific knowledge failure of a refused embedding, or ``None`` (leave it as raised).
+
+    The code is the backend refusal cause when the service named one, else the service's own
+    code; both are fixed-grammar codes (an out-of-grammar value was already dropped upstream).
+    An upstream 4xx or a client-side failure is not an unavailable service and stays unchanged.
+    """
+
+    if isinstance(error, OpenAIEmbeddingError):
+        status = error.status_code
+        code = error.specific_code
+        if status is None or status < 500 or code is None:
+            return None
+        mapped = 504 if status == 504 else 503
+    elif isinstance(error, ManagedEmbeddingError):
+        if error.code == "managed_embedding_timeout":
+            mapped = 504
+        elif error.code in _UNAVAILABLE_EMBEDDING_CODES:
+            mapped = 503
+        else:
+            return None
+        code = error.cause or error.code
+    else:
+        return None
+    logger.warning("knowledge_embedding_refused status=%s code=%s", mapped, code)
+    return KnowledgeApiError(mapped, code, "The embedding service could not serve the request.")
 
 
 class ProductionEmbeddingRuntime(Protocol):
@@ -316,7 +360,10 @@ class _ManagedEmbeddingRuntime:
             return await self._service.embed(input_texts, input_kind=input_kind)
         except ManagedEmbeddingError as error:
             if error.code != GPU_LEASE_CONFLICT_CODE:
-                raise
+                refusal = _embedding_refusal(error)
+                if refusal is None:
+                    raise
+                raise refusal from None
             # QA P3-5: the documented dedicated-GPU conflict status, not a generic 500.
             raise KnowledgeApiError(
                 GPU_LEASE_CONFLICT_STATUS,
@@ -416,6 +463,11 @@ class _ExternalEmbeddingRuntime:
                 raise KnowledgeApiError(
                     504, "embedding_timeout", "Embedding request reached its deadline."
                 ) from None
+            except OpenAIEmbeddingError as error:
+                refusal = _embedding_refusal(error)
+                if refusal is None:
+                    raise
+                raise refusal from None
 
     @property
     def supports_images(self) -> bool:
@@ -451,6 +503,11 @@ class _ExternalEmbeddingRuntime:
                 raise KnowledgeApiError(
                     504, "embedding_timeout", "Embedding request reached its deadline."
                 ) from None
+            except OpenAIEmbeddingError as error:
+                refusal = _embedding_refusal(error)
+                if refusal is None:
+                    raise
+                raise refusal from None
 
     @asynccontextmanager
     async def _admitted(self) -> AsyncIterator[float]:

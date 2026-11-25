@@ -401,6 +401,25 @@ def test_a_failed_model_stage_raises_a_closed_code_and_clears_the_lexical_cache(
     assert world.lender.events.count("reranker:enter") == world.lender.events.count("reranker:exit")
 
 
+def test_a_failed_model_stage_is_logged_once_with_its_class_and_no_text(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    world.embedder.fail = RuntimeError("private-down-text")
+    with (
+        caplog.at_level(logging.WARNING, logger="image_correction.concept_pool_stack"),
+        pytest.raises(StackFailureError),
+    ):
+        world.run("a bowl of pho and rice")
+    lines = [
+        r.getMessage() for r in caplog.records if r.name == "image_correction.concept_pool_stack"
+    ]
+    expected = "concept_stage_failed stage=embedder failure=embedder_failed"
+    assert lines == [f"{expected} exception=RuntimeError code=None"]
+    assert "private-down-text" not in caplog.text
+
+
 def test_a_failed_restorer_raises_its_closed_code(project_tmp: Path) -> None:
     built = make(project_tmp, pool_sizes={"whole_only": 0, "restored_only": 2})
     try:
@@ -411,6 +430,48 @@ def test_a_failed_restorer_raises_its_closed_code(project_tmp: Path) -> None:
         assert built.lender.events == ["restorer:enter", "restorer:exit"]
     finally:
         built.active.close()
+
+
+def _stage_log_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        r.getMessage() for r in caplog.records if r.name == "image_correction.concept_pool_stack"
+    ]
+
+
+def test_a_failed_restorer_is_logged_once_with_its_class_and_no_text(
+    project_tmp: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    built = make(project_tmp, pool_sizes={"whole_only": 0, "restored_only": 2})
+    try:
+        built.restorer.fail = True
+        with (
+            caplog.at_level(logging.WARNING, logger="image_correction.concept_pool_stack"),
+            pytest.raises(StackFailureError),
+        ):
+            built.run("a bowl of pho but no onion")
+    finally:
+        built.active.close()
+    expected = "concept_stage_failed stage=restorer failure=restorer_failed"
+    assert _stage_log_lines(caplog) == [f"{expected} exception=RuntimeError code=None"]
+    assert "restorer down" not in caplog.text
+
+
+def test_a_failed_reranker_is_logged_once_with_its_class_and_no_text(
+    world: World, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    world.reranker.fail = True
+    with (
+        caplog.at_level(logging.WARNING, logger="image_correction.concept_pool_stack"),
+        pytest.raises(StackFailureError),
+    ):
+        world.run("a bowl of pho and rice")
+    expected = "concept_stage_failed stage=reranker failure=reranker_failed"
+    assert _stage_log_lines(caplog) == [f"{expected} exception=RuntimeError code=None"]
+    assert "model down" not in caplog.text
 
 
 def test_cancellation_is_never_turned_into_a_closed_code(world: World) -> None:
