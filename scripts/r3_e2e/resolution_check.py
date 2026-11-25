@@ -121,9 +121,6 @@ COMMIT: Final = re.compile(r"^[0-9a-f]{40}$")
 # Protocol-bound: names of the run's own files a resolution file must not shadow.
 RESERVED_FILE_NAMES: Final = frozenset({"job.json", "terminal.json", "plan.json"})
 DELIVERABLE_PREFIX: Final = "deliverable."
-# Safety-bound: a fix path needs at least this many components, so no top-level file or directory
-# (and no package directory such as ``src/<package>``) can make nearly any later commit qualify.
-MIN_FIX_PATH_DEPTH: Final = 3
 # Safety-bound: characters that make a configured fix path a pathspec, a stream or a Windows alias.
 FORBIDDEN_PATH_CHARS: Final = frozenset(':*?[]\\"<>|')
 # Safety-bound: the wait for the process-tree kill (a stuck kill must not hang the gate).
@@ -209,10 +206,10 @@ def is_plain_file_name(value: str) -> bool:
     )
 
 
-def valid_fix_path(text: str) -> bool:
+def valid_fix_path(text: str, min_depth: int) -> bool:
     """A project-relative POSIX file or directory with enough depth and no pathspec syntax."""
 
-    return plain_relative(text, MIN_FIX_PATH_DEPTH)
+    return plain_relative(text, min_depth)
 
 
 def plain_relative(text: str, min_depth: int) -> bool:
@@ -238,6 +235,9 @@ class PmResolutionConfig(StrictModel):
     file_name: StrictStr = Field(pattern=FILE_NAME.pattern)
     # Failure code the job records (``retrieval.failure``) -> the project files a fix must change.
     eligible_failures: dict[StrictStr, tuple[StrictStr, ...]] = Field(min_length=1)
+    # Fewest path components a fix path needs, so a top-level file or a package directory cannot
+    # make nearly any later commit qualify. A deployment choice (S23): the PM sets it.
+    min_fix_path_depth: StrictInt = Field(ge=1)
     evidence_roots: tuple[StrictStr, ...] = Field(min_length=1)
     max_evidence_bytes: StrictInt = Field(ge=1)
     # Argument prefix that starts git (``["git"]``); an entry never starts with ``-``.
@@ -277,8 +277,8 @@ class PmResolutionConfig(StrictModel):
             # configured spelling of a cause or reason name; it is not a second matcher.
             if not _valid_failure_code(code) or code in named or _fold(code) in known:
                 raise ValueError("eligible_failures needs plain failure codes, not cause names")
-            if not paths or len(set(paths)) != len(paths) or not all(map(valid_fix_path, paths)):
-                raise ValueError("fix_paths needs distinct, specific project-relative files")
+            if not paths or len(set(paths)) != len(paths):
+                raise ValueError("fix_paths needs distinct project-relative files")
         return value
 
     @field_validator("evidence_roots")
@@ -292,6 +292,13 @@ class PmResolutionConfig(StrictModel):
 
     @model_validator(mode="after")
     def _roots_hold_no_fix_path(self) -> PmResolutionConfig:
+        depth = self.min_fix_path_depth
+        if not all(
+            valid_fix_path(path, depth)
+            for paths in self.eligible_failures.values()
+            for path in paths
+        ):
+            raise ValueError("fix_paths needs plain project-relative files of enough depth")
         # Evidence is a measurement: a root that contains (or sits inside) a fix path would make
         # the fixed source itself valid evidence.
         fixes = [path.casefold() for paths in self.eligible_failures.values() for path in paths]
@@ -578,6 +585,7 @@ class Git:
     def is_tracked(self, path: str) -> bool:
         """Whether the checkout's index holds this file (evidence must not be a tracked file)."""
 
+        self.head()  # version, toplevel, shallow and grafts are checked before any other call
         _, listed = self._run("ls-files", "-z", "--cached", "--", path)
         return bool(listed.strip(b"\x00"))
 

@@ -51,6 +51,9 @@ pm_resolution:
       - src/image_correction/embedding_gemma2_backend.py
       - src/image_correction/qwen_embedding_backend.py
       - src/image_correction/qwen3_vl_embedding_backend.py
+  # Fewest path components a fix path above needs (3 keeps src/<package> from matching nearly
+  # any commit). Required; a lower value widens what counts as "the fix touched this path".
+  min_fix_path_depth: 3
   # Project-relative directories that may hold the measured evidence file (a regular, non-empty
   # file outside the job directory). Keep it where a temp cleanup does not remove it.
   evidence_roots:

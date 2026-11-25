@@ -38,7 +38,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
+import os
 import re
 import sys
 from collections.abc import Mapping, Sequence
@@ -507,6 +507,15 @@ class _LazyGit:
         return self._git().is_tracked(path)
 
 
+def _list_if_present(
+    attempt: _Attempt, config: VerdictGateConfig, why: str, ignored: list[dict[str, str]]
+) -> None:
+    """Name a resolution file that no finding needs (not read, not applied, never silent)."""
+
+    if os.path.lexists(attempt.job_dir / config.pm_resolution.file_name):
+        ignored.append({"job": attempt.name, "reason": why})
+
+
 def _resolution_findings(
     root: Path,
     attempt: _Attempt,
@@ -514,11 +523,13 @@ def _resolution_findings(
     git: _LazyGit,
     now_seconds: float,
     applied: list[AppliedResolution],
+    ignored: list[dict[str, str]],
 ) -> list[Finding]:
     """The S25 findings of one final attempt, after the optional decision-728 resolution."""
 
     base = _zero_finding(attempt.row, attempt.record, config)
     if base is None:
+        _list_if_present(attempt, config, "no_zero_reference_finding", ignored)
         return []
     try:
         document = read_resolution(attempt.job_dir, config.pm_resolution, config.max_record_bytes)
@@ -569,6 +580,7 @@ def check_previous_jobs(
     dirs, absent = _scan_dirs(root, config, output_root)
     findings: list[Finding] = []
     latest: dict[str, tuple[float, list[_Attempt]]] = {}
+    superseded: list[_Attempt] = []
     checked: set[Path] = set()
     for _, directory in dirs:
         for job_path in job_files(directory):
@@ -583,15 +595,22 @@ def check_previous_jobs(
             if refusal is not None:
                 findings.append(Finding(refusal.code, name, refusal.detail))
             if references_enabled:
-                _note_latest(latest, job_path, directory, name, config, findings)
+                _note_latest(latest, job_path, directory, name, config, findings, superseded)
     applied: list[AppliedResolution] = []
+    ignored: list[dict[str, str]] = []
+    # A resolution beside a superseded attempt is never read or applied; it is only listed, so a
+    # stale file is visible (existence check, no parse, no git).
+    for old in superseded:
+        _list_if_present(old, config, "superseded_attempt", ignored)
     # Only the final attempt of each case is judged, after the whole scan: a superseded attempt
     # costs no resolution check and no git call.
     seconds = (now if now is not None else datetime.now(UTC)).timestamp()
     git = _LazyGit(root, config, git_source)
     for _, attempts in latest.values():
         for attempt in attempts:
-            findings.extend(_resolution_findings(root, attempt, config, git, seconds, applied))
+            findings.extend(
+                _resolution_findings(root, attempt, config, git, seconds, applied, ignored)
+            )
     return {
         **report,
         "verdict": "FAIL" if findings else "PASS",
@@ -600,6 +619,7 @@ def check_previous_jobs(
         "roots_scanned": [text for text, _ in dirs],
         "roots_absent": absent,
         "resolutions_applied": [item.as_json() for item in applied],
+        "resolutions_ignored": ignored,
         "failures": [item.as_json() for item in findings],
     }
 
@@ -611,6 +631,7 @@ def _note_latest(
     name: str,
     config: VerdictGateConfig,
     findings: list[Finding],
+    superseded: list[_Attempt],
 ) -> None:
     """Keep, per case, the newest generation attempt(s) by parsed UTC instant, never by text."""
 
@@ -626,19 +647,24 @@ def _note_latest(
         findings.append(Finding(CODE_RECORD, name, {"error": type(error).__name__}))
         return
     stamp = row["created_at"]
-    # A missing stamp sorts first, so a dated attempt wins; a stamp that is not a timezone-aware
-    # instant cannot be ordered and is refused (fail closed).
-    moment = -math.inf if stamp is None else instant_seconds(stamp)
+    # A stamp that is missing or not a timezone-aware instant cannot be ordered: fail closed with a
+    # finding for this job instead of guessing where it sorts (residual R10).
+    moment = None if stamp is None else instant_seconds(stamp)
     if moment is None:
-        findings.append(Finding(CODE_RECORD, name, {"error": "created_at_invalid"}))
+        problem = "created_at_missing" if stamp is None else "created_at_invalid"
+        findings.append(Finding(CODE_RECORD, name, {"error": problem}))
         return
     attempt = _Attempt(name=name, row=row, record=record, job_dir=job_path.parent)
     held = latest.get(str(row["case_id"]))
     if held is None or moment > held[0]:
+        if held is not None:
+            superseded.extend(held[1])
         latest[str(row["case_id"])] = (moment, [attempt])
     elif moment == held[0]:
         # Equal instants cannot be told apart: every tied attempt must pass.
         held[1].append(attempt)
+    else:
+        superseded.append(attempt)
 
 
 def references_enabled_by(root: Path, runtime_profile: Path) -> bool:

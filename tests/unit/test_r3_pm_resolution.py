@@ -40,6 +40,7 @@ from tests.unit.test_r3_previous_job_gate import (
     codes,
     gate_config,
     judge,
+    make_job,
     zero_job,
 )
 
@@ -866,6 +867,9 @@ BAD_PATHS = [
             )
         ),
         {"evidence_roots": [".tmp/pm-state", ".TMP/pm-state"]},
+        # R-2 F4: the depth is a required validated key and the fix paths must reach it.
+        *({"min_fix_path_depth": depth} for depth in (0, -1, True, "3", 3.0, 4)),
+        {"eligible_failures": {FAILURE: ["src/image_correction"]}},
         # F2: a configured spelling of a cause or reason name, however it is cased or separated.
         *(
             {"eligible_failures": {code: [FIX_FILE]}}
@@ -1425,6 +1429,8 @@ args = sys.argv[1:]
 while args and args[0] in {"-C", "-c", "--no-replace-objects", "--literal-pathspecs"}:
     args = args[2:] if args[0] in {"-C", "-c"} else args[1:]
 sub = args[0] if args else ""
+with (here / "calls.txt").open("a") as log:
+    log.write(sub + "\\n")
 sys.stdout.reconfigure(newline="\\n")  # git prints LF on every platform
 out = sys.stdout
 if sub == "--version":
@@ -1620,6 +1626,86 @@ def test_a_grafts_file_is_refused_because_no_replace_objects_does_not_disable_it
     assert resolution_codes(real_run(tmp_path, config)) == [res.CODE_GIT_GRAFTS]
     (info / "grafts").unlink()
     assert real_run(tmp_path, config)["verdict"] == "PASS"
+
+
+# fix round 2 (review-2 notes F1-F5)
+
+
+def test_a_terminal_record_naming_another_job_is_refused_even_when_its_hash_is_bound(
+    tmp_path: Path,
+) -> None:
+    job = failed_job(tmp_path)
+    config = cfg()
+    judge(job, config)
+    document = resolve(tmp_path, job, config, fix=FakeFix())
+    terminal = job / "terminal.json"
+    other = {**json.loads(terminal.read_text("utf-8")), "job_id": "job-another"}
+    terminal.write_text(json.dumps(other), encoding="utf-8")
+    # The resolution is re-bound to the new bytes, so only the job-id check can refuse it.
+    bound = {**document, "terminal_sha256": hashlib.sha256(terminal.read_bytes()).hexdigest()}
+    (job / "pm-resolution.json").write_text(json.dumps(bound), encoding="utf-8")
+    fix = FakeFix()
+    mismatch = [
+        f for f in run(tmp_path, config, fix=fix)["failures"] if f["code"] == res.CODE_MISMATCH
+    ]
+    assert [f["detail"]["fields"] for f in mismatch] == [["terminal.job_id"]]
+    assert fix.calls == []
+
+
+def test_the_checkout_is_verified_before_the_tracked_file_check_runs_git(tmp_path: Path) -> None:
+    folder, config = fake_git(tmp_path, "old")
+    assert resolution_codes(run(tmp_path, config)) == [res.CODE_GIT_OLD]
+    assert (folder / "calls.txt").read_text("utf-8").split() == ["--version"]
+
+
+def test_a_job_without_created_at_is_refused_instead_of_sorting_first(tmp_path: Path) -> None:
+    config = cfg()
+    dated = make_job(
+        tmp_path, SMOKE_ROOT + "/run-0", "gen-a", created="2026-10-30T09:00:00Z", job_id="j-1"
+    )
+    undated = zero_job(tmp_path, "gen-a", run="/run-1", created=None, job_id="j-2")  # type: ignore[arg-type]
+    judge(dated, config)
+    judge(undated, config)
+    report = run(tmp_path, config)
+    found = [(f["code"], f["job"], f["detail"]) for f in report["failures"]]
+    assert found == [
+        ("job_record_unreadable", f"{SMOKE_ROOT}/run-1/gen-a", {"error": "created_at_missing"})
+    ]
+    assert report["verdict"] == "FAIL"
+
+
+def test_the_fix_path_depth_is_a_required_key_with_an_effect(tmp_path: Path) -> None:
+    short = {FAILURE: ["src/image_correction"]}
+    loaded = cfg(min_fix_path_depth=2, eligible_failures=short)
+    assert loaded.pm_resolution.eligible_failures == {FAILURE: ("src/image_correction",)}
+    with pytest.raises(ValueError, match="enough depth"):
+        cfg(min_fix_path_depth=3, eligible_failures=short)
+    document = yaml.safe_load(EXAMPLE.read_text("utf-8"))
+    del document["pm_resolution"]["min_fix_path_depth"]
+    path = tmp_path / "gate.yaml"
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    with pytest.raises(ToolError, match="verdict_gate_config_invalid"):
+        gate.load_config(path)
+
+
+def test_a_stale_resolution_is_listed_but_never_read_or_applied(tmp_path: Path) -> None:
+    config = cfg()
+    old = failed_job(tmp_path, run="/run-0", created="2026-10-30T09:00:00Z", job_id="job-old")
+    new = make_job(
+        tmp_path, SMOKE_ROOT + "/run-1", "gen-1", created="2026-10-30T11:00:00Z", job_id="job-new"
+    )
+    judge(old, config)
+    judge(new, config)
+    resolve(tmp_path, old, config, fix=FakeFix())
+    (new / "pm-resolution.json").write_text("not even json", encoding="utf-8")  # never parsed
+    fix = FakeFix()
+    report = run(tmp_path, config, fix=fix)
+    assert report["verdict"] == "PASS" and report["resolutions_applied"] == []
+    assert report["resolutions_ignored"] == [
+        {"job": f"{SMOKE_ROOT}/run-0/gen-1", "reason": "superseded_attempt"},
+        {"job": f"{SMOKE_ROOT}/run-1/gen-1", "reason": "no_zero_reference_finding"},
+    ]
+    assert fix.calls == [] and fix.tracked_asked == []
 
 
 class _Stand:
