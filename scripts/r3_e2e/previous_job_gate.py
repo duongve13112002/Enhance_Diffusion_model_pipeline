@@ -21,6 +21,14 @@ not name the case once is a refusal.
 Invariant (an allowlist): a job passes only when every checked fact is positively present and
 equal; a missing, malformed, oversized, repeated or unknown field is a named refusal.
 
+Decision 728: a final zero-reference attempt may carry a ``pm-resolution.json``
+(``pm_resolution.py``) bound to its recorded infrastructure failure, a fix commit and measured
+evidence; only the final attempt of a case is read, and ``resolution_check`` states the invariant,
+the checks and the accepted residual risks (a comment-only fix touch, a later revert, a forgeable
+committer date, evidence that is existence-bound). Every applied resolution is listed in the report
+as ``resolutions_applied``. The newest attempt of a case is chosen by parsed UTC instant; equal
+instants are all judged.
+
 Exit codes: 0 passed (or ``required: false``, printed as ``not_required``), 1 refused, 2 the gate
 could not run (bad config, unsafe path).
 """
@@ -30,15 +38,24 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from pydantic import Field, StrictBool, StrictInt, StrictStr, ValidationError, field_validator
+from pydantic import (
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 if TYPE_CHECKING or __package__:
     from .list_zero_reference_jobs import (
@@ -48,6 +65,23 @@ if TYPE_CHECKING or __package__:
         is_link,
         job_files,
         row_of,
+    )
+    from .resolution_check import (
+        CODE_INTERNAL,
+        FILE_NAME,
+        HASH,
+        RESERVED_FILE_NAMES,
+        AppliedResolution,
+        FixFacts,
+        FixSource,
+        Git,
+        PmResolutionConfig,
+        ResolutionRefusal,
+        check_resolution,
+        instant_seconds,
+        is_plain_file_name,
+        read_job,
+        read_resolution,
     )
     from .tool_config import (
         StrictModel,
@@ -65,6 +99,23 @@ else:
         is_link,
         job_files,
         row_of,
+    )
+    from resolution_check import (
+        CODE_INTERNAL,
+        FILE_NAME,
+        HASH,
+        RESERVED_FILE_NAMES,
+        AppliedResolution,
+        FixFacts,
+        FixSource,
+        Git,
+        PmResolutionConfig,
+        ResolutionRefusal,
+        check_resolution,
+        instant_seconds,
+        is_plain_file_name,
+        read_job,
+        read_resolution,
     )
     from tool_config import (
         StrictModel,
@@ -101,9 +152,6 @@ TERMINAL_FILE: Final = "terminal.json"
 # case names its source image and the digest the driver verified before the first model started.
 PLAN_FILE: Final = "plan.json"
 EVIDENCE_AREA: Final = Path("runs")
-# Protocol-bound: a plain file name, and a SHA-256 digest as the pipeline writes it.
-FILE_NAME: Final = re.compile(r"^[A-Za-z0-9._-]+$")
-HASH: Final = re.compile(r"^[0-9a-f]{64}$")
 # Protocol-bound: a run id is a folder name (the same grammar as the drivers).
 RUN_ID: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 # Protocol-bound: the keys of a generation job record (`preflight_check.detect_kind`); a job
@@ -140,12 +188,23 @@ class VerdictGateConfig(StrictModel):
     max_jobs: StrictInt = Field(ge=1)
     # Same list and meaning as the preflight config's `zero_reference_allowed_reasons`.
     zero_reference_allowed_reasons: tuple[StrictStr, ...]
+    # Decision 728: the bound PM resolution of an infrastructure failure (``resolution_check``).
+    pm_resolution: PmResolutionConfig
+
+    @model_validator(mode="after")
+    def _record_names_are_distinct(self) -> VerdictGateConfig:
+        names = {self.verdict_file_name.casefold(), self.pm_resolution.file_name.casefold()}
+        if len(names) != 2 or names & RESERVED_FILE_NAMES:
+            raise ValueError("verdict and resolution file names must differ and not be job records")
+        return self
 
     @field_validator("verdict_file_name")
     @classmethod
     def _not_a_record_name(cls, value: str) -> str:
         if value in {JOB_FILE, TERMINAL_FILE}:
             raise ValueError("verdict_file_name must not be a job record name")
+        if not is_plain_file_name(value):
+            raise ValueError("verdict_file_name must be a plain file name")
         return value
 
     @field_validator("allowed_verdicts", "scan_roots")
@@ -199,6 +258,10 @@ def load_config(path: Path) -> VerdictGateConfig:
     try:
         return VerdictGateConfig.model_validate(data)
     except ValidationError as error:
+        # The closed code stays the refusal; the field names (never values) go to stderr so one
+        # edit fixes a config that lacks a newer block (Q2 of decision 728).
+        fields = sorted({".".join(str(part) for part in item["loc"]) for item in error.errors()})
+        print(f"verdict_gate_config_invalid: fields {fields[:12]}", file=sys.stderr)
         raise ToolError("verdict_gate_config_invalid") from error
 
 
@@ -416,6 +479,86 @@ def _zero_finding(
     return Finding(CODE_ZERO, name, detail)
 
 
+@dataclass(frozen=True, slots=True)
+class _Attempt:
+    """One generation attempt that is (so far) the newest of its case."""
+
+    name: str
+    row: Mapping[str, Any]
+    record: Mapping[str, Any]
+    job_dir: Path
+
+
+class _LazyGit:
+    """The project's git, created (and its checkout checked) only when a resolution needs it."""
+
+    def __init__(self, root: Path, config: VerdictGateConfig, source: FixSource | None) -> None:
+        self._root, self._config, self._source = root, config, source
+
+    def _git(self) -> FixSource:
+        if self._source is None:
+            self._source = Git(self._config.pm_resolution, self._root)
+        return self._source
+
+    def fix_facts(self, commit: str, fix_paths: Sequence[str]) -> FixFacts:
+        return self._git().fix_facts(commit, fix_paths)
+
+    def is_tracked(self, path: str) -> bool:
+        return self._git().is_tracked(path)
+
+
+def _list_if_present(
+    attempt: _Attempt, config: VerdictGateConfig, why: str, ignored: list[dict[str, str]]
+) -> None:
+    """Name a resolution file that no finding needs (not read, not applied, never silent)."""
+
+    if os.path.lexists(attempt.job_dir / config.pm_resolution.file_name):
+        ignored.append({"job": attempt.name, "reason": why})
+
+
+def _resolution_findings(
+    root: Path,
+    attempt: _Attempt,
+    config: VerdictGateConfig,
+    git: _LazyGit,
+    now_seconds: float,
+    applied: list[AppliedResolution],
+    ignored: list[dict[str, str]],
+) -> list[Finding]:
+    """The S25 findings of one final attempt, after the optional decision-728 resolution."""
+
+    base = _zero_finding(attempt.row, attempt.record, config)
+    if base is None:
+        _list_if_present(attempt, config, "no_zero_reference_finding", ignored)
+        return []
+    try:
+        document = read_resolution(attempt.job_dir, config.pm_resolution, config.max_record_bytes)
+        if document is None:
+            return [base]
+        job = read_job(
+            attempt.job_dir,
+            config.max_record_bytes,
+            job_file=JOB_FILE,
+            terminal_file=TERMINAL_FILE,
+        )
+        applied.append(
+            check_resolution(
+                document,
+                job,
+                root=root,
+                job_dir=attempt.job_dir,
+                config=config.pm_resolution,
+                git=git,
+                now_seconds=now_seconds,
+            )
+        )
+        return []
+    except ResolutionRefusal as refusal:
+        return [base, Finding(refusal.code, attempt.name, refusal.detail)]
+    except Exception as error:  # the one boundary: a defect here is a refusal, not a crash
+        return [base, Finding(CODE_INTERNAL, attempt.name, {"error": type(error).__name__})]
+
+
 def check_previous_jobs(
     root: Path,
     config: VerdictGateConfig,
@@ -423,6 +566,8 @@ def check_previous_jobs(
     output_root: str,
     run_id: str,
     references_enabled: bool,
+    now: datetime | None = None,
+    git_source: FixSource | None = None,
 ) -> dict[str, Any]:
     """The gate report: ``verdict`` ``PASS`` or ``FAIL`` with every finding listed."""
 
@@ -434,7 +579,8 @@ def check_previous_jobs(
     current = project_path(root, f"{output_root}/{run_id}", area=EVIDENCE_AREA)
     dirs, absent = _scan_dirs(root, config, output_root)
     findings: list[Finding] = []
-    latest: dict[str, tuple[str, Finding | None]] = {}
+    latest: dict[str, tuple[float, list[_Attempt]]] = {}
+    superseded: list[_Attempt] = []
     checked: set[Path] = set()
     for _, directory in dirs:
         for job_path in job_files(directory):
@@ -449,8 +595,22 @@ def check_previous_jobs(
             if refusal is not None:
                 findings.append(Finding(refusal.code, name, refusal.detail))
             if references_enabled:
-                _note_latest(latest, job_path, directory, name, config, findings)
-    findings.extend(item for _, item in latest.values() if item is not None)
+                _note_latest(latest, job_path, directory, name, config, findings, superseded)
+    applied: list[AppliedResolution] = []
+    ignored: list[dict[str, str]] = []
+    # A resolution beside a superseded attempt is never read or applied; it is only listed, so a
+    # stale file is visible (existence check, no parse, no git).
+    for old in superseded:
+        _list_if_present(old, config, "superseded_attempt", ignored)
+    # Only the final attempt of each case is judged, after the whole scan: a superseded attempt
+    # costs no resolution check and no git call.
+    seconds = (now if now is not None else datetime.now(UTC)).timestamp()
+    git = _LazyGit(root, config, git_source)
+    for _, attempts in latest.values():
+        for attempt in attempts:
+            findings.extend(
+                _resolution_findings(root, attempt, config, git, seconds, applied, ignored)
+            )
     return {
         **report,
         "verdict": "FAIL" if findings else "PASS",
@@ -458,19 +618,22 @@ def check_previous_jobs(
         "jobs_checked": len(checked),
         "roots_scanned": [text for text, _ in dirs],
         "roots_absent": absent,
+        "resolutions_applied": [item.as_json() for item in applied],
+        "resolutions_ignored": ignored,
         "failures": [item.as_json() for item in findings],
     }
 
 
 def _note_latest(
-    latest: dict[str, tuple[str, Finding | None]],
+    latest: dict[str, tuple[float, list[_Attempt]]],
     job_path: Path,
     directory: Path,
     name: str,
     config: VerdictGateConfig,
     findings: list[Finding],
+    superseded: list[_Attempt],
 ) -> None:
-    """Keep, per case, the zero-reference finding of the newest generation attempt."""
+    """Keep, per case, the newest generation attempt(s) by parsed UTC instant, never by text."""
 
     try:
         document = strict_json(read_bounded(job_path, config.max_record_bytes))
@@ -483,11 +646,25 @@ def _note_latest(
     except (OSError, ValueError) as error:
         findings.append(Finding(CODE_RECORD, name, {"error": type(error).__name__}))
         return
-    stamp = str(row["created_at"] or "")
+    stamp = row["created_at"]
+    # A stamp that is missing or not a timezone-aware instant cannot be ordered: fail closed with a
+    # finding for this job instead of guessing where it sorts (residual R10).
+    moment = None if stamp is None else instant_seconds(stamp)
+    if moment is None:
+        problem = "created_at_missing" if stamp is None else "created_at_invalid"
+        findings.append(Finding(CODE_RECORD, name, {"error": problem}))
+        return
+    attempt = _Attempt(name=name, row=row, record=record, job_dir=job_path.parent)
     held = latest.get(str(row["case_id"]))
-    # ISO timestamps sort as text; a missing one sorts first, so a dated attempt wins.
-    if held is None or stamp >= held[0]:
-        latest[str(row["case_id"])] = (stamp, _zero_finding(row, record, config))
+    if held is None or moment > held[0]:
+        if held is not None:
+            superseded.extend(held[1])
+        latest[str(row["case_id"])] = (moment, [attempt])
+    elif moment == held[0]:
+        # Equal instants cannot be told apart: every tied attempt must pass.
+        held[1].append(attempt)
+    else:
+        superseded.append(attempt)
 
 
 def references_enabled_by(root: Path, runtime_profile: Path) -> bool:
