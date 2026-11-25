@@ -941,7 +941,8 @@ def write_outcomes(
     units: Mapping[str, Mapping[str, Any]],
     calls_used: int | None = None,
     held: frozenset[str] | None = None,
-    reader_provider: str = "claude",
+    *,
+    reader_provider: str,
     superseded: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """``outcomes.json`` (written once; an identical rewrite is accepted) only when every frozen
@@ -965,8 +966,9 @@ def write_outcomes(
         (directory / PARTIAL_FILE).unlink(missing_ok=True)
     failed = sorted(row_id for row_id, unit in units.items() if unit["status"] != "measured")
     bound = complete and calls_used is not None and held is not None
+    bar = bar_725(frozen, classes, units, calls_used) if bound else None  # type: ignore[arg-type]
     return {
-        "bar_725": bar_725(frozen, classes, units, calls_used) if bound else None,  # type: ignore[arg-type]
+        "bar_725": bar,
         "file": name,
         "complete": complete,
         "rows": len(units),

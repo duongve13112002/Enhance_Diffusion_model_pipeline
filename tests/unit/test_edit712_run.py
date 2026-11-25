@@ -484,6 +484,17 @@ def test_write_once_never_overwrites_and_leaves_no_temporary(tmp_path: Path) -> 
     assert target.read_bytes() == b"1" and [p.name for p in target.parent.iterdir()] == ["E01.json"]
 
 
+def outcomes(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    """``write_outcomes`` with the configured provider passed explicitly (it has no default)."""
+
+    return run.write_outcomes(*args, reader_provider="claude", **kwargs)
+
+
+def test_write_outcomes_has_no_provider_default(tmp_path: Path) -> None:
+    with pytest.raises(TypeError):
+        run.write_outcomes(tmp_path, load_set(ROOT), {}, {})  # type: ignore[call-arg]
+
+
 def unit(row_id: str, **updates: Any) -> dict[str, Any]:
     base = {
         "row": row_id,
@@ -619,12 +630,12 @@ def test_outcomes_json_only_for_a_complete_run(tmp_path: Path) -> None:
     frozen = frozen_two()
     classes = {"E01": "add", "E02": "remove"}
     one = unit("E01", requested=["cat"])
-    first = run.write_outcomes(tmp_path, frozen, classes, {"E01": one})
+    first = outcomes(tmp_path, frozen, classes, {"E01": one})
     assert first["complete"] is False and (tmp_path / run.PARTIAL_FILE).exists()
     assert not (tmp_path / run.OUTCOMES_FILE).exists()
     full = tmp_path / "full"
     failed = unit("E02", status="failed")
-    done = run.write_outcomes(full, frozen, classes, {"E01": one, "E02": failed})
+    done = outcomes(full, frozen, classes, {"E01": one, "E02": failed})
     assert done["complete"] is True and done["failed_count"] == 1
     assert json.loads((full / run.OUTCOMES_FILE).read_text()) == {
         "E01": {"requested": ["cat"]},
@@ -639,17 +650,17 @@ def test_outcomes_json_only_for_a_complete_run(tmp_path: Path) -> None:
 def test_a_second_partial_write_replaces_and_a_complete_run_removes_it(tmp_path: Path) -> None:
     frozen = frozen_two()
     classes = {"E01": "add", "E02": "remove"}
-    run.write_outcomes(tmp_path, frozen, classes, {"E01": unit("E01")})
-    second = run.write_outcomes(tmp_path, frozen, classes, {"E01": unit("E01", requested=["cat"])})
+    outcomes(tmp_path, frozen, classes, {"E01": unit("E01")})
+    second = outcomes(tmp_path, frozen, classes, {"E01": unit("E01", requested=["cat"])})
     assert second["complete"] is False
     assert json.loads((tmp_path / run.PARTIAL_FILE).read_text())["E01"] == {"requested": ["cat"]}
     units = {"E01": unit("E01", requested=["cat"]), "E02": unit("E02")}
-    run.write_outcomes(tmp_path, frozen, classes, units)
+    outcomes(tmp_path, frozen, classes, units)
     assert not (tmp_path / run.PARTIAL_FILE).exists() and (tmp_path / run.OUTCOMES_FILE).exists()
-    run.write_outcomes(tmp_path, frozen, classes, units)  # an identical rewrite is accepted
+    outcomes(tmp_path, frozen, classes, units)  # an identical rewrite is accepted
     changed = {"E01": unit("E01"), "E02": unit("E02")}
     with pytest.raises(run.Edit712RunError):
-        run.write_outcomes(tmp_path, frozen, classes, changed)
+        outcomes(tmp_path, frozen, classes, changed)
 
 
 def loop_fixture(
@@ -934,7 +945,7 @@ def ledger_of(units: dict[str, dict[str, Any]]) -> frozenset[str]:
 
 def bar_of(tmp_path: Path, units: dict[str, dict[str, Any]], frozen: Any = None) -> dict[str, Any]:
     frozen = frozen or load_set(ROOT)
-    summary = run.write_outcomes(
+    summary = outcomes(
         tmp_path,
         frozen,
         run.row_classes(ROOT),
@@ -942,7 +953,7 @@ def bar_of(tmp_path: Path, units: dict[str, dict[str, Any]], frozen: Any = None)
         calls_used=135,
         held=ledger_of(units),
     )
-    return summary  # type: ignore[no-any-return]
+    return summary
 
 
 def judged_row(frozen: Any, classes: dict[str, str], *, excluded: bool) -> Any:
@@ -1037,14 +1048,14 @@ def test_725_refuses_a_set_without_every_row_and_has_no_bar_for_a_partial_run(
     with pytest.raises(run.Edit712RunError):
         run.bar_725(frozen, classes, {k: v for k, v in units.items() if k != "E01"}, 135)
     partial = {"E01": units["E01"]}
-    summary = run.write_outcomes(tmp_path, frozen, classes, partial, 3, ledger_of(partial))
+    summary = outcomes(tmp_path, frozen, classes, partial, 3, ledger_of(partial))
     assert summary["bar_725"] is None and summary["complete"] is False
 
 
 def test_725_without_a_ledger_binding_there_is_no_bar(tmp_path: Path) -> None:
     frozen = load_set(ROOT)
     units = perfect_units(frozen)
-    summary = run.write_outcomes(tmp_path, frozen, run.row_classes(ROOT), units, calls_used=135)
+    summary = outcomes(tmp_path, frozen, run.row_classes(ROOT), units, calls_used=135)
     assert summary["bar_725"] is None
 
 
@@ -1054,15 +1065,13 @@ def test_the_records_must_match_the_window_ledger(tmp_path: Path) -> None:
     held = ledger_of(units)
     classes = run.row_classes(ROOT)
     with pytest.raises(run.Edit712RunError):  # a ledger call that no record names
-        run.write_outcomes(tmp_path / "a", frozen, classes, units, 135, held | {"audit-claude:z:1"})
+        outcomes(tmp_path / "a", frozen, classes, units, 135, held | {"audit-claude:z:1"})
     with pytest.raises(run.Edit712RunError):  # a recorded call that the ledger does not hold
-        run.write_outcomes(
-            tmp_path / "b", frozen, classes, units, 135, held - {"x"} - {sorted(held)[0]}
-        )
+        outcomes(tmp_path / "b", frozen, classes, units, 135, held - {"x"} - {sorted(held)[0]})
     swapped = perfect_units(frozen)
     swapped["E01"]["call_ids"] = swapped["E02"]["call_ids"]  # a call of another row
     with pytest.raises(run.Edit712RunError):
-        run.write_outcomes(tmp_path / "c", frozen, classes, swapped, 135, ledger_of(swapped))
+        outcomes(tmp_path / "c", frozen, classes, swapped, 135, ledger_of(swapped))
 
 
 def test_a_ledger_created_under_another_cap_refuses_the_pinned_cap(tmp_path: Path) -> None:

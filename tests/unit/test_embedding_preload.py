@@ -218,10 +218,11 @@ def test_leased_wrapper_forwards_preload_without_taking_a_lease() -> None:
         def __getattr__(self, name: str) -> object:
             raise AssertionError(f"lease manager touched: {name}")
 
-    LeasedBackendFactory(_Inner(), _ExplodingManager()).preload_libraries()  # type: ignore[arg-type]
+    manager: Any = _ExplodingManager()
+    LeasedBackendFactory(_Inner(), manager).preload_libraries()
     assert calls == ["preload"]
     with pytest.raises(GpuLeaseError, match="no preload_libraries"):
-        LeasedBackendFactory(object(), _ExplodingManager()).preload_libraries()  # type: ignore[arg-type]
+        LeasedBackendFactory(object(), manager).preload_libraries()
 
 
 def test_preload_key_is_required_and_strict(project_root: Path) -> None:
