@@ -6,7 +6,6 @@ import copy
 import json
 import os
 from pathlib import Path
-from types import SimpleNamespace
 
 import agy_guard as guard
 import pytest
@@ -78,24 +77,17 @@ def test_runtime_path_and_environment_overrides_have_effect(agy_world, field, va
         assert f"read_file({Path(actual[0]).as_posix()})" in settings["permissions"]["deny"]
 
 
-def test_check_deadline_and_version_overrides_reach_native_double(agy_world, monkeypatch):
+def test_check_deadline_override_and_build_gate_reach_preflight(agy_world, monkeypatch):
     w = agy_world
-    _ax, worker = resolved(
-        w, lambda cfg: cfg["runtime"].update(check_timeout_seconds=17, tested_agy_version="1.9.2")
-    )
+    ax, worker = resolved(w, lambda cfg: cfg["runtime"].update(check_timeout_seconds=17))
+    assert ax["config"]["runtime"]["check_timeout_seconds"] == 17
     monkeypatch.setattr(agy, "qualification", lambda *a: {})
-    calls = []
-
-    def run(argv, **kwargs):
-        calls.append((argv, kwargs))
-        return SimpleNamespace(returncode=0, stdout="agy 1.9.2")
-
-    agy.preflight(worker, runner=run)
-    assert calls[0][1]["timeout"] == 17 and calls[0][0][-1] == "--version"
-    with pytest.raises(ValueError, match="version"):
-        agy.preflight(
-            worker, runner=lambda *a, **kw: SimpleNamespace(returncode=0, stdout="agy 1.9.3")
-        )
+    agy.preflight(
+        worker
+    )  # no `--version` call any more: the build gate hashes the executable instead
+    Path(ax["config"]["runtime"]["agy_command"]).write_bytes(b"another build")
+    with pytest.raises(ValueError, match=r"changed|build list"):
+        agy.preflight(worker)
 
 
 def test_platform_override_changes_admission_without_mutating_shared_sys(agy_world, monkeypatch):
@@ -157,15 +149,12 @@ def test_guard_policy_path_override_is_hashed(agy_world):
     assert agy.guard_digest(ax["config"], w.root) != original
 
 
-def test_input_limit_override_is_enforced_by_receipt_reader(agy_world):
-    w = agy_world
-    _ax, worker = resolved(w, lambda cfg: cfg["runtime"]["hooks"].update(max_input_bytes=4))
-    policy = w.root / "policy.json"
-    receipts = policy.with_suffix(".receipts")
-    receipts.mkdir()
-    (receipts / "one.json").write_text('{"large":"receipt"}', encoding="utf8")
+def test_input_limit_override_is_enforced_by_hook_input_reader(agy_world):
+    ax, _worker = resolved(agy_world, lambda cfg: cfg["runtime"]["hooks"].update(max_input_bytes=4))
+    limit = ax["config"]["runtime"]["hooks"]["max_input_bytes"]
+    assert limit == 4
     with pytest.raises(ValueError, match="byte"):
-        agy.module("agy_hooks").read_receipts(worker, policy)
+        agy.strict_json(b'{"large":"receipt"}', limit, 64)
 
 
 def test_tool_schema_override_controls_admitted_argument_shape(agy_world):
@@ -184,7 +173,7 @@ def test_tool_schema_override_controls_admitted_argument_shape(agy_world):
         )["decision"]
         == "allow"
     )
-    with pytest.raises(ValueError, match="shape"):
+    with pytest.raises(ValueError, match="key"):
         guard.decide(
             {"toolCall": {"name": "read_file", "args": {"AbsolutePath": str(w.cwd / "README.md")}}},
             ax,
@@ -267,16 +256,6 @@ def test_inherited_powershell_module_path_is_dropped_and_cannot_be_allowlisted(
     assert not any(
         key.upper() == "PSMODULEPATH" for key in agy.child_env(w.worker, dict(os.environ))
     )
-    observed = []
-    monkeypatch.setattr(agy, "qualification", lambda ax: None)
-    agy.preflight(
-        w.worker,
-        runner=lambda *a, **kw: (
-            observed.append(kw["env"]) or SimpleNamespace(returncode=0, stdout="1.5.3")
-        ),
-    )
-    assert not any(key.upper() == "PSMODULEPATH" for key in observed[0])
-    assert observed[0]["TEMP"] == str(w.root / w.cfg["runtime"]["acl"]["state_dir"])
     rt = copy.deepcopy(w.cfg["runtime"])
     rt["env_allow"].append("pSmOdUlEpAtH")
     with pytest.raises(ValueError, match="env_allow"):

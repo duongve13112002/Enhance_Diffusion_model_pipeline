@@ -5,8 +5,11 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import platform
 import subprocess
 import sys
+import time
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,6 +19,11 @@ from hypothesis import strategies as st
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
+from agy_stream_double import (  # noqa: E402 - labelled stream/receipt double
+    allowed_step,
+    stream_text,
+)
+
 import agy_backend as agy  # noqa: E402 - select the staged tool module explicitly
 
 SESSION = "11111111-1111-4111-8111-111111111111"
@@ -55,6 +63,16 @@ def agy_world(tmp_path, monkeypatch):
         icacls_command="C:/Windows/System32/icacls.exe",
     )  # Labelled native-command schema fixtures; never executed.
     cfg["runtime"]["agy_command"] = str(executable)
+    # Labelled build-list double: the inert fixture executable on this host's OS build.
+    cfg["runtime"]["builds"] = [
+        {
+            "sha256": hashlib.sha256(executable.read_bytes()).hexdigest(),
+            "os_version": platform.version(),
+            "matcher": "*",
+            "status": "probed",
+            "sandbox": True,
+        }
+    ]
     cfg["runtime"]["platform"] = "win32"
     cfg["runtime"]["external_deny_paths"] = [str(tmp_path / "private-canary")]
     # Synthetic adapter schemas only; never claimed as measured Agy arguments.
@@ -318,8 +336,20 @@ def launcher(agy_world, monkeypatch):
         "check",
         lambda *a, **kw: w.events.append("acl-after" if kw.get("after") else "acl-before"),
     )
-    monkeypatch.setattr(agy.module("agy_hooks"), "prepare", lambda *a: w.events.append("hooks"))
-    monkeypatch.setattr(agy.module("agy_hooks"), "read_receipts", lambda *a: None)
+    # Minimal git layout so the real tree snapshot can run: a linked worktree and the main .git internals.
+    (w.root / ".git/worktrees/worker").mkdir(parents=True)
+    (w.cwd / ".git").write_text(f"gitdir: {w.root / '.git/worktrees/worker'}", encoding="utf8")
+
+    def prepare(worker):
+        w.events.append("hooks")
+        policy = w.root / ".tmp/pm-state/agy-hooks" / (uuid.uuid4().hex + ".json")
+        policy.parent.mkdir(parents=True, exist_ok=True)
+        policy.write_text("{}", encoding="utf8")
+        policy.with_suffix(".receipts").mkdir(exist_ok=True)
+        w.policy = policy
+        return policy
+
+    monkeypatch.setattr(agy.module("agy_hooks"), "prepare", prepare)
     w.real_launch = cw.launch_turn
     w.fake_jobs = []
 
@@ -345,8 +375,14 @@ def launcher(agy_world, monkeypatch):
         assert "--sandbox" in command
         assert "ANTHROPIC_BASE_URL" not in env
         w.events.append("turn")
-        log.write_bytes(
-            result(usage={"input_tokens": 100, "cache_read_tokens": 20, "output_tokens": 5})
+        receipts = w.policy.with_suffix(".receipts")
+        args = {"AbsolutePath": str(w.cwd / "README.md")}
+        step = allowed_step(receipts, 1, "read_file", args, install=w.policy.stem)
+        log.write_text(
+            stream_text(
+                [step], usage={"input_tokens": 100, "cache_read_tokens": 20, "output_tokens": 5}
+            ),
+            encoding="utf8",
         )
         kwargs["stderr_file"].write_text("", encoding="utf8")
         worker["_owned_process_exit"] = True  # Explicit zero-members double, not native evidence.
@@ -464,6 +500,14 @@ def test_post_acl_failure_overrides_model_success(launcher):
     assert "post-turn ACL" in rows[-1]["result"]
 
 
+def jump_clock(w):
+    """Labelled clock double: every reading is 1000 s later, so the poll loop reaches its deadline at once."""
+    proxy = SimpleNamespace(**{k: getattr(time, k) for k in dir(time) if not k.startswith("_")})
+    ticks = iter(range(0, 10**9, 1000))
+    proxy.monotonic = lambda: next(ticks)
+    w.monkeypatch.setattr(w.cw, "time", proxy)
+
+
 def test_background_or_timeout_stops_owned_tree_and_records_failure(launcher):
     w = launcher
     from test_owned_process_tree import Gate
@@ -476,12 +520,14 @@ def test_background_or_timeout_stops_owned_tree_and_records_failure(launcher):
 
         def wait(self, timeout):
             self.waits += 1
-            if self.waits == 1:
-                raise subprocess.TimeoutExpired("labelled-process", timeout)
-            assert 0 < timeout <= w.cfg["runtime"]["shutdown_timeout_seconds"]
+            assert timeout > 0
+            if not w.fake_jobs[0].terminated:
+                # The worker keeps running until the host stops its owned tree.
+                raise w.cw.subprocess.TimeoutExpired("agy", timeout)
             self.returncode = -9
             return -9
 
+    jump_clock(w)
     w.monkeypatch.setattr(w.cw, "launch_turn", w.real_launch)
     w.monkeypatch.setattr(w.cw.subprocess, "Popen", lambda *args, **kwargs: Process())
     w.monkeypatch.setattr(w.cw, "own_start", lambda pid: 123.0)
@@ -652,13 +698,13 @@ def test_shutdown_timeout_override_reaches_owned_wait(launcher):
 
         def wait(self, timeout):
             waits.append(timeout)
-            if len(waits) == 1:
-                raise subprocess.TimeoutExpired("labelled-process", timeout)
             self.returncode = -9
             return -9
 
+    jump_clock(w)
     w.monkeypatch.setattr(w.cw, "launch_turn", w.real_launch)
     w.monkeypatch.setattr(w.cw.subprocess, "Popen", lambda *a, **kw: Process())
     w.monkeypatch.setattr(w.cw, "own_start", lambda pid: 123.0)
     assert w.invoke(*w.start) == 1
-    assert waits[0] == 240 * 60 and 0 < waits[1] <= 23
+    # The deadline is reached by the poll loop itself, so only the shutdown wait reaches the process.
+    assert waits and all(0 < t <= 23 for t in waits)

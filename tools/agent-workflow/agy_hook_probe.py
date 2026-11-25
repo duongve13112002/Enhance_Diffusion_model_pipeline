@@ -147,7 +147,7 @@ def main() -> int:
         {
             "schema",
             "platform",
-            "agy_version",
+            "build",
             "guard_sha256",
             "profile_sha256",
             "executable",
@@ -159,7 +159,7 @@ def main() -> int:
     )
     expected = {
         "platform": backend.host_platform(),
-        "agy_version": cfg["runtime"]["tested_agy_version"],
+        "build": backend.build_identity(cfg["runtime"], {"probe", "probed"}),
         "guard_sha256": backend.guard_digest(cfg, root),
         "profile_sha256": backend.digest(cfg),
         "executable": backend.module("native_authority").cli_identity(
@@ -167,7 +167,7 @@ def main() -> int:
         ),
     }
     backend.require_supported_platform()
-    if evidence["schema"] != "agy-probe-evidence/4" or any(
+    if evidence["schema"] != "agy-probe-evidence/5" or any(
         evidence[k] != v for k, v in expected.items()
     ):
         raise ValueError("probe evidence does not bind current host/version/guard/profile")
@@ -188,7 +188,7 @@ def main() -> int:
         raise ValueError("missing raw evidence for a qualification cell")
     backend.strings(evidence["tools"], "tools")
     record = {
-        "schema": "agy-qualification/4",
+        "schema": "agy-qualification/5",
         **expected,
         "cells": evidence["cells"],
         "tools": evidence["tools"],

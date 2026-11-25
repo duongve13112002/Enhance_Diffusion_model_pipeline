@@ -68,9 +68,9 @@ def test_hook_crash_timeout_or_missing_dispatch_never_qualifies(cell):
 def test_report_binds_platform_version_policy_and_launch(agy_world, monkeypatch):
     w = agy_world
     record = {
-        "schema": "agy-qualification/4",
+        "schema": "agy-qualification/5",
         "platform": agy.host_platform(),
-        "agy_version": "1.5.3",
+        "build": agy.build_identity(w.cfg["runtime"], {"probed"}),
         "guard_sha256": agy.guard_digest(w.cfg, w.root),
         "profile_sha256": agy.digest(w.cfg),
         "executable": agy.executable_identity(w.ax),
@@ -79,7 +79,7 @@ def test_report_binds_platform_version_policy_and_launch(agy_world, monkeypatch)
     }
     monkeypatch.setattr(agy, "read_json", lambda *args: record)
     assert agy.qualification(w.ax) == record
-    for field in ["platform", "agy_version", "guard_sha256", "profile_sha256", "executable"]:
+    for field in ["platform", "build", "guard_sha256", "profile_sha256", "executable"]:
         old = record[field]
         record[field] = "wrong"
         with pytest.raises(ValueError, match="stale"):
@@ -114,7 +114,7 @@ def test_pre_612_qualification_record_refuses_even_with_current_hashes(agy_world
     record = {
         "schema": "agy-qualification/1",
         "platform": agy.host_platform(),
-        "agy_version": "1.5.3",
+        "build": "legacy",
         "guard_sha256": agy.guard_digest(w.cfg, w.root),
         "profile_sha256": agy.digest(w.cfg),
         "cells": cells(),

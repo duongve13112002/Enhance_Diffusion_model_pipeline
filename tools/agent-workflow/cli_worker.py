@@ -2066,8 +2066,25 @@ def launch_agy_process(
                     popen=subprocess.Popen,
                     cleanup_timeout_seconds=runtime["shutdown_timeout_seconds"],
                 )
-                rc = tree.proc.wait(timeout=timeout_minutes * 60)
-                natural_exit = True
+                # Poll instead of one blocking wait so a host watcher can stop the owned tree at the first
+                # protected denial; the deadline is unchanged (decision 722, class 13).
+                watch = worker.get("_watch")
+                deadline = time.monotonic() + timeout_minutes * 60
+                interval = runtime["tree_poll_milliseconds"] / 1000
+                while True:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise subprocess.TimeoutExpired(cmd, timeout_minutes * 60)
+                    try:
+                        rc = tree.proc.wait(timeout=min(interval, left))
+                        natural_exit = True
+                        break
+                    except subprocess.TimeoutExpired:
+                        reason = watch() if watch is not None else None
+                        if reason:
+                            worker["_early_stop"] = reason
+                            rc = -9
+                            break
         except subprocess.TimeoutExpired:
             rc = -9
         finally:
@@ -2351,6 +2368,108 @@ def run_codex_turn(
     return 0 if ok else 1
 
 
+def agy_turn_evidence(
+    name: str,
+    worker: dict[str, Any],
+    ax: dict[str, Any],
+    tc: Any,
+    state: dict[str, Any],
+    resume: bool,
+    rc: int,
+) -> dict[str, Any]:
+    """Every evidence check of a finished turn, each in its own guarded step (class 5): one failure never hides another."""
+    backend = sibling("agy_backend")
+    role, rt = ax["settings"], ax["config"]["runtime"]
+    reasons: list[str] = []
+
+    def guarded(label: str, step: Any) -> Any:
+        try:
+            return step()
+        except Exception as exc:
+            reasons.append(f"evidence check '{label}' failed: {type(exc).__name__}")
+            return None
+
+    early = worker.pop("_early_stop", None)
+    if early:
+        reasons.append("owned tree stopped early: " + tc.head_text(early, 80))
+
+    def read_stream() -> str:
+        with state["log"].open("rb") as stream:
+            data: bytes = stream.read(rt["max_output_bytes"] + 1)
+        if len(data) > rt["max_output_bytes"]:
+            raise ValueError("stream exceeds the configured byte limit")
+        return data.decode("utf-8", errors="strict")
+
+    stream = guarded("stream read", read_stream) or ""
+    diagnostics = (
+        guarded("stderr", lambda: state["errors"].read_text("utf-8", errors="replace").casefold())
+        or ""
+    )
+    for marker in ("background task", "auto-denied", "no output produced"):
+        if marker in diagnostics:
+            reasons.append("Agy reported incomplete or background execution")
+    caps = {k: role[k] for k in ("max_denied_calls", "max_protected_denials", "max_tool_errors")}
+    verdict = guarded(
+        "turn binding",
+        lambda: tc.verify_turn(
+            stream,
+            diagnostics,
+            rc,
+            state["policy_file"].with_suffix(".receipts"),
+            state["policy_file"].stem,
+            strict=role["deny_mode"] == "strict",
+            caps=caps,
+            allowed_tools=role["allowed_tools"],
+            schemas=rt["tool_schemas"],
+            conversation=worker.get("conversation_id") if resume else None,
+        ),
+    ) or {"reasons": [], "result": None, "denies": [], "errors": [], "extra_protected": 0}
+    # Ordering: the after-snapshot follows owned-tree exit and precedes the ACL reset and scratch cleanup.
+    after = tc.take_snapshot(
+        Path(ax["root"]),
+        Path(ax["cwd"]),
+        Path(ax["scratch"]),
+        state["policy_file"],
+        state["td"],
+        access=role["access"],
+    )
+    readonly = frozenset(role["report_paths"]) if role["access"] == "readonly" else None
+    reasons += (
+        guarded(
+            "tree diff", lambda: tc.diff_snapshots(state["before"], after, readonly_paths=readonly)
+        )
+        or []
+    )
+    links = list(after["links"])
+    if after["problems"] and not links:
+        links = (
+            guarded(
+                "link scan",
+                lambda: tc.link_scan(
+                    Path(ax["cwd"]), Path(ax["scratch"]), state["td"]["worktree_unwatched"]
+                ),
+            )
+            or []
+        )
+    reasons += tc.module_problems(state["pins"])
+    row_after = guarded("registry row", lambda: load().get(name))
+    problem = tc.registry_row_problem(state["row_before"], row_after)
+    if problem:
+        reasons.append(problem)
+    result = verdict["result"]
+    parsed = (
+        guarded(
+            "result",
+            lambda: backend.result_summary(
+                result, worker.get("conversation_id") if resume else None
+            ),
+        )
+        if isinstance(result, dict)
+        else None
+    ) or {}
+    return {"verdict": verdict, "reasons": reasons, "links": links, "parsed": parsed}
+
+
 def run_agy_turn(
     name: str,
     worker: dict[str, Any],
@@ -2362,6 +2481,7 @@ def run_agy_turn(
     """One explicitly bound Agy turn; failures never become success-shaped results."""
     backend = sibling("agy_backend")
     ax = backend.require_worker(worker)
+    rt, role = ax["config"]["runtime"], ax["settings"]
     job_dir = JOBS / name
     job_dir.mkdir(parents=True, exist_ok=True)
     log = job_dir / f"{log_number:03d}.jsonl"
@@ -2373,6 +2493,9 @@ def run_agy_turn(
     started, admitted, interrupted = time.monotonic(), False, None
     problems: list[str] = []
     parsed: dict[str, Any] = {}
+    evidence: dict[str, Any] | None = None
+    state: dict[str, Any] = {"log": log, "errors": errors}
+    tc: Any = None
     rc = -1
     worker["_owned_process_exit"] = True  # No spawn is possible before launch_turn.
     try:
@@ -2381,10 +2504,35 @@ def run_agy_turn(
             Path(ax["root"]), Path(ax["cwd"]), ax["config"]["runtime"]["acl"]
         )
         admitted = True
+        # The verifier is imported and hashed before the sandboxed turn: a turn that rewrites it cannot change
+        # what judges it (class 14).
+        tc = sibling("agy_turn_check")
+        tc.review_guard()
+        state["pins"] = tc.module_hashes()
+        state["row_before"] = {k: (load().get(name) or {}).get(k) for k in tc.BINDING_KEYS}
         backend.prepare_scratch(worker)
         policy_file = sibling("agy_hooks").prepare(worker)
+        state["policy_file"] = policy_file
         cmd = backend.build_command(worker, prompt_file, resume)
+        bad = tc.argv_problems(cmd, role["model"], role["effort"])
+        if bad:
+            raise ValueError("; ".join(bad))
         env = backend.child_env(worker, os.environ)
+        state["td"] = {
+            **rt["turn_check"],
+            "pinned_files": [*rt["turn_check"]["pinned_files"], rt["qualification_file"]],
+        }
+        state["before"] = tc.take_snapshot(
+            Path(ax["root"]),
+            Path(ax["cwd"]),
+            Path(ax["scratch"]),
+            policy_file,
+            state["td"],
+            access=role["access"],
+        )
+        worker["_watch"] = tc.ProtectedWatcher(
+            policy_file.with_suffix(".receipts"), role["max_protected_denials"]
+        ).poll
         worker["_owned_process_exit"] = False
         rc = launch_turn(
             name,
@@ -2394,34 +2542,33 @@ def run_agy_turn(
             log,
             timeout_minutes,
             stderr_file=errors,
-            shutdown_timeout_seconds=ax["config"]["runtime"]["shutdown_timeout_seconds"],
+            shutdown_timeout_seconds=rt["shutdown_timeout_seconds"],
         )
-        # Known headless diagnostics from recorded failed turns are protocol
-        # failures even when the CLI returns a SUCCESS object and exit zero.
-        diagnostics = errors.read_text(encoding="utf-8", errors="replace")
-        if any(
-            marker in diagnostics
-            for marker in ("background task", "auto-denied", "no output produced")
-        ):
-            raise ValueError("Agy reported incomplete or background execution")
-        with log.open("rb") as stream:
-            output = stream.read(ax["config"]["runtime"]["max_output_bytes"] + 1)
-        parsed = backend.parse_log(
-            output, ax, rc, worker.get("conversation_id") if resume else None
-        )
-        sibling("agy_hooks").read_receipts(worker, policy_file)
     except BaseException as exc:
         problems.append(type(exc).__name__ + ": " + str(exc))
         if not isinstance(exc, (Exception, SystemExit)):
             interrupted = exc
     finally:
+        worker.pop("_watch", None)
         exit_established = worker.get("_owned_process_exit") is True
         if not exit_established:
             problems.append(
                 "owned tree exit is not established; ACL reset and scratch cleanup refused"
             )
             admitted = False
-        if admitted:
+        links: list[str] = []
+        if exit_established and tc is not None and "before" in state and "policy_file" in state:
+            try:
+                evidence = agy_turn_evidence(name, worker, ax, tc, state, resume, rc)
+                problems += evidence["verdict"]["reasons"] + evidence["reasons"]
+                parsed, links = evidence["parsed"], evidence["links"]
+            except BaseException as exc:
+                problems.append(f"evidence collection failed: {type(exc).__name__}")
+        if links:
+            problems.append(
+                "link or hard link in the worktree: ACL reset skipped and lease retained"
+            )
+        if admitted and not links:
             try:
                 sibling("worktree_acl").check(
                     Path(ax["root"]), Path(ax["cwd"]), ax["config"]["runtime"]["acl"], after=True
@@ -2434,17 +2581,29 @@ def run_agy_turn(
             except (OSError, ValueError) as exc:
                 problems.append("scratch cleanup: " + str(exc))
     ok = not problems
-    result_file.write_text(
-        parsed.get("response") or "INCOMPLETE: " + "; ".join(problems),
-        encoding="utf-8",
-        newline="\n",
+    verdict = (
+        evidence["verdict"]
+        if evidence
+        else {"reasons": [], "denies": [], "errors": [], "extra_protected": 0}
     )
-    given = parsed.get("usage")
+    if tc is not None:
+        head = tc.render_head(
+            {**verdict, "reasons": problems}, [], [], rt["turn_check"]["head_max_chars"]
+        )
+    else:
+        head = "INCOMPLETE: " + "; ".join(problems)
+    body = parsed.get("response") or ""
+    result_file.write_text(
+        head + ("\n---\n" + body if body else "") + "\n", encoding="utf-8", newline="\n"
+    )
+    # A turn with any problem adopts neither conversation nor usage (as before: its result was never parsed).
+    adopt = parsed if ok else {}
+    given = adopt.get("usage")
     gap = worker.get("agy_usage_gap", 0)
     tokens, basis, folded = sibling("codex_backend").attribute_usage(
         given, worker.get("agy_usage_total"), gap
     )
-    conversation = parsed.get("conversation_id") or worker.get("conversation_id")
+    conversation = adopt.get("conversation_id") or worker.get("conversation_id")
     with RegistryLock():
         data = load()
         current = data.get(name)
@@ -2493,9 +2652,11 @@ def run_agy_turn(
         f"worker {name} turn {turn} rc={rc} {'ok' if ok else 'ERROR'} conversation={conversation}"
     )
     print(f"result file: {result_file}")
-    if not exit_established:
+    if not exit_established or links:
         raise sibling("worktree_acl").TreeUnverifiedError(
             "owned tree exit unverified; worktree lease retained for PM"
+            if not exit_established
+            else "link or hard link in the worktree; ACL reset skipped, lease retained for PM"
         )
     if interrupted is not None:
         raise interrupted
