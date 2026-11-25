@@ -1183,3 +1183,212 @@ def test_the_runtime_check_refuses_capture_off(tmp_path: Path) -> None:
     planner = settings.requirement_planner.model_copy(update={"schema_failure_capture": off})
     with pytest.raises(run.Edit712RunError):
         run.check_runtime(settings.model_copy(update={"requirement_planner": planner}), frozen)
+
+
+# ---- audit 730 F1: a rerun keeps its first failure in the verdict -------------------------------
+
+
+def rerun_fixture(
+    frozen: Any, row_id: str, *, rerun_status: str = "measured"
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """Perfect units in which ``row_id`` failed once (earlier run) and was rerun under ``r3a``."""
+
+    units = perfect_units(frozen)
+    base = dict(units[row_id], status="failed", failure="stage_error:Boom", requested=[])
+    base["call_ids"] = [run.owned_prefixes(row_id, "claude")[0] + "9"]
+    new_id = run.owned_prefixes(row_id, "claude", "r3a")[0] + "1"
+    units[row_id] = dict(units[row_id], run_tag="r3a", call_ids=[new_id], status=rerun_status)
+    return units, {row_id: base}, run.rerun_entries(units, {row_id: base})
+
+
+def rerun_summary(
+    tmp_path: Path, frozen: Any, units: dict[str, Any], base: dict[str, Any], entries: Any
+) -> dict[str, Any]:
+    return outcomes(
+        tmp_path,
+        frozen,
+        run.row_classes(ROOT),
+        units,
+        calls_used=135,
+        held=ledger_of(units) | ledger_of(base),
+        superseded=list(base.values()),
+        reruns=entries,
+    )
+
+
+def test_f1_a_row_that_failed_then_passed_stays_visible_with_its_first_failure(
+    tmp_path: Path,
+) -> None:
+    frozen = load_set(ROOT)
+    row = judged_row(frozen, run.row_classes(ROOT), excluded=False).row_id
+    units, base, entries = rerun_fixture(frozen, row)
+    first = {"status": "failed", "failure": "stage_error:Boom", "run_tag": ""}
+    assert entries == [{"row": row, "run_tag": "r3a", "first_failure": first}]
+    summary = rerun_summary(tmp_path, frozen, units, base, entries)
+    bar = summary["bar_725"]
+    assert summary["reruns"] == entries and bar["reruns"] == [dict(entries[0], judged=True)]
+    assert (summary["failed_rows"], summary["failed_count"]) == ([], 0)
+    assert summary["first_attempt_failed_count"] == 1
+    assert (summary["first_pass_measured"], summary["rerun_measured"]) == (44, 1)
+    assert (bar["first_pass_measured"], bar["rerun_measured"]) == (33, 1)
+    assert bar["rows_judged"] == 34 and bar["blocked_by"] == {}
+    # The pass rule is untouched (decision 725); the alias carries the same value.
+    assert bar["passes_717_bar"] is True and bar["passes_725_subset_bar"] is True
+
+
+def test_f1_a_rerun_that_fails_again_is_still_a_failed_row_and_not_rerun_measured(
+    tmp_path: Path,
+) -> None:
+    frozen = load_set(ROOT)
+    row = judged_row(frozen, run.row_classes(ROOT), excluded=False).row_id
+    units, base, entries = rerun_fixture(frozen, row, rerun_status="failed")
+    summary = rerun_summary(tmp_path, frozen, units, base, entries)
+    bar = summary["bar_725"]
+    assert summary["failed_rows"] == [row] and summary["rerun_measured"] == 0
+    assert summary["first_attempt_failed_count"] == 1
+    assert bar["blocked_by"] == {"failed_rows": [row]} and bar["passes_717_bar"] is False
+    assert bar["passes_725_subset_bar"] is False and len(bar["reruns"]) == 1
+
+
+def test_f1_a_rerun_of_an_audit_path_row_is_listed_apart_from_the_judged_counts(
+    tmp_path: Path,
+) -> None:
+    frozen = load_set(ROOT)
+    classes = run.row_classes(ROOT)
+    row = next(r.row_id for r in frozen.rows if classes[r.row_id] in run.AUDIT_PATH_CLASSES)
+    units, base, entries = rerun_fixture(frozen, row)
+    bar = rerun_summary(tmp_path, frozen, units, base, entries)["bar_725"]
+    assert [(e["row"], e["judged"]) for e in bar["reruns"]] == [(row, False)]
+    assert (bar["first_pass_measured"], bar["rerun_measured"]) == (34, 0)
+
+
+def test_f1_a_row_that_passed_first_time_is_not_a_rerun(tmp_path: Path) -> None:
+    frozen = load_set(ROOT)
+    summary = bar_of(tmp_path, perfect_units(frozen))
+    bar = summary["bar_725"]
+    assert summary["reruns"] == [] and bar["reruns"] == []
+    assert (summary["first_pass_measured"], summary["rerun_measured"]) == (45, 0)
+    assert summary["first_attempt_failed_count"] == 0
+    assert (bar["first_pass_measured"], bar["rerun_measured"]) == (34, 0)
+    assert bar["passes_725_subset_bar"] is bar["passes_717_bar"] is True
+
+
+def test_f1_a_failed_row_that_was_not_rerun_counts_as_a_first_attempt_failure(
+    tmp_path: Path,
+) -> None:
+    frozen = load_set(ROOT)
+    units = perfect_units(frozen)
+    row = judged_row(frozen, run.row_classes(ROOT), excluded=True).row_id
+    units[row].update(status="failed", requested=[])
+    summary = bar_of(tmp_path, units)
+    assert summary["first_attempt_failed_count"] == 1 and summary["failed_count"] == 1
+    assert summary["first_pass_measured"] == 44 and summary["rerun_measured"] == 0
+
+
+def test_f1_a_second_rerun_keeps_the_first_failure_not_the_second() -> None:
+    first = {"status": "failed", "failure": "planner_error:A", "run_tag": ""}
+    second = unit("E05", run_tag="r3a", status="failed", failure="stage_error:B")
+    second["first_failure"] = first
+    assert run.first_failure_of(second) == first
+    third = unit("E05", run_tag="r3b", first_failure=first)
+    assert run.rerun_entries({"E05": third}, {"E05": second}) == [
+        {"row": "E05", "run_tag": "r3b", "first_failure": first}
+    ]
+    plain = unit("E05", run_tag="r3a", status="failed", failure="stage_error:B")
+    assert run.first_failure_of(plain) == {
+        "status": "failed",
+        "failure": "stage_error:B",
+        "run_tag": "r3a",
+    }
+
+
+def test_f1_a_rerun_record_without_any_first_failure_is_refused() -> None:
+    with pytest.raises(run.Edit712RunError):
+        run.rerun_entries({"E05": unit("E05", run_tag="r3a")}, {})
+    derived = run.rerun_entries(
+        {"E05": unit("E05", run_tag="r3a")}, {"E05": unit("E05", status="failed", failure="x")}
+    )
+    assert derived[0]["first_failure"] == {"status": "failed", "failure": "x", "run_tag": ""}
+    assert run.rerun_entries({"E05": unit("E05")}, {}) == []
+
+
+def test_f1_the_durable_stamp_wins_over_the_base_record_when_they_differ() -> None:
+    stamp = {"status": "failed", "failure": "planner_error:ORIGINAL", "run_tag": ""}
+    stamped = unit("E05", run_tag="r3b", first_failure=stamp)
+    base = unit("E05", run_tag="r3a", status="failed", failure="stage_error:LATER")
+    assert run.rerun_entries({"E05": stamped}, {"E05": base}) == [
+        {"row": "E05", "run_tag": "r3b", "first_failure": stamp}
+    ]
+    assert run.first_failure_of(dict(base, first_failure=stamp)) == stamp
+
+
+def test_f1_an_unbound_summary_says_the_reruns_are_unknown_when_their_list_was_refused() -> None:
+    try:
+        run.rerun_entries({"E05": unit("E05", run_tag="r3a")}, {})
+    except run.Edit712RunError as error:
+        refused = run.unbound_summary(error, 1, None)
+    assert refused["reruns"] is None and "first failure" in refused["reruns_unknown"]
+    assert refused["bar_725"] is None and refused["unbound"] == refused["reruns_unknown"]
+    entry = {"row": "E05", "run_tag": "r3a", "first_failure": {"status": "failed", "run_tag": ""}}
+    known = run.unbound_summary(run.Edit712RunError("ledger"), 1, [entry])
+    assert known["reruns"] == [entry] and "reruns_unknown" not in known
+    none = run.unbound_summary(run.Edit712RunError("ledger"), 1, [])
+    assert none["reruns"] == [] and "reruns_unknown" not in none
+
+
+def test_f1_the_loop_stamps_the_first_failure_into_the_rerun_record_and_it_survives_a_chain(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _seen, settings = loop_fixture(monkeypatch, tmp_path, {"E01": "failed"}, set())
+
+    def rerun(directory: Path, earlier: dict[str, Any], tag: str) -> dict[str, Any]:
+        done, _stopped = asyncio.run(
+            run.run_rows(
+                None,
+                frozen_two().rows,
+                frozen_two(),
+                settings=settings,
+                project_root=tmp_path,
+                directory=directory,
+                limits=run.RunLimits(135, 1e9, 5),
+                run_tag=tag,
+                earlier=earlier,
+            )
+        )
+        return done
+
+    base = unit("E01", status="failed", failure="planner_error:A")
+    done = rerun(tmp_path / "b", {"E01": base}, "r3a")
+    stamped = json.loads((tmp_path / "b" / "units" / "E01.json").read_text())
+    expected = {"status": "failed", "failure": "planner_error:A", "run_tag": ""}
+    assert stamped["first_failure"] == expected
+    assert "first_failure" not in done["E02"]  # a row the earlier run did not hold: no stamp
+    again = rerun(tmp_path / "c", {"E01": stamped}, "r3b")
+    assert again["E01"]["first_failure"] == expected
+
+
+def test_f1_an_untagged_run_never_stamps_a_first_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _seen, settings = loop_fixture(monkeypatch, tmp_path, {}, set())
+    done, _stopped = asyncio.run(
+        run.run_rows(
+            None,
+            frozen_two().rows,
+            frozen_two(),
+            settings=settings,
+            project_root=tmp_path,
+            directory=tmp_path / "out",
+            limits=run.RunLimits(135, 1e9, 5),
+            earlier={"E01": unit("E01", status="failed")},
+        )
+    )
+    assert all("first_failure" not in record for record in done.values())
+
+
+def test_f1_a_malformed_first_failure_in_a_unit_record_is_refused(tmp_path: Path) -> None:
+    put(tmp_path, unit("E01", first_failure="failed"))
+    with pytest.raises(run.Edit712RunError):
+        run.read_unit(tmp_path, "E01", "s", "w")
+    put(tmp_path, unit("E02", first_failure={"status": "failed", "run_tag": ""}))
+    assert run.read_unit(tmp_path, "E02", "s", "w")["first_failure"]["status"] == "failed"
