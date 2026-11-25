@@ -6183,6 +6183,11 @@ class EmbeddingServiceSettings(FrozenConfigModel):
 
     engine: KnowledgeEmbeddingSettings
     api: ManagedEmbeddingApiSettings
+    # R3-EMBED-PRELOAD (R-261): required, no default. True imports the family libraries (torch,
+    # transformers, Auto* classes) before the listener binds, so the first request does not
+    # spend its per-step deadline on the import; weights still load on demand and unload on
+    # drain. False keeps the lazy import inside the first request (measured 11-56 s cold).
+    preload_libraries_at_startup: StrictBool
 
     @model_validator(mode="after")
     def validate_service(self) -> EmbeddingServiceSettings:
@@ -8719,9 +8724,16 @@ class CorrectionNegationJudgementSettings(FrozenConfigModel):
     reference audit, once per job and in any language, whether each pending keyword is negated
     in the ORIGINAL request; ``timeout_seconds`` bounds that one call. Only ``vlm`` takes a
     timeout, so no setting is silently ignored.
+
+    ``second_reader`` (decision 712) is the edit path's form of the generation rule: a keyword
+    needs the planner's checked item (as under ``ledger``) AND the affirmation of the profile's
+    ``language_fields.reviewed_second_reader``, which brings its own provider, model and timeout
+    (so ``timeout_seconds`` is null here). The load refuses it unless that reader is a ``judge``,
+    the planner authority is listed and no other judge, frozen reuse, split budget or merged step
+    could decide a keyword.
     """
 
-    mode: Literal["ledger", "vlm"]
+    mode: Literal["ledger", "vlm", "second_reader"]
     timeout_seconds: StrictInt | None = Field(ge=1)
 
     @model_validator(mode="before")
@@ -12899,9 +12911,69 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "correction.references.mode auto with negation_judgement.mode ledger admits a "
                 "keyword on the planner's checked item alone, so language_fields.authority must "
-                "be empty there (edit C11 stays blocking; use negation_judgement.mode vlm)"
+                "be empty there (edit C11 stays blocking; use negation_judgement.mode vlm or "
+                "second_reader)"
             )
+        if (
+            references is not None
+            and references.mode == "auto"
+            and references.negation_judgement.mode == "second_reader"
+        ):
+            self._validate_edit_second_reader(references, required=required, listed=listed)
         return self
+
+    def _validate_edit_second_reader(
+        self, references: CorrectionReferenceSettings, *, required: bool, listed: bool
+    ) -> None:
+        """Decision 712: the edit second reader admits only what generation admits.
+
+        A keyword needs the planner's checked item and the reviewed second reader's ``affirmed``,
+        so the planner must be ``required`` with a listed authority and the reader must be a
+        ``judge`` (the stricter generation form, never the ``ledger`` or ``vlm`` one). Nothing
+        else may decide: no Gemini judge (two judges), no merged step (it replaces the judge),
+        no frozen reuse of an unaffirmed keyword, and no split budget (a sub-span has no checked
+        planner item). Each refusal names its setting; none is clamped.
+        """
+
+        planner = self.requirement_planner
+        assert planner is not None
+        fields = planner.language_fields
+        if not (required and listed and fields.reviewed_second_reader.mode == "judge"):
+            raise ValueError(
+                "correction.references.negation_judgement.mode second_reader needs "
+                "requirement_planner.language_fields.mode required, an authority entry that "
+                "lists a configured planner identity and reviewed_second_reader.mode judge"
+            )
+        if fields.reviewed_second_reader.max_calls_per_job != 1:
+            # The edit stage makes exactly one reader call per job (a split re-judge is refused),
+            # so any other value would be accepted and silently ignored (decision 315).
+            raise ValueError(
+                "correction.references.negation_judgement.mode second_reader makes one reader "
+                "call per edit job: requirement_planner.language_fields.reviewed_second_reader."
+                "max_calls_per_job must be 1 (a split re-judge is refused here)"
+            )
+        if references.judge_provider_id != PROVIDER_LOCAL:
+            raise ValueError(
+                "correction.references.negation_judgement.mode second_reader is refused beside "
+                "a cloud reference judge (judge_provider_id): two judges never both decide"
+            )
+        if references.frozen_reuse_unproven_negation != "refuse":
+            raise ValueError(
+                "correction.references.negation_judgement.mode second_reader needs "
+                "frozen_reuse_unproven_negation refuse (a keyword the reader did not affirm is "
+                "never requested)"
+            )
+        if self.merged_vlm is not None and self.merged_vlm.mode == "on":
+            raise ValueError(
+                "merged_vlm.mode on replaces the negation judge: it is refused beside "
+                "correction.references.negation_judgement.mode second_reader"
+            )
+        if (fields.mixed_span_repair_max_calls or 0) > 0:
+            raise ValueError(
+                "language_fields.mixed_span_repair_max_calls must be 0 with "
+                "correction.references.negation_judgement.mode second_reader (a sub-span is not "
+                "a checked planner item and its re-judge would be a second paid call)"
+            )
 
     def _configured_planner_identities(self) -> frozenset[tuple[str, str]]:
         """Every ``(provider, model)`` a configured planner writes into a ledger's sources.
@@ -14733,10 +14805,13 @@ class RuntimeSettings(FrozenConfigModel):
             )
         correction = self.correction
         references = None if correction is None else correction.references
-        if references is not None and references.negation_judgement.mode == "vlm":
+        if references is not None and references.negation_judgement.mode in {
+            "vlm",
+            "second_reader",
+        }:
             raise ValueError(
                 "merged_vlm.mode on replaces the negation judge: "
-                "correction.references.negation_judgement.mode must not be vlm"
+                "correction.references.negation_judgement.mode must not be vlm or second_reader"
             )
         planner = self.requirement_planner
         if planner is None or not planner.enabled:

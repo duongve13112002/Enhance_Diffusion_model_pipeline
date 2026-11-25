@@ -36,6 +36,7 @@ from image_correction.requirement_ledger import (
     PlannerRequirementItem,
     PlannerSchemaCode,
     RequirementPlannerPayload,
+    planner_binding_error,
     planner_binding_failures,
 )
 from image_correction.requirement_planner import (
@@ -199,6 +200,10 @@ def _binding_replies(draw: st.DrawFn) -> list[dict[str, Any]]:
         item = _item(draw(st.sampled_from(KINDS)), "x", segment=draw(st.integers(0, 1)))
         if draw(st.booleans()):
             item["depends_on"] = draw(st.lists(st.integers(-1, count + 1), max_size=4))
+        if item["kind"] in DEPENDENT and draw(st.booleans()):
+            item["covered_by"] = draw(st.lists(st.integers(-1, count + 1), max_size=3))
+            if item["kind"] == "event" and draw(st.booleans()):
+                item["requested_edit"] = True
         items.append(item)
     return items
 
@@ -218,7 +223,9 @@ def test_the_validator_and_the_repair_prompt_share_one_rule_source(
         assert planner_binding_problems(parsed) == ()
         return
     error = _refusal(reply)
-    assert [str(entry["type"]) for entry in error.errors()] == [failures[0][0]]
+    assert [str(entry["type"]) for entry in error.errors()] == [
+        planner_binding_error(failures[0][0])[0]
+    ]
     classified = classify_planner_validation_error(error)
     assert planner_refusal_repairable(classified.category, classified.codes)
     problems = planner_binding_problems(parsed)

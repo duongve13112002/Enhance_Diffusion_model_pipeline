@@ -20,7 +20,7 @@ import re
 from typing import Annotated, Literal
 
 from annotated_types import MaxLen
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
 from image_correction.auto_reference_judge_receipt import (
     KIND_AUDIT,
@@ -464,15 +464,40 @@ class AutoNegationVerdict(AutoEvidenceModel):
     verdict: Literal["affirmed", "negated", "unknown"]
 
 
+class AutoNegationReader(AutoEvidenceModel):
+    """The configured second reader of an edit job (decision 712): who read, and how it relates.
+
+    The provider id says where the request text went (a ``claude`` reader sent it to the cloud
+    while ``destination`` still names the audit judge's), the relation says whether the reader is
+    independent of the planner chain (``same_model`` is always visible).
+    """
+
+    provider_id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,47}$")
+    model_id: str = Field(min_length=1, max_length=256)
+    relation: Literal["same_model", "same_provider_different_model", "different_provider"]
+    same_model: StrictBool
+    require_different_model: StrictBool
+
+    @model_validator(mode="after")
+    def validate_relation(self) -> AutoNegationReader:
+        if self.same_model != (self.relation == "same_model"):
+            raise ValueError("a reader record states its relation consistently")
+        return self
+
+
 class AutoNegationJudgement(AutoEvidenceModel):
     """The VLM negation judgement of one job (R3-ADD-OPTIONS option 4, N086 proposal 4).
 
-    Present exactly when ``negation_judgement.mode`` is ``vlm``. At most one call; a
-    failure records no verdict and refuses every keyword (``negation_scope_unproven``).
-    Every received reply digest names a stored ``negation_judgement`` reply artifact.
+    Present exactly when ``negation_judgement.mode`` is ``vlm`` or ``second_reader``. At most one
+    call; a failure records no verdict and refuses every keyword (``negation_scope_unproven``).
+    Every received reply digest names a stored ``negation_judgement`` reply artifact. Mode
+    ``second_reader`` (decision 712) is a second proof beside the planner's checked item, never a
+    replacement of it, and carries the reader's identity record; mode ``vlm`` carries none.
     """
 
-    mode: Literal["vlm"]
+    mode: Literal["vlm", "second_reader"]
+    # Omitted in mode ``vlm``, so every existing evidence digest holds.
+    reader: AutoNegationReader | None = Field(default=None, exclude_if=lambda value: value is None)
     template_id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")
     template_sha256: Sha256Digest
     request_sha256: Sha256Digest
@@ -484,6 +509,8 @@ class AutoNegationJudgement(AutoEvidenceModel):
 
     @model_validator(mode="after")
     def validate_judgement(self) -> AutoNegationJudgement:
+        if (self.mode == "second_reader") != (self.reader is not None):
+            raise ValueError("only a second_reader judgement records its reader identity")
         names = [item.requirement_id for item in self.verdicts]
         if len(names) != len(set(names)):
             raise ValueError("each judged requirement has one verdict")
@@ -499,6 +526,14 @@ class AutoNegationJudgement(AutoEvidenceModel):
             and (len(self.reply_sha256s) != 1 or self.model is None)
         ):
             raise ValueError("verdicts need their bound reply and model")
+        if (
+            self.reader is not None
+            and self.failure is None
+            and self.calls == 1
+            and self.model != self.reader.model_id
+        ):
+            # The stage fails closed on any other reply model; a stored record must say the same.
+            raise ValueError("a completed second_reader judgement was read by its configured model")
         return self
 
 
@@ -1234,6 +1269,7 @@ __all__ = [
     "AutoIdentityTarget",
     "AutoKeywordOutcome",
     "AutoNegationJudgement",
+    "AutoNegationReader",
     "AutoNegationVerdict",
     "AutoPlanSynthesis",
     "AutoReferenceAllocation",

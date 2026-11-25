@@ -136,6 +136,9 @@ embedding:
       # gives the order against the external VLM and FLUX processes, and
       # tests/unit/test_host_service_set_b2.py pins the refusal and an admissible host.
       host_service_set: null
+  # R-261: true imports the model libraries (torch, transformers) before /health answers; weights
+  # still load on demand and unload on drain. false leaves the import inside the first request.
+  preload_libraries_at_startup: true
   api:
     enabled: true
     bind_host: 0.0.0.0

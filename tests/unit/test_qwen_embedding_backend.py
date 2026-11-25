@@ -296,6 +296,57 @@ async def test_document_embedding_omits_query_instruction(project_tmp: Path) -> 
 
 
 @pytest.mark.asyncio
+async def test_preloaded_libraries_are_imported_once_and_reused_by_the_first_load(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _settings(project_tmp)
+    imports: list[int] = []
+    baseline_checks: list[object] = []
+    monkeypatch.setattr(backend_module, "require_owned_torch_precision", baseline_checks.append)
+
+    def loader() -> QwenEmbeddingLibraries:
+        imports.append(1)
+        return _libraries()
+
+    factory = TransformersQwenEmbeddingBackendFactory(
+        artifact_verifier=lambda _settings: settings.snapshot_path,
+        library_loader=loader,
+        resource_probe=lambda _timeout, _include_gpus: _inventory(),
+        host_memory_releaser=lambda: None,
+    )
+    factory.preload_libraries()
+    assert imports == [1]
+    assert baseline_checks == []
+
+    for expected_checks in (1, 2):
+        backend = await factory(settings, device_id="cpu")
+        await backend.aclose()
+        # One import at start-up; the TF32 baseline check still runs on every load (F3).
+        assert imports == [1]
+        assert len(baseline_checks) == expected_checks
+
+
+@pytest.mark.asyncio
+async def test_without_preload_the_first_load_imports_the_libraries(project_tmp: Path) -> None:
+    settings = _settings(project_tmp)
+    imports: list[int] = []
+
+    def loader() -> QwenEmbeddingLibraries:
+        imports.append(1)
+        return _libraries()
+
+    factory = TransformersQwenEmbeddingBackendFactory(
+        artifact_verifier=lambda _settings: settings.snapshot_path,
+        library_loader=loader,
+        resource_probe=lambda _timeout, _include_gpus: _inventory(),
+        host_memory_releaser=lambda: None,
+    )
+    backend = await factory(settings, device_id="cpu")
+    await backend.aclose()
+    assert imports == [1]
+
+
+@pytest.mark.asyncio
 async def test_half_precision_hidden_state_is_normalized_in_float32(
     project_tmp: Path,
 ) -> None:

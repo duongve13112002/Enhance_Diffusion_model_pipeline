@@ -383,6 +383,27 @@ def _assert_unit(vectors: tuple[tuple[float, ...], ...], dimensions: int) -> Non
 
 
 @pytest.mark.asyncio
+async def test_preloaded_libraries_are_reused_and_the_baseline_check_runs_per_load(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _settings(project_tmp)
+    runtime = _Runtime()
+    baseline_checks: list[object] = []
+    monkeypatch.setattr(backend_module, "require_owned_torch_precision", baseline_checks.append)
+    factory = _factory(settings, runtime)
+
+    factory.preload_libraries()
+    assert runtime.events.count("libraries") == 1
+    assert baseline_checks == []
+    for expected_checks in (1, 2):
+        backend = await factory(settings, device_id="cpu")
+        await backend.aclose()
+        # One import at start-up; the TF32 baseline check still runs on every load (F3).
+        assert runtime.events.count("libraries") == 1
+        assert len(baseline_checks) == expected_checks
+
+
+@pytest.mark.asyncio
 async def test_factory_loads_offline_without_audio_and_embeds_by_role(project_tmp: Path) -> None:
     settings = _settings(project_tmp, max_length_tokens=96, attention_implementation="sdpa")
     runtime = _Runtime()

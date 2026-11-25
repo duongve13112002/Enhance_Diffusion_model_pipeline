@@ -314,6 +314,16 @@ _PROBLEM_PHRASES: dict[str, str] = {
     "planner_binding_kind": "depends_on is not allowed on this kind of item",
     "planner_binding_target_kind": "depends_on lists an item that is not an entity",
     "planner_binding_segment": "depends_on lists an item of another segment",
+    # The covered_by rules (reported under their own codes by ``planner_binding_failures``).
+    "planner_coverage_kind": (
+        "covered_by is allowed only on an event with requested_edit true; omit it here"
+    ),
+    "planner_coverage_duplicate": "covered_by lists a position more than once",
+    "planner_coverage_self": "covered_by lists the item's own position",
+    "planner_coverage_range": "covered_by lists a position outside the requirements list",
+    "planner_coverage_target_kind": (
+        "covered_by lists a command event; it must list retained visual items"
+    ),
 }
 # Fixed wording per pydantic error type: the bound that was broken, never its limit and never the
 # value the model wrote (a repair message must not teach a value).

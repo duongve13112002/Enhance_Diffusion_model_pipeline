@@ -661,6 +661,8 @@ def requirement_audit_runtime_from_settings(
                 gemini_vlm_client_factory=gemini_vlm_client_factory,
                 secret_loader=secret_loader,
                 model_text_reader=model_text_reader,
+                second_reader=second_reader,
+                second_reader_identity=second_reader_identity,
                 span_splitter=edit_span_splitter(
                     resolved,
                     planner_settings,
@@ -1062,6 +1064,8 @@ def auto_reference_stage_from_settings(
     secret_loader: SecretLoader | None = None,
     model_text_reader: ModelTextReader | None = None,
     span_splitter: SyncSpanSplitter | None = None,
+    second_reader: NegationJudgeCallable | None = None,
+    second_reader_identity: Mapping[str, Any] | None = None,
 ) -> AutoReferenceStage | None:
     """Compose the R3-A3 stage when ``correction.references.mode`` is ``auto``.
 
@@ -1136,6 +1140,15 @@ def auto_reference_stage_from_settings(
         negation_judge=(
             qwen_negation_judge(client_context)
             if cloud_judge is None and references.negation_judgement.mode == "vlm"
+            # Decision 712: the edit second reader is the profile's reviewed_second_reader judge
+            # (its own provider, model, timeout and ledger window), built once for both flows.
+            else second_reader
+            if references.negation_judgement.mode == "second_reader"
+            else None
+        ),
+        reader_identity=(
+            second_reader_identity
+            if references.negation_judgement.mode == "second_reader"
             else None
         ),
         cloud_judge=cloud_judge,
