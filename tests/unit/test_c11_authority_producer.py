@@ -242,7 +242,7 @@ def test_property_a_list_loads_only_when_every_entry_is_the_primary(
 
 
 def test_only_the_c11_haiku_laptop_overlay_lists_an_authority_entry() -> None:
-    """The check adds no refusal to a committed profile: one labelled overlay lists an entry.
+    """The check adds no refusal to a committed profile: two labelled overlays list an entry.
 
     Decision 700 kept every committed profile at none; decision 706 (97bf3787) added the C11 Haiku
     laptop generation overlay with exactly one entry (its own producer, the chain's primary); the
@@ -261,5 +261,6 @@ def test_only_the_c11_haiku_laptop_overlay_lists_an_authority_entry() -> None:
                 (entry["provider_id"], entry["model"]) for entry in fields["authority"]
             ]
     assert listing == {
-        "configs/overlays/c11-haiku-laptop-gen.example.yaml": [("claude", "claude-haiku-5-5")]
+        "configs/overlays/c11-haiku-laptop-edit.example.yaml": [("claude", "claude-haiku-5-5")],
+        "configs/overlays/c11-haiku-laptop-gen.example.yaml": [("claude", "claude-haiku-5-5")],
     }

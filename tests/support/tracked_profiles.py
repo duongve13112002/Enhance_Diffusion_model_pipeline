@@ -53,6 +53,9 @@ DEMO_FLOW_OVERLAYS = frozenset({"demo-8gb-generation-flow.yaml", "demo-8gb-edit-
 # Decision 706 (97bf3787): the C11 Haiku laptop generation fragment, composed after the demo
 # generation flow; it carries no schema_version and is never loaded alone.
 C11_LAPTOP_OVERLAY = "c11-haiku-laptop-gen.example.yaml"
+# Decision 712 (e29664d5): the edit twin, composed after demo-8gb-edit-flow.yaml; same shape (no
+# schema_version, never loaded alone).
+C11_EDIT_OVERLAY = "c11-haiku-laptop-edit.example.yaml"
 
 
 def is_partial_overlay(path: str) -> bool:
@@ -79,6 +82,7 @@ def is_partial_overlay(path: str) -> bool:
                 IMAGE_CHANNEL_OVERLAY,
                 DEMO_STORE_READER_OVERLAY,
                 C11_LAPTOP_OVERLAY,
+                C11_EDIT_OVERLAY,
                 *DEMO_FLOW_OVERLAYS,
             }
         )
