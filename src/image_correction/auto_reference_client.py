@@ -93,13 +93,19 @@ _BEARER_TOKEN = re.compile(r"^[A-Za-z0-9\-._~+/]+=*$")
 
 
 class AutoReferenceClientError(RuntimeError):
-    """A retrieval failure with a fixed, non-sensitive code."""
+    """A retrieval failure with a fixed, non-sensitive code.
 
-    def __init__(self, code: str) -> None:
+    ``status`` is the HTTP status of a service answer (None for a transport or local
+    failure). It, not the code's shape, tells a consumer the failure class; the code stays
+    the service's own specific cause.
+    """
+
+    def __init__(self, code: str, *, status: int | None = None) -> None:
         if _ERROR_CODE.fullmatch(code) is None:
             code = "knowledge_error"
         super().__init__(code)
         self.code = code
+        self.status = status if type(status) is int and 100 <= status <= 599 else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,6 +302,7 @@ class AutoReferenceKnowledgeClient:
         if body is not None:
             headers["Content-Type"] = "application/json"
         last_code = "knowledge_unavailable"
+        last_status: int | None = None
         for attempt in range(settings.max_attempts):
             if cancelled():
                 raise AutoReferenceClientError("cancelled")
@@ -346,16 +353,18 @@ class AutoReferenceKnowledgeClient:
                         }
                     if status in _RETRYABLE_STATUSES:
                         # Keep the service's own specific code (an unavailable embedding names
-                        # its cause here); a missing or malformed body keeps the status code.
+                        # its cause here) and the status that classifies it; a missing or
+                        # malformed body keeps the status code.
                         last_code = _error_code(
                             response, status, deadline, self._monotonic, cancelled
                         )
+                        last_status = status
                         continue
                     if 300 <= status < 400:
                         raise AutoReferenceClientError("redirect_refused")
-                    raise AutoReferenceClientError(
-                        _error_code(response, status, deadline, self._monotonic, cancelled)
-                    )
+                    code = _error_code(response, status, deadline, self._monotonic, cancelled)
+                    # A 410 is its own fixed code (bundle_expired), not a status class.
+                    raise AutoReferenceClientError(code, status=None if status == 410 else status)
             except AutoReferenceClientError:
                 raise
             except (httpx.TimeoutException, httpx.TransportError, httpx.StreamClosed) as error:
@@ -370,7 +379,8 @@ class AutoReferenceKnowledgeClient:
                     if isinstance(error, httpx.TimeoutException)
                     else "knowledge_transport_failed"
                 )
-        raise AutoReferenceClientError(last_code)
+                last_status = None
+        raise AutoReferenceClientError(last_code, status=last_status)
 
 
 @contextlib.contextmanager

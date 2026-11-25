@@ -1694,7 +1694,7 @@ def _auto_reference_failure_detail(site: str, error: BaseException | None = None
     if error is None:
         failure_class = "inconsistent_result"
     elif isinstance(error, AutoReferenceClientError | ConceptRetrievalClientError):
-        failure_class = _client_failure_class(error.code)
+        failure_class = _client_failure_class(error.code, error.status)
     elif isinstance(error, TimeoutError):
         failure_class = "timeout"
     elif isinstance(error, ValueError):
@@ -1712,14 +1712,19 @@ def _auto_reference_failure_detail(site: str, error: BaseException | None = None
     return f"{AUTO_REFERENCE_FAILURE_PREFIX}:{site}:{failure_class}"
 
 
-def _client_failure_class(code: str) -> str:
-    """Map a knowledge client's fixed code to the status or transport class it names."""
+def _client_failure_class(code: str, status: int | None = None) -> str:
+    """Map a knowledge client's failure to the status or transport class it names.
+
+    The carried HTTP ``status`` decides for a service answer, whatever specific code the
+    service sent; a ``knowledge_http_<status>`` code is the fallback when no status rides.
+    """
 
     if code == "service_identity_forbidden":
         return "http_403"
     match = _HTTP_STATUS_CODE.fullmatch(code)
-    if match is not None:
+    if status is None and match is not None:
         status = int(match.group(1))
+    if status is not None and status >= 400:
         if status in (401, 403):
             return f"http_{status}"
         return "http_4xx" if status < 500 else "http_5xx"

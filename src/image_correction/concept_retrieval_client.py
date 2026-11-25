@@ -46,13 +46,18 @@ IDENTITY_UNBOUND: Final = "identity_unbound"
 
 
 class ConceptRetrievalClientError(RuntimeError):
-    """A retrieval failure with a fixed, non-sensitive code."""
+    """A retrieval failure with a fixed, non-sensitive code.
 
-    def __init__(self, code: str) -> None:
+    ``status`` is the HTTP status of a service answer (None otherwise); it classifies the
+    failure, while the code stays the service's own specific cause.
+    """
+
+    def __init__(self, code: str, *, status: int | None = None) -> None:
         if _ERROR_CODE.fullmatch(code) is None:
             code = "knowledge_error"
         super().__init__(code)
         self.code = code
+        self.status = status if type(status) is int and 100 <= status <= 599 else None
 
 
 class KnowledgeConceptClient:
@@ -128,7 +133,7 @@ class KnowledgeConceptClient:
         if 300 <= status < 400:
             raise ConceptRetrievalClientError("redirect_refused")
         if status != 200:
-            raise ConceptRetrievalClientError(await _error_code(response, status))
+            raise ConceptRetrievalClientError(await _error_code(response, status), status=status)
         media = response.headers.get("content-type", "").split(";", 1)[0].strip().casefold()
         if media != "application/json":
             raise ConceptRetrievalClientError("response_media_type_mismatch")

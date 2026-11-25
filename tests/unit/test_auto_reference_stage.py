@@ -334,7 +334,8 @@ def test_unproven_negation_scope_retrieves_nothing(tmp_path: Path) -> None:
     [
         ("factory_error", "client_setup_failed"),
         ("expired", "bundle_expired"),
-        ("unavailable", "knowledge_http_503"),
+        # A retried 503 keeps the service's own body code (decision 738), not the status shape.
+        ("unavailable", "unavailable"),
     ],
 )
 def test_retrieval_failure_is_text_only_and_capped_fail_01(

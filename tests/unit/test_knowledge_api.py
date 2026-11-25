@@ -52,6 +52,7 @@ from image_correction.knowledge_contracts import (
 )
 from image_correction.knowledge_import import KnowledgeImportLimits
 from image_correction.knowledge_store import KnowledgeStore, KnowledgeStoreLimits
+from image_correction.openai_embeddings import OpenAIEmbeddingError
 from image_correction.reference_bundles import BundleStatus, FrozenReferenceBundle
 from image_correction.reference_retrieval import RequirementRetrievalResult
 from image_correction.references import (
@@ -1450,9 +1451,37 @@ def test_unexpected_handler_error_is_logged_once_with_the_class_only(
     assert response.json()["error"]["code"] == "internal_error"
     records = [r for r in caplog.records if r.name == "image_correction.knowledge_api"]
     assert [r.getMessage() for r in records] == [
-        "knowledge_internal_error exception=_SecretCarryingError"
+        "knowledge_internal_error exception=_SecretCarryingError upstream_status=None"
     ]
     assert "prompt-text" not in caplog.text
+    assert "private" not in caplog.text
+
+
+class _CodelessUpstreamProductionService(CompleteProductionService):
+    async def start_index_build(self, *, actor_id: str, idempotency_key: str) -> IndexStatus:
+        # A proxy 503 with an unusable body: no remote code, so no specific mapping exists.
+        raise OpenAIEmbeddingError(
+            "embedding_request_failed", "private upstream body text", status_code=503
+        )
+
+
+def test_a_code_less_upstream_failure_logs_its_status_and_no_text(
+    project_root: Path,
+    project_tmp: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client = _client(
+        _store(project_root, project_tmp), production_service=_CodelessUpstreamProductionService()
+    )
+
+    with caplog.at_level("WARNING"):
+        response = client.post("/knowledge-v1/index/builds", headers={"Idempotency-Key": "k-1"})
+
+    assert response.status_code == 500
+    records = [r for r in caplog.records if r.name == "image_correction.knowledge_api"]
+    assert [r.getMessage() for r in records] == [
+        "knowledge_internal_error exception=OpenAIEmbeddingError upstream_status=503"
+    ]
     assert "private" not in caplog.text
 
 

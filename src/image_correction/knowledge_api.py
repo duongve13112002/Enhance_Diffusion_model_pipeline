@@ -922,8 +922,20 @@ def create_knowledge_app(
 
     @app.exception_handler(Exception)
     async def unexpected_error(_: Request, error: Exception) -> JSONResponse:
-        # The class name is the only diagnostic kept: no message, path or payload text.
-        _LOGGER.warning("knowledge_internal_error exception=%s", type(error).__name__)
+        # The class name and, for a package exception that carries one, an upstream HTTP
+        # status are the only diagnostics kept: no message, path or payload text.
+        upstream = getattr(error, "status_code", None)
+        if not (
+            type(error).__module__.startswith("image_correction.")
+            and type(upstream) is int
+            and 100 <= upstream <= 599
+        ):
+            upstream = None
+        _LOGGER.warning(
+            "knowledge_internal_error exception=%s upstream_status=%s",
+            type(error).__name__,
+            upstream,
+        )
         return _json_error(500, "internal_error", "Knowledge service failed.")
 
     async def authenticate(request: Request) -> GatewayPrincipal | None:
