@@ -1312,6 +1312,24 @@ def test_f1_a_rerun_record_without_any_first_failure_is_refused() -> None:
     assert run.rerun_entries({"E05": unit("E05")}, {}) == []
 
 
+@pytest.mark.parametrize("which", range(len(run.PINNED_COMPOSITION)))
+def test_a_duplicate_key_in_any_composed_profile_is_refused_by_the_strict_reader(
+    tmp_path: Path, which: int
+) -> None:
+    import yaml
+
+    for index, name in enumerate(run.PINNED_COMPOSITION):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        if index == which:
+            text += "\nduplicated_probe_key: 1\nduplicated_probe_key: 2\n"
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    with pytest.raises(yaml.YAMLError):
+        run.composed_document(tmp_path)
+    assert run.composed_document(ROOT)  # the committed composition still loads
+
+
 def test_f1_the_durable_stamp_wins_over_the_base_record_when_they_differ() -> None:
     stamp = {"status": "failed", "failure": "planner_error:ORIGINAL", "run_tag": ""}
     stamped = unit("E05", run_tag="r3b", first_failure=stamp)
