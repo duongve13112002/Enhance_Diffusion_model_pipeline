@@ -52,7 +52,7 @@ from image_correction.concept_pool_scoring import (
     rank_concepts,
     vector_texts,
 )
-from image_correction.concept_pool_stack import restore_prompt
+from image_correction.concept_pool_stack import log_stage_failure, restore_prompt
 from image_correction.config import KnowledgeConceptPoolSettings
 from image_correction.diacritics_restoration import restoration_eligible
 from image_correction.embedding_families import EmbeddingRunIdentity
@@ -231,7 +231,8 @@ class ConceptPoolService:
                 (vector,) = await self._embedder.embed_queries([scoring_text])
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as error:
+                log_stage_failure("embedder", "embedder_failed", error)
                 return failed("embedder_failed")
             ranked = await asyncio.to_thread(rank_concepts, vector, active.vectors)
             chosen = pool_of(ranked, self._settings.k, self._settings.t)
@@ -306,7 +307,8 @@ class ConceptPoolService:
             return status, normalize_ingress_text(outcome.text, field="keyword")
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as error:
+            log_stage_failure("restorer", "restorer_failed", error)
             # A restorer that fails never degrades to the unaccented text under its own name.
             raise _StageFailureError("restorer_failed") from None
 

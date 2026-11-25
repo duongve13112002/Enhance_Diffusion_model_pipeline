@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import math
 import re
 import threading
@@ -60,13 +61,95 @@ def _unique_service_info_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-class OpenAIEmbeddingError(RuntimeError):
-    """A fixed, redacted embedding transport or response failure."""
+# Protocol-bound: the grammar of a service error ``code`` and its additive ``cause`` field. A
+# value outside it is dropped (never passed on), so the field can carry only a fixed code.
+EMBEDDING_ERROR_CODE_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+# Safety-bound: an error body is read only to this size; its two codes are all that is kept.
+_MAX_ERROR_BODY_BYTES = 16_384
+logger = logging.getLogger(__name__)
 
-    def __init__(self, code: str, message: str, *, retryable: bool = False) -> None:
+
+def embedding_error_code(value: object) -> str | None:
+    """``value`` when it is a fixed-grammar error code, else ``None`` (fail closed)."""
+
+    if isinstance(value, str) and EMBEDDING_ERROR_CODE_PATTERN.fullmatch(value):
+        return value
+    return None
+
+
+class OpenAIEmbeddingError(RuntimeError):
+    """A fixed, redacted embedding transport or response failure.
+
+    ``status_code``, ``remote_code`` (the service ``error.code``) and ``cause`` (the optional
+    additive ``error.cause``: the backend refusal code) are set only when the service answered
+    with an HTTP error; each is a fixed-grammar code or integer, never message text.
+    """
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        retryable: bool = False,
+        status_code: int | None = None,
+        remote_code: str | None = None,
+        cause: str | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.retryable = retryable
+        self.status_code = status_code
+        self.remote_code = remote_code
+        self.cause = cause
+
+    @property
+    def specific_code(self) -> str | None:
+        """The most specific service code: the backend cause, else the service error code."""
+
+        return self.cause or self.remote_code
+
+
+def _error_body_fields(body: object) -> tuple[str | None, str | None]:
+    """``(code, cause)`` of a parsed OpenAI-style error body (``{"error": {...}}`` or inner)."""
+
+    if isinstance(body, Mapping) and isinstance(body.get("error"), Mapping):
+        body = body["error"]
+    if not isinstance(body, Mapping):
+        return None, None
+    return embedding_error_code(body.get("code")), embedding_error_code(body.get("cause"))
+
+
+def _status_failure(
+    error: BaseException,
+    *,
+    status_code: int | None = None,
+    body: object = None,
+    retryable: bool = False,
+) -> OpenAIEmbeddingError:
+    """Build and log the redacted failure of a transport error, keeping status and codes."""
+
+    if status_code is None:
+        raw = getattr(error, "status_code", None)
+        status_code = raw if isinstance(raw, int) and not isinstance(raw, bool) else None
+        body = getattr(error, "body", None)
+    if status_code is not None and not 100 <= status_code <= 599:
+        status_code = None
+    remote_code, cause = _error_body_fields(body)
+    logger.warning(
+        "embedding_request_failed status=%s code=%s cause=%s exception=%s",
+        status_code,
+        remote_code,
+        cause,
+        type(error).__name__,
+    )
+    return OpenAIEmbeddingError(
+        "embedding_request_failed",
+        "Embedding request failed.",
+        retryable=retryable,
+        status_code=status_code,
+        remote_code=remote_code,
+        cause=cause,
+    )
 
 
 class OpenAIEmbeddingConfig(BaseModel):
@@ -568,9 +651,21 @@ class _OfficialAsyncEmbeddingTransport:
             timeout=bounded_wait(timeout_seconds),
         ) as response:
             if response.status_code != 200:
-                raise OpenAIEmbeddingError(
-                    "embedding_request_failed",
-                    "Embedding request failed.",
+                raw_error = bytearray()
+                # Bounded read of the error body: only its two fixed-grammar codes are kept.
+                with suppress(Exception):
+                    async for chunk in response.aiter_bytes(chunk_size=_MAX_ERROR_BODY_BYTES):
+                        raw_error.extend(chunk)
+                        if len(raw_error) > _MAX_ERROR_BODY_BYTES:
+                            break
+                error_body: object = None
+                if 0 < len(raw_error) <= _MAX_ERROR_BODY_BYTES:
+                    with suppress(ValueError):
+                        error_body = loads_bounded(raw_error, max_depth=MAX_REQUEST_JSON_DEPTH)
+                raise _status_failure(
+                    RuntimeError("embedding image request refused"),
+                    status_code=response.status_code,
+                    body=error_body,
                     retryable=response.status_code in {502, 503, 504},
                 )
             content = bytearray()
@@ -980,10 +1075,7 @@ class AsyncOpenAIEmbeddingClient:
                         "embedding_timeout",
                         "Embedding request reached its deadline with an ambiguous outcome.",
                     ) from None
-                raise OpenAIEmbeddingError(
-                    "embedding_request_failed",
-                    "Embedding request failed.",
-                ) from None
+                raise _status_failure(error) from None
             body, acknowledged = _acknowledged_response(extension_headers, response)
             response_future = submit_ephemeral_cpu_work(
                 _validate_embedding_response_safely,
@@ -1083,9 +1175,7 @@ class AsyncOpenAIEmbeddingClient:
                         "embedding_timeout",
                         "Embedding request reached its deadline with an ambiguous outcome.",
                     ) from None
-                raise OpenAIEmbeddingError(
-                    "embedding_request_failed", "Embedding request failed."
-                ) from None
+                raise _status_failure(error) from None
             if not isinstance(reply, EmbeddingRoleReply) or (
                 reply.acknowledged_input_kind != _IMAGE_ROLE_VALUE
             ):
@@ -1293,10 +1383,7 @@ class OpenAIEmbeddingClient:
                         "embedding_timeout",
                         "Embedding request reached its deadline with an ambiguous outcome.",
                     ) from None
-                raise OpenAIEmbeddingError(
-                    "embedding_request_failed",
-                    "Embedding request failed.",
-                ) from None
+                raise _status_failure(error) from None
             body, acknowledged = _acknowledged_response(extension_headers, response)
             return (
                 _validate_embedding_response_safely(

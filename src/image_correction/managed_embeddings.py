@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import time
 from collections.abc import Callable, Coroutine, Sequence
@@ -31,9 +32,11 @@ from image_correction.embedding_resources import (
 from image_correction.gpu_lease import (
     GPU_LEASE_CONFLICT_CODE,
     GpuLeaseConflictError,
+    GpuLeaseError,
+    GpuLeaseTimeoutError,
     LeasedBackendFactory,
 )
-from image_correction.openai_embeddings import EmbeddingBatchResult
+from image_correction.openai_embeddings import EmbeddingBatchResult, embedding_error_code
 from image_correction.resource_settings import ResourceSettings
 from image_correction.resources import validate_inprocess_embedding_precision
 from image_correction.service_cold_start import LoadReading
@@ -58,14 +61,48 @@ ManagedEmbeddingRevision = Literal[
 ]
 # Families whose backend owns its prompts and embeds through ``encode_role``.
 _ROLE_AWARE_FAMILIES = frozenset({EMBEDDINGGEMMA2_FAMILY, QWEN3_VL_EMBEDDING_FAMILY})
+logger = logging.getLogger(__name__)
 
 
 class ManagedEmbeddingError(RuntimeError):
     """A fixed, payload-free managed embedding failure."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, cause: str | None = None) -> None:
         super().__init__(message)
         self.code = code
+        # The backend's own refusal code (fixed grammar), when the failure collapsed it.
+        self.cause = cause
+
+
+def _failure_cause(error: BaseException) -> str | None:
+    """The fixed code a failed backend load or encode names, else ``None`` (fail closed).
+
+    Only exceptions defined in this package carry a fixed ``code`` by construction; a library
+    exception's attributes are never passed on. Lease failures get fixed names of their own.
+    """
+
+    if isinstance(error, GpuLeaseTimeoutError):
+        return "gpu_lease_timeout"
+    if isinstance(error, GpuLeaseError):
+        return "gpu_lease_failed"
+    if type(error).__module__.startswith("image_correction."):
+        return embedding_error_code(getattr(error, "code", None))
+    return None
+
+
+def _log_failure(
+    event: str, error: BaseException, code: str, cause: str | None, **fields: int
+) -> None:
+    """One WARNING line of fixed codes, integers and a class name; never payload or message text."""
+
+    logger.warning(
+        "managed_embedding_%s code=%s cause=%s exception=%s %s",
+        event,
+        code,
+        cause,
+        type(error).__name__,
+        " ".join(f"{key}={value}" for key, value in fields.items()),
+    )
 
 
 class ManagedEmbeddingSettings(BaseModel):
@@ -603,12 +640,16 @@ class ManagedEmbeddingService:
                         raise
                     except Exception as error:
                         # QA P3-5: a dedicated-GPU conflict keeps its documented code.
-                        self._fail_batch(
-                            batch,
+                        failure_code = (
                             GPU_LEASE_CONFLICT_CODE
                             if isinstance(error, GpuLeaseConflictError)
-                            else "managed_embedding_backend_unavailable",
+                            else "managed_embedding_backend_unavailable"
                         )
+                        cause = _failure_cause(error)
+                        _log_failure(
+                            "load_failed", error, failure_code, cause, slot=slot, batch=len(batch)
+                        )
+                        self._fail_batch(batch, failure_code, cause)
                         active_batch = None
                         self._active_batches.pop(slot, None)
                         continue
@@ -710,8 +751,12 @@ class ManagedEmbeddingService:
             await _drain_backend_operation(encode_task)
             self._complete_batch(batch)
             raise
-        except Exception:
-            self._fail_batch(batch, "managed_embedding_failed")
+        except Exception as error:
+            cause = _failure_cause(error)
+            _log_failure(
+                "encode_failed", error, "managed_embedding_failed", cause, batch=len(batch)
+            )
+            self._fail_batch(batch, "managed_embedding_failed", cause)
             return
         offset = 0
         for request in batch:
@@ -732,8 +777,8 @@ class ManagedEmbeddingService:
                 request.future.set_result(result)
             self._queue.task_done()
 
-    def _fail_batch(self, batch: list[_Request], code: str) -> None:
-        self._fail_batch_futures(batch, code)
+    def _fail_batch(self, batch: list[_Request], code: str, cause: str | None = None) -> None:
+        self._fail_batch_futures(batch, code, cause)
         self._complete_batch(batch)
 
     def _discard_completed_requests(self, batch: list[_Request]) -> list[_Request]:
@@ -745,11 +790,13 @@ class ManagedEmbeddingService:
                 pending.append(request)
         return pending
 
-    def _fail_batch_futures(self, batch: Sequence[_Request], code: str) -> None:
+    def _fail_batch_futures(
+        self, batch: Sequence[_Request], code: str, cause: str | None = None
+    ) -> None:
         for request in batch:
             if not request.future.done():
                 request.future.set_exception(
-                    ManagedEmbeddingError(code, "Managed embedding request failed.")
+                    ManagedEmbeddingError(code, "Managed embedding request failed.", cause=cause)
                 )
 
     def _complete_batch(self, batch: Sequence[_Request]) -> None:

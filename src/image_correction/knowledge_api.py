@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
@@ -132,6 +133,7 @@ from image_correction.service_signal_front import (
 )
 from image_correction.sqlite_driver import SqliteSetupError
 
+_LOGGER = logging.getLogger(__name__)
 _API_PREFIX = "/knowledge-v1"
 _CURATOR_MAPPING_VERSION = "curator-mapping-v1"
 _RECORD_RESOURCE_VERSION = "curator-record-resource-v1"
@@ -919,7 +921,9 @@ def create_knowledge_app(
         return _json_error(422, "invalid_request", "Request validation failed.")
 
     @app.exception_handler(Exception)
-    async def unexpected_error(_: Request, __: Exception) -> JSONResponse:
+    async def unexpected_error(_: Request, error: Exception) -> JSONResponse:
+        # The class name is the only diagnostic kept: no message, path or payload text.
+        _LOGGER.warning("knowledge_internal_error exception=%s", type(error).__name__)
         return _json_error(500, "internal_error", "Knowledge service failed.")
 
     async def authenticate(request: Request) -> GatewayPrincipal | None:

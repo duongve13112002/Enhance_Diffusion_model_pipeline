@@ -345,7 +345,11 @@ class AutoReferenceKnowledgeClient:
                             key.casefold(): value for key, value in response.headers.items()
                         }
                     if status in _RETRYABLE_STATUSES:
-                        last_code = f"knowledge_http_{status}"
+                        # Keep the service's own specific code (an unavailable embedding names
+                        # its cause here); a missing or malformed body keeps the status code.
+                        last_code = _error_code(
+                            response, status, deadline, self._monotonic, cancelled
+                        )
                         continue
                     if 300 <= status < 400:
                         raise AutoReferenceClientError("redirect_refused")

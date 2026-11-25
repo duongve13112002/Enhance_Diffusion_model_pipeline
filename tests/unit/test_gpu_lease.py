@@ -308,9 +308,16 @@ async def test_knowledge_runtime_maps_a_gpu_conflict_to_its_documented_503() -> 
     assert "private" not in mapped.value.message
     timing_out: Any = FailingService("managed_embedding_timeout")
     other = _ManagedEmbeddingRuntime(timing_out)
-    with pytest.raises(ManagedEmbeddingError) as unchanged:
+    # Decision 738: a timeout now carries its own code as a 504, like an upstream 504.
+    with pytest.raises(KnowledgeApiError) as timed_out:
         await other.embed(("text",), input_kind="query")
-    assert unchanged.value.code == "managed_embedding_timeout"
+    assert (timed_out.value.status_code, timed_out.value.code) == (504, "managed_embedding_timeout")
+    assert "private" not in timed_out.value.message
+    # A code outside the unavailable set is still raised unchanged.
+    unknown: Any = FailingService("managed_embedding_invalid_input")
+    with pytest.raises(ManagedEmbeddingError) as unchanged:
+        await _ManagedEmbeddingRuntime(unknown).embed(("text",), input_kind="query")
+    assert unchanged.value.code == "managed_embedding_invalid_input"
 
 
 class _Backend:

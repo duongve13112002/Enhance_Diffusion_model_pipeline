@@ -1425,6 +1425,37 @@ def test_production_adapter_routes_preserve_identity_and_concurrency_tokens(
     ]
 
 
+class _SecretCarryingError(RuntimeError):
+    pass
+
+
+class _RaisingProductionService(CompleteProductionService):
+    async def start_index_build(self, *, actor_id: str, idempotency_key: str) -> IndexStatus:
+        raise _SecretCarryingError("prompt-text-and-path D:/private/payload")
+
+
+def test_unexpected_handler_error_is_logged_once_with_the_class_only(
+    project_root: Path,
+    project_tmp: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client = _client(
+        _store(project_root, project_tmp), production_service=_RaisingProductionService()
+    )
+
+    with caplog.at_level("WARNING"):
+        response = client.post("/knowledge-v1/index/builds", headers={"Idempotency-Key": "k-1"})
+
+    assert response.status_code == 500
+    assert response.json()["error"]["code"] == "internal_error"
+    records = [r for r in caplog.records if r.name == "image_correction.knowledge_api"]
+    assert [r.getMessage() for r in records] == [
+        "knowledge_internal_error exception=_SecretCarryingError"
+    ]
+    assert "prompt-text" not in caplog.text
+    assert "private" not in caplog.text
+
+
 def _curation_record(owner: KnowledgeRecord, payload: KnowledgePayload) -> KnowledgeRecord:
     return KnowledgeRecord.model_validate(
         {
