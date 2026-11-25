@@ -774,12 +774,18 @@ def test_accepted_c2_freeze_binds_the_running_placement_revision(
     assert receipts(run, continuation.key.slug) == []
 
 
-def test_main_accepted_c2_example_freezes_without_a_double(wp8_root: Path) -> None:
+def test_main_accepted_c2_example_is_refused_as_stale_without_a_double(wp8_root: Path) -> None:
+    # Decision 638 (tests/fixtures/stale_evidence_638.json): the accepted V09 qualification stays
+    # as recorded and is stale against the running V10 code, so the real, unpatched revision
+    # refuses the freeze with the exact code until a live re-qualification.
     write_settings(wp8_root, blocked_c2=False)
-    run = prepare(wp8_root)
-    assert run.settings.c2.accepted_revision == "PLACEMENT_REFINE_V09"
-    assert run.freeze["c2_code_revision"] == run.settings.c2.accepted_revision
-    assert run.sheet.total == 48
+    assert wp8_grounding.c2_code_revision() == "PLACEMENT_REFINE_V10"
+    with pytest.raises(
+        WP8EvaluationError,
+        match=r"^the accepted C2 revision is not the running code's revision$",
+    ):
+        prepare(wp8_root)
+    assert not (wp8_root / "runs/r2-editor-comparison/t1").exists()
 
 
 def test_include_mode_freezes_only_base_profiles_and_defers_qwen_rows(wp8_root: Path) -> None:
