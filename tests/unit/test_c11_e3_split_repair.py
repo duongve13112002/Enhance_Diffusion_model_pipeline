@@ -514,11 +514,14 @@ def _edit(
     *,
     budget: int = 1,
     extra_left: int | None = None,
+    split_items: int = 64,
 ):
     monkeypatch.setattr(stage_module, "polarity_decisions", lambda *a: {"req1": "ok"})
     monkeypatch.setattr(stage_module, "checked_item_ok", lambda decision: decision == "ok")
     monkeypatch.setattr(stage_module, "_ledger_identity", lambda ledger: IDENTITY)
-    fields = SimpleNamespace(mode="required", **vars(_fields(budget=budget)))
+    fields = SimpleNamespace(
+        mode="required", **vars(_fields(budget=budget, split_items=split_items))
+    )
     stage = SimpleNamespace(
         _planner_settings=SimpleNamespace(language_fields=fields),
         _span_splitter=splitter,
@@ -635,6 +638,33 @@ def test_edit_path_fail_closed_rows(monkeypatch, splitter, answers, budget, extr
     if code in {"u", "b", "i"}:
         assert repair.spent == 0 and repair.evidence.split_calls == 0
         assert splitter is None or splitter.calls == 0
+
+
+def test_edit_path_split_item_bound_comes_from_the_profile(monkeypatch) -> None:
+    """The edit stage bounds the split reply by the profile value, not a source constant.
+
+    ``EDIT_ITEMS`` holds five items: a profile bound of four refuses that reply, and the exact
+    count of five admits it. A hard-wired ``SplitLimits(64)`` would admit the narrow case.
+    """
+
+    narrow, _ = _edit(
+        monkeypatch,
+        _SyncSplitter(_reply(EDIT, EDIT_ITEMS)),
+        {"req1.split1": "affirmed"},
+        split_items=len(EDIT_ITEMS) - 1,
+    )
+    assert narrow.extraction.requested == ()
+    assert dict(narrow.extraction.admission)[ADMISSION_MIXED_SPAN_UNREPAIRED] == 1
+    assert narrow.evidence is not None and narrow.evidence.outcomes[0].code is not None
+
+    exact, _ = _edit(
+        monkeypatch,
+        _SyncSplitter(_reply(EDIT, EDIT_ITEMS)),
+        {"req1.split1": "affirmed"},
+        split_items=len(EDIT_ITEMS),
+    )
+    assert [c.query for c in exact.extraction.requested] == ["áo dài đỏ"]
+    assert exact.evidence is not None and exact.evidence.outcomes[0].code is None
 
 
 def test_a_reply_leaving_a_word_uncovered_is_a_coverage_gap() -> None:

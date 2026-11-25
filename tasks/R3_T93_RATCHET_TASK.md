@@ -2944,3 +2944,33 @@ I read the four sites and their callers before editing and stopped, because thre
 | M4 call number 0 refused (`< 0` -> `< 1`) | `auto_reference_artifacts.py` | `63 failed, 102 passed, 1 xfailed in 19.32s`: killed | first `test_edit_stage_dispute_lands_its_repair_evidence_in_the_job_record` (the re-judge record uses call 0) | `50aaf14b3f81a1241e5f7b80ac2deacebfcdded5efde5afbaf02247c2c791d45` |
 
 4 of 4 killed, 0 survivors, no test added. Restore verified: `git diff --stat -- src` still `7 files changed, 120 insertions(+), 36 deletions(-)` (the chunk A diff, unchanged by the mutants). Not run: Hypothesis `explore` profile (no new grammar).
+
+### Chunk B Step 0 (T93, `MAX_STATED_ITEMS` -> required profile key, R-261, decisions 731/589; read-only; STOP for PM approval)
+
+**Measured (S33, Grep on the worktree).**
+- Consumers of `MAX_STATED_ITEMS=64` (`auto_reference_evidence.py:182`): `Field(max_length=...)` at `:264-265` (static records `stated_attributes`, `stated_facets`), `auto_reference_keywords.py:376` (`_stated`, also runs under `language_fields.mode: off`), `mixed_span_repair.py:427` (import `:42`), re-export `auto_reference_evidence.py:1261`.
+- Owner: `RequirementPlannerSettings` (`config.py:5440`, required fields, no source defaults), new field e.g. `max_stated_items: StrictInt = Field(ge=1)`. Not `language_fields` (absent under `off`).
+- Profiles: 39 YAMLs declare a top-level `requirement_planner:` block; 37 also carry `max_quote_characters`. 14 of the 39 are **overlays** (not runtime profiles, never loaded alone: `overlays/{c11-haiku-laptop-edit,c11-haiku-laptop-gen,claude-escalation,demo-8gb-store-reader,haiku-lmf691,haiku-planner-fold-check,haiku-planner-lmf1,haiku-planner-lmf2,haiku-planner-lmf3,local-2b-lmf691,planner-effort-ab,vast-edit,vast-fold-check-cross-check,vast-generation}`); the 7 without `max_quote_characters` are all overlays. So **25 root profiles** need the key (21 tracked + 4 `.local`), overlays only if they replace instead of merge: `unmeasured`, measured by the loader test below.
+- Test builders: `max_quote_characters` appears in 198 places over 56 files (36 under `tests/`, rest `src`/`scripts`); which build a whole `requirement_planner` dict (not only `language_fields`): `unmeasured`, listed by the helper's dry run.
+
+**Mechanical change (proposal).**
+1. Helper `.tmp/t93b/add_key.py` (scratch, `-I`, not tracked): text edit, no YAML round-trip. For each file in an explicit list, find the line `^requirement_planner:$`, then the first child line at indent N whose key is `audit_provider_id:` or `schema_failure_capture:` block start, and insert `<N spaces>max_stated_items: 64` as the first child of the block with the same indent and line ending (CRLF/LF preserved by reading bytes). Refuses a file if the key exists, the block is absent, or two insertion points match. `--dry-run` prints per file `path:line -> inserted text` and the totals (expected 25 root profiles; 0 overlays), and writes nothing.
+2. Same helper in `--py` mode for test builders: inserts `"max_stated_items": 64,` after the first `"max_response_bytes"` or `"max_quote_characters"` line of a dict that also holds `"audit_protocol"`; dry run lists the matches, anything not matched is edited by hand in the list.
+3. Code: field in `RequirementPlannerSettings`; remove the constant; `_stated(...)` and `split_queries` receive the value from the planner settings (callers already hold `_planner_settings`); the two records drop `max_length` and the producers enforce the count (weaker read-side check, to be stated in the docs); `__all__` entry dropped.
+
+**The 4 `.local` files (PM only, no worker edit).** Insert as the first child line after `requirement_planner:` (two-space indent, value 64, same as the committed profiles):
+- `configs/evaluation/demo655-edit.local.yaml`: after line 664, `  max_stated_items: 64`
+- `configs/evaluation/demo655-gen.local.yaml`: after line 664, same line
+- `configs/evaluation/demo655-r3-gen-8gb-correction.local.yaml`: after line 1439, same line
+- `configs/evaluation/demo655-r3-gen-8gb.local.yaml`: after line 1439, same line
+
+**Tests.** Override test (value 2 and the exact count N admitted, N+1 refused by `_stated` -> `None`, and by `split_queries`); refusal tests (missing key, 0, negative, bool, float) in the planner-settings test; `off` profile still carries and uses the key; a loader test that loads every root profile and every composed overlay stack named in the overlay headers (proves overlay merge needs no key); a test that no `src` constant `MAX_STATED_ITEMS` remains. Test sets: config_profiles, test_config_key_effect (new key needs an effect test), test_evidence_hash_scopes, test_json_depth, digest_pins, changed_module_importers.
+
+**Stale served evidence if built.** `auto_reference_evidence.py`, `auto_reference_keywords.py`, `mixed_span_repair.py` are in the three scope tuples: FLUX.2 private HTTP report, Gemini reference smoke and micro-batch TLS report go stale (PM requalification); also `R3_T93_RATCHET_SLICES.json` re-render (about 2 min), the ceiling inventory row `auto_reference_keywords.py MAX_STATED_ITEMS=64` (`payload-count-backstop`) and the le inventory if `max_length` sites vanish.
+
+**Questions.** (1) Overlays: confirm merge semantics with the loader test before editing any overlay. (2) Value 64 everywhere (today's value), yes? (3) Producer-side check only (records lose `max_length`): accepted?
+
+**PM answers to the three questions: PM decision pending user review (recorded by the worker; chunk B is NOT built).**
+1. Yes: the loader test of every root profile and every composed overlay stack comes first; edit an overlay only if that test proves replace semantics (not merge).
+2. Yes: 64 everywhere (today's value).
+3. Accepted only with a reader-side check wherever a reader holds the planner settings (count <= the profile value, with a named refusal). A site with no settings in scope is listed here as a residual; no source constant returns. Residual sites found so far (not yet verified): the two record models `stated_attributes` / `stated_facets` (`auto_reference_evidence.py:264-265`, static pydantic classes); the readers at `auto_reference_keywords.py:376` (`_stated`) and `mixed_span_repair.py:427` need a check of what settings reach them (`unmeasured`, build chunk reads the callers).

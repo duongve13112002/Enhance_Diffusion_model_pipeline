@@ -692,6 +692,63 @@ def test_f1_the_authorization_reload_replays_the_split_repair(tmp_path: Path) ->
         stored.registry.auto_reference_material(stored.authorization)
 
 
+def test_f1_the_authorization_reload_takes_the_profile_split_bound(monkeypatch, tmp_path: Path):
+    """The reload passes the profile's split bound to the replay, never a source constant.
+
+    The registry is built through its public constructor from a profile resolved with
+    ``mixed_span_repair_max_split_items: 2`` (the fixture's value is 64), over the same store as
+    the stored authorization. Nothing private is patched; only the replay is wrapped to record
+    its ``limits`` argument and still runs for real.
+    """
+
+    import image_correction.auto_reference_split_replay as split_replay
+    from image_correction.audit_plan import EditOperationKind
+    from image_correction.config import RuntimeSettings, resolve_runtime_settings
+    from image_correction.mixed_span_repair import SplitLimits
+    from image_correction.reviewed_authorizations import (
+        ReviewedExecutionRegistry,
+        runtime_config_sha256,
+    )
+    from tests.support.generation_polarity import with_edit_judge, with_test_authority
+    from tests.support.model_text import enable_fixture_reader
+    from tests.unit.auto_reference_placement_fixture import addition_fixture, addition_profile_data
+    from tests.unit.test_auto_reference_execution import NOW, Stored, _support
+
+    seen: list[SplitLimits | None] = []
+    original = split_replay.replay_split_repair
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs["limits"])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(split_replay, "replay_split_repair", spy)
+    # REPLACE, not ADD: an ADD job binds a placement proposal to the profile hash, so a profile
+    # with another bound is (correctly) refused as a changed binding. A mismatch verdict is the
+    # one a REPLACE reference edit may carry (an "absent" verdict allows only ADD).
+    stored = Stored(tmp_path / "bound", _support(EditOperationKind.REPLACE), verdict="mismatch")
+    root = Path(__file__).resolve().parents[2]
+    data = with_test_authority(
+        with_edit_judge(
+            enable_fixture_reader(addition_profile_data(addition_fixture()[0].proposal, root))
+        )
+    )
+    # Only the split bound differs from the fixture's profile: with the key at 64 this rebuild
+    # has the fixture's exact config hash (measured), so the override is the sole variable.
+    assert runtime_config_sha256(
+        resolve_runtime_settings(RuntimeSettings.model_validate(data), root)
+    ) == runtime_config_sha256(addition_fixture()[1])
+    data["requirement_planner"]["language_fields"]["mixed_span_repair_max_split_items"] = 2
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(data), root)
+    registry = ReviewedExecutionRegistry(
+        stored.store,
+        config_sha256=stored.authorization.config_sha256,
+        now=lambda: NOW,
+        resolved=resolved,
+    )
+    assert registry.auto_reference_material(stored.authorization) is not None
+    assert seen == [SplitLimits(2)]
+
+
 MUTATIONS = (
     "subject_other_slice",
     "subject_casefold",
