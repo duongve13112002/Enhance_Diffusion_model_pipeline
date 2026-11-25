@@ -2,7 +2,7 @@
 
 Usage: python -B test_slot.py -- <command> [args...]
 At most N test commands run at once, N read from .tmp/pm-state/test-slots/max
-(the ceiling). Decision 715: slot 0 is always admissible; any further slot is
+(4 normally, 2 while a GPU job runs; the ceiling). Decision 715: slot 0 is always admissible; any further slot is
 admissible only while BOTH free physical memory and free commit memory are at
 least `extra_slot_min_free_gib` (tools/agent-workflow/test_slot.json), measured
 on every poll. A missing or invalid config, or a memory read failure, admits
