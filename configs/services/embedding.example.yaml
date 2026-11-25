@@ -122,6 +122,9 @@ embedding:
       lease_directory: ./.tmp/gpu-leases
       lease_timeout_seconds: null
       host_service_set: ./configs/hosts/gpu-host.example.yaml
+  # R-261: true imports the model libraries (torch, transformers) before /health answers; weights
+  # still load on demand and unload on drain. false leaves the import inside the first request.
+  preload_libraries_at_startup: true
   api:
     enabled: true
     bind_host: 0.0.0.0

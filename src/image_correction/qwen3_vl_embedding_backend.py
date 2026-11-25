@@ -214,6 +214,16 @@ class TransformersQwen3VLEmbeddingBackendFactory:
         self._resource_probe = resource_probe
         self._cuda_environment_validator = cuda_environment_validator
         self._host_memory_releaser = host_memory_releaser or _release_host_working_set
+        self._preloaded: Qwen3VLEmbeddingLibraries | None = None
+
+    def preload_libraries(self) -> None:
+        """Import torch, transformers and the Auto classes now (R-261): no weights, no device.
+
+        The first ``_load`` reuses the result, so the import is paid once, here, before the
+        listener binds instead of inside the first request's deadline.
+        """
+
+        self._preloaded = self._library_loader()
 
     async def __call__(
         self,
@@ -260,7 +270,7 @@ class TransformersQwen3VLEmbeddingBackendFactory:
             _admit_resources(settings, selection, inventory)
             settings.cache_path.mkdir(parents=True, exist_ok=True)
             settings.temp_path.mkdir(parents=True, exist_ok=True)
-            libraries = self._library_loader()
+            libraries = self._preloaded or self._library_loader()
             _validate_libraries(libraries, settings, selection)
             libraries.torch.set_num_threads(bounded_int32(settings.resources.cpu_threads))
             torch_dtype = getattr(libraries.torch, settings.dtype, None)

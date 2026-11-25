@@ -226,6 +226,8 @@ class ManagedEmbeddingComposition:
     declaration: GpuLeaseManager | None = None
     # The listener's drain (S2); None only for an in-memory profile without the deadline.
     drain: DrainController | None = None
+    # The factory's start-up library import (R-261); None when the family factory has none.
+    preload_libraries: Callable[[], None] | None = None
 
 
 class _EmbeddingBoundaryMiddleware:
@@ -744,7 +746,35 @@ def compose_managed_embedding_service(
         security=security,
         declaration=lease_manager,
         drain=signals.drain,
+        preload_libraries=_factory_preload(factory),
     )
+
+
+def _factory_preload(factory: object) -> Callable[[], None] | None:
+    preload = getattr(factory, "preload_libraries", None)
+    return preload if callable(preload) else None
+
+
+def _preload_embedding_libraries(composition: ManagedEmbeddingComposition) -> None:
+    """Run the family library import before the listener binds (R-261).
+
+    Imports only: no weights, no device, no lease. A failure is a start-up error and the
+    process exits before ``/health`` can answer; there is no lazy fallback for that run.
+    """
+
+    preload = composition.preload_libraries
+    if preload is None:
+        raise KnowledgeRuntimeConfigurationError(
+            "embedding.engine.preload_libraries_at_startup is true but the family backend "
+            "has no preload_libraries"
+        )
+    try:
+        preload()
+    except Exception as error:
+        code = getattr(error, "code", type(error).__name__)
+        raise KnowledgeRuntimeConfigurationError(
+            f"embedding library preload failed at startup ({code}); no lazy fallback is used"
+        ) from error
 
 
 def serve_managed_embedding_service(
@@ -770,9 +800,15 @@ def serve_managed_embedding_service(
         managed_embedding.allow_tf32, managed_embedding.worker_count
     )
     initialize_owned_torch_precision((managed_embedding.allow_tf32,), "embedding_server")
+    service_section = resolved.settings.embedding
+    if service_section is None:
+        raise KnowledgeRuntimeConfigurationError("embedding service settings are unavailable")
+    preload_at_startup = service_section.preload_libraries_at_startup
     composition = compose_managed_embedding_service(resolved)
     api = composition.api_settings
     try:
+        if preload_at_startup:
+            _preload_embedding_libraries(composition)
         run_listener(
             draining_runner(composition.drain) if run_server is None else run_server,
             composition.app,

@@ -89,7 +89,14 @@ operator/curator (HTTPS + key)
   over HTTPS as an `openai_embeddings`-protocol client to a standalone
   `embedding-serve` process on the other host. The embedding service has its own
   `embedding` section (`engine` plus `api`) and `resources` block, and
-  `knowledge.embedding` is an external binding to it.
+  `knowledge.embedding` is an external binding to it. The section also carries the required
+  bool `preload_libraries_at_startup` (R-261): `true` imports torch, transformers and the Auto
+  classes before the listener binds, so `/health` answers only after the import and the first
+  request does not spend its 60 s deadline on it (measured lazy cost 11.4-56.0 s, `timing/
+  import-runs.jsonl` of the demo706 scout). It loads no weights, touches no device and takes no
+  GPU lease; weights still load on demand and unload on drain. A failed import exits embed-serve
+  non-zero before it binds, with no lazy fallback. `false` keeps the lazy import and the 504
+  risk on a cold first request. All five committed embedding profiles say `true`.
 - **Protocol versions in play:** `X-SAM3-Contract-Version` (SAM), the
   OpenAI SDK's own versioning for `POST /v1/images/edits` (recorded per route
   as `protocol_revision`, for example `openai-3.13.0`), the WP10

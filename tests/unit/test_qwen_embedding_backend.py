@@ -296,6 +296,51 @@ async def test_document_embedding_omits_query_instruction(project_tmp: Path) -> 
 
 
 @pytest.mark.asyncio
+async def test_preloaded_libraries_are_imported_once_and_reused_by_the_first_load(
+    project_tmp: Path,
+) -> None:
+    settings = _settings(project_tmp)
+    imports: list[int] = []
+
+    def loader() -> QwenEmbeddingLibraries:
+        imports.append(1)
+        return _libraries()
+
+    factory = TransformersQwenEmbeddingBackendFactory(
+        artifact_verifier=lambda _settings: settings.snapshot_path,
+        library_loader=loader,
+        resource_probe=lambda _timeout, _include_gpus: _inventory(),
+        host_memory_releaser=lambda: None,
+    )
+    factory.preload_libraries()
+    assert imports == [1]
+
+    backend = await factory(settings, device_id="cpu")
+    await backend.aclose()
+    assert imports == [1]
+
+
+@pytest.mark.asyncio
+async def test_without_preload_the_first_load_imports_the_libraries(project_tmp: Path) -> None:
+    settings = _settings(project_tmp)
+    imports: list[int] = []
+
+    def loader() -> QwenEmbeddingLibraries:
+        imports.append(1)
+        return _libraries()
+
+    factory = TransformersQwenEmbeddingBackendFactory(
+        artifact_verifier=lambda _settings: settings.snapshot_path,
+        library_loader=loader,
+        resource_probe=lambda _timeout, _include_gpus: _inventory(),
+        host_memory_releaser=lambda: None,
+    )
+    backend = await factory(settings, device_id="cpu")
+    await backend.aclose()
+    assert imports == [1]
+
+
+@pytest.mark.asyncio
 async def test_half_precision_hidden_state_is_normalized_in_float32(
     project_tmp: Path,
 ) -> None:
