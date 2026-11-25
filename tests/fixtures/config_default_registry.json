@@ -578,13 +578,13 @@
     {
       "key": "cli-default::scripts/edit712_measurement.py::<function>::'command'",
       "class": "safety-bound",
-      "reason": "fail-closed-restrict",
+      "reason": "fail-closed-deny",
       "default": "'plan'"
     },
     {
       "key": "cli-default::scripts/edit712_run.py::<function>::'command'",
       "class": "safety-bound",
-      "reason": "fail-closed-restrict",
+      "reason": "fail-closed-deny",
       "default": "'plan'"
     },
     {

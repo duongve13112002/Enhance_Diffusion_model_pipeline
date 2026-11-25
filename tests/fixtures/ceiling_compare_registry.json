@@ -382,6 +382,12 @@
         ],
         "image_correction/vast_host.py": [
           "len(raw) <= 4096"
+        ],
+        "tools/agent-workflow/hooks/agy_review_guard.py": [
+          "MAX_HOOK_INPUT_BYTES=1048576"
+        ],
+        "scripts/lmf691_negation.py": [
+          "MAX_AUTHORITY_REPORT_BYTES=1048576"
         ]
       }
     },
@@ -441,6 +447,13 @@
         ],
         "image_correction/vast_host.py": [
           "33 <= byte <= 126"
+        ],
+        "tools/agent-workflow/hooks/agy_review_guard.py": [
+          "32 <= o < 127",
+          "o < 65536",
+          "ord(c) < 32",
+          "ord(c) < 32",
+          "ord(c) < 33"
         ]
       }
     },
@@ -495,6 +508,12 @@
         ],
         "image_correction/generation_http_client.py": [
           "0 <= index <= 9999"
+        ],
+        "tools/agent-workflow/decisions_archive.py": [
+          "len(parts) < 5"
+        ],
+        "tools/agent-workflow/hooks/agy_review_guard.py": [
+          "len(raw) >= 3"
         ]
       }
     },
@@ -697,8 +716,7 @@
           "_MAX_RESPONSE_CHARACTERS=65536"
         ],
         "image_correction/auto_reference_keywords.py": [
-          "KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS=4096",
-          "MAX_STATED_TEXT_CHARACTERS=1024"
+          "KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS=4096"
         ],
         "image_correction/auto_reference_negation_judge.py": [
           "_MAX_RESPONSE_CHARACTERS=65536"
@@ -920,6 +938,9 @@
         ],
         "image_correction/vast_remote_session.py": [
           "MIB=1048576"
+        ],
+        "tools/agent-workflow/test_slot.py": [
+          "GIB=1073741824"
         ]
       }
     },
@@ -1174,9 +1195,6 @@
         "image_correction/judging_report.py": [
           "MAX_DOCUMENT_BYTES=16777216"
         ],
-        "image_correction/knowledge_contracts.py": [
-          "MAX_CONFLICT_PAYLOAD_BYTES=65536"
-        ],
         "image_correction/knowledge_curator_import.py": [
           "MAX_CONFIG_BYTES=262144",
           "_ZIP_ARCHIVE_OVERHEAD_BYTES=22"
@@ -1317,7 +1335,7 @@
         "image_correction/cold_start_probe.py": [
           "MAX_GENERATED_PIXELS=16777216",
           "MAX_GENERATED_SIDE=8192",
-          "MAX_PARTS=16"
+          "MAX_PARTS=16|68"
         ],
         "image_correction/config.py": [
           "MAX_CANDIDATES_PER_JOB=10000"
@@ -1335,15 +1353,9 @@
         "image_correction/edit_source_approval.py": [
           "MAX_ENTRIES=1000"
         ],
-        "image_correction/editor_client.py": [
-          "MAX_REFERENCES=64"
-        ],
         "image_correction/editor_safetensors.py": [
           "MAX_TENSOR_ENTRIES=100000",
           "MAX_TENSOR_RANK=8"
-        ],
-        "image_correction/editor_service.py": [
-          "MAX_REFERENCES=64"
         ],
         "image_correction/flux2_reference_smoke.py": [
           "_MAX_PROBE_SIDE=512"
@@ -1383,9 +1395,6 @@
           "_MAX_INFO_NUMBER=1000000000000000.0",
           "_MAX_INFO_REQUEST_IDS=1024"
         ],
-        "image_correction/knowledge_contracts.py": [
-          "MAX_REGION_LINKS=256"
-        ],
         "image_correction/knowledge_curator_import.py": [
           "MAX_RIGHTS_CLASSES=64"
         ],
@@ -1409,9 +1418,6 @@
           "MAX_ADDED_INSTANCES=64",
           "MAX_EXISTING_INSTANCES=64",
           "MAX_PLAN_KINDS=64"
-        ],
-        "image_correction/openai_images_editor.py": [
-          "MAX_REFERENCES=64"
         ],
         "image_correction/planner_wire_schema.py": [
           "MAX_LEDGER_REQUIREMENTS=512"
@@ -1523,6 +1529,10 @@
         ],
         "scripts/retrieval_eval/metrics.py": [
           "min(1.0, math.exp(largest) * sum((math.exp(term - largest) for term in terms)))"
+        ],
+        "scripts/lmf691_negation.py": [
+          "max(0.0, (centre - margin) / denominator)",
+          "min(1.0, (centre + margin) / denominator)"
         ]
       }
     },
@@ -1923,6 +1933,9 @@
         ],
         "scripts/retrieval_eval/metrics.py": [
           "max(0, math.ceil(quantile * len(ordered)) - 1)"
+        ],
+        "tools/agent-workflow/hooks/agy_review_guard.py": [
+          "max(0, depth - 1)"
         ]
       }
     },
@@ -2003,7 +2016,7 @@
           "_WINDOWS_MAX_PATH=260"
         ],
         "image_correction/ocr_worker_core.py": [
-          "1 <= config['cpu_threads'] <= 2 ** 31 - 1"
+          "INT32_MAX=2147483647"
         ],
         "image_correction/requirement_ledger.py": [
           "DETAIL_MAX_ISSUES=2048",
@@ -2134,6 +2147,9 @@
         ],
         "image_correction/sam3_worker_protocol.py": [
           "min(size - len(data), 1024 * 1024)"
+        ],
+        "tools/agent-workflow/hooks/agy_review_guard.py": [
+          "min(remaining, 1 << 20)"
         ]
       }
     },

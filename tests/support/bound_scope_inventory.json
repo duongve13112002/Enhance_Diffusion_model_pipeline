@@ -16,7 +16,8 @@
     "evaluation-probability-domain": "Mathematical unit-rate/probability domain: the validated profile supplies its actual acceptance value; one is the full probability, never a deployment ceiling or a clamped configured value.",
     "test-helper-parameter": "Keyword argument of a test helper, test-local model or Hypothesis strategy defined under tests/; it never reaches runtime source and carries no deployment meaning.",
     "provider-chat-wire-domain": "OpenAI chat wire domain of a sampling parameter (source comment in licence_model.py: not a deployment ceiling, every value stays required); the provider documentation was not re-fetched in this task.",
-    "zero-paid-budget": "Default zero of a paid-call cap: no paid or ledger-window call is authorised unless the operator passes a number (the option is documented as required for the live arm); fail closed."
+    "zero-paid-budget": "Default zero of a paid-call cap: no paid or ledger-window call is authorised unless the operator passes a number (the option is documented as required for the live arm); fail closed.",
+    "field-length": "Length bound of an identifier or label string field of a record schema: it guards the parser against an unbounded string and does not select a deployment value; same definition as the field-length reason of tests/fixtures/ceiling_compare_registry.json (decision 457 Q4)."
   },
   "rows": [
     {
@@ -573,6 +574,26 @@
       "key": "default-number::scripts/r3_a0/fold_risks_profiles.py::main::-::default=0",
       "class": "safety-bound",
       "reason": "zero-paid-budget"
+    },
+    {
+      "key": "scripts-cap::scripts/lmf691_negation.py::Profile::model_id::max_length=256",
+      "class": "protocol-bound",
+      "reason": "field-length"
+    },
+    {
+      "key": "scripts-cap::scripts/lmf691_negation.py::Thresholds::min_entity_accuracy::le=1",
+      "class": "protocol-bound",
+      "reason": "evaluation-probability-domain"
+    },
+    {
+      "key": "scripts-cap::tools/agent-workflow/tests/test_agy_review_guard.py::test_l7_install_refuses_a_snapshot_over_the_profile_file_count_or_size_and_admits_it_with_a_larger_one::-::max_bytes=10",
+      "class": "test-only",
+      "reason": "test-helper-parameter"
+    },
+    {
+      "key": "scripts-cap::tools/agent-workflow/tests/test_agy_review_guard.py::test_l7_install_refuses_a_snapshot_over_the_profile_file_count_or_size_and_admits_it_with_a_larger_one::-::max_bytes=1000",
+      "class": "test-only",
+      "reason": "test-helper-parameter"
     }
   ],
   "sampled_opened": [

@@ -2,7 +2,7 @@
 
 Generated from `tests/support/bound_scope_inventory.json` (the reviewed source of truth) by `tests/support/bound_scope_inventory.py`; `tests/unit/test_bound_scope_ratchet.py` fails when this table, the JSON and the scan (`tests/support/bound_scan.py`) disagree. Edit the JSON, then regenerate this file; never edit the table by hand. The `le=` caps of `src/image_correction` are in `R3_CONFIG_CLEANUP_LE_INVENTORY.md`.
 
-Total: **111** rows. Kinds: src-lt 29, scripts-cap 65, default-number 17. Classes: protocol-bound 58, safety-bound 7, test-only 46.
+Total: **115** rows. Kinds: src-lt 29, scripts-cap 69, default-number 17. Classes: protocol-bound 60, safety-bound 7, test-only 48.
 
 Kinds: `src-lt` is an `lt=` in `src/image_correction`; `scripts-cap` an `le=`/`lt=` in `scripts/`; `default-number` a numeric `Field(default=N)` (a hidden default of a validated model). Every other bound or default of these kinds was dropped or moved to the profile in A4.
 
@@ -121,6 +121,10 @@ Kinds: `src-lt` is an `lt=` in `src/image_correction`; `scripts-cap` an `le=`/`l
 | 109 | default-number | `scripts/planner_effort_ab.py` | `main` | `-` | `default=0` | safety-bound | Default zero of a paid-call cap: no paid or ledger-window call is authorised unless the operator passes a number (the option is documented as required for the live arm); fail closed. |
 | 110 | default-number | `scripts/r3_a0/fold_risks_live.py` | `main` | `-` | `default=0` | safety-bound | Default zero of a paid-call cap: no paid or ledger-window call is authorised unless the operator passes a number (the option is documented as required for the live arm); fail closed. |
 | 111 | default-number | `scripts/r3_a0/fold_risks_profiles.py` | `main` | `-` | `default=0` | safety-bound | Default zero of a paid-call cap: no paid or ledger-window call is authorised unless the operator passes a number (the option is documented as required for the live arm); fail closed. |
+| 112 | scripts-cap | `scripts/lmf691_negation.py` | `Profile` | `model_id` | `max_length=256` | protocol-bound | Length bound of an identifier or label string field of a record schema: it guards the parser against an unbounded string and does not select a deployment value; same definition as the field-length reason of tests/fixtures/ceiling_compare_registry.json (decision 457 Q4). |
+| 113 | scripts-cap | `scripts/lmf691_negation.py` | `Thresholds` | `min_entity_accuracy` | `le=1` | protocol-bound | Mathematical unit-rate/probability domain: the validated profile supplies its actual acceptance value; one is the full probability, never a deployment ceiling or a clamped configured value. |
+| 114 | scripts-cap | `tools/agent-workflow/tests/test_agy_review_guard.py` | `test_l7_install_refuses_a_snapshot_over_the_profile_file_count_or_size_and_admits_it_with_a_larger_one` | `-` | `max_bytes=10` | test-only | Keyword argument of a test helper, test-local model or Hypothesis strategy defined under tests/; it never reaches runtime source and carries no deployment meaning. |
+| 115 | scripts-cap | `tools/agent-workflow/tests/test_agy_review_guard.py` | `test_l7_install_refuses_a_snapshot_over_the_profile_file_count_or_size_and_admits_it_with_a_larger_one` | `-` | `max_bytes=1000` | test-only | Keyword argument of a test helper, test-local model or Hypothesis strategy defined under tests/; it never reaches runtime source and carries no deployment meaning. |
 
 ## Sample opened in full (class-by-class verification)
 
