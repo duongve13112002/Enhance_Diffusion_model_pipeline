@@ -238,12 +238,17 @@ def class_breakdown(
 
 
 def composed_document(code_root: Path) -> dict[str, Any]:
+    from image_correction.config import load_profile_yaml
     from image_correction.vast_flow_profile import merge_overlay
 
+    # The strict profile loader (duplicate keys, an empty call limit and over-deep nesting are
+    # refused), as every reader that merges and re-dumps a profile must use.
     names = PINNED_COMPOSITION
-    document = yaml.safe_load(inside(code_root, names[0]).read_text(encoding="utf-8"))
+    document = load_profile_yaml(inside(code_root, names[0]).read_text(encoding="utf-8"))
     for name in names[1:]:
-        merge_overlay(document, yaml.safe_load(inside(code_root, name).read_text(encoding="utf-8")))
+        merge_overlay(
+            document, load_profile_yaml(inside(code_root, name).read_text(encoding="utf-8"))
+        )
     return document  # type: ignore[no-any-return]
 
 
