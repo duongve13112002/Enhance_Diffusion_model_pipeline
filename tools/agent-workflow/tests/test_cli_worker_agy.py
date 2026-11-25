@@ -74,7 +74,10 @@ def agy_world(tmp_path, monkeypatch):
         }
     ]
     cfg["runtime"]["platform"] = "win32"
-    cfg["runtime"]["external_deny_paths"] = [str(tmp_path / "private-canary")]
+    cfg["runtime"]["external_deny_paths"] = [
+        str(tmp_path / "private-canary"),
+        *(str(tmp_path / "profile" / name) for name in (".codex", ".claude", ".gemini", ".ssh")),
+    ]
     # Synthetic adapter schemas only; never claimed as measured Agy arguments.
     cfg["runtime"]["tool_schemas"] = {
         "run_command": {

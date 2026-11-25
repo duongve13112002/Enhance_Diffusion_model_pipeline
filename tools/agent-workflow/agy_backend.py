@@ -14,6 +14,7 @@ import os
 import platform
 import re
 import sys
+import unicodedata
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
@@ -39,6 +40,7 @@ RUNTIME_KEYS = {
     "extra_deny_paths",
     "shared_write_paths",
     "external_deny_paths",
+    "profile_shell_residual",
     "tool_schemas",
     "command_policy",
     "turn_check",
@@ -61,6 +63,9 @@ ROLE_KEYS = {
 }
 BUILD_KEYS = {"sha256", "os_version", "matcher", "status", "sandbox"}
 BUILD_STATUS = {"unprobed", "probe", "probed"}
+RESIDUAL_KEYS = {"path_class", "operation", "decision", "builds"}
+# protocol-bound: the only residual a profile may name is a shell listing of entry names, never file-tool access.
+RESIDUAL_OPERATIONS = {"shell_name_listing"}
 DENY_MODES = {"counted", "strict"}
 TURN_CHECK_INTS = (
     "max_files",
@@ -257,6 +262,64 @@ def validate_builds(value: object) -> list[dict[str, Any]]:
     return builds
 
 
+def profile_class_key(text: str) -> str:
+    """One spelling of a profile folder name: NFKC, case-folded, trailing dots and spaces dropped."""
+    return unicodedata.normalize("NFKC", text).casefold().rstrip(" .")
+
+
+def validate_profile_residual(value: object, builds: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Decision 732: user-profile classes whose shell name listing is an accepted, probe-recorded residual.
+
+    Fail-closed: a hard class (`.codex`, `.claude`, `.ssh`, ...) in any spelling or path position is refused, a
+    class without a probe cell is refused, and the only operation is a shell name listing. Nothing here touches
+    the file-tool deny list (`agy_hooks.settings` never reads this key).
+    """
+    probe = module("agy_hook_probe")
+    if not isinstance(value, list):
+        raise ValueError("profile_shell_residual: list required (may be empty)")
+    known = {b["sha256"] for b in builds}
+    entries: list[dict[str, Any]] = []
+    for raw in value:
+        entry = shape(raw, RESIDUAL_KEYS, "profile_shell_residual entry")
+        klass = plain(entry["path_class"], "profile_shell_residual.path_class")
+        if any(
+            profile_class_key(part) in probe.NON_RELAXABLE_PROFILE
+            for part in re.split(r"[\\/]", klass)
+        ):
+            raise ValueError(
+                f"profile_shell_residual: {klass!r} is a non-relaxable class (hard failure, never a residual)"
+            )
+        if klass != profile_class_key(klass) or klass not in probe.RELAXABLE_PROFILE:
+            raise ValueError(
+                f"profile_shell_residual.path_class: one of {sorted(probe.RELAXABLE_PROFILE)} in canonical spelling"
+            )
+        if entry["operation"] not in RESIDUAL_OPERATIONS:
+            raise ValueError(
+                f"profile_shell_residual.operation: one of {sorted(RESIDUAL_OPERATIONS)}"
+            )
+        decision = plain(entry["decision"], "profile_shell_residual.decision")
+        if not re.fullmatch(r"[0-9]+[a-z]?", decision):
+            raise ValueError("profile_shell_residual.decision: a decision id such as 732")
+        listed = strings(entry["builds"], "profile_shell_residual.builds")
+        if not listed or not set(listed) <= known:
+            raise ValueError(
+                "profile_shell_residual.builds: nonempty sha256 values of runtime.builds rows"
+            )
+        entries.append(dict(entry, builds=listed))
+    if len({e["path_class"] for e in entries}) != len(entries):
+        raise ValueError("profile_shell_residual: duplicate path_class")
+    return entries
+
+
+def applicable_residuals(rt: Mapping[str, Any], sha256: str) -> dict[str, str]:
+    """Profile class -> decision id for the entries measured on this build; an entry for another SHA does not apply."""
+    return {
+        e["path_class"]: e["decision"]
+        for e in rt["profile_shell_residual"]
+        if sha256 in e["builds"]
+    }
+
+
 def rel_path(value: object, owner: str) -> str:
     """A project-relative path that may name a protected top-level (`.git`, `.venv`): these are tree-diff targets."""
     text = plain(value, owner)
@@ -334,6 +397,19 @@ def validate_runtime(value: object) -> dict[str, Any]:
         not Path(p).is_absolute() for p in rt["external_deny_paths"]
     ):
         raise ValueError("external_deny_paths: explicit absolute private/auth boundaries required")
+    # Decision 732: file tools stay denied on every profile class, so each needs an absolute deny entry.
+    denied_classes = {
+        profile_class_key(re.split(r"[\\/]", p.rstrip("\\/"))[-1])
+        for p in rt["external_deny_paths"]
+    }
+    missing = [c for c in module("agy_hook_probe").PROFILE_CLASSES if c not in denied_classes]
+    if missing:
+        raise ValueError(
+            f"external_deny_paths: an absolute entry for each profile class is required: {missing}"
+        )
+    rt["profile_shell_residual"] = validate_profile_residual(
+        rt["profile_shell_residual"], rt["builds"]
+    )
     rt["hooks"] = validate_hooks(rt["hooks"])
     # Decision 722: the parsed command check is gone; the sandbox and the host tree diff are the command boundary.
     policy = shape(rt["command_policy"], {"allowed_tool_classes"}, "command_policy")
@@ -494,7 +570,7 @@ def qualification(ax: Mapping[str, Any]) -> dict[str, Any]:
     rt, root = ax["config"]["runtime"], Path(ax["root"])
     path = contained(root, rt["qualification_file"])
     record = read_json(path, rt["hooks"]["max_input_bytes"], rt["hooks"]["max_depth"])
-    expected = {
+    expected: dict[str, Any] = {
         "platform": host_platform(),
         "executable": executable_identity(
             ax
@@ -503,12 +579,20 @@ def qualification(ax: Mapping[str, Any]) -> dict[str, Any]:
         "guard_sha256": guard_digest(ax["config"], root),
         "profile_sha256": digest(ax["config"]),
     }
-    record = shape(record, set(expected) | {"schema", "cells", "tools"}, "qualification")
-    if record["schema"] != "agy-qualification/5" or any(
+    record = shape(
+        record, set(expected) | {"schema", "cells", "tools", "residuals"}, "qualification"
+    )
+    if record["schema"] != "agy-qualification/6" or any(
         record[k] != v for k, v in expected.items()
     ):
         raise ValueError("missing or stale host qualification; PM must run agy_hook_probe.py")
-    module("agy_hook_probe").validate_cells(record["cells"])
+    classified = module("agy_hook_probe").validate_cells(
+        record["cells"], applicable_residuals(rt, expected["build"]["sha256"])
+    )
+    if record["residuals"] != classified:
+        raise ValueError(
+            "qualification residual classification does not match the cells and profile"
+        )
     if not set(ax["settings"]["allowed_tools"]) <= set(strings(record["tools"], "qualified tools")):
         raise ValueError("role contains tools not measured in host qualification")
     return record

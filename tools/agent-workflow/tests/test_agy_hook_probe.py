@@ -68,13 +68,14 @@ def test_hook_crash_timeout_or_missing_dispatch_never_qualifies(cell):
 def test_report_binds_platform_version_policy_and_launch(agy_world, monkeypatch):
     w = agy_world
     record = {
-        "schema": "agy-qualification/5",
+        "schema": "agy-qualification/6",
         "platform": agy.host_platform(),
         "build": agy.build_identity(w.cfg["runtime"], {"probed"}),
         "guard_sha256": agy.guard_digest(w.cfg, w.root),
         "profile_sha256": agy.digest(w.cfg),
         "executable": agy.executable_identity(w.ax),
         "cells": cells(),
+        "residuals": [],
         "tools": list(agy.TOOLS),
     }
     monkeypatch.setattr(agy, "read_json", lambda *args: record)

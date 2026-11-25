@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import sys
 import unicodedata
@@ -14,7 +15,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from test_agy_hook_probe import cells
-from test_cli_worker_agy import agy
+from test_cli_worker_agy import TOOLS, agy
 from test_cli_worker_agy import agy_world as agy_world
 from test_owned_process_tree import owned_world as owned_world
 from test_owned_process_tree import start, tree
@@ -138,7 +139,12 @@ def test_qualification_requires_linux_refusal_and_authority_shadow_cells():
 
 def test_probe_relative_config_loads_and_keeps_root_containment(agy_world, monkeypatch):
     w = agy_world
-    probe = agy.module("agy_hook_probe")
+    # A private copy: the backend loads and checks the registered `agy_hook_probe`, whose `__file__` must stay real.
+    spec = importlib.util.spec_from_file_location(
+        "agy_hook_probe_main", TOOLS / "agy_hook_probe.py"
+    )
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
     artifact = w.root / ".tmp/owned-probe-evidence.txt"
     artifact.write_bytes(b"labelled unit evidence, never a live qualification")
     digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
@@ -149,7 +155,7 @@ def test_probe_relative_config_loads_and_keeps_root_containment(agy_world, monke
     evidence.write_text(
         json.dumps(
             {
-                "schema": "agy-probe-evidence/5",
+                "schema": "agy-probe-evidence/6",
                 "platform": agy.host_platform(),
                 "build": agy.build_identity(w.cfg["runtime"], {"probed"}),
                 "guard_sha256": agy.guard_digest(w.cfg, w.root),
@@ -178,7 +184,7 @@ def test_probe_relative_config_loads_and_keeps_root_containment(agy_world, monke
     )
     assert probe.main() == 0
     output = json.loads((w.root / w.cfg["runtime"]["qualification_file"]).read_text("utf8"))
-    assert output["schema"] == "agy-qualification/5"
+    assert output["schema"] == "agy-qualification/6" and output["residuals"] == []
     monkeypatch.setattr(
         sys, "argv", ["probe", "--config", "../outside.json", "--evidence", str(evidence)]
     )

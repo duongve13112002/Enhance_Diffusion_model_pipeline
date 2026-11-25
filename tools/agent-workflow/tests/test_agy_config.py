@@ -45,7 +45,7 @@ def test_runtime_path_and_environment_overrides_have_effect(agy_world, field, va
     actual = (
         str(Path(w.cfg["runtime"]["agy_command"]).parent / value)
         if field == "agy_command"
-        else [str(w.root / value[0])]
+        else [*w.cfg["runtime"]["external_deny_paths"], str(w.root / value[0])]
         if field == "external_deny_paths"
         else value
     )
@@ -74,7 +74,7 @@ def test_runtime_path_and_environment_overrides_have_effect(agy_world, field, va
             guard.path_target(str(w.root / ".tmp/pm-state/test-slots/x"), ax, True)
     else:
         settings = agy.module("agy_hooks").settings(ax)
-        assert f"read_file({Path(actual[0]).as_posix()})" in settings["permissions"]["deny"]
+        assert f"read_file({Path(actual[-1]).as_posix()})" in settings["permissions"]["deny"]
 
 
 def test_check_deadline_override_and_build_gate_reach_preflight(agy_world, monkeypatch):
