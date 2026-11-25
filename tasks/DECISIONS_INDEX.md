@@ -211,15 +211,18 @@ Closed rows 710, 709 archived verbatim 2026-11-24: [archive/DECISIONS_INDEX-clos
 | 696 | 2026-11-24 | Refines 695: Claude writes code, Codex only reviews (low quota), Gemini reviews too; Codex image generation is free to use (user: "codex nếu dùng tool image generation thì bạn cứ dùng thoải mái nha"). [full] | applied: pending | 695 |
 | 697 | 2026-11-24 | 2B and Haiku both fail 691: C11 stays blocking, honest miss numbers, model-based planner task, re-measure on the frozen 74 rows; no Gemini (1A). [full] | applied: pending | 689, 693 |
 | 698 | 2026-11-24 | Keeps 696: Codex reviews first, builds sparingly; "thoải mái" = Codex image generation only (user: "ưu tiên review"). [full] | applied: pending | 696 |
-| 719 | 2026-11-25 | Push agy onboarding early (review jobs now, builder Step 0 next, reusing the peer design); tell both peer PMs; the R-261 target work continues in parallel. [full] | applied: pending | 718, 708 |
-| 718 | 2026-11-25 | Merge the agy guard early, live probe <= 5 calls; spare Gemini quota for review-only jobs. [full] | applied: pending | 713, 710 |
+| 722 | 2026-11-25 | Q31 A: agy = caption sandbox path + our binding. [full] | applied: pending | 720 |
+| 721 | 2026-11-25 | Q30 A: cost CSV, then purge retired transcripts > 3 days. [full] | applied: .tmp/pm-state/worker_costs_721.csv | S32 |
+| 720 | 2026-11-25 | Q29 A: agy builder Phase 1, <= 7+4 probe calls. [full] | applied: pending | 719 |
+| 719 | 2026-11-25 | agy onboarding early; R-261 in parallel. [full] | applied: pending | 718 |
+| 718 | 2026-11-25 | agy guard merged early; probe <= 5. [full] | applied: pending | 713 |
 | 713 | 2026-11-24 | agy: user account + peer hook guard. [full] | applied: tools/agent-workflow/hooks/agy_review_guard.py, tools/agent-workflow/gemini-review.ps1 | 708, 710 |
-| 717 | 2026-11-25 | Q28 A: 712 edit set (45 rows) frozen; paid go <= 135 Haiku calls in `c11-edit712` after build and review. [full] | applied: pending | 712, S04, S05 |
+| 717 | 2026-11-25 | Q28 A: 712 set frozen; <= 135 Haiku calls. [full] | applied: pending | 712, S04, S05 |
 | 716 | 2026-11-25 | Q27 A: fresh large-build worker above ~200K. [full] | applied: pending | S15 |
 | 715 | 2026-11-25 | Q26 A: 2 pytest if >= 12 GiB free. [full] | applied: tools/agent-workflow/test_slot.py, tools/agent-workflow/test_slot.json | 703 |
 | 714 | 2026-11-25 | Q25 A: slot order. [full] | applied: pending | 712, 713 |
 | 712 | 2026-11-24 | Q24 B: edit jobs auto refs OFF; edit-path reader before L40S. [full] | applied: pending | 697, 706 |
-| 711 | 2026-11-24 | Q23 A: `merged_vlm` off in the Haiku C11 overlay; measure latency. [full] | applied: pending | 706 |
+| 711 | 2026-11-24 | Q23 A: merged_vlm off (C11). [full] | applied: pending | 706 |
 | 708 | 2026-11-24 | Gemini full peer after agy acceptance + bake-off. [full] | applied: pending | 696, 709 |
 | 707 | 2026-11-24 | Q18 A, Q19 A: 5 model-answer codes escalate within budgets; 2 dead codes removed. [full] | applied: pending | 456 |
 | 706 | 2026-11-24 | Q13-17 A: Haiku is the temporary C11 negation authority (planner and reader) for laptop 8 GB generation only; edit C11 stays blocking; byte-identical report copy under `configs/authority/`; window `c11-haiku-laptop` <= 300 calls (laptop E2E, demo); local 2B untrusted, not every model: stay provider-neutral, measure 27B on the L40S. [full] | applied: pending | 697, 693 |
