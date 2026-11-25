@@ -881,7 +881,9 @@ def test_the_committed_arm_overlays_and_manifests_are_byte_identical(name: str) 
         assert actual != PINNED_FILES[name]
         assert yaml.safe_load(data) == {"merged_vlm": {"mode": "on"}}
     elif name == "configs/overlays/claude-haiku-primary-arm.example.yaml":
-        assert actual == "bb9064215f4894d62d3d1ed50e8f6595eb3b9e7342256b79ca9de6c8aa32ad68"
+        # 5365e754 added one comment line (decision 452 measurement note, required by
+        # test_reply_excerpt_profiles); without that line the sha is bb906421... (CI 1125 probe).
+        assert actual == "907bf7f8cd27904ed5c81969e01f25fcf4df517cb9fb30cc5870b26abfb3d9b3"
         assert yaml.safe_load(data)["verification"] == {"attesting_providers": ["local", "claude"]}
         assert hashlib.sha256(pre_672_676_arm_overlay_bytes(data)).hexdigest() == PINNED_FILES[name]
     elif name == "configs/overlays/claude-haiku-primary-verifier.example.yaml":
@@ -1633,7 +1635,12 @@ _CAPTURE_LEAF = {
         "language_fields",
     },
     "vlm": {"enhancement": {"provider_id", "gemini_max_calls_per_job"}},
-    "correction": {"references": {"judge_max_calls_per_job"}},
+    # Decision 683 (fa868a3e) added the required leaf ``correction.references.
+    # frozen_reuse_unproven_negation`` (``refuse`` in every committed profile). Excluded here the
+    # same way: with only this leaf excluded, all 18 stack digests of the two stack tests equal the
+    # existing pins (CI 1125 probe); the leaf is pinned per stack by
+    # test_the_frozen_reuse_policy_of_every_shipped_stack_is_refuse below.
+    "correction": {"references": {"judge_max_calls_per_job", "frozen_reuse_unproven_negation"}},
 }
 _GRANTED_ROLES = {
     # T-LMF-TRANSFER-STAMP: historical stack pins exclude only the new required block.
@@ -1694,6 +1701,14 @@ def test_the_fold_check_of_every_shipped_stack_is_off(name: str) -> None:
     planner = STACKS[name]().requirement_planner
     assert planner is not None
     assert (planner.edit_fold_check.mode, planner.edit_fold_check.timeout_seconds) == ("off", 60.0)
+
+
+@pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
+def test_the_frozen_reuse_policy_of_every_shipped_stack_is_refuse(name: str) -> None:
+    correction = STACKS[name]().correction
+    if correction is None or correction.references is None:
+        pytest.skip("this stack carries no correction references block")
+    assert correction.references.frozen_reuse_unproven_negation == "refuse"
 
 
 @pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))

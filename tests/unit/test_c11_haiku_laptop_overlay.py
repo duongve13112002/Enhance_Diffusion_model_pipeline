@@ -53,6 +53,7 @@ from image_correction.requirement_planner import (
 )
 from image_correction.vast_flow_profile import merge_overlay
 from tests.config_factories import make_requirement_planner_service
+from tests.support.tracked_configs import tracked_configs
 from tests.unit.test_generation_polarity_per_item import _ledger
 from tests.unit.test_generation_retrieval import retrieval_settings
 from tests.unit.test_requirement_planner import invocation
@@ -685,7 +686,7 @@ def test_the_edit_refusal_leaves_the_vlm_judge_and_the_generation_flow_alone() -
 @functools.cache
 def _full_profiles() -> tuple[str, ...]:
     found: list[str] = []
-    for path in sorted((ROOT / CONFIGS).rglob("*.yaml")):
+    for path in sorted(tracked_configs(ROOT, "*.yaml")):
         relative = path.relative_to(ROOT).as_posix()
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or "schema_version" not in data:

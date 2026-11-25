@@ -242,7 +242,11 @@ def test_property_a_list_loads_only_when_every_entry_is_the_primary(
 
 
 def test_every_committed_profile_still_lists_no_authority_entry() -> None:
-    """The check adds no refusal to a committed profile: none lists an entry (decision 700)."""
+    """The check adds no refusal to a committed profile: one labelled overlay lists an entry.
+
+    Decision 700 kept every committed profile at none; decision 706 (97bf3787) added the C11 Haiku
+    laptop generation overlay with exactly one entry (its own producer, the chain's primary).
+    """
 
     paths = sorted(tracked_configs(ROOT, "*.yaml"))
     listing: dict[str, int] = {}
@@ -253,4 +257,4 @@ def test_every_committed_profile_still_lists_no_authority_entry() -> None:
         fields = (data.get("requirement_planner") or {}).get("language_fields") or {}
         if fields.get("authority"):
             listing[path.relative_to(ROOT).as_posix()] = len(fields["authority"])
-    assert listing == {}
+    assert listing == {"configs/overlays/c11-haiku-laptop-gen.example.yaml": 1}

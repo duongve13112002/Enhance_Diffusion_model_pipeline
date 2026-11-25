@@ -339,6 +339,8 @@ LITERAL_FALSE = {
     ("vlm_diagnostic.py", "ledger_from_planner_payload"),
     ("vlm_diagnostic.py", "RequirementPlanningInvocation"),
     ("generation_planning.py", "RequirementPlanningInvocation"),
+    # C11 split-repair splitter (63789d52): a generation job's planner call is never an edit.
+    ("generation_pipeline_runtime.py", "RequirementPlanningInvocation"),
     ("merged_vlm_generation.py", "MergedStep"),
 }
 CALLEES = {

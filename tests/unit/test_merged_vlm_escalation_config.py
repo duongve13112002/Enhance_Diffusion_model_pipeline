@@ -105,6 +105,16 @@ def test_every_committed_profile_with_a_claude_block_declares_the_role_off() -> 
             assert block["escalation"]["enabled"] is False
             assert block["escalation"]["roles"] == {"planner": {"enabled": False}}
             continue
+        if path.name == "c11-haiku-laptop-gen.example.yaml" and path.parent.name == "overlays":
+            # Decision 706 (97bf3787): the C11 Haiku laptop fragment keeps the whole escalation off
+            # (no local member, no decision-236 route); the exact block is the row, so the merged
+            # role is neither switched on nor inherited as on from it.
+            assert block["escalation"] == {
+                "enabled": False,
+                "roles": {"planner": {"enabled": False}},
+                "triggers": {"per_request": {"enabled": False, "repair_attempts": 0}},
+            }
+            continue
         if path.name in {"haiku-lmf691.example.yaml", "local-2b-lmf691.example.yaml"}:
             # Decision 693 measurement overlays: the escalation is off and only the planner role
             # is named, so the merged role is never switched on (or inherited as on) from them.

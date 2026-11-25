@@ -63,6 +63,7 @@ from image_correction.mixed_span_repair import (
     split_queries,
 )
 from tests.support.reviewed_fork_profile import required_language_fields
+from tests.unit.test_correction_negation_judgement import VLM, NegationDouble, _tags
 
 C11 = "Cô gái mặc áo dài đỏ, không đội nón lá"
 IDENTITY = ("local", "qwen-test-double")  # test-only stand-in of an LMF-1 listed identity
@@ -725,7 +726,6 @@ def test_edit_stage_dispute_lands_its_repair_evidence_in_the_job_record(
         _source,
     )
     from tests.unit.test_auto_reference_stage import _run as stage_run
-    from tests.unit.test_correction_negation_judgement import VLM, NegationDouble, _tags
 
     prompt = "entity:hat, entity:red cat"
     answers: list[str] = []
@@ -950,7 +950,6 @@ def _dispute_run(
         _source,
     )
     from tests.unit.test_auto_reference_stage import _run as stage_run
-    from tests.unit.test_correction_negation_judgement import VLM, NegationDouble, _tags
 
     def answer(item: str) -> str:
         # Call 1 disputes the whole span; call 2 (the split re-judge) affirms every sub-span.
