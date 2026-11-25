@@ -244,6 +244,9 @@ async def test_image_transport_reads_a_bounded_error_body_inside_the_stream(
         (Qwen3VLEmbeddingBackendError(RAM, "r"), RAM),
         (Qwen3VLEmbeddingBackendError(VRAM, "v"), VRAM),
         (RuntimeError("x"), UNAVAILABLE),
+        # The documented dedicated-GPU conflict (docs/gpu-execution.md): handled by its own branch
+        # in the runtime, not by the unavailable-code set, and still a 503 with its own code.
+        (GpuLeaseConflictError("c"), GPU_LEASE_CONFLICT_CODE),
     ],
 )
 async def test_the_in_process_runtime_answers_a_specific_503(

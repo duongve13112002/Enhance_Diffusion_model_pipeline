@@ -786,7 +786,11 @@ def test_injected_two_caller_transport_retains_raw_files_without_live_report(
     monkeypatch.setattr(module, "_service_info", lambda *_args: dict(info))
     probes: list[object] = []
 
-    def probe(_base_url: str, request: object, _local: object, _timeout: float) -> str:
+    def probe(
+        _base_url: str, request: object, _local: object, _timeout: float, *, fixture_plan: object
+    ) -> str:
+        # The caller must hand the profile's fixture plan on, never a source default.
+        assert fixture_plan is TEST_FIXTURE_PLAN
         probes.append(request)
         return "refusal"
 
@@ -811,7 +815,7 @@ def test_injected_two_caller_transport_retains_raw_files_without_live_report(
     assert probes == ["capped-request"]
     assert result["reference_cap_refusal"] == "refusal" and result["reference_case"] == "case"
 
-    def admitting_probe(*_args: object) -> str:
+    def admitting_probe(*_args: object, **_kwargs: object) -> str:
         info["concurrency"] = {"admitted": 1}
         return "refusal"
 
