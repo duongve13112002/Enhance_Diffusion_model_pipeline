@@ -30,22 +30,22 @@ flowchart LR
 | Step | What happens | Rule source |
 |---|---|---|
 | 1. Brief | Goal, done check, scope, run limit, `trivial` flag; footer appended | [template header](../tasks/AGENT_TASK_TEMPLATE.md), [footer](../tasks/AGENT_BRIEF_FOOTER.md), CLAUDE.md sections 3, 5, 13 |
-| 2. Step 0 | Unknowns, at most 5 ranked questions, plan with finish checks; file-changing tasks stop, read-only roles continue | [template Step 0](../tasks/AGENT_TASK_TEMPLATE.md) |
+| 2. Step 0 | Unknowns (at most 5 ranked questions), plan with finish checks; file-changing tasks stop, read-only roles continue | [template Step 0](../tasks/AGENT_TASK_TEMPLATE.md) |
 | 3. Plan read | PM reads every plan; the user reads plans touching product semantics, edit permissions or spend | [PM_WORKFLOW_RULES](../tasks/PM_WORKFLOW_RULES.md) |
-| 4. Build | One step at a time inside scope, two-line summary per step; pre-mortem first for high-risk work (decision 130) | template, CLAUDE.md section 13 |
+| 4. Build | One step at a time in scope, two-line summary each; pre-mortem first if high-risk (decision 130) | template, CLAUDE.md section 13 |
 | 5. Verify | A fresh agent that never saw the build: single-pass review, then delta re-reviews (decision 112) | CLAUDE.md section 13, [PM_POLICY](../tasks/PM_POLICY.md) |
 | 6. Fix rounds | Capped; then the PM asks the user one question | PM_WORKFLOW_RULES (definition and count) |
 | 7. Delivery | Output, plan, verifier report, `not_run`; PM merges, CI runs, `.tmp` and worktrees are cleaned (decision 109) | CLAUDE.md sections 6, 13 |
 
 ## Tools
 
-All tools incl. `decisions_archive.py`, flags, rollback: [tools README](../tools/agent-workflow/README.md#tools). Also `scripts/agy-runner/` (Gemini runner), `.claude/agents/`, `.claude/skills/` (`config-audit`, `gpu-live-run`, `handoff-report`) and `doc_budgets.json`.
+All tools, flags, rollback: [tools README](../tools/agent-workflow/README.md#tools). Also `scripts/agy-runner/` (Gemini runner), `.claude/agents/`, `.claude/skills/` (`config-audit`, `gpu-live-run`, `handoff-report`) and `doc_budgets.json`.
 
 ## Orchestration flow (decisions 500-510)
 
-Full rules: [.agents/ORCHESTRATION.md](../.agents/ORCHESTRATION.md). Mode `DELEGATE`: the PM delegates; state in `.agents/registry.json`, log `.agents/log.md`.
+Full rules: [ORCHESTRATION](../.agents/ORCHESTRATION.md). Mode `DELEGATE`: state in `.agents/registry.json`, log `.agents/log.md`.
 
-- **Reuse:** a warm agent inside its cache TTL (dev 1 h, QA 5 min) gets the next task before a new one starts; at most 5 busy per project (613); retire with `cli_worker.py retire --name <w> --purge-transcript`.
+- **Reuse:** a warm agent inside its cache TTL (dev 1 h, QA 5 min) gets the next task first; at most 5 busy per project (613); retire with `cli_worker.py retire --name <w> --purge-transcript`.
 - **Worker limits:** `worker_profiles.json` (`--profile`), `--mcp minimal`, `TOOLS` / `DENIED_TOOLS` in `cli_worker.py`; no per-turn cost or time cap (510).
 - **Review:** freeze a commit; Gemini first through a review workspace (`gemini-ws.ps1`, `-Sanitize` for path-lint-safe notes), otherwise Sonnet; high-risk work gets a pre-mortem and 2 reviewers; re-reviews cover the delta only.
 - **Push:** the PM push guard needs a clean `prepush_lint` marker for the HEAD ([`prepush_mark.py`](../tools/agent-workflow/README.md#tools)).
@@ -53,7 +53,7 @@ Full rules: [.agents/ORCHESTRATION.md](../.agents/ORCHESTRATION.md). Mode `DELEG
 - **GPU peers:** other Claude sessions on this machine share the GPU. Run `nvidia-smi`, post a start and a free message, never kill another session's job ([PLATFORM_GPU_RULES](../tasks/PLATFORM_GPU_RULES.md)).
 
 - **Memory gates:** [rules, lint, gate, audit](../tools/agent-workflow/README.md#memory-gates-t-mem-2026-10-29).
-- **Run gate (S08, S25):** a GPU driver refuses to start while an earlier job lacks its `pm_verdict.py` record ([gate](../scripts/r3_e2e/README.md#pre-run-verdict-gate-previous_job_gatepy-pm_verdictpy-t-audit-gates-g2-r-261-r-028)). **Question guard** (S03, S06): [README](../tools/agent-workflow/README.md#question-guard-t-audit-gates-g4).
+- **Run gate (S08, S25):** a GPU driver refuses to start while an earlier job lacks its `pm_verdict.py` record or sent 0 references with no allowed reason and no `pm-resolution.json` (728) ([gate](../scripts/r3_e2e/README.md#pre-run-verdict-gate-previous_job_gatepy-pm_verdictpy-t-audit-gates-g2-r-261-r-028)). **Question guard** (S03, S06): [README](../tools/agent-workflow/README.md#question-guard-t-audit-gates-g4).
 
 ## Guard hooks
 

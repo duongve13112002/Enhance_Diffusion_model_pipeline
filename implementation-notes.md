@@ -1,5 +1,24 @@
 # Implementation Notes
 
+## Decision 728: PM resolution of an infrastructure-failed zero-reference job (2026-11-25, R-261)
+
+Q39 A (user). `previous_job_gate.py` lifts one `references_zero` finding with a PM-written, hash-bound `pm-resolution.json` for a final attempt whose record names a configured infrastructure failure and whose fix commit touched a configured path. Code: `scripts/r3_e2e/resolution_check.py` (invariant, checks, residuals), `pm_resolution.py` (writer). Usage: [runbook 7a](tasks/R3_GPU_BATCH_RUNBOOK.md#7a-pm-resolution-of-an-infrastructure-failed-job-decision-728).
+
+Accepted residuals, **pending user review** (PM decision; no user approval recorded):
+- R1 a comment-only edit of a fix path counts as a fix.
+- R2 a later revert of the fix is not seen (only a clean working tree is checked).
+- R3 the committer date is forgeable by whoever commits.
+- R4 evidence is existence- and hash-bound; its content is not parsed; the PM states it supports the claim.
+- R5 the job records no git revision; "ran without the fix" is approximated by `terminal_at <= committer time`.
+- R6 near-names of never-eligible causes (e.g. `no_concept`) rest on the PM's config.
+- R7 POSIX: a kill racing git's exit can reach a reused process-group id within microseconds.
+- R8 git 2.24-2.31 ignore `GIT_CONFIG_GLOBAL`; no global file is reachable anyway.
+- R9 `max_future_skew_seconds` has no source ceiling; a large value widens the forgeable window.
+- R10 a generation job without a parsable `created_at` is refused (`job_record_unreadable`) until restored or moved out of the scanned roots.
+- R11 a checkout without usable git history (no `.git`, shallow, wrong toplevel, grafts) refuses every resolution; the original finding stays.
+
+Evidence: offline check on a scratch copy of the demo706 r2 job with real git (refused without, accepted with, refused after a byte change); recorded in the gate task file. Not a live GPU run.
+
 ## Vast store transfer (2026-11-22, R-261)
 
 Decision 649 uses the existing Claude reader role on a named ledger. Reuse the evaluation reservation counters for read-only admission and count dispatched API errors toward the grant. The matching receipt policy covers the index and allocation. Evidence and the configuration audit are in the [task record](tasks/R3_LMF_TRANSFER_STAMP_TASK.md#turn-3-2026-11-22).

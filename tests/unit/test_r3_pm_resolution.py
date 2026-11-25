@@ -1663,7 +1663,9 @@ def test_a_job_without_created_at_is_refused_instead_of_sorting_first(tmp_path: 
     dated = make_job(
         tmp_path, SMOKE_ROOT + "/run-0", "gen-a", created="2026-10-30T09:00:00Z", job_id="j-1"
     )
-    undated = zero_job(tmp_path, "gen-a", run="/run-1", created=None, job_id="j-2")  # type: ignore[arg-type]
+    undated = zero_job(
+        tmp_path, "gen-a", run="/run-1", created=None, job_id="j-2"  # type: ignore[arg-type]
+    )
     judge(dated, config)
     judge(undated, config)
     report = run(tmp_path, config)

@@ -348,6 +348,17 @@ Driver exit codes: **0** every case `completed`; **1** the run finished but some
 
 Notes: record the sha256 of the registered prompt file `.tmp/pm-input/r3-e2e/E2E_PROMPTS.json` (`470faa905aee3439e17acc24e26e26c85f53b67da5755afa6e270329e5f5eb6d`) with the run. `ClaudeCallLedger` has no `close`; its sqlite connections are per call, so nothing stays open (note only).
 
+## 7a. PM resolution of an infrastructure-failed job (decision 728)
+
+Use only when the gate refuses a zero-reference job (`references_zero`) whose own record names an infrastructure failure (`retrieval.failure`, e.g. `knowledge_timeout`) that a commit has since fixed.
+
+1. Commit the fix and measure it; keep the evidence under an `evidence_roots` directory (e.g. `.tmp/pm-state/<run>/`).
+2. Write the record with `scripts/r3_e2e/pm_resolution.py` (command and refusals: [scripts README](../scripts/r3_e2e/README.md#pre-run-verdict-gate-previous_job_gatepy-pm_verdictpy-t-audit-gates-g2-r-261-r-028)). The writer reads the failure code and every hash from the files.
+3. Re-run the gate. The report must list the job in `resolutions_applied`; the job still needs its `pm_verdict.py` record (S08).
+4. Log the use in `tasks/STATUS.md` as "PM decision pending user review".
+
+Never for `no_concept_matched`, skipped retrieval or an unrecorded count.
+
 ## 8. After the batch
 
 Rerun the digest checks of section 5 on D, E, B and C (expect only the 7 SDXL and Qwen composition failures per profile); record results in `tasks/STATUS.md` through the `main` worktree (section 1); commit the rebound `configs/dev.yaml` on `r3-batch-20261011`; with the user present push once and read the Ubuntu CI result (decision 159). Open follow-ups: the rebound arm E and C runs and their Haiku ledger figures (D2); arm B once an index is activated; the Gemini generation smoke within the 3 remaining calls (D1); steps 5a-a to 5a-f and the P1-P6 items of section 0; the dev-order change after step 7b (P3); combined VLM plus FLUX residency if the sampler shows the lease did not free the VLM.
