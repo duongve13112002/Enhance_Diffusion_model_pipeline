@@ -155,6 +155,58 @@ def test_every_managed_family_factory_implements_preload(family: str) -> None:
     assert factory._preloaded is sentinel
 
 
+@pytest.mark.asyncio
+async def test_qwen3_vl_reuses_preloaded_libraries_and_checks_the_baseline_per_load(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The load is stopped at the version check, right after the reuse and baseline lines."""
+
+    from image_correction import qwen3_vl_embedding_backend as vl
+    from image_correction.config import resolve_runtime_settings
+    from image_correction.knowledge_runtime import assemble_embedding_service_settings
+
+    profile = load_runtime_settings(
+        "configs/services/embedding-qwen3-vl.example.yaml", project_root
+    )
+    settings, _api = assemble_embedding_service_settings(
+        resolve_runtime_settings(profile.settings, project_tmp)
+    )
+    imports: list[int] = []
+    baseline_checks: list[object] = []
+    monkeypatch.setattr(vl, "require_owned_torch_precision", baseline_checks.append)
+    monkeypatch.setattr(vl, "_validate_snapshot_contract", lambda _contract: None)
+    monkeypatch.setattr(vl, "_admit_resources", lambda *_args, **_kwargs: None)
+
+    def loader() -> vl.Qwen3VLEmbeddingLibraries:
+        imports.append(1)
+        fake: Any = object()
+        return vl.Qwen3VLEmbeddingLibraries(
+            torch=fake,
+            auto_config=fake,
+            auto_model=fake,
+            auto_processor=fake,
+            transformers_version="0.0.0-incompatible",
+            torch_version="0.0.0-incompatible",
+        )
+
+    factory = vl.TransformersQwen3VLEmbeddingBackendFactory(
+        artifact_verifier=lambda _settings: settings.snapshot_path,
+        contract_loader=lambda _snapshot: None,  # type: ignore[arg-type,return-value]
+        library_loader=loader,
+        resource_probe=lambda _timeout, _gpus: None,  # type: ignore[arg-type,return-value]
+        cuda_environment_validator=lambda: None,
+        host_memory_releaser=lambda: None,
+    )
+    factory.preload_libraries()
+    assert imports == [1]
+    assert baseline_checks == []
+    for expected_checks in (1, 2):
+        with pytest.raises(vl.Qwen3VLEmbeddingBackendError, match="versions are incompatible"):
+            await factory(settings, device_id=settings.device_ids[0])
+        assert imports == [1]
+        assert len(baseline_checks) == expected_checks
+
+
 def test_leased_wrapper_forwards_preload_without_taking_a_lease() -> None:
     calls: list[str] = []
 

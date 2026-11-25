@@ -765,7 +765,7 @@ def _preload_embedding_libraries(composition: ManagedEmbeddingComposition) -> No
     preload = composition.preload_libraries
     if preload is None:
         raise KnowledgeRuntimeConfigurationError(
-            "embedding.engine.preload_libraries_at_startup is true but the family backend "
+            "embedding.preload_libraries_at_startup is true but the family backend "
             "has no preload_libraries"
         )
     try:

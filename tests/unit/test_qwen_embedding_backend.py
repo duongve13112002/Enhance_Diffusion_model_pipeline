@@ -297,10 +297,12 @@ async def test_document_embedding_omits_query_instruction(project_tmp: Path) -> 
 
 @pytest.mark.asyncio
 async def test_preloaded_libraries_are_imported_once_and_reused_by_the_first_load(
-    project_tmp: Path,
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     settings = _settings(project_tmp)
     imports: list[int] = []
+    baseline_checks: list[object] = []
+    monkeypatch.setattr(backend_module, "require_owned_torch_precision", baseline_checks.append)
 
     def loader() -> QwenEmbeddingLibraries:
         imports.append(1)
@@ -314,10 +316,14 @@ async def test_preloaded_libraries_are_imported_once_and_reused_by_the_first_loa
     )
     factory.preload_libraries()
     assert imports == [1]
+    assert baseline_checks == []
 
-    backend = await factory(settings, device_id="cpu")
-    await backend.aclose()
-    assert imports == [1]
+    for expected_checks in (1, 2):
+        backend = await factory(settings, device_id="cpu")
+        await backend.aclose()
+        # One import at start-up; the TF32 baseline check still runs on every load (F3).
+        assert imports == [1]
+        assert len(baseline_checks) == expected_checks
 
 
 @pytest.mark.asyncio

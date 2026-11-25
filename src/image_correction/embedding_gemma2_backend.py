@@ -213,7 +213,12 @@ class TransformersEmbeddingGemma2BackendFactory:
             _admit_resources(settings, selection, inventory, images_enabled=images_enabled)
             settings.cache_path.mkdir(parents=True, exist_ok=True)
             settings.temp_path.mkdir(parents=True, exist_ok=True)
-            libraries = self._preloaded or self._library_loader()
+            if self._preloaded is None:
+                libraries = self._library_loader()
+            else:
+                # The import ran at start-up; the TF32 baseline check still runs on every load.
+                libraries = self._preloaded
+                require_owned_torch_precision(libraries.torch)
             _validate_libraries(libraries, settings, selection)
             libraries.torch.set_num_threads(bounded_int32(settings.resources.cpu_threads))
             torch_dtype = getattr(libraries.torch, settings.dtype, None)
