@@ -834,6 +834,17 @@ class LeasedBackendFactory:
         with self._state:
             self._stranded = True
 
+    def preload_libraries(self) -> None:
+        """Forward the start-up library import to the inner factory; it takes no lease.
+
+        The import loads no weights and touches no device, so nothing needs the GPU lease.
+        """
+
+        preload = getattr(self._inner, "preload_libraries", None)
+        if not callable(preload):
+            raise GpuLeaseError("the wrapped backend factory has no preload_libraries")
+        preload()
+
     async def __call__(self, settings: Any, *, device_id: str) -> Any:
         index = cuda_index_of(device_id)
         if index is None:

@@ -128,6 +128,9 @@ if entrypoint in ("embedding_server", "cli"):
             security=security,  # type: ignore[arg-type]  # Only uvicorn_kwargs() is read.
             declaration=None,
             drain=DrainController(deadline_seconds=1),
+            # Labelled double: the committed profile preloads at start-up (R-261); this probe
+            # checks TF32 baseline ownership, so no real library import runs here.
+            preload_libraries=lambda: None,
         )
         server.run_listener = listener
 

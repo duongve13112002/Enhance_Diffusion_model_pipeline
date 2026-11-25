@@ -6157,6 +6157,11 @@ class EmbeddingServiceSettings(FrozenConfigModel):
 
     engine: KnowledgeEmbeddingSettings
     api: ManagedEmbeddingApiSettings
+    # R3-EMBED-PRELOAD (R-261): required, no default. True imports the family libraries (torch,
+    # transformers, Auto* classes) before the listener binds, so the first request does not
+    # spend its per-step deadline on the import; weights still load on demand and unload on
+    # drain. False keeps the lazy import inside the first request (measured 11-56 s cold).
+    preload_libraries_at_startup: StrictBool
 
     @model_validator(mode="after")
     def validate_service(self) -> EmbeddingServiceSettings:
