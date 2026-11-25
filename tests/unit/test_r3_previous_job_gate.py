@@ -50,6 +50,8 @@ def gate_config(**overrides: Any) -> gate.VerdictGateConfig:
         "max_deliverable_bytes": 1_000_000,
         "max_jobs": 100,
         "zero_reference_allowed_reasons": ["no_concept_matched"],
+        # Decision 728: the committed example's block (its own tests: test_r3_pm_resolution.py).
+        "pm_resolution": yaml.safe_load(EXAMPLE.read_text("utf-8"))["pm_resolution"],
     }
     return gate.VerdictGateConfig.model_validate({**base, **overrides})
 
@@ -597,6 +599,54 @@ def test_only_the_latest_attempt_of_a_case_counts_for_s25(tmp_path: Path) -> Non
     assert codes(report) == [("references_zero", f"{SMOKE_ROOT}/run-2/gen-a")]
 
 
+def test_the_newest_attempt_is_chosen_by_utc_instant_not_by_text(tmp_path: Path) -> None:
+    # As text "2026-10-30T10:30:00+07:00" sorts AFTER "2026-10-30T09:00:00Z", yet it is the earlier
+    # instant (03:30Z): the zero-reference attempt at 09:00Z is the newest and must be judged.
+    config = gate_config()
+    older = make_job(
+        tmp_path,
+        SMOKE_ROOT + "/run-0",
+        "gen-a",
+        created="2026-10-30T10:30:00+07:00",
+        job_id="job-old",
+    )
+    newer = zero_job(
+        tmp_path, "gen-a", run="/run-1", created="2026-10-30T09:00:00Z", job_id="job-new"
+    )
+    judge(older, config)
+    judge(newer, config)
+    report = check(tmp_path, config, references=True)
+    assert codes(report) == [("references_zero", f"{SMOKE_ROOT}/run-1/gen-a")]
+
+
+def test_equal_instants_are_all_judged_and_an_unorderable_stamp_is_refused(
+    tmp_path: Path,
+) -> None:
+    config = gate_config()
+    good = make_job(
+        tmp_path, SMOKE_ROOT + "/run-0", "gen-a", created="2026-10-30T10:00:00Z", job_id="job-1"
+    )
+    tied = zero_job(
+        tmp_path, "gen-a", run="/run-1", created="2026-10-30T17:00:00+07:00", job_id="job-2"
+    )
+    judge(good, config)
+    judge(tied, config)
+    assert codes(check(tmp_path, config, references=True)) == [
+        ("references_zero", f"{SMOKE_ROOT}/run-1/gen-a")
+    ]
+    for stamp in ("2026-10-30T10:00:00", "2026-10-30", "yesterday", 5, ""):
+        job = make_job(
+            tmp_path,
+            SMOKE_ROOT + "/run-2",
+            "gen-b",
+            created=stamp,  # type: ignore[arg-type]
+            job_id="job-3",
+        )
+        judge(job, config)
+        found = codes(check(tmp_path, config, references=True))
+        assert ("job_record_unreadable", f"{SMOKE_ROOT}/run-2/gen-b") in found
+
+
 def test_a_generation_record_with_no_retrieval_block_is_refused_for_s25(tmp_path: Path) -> None:
     config = gate_config()
     job = make_job(tmp_path, SMOKE_ROOT + "/run-0", "gen-a")
@@ -648,6 +698,9 @@ def test_a_missing_field_is_refused(tmp_path: Path, name: str) -> None:
         {"verdict_file_name": "job.json"},
         {"verdict_file_name": "terminal.json"},
         {"verdict_file_name": "../x.json"},
+        {"verdict_file_name": ".."},
+        {"verdict_file_name": "NUL"},
+        {"verdict_file_name": "x."},
         {"allowed_verdicts": []},
         {"allowed_verdicts": ["a", "a"]},
         {"scan_roots": ["runs/x", "runs/x"]},

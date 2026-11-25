@@ -35,3 +35,32 @@ max_jobs: 5000
 # no sent reference. An explicit empty list admits none; a skipped retrieval is never admitted.
 zero_reference_allowed_reasons:
   - no_concept_matched
+# Decision 728: a bound pm-resolution.json (scripts/r3_e2e/pm_resolution.py) lifts the S25
+# `references_zero` finding of ONE final attempt whose own record names an infrastructure failure
+# (`retrieval.failure`) that a later commit fixed. Never for a skipped retrieval, an unreadable
+# count, no_concept_matched or dropped references. Every key is required.
+pm_resolution:
+  # Written beside job.json; not a job record name, not "deliverable.*".
+  file_name: pm-resolution.json
+  # Failure code the job records -> the project files (or directories, three or more path
+  # components) the fix commit must have added or modified. A code names the failing client
+  # family, so these paths are the PM's declaration of the stage that was fixed.
+  eligible_failures:
+    knowledge_timeout:
+      - src/image_correction/embedding_server.py
+      - src/image_correction/embedding_gemma2_backend.py
+      - src/image_correction/qwen_embedding_backend.py
+      - src/image_correction/qwen3_vl_embedding_backend.py
+  # Project-relative directories that may hold the measured evidence file (a regular, non-empty
+  # file outside the job directory). Keep it where a temp cleanup does not remove it.
+  evidence_roots:
+    - .tmp/pm-state
+    - runs
+  max_evidence_bytes: 16777216
+  # Argument prefix that starts git (run read-only, scrubbed environment, no network).
+  git_command:
+    - git
+  git_timeout_seconds: 30
+  max_git_output_bytes: 1048576
+  # Largest difference tolerated between this host's clock and the stamps of a resolution.
+  max_future_skew_seconds: 300

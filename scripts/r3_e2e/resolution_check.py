@@ -1,0 +1,809 @@
+"""The decision-728 exception of `previous_job_gate`: a bound ``pm-resolution.json`` (R-261, S25).
+
+A latest generation attempt that sent no reference fails S25 (``references_zero``). When the cause
+was an infrastructure failure the job itself recorded (``record.retrieval.failure``, for example a
+knowledge-service timeout) and that failure was fixed afterwards, the PM writes a
+``pm-resolution.json`` beside the job (``pm_resolution.py``). The gate then lifts only that one
+``references_zero`` finding, only when every fact below is positively present and equal.
+
+Invariant (a fail-closed allowlist): the job is a zero-reference job with a recorded integer 0 and
+an unrecorded reason (never a skipped retrieval, an unreadable count, ``no_concept_matched`` or
+dropped references); its own recorded failure code is listed in the config and equals the
+resolution's; the resolution binds the bytes of ``job.json`` and ``terminal.json``, the job id,
+case and prompt digest; the fix commit is a full id git resolves to a single-parent commit that is
+an ancestor of this checkout's HEAD, changed (added or modified, blob differs) at least one
+configured fix path of that failure code, and every such file is committed in HEAD and unmodified in
+the working tree; ``job.terminal_at <= committer time <= decided_at <= now + skew``; and the
+evidence is a non-empty regular file inside a configured root, outside the job directory, whose
+sha256 equals the resolution's. Anything else is a named refusal and the original finding stays.
+
+Accepted residuals (pending user review; no content parsing is invented for them): a comment-only
+edit of a fix path counts as touching it; a later commit may revert the fix (the HEAD id and the
+matched paths are reported); the committer date is forgeable by whoever commits; the evidence is
+existence-bound (hash, place, regular file) and the PM states that it supports the claim; the
+failure code names the failing client family, not the stage (``knowledge_timeout`` is raised by
+four clients), so the fix paths are the PM's declaration; ``written_by: pm`` is a self-claim like
+``pm-verdict.json``; the job record carries no git revision, so "the job ran without the fix" is
+approximated by the time order. Git is only read (no network, no write): a scrubbed allowlist
+environment, ``--no-replace-objects``, literal pathspecs, bounded time and output.
+
+What each configured value must protect (checked at load, never by a list of names in source):
+``eligible_failures`` codes are compared exactly with the record's ``retrieval.failure`` (records
+are never normalised), and a code that folds (case, separators) onto a cause or reason this
+tooling names is refused; a code that only resembles one in meaning (``no_concept``) is the PM's
+declaration and is reported in ``resolutions_applied``. ``evidence_roots`` are plain project
+directories that contain no fix path and are inside none, and an evidence file may not be tracked
+by git. ``file_name`` is a plain file name, never a path, alias or Windows device. A fix file marked
+``assume-unchanged`` or ``skip-worktree`` is refused (``git status`` would hide an edit of it). A
+checkout with an ``info/grafts`` file is refused (git still honours it under
+``--no-replace-objects``, measured).
+``GIT_CONFIG_GLOBAL`` is honoured from git 2.32; older supported gits see no global file because
+``HOME``, ``XDG_*`` and ``APPDATA`` are not inherited. A kill racing the exit of git can signal a
+reaped POSIX process group id within a few microseconds (accepted residual; the Windows handle
+stays open until the process is reaped).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import os
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import threading
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final, Protocol
+
+from pydantic import Field, StrictFloat, StrictInt, StrictStr, field_validator, model_validator
+
+if TYPE_CHECKING or __package__:
+    from .list_zero_reference_jobs import (
+        CAUSE_NONE_SENT,
+        CAUSE_REFERENCES,
+        CAUSE_SKIPPED,
+        CAUSE_UNRECORDED,
+        KNOWN_ZERO_REASONS,
+        REASON_UNRECORDED,
+        is_link,
+        row_of,
+    )
+    from .tool_config import StrictModel, ToolError, project_path, read_bounded, strict_json
+else:
+    from list_zero_reference_jobs import (
+        CAUSE_NONE_SENT,
+        CAUSE_REFERENCES,
+        CAUSE_SKIPPED,
+        CAUSE_UNRECORDED,
+        KNOWN_ZERO_REASONS,
+        REASON_UNRECORDED,
+        is_link,
+        row_of,
+    )
+    from tool_config import StrictModel, ToolError, project_path, read_bounded, strict_json
+
+# Protocol-bound: the resolution record schema, its exact key sets and its writer.
+RESOLUTION_SCHEMA: Final = "pm-resolution/1"
+RESOLVES: Final = "references_zero"
+WRITER: Final = "pm"
+RESOLUTION_KEYS: Final = frozenset(
+    {
+        "schema",
+        "resolves",
+        "job_id",
+        "case_id",
+        "original_prompt_sha256",
+        "job_record_sha256",
+        "terminal_sha256",
+        "failure_code",
+        "fix_commit",
+        "evidence",
+        "reason",
+        "decided_at",
+        "written_by",
+    }
+)
+EVIDENCE_KEYS: Final = frozenset({"path", "sha256"})
+# Protocol-bound: plain file names, SHA-256 digests and full SHA-1 commit ids as git prints them.
+FILE_NAME: Final = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?$")
+# Safety-bound: Windows opens these names (with any extension) as devices, not files.
+DEVICE_NAMES: Final = frozenset(
+    {"con", "prn", "aux", "nul", *(f"{kind}{n}" for kind in ("com", "lpt") for n in range(10))}
+)
+HASH: Final = re.compile(r"^[0-9a-f]{64}$")
+COMMIT: Final = re.compile(r"^[0-9a-f]{40}$")
+# Protocol-bound: names of the run's own files a resolution file must not shadow.
+RESERVED_FILE_NAMES: Final = frozenset({"job.json", "terminal.json", "plan.json"})
+DELIVERABLE_PREFIX: Final = "deliverable."
+# Safety-bound: a fix path needs at least this many components, so no top-level file or directory
+# (and no package directory such as ``src/<package>``) can make nearly any later commit qualify.
+MIN_FIX_PATH_DEPTH: Final = 3
+# Safety-bound: characters that make a configured fix path a pathspec, a stream or a Windows alias.
+FORBIDDEN_PATH_CHARS: Final = frozenset(':*?[]\\"<>|')
+# Safety-bound: the wait for the process-tree kill (a stuck kill must not hang the gate).
+KILL_TIMEOUT_SECONDS: Final = 10
+# Safety-bound: longest failure code and echoed evidence path.
+MAX_CODE_CHARS: Final = 64
+MAX_ECHO_CHARS: Final = 300
+# Protocol-bound: ``--end-of-options`` and ``--is-shallow-repository`` need this git or newer.
+MIN_GIT_VERSION: Final = (2, 24)
+# Protocol-bound: the only environment names git inherits (executable lookup on both platforms);
+# everything else, including every ``GIT_*`` name, is rebuilt below.
+INHERITED_ENV: Final = ("PATH", "PATHEXT", "SystemRoot", "SYSTEMROOT", "WINDIR", "COMSPEC")
+GIT_ENV: Final = {
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_OPTIONAL_LOCKS": "0",
+    "GIT_ASKPASS": "",
+    "LC_ALL": "C",
+}
+GIT_GLOBAL_OPTIONS: Final = (
+    "--no-replace-objects",
+    "--literal-pathspecs",
+    "-c",
+    "core.fsmonitor=false",
+)
+EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
+
+CODE_JOB: Final = "resolution_job_unreadable"
+CODE_INVALID: Final = "resolution_invalid"
+CODE_MISMATCH: Final = "resolution_binding_mismatch"
+CODE_INELIGIBLE: Final = "resolution_not_eligible"
+CODE_TERMINAL: Final = "resolution_terminal_unproven"
+CODE_TIME: Final = "resolution_time_invalid"
+CODE_EVIDENCE: Final = "resolution_evidence_invalid"
+CODE_EVIDENCE_MISSING: Final = "resolution_evidence_missing"
+CODE_EVIDENCE_HASH: Final = "resolution_evidence_hash_mismatch"
+CODE_GIT_UNAVAILABLE: Final = "resolution_git_unavailable"
+CODE_GIT_TIMEOUT: Final = "resolution_git_timeout"
+CODE_GIT_OUTPUT: Final = "resolution_git_output_too_large"
+CODE_GIT_FAILED: Final = "resolution_git_failed"
+CODE_GIT_OLD: Final = "resolution_git_too_old"
+CODE_GIT_TOPLEVEL: Final = "resolution_git_wrong_toplevel"
+CODE_GIT_SHALLOW: Final = "resolution_git_shallow_repository"
+CODE_GIT_GRAFTS: Final = "resolution_git_grafts_present"
+CODE_COMMIT_UNKNOWN: Final = "resolution_fix_commit_unknown"
+CODE_COMMIT_ANCESTRY: Final = "resolution_fix_commit_not_an_ancestor"
+CODE_COMMIT_PARENTS: Final = "resolution_fix_commit_not_single_parent"
+CODE_FIX_PATH: Final = "resolution_fix_path_untouched"
+CODE_WORKTREE: Final = "resolution_fix_not_in_working_tree"
+CODE_INTERNAL: Final = "resolution_internal_error"
+
+
+class ResolutionRefusal(Exception):  # noqa: N818 - a refusal result with a closed code
+    """A named refusal; ``detail`` holds closed values only, never record text."""
+
+    def __init__(self, code: str, **detail: Any) -> None:
+        super().__init__(code)
+        self.code = code
+        self.detail = detail
+
+
+def _valid_failure_code(code: str) -> bool:
+    return (
+        0 < len(code) <= MAX_CODE_CHARS
+        and code == code.strip()
+        and code.isascii()
+        and code.isprintable()
+    )
+
+
+def _fold(text: str) -> str:
+    """Case and separator folding used to compare a configured code with the names we know."""
+
+    return "".join(char for char in text.casefold() if char.isalnum())
+
+
+def is_plain_file_name(value: str) -> bool:
+    """A single file name: no path, trailing dot, alias or Windows device name."""
+
+    return (
+        FILE_NAME.fullmatch(value) is not None
+        and value.split(".", 1)[0].casefold() not in DEVICE_NAMES
+    )
+
+
+def valid_fix_path(text: str) -> bool:
+    """A project-relative POSIX file or directory with enough depth and no pathspec syntax."""
+
+    return plain_relative(text, MIN_FIX_PATH_DEPTH)
+
+
+def plain_relative(text: str, min_depth: int) -> bool:
+    """A project-relative POSIX path of plain components (no ``.``, ``..``, pathspec or alias)."""
+
+    parts = text.split("/")
+    return (
+        len(parts) >= min_depth
+        and not text.startswith("-")
+        and not any(char in FORBIDDEN_PATH_CHARS or ord(char) < 32 for char in text)
+        and all(
+            part not in {"", ".", ".."}
+            and not part.endswith((".", " "))
+            and part.casefold() != ".git"
+            for part in parts
+        )
+    )
+
+
+class PmResolutionConfig(StrictModel):
+    """Deployment choices of the resolution exception; every field is required."""
+
+    file_name: StrictStr = Field(pattern=FILE_NAME.pattern)
+    # Failure code the job records (``retrieval.failure``) -> the project files a fix must change.
+    eligible_failures: dict[StrictStr, tuple[StrictStr, ...]] = Field(min_length=1)
+    evidence_roots: tuple[StrictStr, ...] = Field(min_length=1)
+    max_evidence_bytes: StrictInt = Field(ge=1)
+    # Argument prefix that starts git (``["git"]``); an entry never starts with ``-``.
+    git_command: tuple[StrictStr, ...] = Field(min_length=1)
+    # ``threading.TIMEOUT_MAX`` is the platform's own bound: above it the timer thread raises and
+    # no timeout would be enforced. Any lower ceiling is the deployment's choice (S23).
+    git_timeout_seconds: StrictInt | StrictFloat = Field(gt=0, le=threading.TIMEOUT_MAX)
+    max_git_output_bytes: StrictInt = Field(ge=1)
+    # Tolerated clock difference between the host that wrote ``decided_at`` and this one.
+    max_future_skew_seconds: StrictInt = Field(ge=0)
+
+    @field_validator("file_name")
+    @classmethod
+    def _not_a_run_file(cls, value: str) -> str:
+        folded = value.casefold()
+        if folded in RESERVED_FILE_NAMES or folded.startswith(DELIVERABLE_PREFIX):
+            raise ValueError("file_name must not be a job record or deliverable name")
+        if not is_plain_file_name(value):
+            raise ValueError("file_name must be a plain file name")
+        return value
+
+    @field_validator("eligible_failures")
+    @classmethod
+    def _eligible(cls, value: dict[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
+        # Never a cause or reason this tooling already names: those have their own allowlists.
+        named = {
+            *KNOWN_ZERO_REASONS,
+            REASON_UNRECORDED,
+            CAUSE_NONE_SENT,
+            CAUSE_REFERENCES,
+            CAUSE_SKIPPED,
+            CAUSE_UNRECORDED,
+        }
+        known = {_fold(name) for name in named}
+        for code, paths in value.items():
+            # Records are never normalised (the match is exact), so this fold only refuses a
+            # configured spelling of a cause or reason name; it is not a second matcher.
+            if not _valid_failure_code(code) or code in named or _fold(code) in known:
+                raise ValueError("eligible_failures needs plain failure codes, not cause names")
+            if not paths or len(set(paths)) != len(paths) or not all(map(valid_fix_path, paths)):
+                raise ValueError("fix_paths needs distinct, specific project-relative files")
+        return value
+
+    @field_validator("evidence_roots")
+    @classmethod
+    def _roots(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len({item.casefold() for item in value}) != len(value) or not all(
+            plain_relative(item, 1) for item in value
+        ):
+            raise ValueError("needs distinct, plain project-relative directories")
+        return value
+
+    @model_validator(mode="after")
+    def _roots_hold_no_fix_path(self) -> PmResolutionConfig:
+        # Evidence is a measurement: a root that contains (or sits inside) a fix path would make
+        # the fixed source itself valid evidence.
+        fixes = [path.casefold() for paths in self.eligible_failures.values() for path in paths]
+        for root in (item.casefold() for item in self.evidence_roots):
+            if any(
+                fix == root or fix.startswith(root + "/") or root.startswith(fix + "/")
+                for fix in fixes
+            ):
+                raise ValueError("an evidence root must not contain or sit inside a fix path")
+        return self
+
+    @field_validator("git_command")
+    @classmethod
+    def _command(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if any(not item.strip() or item.startswith("-") or "\x00" in item for item in value):
+            raise ValueError("git_command entries must be non-empty and not start with '-'")
+        return value
+
+
+def instant_seconds(value: object) -> float | None:
+    """Seconds since the epoch of a timezone-aware ISO stamp, else ``None`` (never raises)."""
+
+    if not isinstance(value, str) or not value or len(value) > MAX_CODE_CHARS:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            return None
+        return (parsed - EPOCH).total_seconds()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+# git (read-only)
+
+
+@dataclass(frozen=True, slots=True)
+class FixFacts:
+    """What git proved about one fix commit."""
+
+    head: str
+    committer_seconds: int
+    matched_paths: tuple[str, ...]
+
+
+class FixSource(Protocol):
+    def fix_facts(self, commit: str, fix_paths: Sequence[str]) -> FixFacts: ...
+
+    def is_tracked(self, path: str) -> bool: ...
+
+
+def _git_env() -> dict[str, str]:
+    env = {name: os.environ[name] for name in INHERITED_ENV if name in os.environ}
+    env.update(GIT_ENV)
+    env["GIT_CONFIG_GLOBAL"] = os.devnull  # honoured from git 2.32; see the module docstring
+    return env
+
+
+def _expire(process: subprocess.Popen[bytes], timed_out: threading.Event) -> None:
+    """The timer's action: stop git only while it still runs (it may have just exited)."""
+
+    if process.poll() is not None:
+        return
+    timed_out.set()
+    _kill_tree(process)
+
+
+def _kill_tree(process: subprocess.Popen[bytes]) -> None:
+    """Stop the process this module started and its children (a wrapper may spawn the real git)."""
+
+    try:
+        if sys.platform == "win32":
+            taskkill = os.path.join(os.environ.get("SYSTEMROOT", ""), "System32", "taskkill.exe")
+            if os.path.isfile(taskkill):
+                subprocess.run(
+                    [taskkill, "/F", "/T", "/PID", str(process.pid)],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=KILL_TIMEOUT_SECONDS,
+                    check=False,
+                )
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    with contextlib.suppress(OSError):
+        process.kill()
+
+
+class Git:
+    """Read-only git behind one checkout; every call is bounded in time and output."""
+
+    def __init__(self, config: PmResolutionConfig, root: Path) -> None:
+        self._config = config
+        self._root = root.resolve()
+        self._executable: str | None = None
+        self._head: str | None = None
+
+    def _resolve_executable(self) -> str:
+        name = self._config.git_command[0]
+        if os.path.isabs(name):
+            found: str | None = name if os.path.isfile(name) else None
+        elif os.sep in name or "/" in name:
+            found = None  # a relative path would depend on the working directory
+        else:
+            directories = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+            absolute = [d for d in directories if os.path.isabs(d)]
+            found = shutil.which(name, path=os.pathsep.join(absolute))
+            if found is not None:
+                parent = os.path.normcase(os.path.dirname(found))
+                if not os.path.isabs(found) or parent not in {
+                    os.path.normcase(d) for d in absolute
+                }:
+                    found = None
+        if found is None:
+            raise ResolutionRefusal(CODE_GIT_UNAVAILABLE)
+        return found
+
+    def _run(
+        self, *args: str, scoped: bool = True, ok: tuple[int, ...] = (0,)
+    ) -> tuple[int, bytes]:
+        if self._executable is None:
+            self._executable = self._resolve_executable()
+        scope = ("-C", str(self._root)) if scoped else ()
+        argv = [
+            self._executable,
+            *self._config.git_command[1:],
+            *GIT_GLOBAL_OPTIONS,
+            *scope,
+            *args,
+        ]
+        cap = self._config.max_git_output_bytes
+        try:
+            process = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=_git_env(),
+                cwd=str(self._root),
+                # POSIX: own process group, so the whole tree can be stopped (Windows: taskkill /T).
+                start_new_session=sys.platform != "win32",
+            )
+        except OSError as error:
+            raise ResolutionRefusal(CODE_GIT_UNAVAILABLE, error=type(error).__name__) from error
+        timed_out = threading.Event()
+
+        timer = threading.Timer(
+            float(self._config.git_timeout_seconds), _expire, args=(process, timed_out)
+        )
+        timer.start()
+        try:
+            assert process.stdout is not None
+            data = process.stdout.read(cap + 1)
+            if len(data) > cap:
+                _kill_tree(process)
+                raise ResolutionRefusal(CODE_GIT_OUTPUT)
+            code = process.wait()
+        finally:
+            timer.cancel()
+            if process.poll() is None:
+                _kill_tree(process)
+            process.wait()
+            if process.stdout is not None:
+                process.stdout.close()
+        if timed_out.is_set():
+            raise ResolutionRefusal(CODE_GIT_TIMEOUT)
+        if code not in ok:
+            raise ResolutionRefusal(CODE_GIT_FAILED, exit_code=code)
+        return code, data
+
+    def _text(self, *args: str) -> str:
+        _, data = self._run(*args)
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise ResolutionRefusal(CODE_GIT_FAILED, error="not_utf8") from error
+
+    def head(self) -> str:
+        """Check the checkout once (version, toplevel, history) and return the HEAD commit id."""
+
+        if self._head is not None:
+            return self._head
+        match = re.match(r"^git version (\d+)\.(\d+)", self._text("--version").strip())
+        # ``--version`` is no repository command, but the scope options are harmless for it.
+        if match is None:
+            raise ResolutionRefusal(CODE_GIT_FAILED, error="version_unreadable")
+        if (int(match.group(1)), int(match.group(2))) < MIN_GIT_VERSION:
+            raise ResolutionRefusal(CODE_GIT_OLD)
+        top = self._text("rev-parse", "--show-toplevel").rstrip("\r\n")
+        try:
+            same = os.path.normcase(str(Path(top).resolve())) == os.path.normcase(str(self._root))
+        except OSError:
+            same = False
+        if not same:
+            raise ResolutionRefusal(CODE_GIT_TOPLEVEL)
+        if self._text("rev-parse", "--is-shallow-repository").strip() != "false":
+            raise ResolutionRefusal(CODE_GIT_SHALLOW)
+        # Measured (docs/note: gate728 fix round): ``--no-replace-objects`` does NOT switch the
+        # legacy ``info/grafts`` file off, and a graft rewrites the parents ancestry rests on.
+        grafts = self._text("rev-parse", "--git-path", "info/grafts").strip()
+        if grafts and (self._root / grafts).exists():
+            raise ResolutionRefusal(CODE_GIT_GRAFTS)
+        head = self._text("rev-parse", "--verify", "--end-of-options", "HEAD^{commit}").strip()
+        if COMMIT.fullmatch(head) is None:
+            raise ResolutionRefusal(CODE_GIT_FAILED, error="head_unreadable")
+        self._head = head
+        return head
+
+    def fix_facts(self, commit: str, fix_paths: Sequence[str]) -> FixFacts:
+        head = self.head()
+        _, resolved = self._run(
+            "rev-parse", "--verify", "--end-of-options", f"{commit}^{{commit}}", ok=(0, 1, 128)
+        )
+        if resolved.decode("utf-8", "replace").strip() != commit:
+            # Unknown ids, tags, trees and refs named like an id all fail the printed-id check.
+            raise ResolutionRefusal(CODE_COMMIT_UNKNOWN)
+        lines = self._text("show", "-s", "--format=%H%n%P%n%ct", "--end-of-options", commit).split(
+            "\n"
+        )
+        if len(lines) < 3 or lines[0] != commit:
+            raise ResolutionRefusal(CODE_GIT_FAILED, error="commit_unreadable")
+        parents = lines[1].split()
+        if len(parents) != 1 or COMMIT.fullmatch(parents[0]) is None:
+            raise ResolutionRefusal(CODE_COMMIT_PARENTS)
+        if not re.fullmatch(r"[0-9]{1,15}", lines[2]):
+            raise ResolutionRefusal(CODE_GIT_FAILED, error="commit_time_unreadable")
+        committed = int(lines[2])
+        code, _ = self._run("merge-base", "--is-ancestor", commit, head, ok=(0, 1))
+        if code != 0:
+            raise ResolutionRefusal(CODE_COMMIT_ANCESTRY)
+        matched = self._matched(parents[0], commit, fix_paths)
+        if not matched:
+            raise ResolutionRefusal(CODE_FIX_PATH)
+        self._committed_and_clean(head, matched)
+        return FixFacts(head=head, committer_seconds=committed, matched_paths=matched)
+
+    def _matched(self, parent: str, commit: str, fix_paths: Sequence[str]) -> tuple[str, ...]:
+        _, raw = self._run(
+            "diff-tree", "-r", "--raw", "-z", "--no-renames", "--no-commit-id", parent, commit
+        )
+        tokens = raw.split(b"\x00")
+        if tokens and tokens[-1] == b"":
+            tokens.pop()
+        if len(tokens) % 2:
+            raise ResolutionRefusal(CODE_GIT_FAILED, error="diff_unreadable")
+        matched: set[str] = set()
+        for meta, name in zip(tokens[0::2], tokens[1::2], strict=True):
+            fields = meta.decode("ascii", "replace").lstrip(":").split(" ")
+            if len(fields) != 5:
+                raise ResolutionRefusal(CODE_GIT_FAILED, error="diff_unreadable")
+            _, _, old_blob, new_blob, status = fields
+            # Added or modified with a different blob: a deletion, a type change and a mode-only
+            # change are no fix of the failing code path.
+            if status not in {"A", "M"} or old_blob == new_blob:
+                continue
+            try:
+                path = name.decode("utf-8")
+            except UnicodeDecodeError as error:
+                raise ResolutionRefusal(CODE_GIT_FAILED, error="path_not_utf8") from error
+            if any(path == item or path.startswith(item + "/") for item in fix_paths):
+                matched.add(path)
+        return tuple(sorted(matched))
+
+    def _committed_and_clean(self, head: str, files: tuple[str, ...]) -> None:
+        _, listed = self._run("ls-tree", "-r", "-z", "--name-only", head, "--", *files)
+        present = {item.decode("utf-8", "replace") for item in listed.split(b"\x00") if item}
+        # ``git status`` trusts the index: an assume-unchanged or skip-worktree flag hides an edit.
+        # ``ls-files -v`` tags a normal entry ``H``; ``h``/``S``/``s``/``M`` are refused.
+        _, tagged = self._run("ls-files", "-v", "-z", "--cached", "--", *files)
+        entries = [item.decode("utf-8", "replace") for item in tagged.split(b"\x00") if item]
+        if {item[2:] for item in entries} != set(files) or any(
+            not item.startswith("H ") for item in entries
+        ):
+            raise ResolutionRefusal(CODE_WORKTREE, error="index_flag_or_entry")
+        _, status = self._run(
+            "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=all",
+            "--", *files,
+        )  # fmt: skip
+        if present != set(files) or status.strip(b"\x00"):
+            raise ResolutionRefusal(CODE_WORKTREE)
+
+    def is_tracked(self, path: str) -> bool:
+        """Whether the checkout's index holds this file (evidence must not be a tracked file)."""
+
+        _, listed = self._run("ls-files", "-z", "--cached", "--", path)
+        return bool(listed.strip(b"\x00"))
+
+
+# the job and the resolution
+
+
+@dataclass(frozen=True, slots=True)
+class JobBytes:
+    """The job facts a resolution binds, from one read of each record."""
+
+    job_sha256: str
+    terminal_sha256: str
+    job_id: str
+    case_id: str
+    prompt_sha256: str
+    failure: object
+    created_at: object
+    terminal_at: object
+    row: Mapping[str, Any]
+
+
+def _regular_bytes(path: Path, limit: int, code: str) -> bytes:
+    try:
+        if is_link(path) or not stat.S_ISREG(path.lstat().st_mode):
+            raise ResolutionRefusal(code, file=path.name, error="not_a_regular_file")
+        return read_bounded(path, limit)
+    except ResolutionRefusal:
+        raise
+    except (OSError, ToolError) as error:
+        raise ResolutionRefusal(code, file=path.name, error=type(error).__name__) from error
+
+
+def _object(data: bytes, name: str, code: str) -> dict[str, Any]:
+    try:
+        document = strict_json(data)
+    except (ValueError, UnicodeError) as error:
+        raise ResolutionRefusal(code, file=name, error=type(error).__name__) from error
+    if not isinstance(document, dict):
+        raise ResolutionRefusal(code, file=name, error="not_an_object")
+    return document
+
+
+def read_job(job_dir: Path, limit: int, *, job_file: str, terminal_file: str) -> JobBytes:
+    job_bytes = _regular_bytes(job_dir / job_file, limit, CODE_JOB)
+    terminal_bytes = _regular_bytes(job_dir / terminal_file, limit, CODE_JOB)
+    job = _object(job_bytes, job_file, CODE_JOB)
+    terminal = _object(terminal_bytes, terminal_file, CODE_JOB)
+    record = job.get("record")
+    job_id = job.get("job_id")
+    prompt = record.get("original_prompt_sha256") if isinstance(record, Mapping) else None
+    if not isinstance(job_id, str) or not job_id or not isinstance(prompt, str):
+        raise ResolutionRefusal(CODE_JOB, error="record_or_job_id_missing")
+    if terminal.get("job_id") != job_id:
+        raise ResolutionRefusal(CODE_MISMATCH, fields=["terminal.job_id"])
+    retrieval = record.get("retrieval") if isinstance(record, Mapping) else None
+    return JobBytes(
+        job_sha256=hashlib.sha256(job_bytes).hexdigest(),
+        terminal_sha256=hashlib.sha256(terminal_bytes).hexdigest(),
+        job_id=job_id,
+        case_id=job_dir.name,
+        prompt_sha256=prompt,
+        failure=retrieval.get("failure") if isinstance(retrieval, Mapping) else None,
+        created_at=job.get("created_at"),
+        terminal_at=job.get("terminal_at"),
+        row=row_of(job, job_dir / job_file, job_dir.parent),
+    )
+
+
+def read_resolution(job_dir: Path, config: PmResolutionConfig, limit: int) -> dict[str, Any] | None:
+    """The parsed resolution file beside a job, ``None`` when there is none."""
+
+    path = job_dir / config.file_name
+    if not os.path.lexists(path):
+        return None
+    return _object(_regular_bytes(path, limit, CODE_INVALID), config.file_name, CODE_INVALID)
+
+
+@dataclass(frozen=True, slots=True)
+class AppliedResolution:
+    """A resolution that lifted one finding; reported on every run (never silent)."""
+
+    job_id: str
+    failure_code: str
+    fix_commit: str
+    matched_fix_paths: tuple[str, ...]
+    head: str
+    evidence_path: str
+    evidence_sha256: str
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "job_id": self.job_id,
+            "failure_code": self.failure_code,
+            "fix_commit": self.fix_commit,
+            "matched_fix_paths": list(self.matched_fix_paths),
+            "head": self.head,
+            "evidence_path": self.evidence_path[:MAX_ECHO_CHARS],
+            "evidence_sha256": self.evidence_sha256,
+        }
+
+
+def _is_hash(value: object) -> bool:
+    return isinstance(value, str) and HASH.fullmatch(value) is not None
+
+
+def _shape_problem(document: Mapping[str, Any]) -> list[str]:
+    if set(document) != RESOLUTION_KEYS:
+        return ["keys"]
+    evidence = document["evidence"]
+    reason = document["reason"]
+    checks = {
+        "schema": document["schema"] == RESOLUTION_SCHEMA,
+        "resolves": document["resolves"] == RESOLVES,
+        "written_by": document["written_by"] == WRITER,
+        "reason": isinstance(reason, str) and bool(reason.strip()),
+        "decided_at": instant_seconds(document["decided_at"]) is not None,
+        "original_prompt_sha256": _is_hash(document["original_prompt_sha256"]),
+        "job_record_sha256": _is_hash(document["job_record_sha256"]),
+        "terminal_sha256": _is_hash(document["terminal_sha256"]),
+        "job_id": isinstance(document["job_id"], str),
+        "case_id": isinstance(document["case_id"], str),
+        "failure_code": isinstance(document["failure_code"], str),
+        "fix_commit": isinstance(document["fix_commit"], str)
+        and COMMIT.fullmatch(document["fix_commit"]) is not None,
+        "evidence": isinstance(evidence, Mapping)
+        and set(evidence) == EVIDENCE_KEYS
+        and isinstance(evidence["path"], str)
+        and bool(evidence["path"])
+        and _is_hash(evidence["sha256"]),
+    }
+    return sorted(name for name, ok in checks.items() if not ok)
+
+
+def _evidence(
+    root: Path, job_dir: Path, evidence: Mapping[str, Any], config: PmResolutionConfig
+) -> Path:
+    """The evidence file: configured root, regular, non-empty, outside the job directory."""
+
+    located: Path | None = None
+    for area in config.evidence_roots:
+        try:
+            located = project_path(root, evidence["path"], area=Path(area))
+            break
+        except ToolError:
+            continue
+    if located is None:
+        raise ResolutionRefusal(CODE_EVIDENCE, error="outside_configured_roots")
+    try:
+        info = located.lstat()
+    except FileNotFoundError as error:
+        raise ResolutionRefusal(CODE_EVIDENCE_MISSING) from error
+    except OSError as error:
+        raise ResolutionRefusal(CODE_EVIDENCE, error=type(error).__name__) from error
+    if not stat.S_ISREG(info.st_mode):
+        raise ResolutionRefusal(CODE_EVIDENCE, error="not_a_regular_file")
+    if info.st_size < 1 or info.st_size > config.max_evidence_bytes:
+        raise ResolutionRefusal(CODE_EVIDENCE, error="size_out_of_bounds")
+    if located.is_relative_to(job_dir.resolve()):
+        raise ResolutionRefusal(CODE_EVIDENCE, error="inside_the_job_directory")
+    try:
+        data = read_bounded(located, config.max_evidence_bytes)
+    except (OSError, ToolError) as error:
+        raise ResolutionRefusal(CODE_EVIDENCE, error=type(error).__name__) from error
+    if hashlib.sha256(data).hexdigest() != evidence["sha256"]:
+        raise ResolutionRefusal(CODE_EVIDENCE_HASH)
+    return located
+
+
+def check_resolution(
+    document: Mapping[str, Any],
+    job: JobBytes,
+    *,
+    root: Path,
+    job_dir: Path,
+    config: PmResolutionConfig,
+    git: FixSource,
+    now_seconds: float,
+) -> AppliedResolution:
+    """The applied resolution, or the first named refusal (cheap checks run before git)."""
+
+    bad = _shape_problem(document)
+    if bad:
+        raise ResolutionRefusal(CODE_INVALID, fields=bad)
+    bound = {
+        "job_id": document["job_id"] == job.job_id,
+        "case_id": document["case_id"] == job.case_id,
+        "original_prompt_sha256": document["original_prompt_sha256"] == job.prompt_sha256,
+        "job_record_sha256": document["job_record_sha256"] == job.job_sha256,
+        "terminal_sha256": document["terminal_sha256"] == job.terminal_sha256,
+    }
+    mismatch = sorted(name for name, ok in bound.items() if not ok)
+    if mismatch:
+        raise ResolutionRefusal(CODE_MISMATCH, fields=mismatch)
+    row = job.row
+    code = job.failure
+    # The cause comes from the job's own record; the resolution only has to agree with it.
+    if (
+        row["cause"] != CAUSE_NONE_SENT
+        or row["zero_reason"] != REASON_UNRECORDED
+        or not isinstance(code, str)
+        or code not in config.eligible_failures
+        or code != document["failure_code"]
+    ):
+        raise ResolutionRefusal(CODE_INELIGIBLE, cause=row["cause"], zero_reason=row["zero_reason"])
+    created = instant_seconds(job.created_at)
+    terminal = instant_seconds(job.terminal_at)
+    decided = instant_seconds(document["decided_at"])
+    if created is None or terminal is None or created <= 0 or terminal < created:
+        raise ResolutionRefusal(CODE_TERMINAL)
+    assert decided is not None
+    limit = now_seconds + config.max_future_skew_seconds
+    if not terminal <= decided <= limit:
+        raise ResolutionRefusal(CODE_TIME, error="decided_at_out_of_order")
+    evidence = _evidence(root, job_dir, document["evidence"], config)
+    if git.is_tracked(evidence.relative_to(root.resolve()).as_posix()):
+        raise ResolutionRefusal(CODE_EVIDENCE, error="tracked_by_git")
+    facts = git.fix_facts(document["fix_commit"], config.eligible_failures[code])
+    if not terminal <= facts.committer_seconds <= decided:
+        raise ResolutionRefusal(CODE_TIME, error="commit_time_out_of_order")
+    return AppliedResolution(
+        job_id=job.job_id,
+        failure_code=code,
+        fix_commit=document["fix_commit"],
+        matched_fix_paths=facts.matched_paths,
+        head=facts.head,
+        evidence_path=evidence.relative_to(root.resolve()).as_posix(),
+        evidence_sha256=document["evidence"]["sha256"],
+    )
