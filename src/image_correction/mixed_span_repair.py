@@ -80,8 +80,8 @@ SPLIT_TEMPLATE_SHA256: Final = hashlib.sha256(
 # Protocol-bound reply vocabulary of the template.
 SPLIT_KINDS: Final = ("entity", "attribute", "other")
 SPLIT_POLARITIES: Final = ("affirmative", "negative")
-# Parser limits (protocol-bound): items one reply may list and the reply size that is parsed.
-MAX_SPLIT_ITEMS: Final = 64
+# Parser limit (protocol-bound): the reply size that is parsed. The items one reply may list are
+# the profile's ``mixed_span_repair_max_split_items`` (``SplitLimits``), never a source constant.
 MAX_SPLIT_REPLY_BYTES: Final = 65_536
 
 # Protocol-bound closed codes of one disputed requirement that stayed unrepaired.
@@ -111,6 +111,33 @@ _REFUSED_CATEGORIES: Final = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
 
 SplitKind = Literal["entity", "attribute", "other"]
 SplitPolarity = Literal["affirmative", "negative"]
+
+
+@dataclass(frozen=True, slots=True)
+class SplitLimits:
+    """The profile's bound on one split reply: ``mixed_span_repair_max_split_items`` (>= 1).
+
+    There is no default; ``from_profile`` refuses the absent value (``language_fields.mode off``
+    declares none, and an off profile never splits).
+    """
+
+    max_items: int
+
+    def __post_init__(self) -> None:
+        if type(self.max_items) is not int or self.max_items < 1:
+            raise ValueError("split limits need a positive integer item bound")
+
+    @classmethod
+    def optional(cls, max_items: int | None) -> SplitLimits | None:
+        """The limits of a profile that declares the bound, ``None`` of one that does not."""
+
+        return None if max_items is None else cls(max_items)
+
+    @classmethod
+    def from_profile(cls, max_items: int | None) -> SplitLimits:
+        if max_items is None:
+            raise ValueError("mixed_span_repair_max_split_items is required to split a span")
+        return cls(max_items)
 
 
 class SplitRepairError(ValueError):
@@ -181,8 +208,8 @@ class SyncSpanSplitter(Protocol):
     ) -> SplitReply: ...
 
 
-def split_response_schema() -> dict[str, Any]:
-    """The strict reply schema of the split template."""
+def split_response_schema(limits: SplitLimits) -> dict[str, Any]:
+    """The strict reply schema of the split template, bounded by the profile's item count."""
 
     return {
         "type": "object",
@@ -193,7 +220,7 @@ def split_response_schema() -> dict[str, Any]:
             "items": {
                 "type": "array",
                 "minItems": 1,
-                "maxItems": MAX_SPLIT_ITEMS,
+                "maxItems": limits.max_items,
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
@@ -202,7 +229,7 @@ def split_response_schema() -> dict[str, Any]:
                         "quote": {"type": "string", "minLength": 1},
                         "kind": {"type": "string", "enum": list(SPLIT_KINDS)},
                         "polarity": {"type": "string", "enum": list(SPLIT_POLARITIES)},
-                        "of": {"type": "integer", "minimum": -1, "maximum": MAX_SPLIT_ITEMS - 1},
+                        "of": {"type": "integer", "minimum": -1, "maximum": limits.max_items - 1},
                     },
                 },
             },
@@ -210,7 +237,7 @@ def split_response_schema() -> dict[str, Any]:
     }
 
 
-def render_split_request(prompt: str, span: tuple[int, int]) -> SplitRequest:
+def render_split_request(prompt: str, span: tuple[int, int], limits: SplitLimits) -> SplitRequest:
     """The split request of ``prompt[span]``: the span text only, never a reader verdict."""
 
     start, end = span
@@ -221,7 +248,7 @@ def render_split_request(prompt: str, span: tuple[int, int]) -> SplitRequest:
     return SplitRequest(
         system_text=_SPLIT_SYSTEM,
         user_text=json.dumps(document, ensure_ascii=False),
-        response_schema=split_response_schema(),
+        response_schema=split_response_schema(limits),
         request_sha256=digest,
     )
 
@@ -304,7 +331,12 @@ def bind_quote(text: str, span: tuple[int, int], quote: str) -> tuple[int, int]:
 
 
 def bind_split_reply(
-    reply: SplitReply, *, prompt: str, span: tuple[int, int], request_sha256: str
+    reply: SplitReply,
+    *,
+    prompt: str,
+    span: tuple[int, int],
+    request_sha256: str,
+    limits: SplitLimits,
 ) -> tuple[BoundSplitItem, ...]:
     """Bind one split reply to ``prompt[span]``; any defect raises ``SplitRepairError``."""
 
@@ -316,7 +348,7 @@ def bind_split_reply(
     if set(payload) != {"request_sha256", "items"} or payload["request_sha256"] != request_sha256:
         raise SplitRepairError(SPLIT_REPLY_INVALID)
     entries = payload["items"]
-    if not isinstance(entries, list) or not 1 <= len(entries) <= MAX_SPLIT_ITEMS:
+    if not isinstance(entries, list) or not 1 <= len(entries) <= limits.max_items:
         raise SplitRepairError(SPLIT_REPLY_INVALID)
     items: list[BoundSplitItem] = []
     for entry in entries:
@@ -567,6 +599,7 @@ __all__ = [
     "MergedTransportSplitter",
     "PlannerProviderSplitter",
     "QwenStageSplitter",
+    "SplitLimits",
     "SplitQuery",
     "SplitRepairError",
     "SplitReply",

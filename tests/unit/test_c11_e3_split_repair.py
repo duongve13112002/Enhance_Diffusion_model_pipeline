@@ -53,14 +53,17 @@ from image_correction.mixed_span_repair import (
     SPLIT_IDENTITY_MISMATCH,
     SPLIT_NOT_AFFIRMED,
     SPLIT_REJUDGE_FAILED,
+    SPLIT_REPLY_INVALID,
     SPLIT_ROUTE_UNSUPPORTED,
     SPLIT_TEMPLATE_SHA256,
+    SplitLimits,
     SplitRepairError,
     SplitReply,
     bind_quote,
     bind_split_reply,
     render_split_request,
     split_queries,
+    split_response_schema,
 )
 from tests.support.reviewed_fork_profile import required_language_fields
 from tests.unit.test_correction_negation_judgement import VLM, NegationDouble, _tags
@@ -149,10 +152,14 @@ def _keyword_set(prompt: str = C11, span: tuple[int, int] | None = None) -> Gene
     )
 
 
-def _fields(*, budget: int = 1, cap: int = 2, timeout: float = 5.0) -> Any:
+LIMITS = SplitLimits(64)  # test-only: the committed profiles' split item bound
+
+
+def _fields(*, budget: int = 1, cap: int = 2, timeout: float = 5.0, split_items: int = 64) -> Any:
     return SimpleNamespace(
         mixed_span_repair_max_calls=budget,
         mixed_span_repair_timeout_seconds=timeout,
+        mixed_span_repair_max_split_items=split_items,
         reviewed_second_reader=SimpleNamespace(max_calls_per_job=cap),
     )
 
@@ -232,7 +239,7 @@ def test_split_template_digest_is_pinned() -> None:
 
 
 def test_split_request_carries_the_span_never_a_reader_verdict() -> None:
-    request = render_split_request(C11, (0, 38))
+    request = render_split_request(C11, (0, 38), LIMITS)
     payload = json.loads(request.user_text)
     assert set(payload) == {"request_text", "request_sha256", "span_text"}
     assert "negated" not in request.user_text and "affirmed" not in request.user_text
@@ -336,6 +343,7 @@ def test_double_negation_item_stays_negative_and_is_never_queried() -> None:
         prompt=prompt,
         span=(0, len(prompt)),
         request_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
+        limits=LIMITS,
     )
     assert all("nón lá" not in query.query for query in split_queries(bound, prompt))
 
@@ -449,6 +457,7 @@ def test_property_no_negated_entity_is_ever_admitted(words, nfd, verdicts) -> No
             prompt=prompt,
             span=(0, len(prompt)),
             request_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
+            limits=LIMITS,
         )
     except SplitRepairError:
         assert result.requested == ()
@@ -636,6 +645,7 @@ def test_a_reply_leaving_a_word_uncovered_is_a_coverage_gap() -> None:
             prompt=prompt,
             span=(0, len(prompt)),
             request_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
+            limits=LIMITS,
         )
     assert caught.value.code == SPLIT_COVERAGE_GAP
 
@@ -646,6 +656,7 @@ def test_a_negative_entity_never_becomes_a_query() -> None:
         prompt=EDIT,
         span=(0, len(EDIT)),
         request_sha256=hashlib.sha256(EDIT.encode()).hexdigest(),
+        limits=LIMITS,
     )
     assert [query.query for query in split_queries(bound, EDIT)] == ["áo dài đỏ"]
 
@@ -795,6 +806,78 @@ def test_new_keys_load_with_non_default_values() -> None:
     assert loaded.mixed_span_repair_max_calls == 3
     assert loaded.mixed_span_repair_timeout_seconds == 2.5
     assert loaded.reviewed_second_reader.max_calls_per_job == 5
+    assert loaded.mixed_span_repair_max_split_items == 64
+    assert (
+        LanguageFieldsSettings.model_validate(
+            required_language_fields(split_max_items=5)
+        ).mixed_span_repair_max_split_items
+        == 5
+    )
+
+
+MIXED_SPAN_KEYS = (
+    "mixed_span_repair_max_calls",
+    "mixed_span_repair_timeout_seconds",
+    "mixed_span_repair_max_split_items",
+)
+
+
+def test_split_item_bound_is_refused_under_off_even_alone() -> None:
+    document = required_language_fields(reader=False)
+    document = {**document, "mode": "off"}
+    for key in MIXED_SPAN_KEYS:
+        document.pop(key)
+    document["mixed_span_repair_max_split_items"] = 64
+    with pytest.raises(ValidationError):
+        LanguageFieldsSettings.model_validate(document)
+
+
+def test_split_limits_refuse_a_missing_or_invalid_bound() -> None:
+    assert SplitLimits.optional(None) is None
+    assert SplitLimits.optional(7) == SplitLimits(7)
+    with pytest.raises(ValueError):
+        SplitLimits.from_profile(None)
+    for bad in (0, -1, True, 2.0):
+        with pytest.raises(ValueError):
+            SplitLimits(bad)  # type: ignore[arg-type]
+
+
+def test_the_split_item_bound_drives_the_schema_and_the_parser() -> None:
+    count = len(C11_ITEMS)
+    for bound in (2, count):
+        schema = split_response_schema(SplitLimits(bound))["properties"]["items"]
+        assert schema["maxItems"] == bound
+        assert schema["items"]["properties"]["of"]["maximum"] == bound - 1
+    request = render_split_request(C11, (0, len(C11)), SplitLimits(5))
+    assert request.response_schema["properties"]["items"]["maxItems"] == 5
+    digest = hashlib.sha256(C11.encode()).hexdigest()
+
+    def bind(limit: int) -> Any:
+        return bind_split_reply(
+            _reply(C11, C11_ITEMS),
+            prompt=C11,
+            span=(0, len(C11)),
+            request_sha256=digest,
+            limits=SplitLimits(limit),
+        )
+
+    assert len(bind(count)) == count
+    with pytest.raises(SplitRepairError) as caught:
+        bind(count - 1)
+    assert caught.value.code == SPLIT_REPLY_INVALID
+
+
+def test_a_smaller_split_item_bound_changes_the_c11_outcome() -> None:
+    split = {"G1s1": "affirmed", "G1s2": "affirmed"}
+    wide, _ = _run(_Splitter(_GOOD), _Reader({"G1": "negated"}, split), fields=_fields())
+    narrow, mixed = _run(
+        _Splitter(_GOOD),
+        _Reader({"G1": "negated"}, split),
+        fields=_fields(split_items=len(C11_ITEMS) - 1),
+    )
+    assert len(wide.requested) == 2
+    assert narrow.requested == () and mixed is not None and mixed["repaired"] == 0
+    assert _admission(narrow)[ADMISSION_MIXED_SPAN_UNREPAIRED] == 1
 
 
 def test_repair_budget_changes_the_c11_outcome() -> None:
@@ -818,17 +901,27 @@ def _drop(document: dict[str, Any], *path: str) -> dict[str, Any]:
     [
         _drop(required_language_fields(), "mixed_span_repair_max_calls"),
         _drop(required_language_fields(), "mixed_span_repair_timeout_seconds"),
+        _drop(required_language_fields(), "mixed_span_repair_max_split_items"),
         _drop(required_language_fields(), "reviewed_second_reader", "max_calls_per_job"),
         required_language_fields(repair_max_calls=-1),
         {**required_language_fields(), "mixed_span_repair_timeout_seconds": 0.0},
+        required_language_fields(split_max_items=0),
+        required_language_fields(split_max_items=-3),
+        {**required_language_fields(), "mixed_span_repair_max_split_items": True},
+        {**required_language_fields(), "mixed_span_repair_max_split_items": 2.0},
         required_language_fields(reader_max_calls=0),
     ],
     ids=[
         "repair_missing",
         "timeout_missing",
+        "split_items_missing",
         "reader_cap_missing",
         "repair_negative",
         "timeout_zero",
+        "split_items_zero",
+        "split_items_negative",
+        "split_items_bool",
+        "split_items_float",
         "reader_cap_zero",
     ],
 )
@@ -918,7 +1011,7 @@ def test_off_mode_refuses_the_keys_it_would_ignore() -> None:
     document = {**document, "mode": "off"}
     with pytest.raises(ValidationError):
         LanguageFieldsSettings.model_validate(document)
-    for key in ("mixed_span_repair_max_calls", "mixed_span_repair_timeout_seconds"):
+    for key in MIXED_SPAN_KEYS:
         document.pop(key)
     assert LanguageFieldsSettings.model_validate(document).mixed_span_repair_max_calls is None
     assert (

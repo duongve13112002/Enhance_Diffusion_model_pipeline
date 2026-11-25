@@ -44,6 +44,7 @@ from image_correction.auto_reference_stage import AutoReferenceStage
 from image_correction.config import LanguageFieldsSettings
 from image_correction.contracts import CorrectionPolicy, CorrectionRequest
 from image_correction.knowledge_auto_bundles import normalize_ingress_text
+from image_correction.mixed_span_repair import SplitLimits
 from image_correction.observation_audit import EditProposal, ObservationVerdict, assemble_audit_plan
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
@@ -106,7 +107,12 @@ def _replay(records_format: str = "call-v1") -> Any:
     # A pre-round-4 replay has no format parameter (before/after measurement only).
     if "records_format" not in inspect.signature(replay_split_repair).parameters:
         return functools.partial(replay_split_repair, identity=IDENTITY)
-    return functools.partial(replay_split_repair, identity=IDENTITY, records_format=records_format)
+    return functools.partial(
+        replay_split_repair,
+        identity=IDENTITY,
+        records_format=records_format,
+        limits=SplitLimits(64),  # test-only: the committed profiles' split item bound
+    )
 
 
 def split_run(

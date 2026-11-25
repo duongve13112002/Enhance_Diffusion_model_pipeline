@@ -26,6 +26,7 @@ HUMAN_REVIEWED_PACKET: dict[str, Any] = {
 MIXED_SPAN_TEST_KEYS: dict[str, Any] = {
     "mixed_span_repair_max_calls": 0,
     "mixed_span_repair_timeout_seconds": 30.0,
+    "mixed_span_repair_max_split_items": 64,
 }
 READER_CAP_TEST_KEY: dict[str, Any] = {"max_calls_per_job": 2}
 
@@ -38,6 +39,7 @@ def required_language_fields(
     max_quote_characters: int = 64,
     repair_max_calls: int = 0,
     reader_max_calls: int = 2,
+    split_max_items: int = 64,
 ) -> dict[str, Any]:
     """A ``language_fields`` profile with the structure check on and the judge as second reader.
 
@@ -58,6 +60,7 @@ def required_language_fields(
         "max_quote_characters": max_quote_characters,
         "mixed_span_repair_max_calls": repair_max_calls,
         "mixed_span_repair_timeout_seconds": timeout_seconds,
+        "mixed_span_repair_max_split_items": split_max_items,
         "authority": [
             {
                 "provider_id": provider,
@@ -97,6 +100,7 @@ JUDGE_READER_FORK_LEAVES: dict[tuple[str, ...], Any] = {
     ("requirement_planner", "language_fields", "mode"): "required",
     ("requirement_planner", "language_fields", "mixed_span_repair_max_calls"): 0,
     ("requirement_planner", "language_fields", "mixed_span_repair_timeout_seconds"): 30.0,
+    ("requirement_planner", "language_fields", "mixed_span_repair_max_split_items"): 64,
     ("requirement_planner", "language_fields", "model_text_reader", "mode"): "judge",
     ("knowledge", "index", "transfer_reader", "mode"): "judge",
 }

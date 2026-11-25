@@ -5298,7 +5298,11 @@ class ImageReaderSettings(FrozenConfigModel):
 
 # Protocol-bound: the C11 e3 keys that exist only under ``language_fields.mode: required``.
 _MIXED_SPAN_KEYS: Final = frozenset(
-    {"mixed_span_repair_max_calls", "mixed_span_repair_timeout_seconds"}
+    {
+        "mixed_span_repair_max_calls",
+        "mixed_span_repair_timeout_seconds",
+        "mixed_span_repair_max_split_items",
+    }
 )
 
 
@@ -5329,6 +5333,11 @@ class LanguageFieldsSettings(FrozenConfigModel):
     mixed_span_repair_timeout_seconds: StrictFloat | None = Field(
         default=None, gt=0, allow_inf_nan=False, exclude_if=lambda value: value is None
     )
+    # Items one split reply may list (the reply schema's ``maxItems`` and the parser bound). Same
+    # presence rule as the two keys above; no source ceiling (decision 731).
+    mixed_span_repair_max_split_items: StrictInt | None = Field(
+        default=None, ge=1, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -5342,12 +5351,13 @@ class LanguageFieldsSettings(FrozenConfigModel):
         present = (
             self.mixed_span_repair_max_calls is not None,
             self.mixed_span_repair_timeout_seconds is not None,
+            self.mixed_span_repair_max_split_items is not None,
         )
-        if present != ((self.mode == "required"),) * 2:
+        if present != ((self.mode == "required"),) * 3:
             raise ValueError(
-                "language_fields.mixed_span_repair_max_calls and "
-                "mixed_span_repair_timeout_seconds are required under mode required "
-                "and refused under mode off"
+                "language_fields.mixed_span_repair_max_calls, "
+                "mixed_span_repair_timeout_seconds and mixed_span_repair_max_split_items "
+                "are required under mode required and refused under mode off"
             )
         # Which judge re-judges a split depends on the path that reads the budget (generation:
         # the second reader; edit: ``references.negation_judgement``), so that cross-field rule

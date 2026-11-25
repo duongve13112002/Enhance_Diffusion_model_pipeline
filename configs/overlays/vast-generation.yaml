@@ -64,6 +64,7 @@ requirement_planner:
     # reviewed_second_reader.max_calls_per_job 2 once decision 691 lists an authority.
     mixed_span_repair_max_calls: 0
     mixed_span_repair_timeout_seconds: 30.0  # interim (reader timeout); unmeasured
+    mixed_span_repair_max_split_items: 64
     model_text_reader:
       mode: judge
       role: audit

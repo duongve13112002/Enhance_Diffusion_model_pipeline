@@ -36,6 +36,7 @@ def judge(payload: dict[str, Any], provider: str, *, image_calls: int = 1) -> di
     fields["mode"] = "required"
     # Test-only C11 e3 keys: no split call, reader cap 2.
     fields.update({"mixed_span_repair_max_calls": 0, "mixed_span_repair_timeout_seconds": 30.0})
+    fields["mixed_span_repair_max_split_items"] = 64
     fields["reviewed_second_reader"].update(
         {"mode": "judge", "provider_id": provider, "max_calls_per_job": 2}
     )

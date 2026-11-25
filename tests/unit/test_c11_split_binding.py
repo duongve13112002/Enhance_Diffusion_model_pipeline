@@ -562,7 +562,7 @@ def test_b_a_long_stated_attribute_builds_its_evidence_in_full(
         # code points): over the query bound, refused and recorded (a raw 4,097-character
         # span is already refused by the planner's excerpt bound).
         (["क़" * 2_047], False),
-        # 63 attributes: the most a split reply can bind (``MAX_SPLIT_ITEMS`` 64 items).
+        # 63 attributes: the most a split reply can bind (the profile's 64 split items).
         ([f"w{index:03d}" for index in range(63)], True),
     ],
     ids=["query_4096", "query_nfc_4098", "attributes_63"],
@@ -595,7 +595,7 @@ def test_b_split_query_bounds_refuse_explicitly_never_crash_or_drop(
 
 
 def test_b_more_stated_attributes_than_the_evidence_holds_are_unsupported() -> None:
-    # Defensive bound (unreachable through a reply today: ``MAX_SPLIT_ITEMS`` caps a split at
+    # Defensive bound (unreachable through a reply today: the profile's split items cap a split at
     # 63 attributes): ``split_queries`` itself never yields a query the evidence cannot record.
     from image_correction.mixed_span_repair import BoundSplitItem, split_queries
 

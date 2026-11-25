@@ -89,6 +89,7 @@ def planner_with(mode: str, *, timeout: float = 6.0) -> Any:
         # committed overlays' (``configs/overlays/vast-generation.yaml``: no split call, 30.0 s).
         mixed_span_repair_max_calls=0 if required else None,
         mixed_span_repair_timeout_seconds=30.0 if required else None,
+        mixed_span_repair_max_split_items=64 if required else None,
         max_quote_characters=64,
         authority=(),
         reviewed_second_reader=ReviewedSecondReaderSettings(

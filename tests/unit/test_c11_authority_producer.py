@@ -73,6 +73,7 @@ def _profile(shape: str, listed: list[tuple[str, str]]) -> dict[str, Any]:
     fields = data["requirement_planner"]["language_fields"]
     fields["mode"] = "required"
     fields.update({"mixed_span_repair_max_calls": 0, "mixed_span_repair_timeout_seconds": 30.0})
+    fields["mixed_span_repair_max_split_items"] = 64
     fields["authority"] = [_entry(identity) for identity in listed]
     return data
 

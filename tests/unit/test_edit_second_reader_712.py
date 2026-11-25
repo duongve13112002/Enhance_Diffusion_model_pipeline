@@ -798,7 +798,11 @@ def test_stage_second_reader_never_routes_a_split_even_with_a_budget(
         _reply(text, [("red", "attribute", "affirmative", 1), ("cat", "entity", "affirmative", -1)])
     )
     budget_fields = PLANNER_SR.language_fields.model_copy(
-        update={"mixed_span_repair_max_calls": 1, "mixed_span_repair_timeout_seconds": 5.0}
+        update={
+            "mixed_span_repair_max_calls": 1,
+            "mixed_span_repair_timeout_seconds": 5.0,
+            "mixed_span_repair_max_split_items": 64,
+        }
     )
     harness = Harness(project_tmp, ledger)
     harness.stage = AutoReferenceStage(

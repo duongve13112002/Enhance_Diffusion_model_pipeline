@@ -216,6 +216,7 @@ from image_correction.mixed_span_repair import (
     BoundSplitItem,
     MergedTransportSplitter,
     PlannerProviderSplitter,
+    SplitLimits,
     SplitRepairError,
     bind_split_reply,
     identity_matches,
@@ -351,6 +352,7 @@ async def _split_once(
     owner_run_id: str,
     timeout_seconds: float,
     replies: list[str],
+    limits: SplitLimits,
 ) -> tuple[str | None, tuple[BoundSplitItem, ...]]:
     """One split call bounded by ``timeout_seconds``; a closed code or the bound items.
 
@@ -359,7 +361,7 @@ async def _split_once(
     """
 
     try:
-        request = render_split_request(prompt, span)
+        request = render_split_request(prompt, span, limits)
     except SplitRepairError as error:
         return error.code, ()
     if timeout_seconds <= 0:
@@ -381,7 +383,7 @@ async def _split_once(
             return SPLIT_IDENTITY_MISMATCH, ()
     try:
         items = bind_split_reply(
-            reply, prompt=prompt, span=span, request_sha256=request.request_sha256
+            reply, prompt=prompt, span=span, request_sha256=request.request_sha256, limits=limits
         )
     except SplitRepairError as error:
         return error.code, ()
@@ -899,6 +901,9 @@ class ProductionGenerationStages:
                     owner_run_id=context.job_id,
                     timeout_seconds=min(timeout, remaining),
                     replies=reply_sha256s,
+                    # Reached only with a split budget, which ``language_fields`` declares
+                    # together with this bound (required under mode required).
+                    limits=SplitLimits.from_profile(fields.mixed_span_repair_max_split_items),
                 )
                 if code is None:
                     keywords = _split_keywords(item, items, prompt, gate)

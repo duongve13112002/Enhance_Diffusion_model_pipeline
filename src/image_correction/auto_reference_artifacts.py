@@ -221,9 +221,10 @@ class AutoReferenceCallRecord:
             raise StoredReplyError("call record ledger digest is invalid")
         if not _digest_or_none(self.request_sha256) or not _digest_or_none(self.reply_sha256):
             raise StoredReplyError("call record digest is invalid")
-        if self.call is not None and (
-            type(self.call) is not int or self.call < 0 or self.call > _MAX_CALL_NUMBER
-        ):
+        # Shape only (an int, never a bool, not negative): the call number is issued by the stage
+        # within the profile's ``mixed_span_repair_max_calls`` and replay checks that the numbers
+        # run in sending order, so no source ceiling bounds it here (decision 731).
+        if self.call is not None and (type(self.call) is not int or self.call < 0):
             raise StoredReplyError("call record number is invalid")
         if (self.call is None) != (self.request_sha256 is None):
             raise StoredReplyError("a call record numbers exactly a sent call")
@@ -275,9 +276,6 @@ class AutoReferenceCallRecord:
             }
         )
 
-
-# Protocol-bound: a call number fits the evidence's own call counts (far below this bound).
-_MAX_CALL_NUMBER = 1_000_000
 
 AutoReferenceRecord = StoredReply | AutoReferenceCallRecord
 
