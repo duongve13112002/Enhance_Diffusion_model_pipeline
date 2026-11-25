@@ -331,11 +331,24 @@ def launcher(agy_world, monkeypatch):
     monkeypatch.setattr(
         agy, "qualification", lambda ax: agy.executable_identity(ax)
     )  # lifecycle double only
+    acl_module = agy.module("worktree_acl")
+
+    def pre_turn_check(*a, **kw):
+        # Fix round 2: no flow may ever ask for the recursive post-turn reset (`after=True`).
+        assert not kw.get("after"), "post-turn recursive ACL reset requested"
+        w.events.append("acl-before")
+
+    monkeypatch.setattr(acl_module, "check", pre_turn_check)
+    monkeypatch.setattr(acl_module, "root_aces", lambda *a, **kw: ())  # labelled DACL-read double
+    # The event name "acl-after" marks the post-turn ACL step (now the read-only `residue`), so every ordering
+    # assertion about "the post-turn ACL step ran or was skipped" keeps its meaning.
     monkeypatch.setattr(
-        agy.module("worktree_acl"),
-        "check",
-        lambda *a, **kw: w.events.append("acl-after" if kw.get("after") else "acl-before"),
-    )
+        acl_module,
+        "residue",
+        lambda *a, **kw: (
+            w.events.append("acl-after") or {"added": [], "capability": [], "saved": None}
+        ),
+    )  # labelled post-turn inspection double: a clean worktree folder, nothing saved
     # Minimal git layout so the real tree snapshot can run: a linked worktree and the main .git internals.
     (w.root / ".git/worktrees/worker").mkdir(parents=True)
     (w.cwd / ".git").write_text(f"gitdir: {w.root / '.git/worktrees/worker'}", encoding="utf8")
@@ -478,26 +491,31 @@ def test_acl_order_start_resume_success_error_timeout_cancel(launcher, outcome):
             w.invoke(*w.start)
     else:
         assert w.invoke(*w.start) == (0 if outcome == "success" else 1)
-    assert w.events == ["preflight", "preflight", "acl-before", "hooks", "turn", "acl-after"]
+    flow = ["preflight", "preflight", "acl-before", "hooks", "turn", "acl-after"]
+    assert (
+        w.events == flow
+    )  # "acl-after" is the read-only inspection; a reset would fail the fixture
     assert w.cw.load()["worker"]["status"] != "busy"
     if outcome == "success":
         w.events.clear()
         assert w.invoke("send", "--name", "worker", "--message-file", str(w.message)) == 0
-        assert w.events == ["preflight", "preflight", "acl-before", "hooks", "turn", "acl-after"]
+        assert w.events == flow
 
 
-def test_post_acl_failure_overrides_model_success(launcher):
+def test_post_acl_inspection_failure_overrides_model_success_and_keeps_the_lease(launcher):
     w = launcher
 
     def failed(*args, **kwargs):
-        if kwargs.get("after"):
-            raise ValueError("postcheck failed")
+        raise ValueError("postcheck failed")
 
-    w.monkeypatch.setattr(agy.module("worktree_acl"), "check", failed)
+    w.monkeypatch.setattr(agy.module("worktree_acl"), "residue", failed)
     assert w.invoke(*w.start) == 1
     assert w.cw.load()["worker"]["status"] == "error incomplete"
     rows = [json.loads(x) for x in w.cw.LEDGER.read_text("utf8").splitlines()]
-    assert "post-turn ACL" in rows[-1]["result"]
+    assert "post-turn ACL inspection failed" in rows[-1]["result"]
+    assert list((w.root / ".tmp/pm-state/worktree-turns").glob("*")), (
+        "an unverified ACL step keeps the lease"
+    )
 
 
 def jump_clock(w):

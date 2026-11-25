@@ -42,6 +42,7 @@
       "metadata_max_files": 1000000,
       "metadata_max_bytes": 50000000,
       "link_scan_max_entries": 100000,
+      "acl_save_dir": ".tmp/agy-acl-saves",
       "head_max_chars": 4000,
       "head_reason_chars": 300,
       "head_item_chars": 100,
@@ -50,7 +51,7 @@
       "pm_owned_paths": ["tasks/STATUS.md", "tasks/IMPLEMENTATION_PLAN.md", "tasks/DECISIONS_INDEX.md", "PROJECT_CONTEXT.md", ".agents/registry.json", ".agents/log.md", "tools/agent-workflow/.tmp"],
       "pinned_files": [".git/config", ".git/HEAD", ".git/packed-refs", ".tmp/pm-state/test-slots/max"],
       "pinned_dirs": [".git/hooks", ".git/info", ".git/refs", ".tmp/pm-state/inbox"],
-      "metadata_roots": ["models", "runs", ".venv", ".cache", ".venv-embedding-gemma2", ".venv-ocr-paddle", ".venv-ocr-surya", "frontend/node_modules", "wheelhouse", "data/private"],
+      "metadata_roots": ["models", "runs", ".venv", ".cache", ".venv-embedding-gemma2", ".venv-ocr-paddle", ".venv-ocr-surya", "frontend/node_modules", "frontend/.pnpm-store", "wheelhouse", "data/private"],
       "startup_roots": [".venv", ".venv-embedding-gemma2", ".venv-ocr-paddle", ".venv-ocr-surya"],
       "worktree_unwatched": []
     },

@@ -2489,18 +2489,21 @@ def run_agy_turn(
     tc: Any = None
     rc = -1
     worker["_owned_process_exit"] = True  # No spawn is possible before launch_turn.
+    launched = False  # set just before the sandboxed turn; evidence from a turn that never ran is meaningless
     try:
-        backend.preflight(worker)
-        sibling("worktree_acl").check(
-            Path(ax["root"]), Path(ax["cwd"]), ax["config"]["runtime"]["acl"]
-        )
-        admitted = True
         # The verifier is imported and hashed before the sandboxed turn: a turn that rewrites it cannot change
-        # what judges it (class 14).
+        # what judges it (class 14). The head caps are configured first, before anything that can raise, so the
+        # cleanup below can always render a result.
         tc = sibling("agy_turn_check")
-        tc.review_guard()
         check = rt["turn_check"]
         tc.configure_head(check["head_reason_chars"], check["head_item_chars"], check["head_items"])
+        tc.review_guard()
+        backend.preflight(worker)
+        acl = sibling("worktree_acl")
+        acl.check(Path(ax["root"]), Path(ax["cwd"]), rt["acl"])
+        admitted = True
+        # The worktree folder's ACEs before the turn: the post-turn step reports what the turn added.
+        state["aces_before"] = acl.root_aces(Path(ax["root"]), Path(ax["cwd"]), rt["acl"])
         state["pins"] = tc.module_hashes()
         state["row_before"] = {k: (load().get(name) or {}).get(k) for k in tc.BINDING_KEYS}
         backend.prepare_scratch(worker)
@@ -2538,6 +2541,7 @@ def run_agy_turn(
             role["max_denied_calls"],
             Path(ax["cwd"]) / ".agents" / "hooks.json",
         ).poll
+        launched = True
         worker["_owned_process_exit"] = False
         rc = launch_turn(
             name,
@@ -2558,12 +2562,24 @@ def run_agy_turn(
         exit_established = worker.get("_owned_process_exit") is True
         if not exit_established:
             problems.append(
-                "owned tree exit is not established; ACL reset and scratch cleanup refused"
+                "owned tree exit is not established; ACL inspection and scratch cleanup refused"
             )
             admitted = False
         links: list[str] = []
-        links_verified = not admitted  # a worktree that was never admitted has no ACL to reset
-        if exit_established and tc is not None and "before" in state and "policy_file" in state:
+        links_verified = not admitted  # a worktree that was never admitted has nothing to verify
+        acl_verified = not admitted
+        headed = tc is not None and bool(tc.HEAD)
+
+        def shown(text: str) -> str:
+            return tc.item(text) if headed else text
+
+        if (
+            launched
+            and exit_established
+            and tc is not None
+            and "before" in state
+            and "policy_file" in state
+        ):
             try:
                 evidence = agy_turn_evidence(name, worker, ax, tc, state, resume, rc)
                 problems += evidence["verdict"]["reasons"] + evidence["reasons"]
@@ -2585,21 +2601,32 @@ def run_agy_turn(
             links = list(dict.fromkeys([*links, *scan]))
             links_verified = not links
         if not links_verified:
+            cap = tc.head_caps()["items"] if headed else len(links)
             problems.append(
-                "worktree not proven free of links and hard links: ACL reset skipped and lease retained"
-                + (
-                    ": " + "; ".join(tc.item(x) for x in links[:3])
-                    if links and tc is not None
-                    else ""
-                )
+                "worktree not proven free of links and hard links: lease retained"
+                + (": " + "; ".join(shown(x) for x in links[:cap]) if links else "")
             )
         if admitted and links_verified:
+            # No ACL is written after a dev turn (no `/reset`, no `/T`): the step only reads the worktree folder's
+            # DACL, reports the ACEs the turn added and saves the DACL to an owned file. Any residue, and any
+            # failure to inspect it, keeps the lease for the PM.
             try:
-                sibling("worktree_acl").check(
-                    Path(ax["root"]), Path(ax["cwd"]), ax["config"]["runtime"]["acl"], after=True
+                found = sibling("worktree_acl").residue(
+                    Path(ax["root"]),
+                    Path(ax["cwd"]),
+                    rt["acl"],
+                    state["aces_before"],
+                    rt["turn_check"]["acl_save_dir"],
                 )
-            except (OSError, ValueError) as exc:
-                problems.append("post-turn ACL: " + str(exc))
+                acl_verified = not found["added"]
+                if found["added"]:
+                    problems.append(
+                        f"the turn added {len(found['added'])} ACE(s) to the worktree folder "
+                        f"({len(found['capability'])} with a package or capability SID); DACL saved to "
+                        f"{found['saved']}; no ACL was reset; lease retained"
+                    )
+            except (OSError, ValueError, KeyError) as exc:
+                problems.append("post-turn ACL inspection failed (lease retained): " + str(exc))
         if exit_established:
             try:
                 backend.clean_scratch(worker)
@@ -2611,15 +2638,22 @@ def run_agy_turn(
         if evidence
         else {"reasons": [], "denies": [], "errors": [], "extra_protected": 0}
     )
-    if tc is not None:
+    if headed:
         notes = [
             "metadata roots (size, mtime and link count only"
             + f"; content of startup files in {', '.join(rt['turn_check']['startup_roots'])}): "
             + ", ".join(rt["turn_check"]["metadata_roots"])
         ]
-        head = tc.render_head(
-            {**verdict, "reasons": problems}, [], notes, rt["turn_check"]["head_max_chars"]
-        )
+        try:
+            head = tc.render_head(
+                {**verdict, "reasons": problems}, [], notes, rt["turn_check"]["head_max_chars"]
+            )
+        except (
+            ValueError,
+            RuntimeError,
+            KeyError,
+        ) as exc:  # the result file and registry update must still happen
+            head = "INCOMPLETE: " + "; ".join(problems) + f"; result head not rendered ({exc})"
     else:
         head = "INCOMPLETE: " + "; ".join(problems)
     body = parsed.get("response") or ""
@@ -2682,11 +2716,13 @@ def run_agy_turn(
         f"worker {name} turn {turn} rc={rc} {'ok' if ok else 'ERROR'} conversation={conversation}"
     )
     print(f"result file: {result_file}")
-    if not exit_established or not links_verified:
+    if not exit_established or not links_verified or not acl_verified:
         raise sibling("worktree_acl").TreeUnverifiedError(
             "owned tree exit unverified; worktree lease retained for PM"
             if not exit_established
-            else "worktree not proven free of links; ACL reset skipped, lease retained for PM"
+            else "worktree not proven free of links; lease retained for PM"
+            if not links_verified
+            else "ACEs added by the turn or ACL inspection failed; no ACL reset, lease retained for PM"
         )
     if interrupted is not None:
         raise interrupted

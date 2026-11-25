@@ -262,6 +262,11 @@ def step_problems(
     protected = 0
     for step in steps:
         tool, args = step["tool"], step["args"]
+        if "BypassSandbox" in args and args["BypassSandbox"] is not False:
+            # Checked before the denied-step shortcut: an ordinary deny code never excuses a sandbox bypass request.
+            reasons.append(f"step {step['index']} asked to bypass the sandbox")
+            protected += 1
+            continue
         if step["state"] == "ERROR" and (step["conversation_id"], step["index"]) in denied:
             continue
         schema = schemas.get(tool)
@@ -270,10 +275,7 @@ def step_problems(
             protected += 1
             continue
         keys = set(args)
-        if "BypassSandbox" in args and args["BypassSandbox"] is not False:
-            reasons.append(f"step {step['index']} asked to bypass the sandbox")
-            protected += 1
-        elif not set(schema["required"]) <= keys or keys - set(schema["required"]) - set(
+        if not set(schema["required"]) <= keys or keys - set(schema["required"]) - set(
             schema["optional"]
         ):
             reasons.append(f"step {step['index']} ({tool}) has an unmeasured argument set")
@@ -416,7 +418,8 @@ def unmatched_denied_actions(entries: list[Any], records: list[dict[str, Any]]) 
     ]
     unmatched = 0
     for entry in entries:
-        key = (entry.get("tool"), entry.get("args")) if isinstance(entry, dict) else None
+        shaped = isinstance(entry, dict) and isinstance(entry.get("args"), dict)
+        key = (entry.get("tool"), entry.get("args")) if shaped else None
         if key in pool and key[0] is not None:
             pool.remove(key)
         else:
@@ -842,10 +845,10 @@ def diff_snapshots(
 
 
 def link_scan(cwd: Path, max_entries: int) -> list[str]:
-    """Links and hard links anywhere under the worktree (scratch and unwatched folders included), found before any
-    recursive ACL reset (it would rewrite the DACL of the object a hard link shares with a file outside the worktree).
-    One bounded walk; never raises. A non-empty result means the worktree is NOT proven plain: a finding, a limit
-    overflow and a failure all keep the ACL reset skipped. A `.secrets` folder is lstat-checked but never entered."""
+    """Links and hard links anywhere under the worktree (scratch and unwatched folders included). One bounded walk;
+    never raises. A non-empty result means the worktree is NOT proven plain (a finding, a limit overflow and a failure
+    all keep the lease). No ACL is written after a turn, so this is a detector, not the guard of a write. A `.secrets`
+    folder is lstat-checked and reported, never entered."""
     found: list[str] = []
     try:
         rg = review_guard()
@@ -866,7 +869,11 @@ def link_scan(cwd: Path, max_entries: int) -> list[str]:
                     if rg.is_link(st):
                         found.append(f"link or reparse point: {sub}")
                     elif stat.S_ISDIR(st.st_mode):
-                        if fold(entry.name) != SECRETS:
+                        if fold(entry.name) == SECRETS:
+                            # Never entered, but never silently verified either: a worktree has no legitimate
+                            # credentials folder, so its presence keeps the tree unverified.
+                            found.append(f"unscanned secrets directory: {sub}")
+                        else:
                             stack.append((sub, entry.path))
                     elif stat.S_ISREG(st.st_mode) and st.st_nlink != 1:
                         found.append(f"hard link: {sub}")

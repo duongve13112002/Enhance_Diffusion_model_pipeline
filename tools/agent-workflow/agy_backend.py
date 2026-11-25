@@ -271,9 +271,11 @@ def rel_path(value: object, owner: str) -> str:
 
 
 def validate_turn_check(value: object) -> dict[str, Any]:
-    check = shape(value, {*TURN_CHECK_INTS, *TURN_CHECK_LISTS}, "turn_check")
+    check = shape(value, {*TURN_CHECK_INTS, *TURN_CHECK_LISTS, "acl_save_dir"}, "turn_check")
     for field in TURN_CHECK_INTS:
         positive(check[field], "turn_check." + field)
+    # Folder inside the worktree that receives the `icacls /save` file of a turn that added ACEs (never a protected name).
+    check["acl_save_dir"] = relative(check["acl_save_dir"], "turn_check.acl_save_dir")
     for field in TURN_CHECK_LISTS:
         if not isinstance(check[field], list):
             raise ValueError(f"turn_check.{field}: list required")

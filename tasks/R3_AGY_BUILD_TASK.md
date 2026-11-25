@@ -430,17 +430,64 @@ Measurements on the real checkout (read-only, no agy; scratch scripts deleted): 
 - **`not_run`** with reasons: full suite (worktrees never run it; CI is canonical); Hypothesis `explore`; any agy, gemini, schtasks, provider call and every probe (forbidden; doubles are not live evidence); `test_owned_process_tree.py` (unchanged module; one worker node crashed natively in an exploratory run that included it, so it is not claimed); `session_deny_extra` (deferred, see table).
 - **Git**: no write command was used; `git status` shows only the files named in the report.
 
-## AUTO PROGRESS 2026-11-25T12:56:02+07:00 (PreCompact, trigger=auto)
+### Fix round 2 (QA feedback on fix round 1: Gemini delta FIX ROUND 2, Sonnet delta probe-ready; PM decision 727)
+
+Root cause: the post-turn path wrote ACLs recursively over a tree it could only partly scan; a write that depends on a complete scan fails open whenever the scan has a blind spot. Fix (PM decision 727, reading confirmed; pending user review): no recursive ACL write after a dev turn. The post-turn step reads the worktree folder DACL before and after the turn (`worktree_acl.root_aces`), diffs the ACE multisets and, if the turn added any, runs `icacls <cwd> /save <uuid>.acl` (non-recursive; no `/reset`, no `/T`) into `<worktree>/<turn_check.acl_save_dir>`, warns and keeps the lease (`TreeUnverifiedError`, status `error incomplete`). The PM releases it until probe A4 measures the residue. Fail closed: an added ACE, or a failure to inspect, gives INCOMPLETE and a retained lease.
+Class sweep (every path that writes ACLs, deletes or moves files after a dev turn, what it reaches, its test):
+- `cli_worker.run_agy_turn` finally: no ACL write (read-only `root_aces` and `residue`, one `/save` of a file it owns); reaches the worktree folder DACL and `<acl_save_dir>`; tests in the table.
+- `agy_backend.clean_scratch`: `rmtree` of the scratch only after refusing links and hard-linked files (round 1; unchanged).
+- Lease release and `retained_lease_owner` in `worktree_acl`: unlink of the exact lease token file (unchanged).
+- Remaining recursive ACL writes, each behind the complete `registered()` walk: the pre-turn repair in `worktree_acl.check` (only when `AI` is missing) and the PM `recover-tree` (`cli_worker.py:1657`, `acl.check(..., after=True)`, shared with codex).
+- Residuals, named: the receipts and lease folders are not diffed; `os_version` has no update revision; `runs/` and `.cache` can give a false INCOMPLETE; the six tool-cache directories are not in `metadata_roots` (see N3); the two remaining recursive resets above.
+
+| Finding | Bug class | Where | Status | Test (`tests/test_agy_fix_round2.py`) |
+| --- | --- | --- | --- | --- |
+| Gemini N1 / A-F1 (P0): recursive reset reached the `.secrets` interior through a link | a write that depends on a complete scan | `cli_worker.run_agy_turn` post-turn; `worktree_acl.residue` | fixed as a class: no recursive write after a turn | `test_run_agy_turn_has_no_recursive_acl_call_and_the_fixture_fails_one`, `test_post_turn_inspection_reports_added_aces_and_saves_the_dacl_without_any_write` |
+| N1 also: `link_scan` skipped a `.secrets` folder silently | detector blind spot | `agy_turn_check.link_scan` | fixed (finding `unscanned secrets directory`) | `test_secrets_folder_created_in_the_worktree_by_a_turn_keeps_the_lease` |
+| Gemini N2 (P1): head caps raised in cleanup | unconfigured state used in cleanup | `cli_worker.run_agy_turn` (`configure_head` first; render fallback) | fixed | `test_review_guard_failure_after_the_caps_still_writes_a_result_and_updates_the_registry`, `test_unconfigured_head_falls_back_to_plain_text_instead_of_crashing` |
+| Gemini N3 (P2): executed package stores outside `metadata_roots` | unwatched surface | `agy_profiles.json` | partly fixed: `frontend/.pnpm-store` added; DISPUTED for the six tool-cache directories (concurrently rewritten data, not executed after an install); named residual | `test_committed_profile_compares_the_package_stores_and_keeps_save_dir_out_of_protected_names` |
+| Gemini N4 (P2): BypassSandbox skipped on an ERROR step | order of skips | `agy_turn_check.step_problems` | fixed (checked first; duplicate branch removed) | `test_bypass_sandbox_on_a_denied_error_step_is_protected` |
+| Gemini N5 (P2): link findings in the head ignored `head_items` | cap not applied | `cli_worker.run_agy_turn` | fixed | `test_link_findings_in_the_head_are_capped_by_head_items` |
+| N6: evidence taken from a turn that never ran | evidence without launch | `cli_worker.run_agy_turn` (`launched`) | fixed | `test_baseline_refusal_takes_no_second_snapshot_and_adds_no_noise` |
+| N6b: `denied_actions` entry without a dict `args` | shape not checked | `agy_turn_check.unmatched_denied_actions` | fixed | `test_denied_action_entries_need_a_dict_args_and_args_none_matches_nothing` |
+| Sonnet D1: junction at a metadata root with an identical listing | mutant gap | snapshot | test added | `test_junction_at_a_metadata_root_with_an_identical_listing_is_still_seen` |
+| Sonnet D3: `link_scan` root link | mutant gap | `link_scan` | test added | `test_link_scan_reports_a_worktree_root_that_is_itself_a_link` |
+| Hard links or unreadable folders before the remaining recursive writes | blind spot of `registered()` | `worktree_acl.registered` | fixed (`onerror` raises; hard-linked regular files refused) | `test_recursive_acl_writes_never_cross_a_hard_link_or_an_unreadable_folder` |
+
+### Fix round 2 result
+
+- **Checks** (all through `test_slot.py`, `-p no:cacheprovider`, foreground, `-n 2` unless stated):
+  - new `test_agy_fix_round2.py`: 43 passed (11.8 s; run before `ruff format`, which changed layout only).
+  - `test_agy_turn_check.py`, `test_agy_fix_round1.py`, `test_agy_premortem.py`: 164 passed (18.7 s).
+  - `test_cli_worker_agy.py`, `test_worktree_acl.py`: 63 passed (19.7 s).
+  - the other twelve `test_agy_*.py` files: 1591 passed, 7 skipped (336.8 s; skips: 8.3 names, native POSIX path forms).
+  - `test_recover_tree_native.py`, `test_owned_process_tree_v8.py`, `tests/unit/test_config_key_effect.py`, `test_evidence_hash_scopes.py`, `test_json_depth.py`: 344 passed (235.5 s).
+  - `test_owned_process_tree.py` with `-k "not timeout"`: 56 passed, 1 failed (8.7 s). The failure `test_completed_tree_barrier_precedes_reset_on_every_path[success]` (`INCOMPLETE: stream line 1 is not a recognised event`) and the hang of every `[timeout-*]` case of `test_all_turn_paths_keep_lease_identity_and_refuse_reset_until_tree_empty` (`[timeout-query]` ran past 10 min in one run and past a 200 s cap on the copy) reproduce on a copy holding the HEAD versions of the changed files, so they are pre-existing, not caused by this change, and not fixed here. `[timeout-*]`: `not_run` (hang).
+  - `not_run`: `digest_pins`, `changed_module_importers` and `config_profiles` as separate runs (the config tests above passed).
+- **Lint**: `ruff check` on the 7 changed Python files: `All checks passed!`. `ruff format --check`: `7 files already formatted` (after `ruff format` on the 4 that needed it, layout only in my lines). mypy on the four source files: `Success: no issues found in 4 source files`.
+- **No recursive reset after a turn**: `grep after=True` in `cli_worker.py` and `worktree_acl.py` shows only `cli_worker.py:1657: acl.check(root, cwd, policy, after=True)` (the PM `recover-tree`); `test_run_agy_turn_has_no_recursive_acl_call_and_the_fixture_fails_one` pins `run_agy_turn`.
+- **Mutants** (8, on scratch copies, focused files `test_agy_fix_round2/round1/turn_check` and `test_cli_worker_agy`, `-x`, 2 workers): all KILLED. M1 residue gate `if admitted and links_verified:` forced off; M2 `.secrets` finding dropped; M3 hard-link refusal in `registered()` dropped; M4 added ACEs never listed; M5 empty or multiply-linked `/save` file accepted; M6 render fallback removed; M7 BypassSandbox check dropped; M8 `acl_verified` forced true. First M3 was an identity mutant and was replaced.
+- **Configuration audit** (changed rows): `turn_check.acl_save_dir` (committed `.tmp/agy-acl-saves`; override tests `test_acl_save_directory_override_has_effect`, `test_acl_save_dir_profile_override_reaches_the_inspection`; refusal tests `test_acl_save_dir_refuses_missing_and_ambiguous_or_protected_values`, `test_acl_save_directory_refuses_ambiguous_values`); `turn_check.metadata_roots` plus `frontend/.pnpm-store` (committed-profile test). Literals: `ACE_ENTRY`, `DACL` and `CAPABILITY_SID` protocol-bound; no new deployment literal in source.
+- **Probe plan, added criterion (A4, ACE residue)**: after a turn that added ACEs to the worktree folder, can the PM run `git worktree remove` on that tree? Yes = no reset is needed and none is added. No = a reset may return, only through a user decision. A4 also records the added ACEs (the `/save` file) and their SID ranges. Not run (no probe allowed here).
+- **`not_run`**: every agy, gemini, schtasks call and every probe; full suite (CI is canonical); Hypothesis `explore`.
+- **Git**: no write command used.
+
+## AUTO PROGRESS 2026-11-25T14:04:27+07:00 (PreCompact, trigger=auto)
 Written by the worker's PreCompact hook (mechanical); the sections above stay authoritative.
 - git status (D:\Project_github\Enhance_Diffusion_model_pipeline\.tmp\worktrees\r3-agy-apply):
   - `## r3-agy-build`
+  - `M tasks/R3_AGY_BUILD_TASK.md`
   - `M tools/agent-workflow/agy_backend.py`
   - `M tools/agent-workflow/agy_profiles.json`
   - `M tools/agent-workflow/agy_turn_check.py`
   - `M tools/agent-workflow/cli_worker.py`
+  - `M tools/agent-workflow/tests/test_agy_fix_round1.py`
+  - `M tools/agent-workflow/tests/test_cli_worker_agy.py`
+  - `M tools/agent-workflow/worktree_acl.py`
   - `?? tasks/R3_C11_REREVIEW_SONNET.md`
   - `?? tasks/R3_C11_REVIEW_SONNET.md`
   - `?? tasks/R3_NEG_FOLD_OCR_REVIEW_SONNET.md`
   - `?? tests/unit/test_zz_probe_q5_tmp.py`
-- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-agy-apply/tools/agent-workflow/agy_profiles.json`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-agy-apply/.tmp/r3-agy-fix1/measure3.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-agy-apply/.tmp/r3-agy-fix1/measure2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-agy-apply/.tmp/r3-agy-fix1/p6.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-agy-apply/.tmp/r3-agy-fix1/p5.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-agy-apply/.tmp/r3-agy-fix1/p4.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-agy-apply/.tmp/r3-agy-fix1/p3.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-agy-apply/.tmp/r3-agy-fix1/p2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-agy-apply/.tmp/r3-agy-fix1/measure.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-agy-apply/tasks/R3_AGY_BUILD_TASK.md`
-- last assistant text: Now the committed profile (new keys, nested excludes, pins, deny of the slot-limit file).
+  - `?? tools/agent-workflow/tests/test_agy_fix_round2.py`
+- last changed files: `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-agy-apply/tools/agent-workflow/tests/test_agy_fix_round2.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-agy-apply/tools/agent-workflow/agy_turn_check.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-agy-apply/tools/agent-workflow/tests/test_agy_fix_round1.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-agy-apply/tools/agent-workflow/worktree_acl.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-agy-apply/tools/agent-workflow/tests/test_cli_worker_agy.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-agy-apply/tools/agent-workflow/agy_profiles.json`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-agy-apply/tools/agent-workflow/agy_backend.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-agy-apply/tools/agent-workflow/cli_worker.py`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-agy-apply/tasks/R3_AGY_BUILD_TASK.md`; `D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/r3-agy-apply/.tmp/r3-agy-fix1/lint.py`
+- last assistant text: Updating the stale docstring to match the new design, then writing the round-2 test file.

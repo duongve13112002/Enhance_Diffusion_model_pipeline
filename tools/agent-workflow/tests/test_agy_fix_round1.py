@@ -175,7 +175,9 @@ def test_link_scan_covers_scratch_unwatched_and_tmp_but_never_enters_secrets(tre
     seen = []
     real = os.scandir
     monkeypatch.setattr(tc.os, "scandir", lambda p: (seen.append(str(p)), real(p))[1])
-    assert tc.link_scan(tree.cwd, 10000) == []
+    # Never entered, but never reported clean: a credentials folder in a worktree keeps the tree unverified.
+    only = tc.link_scan(tree.cwd, 10000)
+    assert len(only) == 1 and only[0].startswith("unscanned secrets directory")
     assert not any(".secrets" in s for s in seen)
     for place in (tree.scratch / "t.txt", tree.cwd / ".tmp/other/t.txt", tree.cwd / "sub/t.txt"):
         write(place, "x")
@@ -184,7 +186,7 @@ def test_link_scan_covers_scratch_unwatched_and_tmp_but_never_enters_secrets(tre
         assert any("hard link" in f for f in tc.link_scan(tree.cwd, 10000)), place
         outside.unlink()
         place.unlink()
-    assert tc.link_scan(tree.cwd, 10000) == []
+    assert tc.link_scan(tree.cwd, 10000) == only
 
 
 def test_link_scan_limit_overflow_and_failure_are_findings_not_success(tree, monkeypatch):
