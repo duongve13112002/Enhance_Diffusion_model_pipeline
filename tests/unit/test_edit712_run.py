@@ -155,22 +155,144 @@ def test_live_run_refuses_a_bad_cap_or_the_project_root_as_output(
         asyncio.run(run.live_run(live_args(**updates), ROOT, project))
 
 
-def test_a_second_runner_in_the_same_directory_is_refused_by_the_lock(tmp_path: Path) -> None:
+def ledger_lock(project: Path) -> Path:
+    path = run.ledger_file(project, run.resolve_settings(ROOT, project).settings)
+    return path.with_name(f"{path.name}{run.LOCK_SUFFIX}")
+
+
+def no_runtime(*_args: Any, **_kw: Any) -> Any:
+    raise AssertionError("a refusal must come before the runtime is composed (no paid call)")
+
+
+@pytest.mark.parametrize("directory", ["runs/edit712-x", "runs/edit712-other"])
+def test_a_second_runner_is_refused_by_the_ledger_scoped_lock_in_any_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, directory: str
+) -> None:
+    monkeypatch.setattr(run, "compose_runtime", no_runtime)
     project = stage_project(tmp_path)
-    (project / "runs/edit712-x").mkdir(parents=True)
-    (project / "runs/edit712-x" / run.LOCK_FILE).write_text("1")
-    with pytest.raises(run.Edit712RunError):
-        asyncio.run(run.live_run(live_args(), ROOT, project))
-    assert (project / "runs/edit712-x" / run.LOCK_FILE).exists()
+    lock = ledger_lock(project)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    lock.write_text("1")
+    with pytest.raises(run.Edit712RunError, match="never overwritten"):
+        asyncio.run(run.live_run(live_args(output_directory=directory), ROOT, project))
+    assert lock.read_text() == "1"  # the other runner's lock is left alone
 
 
-def test_a_ledger_call_without_its_record_refuses_before_any_call(tmp_path: Path) -> None:
+def test_the_lock_is_released_after_a_refusal_and_after_a_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run, "compose_runtime", no_runtime)
     project = stage_project(tmp_path)
     resolved = run.resolve_settings(ROOT, project)
-    store = reserve_one(resolved, "audit-claude:x:1")
-    assert store is not None
+    reserve_one(resolved, "audit-claude:x:1")  # a foreign id: refused after the lock was taken
     with pytest.raises(run.Edit712RunError):
-        asyncio.run(run.live_run(live_args(), ROOT, project))
+        asyncio.run(run.live_run(live_args(max_calls=135), ROOT, project))
+    assert not ledger_lock(project).exists()
+
+
+def preflight_refusal(project: Path, monkeypatch: pytest.MonkeyPatch, match: str) -> None:
+    monkeypatch.setattr(run, "compose_runtime", no_runtime)
+    with pytest.raises(run.Edit712RunError, match=match):
+        asyncio.run(run.live_run(live_args(max_calls=135), ROOT, project))
+    assert not ledger_lock(project).exists()
+
+
+def test_a_ledger_call_of_a_row_without_its_record_refuses_before_any_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = stage_project(tmp_path)
+    reserve_one(run.resolve_settings(ROOT, project), run.owned_prefixes("E02", "claude")[0] + "1")
+    preflight_refusal(project, monkeypatch, "E02: ledger calls without")
+
+
+def test_a_foreign_ledger_call_refuses_before_any_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = stage_project(tmp_path)
+    reserve_one(run.resolve_settings(ROOT, project), "audit-claude:x:1")
+    preflight_refusal(project, monkeypatch, "no unit record names")
+
+
+def test_a_stray_unit_file_refuses_before_any_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = stage_project(tmp_path)
+    stray = project / "runs/edit712-x/units/extra.json"
+    stray.parent.mkdir(parents=True)
+    stray.write_text("{}")
+    preflight_refusal(project, monkeypatch, "not a row of the frozen set")
+
+
+def test_a_record_naming_a_call_the_ledger_does_not_hold_refuses_before_any_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = stage_project(tmp_path)
+    frozen = load_set(ROOT)
+    put(
+        project / "runs/edit712-x",
+        unit("E01", frozen_sha256=frozen.sha256, window=frozen.window),
+    )
+    preflight_refusal(project, monkeypatch, "not this row's ledger call")
+
+
+def resume_fixture(monkeypatch: pytest.MonkeyPatch, resolved: Any, seen: list[str]) -> None:
+    """LABELLED FAKES: no runtime and no provider; a row 'pays' two real ledger entries."""
+
+    async def fake_run_row(_runtime: Any, row: Any, **_kw: Any) -> dict[str, Any]:
+        seen.append(row.row_id)
+        planner, reader = run.owned_prefixes(row.row_id, "claude")
+        reserve_one(resolved, planner + "1")
+        reserve_one(resolved, reader + "abcd")
+        return {"row": row.row_id, "status": "measured", "requested": [], "unlabelled": []}
+
+    class FakeRuntime:
+        async def aclose(self) -> None:
+            return None
+
+    monkeypatch.setattr(run, "run_row", fake_run_row)
+    monkeypatch.setattr(run, "compose_runtime", lambda *_a, **_k: FakeRuntime())
+
+
+def test_two_live_invocations_resume_without_paying_a_recorded_row_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = stage_project(tmp_path)
+    resolved = run.resolve_settings(ROOT, project)
+    seen: list[str] = []
+    resume_fixture(monkeypatch, resolved, seen)
+    first = asyncio.run(run.live_run(live_args(max_calls=3), ROOT, project))
+    assert seen == ["E01"] and first["run_rows"] == ["E01"] and "unbound" not in first
+    assert first["ledger_calls_total"] == 2 and not ledger_lock(project).exists()
+    second = asyncio.run(run.live_run(live_args(rows=["E01", "E02"], max_calls=6), ROOT, project))
+    assert seen == ["E01", "E02"] and second["run_rows"] == ["E02"]  # E01 is not paid again
+    assert second["stopped"] is None and "unbound" not in second and second["rows"] == 2
+    unit_dir = project / "runs/edit712-x/units"
+    names = sorted(p.name for p in unit_dir.iterdir())
+    assert names == ["E01.json", "E02.json"]
+    record = json.loads((unit_dir / "E02.json").read_text())
+    assert len(record["call_ids"]) == 2 and second["ledger_calls_total"] == 4
+
+
+def test_call_ids_attributed_to_a_row_are_only_its_own(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _seen, settings = loop_fixture(monkeypatch, tmp_path, {}, set())
+    own = run.owned_prefixes("E01", "claude")[0] + "1"
+    # the first read is the row's ``held``; the second, after the row, also shows a foreign call
+    answers = iter([frozenset(), frozenset({own, "audit-claude:other:9"})])
+    monkeypatch.setattr(run, "ledger_ids", lambda *_: next(answers, frozenset({own})))
+    done, _stopped = asyncio.run(
+        run.run_rows(
+            None,
+            frozen_two().rows[:1],
+            frozen_two(),
+            settings=settings,
+            project_root=tmp_path,
+            directory=tmp_path / "out",
+            limits=run.RunLimits(135, 1e9, 5),
+        )
+    )
+    assert done["E01"]["call_ids"] == [own]
 
 
 def reserve_one(resolved: Any, call_id: str) -> Any:
@@ -314,6 +436,41 @@ def test_an_unexpected_stage_result_is_a_failed_row_that_keeps_its_evidence(resu
     assert got["keywords"] == [item.model_dump() for item in result.evidence.keywords]
 
 
+def test_a_mapping_error_after_the_paid_calls_is_a_failed_row_with_its_evidence() -> None:
+    result = stage_result(
+        [keyword("retrieval_unavailable", requirement_id="missing")],
+        failure=run.RETRIEVAL_REFUSED,
+    )
+    got = run.interpret_stage(result, FAKE_LEDGER, [entity("hat", 8, 11)])
+    assert got["status"] == "failed" and got["failure"].startswith("stage_error:KeyError")
+    assert got["requested"] == [] and got["keywords"] == [result.evidence.keywords[0].model_dump()]
+    assert got["negation_judgement"]["calls"] == 1
+
+
+@pytest.mark.parametrize("mode", ["vlm", "none"])
+def test_a_non_second_reader_judgement_fails_closed_even_when_nothing_was_asked(mode: str) -> None:
+    got = run.interpret_stage(
+        stage_result([], failure=None, mode=mode), FAKE_LEDGER, [entity("hat", 8, 11)]
+    )
+    assert got["status"] == "failed"
+    assert got["failure"] == f"stage_error:unexpected_judgement_mode:{mode}"
+
+
+def test_an_error_inside_the_interpretation_still_writes_a_failed_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_args: Any) -> Any:
+        raise RuntimeError("unexpected shape")
+
+    monkeypatch.setattr(run, "interpret_stage", boom)
+    record, resolved, project, _client = run_stage_row(tmp_path, {"hat": "affirmed"})
+    assert record["status"] == "failed" and record["requested"] == []
+    assert record["failure"] == "stage_error:RuntimeError:unexpected shape"
+    assert record["replies"]  # the paid reader reply is kept
+    path = run.ledger_file(project, resolved.settings)
+    assert run.ledger_spent(path, resolved.settings) == 1
+
+
 def test_placeholder_png_is_a_valid_deterministic_png() -> None:
     data = run.placeholder_png()
     assert data == run.placeholder_png() and data.startswith(b"\x89PNG\r\n\x1a\n")
@@ -374,6 +531,80 @@ def test_an_invalid_or_foreign_unit_record_is_refused(tmp_path: Path, bad: bytes
     run.write_once(run.unit_path(tmp_path, "E01"), bad)
     with pytest.raises(run.Edit712RunError):
         run.classify_unit(tmp_path, "E01", frozenset(), "claude", frozen_sha256="s", window="w")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"status": 1},
+        {"call_ids": None},
+        {"call_ids": ""},
+        {"call_ids": [1]},
+        {"requested": "cat"},
+        {"requested": [None]},
+        {"unlabelled": None},
+        {"unlabelled": "x"},
+    ],
+)
+def test_a_unit_record_with_a_wrongly_typed_field_is_refused(
+    tmp_path: Path, bad: dict[str, Any]
+) -> None:
+    put(tmp_path, unit("E01", **bad))
+    with pytest.raises(run.Edit712RunError, match="wrong type"):
+        run.read_unit(tmp_path, "E01", "s", "w")
+
+
+def test_a_unit_record_without_the_unlabelled_field_is_refused(tmp_path: Path) -> None:
+    record = unit("E01")
+    del record["unlabelled"]
+    put(tmp_path, record)
+    with pytest.raises(run.Edit712RunError, match="not this row"):
+        run.read_unit(tmp_path, "E01", "s", "w")
+
+
+def test_a_measured_row_must_own_a_ledger_call() -> None:
+    # E01 claims a measurement but owns no call; E02 owns every call the ledger holds, so the
+    # set equality and the ownership test alone would pass.
+    units = {"E01": unit("E01", call_ids=[]), "E02": unit("E02")}
+    held = frozenset(units["E02"]["call_ids"])
+    with pytest.raises(run.Edit712RunError, match="E01: a measured row owns no ledger call"):
+        run.verify_units_against_ledger(units, held, "claude")
+
+
+def test_a_failed_row_may_own_no_ledger_call() -> None:
+    units = {"E01": unit("E01", status="failed", call_ids=[])}
+    run.verify_units_against_ledger(units, frozenset(), "claude")
+
+
+def test_main_exits_three_on_a_malformed_unit_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = stage_project(tmp_path)
+    frozen = load_set(ROOT)
+    bad = unit("E01", frozen_sha256=frozen.sha256, window=frozen.window, call_ids=None)
+    put(project / "runs/edit712-x", bad)
+    monkeypatch.setattr(run, "compose_runtime", no_runtime)
+    argv = [
+        "run",
+        "--root",
+        str(ROOT),
+        "--live",
+        "--project-root",
+        str(project),
+        "--max-calls",
+        "3",
+        "--deadline-seconds",
+        "60",
+        "--max-consecutive-failures",
+        "1",
+        "--output-directory",
+        "runs/edit712-x",
+        "--rows",
+        "E01",
+    ]
+    assert run.main(argv) == 3
+    err = capsys.readouterr().err
+    assert "Traceback" not in err and "wrong type" in err
 
 
 def frozen_two() -> Any:

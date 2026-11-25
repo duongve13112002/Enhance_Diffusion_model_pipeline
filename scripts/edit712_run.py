@@ -72,8 +72,16 @@ PINNED_COMPOSITION: Final = (BASE_PROFILE, EDIT_FLOW, EDIT_OVERLAY)
 # Safety-bound: the runtime profile file this run writes under configs/ (the loader approves only
 # that directory) and deletes again; a left-over file is refused, never overwritten.
 RUNTIME_PROFILE: Final = "configs/edit712-run.local.yaml"
-LOCK_FILE: Final = "run.lock"
-UNIT_FIELDS: Final = ("row", "frozen_sha256", "window", "call_ids", "status", "requested")
+LOCK_SUFFIX: Final = ".lock"
+UNIT_FIELDS: Final = (
+    "row",
+    "frozen_sha256",
+    "window",
+    "call_ids",
+    "status",
+    "requested",
+    "unlabelled",
+)
 # Protocol-bound: the stage evidence reasons this runner understands (see
 # ``requested_from_evidence``).
 REQUESTED_REASON: Final = "retrieval_unavailable"
@@ -413,7 +421,18 @@ def read_unit(directory: Path, row_id: str, frozen_sha256: str, window: str) -> 
         or unit["window"] != window
     ):
         raise Edit712RunError(f"{path}: the unit record is not this row, set or window")
+    if (
+        not isinstance(unit["status"], str)
+        or not _strings(unit["call_ids"])
+        or not _strings(unit["requested"])
+        or not isinstance(unit["unlabelled"], list)
+    ):
+        raise Edit712RunError(f"{path}: the unit record has a field of the wrong type")
     return unit
+
+
+def _strings(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
 
 def classify_unit(
@@ -635,7 +654,17 @@ async def run_row(
         record["seconds"] = round(time.perf_counter() - started, 3)
         return record
     # The paid evidence is kept first; the checks below only decide the row's status.
-    record.update(interpret_stage(result, ledger, row.entities))
+    try:
+        record.update(interpret_stage(result, ledger, row.entities))
+    except Exception as error:
+        record["status"] = "failed"
+        record["failure"] = f"stage_error:{type(error).__name__}:{error}"
+        record["requested"] = []
+        record["unlabelled"] = []
+        record["replies"] = [
+            {"stage": item.stage, "sha256": item.sha256, "content": item.content}
+            for item in getattr(result, "replies", ())
+        ]
     record["seconds"] = round(time.perf_counter() - started, 3)
     return record
 
@@ -669,25 +698,27 @@ def interpret_stage(result: Any, ledger: Any, entities: Sequence[Any]) -> dict[s
     fields["not_requested"] = [item.keyword_id for item in other]
     if judgement is not None and judgement.failure is not None:
         fields["failure"] = f"reader_failure:{judgement.failure}"
-    elif asked and (
-        evidence.retrieval_failure != RETRIEVAL_REFUSED
-        or judgement is None
-        or judgement.mode != "second_reader"
-    ):
+    elif judgement is not None and judgement.mode != "second_reader":
+        fields["failure"] = f"stage_error:unexpected_judgement_mode:{judgement.mode}"
+    elif asked and (evidence.retrieval_failure != RETRIEVAL_REFUSED or judgement is None):
         fields["failure"] = "stage_error:requested_without_reader_and_refused_retrieval"
     elif not asked and evidence.retrieval_failure is not None:
         fields["failure"] = f"stage_failure:{evidence.retrieval_failure}"
     else:
-        by_id = {item.id: item for item in ledger.requirements}
-        spans = [
-            (
-                by_id[item.requirement_id].source.start,
-                by_id[item.requirement_id].source.end,
-                by_id[item.requirement_id].source.excerpt,
-            )
-            for item in asked
-        ]
-        labelled, unlabelled = map_requested(spans, entities)
+        try:
+            by_id = {item.id: item for item in ledger.requirements}
+            spans = [
+                (
+                    by_id[item.requirement_id].source.start,
+                    by_id[item.requirement_id].source.end,
+                    by_id[item.requirement_id].source.excerpt,
+                )
+                for item in asked
+            ]
+            labelled, unlabelled = map_requested(spans, entities)
+        except (KeyError, AttributeError, TypeError) as error:
+            fields["failure"] = f"stage_error:{type(error).__name__}:{error}"
+            return fields
         fields.update(status="measured", requested=labelled, unlabelled=unlabelled)
     return fields
 
@@ -753,7 +784,10 @@ async def run_rows(
         )
         after = ledger_ids(path, settings)
         record["ledger_calls_total"] = ledger_spent(path, settings)
-        record["call_ids"] = sorted(after - held)
+        # Only this row's own prefixes: another process's call is never attributed to it (the
+        # ledger-scoped run lock also keeps a second runner out).
+        prefixes = owned_prefixes(row.row_id, provider)
+        record["call_ids"] = sorted(item for item in after - held if item.startswith(prefixes))
         record["frozen_sha256"] = frozen.sha256
         record["window"] = frozen.window
         write_once(
@@ -791,6 +825,8 @@ def verify_units_against_ledger(
     named: set[str] = set()
     for row_id, unit in units.items():
         prefixes = owned_prefixes(row_id, reader_provider)
+        if unit["status"] == "measured" and not unit["call_ids"]:
+            raise Edit712RunError(f"{row_id}: a measured row owns no ledger call")
         for call_id in unit["call_ids"]:
             if call_id not in held or not call_id.startswith(prefixes):
                 raise Edit712RunError(f"{row_id}: call id {call_id} is not this row's ledger call")
@@ -918,30 +954,36 @@ async def live_run(args: argparse.Namespace, code_root: Path, project_root: Path
     settings = resolved.settings
     path = ledger_file(project_root, settings)
     provider = settings.requirement_planner.language_fields.reviewed_second_reader.provider_id
-    # Every row, not only the selected ones, must be either recorded here or untouched in the
-    # ledger; a call without a record here ends the run before any call.
-    held = ledger_ids(path, settings)
-    for row in frozen.rows:
-        state = classify_unit(
-            directory,
-            row.row_id,
-            held,
-            provider,
-            frozen_sha256=frozen.sha256,
-            window=frozen.window,
-        )
-        if state == UNIT_LOST:
-            raise Edit712RunError(
-                f"{row.row_id}: ledger calls without {unit_path(directory, row.row_id)}; "
-                "use the output directory of the earlier run"
-            )
-    spent = ledger_spent(path, settings)
-    if spent + frozen.calls_per_row > min(args.max_calls, frozen.call_cap):
-        raise Edit712RunError(f"--max-calls {args.max_calls} leaves no room ({spent} spent)")
-    directory.mkdir(parents=True, exist_ok=True)
-    lock = directory / LOCK_FILE
+    # The lock sits beside the shared window ledger (not the output directory), so two runners
+    # with different output directories exclude each other; it is taken before the ledger is read.
+    lock = path.with_name(f"{path.name}{LOCK_SUFFIX}")
     write_once(lock, str(os.getpid()).encode())
     try:
+        # Every row, not only the selected ones, must be either recorded here or untouched in the
+        # ledger; a call without a record here ends the run before any call.
+        held = ledger_ids(path, settings)
+        for row in frozen.rows:
+            state = classify_unit(
+                directory,
+                row.row_id,
+                held,
+                provider,
+                frozen_sha256=frozen.sha256,
+                window=frozen.window,
+            )
+            if state == UNIT_LOST:
+                raise Edit712RunError(
+                    f"{row.row_id}: ledger calls without {unit_path(directory, row.row_id)}; "
+                    "use the output directory of the earlier run"
+                )
+        # Existing records must bind to the ledger now: foreign ids, stray files and mismatched
+        # call ids end the run before any call.
+        existing = read_units(directory, frozen) if (directory / "units").is_dir() else {}
+        verify_units_against_ledger(existing, held, provider)
+        spent = ledger_spent(path, settings)
+        if spent + frozen.calls_per_row > min(args.max_calls, frozen.call_cap):
+            raise Edit712RunError(f"--max-calls {args.max_calls} leaves no room ({spent} spent)")
+        directory.mkdir(parents=True, exist_ok=True)
         runtime = compose_runtime(project_root, resolved)
         try:
             done, stopped = await run_rows(
