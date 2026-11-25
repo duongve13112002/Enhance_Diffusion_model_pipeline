@@ -173,6 +173,7 @@ def _run(
     fields: Any = None,
     dependants: bool = False,
     merged: Any = None,
+    stated_items: int = 64,
 ) -> tuple[GenerationKeywordSet, dict[str, Any] | None]:
     """The real ``_judge_and_repair`` on a runtime double that holds only what it reads."""
 
@@ -180,7 +181,9 @@ def _run(
     if dependants:
         requirements.append(SimpleNamespace(id="req_red", depends_on=("req_c11",)))
     runtime = SimpleNamespace(
-        _planner_settings=SimpleNamespace(language_fields=fields or _fields(), max_stated_items=64),
+        _planner_settings=SimpleNamespace(
+            language_fields=fields or _fields(), max_stated_items=stated_items
+        ),
         _settings=SimpleNamespace(
             retrieval=SimpleNamespace(max_keyword_characters=64, max_keywords=4)
         ),
@@ -229,6 +232,40 @@ def test_c11_replay_admits_ao_dai_and_negates_non_la() -> None:
     assert [(row["start"], row["end"]) for row in negative] == [(C11.index("nón lá"), 38)]
     assert ("req_c11", "negated") in {(e.ledger_requirement_id, e.reason) for e in result.excluded}
     assert splitter.calls == 1 and reader.calls == 2
+
+
+C11_THREE = "Cô gái mặc áo dài đỏ lớn cũ, không đội nón lá"
+C11_THREE_ITEMS = [
+    ("Cô gái", "entity", "affirmative", -1),
+    ("mặc", "other", "affirmative", -1),
+    ("áo dài", "entity", "affirmative", -1),
+    ("đỏ", "attribute", "affirmative", 2),
+    ("lớn", "attribute", "affirmative", 2),
+    ("cũ", "attribute", "affirmative", 2),
+    ("không đội", "other", "negative", -1),
+    ("nón lá", "entity", "negative", -1),
+]
+
+
+def test_generation_split_stated_item_bound_comes_from_the_profile() -> None:
+    """The generation runtime bounds a split query's stated attributes by the profile count.
+
+    ``áo dài`` states three attributes: a count of two leaves it out of the requested keywords,
+    the exact count of three requests it. A hard-wired bound admits the narrow case.
+    """
+
+    def queries(stated_items: int) -> set[str]:
+        reader = _Reader({"G1": "negated"}, {"G1s1": "affirmed", "G1s2": "affirmed"})
+        result, _ = _run(
+            _Splitter(_reply(C11_THREE, C11_THREE_ITEMS)),
+            reader,
+            prompt=C11_THREE,
+            stated_items=stated_items,
+        )
+        return {item.query for item in result.requested}
+
+    assert "áo dài đỏ lớn cũ" not in queries(2)
+    assert "áo dài đỏ lớn cũ" in queries(3)
 
 
 def test_split_template_digest_is_pinned() -> None:
@@ -515,6 +552,8 @@ def _edit(
     budget: int = 1,
     extra_left: int | None = None,
     split_items: int = 64,
+    stated_items: int = 64,
+    prompt: str = EDIT,
 ):
     monkeypatch.setattr(stage_module, "polarity_decisions", lambda *a: {"req1": "ok"})
     monkeypatch.setattr(stage_module, "checked_item_ok", lambda decision: decision == "ok")
@@ -523,7 +562,7 @@ def _edit(
         mode="required", **vars(_fields(budget=budget, split_items=split_items))
     )
     stage = SimpleNamespace(
-        _planner_settings=SimpleNamespace(language_fields=fields, max_stated_items=64),
+        _planner_settings=SimpleNamespace(language_fields=fields, max_stated_items=stated_items),
         _span_splitter=splitter,
         _settings=SimpleNamespace(max_keywords=4),
     )
@@ -531,7 +570,7 @@ def _edit(
         id="req1",
         kind=RequirementKind.ENTITY,
         depends_on=(),
-        source=SimpleNamespace(start=0, end=len(EDIT)),
+        source=SimpleNamespace(start=0, end=len(prompt)),
     )
     asked: list[Any] = []
     runs: list[Any] = []
@@ -549,7 +588,7 @@ def _edit(
         stage,  # type: ignore[arg-type]
         # ``sha256``: the ledger digest the call records name (test-only value).
         ledger=SimpleNamespace(requirements=[parent], sha256="0" * 64),  # type: ignore[arg-type]
-        original=SimpleNamespace(raw_content=EDIT),  # type: ignore[arg-type]
+        original=SimpleNamespace(raw_content=prompt),  # type: ignore[arg-type]
         extraction=KeywordExtraction(
             candidates=(),
             excluded=(AutoExcludedRequirement(requirement_id="req1", reason="negated"),),
@@ -664,6 +703,46 @@ def test_edit_path_split_item_bound_comes_from_the_profile(monkeypatch) -> None:
         split_items=len(EDIT_ITEMS),
     )
     assert [c.query for c in exact.extraction.requested] == ["áo dài đỏ"]
+    assert exact.evidence is not None and exact.evidence.outcomes[0].code is None
+
+
+EDIT_THREE = "Thêm áo dài đỏ lớn cũ, không thêm nón lá"
+EDIT_THREE_ITEMS = [
+    ("Thêm", "other", "affirmative", -1),
+    ("áo dài", "entity", "affirmative", -1),
+    ("đỏ", "attribute", "affirmative", 1),
+    ("lớn", "attribute", "affirmative", 1),
+    ("cũ", "attribute", "affirmative", 1),
+    ("không thêm", "other", "negative", -1),
+    ("nón lá", "entity", "negative", -1),
+]
+
+
+def test_edit_path_stated_item_bound_comes_from_the_profile(monkeypatch) -> None:
+    """The edit stage bounds a query's stated attributes by ``max_stated_items``, not a constant.
+
+    The entity states three attributes: a profile count of two records the sub-span unsupported
+    (no keyword), the exact count of three admits it. A hard-wired bound admits the narrow case.
+    """
+
+    def run(stated_items: int):
+        return _edit(
+            monkeypatch,
+            _SyncSplitter(_reply(EDIT_THREE, EDIT_THREE_ITEMS)),
+            {"req1.split1": "affirmed"},
+            stated_items=stated_items,
+            prompt=EDIT_THREE,
+        )[0]
+
+    narrow = run(2)
+    assert narrow.extraction.requested == ()
+    assert dict(narrow.extraction.admission)[ADMISSION_MIXED_SPAN_UNREPAIRED] == 1
+    assert narrow.evidence is not None and narrow.evidence.outcomes[0].code is not None
+
+    exact = run(3)
+    [keyword] = exact.extraction.requested
+    assert keyword.query == "áo dài đỏ lớn cũ"
+    assert len(keyword.stated_attributes) == 3
     assert exact.evidence is not None and exact.evidence.outcomes[0].code is None
 
 
@@ -824,6 +903,73 @@ def test_edit_stage_dispute_lands_its_repair_evidence_in_the_job_record(
     still_excluded = {**dumped, "excluded": [{"requirement_id": cat.id, "reason": "negated"}]}
     with pytest.raises(ValidationError, match="repaired requirement becomes a keyword"):
         AutoReferenceEvidence.model_validate(still_excluded)
+
+
+@pytest.mark.parametrize(("stated_items", "repaired"), [(2, False), (3, True)])
+def test_edit_stage_self_check_replays_under_the_profile_stated_bound(
+    project_tmp: Any, monkeypatch: pytest.MonkeyPatch, stated_items: int, repaired: bool
+) -> None:
+    """The real stage's F1 self-check replays its evidence under the profile's stated count.
+
+    The disputed entity states three attributes. With a count of two the writer records the
+    sub-span unsupported and the self-check must reproduce that outcome; a self-check bound to
+    another count replays a supported query and refuses the stage's own evidence.
+    """
+
+    from image_correction.contracts import CorrectionPolicy
+    from tests.unit.auto_reference_doubles import NOW
+    from tests.unit.test_auto_reference_client import _client as knowledge_client
+    from tests.unit.test_auto_reference_stage import (
+        PLANNER,
+        Harness,
+        _references,
+        _request,
+        _source,
+    )
+    from tests.unit.test_auto_reference_stage import _run as stage_run
+
+    prompt = "entity:hat, entity:red big old cat"
+    double = NegationDouble(
+        answer=lambda item: "negated" if len(double.calls) == 1 and "cat" in item else "affirmed"
+    )
+    original, ledger = _tags(prompt)
+    harness = Harness(project_tmp, ledger)
+    fields = LanguageFieldsSettings.model_validate(
+        required_language_fields(repair_max_calls=1, reader_max_calls=2)
+    )
+    splitter = _SyncSplitter(
+        _reply(
+            prompt,
+            [
+                ("red", "attribute", "affirmative", 3),
+                ("big", "attribute", "affirmative", 3),
+                ("old", "attribute", "affirmative", 3),
+                ("cat", "entity", "affirmative", -1),
+            ],
+        )
+    )
+    harness.stage = AutoReferenceStage(
+        settings=_references(negation_judgement=VLM),
+        planner_settings=PLANNER.model_copy(
+            update={"language_fields": fields, "max_stated_items": stated_items}
+        ),
+        client_factory=lambda: knowledge_client(harness.service),
+        judge=harness.judge,
+        negation_judge=double,
+        project_root=project_tmp,
+        max_source_bytes=1_000_000,
+        clock=lambda: NOW,
+        span_splitter=splitter,  # type: ignore[arg-type]
+    )
+    cat = next(item for item in ledger.requirements if item.text == "red big old cat")
+    monkeypatch.setattr(stage_module, "polarity_decisions", lambda *a: {cat.id: "ok"})
+    monkeypatch.setattr(stage_module, "checked_item_ok", lambda decision: decision == "ok")
+    monkeypatch.setattr(stage_module, "_ledger_identity", lambda value: IDENTITY)
+    request = _request(original_prompt=prompt, policy=CorrectionPolicy(max_extra_vlm_calls=3))
+    repair = stage_run(harness, ledger, original, _source(project_tmp), request=request).evidence
+    assert repair.mixed_span_repair is not None
+    [outcome] = repair.mixed_span_repair.outcomes
+    assert (outcome.code is None) is repaired
 
 
 # --- configuration: override and refusal tests for every new key -------------------------

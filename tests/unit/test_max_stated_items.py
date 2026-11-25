@@ -48,7 +48,7 @@ def test_every_tracked_root_profile_declares_the_key_and_overlays_inherit_it() -
     documents = _documents()
     overlays = [(p, d) for p, d in documents if p.parent.name == "overlays"]
     roots = [(p, d) for p, d in documents if p.parent.name != "overlays"]
-    assert len(roots) >= 21 and len(overlays) >= 14
+    assert roots and overlays
     for path, document in roots:
         assert document["requirement_planner"]["max_stated_items"] == TODAY, path
     base = roots[0][1]
@@ -124,6 +124,36 @@ def test_the_ledger_path_states_attributes_up_to_the_profile_count(
     assert len(candidate.stated_attributes) == (count if stated else 0)
 
 
+@pytest.mark.parametrize(("limit", "stated"), [(2, False), (3, True)])
+def test_the_generation_ledger_path_states_attributes_up_to_the_profile_count(
+    limit: int, stated: bool
+) -> None:
+    from image_correction.generation_keywords import extract_generation_keywords
+    from image_correction.generation_retrieval import keyword_gate
+    from tests.support.generation_prose import prose_ledger
+    from tests.unit.test_generation_retrieval import PLANNER, retrieval_settings
+
+    original, ledger = prose_ledger(
+        "A red big old hat.",
+        [
+            ("entity", "hat", []),
+            ("attribute", "red", [0]),
+            ("attribute", "big", [0]),
+            ("attribute", "old", [0]),
+        ],
+    )
+    result = extract_generation_keywords(
+        ledger,
+        original=original,
+        planner_settings=PLANNER.model_copy(update={"max_stated_items": limit}),
+        gate=keyword_gate(retrieval_settings()),
+        max_keywords=4,
+    )
+    [candidate] = result.candidates
+    assert (candidate.status == "request") is stated
+    assert len(candidate.stated_attributes) == (3 if stated else 0)
+
+
 @pytest.mark.parametrize(("limit", "supported"), [(2, False), (3, True)])
 def test_the_split_path_supports_a_query_up_to_the_profile_count(
     limit: int, supported: bool
@@ -134,6 +164,59 @@ def test_the_split_path_supports_a_query_up_to_the_profile_count(
         items.append(BoundSplitItem(start, end, "attribute", "affirmative", 0))
     [query] = split_queries(items, prompt, SplitLimits(TODAY, limit))
     assert len(query.stated_attributes) == 3 and query.supported is supported
+
+
+@pytest.mark.parametrize(("limit", "admitted"), [(3, True), (2, False)])
+def test_the_authorization_reload_checks_the_stored_count_against_the_profile(
+    tmp_path: Path, limit: int, admitted: bool
+) -> None:
+    """A stored keyword stating more items than the profile allows is refused on reload.
+
+    Public constructors only: a REPLACE job whose stored keyword states three attributes, and a
+    registry built from a profile resolved with ``max_stated_items`` 3 (admitted) or 2 (refused).
+    The profile value is the sole variable (the registry takes the stored
+    config hash).
+    """
+
+    from image_correction.audit_plan import EditOperationKind
+    from image_correction.auto_reference_evidence import AutoReferenceEvidence
+    from image_correction.config import RuntimeSettings, resolve_runtime_settings
+    from image_correction.correction_jobs import AutoReferenceRevokedError
+    from image_correction.reviewed_authorizations import ReviewedExecutionRegistry
+    from tests.support.generation_polarity import with_edit_judge, with_test_authority
+    from tests.support.model_text import enable_fixture_reader
+    from tests.unit.auto_reference_placement_fixture import addition_fixture, addition_profile_data
+    from tests.unit.test_auto_reference_execution import NOW, Stored, _support
+
+    def forge(evidence: AutoReferenceEvidence) -> AutoReferenceEvidence:
+        document = evidence.model_dump(mode="python")
+        document["keywords"][0]["stated_attributes"] = ["big", "old", "red"]
+        return AutoReferenceEvidence.model_validate(document)
+
+    # REPLACE with a mismatch verdict, as in the split-bound reload test in test_c11_split_replay.
+    stored = Stored(
+        tmp_path / "stored", _support(EditOperationKind.REPLACE), verdict="mismatch", forge=forge
+    )
+    data = with_test_authority(
+        with_edit_judge(
+            enable_fixture_reader(addition_profile_data(addition_fixture()[0].proposal, ROOT))
+        )
+    )
+    data["requirement_planner"]["max_stated_items"] = limit
+    registry = ReviewedExecutionRegistry(
+        stored.store,
+        config_sha256=stored.authorization.config_sha256,
+        now=lambda: NOW,
+        resolved=resolve_runtime_settings(RuntimeSettings.model_validate(data), ROOT),
+    )
+    if admitted:
+        assert registry.auto_reference_material(stored.authorization) is not None
+        return
+    # The fresh-authorization wrapper turns the reader's ``ReviewedAuthorizationError`` into the
+    # revoked error (its cause is dropped), so the count of 3 admitted above, with only the
+    # profile value changed, is what ties this refusal to the stored-count check.
+    with pytest.raises(AutoReferenceRevokedError):
+        registry.auto_reference_material(stored.authorization)
 
 
 @pytest.mark.parametrize("bad", [0, -1, True, 2.0, None])

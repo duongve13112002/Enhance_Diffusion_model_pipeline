@@ -794,6 +794,9 @@
         "image_correction/merged_vlm_contract.py": [
           "_MAX_NAME_CHARACTERS=200"
         ],
+        "image_correction/mixed_span_repair.py": [
+          "KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS=4096"
+        ],
         "image_correction/model_memory_pass.py": [
           "_MAX_REPLY_CHARACTERS=4096"
         ],
@@ -1329,9 +1332,6 @@
       "class": "safety-bound",
       "reason": "payload-count-backstop",
       "sites": {
-        "image_correction/auto_reference_keywords.py": [
-          "MAX_STATED_ITEMS=64"
-        ],
         "image_correction/cold_start_probe.py": [
           "MAX_GENERATED_PIXELS=16777216",
           "MAX_GENERATED_SIDE=8192",
