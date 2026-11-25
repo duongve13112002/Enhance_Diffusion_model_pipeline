@@ -35,6 +35,11 @@
 policy:
   allow_cloud: true
 requirement_planner:
+  # Class A (fix round 3): a refused planner reply is kept (once per digest, under runs/, bounded
+  # by the claude path's max_response_bytes); the 712 full run kept none.
+  schema_failure_capture:
+    enabled: true
+    directory: ./runs/edit712-refusals
   chain:
     - member: claude
   language_fields:

@@ -1,6 +1,6 @@
 # Requirement planner payload v3, wire v13 (R-261)
 
-Current requests use `requirement-planner-wire-v13` and `REQUIREMENT_LEDGER_V27` in
+Current requests use `requirement-planner-wire-v13` and `REQUIREMENT_LEDGER_V28` in
 both language-field modes. The configured model reads the prompt; application code
 does not infer meaning from words, numerals, scripts, quote length or containment.
 

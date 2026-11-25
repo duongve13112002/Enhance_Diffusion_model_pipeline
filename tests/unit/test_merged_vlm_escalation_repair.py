@@ -118,10 +118,15 @@ def test_the_repair_template_has_its_own_id_and_digest_and_the_base_template_doe
     def digest(items: list[str]) -> str:
         return hashlib.sha256("\0".join(items).encode()).hexdigest()
 
-    current = "1787fdf4677c558509871d07c45240eda371f595ca9e7c440dbabbd259b65909"
+    current = "d8603afb5b925120075d9ba75c28cc200a8fbaac9fee91d11f1e3c3791980a6d"
     assert contract.MERGED_VLM_TEMPLATE_SHA256 == digest(parts) == current
     assert contract.MERGED_VLM_TEMPLATE_SHA256 != BASE_TEMPLATE_SHA256
-    assert digest(["merged_vlm_v09", *parts[1:6]]) == BASE_TEMPLATE_SHA256
+    # Fix round 3 (REQUIREMENT_LEDGER_V28) changed the planner system text (part 4), so today's
+    # parts can no longer reproduce the frozen v09 digest; the undo is pinned at its measured
+    # V28 value instead (old frozen value: BASE_TEMPLATE_SHA256), and still differs from it.
+    undone = digest(["merged_vlm_v09", *parts[1:6]])
+    assert undone == "86acca004f1934d5e5ae48c819a24c73331ce0bd5f255b895bfeac5253c4e44b"
+    assert undone != BASE_TEMPLATE_SHA256
     assert digest(["merged_vlm_v09", *parts[1:]]) != BASE_TEMPLATE_SHA256
     assert digest(parts[:6]) != BASE_TEMPLATE_SHA256
     assert contract.MERGED_VLM_TEMPLATE_ID == "merged_vlm_v11"

@@ -23,6 +23,7 @@ from image_correction.planner_schema_diagnostics import (
 )
 from image_correction.requirement_ledger import (
     _BINDING_MESSAGES,
+    _COVERAGE_ERRORS,
     PlannerAttemptEvidence,
     PlannerClarification,
     PlannerNonVisualItem,
@@ -326,10 +327,14 @@ def _raised_types(function: Any) -> tuple[set[str], list[str]]:
         name = callee.id if isinstance(callee, ast.Name) else getattr(callee, "attr", "")
         if name == "PydanticCustomError":
             first = node.exc.args[0]
-            if isinstance(first, ast.Name) and first.id == "code":
+            if isinstance(first, ast.Name) and first.id == "error_type":
                 # The binding validator raises the first entry of ``planner_binding_failures``
-                # through the fixed-message table; the table is its complete set of types.
+                # as ``planner_binding_error(code)``: a depends_on code is its own wire type, a
+                # covered_by code maps to one; the fixed-message table is the complete set of types.
                 custom |= set(_BINDING_MESSAGES)
+                assert {kind for kind, _message in _COVERAGE_ERRORS.values()} <= set(
+                    _BINDING_MESSAGES
+                )
                 continue
             assert isinstance(first, ast.Constant) and isinstance(first.value, str)
             custom.add(first.value)

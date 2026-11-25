@@ -48,6 +48,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import struct
 import sys
 import time
@@ -73,6 +74,9 @@ PINNED_COMPOSITION: Final = (BASE_PROFILE, EDIT_FLOW, EDIT_OVERLAY)
 # that directory) and deletes again; a left-over file is refused, never overwritten.
 RUNTIME_PROFILE: Final = "configs/edit712-run.local.yaml"
 LOCK_SUFFIX: Final = ".lock"
+# Protocol-bound: the tag becomes part of a request id and a call id (ASCII, short, no separator
+# that the id grammar uses).
+RUN_TAG_PATTERN: Final = re.compile(r"[a-z0-9]{1,16}")
 UNIT_FIELDS: Final = (
     "row",
     "frozen_sha256",
@@ -306,6 +310,8 @@ def check_runtime(settings: Any, frozen: Any) -> None:
         # The placeholder PNG is never sent to the planner; the planner reads the prompt only.
         and planner.include_source_image is False
         and planner.language_fields.mode == "required"
+        # A refused reply is kept (the 712 full run kept none): capture must be on.
+        and planner.schema_failure_capture.enabled is True
         and (settings.merged_vlm is None or settings.merged_vlm.mode == "off")
     )
     if not ok:
@@ -381,32 +387,51 @@ def ledger_ids(path: Path, settings: Any) -> frozenset[str]:
     return frozenset(read_ledger_call_ids(path, settings.claude.ledger))
 
 
-def request_id_of(row_id: str) -> str:
-    return f"edit712-{row_id}"
+def request_id_of(row_id: str, run_tag: str = "") -> str:
+    """The request id of a row; a rerun tag (``--run-tag``) gives the rerun its own call ids."""
+
+    return f"edit712-{row_id}" if not run_tag else f"edit712-{row_id}-{run_tag}"
 
 
-def owner_run_id_of(row_id: str) -> str:
+def check_run_tag(run_tag: str, frozen: Any) -> str:
+    """A rerun tag: lowercase letters and digits, bounded length, and never one that makes a
+    tagged request id equal to a row's untagged one. Returns the tag."""
+
+    if not RUN_TAG_PATTERN.fullmatch(run_tag):
+        raise Edit712RunError(f"--run-tag must match {RUN_TAG_PATTERN.pattern}")
+    untagged = {request_id_of(row.row_id) for row in frozen.rows}
+    if any(request_id_of(row.row_id, run_tag) in untagged for row in frozen.rows):
+        raise Edit712RunError("--run-tag collides with the request id of another row")
+    return run_tag
+
+
+def owner_run_id_of(row_id: str, run_tag: str = "") -> str:
     # Protocol-bound: the stage's own owner run id for its negation judgement
     # (auto_reference_stage.py: ``f"{request.request_id}.auto-reference-negation"[:256]``).
-    return f"{request_id_of(row_id)}.auto-reference-negation"[:256]
+    return f"{request_id_of(row_id, run_tag)}.auto-reference-negation"[:256]
 
 
-def owned_prefixes(row_id: str, reader_provider: str) -> tuple[str, str]:
+def owned_prefixes(row_id: str, reader_provider: str, run_tag: str = "") -> tuple[str, str]:
     """The call-id prefixes a row owns: the planner's (deterministic) and the reader's (random
     suffix)."""
 
     from image_correction.claude_requirement_provider import planner_call_id_prefix
 
-    digest = hashlib.sha256(owner_run_id_of(row_id).encode()).hexdigest()[:32]
-    return planner_call_id_prefix(request_id_of(row_id)), f"audit-{reader_provider}:{digest}:"
+    digest = hashlib.sha256(owner_run_id_of(row_id, run_tag).encode()).hexdigest()[:32]
+    return planner_call_id_prefix(request_id_of(row_id, run_tag)), (
+        f"audit-{reader_provider}:{digest}:"
+    )
 
 
 def unit_path(directory: Path, row_id: str) -> Path:
     return directory / "units" / f"{row_id}.json"
 
 
-def read_unit(directory: Path, row_id: str, frozen_sha256: str, window: str) -> dict[str, Any]:
-    """One unit record, refused unless it is whole, names this row and binds this set and window."""
+def read_unit(
+    directory: Path, row_id: str, frozen_sha256: str, window: str, run_tag: str = ""
+) -> dict[str, Any]:
+    """One unit record, refused unless it is whole, names this row and binds this set, window and
+    rerun tag. Units written before the tag existed carry no ``run_tag`` and read as untagged."""
 
     path = unit_path(directory, row_id)
     try:
@@ -419,6 +444,7 @@ def read_unit(directory: Path, row_id: str, frozen_sha256: str, window: str) -> 
         or unit["row"] != row_id
         or unit["frozen_sha256"] != frozen_sha256
         or unit["window"] != window
+        or unit.get("run_tag", "") != run_tag
     ):
         raise Edit712RunError(f"{path}: the unit record is not this row, set or window")
     if (
@@ -443,14 +469,15 @@ def classify_unit(
     *,
     frozen_sha256: str,
     window: str,
+    run_tag: str = "",
 ) -> str | None:
     """``recorded`` (a valid record: skip), ``lost`` (the ledger holds a call the row owns but no
     record exists: no new call) or ``None`` (run it). A present but invalid record is refused."""
 
     if unit_path(directory, row_id).exists():
-        read_unit(directory, row_id, frozen_sha256, window)
+        read_unit(directory, row_id, frozen_sha256, window, run_tag)
         return UNIT_RECORDED
-    prefixes = owned_prefixes(row_id, reader_provider)
+    prefixes = owned_prefixes(row_id, reader_provider, run_tag)
     return UNIT_LOST if any(item.startswith(prefixes) for item in held) else None
 
 
@@ -539,7 +566,13 @@ def stage_of(runtime: Any) -> Any:
 
 
 async def run_row(
-    runtime: Any, row: Any, *, project_root: Path, work: Path, planner: Planner = real_planner
+    runtime: Any,
+    row: Any,
+    *,
+    project_root: Path,
+    work: Path,
+    planner: Planner = real_planner,
+    run_tag: str = "",
 ) -> dict[str, Any]:
     """Plan and run the stage for one row; every failure is a recorded outcome, never an
     exception."""
@@ -552,7 +585,7 @@ async def run_row(
     from image_correction.vlm_prompts import ImageManifestEntry
 
     started = time.perf_counter()
-    request_id = request_id_of(row.row_id)
+    request_id = request_id_of(row.row_id, run_tag)
     png = placeholder_png()
     digest = hashlib.sha256(png).hexdigest()
     source_path = work / f"{row.row_id}-source.png"
@@ -562,6 +595,7 @@ async def run_row(
     record: dict[str, Any] = {
         "row": row.row_id,
         "request_id": request_id,
+        "run_tag": run_tag,
         "plan_source": "none",
         "placeholder_source": True,
         "placeholder_sha256": digest,
@@ -609,6 +643,14 @@ async def run_row(
     record["language_record"] = (
         None if ledger.language_fields is None else ledger.language_fields.model_dump(mode="json")
     )
+    # Review evidence (what the ledger said when it was not complete): a row that ends in review
+    # keeps the status, the coverage verdict and every diagnostic, not only the hash.
+    record["decision"] = str(getattr(planned.decision, "value", planned.decision))
+    record["ledger_status"] = ledger.status.value
+    record["coverage_verdict"] = ledger.coverage_verdict.value
+    record["diagnostics"] = [
+        {"code": item.code, "message": item.message} for item in ledger.diagnostics
+    ]
     if getattr(planned.decision, "value", None) != "complete" or ledger.status.value != "complete":
         record["failure"] = "planner_incomplete"
         record["seconds"] = round(time.perf_counter() - started, 3)
@@ -746,6 +788,7 @@ async def run_rows(
     limits: RunLimits,
     planner: Planner = real_planner,
     clock: Callable[[], float] = time.monotonic,
+    run_tag: str = "",
 ) -> tuple[dict[str, dict[str, Any]], str | None]:
     """Run rows one at a time. Stops (never skips) before a row that could cross a cap, on the
     deadline,
@@ -765,6 +808,7 @@ async def run_rows(
             provider,
             frozen_sha256=frozen.sha256,
             window=frozen.window,
+            run_tag=run_tag,
         )
         if state == UNIT_RECORDED:
             continue
@@ -780,13 +824,18 @@ async def run_rows(
         if clock() - started >= limits.deadline_seconds:
             return done, f"deadline {limits.deadline_seconds} s reached"
         record = await run_row(
-            runtime, row, project_root=project_root, work=directory / "work", planner=planner
+            runtime,
+            row,
+            project_root=project_root,
+            work=directory / "work",
+            planner=planner,
+            run_tag=run_tag,
         )
         after = ledger_ids(path, settings)
         record["ledger_calls_total"] = ledger_spent(path, settings)
         # Only this row's own prefixes: another process's call is never attributed to it (the
         # ledger-scoped run lock also keeps a second runner out).
-        prefixes = owned_prefixes(row.row_id, provider)
+        prefixes = owned_prefixes(row.row_id, provider, run_tag)
         record["call_ids"] = sorted(item for item in after - held if item.startswith(prefixes))
         record["frozen_sha256"] = frozen.sha256
         record["window"] = frozen.window
@@ -803,7 +852,7 @@ async def run_rows(
     return done, None
 
 
-def read_units(directory: Path, frozen: Any) -> dict[str, dict[str, Any]]:
+def read_units(directory: Path, frozen: Any, run_tag: str = "") -> dict[str, dict[str, Any]]:
     """Every unit record of the directory, each validated; a file that is not a frozen row is
     refused."""
 
@@ -812,19 +861,25 @@ def read_units(directory: Path, frozen: Any) -> dict[str, dict[str, Any]]:
     for path in sorted((directory / "units").glob("*.json")):
         if path.stem not in known:
             raise Edit712RunError(f"{path}: not a row of the frozen set")
-        units[path.stem] = read_unit(directory, path.stem, frozen.sha256, frozen.window)
+        units[path.stem] = read_unit(directory, path.stem, frozen.sha256, frozen.window, run_tag)
     return units
 
 
 def verify_units_against_ledger(
-    units: Mapping[str, Mapping[str, Any]], held: frozenset[str], reader_provider: str
+    units: Mapping[str, Mapping[str, Any]],
+    held: frozenset[str],
+    reader_provider: str,
+    superseded: Sequence[Mapping[str, Any]] = (),
 ) -> None:
     """The records and the window ledger must say the same: every recorded call id is in the
-    ledger and owned by its row, and the ledger holds no call that no record names."""
+    ledger and owned by its row (under the record's own rerun tag), and the ledger holds no call
+    that no record names. ``superseded`` are the earlier records a tagged rerun replaced: their
+    calls stay in the ledger and stay named."""
 
     named: set[str] = set()
-    for row_id, unit in units.items():
-        prefixes = owned_prefixes(row_id, reader_provider)
+    pairs = [(unit["row"], unit) for unit in superseded] + list(units.items())
+    for row_id, unit in pairs:
+        prefixes = owned_prefixes(row_id, reader_provider, str(unit.get("run_tag", "")))
         if unit["status"] == "measured" and not unit["call_ids"]:
             raise Edit712RunError(f"{row_id}: a measured row owns no ledger call")
         for call_id in unit["call_ids"]:
@@ -887,6 +942,7 @@ def write_outcomes(
     calls_used: int | None = None,
     held: frozenset[str] | None = None,
     reader_provider: str = "claude",
+    superseded: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """``outcomes.json`` (written once; an identical rewrite is accepted) only when every frozen
     row has a unit record and, if ``held`` is given, the records match the window ledger; else the
@@ -894,7 +950,7 @@ def write_outcomes(
     ledger-bound run with a ledger call count."""
 
     if held is not None:
-        verify_units_against_ledger(units, held, reader_provider)
+        verify_units_against_ledger(units, held, reader_provider, superseded)
     outcomes = {row_id: {"requested": list(unit["requested"])} for row_id, unit in units.items()}
     complete = {row.row_id for row in frozen.rows} == set(units)
     name = OUTCOMES_FILE if complete else PARTIAL_FILE
@@ -939,6 +995,33 @@ def plan_summary(root: Path) -> dict[str, Any]:
     }
 
 
+def rerun_base(
+    args: argparse.Namespace, frozen: Any, project_root: Path, directory: Path
+) -> tuple[str, dict[str, dict[str, Any]]]:
+    """The rerun tag and the earlier run's records. Without a tag: ``("", {})``. With one, the
+    earlier run's directory is required (a different one), the rows must be named, and each must be
+    a ``failed`` row of the earlier run: a measured row is never run again."""
+
+    tag = getattr(args, "run_tag", None) or ""
+    base_name = getattr(args, "base_directory", None)
+    if not tag:
+        if base_name:
+            raise Edit712RunError("--base-directory is only for a --run-tag rerun")
+        return "", {}
+    check_run_tag(tag, frozen)
+    if not base_name or not args.rows:
+        raise Edit712RunError("--run-tag needs --base-directory and --rows")
+    base = inside(project_root, base_name)
+    if base == directory:
+        raise Edit712RunError("--base-directory must differ from --output-directory")
+    earlier = read_units(base, frozen)
+    for row_id in args.rows:
+        unit = earlier.get(row_id)
+        if unit is None or unit["status"] == "measured":
+            raise Edit712RunError(f"{row_id}: only a failed row of the earlier run is rerun")
+    return tag, earlier
+
+
 async def live_run(args: argparse.Namespace, code_root: Path, project_root: Path) -> dict[str, Any]:
     check_code_origin(code_root)
     frozen = load_pinned_set(code_root)
@@ -949,6 +1032,7 @@ async def live_run(args: argparse.Namespace, code_root: Path, project_root: Path
     directory = inside(project_root, args.output_directory)
     if directory == project_root.resolve() or not directory.is_relative_to(project_root.resolve()):
         raise Edit712RunError("--output-directory must be a directory below the project root")
+    tag, base_units = rerun_base(args, frozen, project_root, directory)
     resolved = resolve_settings(code_root, project_root)
     check_runtime(resolved.settings, frozen)
     settings = resolved.settings
@@ -970,6 +1054,7 @@ async def live_run(args: argparse.Namespace, code_root: Path, project_root: Path
                 provider,
                 frozen_sha256=frozen.sha256,
                 window=frozen.window,
+                run_tag=tag,
             )
             if state == UNIT_LOST:
                 raise Edit712RunError(
@@ -977,9 +1062,10 @@ async def live_run(args: argparse.Namespace, code_root: Path, project_root: Path
                     "use the output directory of the earlier run"
                 )
         # Existing records must bind to the ledger now: foreign ids, stray files and mismatched
-        # call ids end the run before any call.
-        existing = read_units(directory, frozen) if (directory / "units").is_dir() else {}
-        verify_units_against_ledger(existing, held, provider)
+        # call ids end the run before any call. A tagged rerun also names the earlier records of
+        # the rows it replaces and of the rows it leaves.
+        existing = read_units(directory, frozen, tag) if (directory / "units").is_dir() else {}
+        verify_units_against_ledger(existing, held, provider, tuple(base_units.values()))
         spent = ledger_spent(path, settings)
         if spent + frozen.calls_per_row > min(args.max_calls, frozen.call_cap):
             raise Edit712RunError(f"--max-calls {args.max_calls} leaves no room ({spent} spent)")
@@ -996,20 +1082,26 @@ async def live_run(args: argparse.Namespace, code_root: Path, project_root: Path
                 limits=RunLimits(
                     args.max_calls, args.deadline_seconds, args.max_consecutive_failures
                 ),
+                run_tag=tag,
             )
         finally:
             await runtime.aclose()
         held = ledger_ids(path, settings)
-        units = read_units(directory, frozen)
+        units = read_units(directory, frozen, tag)
+        # A tagged rerun replaces only the rows it ran; the earlier record of every other row
+        # stands, and the replaced records stay named for the ledger check.
+        merged = {**base_units, **units}
+        replaced = [base_units[row_id] for row_id in units if row_id in base_units]
         try:
             summary = write_outcomes(
                 directory,
                 frozen,
                 classes,
-                units,
+                merged,
                 calls_used=ledger_spent(path, settings) or None,
                 held=held,
                 reader_provider=provider,
+                superseded=replaced,
             )
         except Edit712RunError as error:
             # The paid rows are recorded; say so and why no verdict is made (never a traceback).
@@ -1037,6 +1129,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--deadline-seconds", type=float)
     parser.add_argument("--max-consecutive-failures", type=int)
     parser.add_argument("--output-directory")
+    parser.add_argument(
+        "--run-tag",
+        help="rerun the named failed rows under new request ids (needs --base-directory)",
+    )
+    parser.add_argument("--base-directory", help="the earlier run's output directory")
     parser.add_argument("--live", action="store_true")
     return parser
 

@@ -109,7 +109,7 @@ from image_correction.vlm_provider_ids import (
 )
 
 PLANNER_CONTRACT_VERSION: Literal["1"] = "1"
-PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V27"
+PLANNER_PROMPT_REVISION = "REQUIREMENT_LEDGER_V28"
 # V23 = V22 plus the language-fields paragraph and wire-v10; only a profile with
 # ``requirement_planner.language_fields.mode: required`` renders it. V24 (part 6) adds the
 # language-neutral rule that a reference image named by number or position is not a count, and
@@ -1993,8 +1993,10 @@ _PLANNER_SYSTEM_TEXT = (
     "(a bare name is also an entity, same excerpt); relation = spatial/physical relation; "
     "event = action; global = whole-image context/style/view/composition; "
     "negative = must not appear. Choose change_kind from meaning, one per span and kind. "
-    "Entity/global items omit depends_on. Every other item supplies distinct zero-based "
-    "entity indexes from this reply across source segments, or [] when none. No cycles. Meaning "
+    "Entity/global items omit depends_on and covered_by. Every other item supplies distinct "
+    "zero-based entity indexes from this reply across source segments, or [] when none: never "
+    "its own index, never an index outside this reply, never a non-entity item, no cycles. "
+    "Meaning "
     "binds "
     "participants, not text containment. Part of quoted identity text is not a physical object; "
     "a count, event or relation about text may have no entity participant. "
@@ -2002,8 +2004,12 @@ _PLANNER_SYSTEM_TEXT = (
     "change_kind object_remove, object_replace or text. Never flag depicted actions, "
     "relations, new items, plain absence, preservation, exceptions or double negation. "
     "Otherwise omit it or set false per OUTPUT_SCHEMA; ignore unflagged negative change_kind. "
-    "Each command event supplies covered_by: indexes of retained visual obligations that "
-    "cover its intent, never another command. Missing, empty or unbound coverage means review. "
+    "Each command event (requested_edit true) supplies covered_by: distinct indexes of retained "
+    "visual obligations that cover its intent, never its own index, never another command. "
+    "Every other item omits covered_by (never []). Missing, empty or unbound coverage on a "
+    "command means review. Shape, indexes only: item 0 entity; item 1 attribute with "
+    "depends_on [0]; item 2 command event with requested_edit true, depends_on [0], "
+    "covered_by [0]; items 0 and 1 carry no covered_by. "
     "Written text: copy one text per item, identity to show it, flagged negative to remove "
     "or swap it, both with change_kind text. "
     "Only if truly unclear add clarification: interpretation usable if one best reading "

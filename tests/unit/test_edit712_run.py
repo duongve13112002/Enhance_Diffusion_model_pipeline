@@ -1100,3 +1100,77 @@ def test_the_unaudited_plan_is_a_valid_no_edit_plan() -> None:
     plan = run.unaudited_plan(ledger, "put the hat on the cat", CorrectionPolicy(allow_cloud=True))
     assert plan.edits == () and plan.recommendation.value == "review"
     assert {item.status.value for item in plan.requirements} == {"unverifiable"}
+
+
+# ---- fix round 3: rerun tag, review evidence, capture guard -------------------------------------
+
+
+def test_a_run_tag_changes_request_ids_and_owned_prefixes_only() -> None:
+    assert run.request_id_of("E05") == "edit712-E05"
+    assert run.request_id_of("E05", "r3a") == "edit712-E05-r3a"
+    plain, tagged = run.owned_prefixes("E05", "claude"), run.owned_prefixes("E05", "claude", "r3a")
+    assert plain[0] != tagged[0] and plain[1] != tagged[1]
+    assert run.owned_prefixes("E05", "claude", "") == plain
+
+
+@pytest.mark.parametrize("tag", ["", "A", "a-b", "a b", "x" * 17, "é", "a/b"])
+def test_an_invalid_run_tag_is_refused(tag: str) -> None:
+    with pytest.raises(run.Edit712RunError):
+        run.check_run_tag(tag, load_set(ROOT))
+
+
+def test_a_valid_run_tag_is_returned() -> None:
+    assert run.check_run_tag("r3a", load_set(ROOT)) == "r3a"
+
+
+def test_an_old_unit_without_run_tag_still_reads_untagged_and_a_tag_mismatch_is_refused(
+    tmp_path: Path,
+) -> None:
+    put(tmp_path, unit("E01"))
+    assert run.read_unit(tmp_path, "E01", "s", "w")["row"] == "E01"
+    with pytest.raises(run.Edit712RunError):
+        run.read_unit(tmp_path, "E01", "s", "w", "r3a")
+    put(tmp_path, unit("E02", run_tag="r3a"))
+    with pytest.raises(run.Edit712RunError):
+        run.read_unit(tmp_path, "E02", "s", "w")
+
+
+def test_verification_names_superseded_records_and_each_records_own_tag() -> None:
+    old = unit("E05", status="failed", call_ids=[run.owned_prefixes("E05", "claude")[0] + "1"])
+    new_id = run.owned_prefixes("E05", "claude", "r3a")[0] + "1"
+    new = unit("E05", run_tag="r3a", call_ids=[new_id])
+    held = frozenset({old["call_ids"][0], new_id})
+    run.verify_units_against_ledger({"E05": new}, held, "claude", [old])
+    with pytest.raises(run.Edit712RunError):
+        run.verify_units_against_ledger({"E05": new}, held, "claude")
+    foreign = unit("E05", call_ids=[new_id])
+    with pytest.raises(run.Edit712RunError):
+        run.verify_units_against_ledger({"E05": foreign}, held, "claude", [old])
+
+
+def test_a_tagged_rerun_needs_a_base_rows_and_only_failed_rows(tmp_path: Path) -> None:
+    frozen = load_set(ROOT)
+    args = argparse.Namespace(run_tag="r3a", base_directory=None, rows=["E05"])
+    with pytest.raises(run.Edit712RunError):
+        run.rerun_base(args, frozen, tmp_path, tmp_path / "new")
+    args.base_directory = "base"
+    stale = argparse.Namespace(run_tag=None, base_directory="base", rows=None)
+    with pytest.raises(run.Edit712RunError):
+        run.rerun_base(stale, frozen, tmp_path, tmp_path / "new")
+    put(
+        tmp_path / "base",
+        unit("E05", frozen_sha256=frozen.sha256, window=frozen.window, status="measured"),
+    )
+    with pytest.raises(run.Edit712RunError):
+        run.rerun_base(args, frozen, tmp_path, tmp_path / "new")
+
+
+def test_the_runtime_check_refuses_capture_off(tmp_path: Path) -> None:
+    project = stage_project(tmp_path)
+    settings = run.resolve_settings(ROOT, project).settings
+    frozen = load_set(ROOT)
+    assert settings.requirement_planner.schema_failure_capture.enabled is True
+    off = settings.requirement_planner.schema_failure_capture.model_copy(update={"enabled": False})
+    planner = settings.requirement_planner.model_copy(update={"schema_failure_capture": off})
+    with pytest.raises(run.Edit712RunError):
+        run.check_runtime(settings.model_copy(update={"requirement_planner": planner}), frozen)

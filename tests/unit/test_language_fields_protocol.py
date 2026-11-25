@@ -148,7 +148,7 @@ def block(**overrides: Any) -> dict[str, Any]:
 def test_mode_off_renders_the_shipped_v22_protocol_byte_for_byte() -> None:
     default, off = render(), render(language_fields=False)
     assert default == off
-    assert off.prompt_revision == PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V27"
+    assert off.prompt_revision == PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V28"
     payload = json.loads(off.user_text)
     assert payload["output_schema_revision"] == PLANNER_WIRE_SCHEMA_REVISION
     assert "polarity" not in json.dumps(off.response_schema)
@@ -157,7 +157,7 @@ def test_mode_off_renders_the_shipped_v22_protocol_byte_for_byte() -> None:
 
 def test_mode_required_renders_v23_and_wire_v10() -> None:
     rendered = render(language_fields=True)
-    assert rendered.prompt_revision == PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V27"
+    assert rendered.prompt_revision == PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V28"
     payload = json.loads(rendered.user_text)
     assert payload["output_schema_revision"] == PLANNER_WIRE_SCHEMA_REVISION_V13
     assert payload["output_schema_sha256"] != json.loads(render().user_text)["output_schema_sha256"]
