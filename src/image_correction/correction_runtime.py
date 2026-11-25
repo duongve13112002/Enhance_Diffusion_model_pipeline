@@ -144,6 +144,18 @@ class CorrectionRuntimeAdmissionError(CorrectionRuntimeError):
     """The bounded planning admission queue is full."""
 
 
+PROMPT_BUDGET_EXCEEDED_CODE = "correction_prompt_budget_exceeded"
+
+
+class CorrectionPromptBudgetError(CorrectionRuntimeError):
+    """A request prompt exceeds the profile's ``max_prompt_characters`` (decision 731).
+
+    A refusal of the request itself: the HTTP door answers it with a named 422
+    (:data:`PROMPT_BUDGET_EXCEEDED_CODE`), never a server error; a recovery re-check keeps the
+    :class:`CorrectionRuntimeError` family and fails the stored job closed.
+    """
+
+
 class CorrectionPlanningAlreadyActiveError(CorrectionRuntimeError):
     """A duplicate planning start was refused; the active owner keeps the job.
 
@@ -835,7 +847,7 @@ class DurableCorrectionRuntime:
         for name in ("original_prompt", "enhanced_prompt"):
             text = getattr(request, name)
             if text is not None and len(text) > limit:
-                raise CorrectionRuntimeError(
+                raise CorrectionPromptBudgetError(
                     f"{name} exceeds the profile prompt budget: {len(text)} characters, "
                     f"limit {limit}"
                 )

@@ -56,7 +56,9 @@ from image_correction.correction_jobs import (
 )
 from image_correction.correction_licence import delivered_licence
 from image_correction.correction_runtime import (
+    PROMPT_BUDGET_EXCEEDED_CODE,
     CorrectionPlanningAlreadyActiveError,
+    CorrectionPromptBudgetError,
     CorrectionRuntimeAdmissionError,
     CorrectionRuntimeError,
     CorrectionSubmission,
@@ -523,6 +525,10 @@ class DurableCorrectionDispatcher:
                     evaluated_at=_utc_now(),
                     user_mask=user_mask,
                 )
+            except CorrectionPromptBudgetError:
+                # A refusal of the request before any write: an already-admitted job of the
+                # same id must not be failed because a replay was refused.
+                raise
             except Exception:
                 await run_non_abandonable_thread(
                     self._runtime.record_background_failure,
@@ -1242,6 +1248,9 @@ def create_correction_jobs_app(
             return _error(429, "correction_admission_full", limits)
         except CorrectionJobConflictError:
             return _error(409, "correction_conflict", limits)
+        except CorrectionPromptBudgetError:
+            # Decision 731: the profile prompt budget is a named client refusal, not a 500.
+            return _error(422, PROMPT_BUDGET_EXCEEDED_CODE, limits)
         except ValueError:
             return _error(422, "correction_submission_invalid", limits)
         except Exception as error:
