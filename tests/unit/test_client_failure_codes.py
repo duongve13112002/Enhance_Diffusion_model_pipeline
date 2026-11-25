@@ -261,8 +261,8 @@ def _raise_sites(path: Path) -> RaiseSites:
     return scan_raise_sites(path.read_text(encoding="utf-8"))
 
 
-@pytest.mark.parametrize("code", MISSING_BEFORE)
-def test_every_code_the_old_list_missed_is_a_recognised_client_failure(code: str) -> None:
+@pytest.mark.parametrize("code", sorted(QWEN_CLIENT_FAILURE_CODES))
+def test_every_exported_client_failure_code_is_a_recognised_client_failure(code: str) -> None:
     reason = PromptEnhancer._failure_reason(QwenClientError(code, "redacted"))
     assert reason == "refused_" + code
 
@@ -272,9 +272,9 @@ def test_every_image_transfer_code_a_client_passes_through_is_recognised(code: s
     assert PromptEnhancer._failure_reason(QwenClientError(code, "redacted")) == "refused_" + code
 
 
-@pytest.mark.parametrize("code", KEPT)
-def test_the_codes_the_old_list_named_stay_recognised(code: str) -> None:
-    assert PromptEnhancer._failure_reason(QwenClientError(code, "redacted")) == "refused_" + code
+@pytest.mark.parametrize("code", [*UNRAISED, "audit_cloud_not_allowed", "", "Deadline_Exceeded"])
+def test_an_input_the_unknown_tests_use_is_outside_the_export(code: str) -> None:
+    assert code not in QWEN_CLIENT_FAILURE_CODES
 
 
 @pytest.mark.parametrize("code", ["audit_cloud_not_allowed", "", "Deadline_Exceeded", "x" * 300])
@@ -623,3 +623,14 @@ def test_the_two_removed_values_are_unreachable_from_every_raiser() -> None:
         text = path.read_text(encoding="utf-8")
         for value in DEAD_ROW_88_VALUES_707:
             assert f'"{value}"' not in text and f"'{value}'" not in text, (path.name, value)
+
+
+def test_every_client_reason_in_row_88_names_an_exported_code() -> None:
+    # Derived from the source, no copy: a ``refused_<code>`` value whose code the client no
+    # longer exports (the shape of the two values decision 707 removed) fails here.
+    client_reasons = {v for v in _LOCAL_MODEL_FAILURE_REASONS if v.startswith("refused_")}
+    assert client_reasons
+    stale = {
+        v for v in client_reasons if v.removeprefix("refused_") not in QWEN_CLIENT_FAILURE_CODES
+    }
+    assert not stale, sorted(stale)
