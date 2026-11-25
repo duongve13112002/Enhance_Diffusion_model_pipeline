@@ -96,7 +96,7 @@ class _ParsedVisualContext(VerificationModel):
     plan_id: RegistryId
     plan_sha256: Sha256Digest
     prompt_revision: Literal["V06"] = "V06"
-    original_prompt: str = Field(min_length=1, max_length=65_536, repr=False)
+    original_prompt: str = Field(min_length=1, repr=False)
     original_prompt_sha256: Sha256Digest
     source_sha256: Sha256Digest
     config_sha256: Sha256Digest

@@ -313,11 +313,12 @@ class _CorrectionRequestBase(ContractModel):
     """
 
     request_id: RegistryId
-    original_prompt: str = Field(min_length=1, max_length=65_536, repr=False)
+    # No source ceiling (decision 731): the prompt budget is the profile's
+    # ``correction.service.max_prompt_characters``, enforced where the runtime admits a request.
+    original_prompt: str = Field(min_length=1, repr=False)
     enhanced_prompt: str | None = Field(
         default=None,
         min_length=1,
-        max_length=65_536,
         repr=False,
     )
     source_image_id: RegistryId

@@ -7517,6 +7517,10 @@ class CorrectionServiceSettings(FrozenConfigModel):
     proxy_headers_enabled: StrictBool
     server_header_enabled: StrictBool
     max_metadata_bytes: StrictInt = Field(ge=1)
+    # Characters allowed in the prompt and, separately, in the enhanced prompt of one correction
+    # request (decision 731): a user budget, enforced at ``CorrectionRuntime.submit``. The request
+    # record carries no ceiling of its own; the byte bounds below stay the body limits.
+    max_prompt_characters: StrictInt = Field(ge=1)
     max_image_bytes: StrictInt = Field(ge=1)
     max_request_bytes: StrictInt = Field(ge=1)
     max_response_bytes: StrictInt = Field(ge=1)
@@ -7585,6 +7589,9 @@ class CorrectionServiceSettings(FrozenConfigModel):
         )
         if self.max_request_bytes < self.max_metadata_bytes + self.max_image_bytes:
             raise ValueError("correction request limit cannot hold metadata and one image")
+        # Two prompts of the budget at four UTF-8 bytes per character must fit one metadata part.
+        if 8 * self.max_prompt_characters > self.max_metadata_bytes:
+            raise ValueError("correction max_prompt_characters exceeds the metadata byte bound")
         if any(
             value >= self.job_timeout_seconds
             for value in (
@@ -10231,8 +10238,9 @@ class GenerationAdmissionSettings(FrozenConfigModel):
     generator_busy_retries: StrictInt = Field(ge=0)
     generator_busy_backoff_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     # Characters allowed in the prompt and, separately, in the enhanced prompt of one
-    # request; a longer text is refused with a 413 before a job exists. The 65_536 upper
-    # bound is the prompt envelope's own limit (protocol-bound).
+    # request; a longer text is refused with a 413 before a job exists. A profile that hands
+    # jobs to the correction service keeps this at or below
+    # ``correction.service.max_prompt_characters`` (``RuntimeSettings`` refuses it otherwise).
     max_prompt_characters: StrictInt = Field(ge=1)
     # The cloud permission of a request that does not state one (decision 296d). True only in
     # the 8 GB profiles, whose Claude escalation then runs without a per-job opt-in; a request
@@ -11557,6 +11565,20 @@ class RuntimeSettings(FrozenConfigModel):
             for name, generator in pipeline.generators.items()
             if isinstance(generator, GeminiGeneratorSettings) and generator.enabled
         }
+
+    @model_validator(mode="after")
+    def validate_generation_prompt_within_correction_budget(self) -> RuntimeSettings:
+        """A prompt generation admits must also pass the correction request it is handed to."""
+
+        pipeline = self.generation_pipeline
+        if pipeline is None or pipeline.correction is None or self.correction is None:
+            return self
+        if pipeline.admission.max_prompt_characters > self.correction.service.max_prompt_characters:
+            raise ValueError(
+                "generation admission max_prompt_characters exceeds the correction "
+                "service max_prompt_characters"
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_generation_permissions_within_deployment(self) -> RuntimeSettings:

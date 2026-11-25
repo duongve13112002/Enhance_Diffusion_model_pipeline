@@ -596,10 +596,17 @@ def test_f4_a_long_sub_span_subject_builds_its_evidence(
     assert keyword.subject == subject and len(subject) > 1_024
     assert keyword.decision != "reference_edit"  # the editor's own subject limit still applies
     _replay()(result.evidence, prompt=prompt, ledger=ledger, replies=records(result))
-    from image_correction.auto_reference_evidence import MAX_SUB_SPAN_SUBJECT_CHARACTERS
+    from image_correction import auto_reference_evidence
 
-    prompt_bound = CorrectionRequest.model_fields["original_prompt"].metadata[-1].max_length
-    assert prompt_bound == MAX_SUB_SPAN_SUBJECT_CHARACTERS
+    # The subject is a slice of the admitted prompt; neither record holds a source width.
+    assert not hasattr(auto_reference_evidence, "MAX_SUB_SPAN_SUBJECT_CHARACTERS")
+    for model, name in (
+        (CorrectionRequest, "original_prompt"),
+        (type(keyword), "subject"),
+    ):
+        assert not any(
+            getattr(meta, "max_length", None) for meta in model.model_fields[name].metadata
+        )
 
 
 BASE_KEYWORD = {

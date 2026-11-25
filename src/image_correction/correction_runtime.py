@@ -164,6 +164,7 @@ class CorrectionRuntimeSettings:
     shutdown_timeout_seconds: float
     max_request_bytes: int
     max_metadata_bytes: int
+    max_prompt_characters: int
     max_source_image_pixels: int
     max_planner_logical_calls: int
     max_edit_rounds: int
@@ -211,6 +212,8 @@ class CorrectionRuntimeSettings:
             or not 1 <= self.max_metadata_bytes <= self.max_request_bytes
         ):
             raise ValueError("correction metadata byte bound is invalid")
+        if type(self.max_prompt_characters) is not int or self.max_prompt_characters < 1:
+            raise ValueError("correction prompt character bound is invalid")
         if type(self.max_source_image_pixels) is not int or self.max_source_image_pixels < 1:
             raise ValueError("correction source-image pixel bound is invalid")
         require_supported_cloud_logical_calls("fallback planner", self.max_planner_logical_calls)
@@ -397,6 +400,7 @@ class DurableCorrectionRuntime:
                 if schema_version == "0.6"
                 else CorrectionRequest.model_validate(raw_request)
             )
+            self._require_prompt_budget(request)
             job = self._store.get_job(job_id)
             if job is None or (
                 job.effective_preservation_mode is not None
@@ -504,6 +508,7 @@ class DurableCorrectionRuntime:
         self._require_open()
         if not isinstance(request, (CorrectionRequest, CorrectionRequestV06)):
             raise TypeError("correction request has an unsupported schema")
+        self._require_prompt_budget(request)
         if self._store.placement_for_child(request.request_id) is not None:
             raise CorrectionRuntimeError("placement children require the reviewed fork path")
         if type(source_bytes) is not bytes or not source_bytes:
@@ -822,6 +827,18 @@ class DurableCorrectionRuntime:
             raise CorrectionRuntimeError("a new reviewed child job was not queued")
         self._require_identical_fork(job, lineage_payload, review_bundle)
         return job, False
+
+    def _require_prompt_budget(self, request: CorrectionRequest | CorrectionRequestV06) -> None:
+        """Refuse a prompt above the profile's ``max_prompt_characters`` (decision 731)."""
+
+        limit = self._settings.max_prompt_characters
+        for name in ("original_prompt", "enhanced_prompt"):
+            text = getattr(request, name)
+            if text is not None and len(text) > limit:
+                raise CorrectionRuntimeError(
+                    f"{name} exceeds the profile prompt budget: {len(text)} characters, "
+                    f"limit {limit}"
+                )
 
     @staticmethod
     def _require_persistable_json(*payloads: bytes) -> None:
@@ -2306,6 +2323,7 @@ def correction_settings_from_runtime(resolved: object) -> CorrectionRuntimeSetti
         shutdown_timeout_seconds=service.cleanup_timeout_seconds,
         max_request_bytes=service.max_request_bytes,
         max_metadata_bytes=service.max_metadata_bytes,
+        max_prompt_characters=service.max_prompt_characters,
         max_source_image_pixels=service.max_image_pixels,
         max_planner_logical_calls=correction.cloud_budget.max_planner_logical_calls,
         max_edit_rounds=resolved.settings.execution.max_edit_rounds,

@@ -19,7 +19,6 @@ import json
 import re
 from typing import Annotated, Literal
 
-from annotated_types import MaxLen
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
 from image_correction.auto_reference_judge_receipt import (
@@ -28,7 +27,7 @@ from image_correction.auto_reference_judge_receipt import (
     JudgeExecutionReceipt,
 )
 from image_correction.config import KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS
-from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
+from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.licence_provenance import LicenceEntry
 from image_correction.merged_concept_evidence import (
     EDIT_MERGED_REASONS,
@@ -200,19 +199,11 @@ _SPLIT_INFIX = ".split"
 _SPLIT_SHAPE = re.compile(r"^.+\.split[1-9][0-9]*\Z")
 
 
-def _max_length(model: type[BaseModel], name: str) -> int:
-    metadata = model.model_fields[name].metadata
-    bounds = [item.max_length for item in metadata if isinstance(item, MaxLen)]
-    if len(bounds) != 1:
-        raise RuntimeError(f"{model.__name__}.{name} has no single length bound")
-    return bounds[0]
-
-
-# Artifact-bound (F4, PM ruling R-W): a sub-span subject is an exact slice of the original
-# request prompt, so its width is the prompt's own bound, read from that field (no new number).
-# The editor's subject limit stays at editor admission.
-MAX_SUB_SPAN_SUBJECT_CHARACTERS = _max_length(CorrectionRequest, "original_prompt")
-SubSpanSubject = Annotated[str, Field(min_length=1, max_length=MAX_SUB_SPAN_SUBJECT_CHARACTERS)]
+# F4, PM ruling R-W: a sub-span subject is an exact slice of the original request prompt, so its
+# width is bounded by that prompt, which the profile's ``correction.service.max_prompt_characters``
+# bounds at admission (decision 731): the record carries no number of its own. The editor's
+# subject limit stays at editor admission.
+SubSpanSubject = Annotated[str, Field(min_length=1)]
 
 
 def split_key(ledger_requirement_id: str, number: int) -> str:
@@ -1259,7 +1250,6 @@ __all__ = [
     "MAX_PLACEMENT_REPLIES",
     "MAX_STATED_ATTRIBUTE_CHARACTERS",
     "MAX_STATED_TEXT_CHARACTERS",
-    "MAX_SUB_SPAN_SUBJECT_CHARACTERS",
     "V1_SPLIT_SEVERAL_AFFIRMED",
     "AutoEditAssignment",
     "AutoEditRestore",
