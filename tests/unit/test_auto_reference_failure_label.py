@@ -276,9 +276,10 @@ def test_the_failure_class_prefers_the_carried_status_over_the_code_shape(
 
 
 def test_an_out_of_range_status_is_not_carried() -> None:
-    for bad in (0, 99, 600, True):
-        assert AutoReferenceClientError("embedding_timeout", status=bad).status is None  # type: ignore[arg-type]
-        assert ConceptRetrievalClientError("embedding_timeout", status=bad).status is None  # type: ignore[arg-type]
+    bad_statuses: tuple[Any, ...] = (0, 99, 600, True)  # True is a bool, not a status
+    for bad in bad_statuses:
+        assert AutoReferenceClientError("embedding_timeout", status=bad).status is None
+        assert ConceptRetrievalClientError("embedding_timeout", status=bad).status is None
 
 
 def test_an_unknown_site_is_refused() -> None:
