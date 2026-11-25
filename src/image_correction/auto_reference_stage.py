@@ -489,7 +489,9 @@ class AutoReferenceStage:
             or extraction.failure is not None
         ):
             return unchanged
-        limits = SplitLimits.from_profile(fields.mixed_span_repair_max_split_items)
+        limits = SplitLimits.from_profile(
+            fields.mixed_span_repair_max_split_items, self._planner_settings.max_stated_items
+        )
         verdicts = run.verdicts
         decisions = polarity_decisions(ledger, original, self._planner_settings)
         by_id = {item.id: item for item in ledger.requirements}
@@ -574,7 +576,7 @@ class AutoReferenceStage:
             if code is None:
                 # Source order: sub-span ``n`` is the n-th admitted sub-span (``split_key``);
                 # a sub-span that cannot be a keyword is recorded, never dropped (Q5).
-                queries, refused = admitted_sub_spans(items, raw, parent_id)
+                queries, refused = admitted_sub_spans(items, raw, parent_id, limits)
                 if refused:
                     unsupported[parent_id] = refused
                 if not queries:
@@ -1134,7 +1136,8 @@ class AutoReferenceStage:
             # This code writes the current record format (the store stamps new jobs with it).
             records_format=AUTO_REFERENCE_RECORDS_CURRENT,
             limits=SplitLimits.optional(
-                self._planner_settings.language_fields.mixed_span_repair_max_split_items
+                self._planner_settings.language_fields.mixed_span_repair_max_split_items,
+                self._planner_settings.max_stated_items,
             ),
         )
         pending = (

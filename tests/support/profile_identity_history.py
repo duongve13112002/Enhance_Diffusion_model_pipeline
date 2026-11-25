@@ -62,6 +62,14 @@ def pre_683_base_profile_bytes(data: bytes) -> bytes:
     )
 
 
+def pre_735_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse decision 735's one added line: ``requirement_planner.max_stated_items``.
+
+    The line must occur exactly once, so any other byte change still moves the pin.
+    """
+    return _replace_overlay_bytes(data, b"  max_stated_items: 64\n", b"")
+
+
 def pre_672_verifier_overlay_bytes(data: bytes) -> bytes:
     return _replace_overlay_bytes(
         data,

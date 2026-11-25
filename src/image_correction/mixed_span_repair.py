@@ -37,10 +37,7 @@ from dataclasses import dataclass
 from itertools import pairwise
 from typing import Any, Final, Literal, Protocol, get_args
 
-from image_correction.auto_reference_evidence import (
-    MAX_STATED_ATTRIBUTE_CHARACTERS,
-    MAX_STATED_ITEMS,
-)
+from image_correction.auto_reference_evidence import MAX_STATED_ATTRIBUTE_CHARACTERS
 from image_correction.concept_selection_prompts import read_strict_reply
 from image_correction.config import KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS
 from image_correction.contracts import RegistryId
@@ -115,29 +112,36 @@ SplitPolarity = Literal["affirmative", "negative"]
 
 @dataclass(frozen=True, slots=True)
 class SplitLimits:
-    """The profile's bound on one split reply: ``mixed_span_repair_max_split_items`` (>= 1).
+    """The profile's bounds on a split: ``mixed_span_repair_max_split_items`` (items one reply
+    may list, >= 1) and ``requirement_planner.max_stated_items`` (attribute texts one query may
+    state, >= 1).
 
-    There is no default; ``from_profile`` refuses the absent value (``language_fields.mode off``
-    declares none, and an off profile never splits).
+    There is no default; ``from_profile`` refuses the absent split bound
+    (``language_fields.mode off`` declares none, and an off profile never splits).
     """
 
     max_items: int
+    max_stated_items: int
 
     def __post_init__(self) -> None:
         if type(self.max_items) is not int or self.max_items < 1:
             raise ValueError("split limits need a positive integer item bound")
+        if type(self.max_stated_items) is not int or self.max_stated_items < 1:
+            raise ValueError("split limits need a positive integer stated-item bound")
 
     @classmethod
-    def optional(cls, max_items: int | None) -> SplitLimits | None:
-        """The limits of a profile that declares the bound, ``None`` of one that does not."""
+    def optional(cls, max_items: int | None, max_stated_items: int | None) -> SplitLimits | None:
+        """The limits of a profile that declares the bounds, ``None`` of one that does not."""
 
-        return None if max_items is None else cls(max_items)
+        if max_items is None or max_stated_items is None:
+            return None
+        return cls(max_items, max_stated_items)
 
     @classmethod
-    def from_profile(cls, max_items: int | None) -> SplitLimits:
+    def from_profile(cls, max_items: int | None, max_stated_items: int) -> SplitLimits:
         if max_items is None:
             raise ValueError("mixed_span_repair_max_split_items is required to split a span")
-        return cls(max_items)
+        return cls(max_items, max_stated_items)
 
 
 class SplitRepairError(ValueError):
@@ -390,11 +394,14 @@ def bind_split_reply(
     return tuple(items)
 
 
-def split_queries(items: Sequence[BoundSplitItem], prompt: str) -> tuple[SplitQuery, ...]:
+def split_queries(
+    items: Sequence[BoundSplitItem], prompt: str, limits: SplitLimits
+) -> tuple[SplitQuery, ...]:
     """The reference query of every affirmative ENTITY item, in source order.
 
     The query is the entity span merged with the affirmative ATTRIBUTE spans bound to it, as
-    the ledger path merges spans; a negative item never joins a query.
+    the ledger path merges spans; a negative item never joins a query. A query that states more
+    than ``limits.max_stated_items`` attribute texts is recorded unsupported.
     """
 
     queries: list[SplitQuery] = []
@@ -424,7 +431,7 @@ def split_queries(items: Sequence[BoundSplitItem], prompt: str) -> tuple[SplitQu
             bool(query)
             and len(query) <= KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS
             and not any(unicodedata.category(c) in {"Cc", "Cf", "Cs"} for c in query)
-            and len(stated) <= MAX_STATED_ITEMS
+            and len(stated) <= limits.max_stated_items
             and all(0 < len(value) <= MAX_STATED_ATTRIBUTE_CHARACTERS for value in stated)
         )
         queries.append(SplitQuery(item.start, item.end, query, supported, stated))

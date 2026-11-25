@@ -597,7 +597,7 @@ def test_b_split_query_bounds_refuse_explicitly_never_crash_or_drop(
 def test_b_more_stated_attributes_than_the_evidence_holds_are_unsupported() -> None:
     # Defensive bound (unreachable through a reply today: the profile's split items cap a split at
     # 63 attributes): ``split_queries`` itself never yields a query the evidence cannot record.
-    from image_correction.mixed_span_repair import BoundSplitItem, split_queries
+    from image_correction.mixed_span_repair import BoundSplitItem, SplitLimits, split_queries
 
     words = [f"w{index:03d}" for index in range(65)]
     prompt = " ".join(["cat", *words])
@@ -605,41 +605,42 @@ def test_b_more_stated_attributes_than_the_evidence_holds_are_unsupported() -> N
     for index, _ in enumerate(words):
         start = 4 + 5 * index
         items.append(BoundSplitItem(start, start + 4, "attribute", "affirmative", 0))
-    [query] = split_queries(items, prompt)
+    [query] = split_queries(items, prompt, SplitLimits(64, 64))
     assert len(query.stated_attributes) == 65 and not query.supported
-    [query] = split_queries(items[:-1], prompt)
+    [query] = split_queries(items[:-1], prompt, SplitLimits(64, 64))
     assert len(query.stated_attributes) == 64 and query.supported
 
 
 def test_b_duplicate_attributes_are_stated_once() -> None:
     # Two bound attribute items with equal text at different offsets (as the ledger path dedupes).
-    from image_correction.mixed_span_repair import BoundSplitItem, split_queries
+    from image_correction.mixed_span_repair import BoundSplitItem, SplitLimits, split_queries
 
     items = (
         BoundSplitItem(0, 3, "entity", "affirmative", -1),
         BoundSplitItem(4, 7, "attribute", "affirmative", 0),
         BoundSplitItem(8, 11, "attribute", "affirmative", 0),
     )
-    [query] = split_queries(items, "cat red red")
+    [query] = split_queries(items, "cat red red", SplitLimits(64, 64))
     assert query.stated_attributes == ("red",) and query.query == "cat red red"
 
 
 def test_b_split_keys_over_the_registry_id_bound_are_refused_explicitly() -> None:
     from image_correction.auto_reference_split_replay import admitted_sub_spans
-    from image_correction.mixed_span_repair import BoundSplitItem
+    from image_correction.mixed_span_repair import BoundSplitItem, SplitLimits
 
+    limits = SplitLimits(64, 64)
     prompt = "cat dog"
     items = (
         BoundSplitItem(0, 3, "entity", "affirmative", -1),
         BoundSplitItem(4, 7, "entity", "affirmative", -1),
     )
-    short, none = admitted_sub_spans(items, prompt, "req_a")
+    short, none = admitted_sub_spans(items, prompt, "req_a", limits)
     assert [q.query for q in short] == ["cat", "dog"] and none == ()
     # ``<parent>.split1`` is 128 characters (admitted); a parent one longer is refused.
     edge = "r" * (128 - len(".split1"))
-    queries, refused = admitted_sub_spans(items, prompt, edge)
+    queries, refused = admitted_sub_spans(items, prompt, edge, limits)
     assert [q.query for q in queries] == ["cat", "dog"] and refused == ()
-    queries, refused = admitted_sub_spans(items, prompt, edge + "r")
+    queries, refused = admitted_sub_spans(items, prompt, edge + "r", limits)
     assert queries == () and refused == ((0, 3), (4, 7))
 
 

@@ -138,7 +138,7 @@ def test_a1_an_added_unanswered_split_call_is_refused(
     assert second["code"] == "split_budget_exhausted" and second.get("split_call") is None
     parent = ledger.requirements[1]
     request = render_split_request(
-        prompt, (parent.source.start, parent.source.end), SplitLimits(64)
+        prompt, (parent.source.start, parent.source.end), SplitLimits(64, 64)
     )
     digest = hashlib.sha256(request.user_text.encode()).hexdigest()
     forged = _with(

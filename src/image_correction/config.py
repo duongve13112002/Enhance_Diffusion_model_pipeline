@@ -5452,6 +5452,11 @@ class RequirementPlannerSettings(SqliteSettings):
     request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     cleanup_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     max_response_bytes: StrictInt = Field(ge=1)
+    # Most attribute texts (and facets) one reference keyword may state (decisions 731, 735):
+    # extraction and the split repair leave a keyword over it unstated, and every reader that
+    # holds these settings refuses a stored keyword over it. Needed under every
+    # ``language_fields.mode`` (the ledger path states attributes in ``off`` too).
+    max_stated_items: StrictInt = Field(ge=1)
     # Whether requirement extraction also sends SOURCE; extraction reads the prompt only.
     include_source_image: StrictBool
     # Qwen audit protocol used after a complete ledger.

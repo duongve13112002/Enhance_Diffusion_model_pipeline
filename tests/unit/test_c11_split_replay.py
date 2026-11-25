@@ -111,7 +111,8 @@ def _replay(records_format: str = "call-v1") -> Any:
         replay_split_repair,
         identity=IDENTITY,
         records_format=records_format,
-        limits=SplitLimits(64),  # test-only: the committed profiles' split item bound
+        # test-only: the committed profiles' split and stated item bounds
+        limits=SplitLimits(64, 64),
     )
 
 
@@ -746,7 +747,7 @@ def test_f1_the_authorization_reload_takes_the_profile_split_bound(monkeypatch, 
         resolved=resolved,
     )
     assert registry.auto_reference_material(stored.authorization) is not None
-    assert seen == [SplitLimits(2)]
+    assert seen == [SplitLimits(2, 64)]
 
 
 MUTATIONS = (

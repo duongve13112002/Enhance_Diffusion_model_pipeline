@@ -152,7 +152,7 @@ def _keyword_set(prompt: str = C11, span: tuple[int, int] | None = None) -> Gene
     )
 
 
-LIMITS = SplitLimits(64)  # test-only: the committed profiles' split item bound
+LIMITS = SplitLimits(64, 64)  # test-only: the committed profiles' split and stated item bounds
 
 
 def _fields(*, budget: int = 1, cap: int = 2, timeout: float = 5.0, split_items: int = 64) -> Any:
@@ -180,7 +180,7 @@ def _run(
     if dependants:
         requirements.append(SimpleNamespace(id="req_red", depends_on=("req_c11",)))
     runtime = SimpleNamespace(
-        _planner_settings=SimpleNamespace(language_fields=fields or _fields()),
+        _planner_settings=SimpleNamespace(language_fields=fields or _fields(), max_stated_items=64),
         _settings=SimpleNamespace(
             retrieval=SimpleNamespace(max_keyword_characters=64, max_keywords=4)
         ),
@@ -345,7 +345,7 @@ def test_double_negation_item_stays_negative_and_is_never_queried() -> None:
         request_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
         limits=LIMITS,
     )
-    assert all("nón lá" not in query.query for query in split_queries(bound, prompt))
+    assert all("nón lá" not in query.query for query in split_queries(bound, prompt, LIMITS))
 
 
 def test_not_x_but_y_inverted_split_is_refused_by_the_rejudge() -> None:
@@ -463,7 +463,7 @@ def test_property_no_negated_entity_is_ever_admitted(words, nfd, verdicts) -> No
         assert result.requested == ()
         return
     negative = [(i.start, i.end) for i in bound if i.polarity == "negative"]
-    queries = split_queries(bound, prompt)
+    queries = split_queries(bound, prompt, LIMITS)
     for keyword in result.requested:
         assert keyword.source_span is not None
         start, end = keyword.source_span
@@ -523,7 +523,7 @@ def _edit(
         mode="required", **vars(_fields(budget=budget, split_items=split_items))
     )
     stage = SimpleNamespace(
-        _planner_settings=SimpleNamespace(language_fields=fields),
+        _planner_settings=SimpleNamespace(language_fields=fields, max_stated_items=64),
         _span_splitter=splitter,
         _settings=SimpleNamespace(max_keywords=4),
     )
@@ -688,7 +688,7 @@ def test_a_negative_entity_never_becomes_a_query() -> None:
         request_sha256=hashlib.sha256(EDIT.encode()).hexdigest(),
         limits=LIMITS,
     )
-    assert [query.query for query in split_queries(bound, EDIT)] == ["áo dài đỏ"]
+    assert [query.query for query in split_queries(bound, EDIT, LIMITS)] == ["áo dài đỏ"]
 
 
 def test_an_off_reader_dump_carries_no_call_cap() -> None:
@@ -729,7 +729,7 @@ def test_edit_composition_splits_only_on_a_local_planner_stage(monkeypatch) -> N
         fields = SimpleNamespace(mode=mode, mixed_span_repair_max_calls=budget)
         return runtime.edit_span_splitter(
             SimpleNamespace(),  # type: ignore[arg-type]
-            SimpleNamespace(language_fields=fields),  # type: ignore[arg-type]
+            SimpleNamespace(language_fields=fields, max_stated_items=64),  # type: ignore[arg-type]
             planner_context=lease,
             managed_clients=None,
             context_injected=False,
@@ -863,22 +863,22 @@ def test_split_item_bound_is_refused_under_off_even_alone() -> None:
 
 
 def test_split_limits_refuse_a_missing_or_invalid_bound() -> None:
-    assert SplitLimits.optional(None) is None
-    assert SplitLimits.optional(7) == SplitLimits(7)
+    assert SplitLimits.optional(None, 64) is None
+    assert SplitLimits.optional(7, 64) == SplitLimits(7, 64)
     with pytest.raises(ValueError):
-        SplitLimits.from_profile(None)
+        SplitLimits.from_profile(None, 64)
     for bad in (0, -1, True, 2.0):
         with pytest.raises(ValueError):
-            SplitLimits(bad)  # type: ignore[arg-type]
+            SplitLimits(bad, 64)  # type: ignore[arg-type]
 
 
 def test_the_split_item_bound_drives_the_schema_and_the_parser() -> None:
     count = len(C11_ITEMS)
     for bound in (2, count):
-        schema = split_response_schema(SplitLimits(bound))["properties"]["items"]
+        schema = split_response_schema(SplitLimits(bound, 64))["properties"]["items"]
         assert schema["maxItems"] == bound
         assert schema["items"]["properties"]["of"]["maximum"] == bound - 1
-    request = render_split_request(C11, (0, len(C11)), SplitLimits(5))
+    request = render_split_request(C11, (0, len(C11)), SplitLimits(5, 64))
     assert request.response_schema["properties"]["items"]["maxItems"] == 5
     digest = hashlib.sha256(C11.encode()).hexdigest()
 
@@ -888,7 +888,7 @@ def test_the_split_item_bound_drives_the_schema_and_the_parser() -> None:
             prompt=C11,
             span=(0, len(C11)),
             request_sha256=digest,
-            limits=SplitLimits(limit),
+            limits=SplitLimits(limit, 64),
         )
 
     assert len(bind(count)) == count
@@ -987,7 +987,7 @@ def _route(
         reviewed_second_reader=SimpleNamespace(mode=reader, max_calls_per_job=cap),
     )
     settings = SimpleNamespace(
-        requirement_planner=SimpleNamespace(language_fields=fields),
+        requirement_planner=SimpleNamespace(language_fields=fields, max_stated_items=64),
         generation_pipeline=SimpleNamespace(
             retrieval=SimpleNamespace(mode="auto" if generation else "off")
         ),

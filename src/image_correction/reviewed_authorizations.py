@@ -2498,6 +2498,16 @@ class ReviewedExecutionRegistry:
                     if isinstance(self._resolved, ResolvedRuntimeSettings)
                     else None
                 )
+                if planner is not None and any(
+                    max(len(item.stated_attributes), len(item.stated_facets))
+                    > planner.max_stated_items
+                    for item in bundle.auto_references.keywords
+                ):
+                    # The record models carry no static count bound (decision 735): the reader
+                    # that holds the planner settings checks the stored count against them.
+                    raise ReviewedAuthorizationError(
+                        "a stored keyword states more items than the profile's max_stated_items"
+                    )
                 replay_split_repair(
                     bundle.auto_references,
                     prompt=audit_context.original_prompt,
@@ -2505,10 +2515,13 @@ class ReviewedExecutionRegistry:
                     replies=stored_records(self._store, job_id),
                     identity=ledger_planner_identity(bundle.ledger),
                     records_format=job.auto_reference_records,
-                    limits=SplitLimits.optional(
+                    limits=(
                         None
                         if planner is None
-                        else planner.language_fields.mixed_span_repair_max_split_items
+                        else SplitLimits.optional(
+                            planner.language_fields.mixed_span_repair_max_split_items,
+                            planner.max_stated_items,
+                        )
                     ),
                 )
             result: dict[str, Any] = {

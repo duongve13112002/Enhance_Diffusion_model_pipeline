@@ -176,10 +176,10 @@ _FROZEN_ADMISSION_FAILURES = frozenset(
 CAP_REASON_BUNDLE_EXPIRED = "bundle_expired"
 RetrievalFailure = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 DetailCode = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
-# Protocol-bound bounds of recorded stated text: the A2 facet schema's value bound (facet values
-# only) and a keyword's dependent count within one bounded plan.
+# Protocol-bound bound of recorded stated text: the A2 facet schema's value bound (facet values
+# only). The count of stated items is a profile value (``requirement_planner.max_stated_items``),
+# enforced by the producers and by every reader that holds the planner settings, not here.
 MAX_STATED_TEXT_CHARACTERS = 1_024
-MAX_STATED_ITEMS = 64
 # Artifact-bound (PM ruling R-W, Codex B): a stated attribute is part of its keyword's admitted
 # query, so its width is the admitted query bound (the knowledge query wire bound), no new number.
 MAX_STATED_ATTRIBUTE_CHARACTERS = KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS
@@ -261,8 +261,8 @@ class AutoKeywordOutcome(AutoEvidenceModel):
     # The trusted affirmative ATTRIBUTE dependents the audit and identity judgement
     # compare the reference against (T2), and the subset sent as A2 facets. Every facet
     # name not stated is unconstrained (decision 157 Q1).
-    stated_attributes: tuple[StatedAttribute, ...] = Field(default=(), max_length=MAX_STATED_ITEMS)
-    stated_facets: tuple[AutoStatedFacet, ...] = Field(default=(), max_length=MAX_STATED_ITEMS)
+    stated_attributes: tuple[StatedAttribute, ...] = ()
+    stated_facets: tuple[AutoStatedFacet, ...] = ()
     facet_constraint: FacetConstraint = "facet_unconstrained"
     resolution: KeywordResolution
     audit_verdict: AuditVerdict
@@ -549,8 +549,8 @@ class AutoUnsupportedSubSpan(AutoEvidenceModel):
     """An affirmative ENTITY sub-span the split proposed that cannot become a keyword (v2).
 
     Its query is over the admitted query bound, holds a control character, states more than
-    ``MAX_STATED_ITEMS`` attributes, or its split key exceeds the registry id bound; it is
-    recorded (never silently dropped), never asked and never queried.
+    the profile's ``max_stated_items`` attributes, or its split key exceeds the registry id
+    bound; it is recorded (never silently dropped), never asked and never queried.
     """
 
     start: StrictInt = Field(ge=0)
@@ -1258,7 +1258,6 @@ __all__ = [
     "FROZEN_BUNDLE_EXPIRED",
     "MAX_PLACEMENT_REPLIES",
     "MAX_STATED_ATTRIBUTE_CHARACTERS",
-    "MAX_STATED_ITEMS",
     "MAX_STATED_TEXT_CHARACTERS",
     "MAX_SUB_SPAN_SUBJECT_CHARACTERS",
     "V1_SPLIT_SEVERAL_AFFIRMED",

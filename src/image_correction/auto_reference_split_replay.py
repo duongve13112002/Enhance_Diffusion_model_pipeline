@@ -109,7 +109,7 @@ def _sha256(text: str) -> str:
 
 
 def admitted_sub_spans(
-    items: Sequence[BoundSplitItem], prompt: str, parent_id: str
+    items: Sequence[BoundSplitItem], prompt: str, parent_id: str, limits: SplitLimits
 ) -> tuple[tuple[SplitQuery, ...], tuple[tuple[int, int], ...]]:
     """The sub-span queries that become keywords, and the offsets of those that cannot.
 
@@ -120,7 +120,7 @@ def admitted_sub_spans(
 
     admitted: list[SplitQuery] = []
     refused: list[tuple[int, int]] = []
-    for query in sorted(split_queries(items, prompt), key=lambda item: item.start):
+    for query in sorted(split_queries(items, prompt, limits), key=lambda item: item.start):
         key = split_key(parent_id, len(admitted) + 1)
         if query.supported and len(key) <= MAX_SPLIT_KEY_CHARACTERS:
             admitted.append(query)
@@ -449,7 +449,7 @@ def _rebuild_outcome(
         )
     except SplitRepairError as error:
         return error.code, (), ()
-    queries, refused = admitted_sub_spans(items, prompt, outcome.requirement_id)
+    queries, refused = admitted_sub_spans(items, prompt, outcome.requirement_id, limits)
     return (None if queries else SPLIT_NO_KEYWORD), queries, refused
 
 
@@ -604,7 +604,7 @@ def _replay_v1(
             items = ()
         queries = tuple(
             sorted(
-                (query for query in split_queries(items, prompt) if query.supported),
+                (query for query in split_queries(items, prompt, limits) if query.supported),
                 key=lambda query: query.start,
             )
         )
