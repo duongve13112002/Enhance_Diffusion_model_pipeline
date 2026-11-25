@@ -346,7 +346,8 @@ def launcher(agy_world, monkeypatch):
         acl_module,
         "residue",
         lambda *a, **kw: (
-            w.events.append("acl-after") or {"added": [], "capability": [], "saved": None}
+            w.events.append("acl-after")
+            or {"added": [], "removed": [], "changed": [], "capability": [], "saved": None}
         ),
     )  # labelled post-turn inspection double: a clean worktree folder, nothing saved
     # Minimal git layout so the real tree snapshot can run: a linked worktree and the main .git internals.

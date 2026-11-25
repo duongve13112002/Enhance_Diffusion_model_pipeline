@@ -73,7 +73,7 @@ def test_post_turn_inspection_reports_added_aces_and_saves_the_dacl_without_any_
 
 def test_post_turn_inspection_with_no_added_ace_writes_nothing(acl_world):
     found, calls, wt = residue_of(acl_world, BASE, BASE)
-    assert found == {"added": [], "capability": [], "saved": None}
+    assert found == {"added": [], "removed": [], "changed": [], "capability": [], "saved": None}
     assert not (wt / ".tmp/agy-acl-saves").exists()
     assert all(argv[0] != acl_world[2]["icacls_command"] for argv in calls)
 
@@ -105,8 +105,8 @@ def test_acl_save_directory_override_has_effect(acl_world):
 
 def test_post_turn_inspection_is_inert_off_windows_and_never_calls_a_tool(acl_world):
     root, wt, cfg, calls, run = acl_world
-    assert acl.root_aces(root, wt, cfg, runner=run, platform="linux") == ()
-    assert acl.residue(root, wt, cfg, (), ".tmp/x", runner=run, platform="linux")["added"] == []
+    assert acl.root_aces(root, wt, cfg, runner=run, platform="linux") is None
+    assert acl.residue(root, wt, cfg, None, ".tmp/x", runner=run, platform="linux")["added"] == []
     assert calls == []
 
 
@@ -159,6 +159,8 @@ def test_added_aces_are_saved_warned_and_keep_the_lease_without_a_reset(launcher
         w.events.append("acl-after")
         return {
             "added": [CAP_ACE, USER_ACE],
+            "removed": [],
+            "changed": [],
             "capability": [CAP_ACE],
             "saved": str(cwd / save_dir / "x.acl"),
         }
@@ -180,7 +182,7 @@ def test_acl_save_dir_profile_override_reaches_the_inspection(launcher):
 
     def clean(root, cwd, policy, before, save_dir):
         seen.append(save_dir)
-        return {"added": [], "capability": [], "saved": None}
+        return {"added": [], "removed": [], "changed": [], "capability": [], "saved": None}
 
     w.monkeypatch.setattr(agy.module("worktree_acl"), "residue", clean)
     assert w.invoke(*w.start) == 0

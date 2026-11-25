@@ -290,8 +290,27 @@ def flags(root: Path, cwd: Path, cfg: dict[str, Any], runner: Callable[..., Any]
 # Protocol-bound: SDDL writes one parenthesised entry per ACE, and the Windows AppContainer package and capability
 # SIDs sit in the S-1-15-2 and S-1-15-3 authority ranges (documented well-known SID ranges).
 ACE_ENTRY = re.compile(r"\(([^()]*)\)")
-DACL = re.compile(r"D:[A-Z]*((?:\([^()]*\))+)")
+# The whole descriptor must match: owner, group, DACL flags, a run of plain ACEs and an optional SACL tail. A
+# conditional ACE (nested parentheses), a missing section or trailing text leaves a remainder, which is refused.
+SDDL = re.compile(r"O:([^()\s]*?)G:([^()\s]*?)D:([A-Z]*)((?:\([^()]*\))*)(S:.*)?", re.DOTALL)
 CAPABILITY_SID = re.compile(r"S-1-15-[23](?:-[0-9]+)*")
+
+
+class Dacl(NamedTuple):
+    """The parts of a worktree folder's security descriptor that can change who may remove the tree."""
+
+    owner: str
+    group: str
+    flags: str
+    aces: tuple[str, ...]
+    tail: str
+
+
+def parse_sddl(sddl: str) -> Dacl:
+    match = SDDL.fullmatch(sddl.strip())
+    if match is None:
+        raise ValueError("cannot read the worktree DACL entries: unparsable security descriptor")
+    return Dacl(match[1], match[2], match[3], tuple(ACE_ENTRY.findall(match[4])), match[5] or "")
 
 
 def root_aces(
@@ -301,49 +320,78 @@ def root_aces(
     *,
     runner: Callable[..., Any] | None = None,
     platform: str | None = None,
-) -> tuple[str, ...]:
-    """The ACE entries of the worktree folder itself (a read; nothing is written, nothing recurses)."""
+) -> Dacl | None:
+    """The owner, group, DACL flags, ACEs and SACL tail of the worktree folder itself (a read; nothing is written
+    and nothing recurses). `None` off Windows."""
     runner = native.controlled_run if runner is None else runner
     cfg = validate(policy)
     if (sys.platform if platform is None else platform) != "win32":
-        return ()
+        return None
     no_links(root)
     no_links(cwd)
-    sddl = read_sddl(root, cwd, cfg, runner)
-    match = DACL.search(sddl)
-    if match is None:
-        raise ValueError("cannot read the worktree DACL entries")
-    return tuple(ACE_ENTRY.findall(match[1]))
+    return parse_sddl(read_sddl(root, cwd, cfg, runner))
+
+
+def dacl_changes(before: Dacl, after: Dacl) -> dict[str, list[str]]:
+    """Every difference between two descriptors: ACEs added and removed (multiset), and the other fields by name.
+    Anything that differs is residue; nothing is classified as benign."""
+    pending = list(before.aces)
+    added = []
+    for entry in after.aces:
+        if entry in pending:
+            pending.remove(entry)
+        else:
+            added.append(entry)
+    changed = [
+        f"{field}: {old!r} -> {new!r}"
+        for field, old, new in (
+            ("owner", before.owner, after.owner),
+            ("group", before.group, after.group),
+            ("flags", before.flags, after.flags),
+            ("sacl", before.tail, after.tail),
+        )
+        if old != new
+    ]
+    if not added and not pending and before.aces != after.aces:
+        changed.append("ace order")
+    return {"added": added, "removed": pending, "changed": changed}
 
 
 def residue(
     root: Path,
     cwd: Path,
     policy: object,
-    before: tuple[str, ...],
+    before: Dacl | None,
     save_dir: str,
     *,
     runner: Callable[..., Any] | None = None,
     platform: str | None = None,
 ) -> dict[str, Any]:
-    """Post-turn ACL step: detect the ACEs a turn added to the worktree folder and save its DACL with `icacls /save`
+    """Post-turn ACL step: compare the worktree folder's owner, group, DACL flags, ACEs (added, removed, reordered)
+    and SACL tail with the pre-turn descriptor and, on any difference, save its DACL with `icacls /save`
     (non-recursive) to a new owned file under `<worktree>/<save_dir>`. It never writes an ACL: no `/reset`, no `/T`, so
     no recursive write can reach a linked path. `capability` lists the added ACEs with a package or capability SID."""
     runner = native.controlled_run if runner is None else runner
     cfg = validate(policy)
-    result: dict[str, Any] = {"added": [], "capability": [], "saved": None}
+    result: dict[str, Any] = {
+        "added": [],
+        "removed": [],
+        "changed": [],
+        "capability": [],
+        "saved": None,
+    }
     if (sys.platform if platform is None else platform) != "win32":
         return result
-    pending = list(before)
-    added = []
-    for entry in root_aces(root, cwd, cfg, runner=runner, platform="win32"):
-        if entry in pending:
-            pending.remove(entry)
-        else:
-            added.append(entry)
-    result["added"] = added
-    result["capability"] = [e for e in added if CAPABILITY_SID.fullmatch(e.rsplit(";", 1)[-1])]
-    if not added:
+    if not isinstance(before, Dacl):
+        raise ValueError("no pre-turn DACL was recorded")
+    now = root_aces(root, cwd, cfg, runner=runner, platform="win32")
+    if now is None:
+        raise ValueError("cannot read the worktree DACL")
+    result.update(dacl_changes(before, now))
+    result["capability"] = [
+        e for e in result["added"] if CAPABILITY_SID.fullmatch(e.rsplit(";", 1)[-1])
+    ]
+    if not (result["added"] or result["removed"] or result["changed"]):
         return result
     if (
         Path(save_dir).is_absolute()

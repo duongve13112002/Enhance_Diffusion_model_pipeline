@@ -2618,12 +2618,14 @@ def run_agy_turn(
                     state["aces_before"],
                     rt["turn_check"]["acl_save_dir"],
                 )
-                acl_verified = not found["added"]
-                if found["added"]:
+                differences = [*found["added"], *found["removed"], *found["changed"]]
+                acl_verified = not differences
+                if differences:
                     problems.append(
-                        f"the turn added {len(found['added'])} ACE(s) to the worktree folder "
-                        f"({len(found['capability'])} with a package or capability SID); DACL saved to "
-                        f"{found['saved']}; no ACL was reset; lease retained"
+                        f"the turn changed the worktree folder security: added {len(found['added'])} ACE(s) "
+                        f"({len(found['capability'])} with a package or capability SID), removed "
+                        f"{len(found['removed'])}, other changes: {'; '.join(found['changed']) or 'none'}; "
+                        f"DACL saved to {found['saved']}; no ACL was reset; lease retained"
                     )
             except (OSError, ValueError, KeyError) as exc:
                 problems.append("post-turn ACL inspection failed (lease retained): " + str(exc))
