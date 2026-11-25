@@ -1071,6 +1071,238 @@ def write_outcomes(
     }
 
 
+# ---------------------------------------------------------------------------------------------
+# Decision 729: offline rescoring of recorded units (no provider, no runtime, no ledger).
+# ---------------------------------------------------------------------------------------------
+
+SCORE729_FILE: Final = "score729.json"
+SCORE729_SCHEMA: Final = "edit712-score729-v1"
+
+
+def reader_spans(unit: Mapping[str, Any], row: Any) -> list[tuple[int, int, str]]:
+    """Every reader span a unit recorded, as ``(start, end, excerpt)`` code-point offsets of the
+    instruction: a requested entity text carries that entity's own offsets, every other span is in
+    ``unlabelled``. Fail closed: a requested text that is no entity, or an offset outside the
+    instruction, refuses the row."""
+
+    by_text = {entity.text: entity for entity in row.entities}
+    if len(by_text) != len(row.entities):
+        raise Edit712RunError(f"{row.row_id}: entity texts repeat; spans cannot be told apart")
+    spans: list[tuple[int, int, str]] = []
+    for text in unit["requested"]:
+        entity = by_text.get(text)
+        if entity is None:
+            raise Edit712RunError(f"{row.row_id}: requested text {text!r} is no labelled entity")
+        spans.append((entity.start, entity.end, text))
+    for item in unit["unlabelled"]:
+        fields = item if isinstance(item, dict) else {}
+        start, end, excerpt = fields.get("start"), fields.get("end"), fields.get("excerpt")
+        if (
+            type(start) is not int
+            or type(end) is not int
+            or not isinstance(excerpt, str)
+            or not 0 <= start < end <= len(row.instruction)
+        ):
+            raise Edit712RunError(f"{row.row_id}: a recorded span is malformed or out of range")
+        spans.append((start, end, excerpt))
+    return spans
+
+
+def assign_spans(row: Any, spans: Sequence[tuple[int, int, str]]) -> dict[str, Any]:
+    """Decision 729, by offsets only (no text compare, no case or language rule). A span contains an
+    entity iff ``start <= entity.start`` and ``entity.end <= end``. In this order: it contains an
+    ``excluded`` or ``deictic`` entity -> ``leaked`` (credits no one); else it contains exactly one
+    labelled entity -> credited to it; else two or more -> ``multi_entity`` (credits no one,
+    listed); else ``unassigned`` (listed, never counted). A leaked span that also holds another
+    labelled entity is listed under ``multi_entity`` as well."""
+
+    from scripts.edit712_measurement import NEVER_REQUESTED_LABELS
+
+    credited: list[str] = []
+    leaked: list[dict[str, Any]] = []
+    multi: list[dict[str, Any]] = []
+    unassigned: list[dict[str, Any]] = []
+    for start, end, excerpt in spans:
+        inside_span = [e for e in row.entities if start <= e.start and e.end <= end]
+        shown = {"start": start, "end": end, "excerpt": excerpt}
+        never = [e.text for e in inside_span if e.label in NEVER_REQUESTED_LABELS]
+        if never:
+            leaked.append(dict(shown, entities=never))
+        if len(inside_span) >= 2:
+            multi.append(dict(shown, entities=[e.text for e in inside_span]))
+        if never or len(inside_span) >= 2:
+            continue
+        if inside_span:
+            if inside_span[0].text not in credited:
+                credited.append(inside_span[0].text)
+        else:
+            unassigned.append(shown)
+    return {"credited": credited, "leaked": leaked, "multi_entity": multi, "unassigned": unassigned}
+
+
+def requested_729(assigned: Mapping[str, Any]) -> list[str]:
+    """The requested-entity list the pass-bar scorer reads for the 729 column: the credited
+    entities plus every excluded or deictic entity a leaked span contains (so the scorer counts it
+    as admitted)."""
+
+    out = list(assigned["credited"])
+    for item in assigned["leaked"]:
+        out.extend(text for text in item["entities"] if text not in out)
+    return out
+
+
+def output_directory_729(project_root: Path, value: str, protected: Sequence[Path]) -> Path:
+    """The output directory: below the project root, not a run directory, not inside one, and
+    not inside an input directory. A directory (or an ancestor below the root) that holds a
+    ``units`` directory or an outcomes file is a run directory and is refused."""
+
+    directory = inside(project_root, value)
+    root = project_root.resolve()
+    if directory == root:
+        raise Edit712RunError("--output-directory must be a directory below the project root")
+    for guard in protected:
+        if directory == guard or directory.is_relative_to(guard) or guard.is_relative_to(directory):
+            raise Edit712RunError("--output-directory must not be or contain an input directory")
+    for candidate in (directory, *directory.parents):
+        if candidate == root or not candidate.is_relative_to(root):
+            break
+        if (candidate / "units").exists() or any(
+            (candidate / name).exists() for name in (OUTCOMES_FILE, PARTIAL_FILE)
+        ):
+            raise Edit712RunError(
+                f"--output-directory is inside the run directory {candidate.name}"
+            )
+    return directory
+
+
+def score_729(code_root: Path, project_root: Path, args: argparse.Namespace) -> dict[str, Any]:
+    """Rescore recorded units under decision 729 and write ``score729.json`` once. Reads only unit
+    records and the pinned set: no settings, runtime, provider client or ledger is touched. The
+    base run and an optional tagged rerun are merged as ``live_run`` merges them (the first failure
+    of every rerun row stays in the report)."""
+
+    from scripts.edit712_measurement import PASS_BAR_717, score
+
+    frozen = load_pinned_set(code_root)
+    classes = row_classes(code_root)
+    tag = getattr(args, "run_tag", None) or ""
+    rerun_name = getattr(args, "rerun_directory", None)
+    if bool(tag) != bool(rerun_name):
+        raise Edit712RunError("--run-tag and --rerun-directory go together")
+    base_dir = inside(project_root, args.base_directory)
+    rerun_dir = inside(project_root, rerun_name) if rerun_name else None
+    if rerun_dir is not None:
+        check_run_tag(tag, frozen)
+        if rerun_dir == base_dir:
+            raise Edit712RunError("--rerun-directory must differ from --base-directory")
+    protected = [base_dir] + ([rerun_dir] if rerun_dir is not None else [])
+    out_dir = output_directory_729(project_root, args.output_directory, protected)
+    base_units = read_units(base_dir, frozen)
+    units = dict(base_units)
+    entries: list[dict[str, Any]] = []
+    if rerun_dir is not None:
+        rerun_units = read_units(rerun_dir, frozen, tag)
+        for row_id in rerun_units:
+            if base_units.get(row_id, {}).get("status", "measured") == "measured":
+                raise Edit712RunError(f"{row_id}: only a failed row of the base run is rerun")
+        units.update(rerun_units)
+        entries = rerun_entries(rerun_units, base_units)
+    if set(units) != {row.row_id for row in frozen.rows}:
+        raise Edit712RunError("the units do not cover every frozen row")
+    totals_used: list[int] = []
+    for unit in units.values():
+        recorded = unit.get("ledger_calls_total")
+        if type(recorded) is not int:
+            raise Edit712RunError(f"{unit['row']}: the unit has no integer ledger_calls_total")
+        totals_used.append(recorded)
+    calls_used = max(totals_used)
+    rows_report: list[dict[str, Any]] = []
+    exact_outcomes: dict[str, dict[str, list[str]]] = {}
+    new_outcomes: dict[str, dict[str, list[str]]] = {}
+    new_units: dict[str, dict[str, Any]] = {}
+    lists: dict[str, list[dict[str, Any]]] = {"leaked": [], "unassigned": [], "multi_entity": []}
+    for row in frozen.rows:
+        unit = units[row.row_id]
+        assigned = assign_spans(row, reader_spans(unit, row))
+        asked_new = requested_729(assigned)
+        exact_outcomes[row.row_id] = {"requested": list(unit["requested"])}
+        new_outcomes[row.row_id] = {"requested": asked_new}
+        new_units[row.row_id] = dict(unit, requested=asked_new, unlabelled=[])
+        for name in lists:
+            lists[name].extend(dict(item, row=row.row_id) for item in assigned[name])
+
+        def correct(asked: Sequence[str], row: Any = row) -> int:
+            return sum(int((e.text in asked) == e.expect_request) for e in row.entities)
+
+        rows_report.append(
+            {
+                "row": row.row_id,
+                "class": classes[row.row_id],
+                "judged": classes[row.row_id] not in AUDIT_PATH_CLASSES,
+                "status": unit["status"],
+                "entities": len(row.entities),
+                "exact": {
+                    "requested": list(unit["requested"]),
+                    "correct": correct(unit["requested"]),
+                },
+                "729": {
+                    "requested": asked_new,
+                    "correct": correct(asked_new),
+                    "leaked": assigned["leaked"],
+                    "multi_entity": assigned["multi_entity"],
+                    "unassigned": assigned["unassigned"],
+                },
+            }
+        )
+    files = {
+        f"{directory.relative_to(project_root).as_posix()}/units/{path.name}": hashlib.sha256(
+            path.read_bytes()
+        ).hexdigest()
+        for directory in protected
+        for path in sorted((directory / "units").glob("*.json"))
+    }
+    report = {
+        "schema": SCORE729_SCHEMA,
+        "decision": 729,
+        "calls": 0,
+        "provider_constructions": 0,
+        "frozen_set_sha256": frozen.sha256,
+        "window": frozen.window,
+        "run_tag": tag,
+        "calls_used": calls_used,
+        "calls_used_source": "largest ledger_calls_total in the unit records (ledger not read)",
+        "ledger_binding": "not_checked_offline",
+        "input_unit_sha256": files,
+        "reruns": entries,
+        "failed_rows": sorted(r for r, u in units.items() if u["status"] != "measured"),
+        "rows": rows_report,
+        "score_all_rows": {
+            "exact": score(frozen, exact_outcomes, calls_used=calls_used, bar=PASS_BAR_717),
+            "729": score(frozen, new_outcomes, calls_used=calls_used, bar=PASS_BAR_717),
+        },
+        "bar_725": {
+            "exact": bar_725(frozen, classes, units, calls_used, entries),
+            "729": bar_725(frozen, classes, new_units, calls_used, entries),
+        },
+        "leaked": lists["leaked"],
+        "multi_entity": lists["multi_entity"],
+        "unassigned": lists["unassigned"],
+    }
+    target = out_dir / SCORE729_FILE
+    data = json.dumps(report, ensure_ascii=False, sort_keys=True, indent=1).encode("utf-8")
+    write_once(target, data)
+    return {
+        "file": target.relative_to(project_root).as_posix(),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "calls": 0,
+        "bar_725_exact": report["bar_725"]["exact"]["passes_725_subset_bar"],
+        "bar_725_729": report["bar_725"]["729"]["passes_725_subset_bar"],
+        "leaked": len(lists["leaked"]),
+        "multi_entity": len(lists["multi_entity"]),
+        "unassigned": len(lists["unassigned"]),
+    }
+
+
 def plan_summary(root: Path) -> dict[str, Any]:
     from scripts.edit712_measurement import load_set
 
@@ -1228,7 +1460,7 @@ async def live_run(args: argparse.Namespace, code_root: Path, project_root: Path
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
-    parser.add_argument("command", nargs="?", choices=("plan", "run"), default="plan")
+    parser.add_argument("command", nargs="?", choices=("plan", "run", "score"), default="plan")
     parser.add_argument("--root", type=Path, required=True, help="the code root (this checkout)")
     parser.add_argument("--project-root", type=Path)
     parser.add_argument("--rows", type=lambda value: value.split(","))
@@ -1245,7 +1477,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--run-tag",
         help="rerun the named failed rows under new request ids (needs --base-directory)",
     )
-    parser.add_argument("--base-directory", help="the earlier run's output directory")
+    parser.add_argument(
+        "--base-directory",
+        help="the earlier run's output directory (run --run-tag) or the base run (score)",
+    )
+    parser.add_argument(
+        "--rerun-directory", help="score: the tagged rerun's output directory (with --run-tag)"
+    )
     parser.add_argument("--live", action="store_true")
     return parser
 
@@ -1272,6 +1510,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "plan":
             print(json.dumps(plan_summary(args.root.resolve()), indent=1))
+            return 0
+        if args.command == "score":
+            # Offline decision-729 rescoring of recorded units: no --live, no provider, 0 calls.
+            if args.live or args.project_root is None or not args.base_directory:
+                raise Edit712RunError("score needs --project-root and --base-directory, no --live")
+            if args.output_directory is None or not str(args.output_directory).strip():
+                raise Edit712RunError("score needs --output-directory")
+            print(
+                json.dumps(
+                    score_729(args.root.resolve(), args.project_root.resolve(), args),
+                    ensure_ascii=False,
+                    indent=1,
+                )
+            )
             return 0
         if not args.live:
             raise Edit712RunError("run needs --live (it makes paid Haiku calls)")

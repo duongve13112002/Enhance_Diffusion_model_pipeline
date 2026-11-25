@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import dataclasses
+import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -1328,6 +1329,301 @@ def test_a_duplicate_key_in_any_composed_profile_is_refused_by_the_strict_reader
     with pytest.raises(yaml.YAMLError):
         run.composed_document(tmp_path)
     assert run.composed_document(ROOT)  # the committed composition still loads
+
+
+# ---- decision 729: offline rescoring of recorded units (0 calls) --------------------------------
+
+
+def ent(text: str, label: str, start: int, end: int) -> Any:
+    return SimpleNamespace(text=text, label=label, start=start, end=end)
+
+
+ROW729 = SimpleNamespace(
+    row_id="X01",
+    instruction="a" * 60,
+    entities=(
+        ent("cat", "wanted", 10, 13),
+        ent("hat", "kept", 20, 23),
+        ent("dog", "excluded", 30, 33),
+        ent("this", "deictic", 40, 44),
+    ),
+)
+
+
+def assigned(*spans: tuple[int, int]) -> dict[str, Any]:
+    return run.assign_spans(ROW729, [(s, e, "x") for s, e in spans])
+
+
+def test_729_a_span_containing_one_labelled_entity_is_credited_to_it() -> None:
+    result = assigned((8, 15))
+    assert result["credited"] == ["cat"] and result["leaked"] == []
+    assert result["unassigned"] == [] and result["multi_entity"] == []
+    assert assigned((10, 13))["credited"] == ["cat"]  # an exact span is the same rule
+
+
+@pytest.mark.parametrize("span, name", [((28, 36), "dog"), ((38, 50), "this"), ((30, 33), "dog")])
+def test_729_a_span_containing_an_excluded_or_deictic_entity_is_leaked(
+    span: tuple[int, int], name: str
+) -> None:
+    result = assigned(span)
+    assert [item["entities"] for item in result["leaked"]] == [[name]]
+    assert result["credited"] == [] and result["multi_entity"] == []
+    assert run.requested_729(result) == [name]  # the scorer sees it as admitted
+
+
+def test_729_a_span_with_no_entity_is_unassigned_and_never_counted() -> None:
+    result = assigned((0, 5), (50, 59))
+    assert [(i["start"], i["end"]) for i in result["unassigned"]] == [(0, 5), (50, 59)]
+    assert run.requested_729(result) == []
+
+
+@pytest.mark.parametrize("span", [(11, 12), (11, 14), (9, 12), (31, 32)])
+def test_729_a_span_inside_or_partly_over_an_entity_is_unassigned(span: tuple[int, int]) -> None:
+    result = assigned(span)
+    assert result["credited"] == [] and result["leaked"] == [] and len(result["unassigned"]) == 1
+
+
+def test_729_a_span_with_two_labelled_entities_credits_no_one() -> None:
+    result = assigned((8, 25))
+    assert result["credited"] == [] and result["leaked"] == []
+    assert [item["entities"] for item in result["multi_entity"]] == [["cat", "hat"]]
+    assert run.requested_729(result) == []
+
+
+def test_729_an_excluded_and_a_wanted_entity_in_one_span_is_leaked_and_multi_entity() -> None:
+    result = assigned((8, 36))
+    assert result["credited"] == []
+    assert [item["entities"] for item in result["leaked"]] == [["dog"]]
+    assert [item["entities"] for item in result["multi_entity"]] == [["cat", "hat", "dog"]]
+    assert run.requested_729(result) == ["dog"]
+
+
+@given(
+    st.lists(
+        st.tuples(st.integers(0, 59), st.integers(1, 60)).filter(lambda p: p[0] < p[1]),
+        max_size=6,
+    )
+)
+def test_property_729_every_span_lands_in_exactly_one_class(spans: list[tuple[int, int]]) -> None:
+    result = assigned(*spans)
+    never = {"dog", "this"}
+    leaked_spans = {(i["start"], i["end"]) for i in result["leaked"]}
+    unassigned_spans = {(i["start"], i["end"]) for i in result["unassigned"]}
+    for start, end in spans:
+        held = [e.text for e in ROW729.entities if start <= e.start and e.end <= end]
+        assert ((start, end) in leaked_spans) == bool(never & set(held))
+        assert ((start, end) in unassigned_spans) == (not held)
+    assert not set(result["credited"]) & never
+    assert set(run.requested_729(result)) >= set(result["credited"])
+
+
+def project729(
+    tmp_path: Path,
+    edit: Any = None,
+    rerun: dict[str, dict[str, Any]] | None = None,
+) -> tuple[Path, Any]:
+    """A project root holding ``base`` units (every frozen row, 0 calls) and an optional ``rerun``
+    directory tagged ``r3a``; ``edit`` may change the base units."""
+
+    frozen = load_set(ROOT)
+    units = perfect_units(frozen)
+    for record in units.values():
+        record.update(ledger_calls_total=3, call_ids=[], failure=None)
+    if edit is not None:
+        edit(units, frozen)
+    for record in units.values():
+        put(tmp_path / "base", record)
+    for record in (rerun or {}).values():
+        put(tmp_path / "rerun", dict(record, run_tag="r3a", frozen_sha256=frozen.sha256))
+    return tmp_path, frozen
+
+
+def score_args(tmp_path: Path, **updates: Any) -> argparse.Namespace:
+    values: dict[str, Any] = {
+        "base_directory": "base",
+        "rerun_directory": None,
+        "run_tag": None,
+        "output_directory": "out/729",
+    }
+    return argparse.Namespace(**(values | updates))
+
+
+def widened_single(frozen: Any) -> tuple[Any, Any, tuple[int, int]]:
+    """A judged row, a wanted entity of it and a strictly wider span that contains only it."""
+
+    classes = run.row_classes(ROOT)
+    for row in frozen.rows:
+        if classes[row.row_id] in run.AUDIT_PATH_CLASSES:
+            continue
+        for item in row.entities:
+            if not item.expect_request:
+                continue
+            span = (max(0, item.start - 1), min(len(row.instruction), item.end + 1))
+            held = [e for e in row.entities if span[0] <= e.start and e.end <= span[1]]
+            if held == [item] and span != (item.start, item.end):
+                return row, item, span
+    raise AssertionError("the frozen set has no row with a widenable single wanted entity")
+
+
+def test_729_the_report_credits_a_containing_span_and_keeps_the_exact_count_unchanged(
+    tmp_path: Path,
+) -> None:
+    frozen = load_set(ROOT)
+    row, item, span = widened_single(frozen)
+
+    def edit(units: dict[str, dict[str, Any]], _frozen: Any) -> None:
+        record = units[row.row_id]
+        record["requested"] = [t for t in record["requested"] if t != item.text]
+        record["unlabelled"] = [{"start": span[0], "end": span[1], "excerpt": "wider"}]
+
+    root, _ = project729(tmp_path, edit)
+    summary = run.score_729(ROOT, root, score_args(root))
+    report = json.loads((root / summary["file"]).read_text(encoding="utf-8"))
+    mine = next(r for r in report["rows"] if r["row"] == row.row_id)
+    assert mine["729"]["correct"] == mine["exact"]["correct"] + 1  # credited by containment
+    assert item.text in mine["729"]["requested"] and item.text not in mine["exact"]["requested"]
+    assert summary["calls"] == 0 and report["calls"] == 0 and report["provider_constructions"] == 0
+    # The exact column is the existing scorer on the recorded requested lists, unchanged.
+    units = perfect_units(frozen)
+    recorded = {r.row_id: {"requested": list(units[r.row_id]["requested"])} for r in frozen.rows}
+    recorded[row.row_id]["requested"] = [
+        t for t in recorded[row.row_id]["requested"] if t != item.text
+    ]
+    from scripts.edit712_measurement import PASS_BAR_717, score
+
+    expected = score(frozen, recorded, calls_used=3, bar=PASS_BAR_717)
+    shown = report["score_all_rows"]["exact"]
+    assert (shown["correct"], shown["entities"], shown["admitted_excluded"]) == (
+        expected["correct"],
+        expected["entities"],
+        expected["admitted_excluded"],
+    )
+    assert (
+        report["bar_725"]["729"]["rows_judged"] == 34 == report["bar_725"]["exact"]["rows_judged"]
+    )
+    assert report["ledger_binding"] == "not_checked_offline"
+
+
+def test_729_an_unassigned_span_is_listed_and_does_not_block_the_729_bar(tmp_path: Path) -> None:
+    def edit(units: dict[str, dict[str, Any]], frozen: Any) -> None:
+        row = next(r for r in frozen.rows if len(r.instruction) > 3)
+        units[row.row_id]["unlabelled"] = [{"start": 0, "end": 1, "excerpt": "x"}]
+
+    root, frozen = project729(tmp_path, edit)
+    report = json.loads(
+        (root / run.score_729(ROOT, root, score_args(root))["file"]).read_text(encoding="utf-8")
+    )
+    classes = run.row_classes(ROOT)
+    row = next(r for r in frozen.rows if len(r.instruction) > 3)
+    placed_unassigned = [u for u in report["unassigned"] if u["row"] == row.row_id]
+    contained = [e for e in row.entities if e.start == 0 and e.end <= 1]
+    assert bool(placed_unassigned) != bool(contained)
+    if classes[row.row_id] not in run.AUDIT_PATH_CLASSES and placed_unassigned:
+        assert "unlabelled_rows" in report["bar_725"]["exact"]["blocked_by"]
+        assert "unlabelled_rows" not in report["bar_725"]["729"]["blocked_by"]
+
+
+def test_729_a_leaked_span_fails_the_729_bar_and_is_listed(tmp_path: Path) -> None:
+    frozen = load_set(ROOT)
+    classes = run.row_classes(ROOT)
+    row = judged_row(frozen, classes, excluded=True)
+    item = next(e for e in row.entities if not e.expect_request)
+
+    def edit(units: dict[str, dict[str, Any]], _frozen: Any) -> None:
+        units[row.row_id]["unlabelled"] = [{"start": item.start, "end": item.end, "excerpt": "x"}]
+
+    root, _ = project729(tmp_path, edit)
+    report = json.loads(
+        (root / run.score_729(ROOT, root, score_args(root))["file"]).read_text(encoding="utf-8")
+    )
+    assert {"row": row.row_id, "entities": [item.text]}.items() <= report["leaked"][0].items()
+    assert report["bar_725"]["729"]["passes_725_subset_bar"] is False
+    assert report["score_all_rows"]["729"]["admitted_excluded"] >= 1
+
+
+def test_729_a_rerun_keeps_its_first_failure_and_only_a_failed_base_row_is_rerun(
+    tmp_path: Path,
+) -> None:
+    frozen = load_set(ROOT)
+    row = judged_row(frozen, run.row_classes(ROOT), excluded=False)
+
+    def edit(units: dict[str, dict[str, Any]], _frozen: Any) -> None:
+        units[row.row_id].update(status="failed", failure="planner_incomplete", requested=[])
+
+    fixed = perfect_units(frozen)[row.row_id] | {"ledger_calls_total": 3, "call_ids": []}
+    root, _ = project729(tmp_path, edit, {row.row_id: fixed})
+    summary = run.score_729(ROOT, root, score_args(root, rerun_directory="rerun", run_tag="r3a"))
+    report = json.loads((root / summary["file"]).read_text(encoding="utf-8"))
+    assert report["reruns"][0]["first_failure"]["failure"] == "planner_incomplete"
+    assert report["failed_rows"] == [] and report["bar_725"]["729"]["rerun_measured"] == 1
+    other = tmp_path / "again"
+    root2, _ = project729(other, None, {row.row_id: fixed})  # base row measured: not a rerun row
+    with pytest.raises(run.Edit712RunError):
+        run.score_729(ROOT, root2, score_args(root2, rerun_directory="rerun", run_tag="r3a"))
+    with pytest.raises(run.Edit712RunError):  # a tag without a directory
+        run.score_729(ROOT, root, score_args(root, run_tag="r3a", output_directory="out/x"))
+
+
+def test_729_score_constructs_no_runtime_settings_or_provider(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("a provider, runtime or ledger was constructed by the offline score")
+
+    for name in (
+        "compose_runtime",
+        "resolve_settings",
+        "ledger_file",
+        "ledger_ids",
+        "real_planner",
+    ):
+        monkeypatch.setattr(run, name, boom)
+    root, _ = project729(tmp_path)
+    assert run.score_729(ROOT, root, score_args(root))["calls"] == 0
+
+
+def test_729_the_output_is_written_once_and_never_inside_a_run_directory(tmp_path: Path) -> None:
+    root, _ = project729(tmp_path)
+    for bad in ("base", "base/sub", ".", "base/../base"):
+        with pytest.raises(run.Edit712RunError):
+            run.score_729(ROOT, root, score_args(root, output_directory=bad))
+    (root / "runs" / "other" / "units").mkdir(parents=True)
+    with pytest.raises(run.Edit712RunError):  # inside a directory that holds units
+        run.score_729(ROOT, root, score_args(root, output_directory="runs/other/deeper"))
+    before = {p.name: p.read_bytes() for p in (root / "base" / "units").glob("*.json")}
+    first = run.score_729(ROOT, root, score_args(root))
+    with pytest.raises(run.Edit712RunError):  # never replaced
+        run.score_729(ROOT, root, score_args(root))
+    after = {p.name: p.read_bytes() for p in (root / "base" / "units").glob("*.json")}
+    written = (root / first["file"]).read_bytes()
+    assert before == after and first["sha256"] == hashlib.sha256(written).hexdigest()
+    assert not (root / "base" / run.SCORE729_FILE).exists()
+
+
+def test_729_a_malformed_or_foreign_span_refuses_the_row() -> None:
+    row = ROW729
+    with pytest.raises(run.Edit712RunError):
+        run.reader_spans({"requested": ["ghost"], "unlabelled": []}, row)
+    for bad in (
+        {"start": 5, "end": 5, "excerpt": "x"},
+        {"start": 0, "end": 99, "excerpt": "x"},
+        "z",
+    ):
+        with pytest.raises(run.Edit712RunError):
+            run.reader_spans({"requested": [], "unlabelled": [bad]}, row)
+    spans = run.reader_spans({"requested": ["cat"], "unlabelled": []}, row)
+    assert spans == [(10, 13, "cat")]
+
+
+def test_729_the_score_command_needs_no_live_and_refuses_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, _ = project729(tmp_path)
+    common = ["score", "--root", str(ROOT), "--project-root", str(root), "--base-directory", "base"]
+    assert run.main([*common, "--output-directory", "out/cli"]) == 0
+    assert json.loads(capsys.readouterr().out)["calls"] == 0
+    assert run.main([*common, "--output-directory", "out/live", "--live"]) == 3
+    assert run.main(common) == 3  # no output directory
 
 
 def test_f1_the_durable_stamp_wins_over_the_base_record_when_they_differ() -> None:
