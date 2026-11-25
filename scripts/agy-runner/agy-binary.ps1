@@ -7,7 +7,14 @@
 
 $script:AgyShimSuffixes = @('.cmd', '.bat', '.ps1', '.vbs', '.sh')
 $script:AgyNativeSuffixes = @('.exe', '.com')
-$script:AgyBlockKeys = @('command', 'install_dirs', 'account', 'version', 'home', 'binary_change')
+$script:AgyBlockKeys = @('command', 'install_dirs', 'account', 'version', 'home', 'binary_change', 'review')
+# antigravity.review (decision 713), the same rules as cli_binary.validate_review; every key is required.
+$script:AgyReviewKeys = @('model', 'timeout_minutes', 'deadline_seconds', 'hook_timeout_seconds', 'max_snapshot_files', 'max_snapshot_bytes', 'agent_config_names', 'builds')
+# protocol-bound: the integer width of the API each number reaches (same table as cli_binary.REVIEW_INT_MAX): the
+# launcher passes the deadline to .NET WaitForExit(int ms) (2147483 s * 1000 fits Int32), minutes and hook seconds as Int32.
+$script:AgyReviewIntMax = @{ timeout_minutes = [long]2147483647; deadline_seconds = [long]2147483; hook_timeout_seconds = [long]2147483647; max_snapshot_files = [long]::MaxValue; max_snapshot_bytes = [long]::MaxValue }
+$script:AgyBuildKeys = @('sha256', 'matcher', 'status')
+$script:AgyBuildStatuses = @('probed', 'unprobed')
 $script:AgyChangePolicies = @('refuse', 'reverify')
 $script:AgyVersionNumber = '^[0-9]+\.[0-9]+\.[0-9]+$'
 
@@ -207,6 +214,66 @@ function Test-AgyAbsoluteText {
     $Text.StartsWith('~') -or $Text -match '^[A-Za-z]:[\\/]' -or $Text.StartsWith('/') -or $Text.StartsWith('\\')
 }
 
+function Test-AgyPositiveInt {
+    param($Value)
+    ($Value -is [int] -or $Value -is [long]) -and $Value -ge 1
+}
+
+# The one folding rule for entry names, identical to cli_binary._ascii_fold: A-Z to a-z, every other character unchanged
+# (ToLowerInvariant would also fold non-ASCII letters; Python's casefold folds yet others, so neither is the shared rule).
+function ConvertTo-AgyAsciiFold {
+    param([string]$Text)
+    $chars = $Text.ToCharArray()
+    for ($i = 0; $i -lt $chars.Length; $i++) { if ([int]$chars[$i] -ge 65 -and [int]$chars[$i] -le 90) { $chars[$i] = [char]([int]$chars[$i] + 32) } }
+    -join $chars
+}
+
+# The `review` object of the antigravity block, validated like cli_binary.validate_review. Strings are compared with
+# -cmatch/-ceq throughout: PowerShell's default operators fold case (and Unicode look-alikes), which a profile must not.
+function Get-AgyReviewBlock {
+    param($Review)
+    $o = 'cli_runtime antigravity, review'
+    if ($null -eq $Review -or $Review -isnot [System.Management.Automation.PSCustomObject]) { throw "${o}: expected an object" }
+    $present = @($Review.PSObject.Properties.Name)
+    $unknown = @($present | Where-Object { $script:AgyReviewKeys -cnotcontains $_ })
+    if ($unknown.Count -gt 0) { throw "${o}: unknown key(s) $($unknown -join ', ')" }
+    foreach ($key in $script:AgyReviewKeys) { if ($present -cnotcontains $key) { throw "${o}: missing field '$key'" } }
+    $model = $Review.model
+    if ($model -isnot [string] -or $model -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z') { throw "${o}, field 'model': a plain model id (letters, digits, . _ -)" }
+    $out = @{ model = [string]$model }
+    foreach ($key in 'timeout_minutes', 'deadline_seconds', 'hook_timeout_seconds', 'max_snapshot_files', 'max_snapshot_bytes') {
+        if (-not (Test-AgyPositiveInt -Value $Review.$key)) { throw "${o}, field '${key}': expected a positive integer" }
+        if ([long]$Review.$key -gt $script:AgyReviewIntMax[$key]) { throw "${o}, field '${key}': above the supported maximum $($script:AgyReviewIntMax[$key])" }
+        $out[$key] = [long]$Review.$key
+    }
+    if ($Review.agent_config_names -isnot [System.Array] -or @($Review.agent_config_names).Count -eq 0) { throw "${o}, field 'agent_config_names': expected a non-empty list of entry names" }
+    $names = New-Object System.Collections.ArrayList
+    foreach ($n in @($Review.agent_config_names)) {
+        # \s refuses Unicode white space like Python's str.isspace (NBSP, U+2028, U+3000...), which the ASCII-range class lets through.
+        if ($n -isnot [string] -or $n -cnotmatch '^[^\x00-\x20\x7f/\\:]+\z' -or $n -cmatch '\s' -or $n -ceq '.' -or $n -ceq '..' -or ($n.Trim().StartsWith('<') -and $n.Trim().EndsWith('>'))) { throw "${o}, field 'agent_config_names': a plain entry name, not a path" }
+        if ($names | Where-Object { (ConvertTo-AgyAsciiFold $_) -ceq (ConvertTo-AgyAsciiFold $n) }) { throw "${o}, field 'agent_config_names': a name is listed twice (case-insensitively)" }
+        [void]$names.Add($n)
+    }
+    if (-not ($names | Where-Object { (ConvertTo-AgyAsciiFold $_) -ceq '.agents' })) { throw "${o}, field 'agent_config_names': must include .agents" }
+    $out.agent_config_names = @($names.ToArray())
+    if ($Review.builds -isnot [System.Array] -or @($Review.builds).Count -eq 0) { throw "${o}, field 'builds': expected a non-empty list of agy builds" }
+    $builds = New-Object System.Collections.ArrayList
+    $seen = @{}
+    foreach ($b in @($Review.builds)) {
+        if ($b -isnot [System.Management.Automation.PSCustomObject]) { throw "${o}, field 'builds': each entry is an object" }
+        $bp = @($b.PSObject.Properties.Name)
+        if ($bp.Count -ne $script:AgyBuildKeys.Count -or @($bp | Where-Object { $script:AgyBuildKeys -cnotcontains $_ }).Count -gt 0) { throw "${o}, field 'builds': each entry has exactly $($script:AgyBuildKeys -join ', ')" }
+        if ($b.sha256 -isnot [string] -or $b.sha256 -cnotmatch '^[0-9a-f]{64}\z') { throw "${o}, field 'builds': sha256 must be 64 lower-case hex digits" }
+        if ($seen.ContainsKey($b.sha256)) { throw "${o}, field 'builds': $($b.sha256) is listed twice" }
+        $seen[$b.sha256] = $true
+        if ($b.matcher -isnot [string] -or $b.matcher -cnotmatch '^[\x21-\x7e]+\z') { throw "${o}, field 'builds': matcher must be printable ASCII without spaces" }
+        if ($b.status -isnot [string] -or $script:AgyBuildStatuses -cnotcontains $b.status) { throw "${o}, field 'builds': status is one of $($script:AgyBuildStatuses -join ', ')" }
+        [void]$builds.Add(@{ sha256 = [string]$b.sha256; matcher = [string]$b.matcher; status = [string]$b.status })
+    }
+    $out.builds = @($builds.ToArray())
+    $out
+}
+
 # The `antigravity` block of cli_runtime.json (decision 648), validated like cli_binary.validate_block: unknown, missing,
 # null and placeholder values are refused; `~` is this account's profile, `/` becomes `\`.
 function Get-AgyRuntimeBlock {
@@ -219,6 +286,7 @@ function Get-AgyRuntimeBlock {
     $unknown = @($present | Where-Object { $script:AgyBlockKeys -notcontains $_ })
     if ($unknown.Count -gt 0) { throw "cli_runtime antigravity: unknown key(s) $($unknown -join ', ')" }
     foreach ($key in $script:AgyBlockKeys) { if ($present -notcontains $key) { throw "cli_runtime antigravity: missing field '$key'" } }
+    $review = Get-AgyReviewBlock -Review $block.review
     foreach ($key in 'command', 'account', 'version', 'home', 'binary_change') {
         $value = $block.$key
         if ($value -isnot [string] -or [string]::IsNullOrWhiteSpace($value)) { throw "cli_runtime antigravity, field '${key}': expected a non-empty string" }
@@ -244,6 +312,6 @@ function Get-AgyRuntimeBlock {
     }
     @{
         command = [string]$block.command; install_dirs = @($expanded.ToArray()); account = [string]$block.account
-        version = [string]$block.version; home = 'default'; binary_change = [string]$block.binary_change
+        version = [string]$block.version; home = 'default'; binary_change = [string]$block.binary_change; review = $review
     }
 }

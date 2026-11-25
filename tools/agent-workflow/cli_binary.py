@@ -61,7 +61,49 @@ RUNTIME_BLOCKS: dict[str, tuple[str, ...]] = {
         "binary_change",
         "check_timeout_seconds",
     ),
-    "antigravity": ("command", "install_dirs", "account", "version", "home", "binary_change"),
+    "antigravity": (
+        "command",
+        "install_dirs",
+        "account",
+        "version",
+        "home",
+        "binary_change",
+        "review",
+    ),
+}
+# antigravity.review (decision 713): the read-only review launcher's profile; every key is required, no source default.
+REVIEW_KEYS = (
+    "model",
+    "timeout_minutes",
+    "deadline_seconds",
+    "hook_timeout_seconds",
+    "max_snapshot_files",
+    "max_snapshot_bytes",
+    "agent_config_names",
+    "builds",
+)
+BUILD_KEYS = ("sha256", "matcher", "status")
+BUILD_STATUSES = (
+    "probed",
+    "unprobed",
+)  # protocol-bound: whether a live probe measured the build's hook contract
+REVIEW_MODEL = re.compile(
+    r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}"
+)  # artifact-bound: a plain model id, never an option
+REVIEW_MATCHER = re.compile(r"[\x21-\x7e]+")  # artifact-bound: printable ASCII without spaces
+REVIEW_HOOKS_FOLDER = (
+    ".agents"  # artifact-bound: the folder the launcher writes its hooks file into
+)
+# protocol-bound: the integer width of the API each review number reaches. The launcher passes the deadline to .NET
+# `WaitForExit(int milliseconds)` (2147483 s * 1000 fits Int32), the minute and hook seconds as Int32, and both snapshot
+# limits to the guard as text, bounded by the PowerShell loader's Int64 numbers. A larger value is refused by name in
+# both loaders (agy-binary.ps1 AgyReviewIntMax mirrors this table) instead of failing in a cast at launch.
+REVIEW_INT_MAX = {
+    "timeout_minutes": 2147483647,
+    "deadline_seconds": 2147483,
+    "hook_timeout_seconds": 2147483647,
+    "max_snapshot_files": 9223372036854775807,
+    "max_snapshot_bytes": 9223372036854775807,
 }
 
 
@@ -462,6 +504,100 @@ def _positive_int(owner: str, key: str, value: object) -> int:
     return value
 
 
+def _ascii_fold(text: str) -> str:
+    """The one folding rule of both loaders for entry names: A-Z to a-z, every other character unchanged.
+
+    Not str.casefold (it maps U+017F to "s"); PowerShell's ToLowerInvariant is not casefold either, so a rule that
+    both can state exactly is the ASCII one. NTFS and ext4 do not fold non-ASCII letters into ASCII ones.
+    """
+    return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in text)
+
+
+def _review_entry_name(owner: str, value: object) -> str:
+    text = _plain_text(owner, "agent_config_names", value)
+    if "/" in text or "\\" in text or ":" in text or text in (".", ".."):
+        raise BinaryError(
+            f"{owner}, field 'agent_config_names': a plain entry name, not a path: {text!r}"
+        )
+    return text
+
+
+def validate_review(owner: str, value: object) -> dict[str, Any]:
+    """The `review` object of the antigravity block: unknown, missing, null or malformed values are refused."""
+    owner = f"{owner}, review"
+    if not isinstance(value, dict):
+        raise BinaryError(f"{owner}: expected an object")
+    unknown = sorted(set(value) - set(REVIEW_KEYS))
+    if unknown:
+        raise BinaryError(f"{owner}: unknown key(s) {', '.join(unknown)}")
+    for key in REVIEW_KEYS:
+        if key not in value:
+            raise BinaryError(f"{owner}: missing field {key!r}")
+    model = _plain_text(owner, "model", value["model"])
+    if REVIEW_MODEL.fullmatch(model) is None:
+        raise BinaryError(
+            f"{owner}, field 'model': a plain model id (letters, digits, . _ -): {model!r}"
+        )
+    out: dict[str, Any] = {"model": model}
+    for key in (
+        "timeout_minutes",
+        "deadline_seconds",
+        "hook_timeout_seconds",
+        "max_snapshot_files",
+        "max_snapshot_bytes",
+    ):
+        number = _positive_int(owner, key, value[key])
+        if number > REVIEW_INT_MAX[key]:
+            raise BinaryError(
+                f"{owner}, field {key!r}: above the supported maximum {REVIEW_INT_MAX[key]}"
+            )
+        out[key] = number
+    names = value["agent_config_names"]
+    if not isinstance(names, list) or not names:
+        raise BinaryError(
+            f"{owner}, field 'agent_config_names': expected a non-empty list of entry names"
+        )
+    checked = [_review_entry_name(owner, n) for n in names]
+    folded = [_ascii_fold(n) for n in checked]
+    if len(set(folded)) != len(folded):
+        raise BinaryError(
+            f"{owner}, field 'agent_config_names': a name is listed twice (case-insensitively)"
+        )
+    if REVIEW_HOOKS_FOLDER not in folded:
+        raise BinaryError(
+            f"{owner}, field 'agent_config_names': must include {REVIEW_HOOKS_FOLDER}"
+        )
+    out["agent_config_names"] = checked
+    builds = value["builds"]
+    if not isinstance(builds, list) or not builds:
+        raise BinaryError(f"{owner}, field 'builds': expected a non-empty list of agy builds")
+    seen: list[str] = []
+    out_builds: list[dict[str, str]] = []
+    for item in builds:
+        if not isinstance(item, dict) or set(item) != set(BUILD_KEYS):
+            raise BinaryError(
+                f"{owner}, field 'builds': each entry has exactly {', '.join(BUILD_KEYS)}"
+            )
+        sha = item["sha256"]
+        if not isinstance(sha, str) or SHA256_TEXT.fullmatch(sha) is None:
+            raise BinaryError(f"{owner}, field 'builds': sha256 must be 64 lower-case hex digits")
+        if sha in seen:
+            raise BinaryError(f"{owner}, field 'builds': {sha} is listed twice")
+        seen.append(sha)
+        matcher = item["matcher"]
+        if not isinstance(matcher, str) or REVIEW_MATCHER.fullmatch(matcher) is None:
+            raise BinaryError(
+                f"{owner}, field 'builds': matcher must be printable ASCII without spaces"
+            )
+        if item["status"] not in BUILD_STATUSES:
+            raise BinaryError(
+                f"{owner}, field 'builds': status is one of {', '.join(BUILD_STATUSES)}"
+            )
+        out_builds.append({"sha256": sha, "matcher": matcher, "status": str(item["status"])})
+    out["builds"] = out_builds
+    return out
+
+
 def validate_block(name: str, entry: object) -> dict[str, Any]:
     """One block of cli_runtime.json, fully validated: unknown, missing, `null` or placeholder values are refused."""
     owner = f"cli_runtime {name}"
@@ -494,6 +630,7 @@ def validate_block(name: str, entry: object) -> dict[str, Any]:
         if ACCOUNT_NAME.fullmatch(account) is None:
             raise BinaryError(f"{owner}, field 'account': a plain account name: {account!r}")
         out["account"] = account
+        out["review"] = validate_review(owner, entry["review"])
     else:
         out["home"] = _plain_text(owner, "home", home, spaces=True)
         out["check_timeout_seconds"] = _positive_int(

@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from review_cases import REVIEW_BOUNDARY, REVIEW_MUTATIONS, REVIEW_OVERRIDE
 from test_cli_binary import BARE, SHA, BareError, cbin, make_tool, version_runner
 from test_cli_worker_codex import (  # noqa: F401  (`world` is a fixture)
     RUNTIME,
@@ -723,6 +724,15 @@ def test_claude_start_records_cli_and_binary_in_the_row_and_the_ledger(
 # ---- cli_runtime.json blocks: committed, override, refusal ---------------------------------------------------
 
 
+def review_profile() -> dict[str, Any]:
+    """A valid antigravity.review object (test values; the committed profile is checked separately)."""
+    return {
+        "model": "model-x", "timeout_minutes": 3, "deadline_seconds": 90, "hook_timeout_seconds": 5,
+        "max_snapshot_files": 10, "max_snapshot_bytes": 1000, "agent_config_names": [".agents", ".other"],
+        "builds": [{"sha256": "a" * 64, "matcher": "*", "status": "unprobed"}],
+    }  # fmt: skip
+
+
 def runtime_doc(
     tmp: Path, claude: dict[str, Any] | None = None, agy: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -733,7 +743,8 @@ def runtime_doc(
         },
         "antigravity": {
             "command": "agy", "install_dirs": [str(tmp / "agy")], "account": "agy-runner",
-            "version": "installed", "home": "default", "binary_change": "reverify", **(agy or {}),
+            "version": "installed", "home": "default", "binary_change": "reverify", "review": review_profile(),
+            **(agy or {}),
         },
     }  # fmt: skip
 
@@ -808,6 +819,65 @@ def test_antigravity_block_refusal_including_an_explicit_home(
 ) -> None:
     with pytest.raises(BareError):
         load_block(tmp_path, "antigravity", runtime_doc(tmp_path, agy={key: bad}))
+
+
+@pytest.mark.parametrize("label", sorted(REVIEW_MUTATIONS))
+def test_the_python_review_loader_refuses_every_invalid_review_field(
+    tmp_path: Path, label: str
+) -> None:
+    """B5: the Python copy of the Windows parity refusals, so Ubuntu CI runs them (shared data: review_cases.py)."""
+    key, value = REVIEW_MUTATIONS[label]
+    doc = runtime_doc(tmp_path)
+    doc["antigravity"]["review"][key] = value
+    with pytest.raises(BareError):
+        load_block(tmp_path, "antigravity", doc)
+
+
+@pytest.mark.parametrize("key", list(review_profile()))
+def test_the_python_review_loader_refuses_a_missing_review_field(tmp_path: Path, key: str) -> None:
+    doc = runtime_doc(tmp_path)
+    del doc["antigravity"]["review"][key]
+    with pytest.raises(BareError, match=f"missing field '{key}'"):
+        load_block(tmp_path, "antigravity", doc)
+
+
+@pytest.mark.parametrize("bad", [None, "x", [], 5])
+def test_the_python_review_loader_refuses_a_non_object_and_an_unknown_key(
+    tmp_path: Path, bad: object
+) -> None:
+    with pytest.raises(BareError, match="expected an object"):
+        load_block(tmp_path, "antigravity", runtime_doc(tmp_path, agy={"review": bad}))
+    doc = runtime_doc(tmp_path)
+    doc["antigravity"]["review"]["extra"] = 1
+    with pytest.raises(BareError, match="unknown key"):
+        load_block(tmp_path, "antigravity", doc)
+
+
+@pytest.mark.parametrize(
+    "profile", [REVIEW_OVERRIDE, REVIEW_BOUNDARY], ids=["override", "boundary"]
+)
+def test_the_python_review_loader_returns_a_non_default_profile_unchanged(
+    tmp_path: Path, profile: dict[str, Any]
+) -> None:
+    got = load_block(tmp_path, "antigravity", runtime_doc(tmp_path, agy={"review": profile}))
+    assert got["review"] == profile
+
+
+@pytest.mark.parametrize(
+    ("key", "limit"),
+    [("timeout_minutes", 2147483647), ("deadline_seconds", 2147483), ("hook_timeout_seconds", 2147483647),
+     ("max_snapshot_files", 9223372036854775807), ("max_snapshot_bytes", 9223372036854775807)],
+)  # fmt: skip
+def test_the_python_review_loader_names_the_field_above_its_integer_ceiling(
+    tmp_path: Path, key: str, limit: int
+) -> None:
+    """B3: a value the launcher could not cast is a refusal that names the field, never an InvalidCast at launch."""
+    doc = runtime_doc(tmp_path)
+    doc["antigravity"]["review"][key] = limit + 1
+    with pytest.raises(BareError, match=f"field '{key}': above the supported maximum {limit}"):
+        load_block(tmp_path, "antigravity", doc)
+    doc["antigravity"]["review"][key] = limit
+    assert load_block(tmp_path, "antigravity", doc)["review"][key] == limit
 
 
 @pytest.mark.parametrize("name", ["claude", "antigravity"])

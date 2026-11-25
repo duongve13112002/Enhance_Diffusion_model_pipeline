@@ -214,7 +214,7 @@ Closed rows 710, 709 archived verbatim 2026-11-24: [archive/DECISIONS_INDEX-clos
 | 713 | 2026-11-24 | agy: user account + peer hook guard. [full] | applied: pending | 708, 710 |
 | 717 | 2026-11-25 | Q28 A: 712 edit set (45 rows) frozen; paid go <= 135 Haiku calls in `c11-edit712` after build and review. [full] | applied: pending | 712, S04, S05 |
 | 716 | 2026-11-25 | Q27 A: fresh large-build worker above ~200K. [full] | applied: pending | S15 |
-| 715 | 2026-11-25 | Q26 A: 2 pytest if >= 12 GiB free. [full] | applied: pending | 703 |
+| 715 | 2026-11-25 | Q26 A: 2 pytest if >= 12 GiB free. [full] | applied: tools/agent-workflow/test_slot.py, tools/agent-workflow/test_slot.json | 703 |
 | 714 | 2026-11-25 | Q25 A: slot order. [full] | applied: pending | 712, 713 |
 | 712 | 2026-11-24 | Q24 B: edit jobs auto refs OFF; edit-path reader before L40S. [full] | applied: pending | 697, 706 |
 | 711 | 2026-11-24 | Q23 A: `merged_vlm` off in the Haiku C11 overlay; measure latency. [full] | applied: pending | 706 |
