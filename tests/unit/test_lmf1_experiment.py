@@ -491,6 +491,8 @@ def test_a_perfect_reader_passes_every_gated_threshold_and_the_authority_validat
                 )
             ],
             ProjectPaths(ROOT),
+            local_artifacts=None,
+            gemini_client_pin=None,
         )
         assert listed == ((profile.provider_id, profile.model_id),)
         for broken in (
@@ -512,6 +514,8 @@ def test_a_perfect_reader_passes_every_gated_threshold_and_the_authority_validat
                         )
                     ],
                     ProjectPaths(ROOT),
+                    local_artifacts=None,
+                    gemini_client_pin=None,
                 )
     finally:
         shutil.rmtree(location.parent, ignore_errors=True)

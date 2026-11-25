@@ -10,7 +10,7 @@ earns nothing, so a caller that needs polarity names the closed reason
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping, Sequence
 from typing import Final
 
 from image_correction.config import RequirementPlannerSettings
@@ -140,6 +140,66 @@ def model_negative_scope(
     return frozenset(negative)
 
 
+def requirement_polarity_scope(
+    ledger: RequirementLedger, original: PromptEnvelope
+) -> tuple[frozenset[str], frozenset[str]] | None:
+    """``(negative, unproven)`` requirement ids, each decided by that requirement's own items.
+
+    C11 (R-261, decision 538): one unproven requirement no longer unproves the whole prompt; it
+    is unproven itself and its neighbours (``unproven_neighbourhood``) are withheld. A
+    requirement is unproven when its source evidence does not bind, it has no exact-span item,
+    any such item is not ``ok`` or their polarities disagree or are not stated. Any ``ok``
+    negative item still makes it negative (fail closed: a requirement can be both). ``None``
+    only when nothing binds at all: the ledger is for another prompt or carries no record.
+    """
+
+    if ledger.original_prompt_sha256 != original.sha256 or ledger.language_fields is None:
+        return None
+    negative: set[str] = set()
+    unproven: set[str] = set()
+    raw = original.raw_content
+    for requirement in ledger.requirements:
+        source = requirement.source
+        start, end = source.start, source.end
+        if (
+            source.prompt_sha256 != original.sha256
+            or start is None
+            or end is None
+            or not 0 <= start < end <= len(raw)
+            or unicodedata.normalize("NFC", raw[start:end])
+            != unicodedata.normalize("NFC", source.excerpt)
+        ):
+            unproven.add(requirement.id)
+            continue
+        hits = overlapping_items(ledger, requirement)
+        polarities = {item.polarity for item in hits if item.status == "ok"}
+        if "negative" in polarities:
+            negative.add(requirement.id)
+        if (
+            not hits
+            or any(item.status != "ok" for item in hits)
+            or polarities not in ({"affirmative"}, {"negative"})
+        ):
+            unproven.add(requirement.id)
+    return frozenset(negative), frozenset(unproven)
+
+
+def unproven_neighbourhood(
+    entity: LedgerRequirement,
+    requirements: Sequence[LedgerRequirement],
+    unproven: Collection[str],
+) -> bool:
+    """The entity, a requirement it depends on or one that depends on it is unproven.
+
+    Fail closed: an unproven ATTRIBUTE or COUNT of the entity may deny or zero it, so the
+    entity is withheld rather than queried without it (the pre-mortem's ATK-NEG-01, ATK-AUTH-01).
+    """
+
+    if entity.id in unproven or any(item in unproven for item in entity.depends_on):
+        return True
+    return any(item.id in unproven and entity.id in item.depends_on for item in requirements)
+
+
 def checked_item_ok(decision: AuthorityDecision | None) -> bool:
     """The requirement earned affirmative authority from a checked planner item itself.
 
@@ -216,6 +276,8 @@ __all__ = [
     "planner_item_refusal",
     "polarity_decisions",
     "polarity_ok",
+    "requirement_polarity_scope",
     "typed_by_structure",
+    "unproven_neighbourhood",
     "user_span_refusal",
 ]

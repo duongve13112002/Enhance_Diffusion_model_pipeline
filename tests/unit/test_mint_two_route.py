@@ -236,7 +236,13 @@ async def counted_harness(
             mode="python"
         )
         payload["correction"]["review"]["automatic_count_removal"] = ON.model_dump()
-        payload["requirement_planner"]["language_fields"]["mode"] = "required"
+        fields = payload["requirement_planner"]["language_fields"]
+        fields["mode"] = "required"
+        # C11 e3 (63789d52): both repair keys are required under ``required``; no split call, the
+        # same test-only values as ``with_test_authority``.
+        # Assigned, not ``setdefault``: an explicit ``None`` left by the base dump must not survive.
+        fields["mixed_span_repair_max_calls"] = 0
+        fields["mixed_span_repair_timeout_seconds"] = 30.0
         return resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
 
     monkeypatch.setitem(fork_module._planned_parent.__globals__, "_resolved", counted_resolved)

@@ -16,6 +16,11 @@ APPROVED_PROJECT_DIRECTORIES = frozenset(
 )
 
 
+# Protocol-bound: the one tracked directory (beside the approved ones) that may hold the committed
+# copy of an LMF-1 authority report; ``ProjectPaths.resolve_authority_report`` is its only reader.
+AUTHORITY_REPORT_DIRECTORY = ("configs", "authority")
+
+
 def _contains_parent_reference(path: str | Path) -> bool:
     """Return whether a supplied path uses traversal, before normalization."""
 
@@ -129,6 +134,32 @@ class ProjectPaths:
             approved_directories=approved_directories,
             allow_root=allow_root,
             require_exists=require_exists,
+        )
+
+    def resolve_authority_report(
+        self, candidate: str | Path, *, require_exists: bool = False
+    ) -> Path:
+        """Resolve an LMF-1 authority report path (``language_fields.authority``).
+
+        Allowed: every approved top-level directory (as ``resolve``) and, in addition, the one
+        tracked directory ``configs/authority`` (the committed byte-identical copy of an accepted
+        report). The rest of ``configs/`` stays refused. The check runs on the RESOLVED target, so
+        a link or junction below an allowed directory that points into ``configs/`` outside
+        ``configs/authority`` is refused too; traversal, foreign drives and an escape from the
+        root are refused by the same containment checks as ``resolve``.
+        """
+
+        resolved = self.resolve(candidate, approved_directories=None, require_exists=require_exists)
+        relative = Path(_without_extended_drive_prefix(resolved)).relative_to(
+            Path(_without_extended_drive_prefix(self.root))
+        )
+        parts = relative.parts
+        if parts[0] in APPROVED_PROJECT_DIRECTORIES or (
+            parts[:2] == AUTHORITY_REPORT_DIRECTORY and len(parts) > 2
+        ):
+            return resolved
+        raise ProjectPathError(
+            "Authority report is not in an approved project directory or configs/authority."
         )
 
     def directory(self, name: str, *, create: bool = False) -> Path:

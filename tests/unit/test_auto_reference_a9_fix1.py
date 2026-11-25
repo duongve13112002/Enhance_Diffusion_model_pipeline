@@ -33,6 +33,7 @@ from image_correction.embedding_live_smoke import _config_sha256 as embedding_co
 from image_correction.r1_cli_manifests import runtime_settings_sha256
 from image_correction.reviewed_authorizations import runtime_config_sha256
 from image_correction.wp8_evaluation import planning_identity
+from tests.support.generation_polarity import with_edit_judge, with_test_authority
 from tests.support.module_view import ModuleView
 from tests.unit.test_auto_reference_authority import prepared_at
 from tests.unit.test_auto_reference_config import _references
@@ -49,6 +50,11 @@ def test_complete_dumps_and_identity_only_retry_projection(tmp_path, mode):
             if mode == "auto"
             else resolved.settings.correction.references.model_dump(mode="python")
         )
+    if mode == "auto":
+        # C11 e1: ``auto`` must be able to admit a keyword; labelled test-only stand-in.
+        # Decision 706: no authority under ``ledger``, so the ``vlm`` judge decides (dev keeps
+        # merged_vlm off).
+        with_test_authority(with_edit_judge(payload))
     baseline = replace(resolved, settings=RuntimeSettings.model_validate(payload))
     changed = copy.deepcopy(payload)
     changed["correction"]["store"].update(

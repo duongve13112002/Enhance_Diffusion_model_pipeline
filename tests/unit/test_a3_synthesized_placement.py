@@ -56,7 +56,12 @@ from image_correction.reviewed_placement import (
 from image_correction.support_assembly import assemble_correction_pipeline_input
 from image_correction.vlm_prompts import ImageManifestEntry
 from image_correction.vlm_selection import configured_planner_identity
-from tests.support.generation_polarity import required_planner, stated_ledger
+from tests.support.generation_polarity import (
+    required_planner,
+    stated_ledger,
+    with_edit_judge,
+    with_test_authority,
+)
 from tests.support.model_text import (
     FIXTURE_WRITER,
     configured_clear_reader,
@@ -118,7 +123,13 @@ async def inherited(tmp_path, project_root, monkeypatch, request):
     data["placement_planning"] = fixture.proposal.placement_settings.model_dump()
     data["placement_semantic_guard"] = fixture.proposal.semantic_guard.model_dump()
     resolved = resolve_runtime_settings(
-        RuntimeSettings.model_validate(enable_fixture_reader(data)), project_root
+        # Test-only LMF-1 authority stand-in: ``auto`` references must be able to admit (C11 e1).
+        # Decision 706: no authority under ``ledger``, so the ``vlm`` judge decides (dev keeps
+        # merged_vlm off, so this composition admits for real).
+        RuntimeSettings.model_validate(
+            with_test_authority(with_edit_judge(enable_fixture_reader(data)))
+        ),
+        project_root,
     )
     local_root = tmp_path / "project"
     local_root.mkdir()

@@ -211,6 +211,16 @@ def _v06_request(source: bytes, *, output_dir: str) -> CorrectionRequestV06:
     return CorrectionRequestV06.model_validate(payload)
 
 
+# Test-only planning bound for ``_planned_parent`` (``runtime_settings()`` gives 5 s).
+# Measured (CI 1125, Windows, ``-n 0``, bound lifted, cProfile): the planning pass of
+# ``test_a_partial_grant_set_resumes_with_fresh_evidence_for_every_route`` takes 10.2 s, 9.0 s of
+# it in the scripted auditor's ``client_context``, which re-resolves the whole profile
+# (``yaml.load`` of the profile alone 4.1 s) inside the pass. It must stay above the shutdown
+# timeout and below the job timeout (120 s below); the real planning bound has its own tests in
+# test_correction_runtime.py.
+_TEST_PLANNING_TIMEOUT_SECONDS = 60.0
+
+
 async def _planned_parent(
     project_tmp: Path,
     project_root: Path,
@@ -267,7 +277,10 @@ async def _planned_parent(
     # Its lifetime must cover the whole scenario on a loaded CI worker; deadline
     # enforcement has its own focused runtime tests.
     runtime._settings = replace(
-        runtime_settings(), config_sha256=config_hash, job_timeout_seconds=120.0
+        runtime_settings(),
+        config_sha256=config_hash,
+        job_timeout_seconds=120.0,
+        planning_timeout_seconds=_TEST_PLANNING_TIMEOUT_SECONDS,
     )
     submission = runtime.submit(
         parent_request,

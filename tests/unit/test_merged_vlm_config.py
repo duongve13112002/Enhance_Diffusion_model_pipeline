@@ -7,6 +7,7 @@ invalid value is refused.
 
 from __future__ import annotations
 
+import copy
 import re
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ from image_correction.merged_vlm_contract import (
     build_merged_request,
 )
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+from tests.support.generation_polarity import with_renderer_reuse_stand_in
 from tests.support.tracked_configs import tracked_configs
 from tests.unit.test_auto_reference_config import _references as reference_block
 from tests.unit.test_auto_reference_config import _with_references
@@ -295,12 +297,15 @@ def test_a_runtime_profile_refuses_mode_on_next_to_the_vlm_negation_judge() -> N
         RuntimeSettings.model_validate(both)
     # Either judge alone is a valid profile: the exclusion is the pair, not the judge.
     RuntimeSettings.model_validate(_with_references(reference_block(negation_judgement=VLM_JUDGE)))
+    # The ledger judge beside mode on has no admitting edit composition (decision 706, e1), so
+    # the pair check is shown through the labelled reuse stand-in (it bypasses C11 for this
+    # coverage only); the real composition is refused by name.
+    ledger = reference_block(negation_judgement={"mode": "ledger", "timeout_seconds": None})
+    real = _on(_with_references(copy.deepcopy(ledger), edit_judge=False))
+    with pytest.raises(ValueError, match="can never admit a keyword"):
+        RuntimeSettings.model_validate(real)
     RuntimeSettings.model_validate(
-        _on(
-            _with_references(
-                reference_block(negation_judgement={"mode": "ledger", "timeout_seconds": None})
-            )
-        )
+        with_renderer_reuse_stand_in(_on(_with_references(ledger, edit_judge=False)))
     )
 
 

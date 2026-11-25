@@ -71,6 +71,7 @@ from image_correction.count_removal import CountRemovalLimits
 from image_correction.editor_contracts import RewrittenIntent
 from image_correction.fold_order_check import MergedOrderCheck
 from image_correction.gemini_call_ledger import GeminiCallLedger
+from image_correction.gemini_client_pin import GEMINI_API_ORIGIN
 from image_correction.gemini_flash_lite_planner import (
     GeminiClientFactory,
     GeminiFlashLitePlannerProvider,
@@ -88,6 +89,7 @@ from image_correction.merged_vlm_service import (
     MergedVlmTransport,
     QwenMergedTransport,
 )
+from image_correction.mixed_span_repair import QwenStageSplitter, SyncSpanSplitter
 from image_correction.model_text_reader import ModelTextReader, ModelTextReadingError
 from image_correction.observation_audit import (
     PlacementLimits,
@@ -419,13 +421,17 @@ def requirement_audit_runtime_from_settings(
     language_fields = planner_settings.language_fields
     # T-LANG-MODEL-FIRST: a listed identity is proven by its pinned report before anything starts;
     # a stale or substituted report refuses the profile. The stage and the reviewed fork read the
-    # same list from the settings they already hold.
+    # same list from the settings they already hold. A local report must name the weights the
+    # active vision runtime pins, and a Gemini report the client pin this runtime enforces.
+    active = resolved.settings.vision
     verify_authority_entries(
         [
             (item.provider_id, item.model, item.report_path, item.report_sha256)
             for item in language_fields.authority
         ],
         resolved.project_paths,
+        local_artifacts=None if active is None else (active.gguf_sha256, active.mmproj_sha256),
+        gemini_client_pin=GEMINI_API_ORIGIN,
     )
     order_check_timeout = fold_check.timeout_seconds if fold_check.mode == "cross_check" else None
     planner = RequirementPlannerService(
@@ -655,6 +661,13 @@ def requirement_audit_runtime_from_settings(
                 gemini_vlm_client_factory=gemini_vlm_client_factory,
                 secret_loader=secret_loader,
                 model_text_reader=model_text_reader,
+                span_splitter=edit_span_splitter(
+                    resolved,
+                    planner_settings,
+                    planner_context=client_context,
+                    managed_clients=managed_clients,
+                    context_injected=qwen_client_context is not None,
+                ),
             ),
             merged=merged_step,
             clarification_max_characters=_clarification_limit(resolved),
@@ -684,6 +697,37 @@ class ReaderStageClient:
     provider_id: str
     model_id: str
     context: Callable[[], AbstractContextManager[Any]]
+
+
+def edit_span_splitter(
+    resolved: ResolvedRuntimeSettings,
+    planner_settings: RequirementPlannerSettings,
+    *,
+    planner_context: Callable[[], AbstractContextManager[Any]],
+    managed_clients: ManagedQwenClientPool | None,
+    context_injected: bool,
+) -> QwenStageSplitter | None:
+    """C11 e3 (Q2): the edit path's span splitter on the local ``planner`` stage client.
+
+    Composed only while a split can run (``language_fields.mode required`` and a positive
+    ``mixed_span_repair_max_calls``). Its identity is the stage descriptor's model, and the stage
+    splits only a ledger that identity produced (checked per call). With no local planner stage
+    (no ``vlm`` selection, or a stage on another connection) it is ``None``, so a disputed
+    requirement is recorded ``split_route_unsupported``. There is no cloud split.
+    """
+
+    fields = planner_settings.language_fields
+    if fields.mode != "required" or not fields.mixed_span_repair_max_calls:
+        return None
+    stage = reader_stage_clients(
+        resolved,
+        planner_context=planner_context,
+        managed_clients=managed_clients,
+        context_injected=context_injected,
+    ).get("planner")
+    if stage is None or stage.provider_id != PROVIDER_LOCAL:
+        return None
+    return QwenStageSplitter(stage.context, stage.provider_id, stage.model_id)
 
 
 def reader_stage_clients(
@@ -1017,8 +1061,12 @@ def auto_reference_stage_from_settings(
     gemini_vlm_client_factory: Any | None = None,
     secret_loader: SecretLoader | None = None,
     model_text_reader: ModelTextReader | None = None,
+    span_splitter: SyncSpanSplitter | None = None,
 ) -> AutoReferenceStage | None:
     """Compose the R3-A3 stage when ``correction.references.mode`` is ``auto``.
+
+    ``span_splitter`` is the C11 e3 split route (``edit_span_splitter``); ``None`` records every
+    disputed requirement ``split_route_unsupported``.
 
     ``references.judge_provider_id`` picks the planning judges (decision 555, 1A): ``local``
     leases the Qwen client; ``gemini`` composes the budgeted ``reference_judge`` stage (the
@@ -1092,6 +1140,7 @@ def auto_reference_stage_from_settings(
         ),
         cloud_judge=cloud_judge,
         model_text_reader=model_text_reader,
+        span_splitter=span_splitter,
         project_root=resolved.project_paths.root,
         placement_writer_provider_id=placement_provider_id,
         max_source_bytes=resolved.settings.require_vision().max_image_bytes,

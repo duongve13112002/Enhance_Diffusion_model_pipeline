@@ -25,6 +25,7 @@ from image_correction.config import (
     RuntimeSettings,
     load_runtime_settings,
 )
+from tests.support.generation_polarity import with_edit_judge, with_generation_admission
 from tests.support.tracked_configs import tracked_configs
 from tests.unit.test_auto_reference_config import _client, _references
 from tests.unit.test_generation_retrieval import (
@@ -491,7 +492,8 @@ def _combined_payload(*, generation_key: str | None, enabled: bool = True) -> di
         )
         | {"knowledge": client}
     } | _off_enhancement()
-    return payload
+    # C11 e1: ``auto`` retrieval must be able to admit a keyword; labelled test-only stand-in.
+    return with_generation_admission(payload)
 
 
 def test_a_combined_profile_needs_the_generation_principal_key_on_its_own_service() -> None:
@@ -540,7 +542,10 @@ def _two_clients_payload(
         )
         | {"knowledge": dict(KNOWLEDGE, **shared, api_key_file=generation_key)}
     } | _off_enhancement()
-    return payload
+    # C11 e1: ``auto`` retrieval must be able to admit a keyword; labelled test-only stand-in.
+    # Decision 706: the edit references list no authority under ``ledger``, so they use the
+    # ``vlm`` judge (dev keeps merged_vlm off) while generation keeps its listed stand-in.
+    return with_generation_admission(with_edit_judge(payload))
 
 
 _SEPARATE_LISTENERS = [

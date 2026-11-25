@@ -1650,7 +1650,8 @@ def _validate_auto_reference_binding(
     ):
         raise ValueError("model-text reading belongs to another original request")
     entities = {item.id for item in ledger.requirements if item.kind is RequirementKind.ENTITY}
-    recorded = {item.requirement_id for item in evidence.keywords}
+    # A sub-span keyword stands for its ledger requirement (C11 round 2).
+    recorded = {item.ledger_id for item in evidence.keywords}
     recorded |= {item.requirement_id for item in evidence.excluded}
     if not recorded <= entities:
         raise ValueError("automatic reference keywords must name ENTITY requirements")

@@ -926,6 +926,10 @@ class PlanOutcome:
     # ``None`` while ``language_fields.image_reader`` is off and for a resumed plan, whose record
     # already holds it). A stopped reading never reaches here: ``StageReviewError`` carries it.
     image_reading: Mapping[str, Any] | None = None
+    # C11 e3: the second reader already judged ``keyword_set`` inside ``plan`` (its payload-free
+    # record; ``None``: retrieval judges as before) and the mixed-span repair evidence.
+    keyword_judge_record: Mapping[str, Any] | None = None
+    mixed_span_record: Mapping[str, Any] | None = None
 
     @property
     def ledger_trusted(self) -> bool:
@@ -4675,6 +4679,13 @@ class GenerationPipelineService:
         if outcome.keyword_judge_record is not None:
             # T-LANG-MODEL-FIRST G5: the second reader's closed evidence for a trusted job.
             run.record["retrieval"]["keyword_judge"] = dict(outcome.keyword_judge_record)
+        if outcome.admission:
+            # C11 e4: why the extraction withheld keywords (closed codes and counts only); a
+            # diagnostic beside ``reason_unrecorded``, never an allowed zero reason (538).
+            run.record["retrieval"]["admission"] = dict(outcome.admission)
+        if outcome.mixed_span_record is not None:
+            # C11 e3: the split repair's closed evidence (offsets, codes, digests; no text).
+            run.record["retrieval"]["mixed_span_repair"] = dict(outcome.mixed_span_record)
         if bundle.expires_at is not None and any(
             item.outcome == "dropped_bundle_ttl_insufficient" for item in bundle.allocations
         ):

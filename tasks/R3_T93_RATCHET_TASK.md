@@ -2625,3 +2625,74 @@ Mutants (4, all killed; first attempt on a scratch copy of `src` could not run b
 Not run: the other test files; the ratchet reds from the e707 merge section (untouched). `git status` shows only the two test files and this file changed (plus the PM's untracked review files and `test_zz_measure_659.py`, not mine). Scratch deleted except `.tmp/e707/{M1,M2,M3,mypy}.log`; no process left running.
 
 - **Handoff.** Current status: fixed, uncommitted. Done: derivation, sweep, 4 mutants, ruff, mypy, both files green. Next agent (PM): commit; decide whether the pin tests that hold hand copies (`MISSING_BEFORE`, `KEPT`) should go too. Do not repeat the mutants.
+
+## Batch integration 1125
+
+R-IDs: R-261. Task S09 (CI fix slot 1): merge `r3-ci1125` (1b5df122) into `r3-t93-ratchet` (583801ee); the 10 red ratchet ids of CI 45546807611. Configuration impact: the decision 715 threshold stays the config value `extra_slot_min_free_gib` in `tools/agent-workflow/test_slot.json` (12); no new source literal except `GIB = 1024**3` (unit constant, `protocol-bound`).
+
+### Step 0 (no stop: no question changes product meaning)
+
+- **Unknowns, ranked:** (1) are the 10 ids red on this branch BEFORE the merge (then the done check "five ratchet files pass" is the whole T93 backlog, not the merge delta)? (2) does the merge change the ratchet inputs, and by how many rows? (3) the brief says `settings_drift.py:73` parses `(4 normally`: true on the batch, true here? (4) can a batch source site be classified without reading its decision? (5) none further.
+- **Plan / finish line:** resolve `test_slot.py` (hardened claim code + 715 gate); run the five ratchet files; measure HEAD against merged with the same scanners; fix what the merge alone broke; classify only what can be proven; report the rest with numbers.
+
+### Result
+
+| Item | Measured | Source |
+| --- | --- | --- |
+| `test_slot.py` conflict (4 blocks) | resolved: HEAD code (profile `_limit`, `Claim`, `_inspect`/`_reclaim` with restore, `_release`) + 715 (`_threshold_gib`, `_read_memory`, `_extra_slot_block`, per-poll message); `_acquire(timing, grace)` takes the gate before the lock; ceiling 1 never reads memory; slot 0 always tried | `tools/agent-workflow/test_slot.py` |
+| `settings_drift` premise | FALSE here: this branch's `check_footer_slots(footer, profile)` compares the footer with `memory_hooks.json` (2 / 1), it does not parse a docstring; so the `(4 normally, 2 while a GPU job runs` text is NOT restored (it would contradict the profile ceiling 2). `settings_drift --root .`: `0 drift(s)` | `settings_drift.py:68-95` |
+| 715 tests | `tools/agent-workflow/tests/test_test_slot.py` adapted to the hardened API (`_acquire(timing, grace)` returns `Claim`; stale-lock case goes through `_reclaim`); +2 tests (message once per change; ceiling 1 reads no memory) | `114 passed in 7.36s` with `test_shared_file`, `test_native_process_dispatch`, `test_chunk3_workflow_settings` |
+| stale test on this branch | `test_r3_audit_nonhook::test_p16_footer_pair_checks` still called the pre-chunk-3 signature (`AttributeError: 'str' object has no attribute 'read_text'`); neither the merge nor the batch touched it, so red at 583801ee too. Rewritten to pass a tmp profile (4 / 2) | `78 passed in 4.66s` |
+| hidden defaults | merge brought one row `cli-default::scripts/lmf691_negation.py::<function>::'command'` with reason `fail-closed-restrict`, not in this branch's vocabulary. `plan` is the default subcommand and only counts worst-case calls (`lmf691_negation.py:1153`), so omission can only spend less: reason `fail-closed-deny`, class `safety-bound` (existing reason, no new one) | `test_config_hidden_defaults`: 1 failed, 9 passed before; green in the 999-pass set below |
+| witness manifest | `test_ratchet_witnesses`/language witness test failed with 106 missing witnesses of `scripts/lmf691_negation.py` and the other files the merge changed. Re-rendered once: `python -B -m tests.support.ratchet_witnesses . --output tasks/R3_T93_RATCHET_SLICES.json`, `real 2m0.2s` (not the 19 min of the e707 render); 668 insertions / 554 deletions | witness tests: `test_ratchet_witnesses` + witness case green in `3 failed, 545 passed in 114.88s` |
+
+### Ratchet files: merged vs this branch's own HEAD (same scanners, HEAD tree rebuilt in `.tmp/ci1125/headroot` from `git show HEAD:`; `delta_scan.py`, `lang_delta.py`)
+
+The 10 batch ids are NOT only merge debt: this branch is red on them before the merge. The numbers match the e707 handoff exactly (951 / 10 / 310 vs 1251 / 18 / 9 / 5).
+
+| Ratchet | HEAD (583801ee) | Merged | New from the merge | Class of fix |
+| --- | --- | --- | --- | --- |
+| `test_config_hidden_defaults` | 0 red | 1 red -> 0 after the reason fix | 1 row (above) | re-render with classified row (done) |
+| `test_ceiling_compare_ratchet` (3 red) | 18 comparisons without row, 9 stale rows, 1 anchor (`config.py` `QWEN21_MAX_CONDITION_IMAGES=10`, line 3179 vs 16) | 41 / 11 / same | +23 sites, -2: `auto_reference_artifacts.py _MAX_CALL_NUMBER=1000000`, `mixed_span_repair.py` (`KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS=4096`, `MAX_SPLIT_ITEMS=64`, `MAX_STATED_ITEMS=64`), `scripts/lmf691_negation.py` (3), 5 test files/rows, `agy_review_guard.py` (9), `test_slot.py GIB`; gone: `auto_reference_keywords.py MAX_STATED_TEXT_CHARACTERS=1024`, `ROWS=12` | NOT done: needs a reason per site; `MAX_SPLIT_ITEMS`, `MAX_STATED_ITEMS`, `_MAX_CALL_NUMBER` could be user values (decision 315), so classification needs their owning decisions (C11 split repair) |
+| `test_le_cap_ratchet` (4 red) | 951 unclassified, 10 rows without a cap, `310 == 1251` | `310 == 1259` | +9, -1: eight `auto_reference_evidence.py` caps now spelled with constants (`MAX_AUTO_KEYWORDS`, `MAX_STATED_ATTRIBUTE_CHARACTERS`, `MAX_SUB_SPAN_SUBJECT_CHARACTERS`, `KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS`), the old literal `max_length=4096` gone | NOT done (same reason; the other 951 are the branch backlog) |
+| `test_bound_scope_ratchet` (1 red) | 0 unclassified (green; the 5 below are exactly the merged `5 unclassified`) | `5 unclassified`, all new | +5: `lmf691_negation.py` `Profile.model_id max_length=256`, `Thresholds.min_entity_accuracy le=1`; `agy_review_guard.py main pins max_bytes=a.max_bytes`; two `test_agy_review_guard.py` `max_bytes=10/1000` | NOT done, the one id that is pure merge debt. Blocker found: `agy_review_guard.py:1476` `--max-bytes` is `required=True`, so its class is `configurable`, but `test_configurable_review_rows_forward_required_values` resolves producers through `_producer_tree`, which asserts the file is under `src` or `scripts` (`test_bound_scope_ratchet.py:~140`); a `tools/` producer cannot pass without changing the ratchet (not done: no relaxing). The other 4 rows (`le=1` unit domain; `model_id` length; 2 test-only) are classifiable but a 4-of-5 change turns no test green; left for the owner of the lmf691 profile |
+| `test_language_table_ratchet` (2 red) | 2846 unregistered tables, 3 grown (`AUTOMATIC_GATES`, `SETUP_REASONS`, `_MASK_CONVENTIONS`), 30 stale | 2952 unregistered, 5 grown, 30 stale; witness case green after the render | +106 unregistered (`lmf691_negation.py`, `auto_reference_artifacts.py`, `mixed_span_repair.py`, `auto_reference_split_replay.py`, `correction_jobs.py`, `language_fields.py`, `paths.py`, tests), +2 grown (`auto_reference_artifacts.py::__all__ 8 > 5`, `auto_reference_evidence.py::__all__ 17 > 16`) | NOT done |
+| `test_src_no_literal_tables` (2 red, not among the 10) | 50 without row / 49 stale (HEAD src with the merged registry; not a clean baseline) | 42 / 40 | `unmeasured` (planned: run at a clean 583801ee checkout) | NOT done |
+
+Why nothing beyond the hidden-default row was classified: every other row needs a class and a reason of 40+ characters per site, and for the ones above that cap a count or a size (`MAX_SPLIT_ITEMS`, `MAX_STATED_ITEMS`, `_MAX_CALL_NUMBER`, `MAX_AUTHORITY_REPORT_BYTES`, the lmf691 thresholds) the class depends on whether the value is a user choice (then it is a profile field, decision 315) or a protocol bound. That is a per-site decision of the C11/lmf691 owners, not provable from the diff in this task. Adding rows for 37 sites while 951 + 18 + 2846 older ones stay open would also not turn one test green. The merge-delta lists are in `.tmp/ci1125/delta.txt` and `.tmp/ci1125/lang_delta.txt` (kept, small) for the next ratchet chunk.
+
+### Checks
+
+- Slot tests: `114 passed in 7.36s` (4 files, `-n 0`). `settings_drift --root .`: `0 drift(s)`.
+- Sets on merged bytes (`test_call_limit_null`, `test_config_hidden_defaults`, `test_config_key_effect`, `test_edit_arm_verifier`, `test_evidence_hash_scopes`, `test_json_depth`, `test_ledger_fold_classes`, `test_src_no_literal_tables`, `test_token_limit_config`; `-n 2`, limiter): `2 failed, 999 passed, 4 skipped in 418.84s (0:06:58)`; the 2 are `test_src_no_literal_tables` (row above). The batch's own fixes (`test_edit_arm_verifier` pin, `test_token_limit_config`, `test_call_limit_null`) pass on the merged bytes.
+- Ratchet files, each once: le cap `4 failed, 7 passed in 46.40s`; hidden defaults `1 failed, 9 passed in 50.96s` (before the reason fix); ceiling `3 failed, 4 passed in 26.96s`; bound scope + language + witnesses (after the render) `3 failed, 545 passed in 114.88s`.
+- Not run: `config_profiles`, `digest_pins` and `changed_module_importers` as sets (no file named so; the pins that exist are inside the sets above); the 32 other `prompt_enhancement` importers; full suite (CI does).
+- Ruff: `ruff format --check` on `test_slot.py`: `1 file already formatted`; `ruff check`: `All checks passed!` (both slot files, `test_r3_audit_nonhook.py`: `1 file already formatted`, `All checks passed!`). mypy: `not_run` (tools files are not under the mypy config; `test_r3_audit_nonhook.py` had 134-error baseline from e707, no new lines checked).
+- Mutants (7, scratch copy of only the slot files, limiter, `.tmp/ci1125/mutants.py`): `and`->`or` killed (3 failed); drop commit check killed (1); extra slots always killed (3); memory read at ceiling 1 killed (1); announce every poll killed (1); bool accepted as threshold killed (1); zero threshold accepted killed (1). 7 of 7 killed. An eighth (slot 0 refused on low memory) was removed: it loops forever by design (poll 15 s, nothing to stop it), not a test result.
+
+### Class sweep (inputs changed by the merge)
+
+| Test family | Merge changed its inputs? | Fix class |
+| --- | --- | --- |
+| hidden defaults | yes, 1 registry row | re-render with classified row (done) |
+| witness manifest (`SLICES`, `test_ratchet_witnesses`, language witness) | yes, ~100 files | re-render (done, 2 min) |
+| ceiling compare, le cap, bound scope, language tables, literal tables | yes, source sites (numbers above) | per-site classification or profile move (S23), NOT done; branch backlog open independently |
+| `settings_drift` / footer pair | no | stale test on this branch, test-only fix (done) |
+| digest pins (`test_edit_arm_verifier`, `test_call_limit_null`, ledger) | batch re-pinned; passed on merged bytes | none |
+| `test_slot` consumers (`test_shared_file`, `test_native_process_dispatch`, `test_chunk3_workflow_settings`) | yes (conflict file) | passed after the resolution |
+
+### Configuration audit
+
+| Setting | Owner | Profile key | Source after | Override test | Refusal test | Class |
+| --- | --- | --- | --- | --- | --- | --- |
+| extra-slot free memory threshold | decision 715 | `test_slot.json` `extra_slot_min_free_gib` (12) | read each poll | `test_memory_above/below_threshold_*` (11 / 20 GiB) | `test_bad_config_means_slot_zero_only` (8 cases) | configurable |
+| slot ceiling, missing-file count, ownerless grace | decision 197 / chunk 3 | `memory_hooks.json` `test_slot_*` | unchanged | `test_chunk3_workflow_settings` | same file, refusal cases | configurable |
+| `GIB = 1024**3` | `test_slot.py` | n/a | unit constant | n/a | n/a | protocol-bound |
+| `POLL_SECONDS = 15.0` | `test_slot.py` | n/a (pre-existing, both sides) | unchanged | n/a | n/a | `defect`? kept as is: pre-existing on both branches, outside this task |
+
+### Handoff
+
+- **Current status** `test_slot.py` conflict resolved and green, no markers (`git diff --check` clean), merge uncommitted for the PM. The 10 ratchet ids are NOT all green: hidden defaults (3 on the batch) are green on the merged bytes; ceiling 3, le cap 4 and language 2 (9 ids) were already red on this branch before the merge (same counts as the e707 handoff) and stay red; bound scope 1 is red only because of the merge (5 new sites, blocker above).
+- **What was already done** merge resolution, API adaptation of the 715 tests, stale footer test, one registry reason, one witness re-render, HEAD-vs-merged measurement, 7 mutants.
+- **What the next agent must do** PM: decide whether S09 waits for the T93 ratchet backlog (the five files cannot pass before the 951 / 18 / 2846 older rows are done) or whether the batch merges with these reds recorded as branch backlog; then the ratchet chunk owns the delta lists (37 + 106 sites) and the per-site user-value question.
+- **What must not be repeated** the render (2 min, done), the HEAD tree rebuild, the mutants. Files changed: `tools/agent-workflow/test_slot.py`, `tools/agent-workflow/tests/test_test_slot.py`, `tests/unit/test_r3_audit_nonhook.py`, `tests/fixtures/config_default_registry.json`, `tasks/R3_T93_RATCHET_SLICES.json`, this section.

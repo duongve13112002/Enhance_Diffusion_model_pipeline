@@ -16,7 +16,7 @@ S11 | L40S VLM Qwen3.8-27B GGUF UD-Q2_K_XL + mmproj-F16; the 8 GB laptop's 2B is
 S12 | Push freely to `r3-batch-20261011`; repo public only during an Actions run; never push during a run; main per batch after its green CI; "merge" = into the batch | decisions 259, 260, 270, 277, 652 | `push_guard`, `ci_wait_private.ps1`
 S13 | Every user decision enters DECISIONS_INDEX in the same session with an `applied:` marker | memory stay-on-flow | `decisions_applied.py check`
 S14 | Follow `.agents/ORCHESTRATION.md` (read before assigning); max 3 agents (peer split 11-21; 613: 5); workers only via `cli_worker.py` | decisions 500, 501, 613 | `cli_worker.py`
-S15 | Reuse warm agents; LARGE build = fresh worker if warm one > ~120K; retire > ~250K or area change | 2026-10-28, 10-29 (verbatim: archive) | remembered only
+S15 | Reuse warm agents; LARGE build = fresh worker if warm one > ~200K; retire > ~250K or area change | 2026-10-28, 10-29 (verbatim: archive); 716 "27 A nha" | remembered only
 S16 | Every brief: Step 0 then STOP, footer, `Kind:`, R-IDs (feature), class test sets (code), "`ANTHROPIC_BASE_URL` unset" | decisions 183, 336 | `brief_lint.py` via `cli_worker.py start/send`
 S17 | Effort per task: high for builds, P2+ and high-risk reviews; medium for lint, merge, pins, P3 | decision 513 | remembered only
 S18 | Reviews: Gemini first, else Sonnet; Haiku gate-reviews only Haiku work (Gemini out: Haiku notes, extra passes); high-risk = pre-mortem + 2 reviewers | decisions 377, 130, 583 | remembered only

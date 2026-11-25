@@ -382,21 +382,23 @@ def test_p16_reports_known_hook_drifts_and_none_when_equal() -> None:
     assert settings_drift.compare_hooks({"hooks": {"Stop": []}}, LIVE)
 
 
-SLOT_SRC = (
-    'doc "(4 normally, 2 while)"\ntry:\n    pass\nexcept (OSError, ValueError):\n    return 2\n'
-)
-
-
-def test_p16_footer_pair_checks() -> None:
+def test_p16_footer_pair_checks(tmp_path: Path) -> None:
+    # check_footer_slots compares the footer with the validated workflow profile (chunk 3).
+    profile = tmp_path / "profile.json"
+    config = json.loads((WORKFLOW / "memory_hooks.json").read_text(encoding="utf-8"))
+    config["test_slot_max_count"] = 4
+    config["test_slot_missing_max_count"] = 2
+    profile.write_text(json.dumps(config), encoding="utf-8")
     good = (
         "It allows 4 test commands at once "
         "(2 in a GPU job; limit file `.tmp/pm-state/test-slots/max`, else 2)."
     )
-    assert settings_drift.check_footer_slots(good, SLOT_SRC) == []
-    assert settings_drift.check_footer_slots("It allows 4 test commands at once.", SLOT_SRC)
-    assert settings_drift.check_footer_slots(good.replace("else 2", "else 3"), SLOT_SRC)
-    assert settings_drift.check_footer_slots(good.replace("allows 4", "allows 3"), SLOT_SRC)
-    assert settings_drift.check_footer_slots(good, "no limits here")
+    assert settings_drift.check_footer_slots(good, profile) == []
+    assert settings_drift.check_footer_slots("It allows 4 test commands at once.", profile)
+    assert settings_drift.check_footer_slots(good.replace("else 2", "else 3"), profile)
+    assert settings_drift.check_footer_slots(good.replace("allows 4", "allows 3"), profile)
+    profile.write_text("not json", encoding="utf-8")
+    assert settings_drift.check_footer_slots(good, profile)
 
 
 def test_p16_mcp_docstring_check() -> None:

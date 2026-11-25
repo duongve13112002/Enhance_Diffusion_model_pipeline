@@ -292,7 +292,9 @@ def _retrieve(
     plan = _run(built.plan(context(PAIR)))
     # ``requested=()``: the trusted keyword judge (second reader) runs only for a requested keyword.
     plan = dataclasses.replace(
-        plan, keyword_set=SimpleNamespace(ledger_sha256=plan.ledger.sha256, requested=())
+        # Labelled keyword-set double; ``admission`` is the real set's (empty) cause counts.
+        plan,
+        keyword_set=SimpleNamespace(ledger_sha256=plan.ledger.sha256, requested=(), admission=()),
     )
     outcome = built.retrieve(
         context(PAIR), plan, now=NOW, horizon=NOW, generator_max_reference_images=4
@@ -333,7 +335,7 @@ def test_a_resumed_plan_without_merged_state_leaves_the_bundle_unchanged(
     )
     plan = PlanOutcome(
         retrieved()[2],
-        SimpleNamespace(ledger_sha256="0" * 64, requested=()),
+        SimpleNamespace(ledger_sha256="0" * 64, requested=(), admission=()),
         "qwen",
         "qwen-planner",
     )

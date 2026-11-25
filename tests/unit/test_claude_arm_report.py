@@ -899,7 +899,11 @@ RUNTIME_ENTRY_POINTS = (
 # A planner-only experiment whose arm taxonomy is not the VLM arm record: ``vlm_arm_from_settings``
 # would read its Claude planner profile as the default route, a wrong label. Its report names the
 # provider and model it measured instead (value: the report key that carries the label).
-OWN_LABEL = {"lmf1_experiment.py": '"provider_id": profile.provider_id'}
+OWN_LABEL = {
+    "lmf1_experiment.py": '"provider_id": profile.provider_id',
+    # Decision 691 harness: the same planner-only shape, labelled by the measured provider.
+    "lmf691_negation.py": '"provider_id": profile.provider_id',
+}
 
 
 def test_every_script_that_builds_the_runtime_from_a_profile_stamps_the_arm() -> None:
@@ -913,6 +917,7 @@ def test_every_script_that_builds_the_runtime_from_a_profile_stamps_the_arm() ->
 
     assert [path.name for path in runners] == [
         "lmf1_experiment.py",  # T-LANG-MODEL-FIRST: labelled by its own report, see OWN_LABEL
+        "lmf691_negation.py",  # decision 691: labelled by its own report, see OWN_LABEL
         "planner_effort_ab.py",  # decision 540: stamps the arm of each A/B profile
         "edit_capacity.py",
         "fold_risks_live.py",  # T-FOLD-RISKS: stamps the arm of the profile it ran

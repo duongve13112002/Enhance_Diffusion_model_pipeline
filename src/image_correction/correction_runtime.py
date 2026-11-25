@@ -1343,10 +1343,11 @@ class DurableCorrectionRuntime:
                 self._store.add_artifact(
                     job_id, CorrectionArtifactKind.AUTO_REFERENCE_IMAGE, media_type, data
                 )
-        if auto is not None and auto.replies:
+        if auto is not None and (auto.replies or auto.calls):
             # T9: every received audit and placement reply, stored before the evidence
-            # names its digest (including the replies of a failed call).
-            store_replies(self._store, job_id, auto.replies)
+            # names its digest (including the replies of a failed call), and the split
+            # repair's call records (Codex delta 2), which the replay reads as the call list.
+            store_replies(self._store, job_id, (*auto.replies, *auto.calls))
         self._store.add_artifact(
             job_id,
             CorrectionArtifactKind.PLANNING_EVIDENCE,

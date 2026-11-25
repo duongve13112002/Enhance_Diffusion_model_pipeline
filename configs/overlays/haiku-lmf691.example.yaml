@@ -1,0 +1,95 @@
+# Decision-693 overlay (decisions 412, 689, 691, 693): the Haiku 5.5 arm of the 691 negation
+# measurement (scripts/lmf691_negation.py, configs/evaluation/lmf691-negation-haiku.example.yaml).
+# LABELLED ARM: Claude Haiku 5.5 is both the requirement planner and the second reader. It is never
+# Qwen 2B evidence and says nothing about any local model (decision 344). It runs only if the
+# Qwen3.5-2B measurement fails, on the same frozen set, after the PM's per-run go.
+#
+# Not a runtime profile (no schema_version or profile key) and never loaded by itself. The script
+# merges it over configs/evaluation/r3-gen-8gb.example.yaml into a gitignored configs/evaluation/
+# *.local.yaml file and refuses the result unless it matches the Haiku lmf691 profile (chain,
+# repair attempts, SDK retries 0, model, window name, caps, reader, timeouts).
+#
+# The window `lmf691-haiku` (decision 693): its own ledger file, whose stem is the window name, at
+# most 222 calls in total = 74 rows x (1 planner call + 1 repair + 1 reader call). The role ceilings
+# are exactly what the rows can use: planner 148 (74 x 2), reader 74, audit and verification 0. SDK
+# retries are 0, so billed equals counted. The authority list stays empty here.
+policy:
+  allow_cloud: true
+requirement_planner:
+  # The runtime opens the Gemini call ledger when it is composed, even with no Gemini member;
+  # this arm gets its own file (equal to the lmf691 profile's gemini_call_ledger_path, checked).
+  gemini_call_ledger_path: ./.tmp/lmf691-haiku/gemini-call-ledger.sqlite3
+  gemini_fallback:
+    enabled: false
+    trust_env: false
+  chain:
+    - member: claude
+  language_fields:
+    mode: "required"  # off | required; quote it (YAML reads bare off as false)
+    max_quote_characters: 64
+    # C11 e3: required under mode required. No split/re-judge path in the harness: the repair
+    # budget is 0 (the exclusion stays), so the 222-call window needs no split calls.
+    mixed_span_repair_max_calls: 0
+    mixed_span_repair_timeout_seconds: 30.0
+    authority: []
+    reviewed_second_reader:
+      mode: "judge"
+      role: audit  # names nothing a cloud reader uses (config.py ReviewedSecondReaderSettings)
+      provider_id: claude
+      require_different_model: false
+      timeout_seconds: 30.0
+      # C11 e3: required under judge; equals READER_CALLS_PER_ROW (one reader call per row,
+      # matching the window's reader ceiling of 74), checked by check_runtime.
+      max_calls_per_job: 1
+    image_reader:
+      mode: "off"
+      role: audit
+      provider_id: local
+      require_different_model: false
+      timeout_seconds: 30.0
+      max_calls: 1
+    model_text_reader:
+      mode: "off"
+      role: audit
+      provider_id: local
+      require_different_model: false
+      timeout_seconds: 30.0
+      max_calls: 1
+claude:
+  enabled: true
+  model_id: claude-haiku-5-5
+  approved_model_ids: [claude-haiku-5-5]
+  sdk_max_retries: 0
+  ledger:
+    # The window is this file: its stem is the window name (lmf691 profile claude_window,
+    # checked). No reader_window: the runtime allows that key only for a Claude knowledge-store
+    # transfer reader (config.py, RuntimeSettings), which this run does not use.
+    path: ./runs/claude-provider/lmf691-haiku.sqlite3
+    max_successful_calls: 222
+    role_limits:
+      planner: 148
+      audit: 0
+      verification: 0
+      reader: 74
+  roles:
+    planner_primary:
+      enabled: true
+      repair_attempts: 1
+    planner_fallback:
+      enabled: false
+    audit:
+      enabled: false
+    verification:
+      enabled: false
+    reader:
+      enabled: true
+  evidence_directory: ./runs/claude-provider/evidence-lmf691-haiku
+  escalation:
+    enabled: false
+    roles:
+      planner:
+        enabled: false
+    triggers:
+      per_request:
+        enabled: false
+        repair_attempts: 0

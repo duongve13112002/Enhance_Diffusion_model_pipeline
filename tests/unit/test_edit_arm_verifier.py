@@ -576,8 +576,15 @@ BASE_LEDGER_STACK: Final = {
     # it. No ledger table, row check or reservation rule changed.
     # Pin at 50e3a48c after decisions 658, 664/669 and 672. Byte history and row preservation:
     # tasks/R3_CI_PINS_WITNESS_TASK.md.
+    # Re-pin at 9fed3f2f after decision 687 (318fd60b, the only commit on this file since 50e3a48c;
+    # da3f37c9... is the sha before it): the append-only ceiling-raise chain. Witness, `git diff
+    # 50e3a48c 9fed3f2f`: no existing table DDL, INSERT or UPDATE changed; the one new table
+    # ``claude_ledger_ceiling_raises`` is created on the raise path only; the window identity hash
+    # of a profile without a raise equals the old formula (``claude_settings._WINDOW_HASH_EXCLUDED``
+    # is the old exclusion set plus ``role_ceiling_raise``). Row preservation: the table-row
+    # tests below and ``test_claude_window_ceiling_raise.py``.
     "src/image_correction/claude_call_ledger.py": (
-        "da3f37c9a6201a4e7429ca41c42c838998cd618fb1e0db47ac8d7688a27069aa"
+        "8c797d6d77f60eea2c8c93bba3ff0d82a8861d00f50ad71c3a8513913a7cc9a0"
     ),
     "src/image_correction/arm_window_store.py": (
         "c6057a03efe06733131ab9dc22e5ce56276aea8223845b3740c84181c682de65"

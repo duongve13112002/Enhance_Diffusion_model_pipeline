@@ -89,6 +89,9 @@ def enable_fixture_reader(data):
     """Explicit test policy: same-model reading is labelled and permitted by this fixture."""
     fields = data["requirement_planner"]["language_fields"]
     fields["mode"] = "required"
+    # Test-only C11 e3 keys (required under mode required): no split call.
+    fields.setdefault("mixed_span_repair_max_calls", 0)
+    fields.setdefault("mixed_span_repair_timeout_seconds", 30.0)
     fields["model_text_reader"].update(mode="judge", require_different_model=False)
     if data.get("knowledge") is not None:
         data["knowledge"]["index"]["transfer_reader"] = {
@@ -116,6 +119,12 @@ def fixture_plan_reading(plan, owners, *, original, roster, resolved, allow_clou
     from image_correction.model_text_contract import FieldWriter, PlanTextReading, digest
 
     configured = configured_clear_reader(resolved)
+    # Owners are ``(ledger id, sub-span subject)`` pairs (C11 round 2); callers that list plain
+    # requirement ids own their edit with the plan's ENTITY text.
+    owners = {
+        edit_id: [item if isinstance(item, tuple) else (item, None) for item in owned]
+        for edit_id, owned in owners.items()
+    }
     fields = _plan_text_fields(plan, owners, FIXTURE_WRITER)
     with reading_job(original, allow_cloud=allow_cloud):
         receipt = configured.read(fields, roster)

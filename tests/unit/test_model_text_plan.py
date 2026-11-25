@@ -62,7 +62,8 @@ def test_unsupported_owned_template_refuses_instead_of_raising_key_error():
     edit = result.plan.edits[0].model_copy(update={"operation": EditOperationKind.REMOVE})
     malformed = result.plan.model_copy(update={"edits": (edit,)})
     with pytest.raises(ValueError, match="exact system template"):
-        _plan_text_fields(malformed, {edit.id: [fixture.BENCH_ID]}, WRITER)
+        # C11 round 2: an owner is an ``EditOwner`` ``(ledger id, sub-span subject)`` pair.
+        _plan_text_fields(malformed, {edit.id: [(fixture.BENCH_ID, None)]}, WRITER)
 
 
 @pytest.mark.parametrize("configured,writer", [(None, WRITER), (reader(ScriptedReader()), None)])
@@ -126,6 +127,8 @@ def test_durable_policy_must_match_the_current_profile_without_calls(change):
     raw = resolved.settings.model_dump(mode="python")
     block = raw["requirement_planner"]["language_fields"]
     block["mode"] = "required"
+    # Test-only C11 e3 keys (required under mode required): no split call.
+    block.update(mixed_span_repair_max_calls=0, mixed_span_repair_timeout_seconds=30.0)
     block["model_text_reader"].update(mode="judge", require_different_model=True)
     raw["knowledge"]["index"]["transfer_reader"] = {
         **block["model_text_reader"],

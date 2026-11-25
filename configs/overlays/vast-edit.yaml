@@ -30,6 +30,10 @@ policy:
 requirement_planner:
   language_fields:
     mode: required
+    # C11 e3: 0 while the second reader is off (a split is admitted only by a re-judge); 1 with
+    # reviewed_second_reader.max_calls_per_job 2 once decision 691 lists an authority.
+    mixed_span_repair_max_calls: 0
+    mixed_span_repair_timeout_seconds: 30.0  # interim (reader timeout); unmeasured
     model_text_reader:
       mode: judge
       role: audit

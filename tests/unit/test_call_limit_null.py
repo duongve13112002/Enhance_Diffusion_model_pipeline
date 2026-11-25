@@ -60,6 +60,7 @@ from image_correction.concept_cards import ConceptCardSettings
 from image_correction.config import (
     GeminiEditorSettings,
     GenerationConceptSelectionSettings,
+    LanguageFieldsSettings,
     RequirementPlannerSettings,
     RuntimeSettings,
     UniqueKeySafeLoader,
@@ -69,6 +70,7 @@ from image_correction.evaluation_cases import load_evaluation_suite
 from image_correction.generation_registry import GeminiGeneratorSettings
 from tests.support.audit_a1_history import retired_a1_payload
 from tests.support.cloud_verifier_stack import relative_unverified
+from tests.support.generation_polarity import with_generation_admission
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.profile_identity_history import (
     pre_672_676_arm_overlay_bytes,
@@ -879,7 +881,9 @@ def test_the_committed_arm_overlays_and_manifests_are_byte_identical(name: str) 
         assert actual != PINNED_FILES[name]
         assert yaml.safe_load(data) == {"merged_vlm": {"mode": "on"}}
     elif name == "configs/overlays/claude-haiku-primary-arm.example.yaml":
-        assert actual == "bb9064215f4894d62d3d1ed50e8f6595eb3b9e7342256b79ca9de6c8aa32ad68"
+        # 5365e754 added one comment line (decision 452 measurement note, required by
+        # test_reply_excerpt_profiles); without that line the sha is bb906421... (CI 1125 probe).
+        assert actual == "907bf7f8cd27904ed5c81969e01f25fcf4df517cb9fb30cc5870b26abfb3d9b3"
         assert yaml.safe_load(data)["verification"] == {"attesting_providers": ["local", "claude"]}
         assert hashlib.sha256(pre_672_676_arm_overlay_bytes(data)).hexdigest() == PINNED_FILES[name]
     elif name == "configs/overlays/claude-haiku-primary-verifier.example.yaml":
@@ -1291,6 +1295,7 @@ def resolved_stack(
     decision: str | None = None,
     *,
     historical_unlisted: bool = False,
+    admission: bool = False,
 ) -> Any:
     raw = yaml.safe_load((ROOT / f"configs/{base}.yaml").read_text(encoding="utf-8"))
     for name in names:
@@ -1310,7 +1315,25 @@ def resolved_stack(
     if decision is not None:
         raw = copy.deepcopy(raw)
         raw["claude"]["escalation"]["primary_vlm_arm"]["authorizing_decision"] = decision
-    return RuntimeSettings.model_validate(raw)
+    if not (admission or "route-a-measurement" in names):
+        return RuntimeSettings.model_validate(raw)
+    # C11 e1: the byte-frozen route-A overlays select ``auto`` retrieval and carry no admission
+    # settings, so the loader refuses them today. Labelled test-only reconstruction of the frozen
+    # composition: load with the admission stand-in, then put the stack's own (off) language
+    # fields back unvalidated. No frozen file or pin changes; every other value is the loader's.
+    frozen_fields = LanguageFieldsSettings.model_validate(
+        raw["requirement_planner"]["language_fields"]
+    )
+    standin = copy.deepcopy(raw)
+    with_generation_admission(standin)
+    loaded = RuntimeSettings.model_validate(standin)
+    planner = loaded.requirement_planner
+    assert planner is not None
+    return loaded.model_copy(
+        update={
+            "requirement_planner": planner.model_copy(update={"language_fields": frozen_fields})
+        }
+    )
 
 
 STACKS: dict[str, Callable[[], Any]] = {
@@ -1318,7 +1341,10 @@ STACKS: dict[str, Callable[[], Any]] = {
     "429": lambda: resolved_stack("dev", ARM_OVERLAYS, "429", historical_unlisted=True),
     "439": lambda: resolved_stack("dev", VERIFIER_OVERLAYS, historical_unlisted=True),
     "451": lambda: resolved_stack(
-        "dev", (*ROUTE_A_OVERLAYS, "route-a-measurement"), historical_unlisted=True
+        "dev",
+        (*ROUTE_A_OVERLAYS, "route-a-measurement"),
+        historical_unlisted=True,
+        admission=True,
     ),
     "claude-escalation": lambda: resolved_stack("dev", ("claude-escalation",)),
     # Decision 537 (T-GEMINI-EDIT-FIX2): the same two Claude-verifier stacks with the tracked
@@ -1609,7 +1635,12 @@ _CAPTURE_LEAF = {
         "language_fields",
     },
     "vlm": {"enhancement": {"provider_id", "gemini_max_calls_per_job"}},
-    "correction": {"references": {"judge_max_calls_per_job"}},
+    # Decision 683 (fa868a3e) added the required leaf ``correction.references.
+    # frozen_reuse_unproven_negation`` (``refuse`` in every committed profile). Excluded here the
+    # same way: with only this leaf excluded, all 18 stack digests of the two stack tests equal the
+    # existing pins (CI 1125 probe); the leaf is pinned per stack by
+    # test_the_frozen_reuse_policy_of_every_shipped_stack_is_refuse below.
+    "correction": {"references": {"judge_max_calls_per_job", "frozen_reuse_unproven_negation"}},
 }
 _GRANTED_ROLES = {
     # T-LMF-TRANSFER-STAMP: historical stack pins exclude only the new required block.
@@ -1670,6 +1701,26 @@ def test_the_fold_check_of_every_shipped_stack_is_off(name: str) -> None:
     planner = STACKS[name]().requirement_planner
     assert planner is not None
     assert (planner.edit_fold_check.mode, planner.edit_fold_check.timeout_seconds) == ("off", 60.0)
+
+
+# Stacks that legitimately carry no ``correction.references`` block (measured, CI 1125 fix review).
+# Anything else must carry the block, so a lost block fails instead of reading as a skip.
+REFERENCE_LESS_STACKS: frozenset[str] = frozenset()
+
+
+def test_the_two_stack_digest_tables_cover_the_same_stacks() -> None:
+    # ``_CAPTURE_LEAF`` strips the decision-683 leaf from both digest tests; the per-stack pin
+    # below runs over RESOLVED_STACK_SHA256, so the two key sets must be equal.
+    assert set(PRE_UNTRUSTED_STACK_SHA256) == set(RESOLVED_STACK_SHA256)
+
+
+@pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
+def test_the_frozen_reuse_policy_of_every_shipped_stack_is_refuse(name: str) -> None:
+    correction = STACKS[name]().correction
+    references = None if correction is None else correction.references
+    assert (references is None) == (name in REFERENCE_LESS_STACKS)
+    if references is not None:
+        assert references.frozen_reuse_unproven_negation == "refuse"
 
 
 @pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))

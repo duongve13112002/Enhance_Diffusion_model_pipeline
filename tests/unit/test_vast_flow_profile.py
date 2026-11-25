@@ -29,7 +29,31 @@ from hypothesis import strategies as st
 
 from image_correction import vast_flow_profile as vfp
 from image_correction.vast_flow_profile import FlowProfileError
+from tests.support.generation_polarity import (
+    EDIT_LEDGER_AUTHORITY_CAUSE,
+    with_generation_admission,
+    with_renderer_reuse_stand_in,
+)
 from tests.support.tracked_configs import copy_tracked_tree
+
+EDIT_OVERLAY = "configs/overlays/vast-edit.yaml"
+# PM ruling R1 known limit: a flow that merges the generation AND the edit overlay needs a listed
+# authority for generation retrieval ``auto`` and none for the edit references, so no stand-in
+# loads it; the all-flow renderer tests cover the other flows and these are asserted refused.
+UNLOADABLE_FLOWS = ("generate-edit", "followups")
+GENERATION_REFUSAL = "generation_pipeline.retrieval.mode auto can never admit a keyword"
+EDIT_REFUSAL = "can never admit a keyword"
+# The negation arm whose own overlay restores ``refuse`` + ``ledger``: its subject is negation.
+REFUSED_ARMS = ("negation-word-list",)
+
+
+def _causes(error: BaseException | None) -> list[str]:
+    causes: list[str] = []
+    while error is not None:
+        causes.append(str(error))
+        error = error.__cause__
+    return causes
+
 
 ROOT = Path(__file__).resolve().parents[2]
 RAW_SPEC: dict[str, Any] = json.loads((ROOT / "configs/vast/flow-profiles.json").read_text("utf-8"))
@@ -86,6 +110,8 @@ DEFERRED_GROUPS = (
 RUNNABLE_ARMS = sorted(
     arm_id for arm_id, body in RAW_SPEC["arms"].items() if body["reuse_flow_run"] is None
 )
+# Every flow except ``UNLOADABLE_FLOWS`` (defined below with its reason).
+LOADABLE_FLOWS = sorted(FLOWS - {"generate-edit", "followups"})
 REUSED_ARMS = sorted(
     arm_id for arm_id, body in RAW_SPEC["arms"].items() if body["reuse_flow_run"] is not None
 )
@@ -126,7 +152,23 @@ def project(tmp_path: Path) -> Path:
         copy_tracked_tree(ROOT, root, name)
     host = load_host_profile(HOST_JSON)
     rendered = render_vast_profile((ROOT / "configs/dev.yaml").read_text("utf-8"), host)
-    (root / BASE_CONFIG).write_text(rendered, encoding="utf-8")
+    # Labelled test double (C11 e1; decisions 691, 693, 697): no committed profile lists a polarity
+    # authority yet, so the committed flow documents are refused at load. This fixture tests the
+    # renderer, so its scratch copy of the rendered base lists the test-only stand-in authority and
+    # a judge second reader; the committed overlays and the real refusal are tested elsewhere.
+    admitted = with_generation_admission(yaml.safe_load(rendered))
+    (root / BASE_CONFIG).write_text(
+        yaml.safe_dump(admitted, sort_keys=False, allow_unicode=True), encoding="utf-8"
+    )
+    # PM ruling R1: an edit flow has no admitting composition (706, e1, merged_vlm), so the
+    # SCRATCH copy of the edit overlay (never the committed file) carries the labelled renderer
+    # reuse stand-in; ``test_the_committed_edit_flows_are_refused_by_name`` pins the refusal of
+    # every committed edit flow.
+    edit_overlay = root / EDIT_OVERLAY
+    reused = with_renderer_reuse_stand_in(yaml.safe_load(edit_overlay.read_text("utf-8")))
+    edit_overlay.write_text(
+        yaml.safe_dump(reused, sort_keys=False, allow_unicode=True), encoding="utf-8"
+    )
     (root / "configs/evaluation/vast-l40s-embedding.local.yaml").write_text(
         render_vast_embedding_profile(
             (ROOT / "configs/services/embedding.example.yaml").read_text("utf-8"), rendered, host
@@ -495,12 +537,108 @@ def test_set_path_replaces_an_existing_value_and_refuses_a_missing_one() -> None
 # ---------------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("flow", ["generation", "edit"])
+def test_the_committed_flow_documents_are_refused_until_an_authority_is_listed(
+    project: Path, flow: str
+) -> None:
+    """Tripwire for the current state (C11 e1; decisions 691, 693, 697), not a goal.
+
+    The committed overlays list no polarity authority, so over the unadmitted rendered base the
+    real loader refuses them; the fixture's stand-in is the only reason the rest of this file
+    renders. The test fails (and goes) the day a committed profile lists an approved authority.
+    """
+
+    from image_correction.vast_host import load_host_profile, render_vast_profile
+
+    plain = render_vast_profile(
+        (ROOT / "configs/dev.yaml").read_text("utf-8"), load_host_profile(HOST_JSON)
+    )
+    (project / BASE_CONFIG).write_text(plain, encoding="utf-8")
+    # The committed edit overlay, not the fixture's renderer reuse stand-in.
+    (project / EDIT_OVERLAY).write_bytes((ROOT / EDIT_OVERLAY).read_bytes())
+    spec = _spec_with_set_plans(project)
+    _reports(project, spec)
+
+    with pytest.raises(FlowProfileError, match=f"document {flow}-config was refused") as caught:
+        vfp.render_flow(
+            vfp.RenderContext(
+                root=project, spec=spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, built={}
+            ),
+            flow,
+        )
+    causes: list[str] = []
+    error: BaseException | None = caught.value
+    while error is not None:
+        causes.append(str(error))
+        error = error.__cause__
+    assert any("can never admit a keyword" in text for text in causes)
+
+
+# Every flow whose documents merge the committed edit overlay (``flow-profiles.json``).
+EDIT_FLOWS = (
+    "edit",
+    "generate-edit",
+    "followups",
+    "edit-qwen",
+    "edit-sdxl",
+    "set-340-edit",
+    "set-extra-edit",
+)
+
+
+@pytest.mark.parametrize("flow", EDIT_FLOWS)
+def test_the_committed_edit_flows_are_refused_by_name(project: Path, flow: str) -> None:
+    """Decision 706: the committed edit overlay keeps ``ledger``, so over the base that lists the
+    stand-in authority the real loader refuses every edit flow with the named cause (no
+    relaxation). The ``vlm`` judge is no way out on these flows: ``merged_vlm.mode on`` refuses
+    it at load. The fixture's renderer reuse stand-in is undone here: the committed bytes."""
+
+    (project / EDIT_OVERLAY).write_bytes((ROOT / EDIT_OVERLAY).read_bytes())
+    spec = _spec_with_set_plans(project)
+    _reports(project, spec)
+
+    with pytest.raises(FlowProfileError, match=f"document {flow}-config was refused") as caught:
+        vfp.render_flow(
+            vfp.RenderContext(
+                root=project, spec=spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, built={}
+            ),
+            flow,
+        )
+    causes: list[str] = []
+    error: BaseException | None = caught.value
+    while error is not None:
+        causes.append(str(error))
+        error = error.__cause__
+    assert any(EDIT_LEDGER_AUTHORITY_CAUSE in text for text in causes)
+
+
+@pytest.mark.parametrize("flow", UNLOADABLE_FLOWS)
+def test_a_generate_and_edit_flow_has_no_loadable_composition(project: Path, flow: str) -> None:
+    """Known limit (PM ruling R1): under the renderer reuse stand-in the edit part lists no
+    authority, so generation retrieval ``auto`` is refused by name; with the committed edit
+    overlay the 706 rule refuses it (``test_the_committed_edit_flows_are_refused_by_name``)."""
+
+    spec = _spec_with_set_plans(project)
+    _reports(project, spec)
+    with pytest.raises(FlowProfileError, match=f"document {flow}-config was refused") as caught:
+        vfp.render_flow(
+            vfp.RenderContext(
+                root=project, spec=spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, built={}
+            ),
+            flow,
+        )
+    assert any(GENERATION_REFUSAL in text for text in _causes(caught.value))
+
+
 def test_every_flow_renders_a_profile_the_real_loader_accepts(project: Path) -> None:
+    # Every loadable flow (``UNLOADABLE_FLOWS`` are asserted refused above).
     spec = _spec_with_set_plans(project)
     digests = _reports(project, spec)
-    report = vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR)
-    assert [row["status"] for row in report["flows"]] == ["rendered"] * len(FLOWS)
-    assert {row["flow"] for row in report["flows"]} == FLOWS
+    report = vfp.render_all(
+        project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=LOADABLE_FLOWS
+    )
+    assert [row["status"] for row in report["flows"]] == ["rendered"] * len(LOADABLE_FLOWS)
+    assert {row["flow"] for row in report["flows"]} == set(LOADABLE_FLOWS)
     for row in report["flows"]:
         for path in row["documents"].values():
             assert (project / path).is_file()
@@ -644,7 +782,26 @@ def test_unbound_evidence_rows_are_listed_not_hidden(project: Path) -> None:
 # ---------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("arm_id", RUNNABLE_ARMS)
+@pytest.mark.parametrize("committed", [False, True])
+@pytest.mark.parametrize("arm_id", REFUSED_ARMS)
+def test_the_negation_ledger_arm_is_refused_by_name(
+    project: Path, arm_id: str, committed: bool
+) -> None:
+    """The arm's own overlay restores ``refuse`` + ``ledger``: over the renderer stand-in (no
+    authority) e1 refuses it; over the committed edit overlay (the base's listed stand-in
+    authority) the 706 rule does. Its subject is negation, so it is never loaded."""
+
+    if committed:
+        (project / EDIT_OVERLAY).write_bytes((ROOT / EDIT_OVERLAY).read_bytes())
+    spec = _spec()
+    _reports(project, spec)
+    with pytest.raises(FlowProfileError) as caught:
+        vfp.render_arm(project, spec, arm_id, base_config=BASE_CONFIG, run_dir=RUN_DIR)
+    cause = EDIT_LEDGER_AUTHORITY_CAUSE if committed else EDIT_REFUSAL
+    assert any(cause in text for text in _causes(caught.value))
+
+
+@pytest.mark.parametrize("arm_id", [arm for arm in RUNNABLE_ARMS if arm not in REFUSED_ARMS])
 def test_every_arm_renders_a_loadable_profile_on_a_truncated_plan(
     project: Path, arm_id: str
 ) -> None:
@@ -887,10 +1044,15 @@ def test_listener_ports_are_distinct() -> None:
 def test_only_generated_service_keys_are_listed_and_never_a_cloud_key(project: Path) -> None:
     spec = _spec()
     _reports(project, spec)
-    vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["generate-edit"])
-    keys = vfp.flow_key_files(project, spec, "generate-edit")
-    assert keys and set(keys) <= set(spec.generated_key_files)
-    assert not any("claude" in key or "gemini" in key or "huggingface" in key for key in keys)
+    # Known limit (PM ruling R1): generate-edit cannot render, so the key files are checked on
+    # the two flows it merges (generation and edit); its refusal is asserted by name above.
+    vfp.render_all(
+        project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=["generation", "edit"]
+    )
+    for flow in ("generation", "edit"):
+        keys = vfp.flow_key_files(project, spec, flow)
+        assert keys and set(keys) <= set(spec.generated_key_files)
+        assert not any("claude" in key or "gemini" in key or "huggingface" in key for key in keys)
 
 
 # ---------------------------------------------------------------------------------------
@@ -1878,8 +2040,10 @@ def test_a_plain_render_keeps_the_fold_check_off_in_every_flow(project: Path) ->
     _with_fold_overlay(project)
     spec = _spec_with_set_plans(project)
     _reports(project, spec)
-    report = vfp.render_all(project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR)
-    assert [row["status"] for row in report["flows"]] == ["rendered"] * len(FLOWS)
+    report = vfp.render_all(
+        project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, flows=LOADABLE_FLOWS
+    )
+    assert [row["status"] for row in report["flows"]] == ["rendered"] * len(LOADABLE_FLOWS)
     for row in report["flows"]:
         assert "fold_check" not in row
         assert _fold_block(project, row["documents"]["config"]) == {
@@ -1895,9 +2059,14 @@ def test_the_fold_check_flag_switches_every_flow_runtime_profile_to_cross_check(
     spec = _spec_with_set_plans(project)
     _reports(project, spec)
     report = vfp.render_all(
-        project, spec, base_config=BASE_CONFIG, run_dir=RUN_DIR, fold_check=True
+        project,
+        spec,
+        base_config=BASE_CONFIG,
+        run_dir=RUN_DIR,
+        fold_check=True,
+        flows=LOADABLE_FLOWS,
     )
-    assert [row["status"] for row in report["flows"]] == ["rendered"] * len(FLOWS)
+    assert [row["status"] for row in report["flows"]] == ["rendered"] * len(LOADABLE_FLOWS)
     for row in report["flows"]:
         assert row["fold_check"] == "cross_check"
         assert _fold_block(project, row["documents"]["config"]) == {

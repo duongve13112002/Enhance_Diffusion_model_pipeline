@@ -44,6 +44,10 @@ Decisions 529, 530: the grants of the four legacy windows are no longer a source
 
 CPU tests with labelled doubles only (`tests/unit/test_claude_arm_*.py`; a `no_network` guard fails any socket). No live Claude call, key read, GPU run or paid run has happened; Haiku plan quality is `not_run`. Any paid run needs the user's per-run go (decision 365).
 
+## Separate laptop C11 overlay (decisions 706, 711)
+
+`configs/overlays/c11-haiku-laptop-gen.example.yaml` is a second, unrelated Haiku route (planner plus C11 second reader, window `c11-haiku-laptop`, at most 300 calls, `merged_vlm` off). It is not this arm and shares no window with it; details: [configs/README.md](../../configs/README.md) (C11 Haiku laptop generation overlay).
+
 ## Known limits
 
 - The arm is an exploratory sample of at most 60 jobs; its gate statuses are information, not a qualification.

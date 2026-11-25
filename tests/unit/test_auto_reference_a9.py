@@ -28,6 +28,7 @@ from image_correction.correction_jobs import (
     CorrectionJobStoreError,
 )
 from image_correction.reviewed_authorizations import _canonical_json, runtime_config_sha256
+from tests.support.generation_polarity import with_edit_judge, with_test_authority
 from tests.support.module_view import ModuleView
 from tests.support.profile_identity_history import pre_candidate_check_profile_payload
 from tests.support.repin_638 import repin_row
@@ -326,6 +327,16 @@ def test_retry_digest_changes_only_in_auto_mode(profile):
                 if mode == "auto"
                 else resolved.settings.correction.references.model_dump(mode="python")
             )
+        if mode == "auto":
+            planner = resolved.settings.requirement_planner
+            if planner is not None and "gemini" in planner.chain_kinds:
+                # ``language_fields: required`` is refused for a Gemini chain (no acceptance
+                # evidence), so this profile takes the labelled frozen-bundle reuse instead.
+                data["correction"]["references"]["frozen_reuse_unproven_negation"] = "allow"
+            else:
+                # C11 e1: ``auto`` must be able to admit a keyword; labelled test-only stand-in.
+                # Decision 706: no authority under ``ledger``, so the ``vlm`` judge decides.
+                with_test_authority(with_edit_judge(data))
         base = RuntimeSettings.model_validate(data)
         changed = copy.deepcopy(data)
         changed["correction"]["store"].update(

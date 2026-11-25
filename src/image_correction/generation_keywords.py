@@ -29,6 +29,7 @@ merging and COUNT rule without editing it.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from typing import Final
 
@@ -52,6 +53,8 @@ from image_correction.polarity_authority import (
     model_negative_scope,
     polarity_decisions,
     polarity_ok,
+    requirement_polarity_scope,
+    unproven_neighbourhood,
     user_span_refusal,
 )
 from image_correction.prompt_segments import PromptSegmentationError
@@ -64,6 +67,11 @@ from image_correction.requirement_ledger import (
 
 # Protocol-bound exclusion and cap reason of an unproven negative scope.
 NEGATION_SCOPE_UNPROVEN: Final[ExclusionReason] = "negation_scope_unproven"
+# Protocol-bound diagnostic causes of that exclusion (C11 e4), beside the closed
+# ``AuthorityDecision.reason`` codes of ``language_fields.segment_authority``.
+ADMISSION_LEDGER_UNBOUND: Final = "ledger_unbound"
+ADMISSION_REQUIREMENT_UNPROVEN: Final = "requirement_unproven"
+ADMISSION_NO_DECISION: Final = "no_decision"
 
 
 class NegationScopeUnprovenError(ValueError):
@@ -123,19 +131,29 @@ def extract_generation_keywords(
         raise ValueError("ledger is not bound to the prompt")
     if not is_trusted_generation_ledger(ledger):
         return KeywordExtraction(candidates=(), excluded=(), failure=LEDGER_UNTRUSTED)
+    scope = requirement_polarity_scope(ledger, original)
     try:
-        negative = generation_negative_scope(
-            ledger, original=original, planner_settings=planner_settings
-        )
-        # The segmentation must hold for this prompt, as for the scope above.
+        # The segmentation must hold for this prompt, as for the scope.
         planner_segments(original)
-    except (NegationScopeUnprovenError, PromptSegmentationError):
-        return KeywordExtraction(candidates=(), excluded=(), failure=NEGATION_SCOPE_UNPROVEN)
+    except PromptSegmentationError:
+        scope = None
+    if scope is None:
+        # Nothing binds (another prompt, no record, no segmentation): no keyword at all.
+        return KeywordExtraction(
+            candidates=(),
+            excluded=(),
+            failure=NEGATION_SCOPE_UNPROVEN,
+            admission=((ADMISSION_LEDGER_UNBOUND, 1),),
+        )
+    # Each requirement is decided by its own items (C11 e2): an unproven one is excluded with
+    # its neighbourhood, never the whole prompt.
+    negative, unproven = scope
     decisions = polarity_decisions(ledger, original, planner_settings)
     raw = original.raw_content
     readings = ledger_count_readings(ledger)
     excluded: list[AutoExcludedRequirement] = []
     candidates: list[KeywordCandidate] = []
+    causes: Counter[str] = Counter()
     for entity in ledger.requirements:
         if entity.kind is not RequirementKind.ENTITY:
             continue
@@ -145,9 +163,13 @@ def extract_generation_keywords(
         query = _query(entity, ledger.requirements, original, negative)
         raw_texts = tuple(raw[start:end] for start, end in query.spans) or (entity.text,)
         refusal: str | None = None
-        if reason is None and not polarity_ok(decisions.get(entity.id)):
-            # No checked affirmative polarity for this ENTITY's segment: nothing is admitted.
+        if reason is None and unproven_neighbourhood(entity, ledger.requirements, unproven):
             reason = NEGATION_SCOPE_UNPROVEN
+            causes[ADMISSION_REQUIREMENT_UNPROVEN] += 1
+        elif reason is None and not polarity_ok(decision := decisions.get(entity.id)):
+            # No checked affirmative polarity for this ENTITY: nothing is admitted.
+            reason = NEGATION_SCOPE_UNPROVEN
+            causes[ADMISSION_NO_DECISION if decision is None else decision.reason] += 1
         if reason is None:
             refusal = keyword_refusal(raw_texts, query.text, gate) or _model_field_refusal(
                 ledger, entity, (*raw_texts, query.text)
@@ -172,7 +194,11 @@ def extract_generation_keywords(
                 facets=query.facets,
             )
         )
-    return KeywordExtraction(candidates=tuple(candidates), excluded=tuple(excluded))
+    return KeywordExtraction(
+        candidates=tuple(candidates),
+        excluded=tuple(excluded),
+        admission=tuple(sorted(causes.items())),
+    )
 
 
 def original_denied_texts(

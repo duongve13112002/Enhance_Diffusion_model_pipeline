@@ -19,6 +19,7 @@ import json
 import re
 from typing import Annotated, Literal
 
+from annotated_types import MaxLen
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from image_correction.auto_reference_judge_receipt import (
@@ -26,7 +27,8 @@ from image_correction.auto_reference_judge_receipt import (
     KIND_NEGATION,
     JudgeExecutionReceipt,
 )
-from image_correction.contracts import RegistryId, Sha256Digest
+from image_correction.config import KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS
+from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
 from image_correction.licence_provenance import LicenceEntry
 from image_correction.merged_concept_evidence import (
     EDIT_MERGED_REASONS,
@@ -40,6 +42,15 @@ from image_correction.references import StoreTransferPhraseDrop
 AUTO_REFERENCE_EVIDENCE_VERSION: Literal["auto-reference-evidence-v1"] = (
     "auto-reference-evidence-v1"
 )
+# C11 fix round (F3): v2 is written exactly when a split repair is recorded (sub-span keywords,
+# per-call split binding, re-judge request digest); every other evidence stays v1 and keeps its
+# bytes. A v1 evidence with a split repair is read under the base 63789d52 rules.
+AUTO_REFERENCE_EVIDENCE_SPLIT_VERSION: Literal["auto-reference-evidence-v2"] = (
+    "auto-reference-evidence-v2"
+)
+EvidenceVersion = Literal["auto-reference-evidence-v1", "auto-reference-evidence-v2"]
+# Artifact-bound (v1 reader only): the base code that kept several affirmed sub-spans excluded.
+V1_SPLIT_SEVERAL_AFFIRMED = "split_several_affirmed"
 AUTO_REFERENCE_OVERLAY_VERSION: Literal["auto-reference-overlay-v1"] = "auto-reference-overlay-v1"
 AUTO_REFERENCE_RECORD_VERSION: Literal["auto-reference-record-v1"] = "auto-reference-record-v1"
 # Protocol-bound bound: the knowledge contract's per-request keyword cap.
@@ -165,10 +176,14 @@ _FROZEN_ADMISSION_FAILURES = frozenset(
 CAP_REASON_BUNDLE_EXPIRED = "bundle_expired"
 RetrievalFailure = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 DetailCode = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
-# Protocol-bound bounds of recorded stated text: the A2 facet schema's value bound and a
-# keyword's dependent count within one bounded plan.
+# Protocol-bound bounds of recorded stated text: the A2 facet schema's value bound (facet values
+# only) and a keyword's dependent count within one bounded plan.
 MAX_STATED_TEXT_CHARACTERS = 1_024
 MAX_STATED_ITEMS = 64
+# Artifact-bound (PM ruling R-W, Codex B): a stated attribute is part of its keyword's admitted
+# query, so its width is the admitted query bound (the knowledge query wire bound), no new number.
+MAX_STATED_ATTRIBUTE_CHARACTERS = KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS
+StatedAttribute = Annotated[str, Field(min_length=1, max_length=MAX_STATED_ATTRIBUTE_CHARACTERS)]
 # Protocol-bound: one placement call per job plus at most one schema repair
 # (``PlacementLimits.max_schema_repairs`` is 0 or 1), with headroom for its record.
 MAX_PLACEMENT_REPLIES = 4
@@ -177,6 +192,57 @@ StatedText = Annotated[str, Field(min_length=1, max_length=MAX_STATED_TEXT_CHARA
 
 class AutoEvidenceModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+# Protocol-bound: the keyword key of the n-th (1-based, source-order) sub-span of a repaired
+# ledger requirement; the generation path uses the same shape.
+_SPLIT_INFIX = ".split"
+_SPLIT_SHAPE = re.compile(r"^.+\.split[1-9][0-9]*\Z")
+
+
+def _max_length(model: type[BaseModel], name: str) -> int:
+    metadata = model.model_fields[name].metadata
+    bounds = [item.max_length for item in metadata if isinstance(item, MaxLen)]
+    if len(bounds) != 1:
+        raise RuntimeError(f"{model.__name__}.{name} has no single length bound")
+    return bounds[0]
+
+
+# Artifact-bound (F4, PM ruling R-W): a sub-span subject is an exact slice of the original
+# request prompt, so its width is the prompt's own bound, read from that field (no new number).
+# The editor's subject limit stays at editor admission.
+MAX_SUB_SPAN_SUBJECT_CHARACTERS = _max_length(CorrectionRequest, "original_prompt")
+SubSpanSubject = Annotated[str, Field(min_length=1, max_length=MAX_SUB_SPAN_SUBJECT_CHARACTERS)]
+
+
+def split_key(ledger_requirement_id: str, number: int) -> str:
+    return f"{ledger_requirement_id}{_SPLIT_INFIX}{number}"
+
+
+def is_split_shaped(requirement_id: str) -> bool:
+    """Whether ``requirement_id`` has the split-key shape ``<id>.split<n>`` (n >= 1)."""
+
+    return _SPLIT_SHAPE.match(requirement_id) is not None
+
+
+def evidence_version(repair: AutoMixedSpanRepair | None) -> EvidenceVersion:
+    """The schema version the writer records: v2 exactly when a split repair is present."""
+
+    if repair is None:
+        return AUTO_REFERENCE_EVIDENCE_VERSION
+    return AUTO_REFERENCE_EVIDENCE_SPLIT_VERSION
+
+
+def split_number(requirement_id: str, ledger_requirement_id: str) -> int | None:
+    """``n`` when ``requirement_id`` is exactly ``split_key(ledger_requirement_id, n)``, n >= 1."""
+
+    prefix = ledger_requirement_id + _SPLIT_INFIX
+    if not requirement_id.startswith(prefix):
+        return None
+    digits = requirement_id[len(prefix) :]
+    if not digits.isascii() or not digits.isdigit() or digits.startswith("0"):
+        return None
+    return int(digits)
 
 
 class AutoStatedFacet(AutoEvidenceModel):
@@ -191,11 +257,11 @@ class AutoKeywordOutcome(AutoEvidenceModel):
 
     keyword_id: str = Field(pattern=_KEYWORD_ID.pattern)
     requirement_id: RegistryId
-    query: str = Field(min_length=1, max_length=4_096)
+    query: str = Field(min_length=1, max_length=KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS)
     # The trusted affirmative ATTRIBUTE dependents the audit and identity judgement
     # compare the reference against (T2), and the subset sent as A2 facets. Every facet
     # name not stated is unconstrained (decision 157 Q1).
-    stated_attributes: tuple[StatedText, ...] = Field(default=(), max_length=MAX_STATED_ITEMS)
+    stated_attributes: tuple[StatedAttribute, ...] = Field(default=(), max_length=MAX_STATED_ITEMS)
     stated_facets: tuple[AutoStatedFacet, ...] = Field(default=(), max_length=MAX_STATED_ITEMS)
     facet_constraint: FacetConstraint = "facet_unconstrained"
     resolution: KeywordResolution
@@ -205,9 +271,35 @@ class AutoKeywordOutcome(AutoEvidenceModel):
     decision_reason: DecisionReason
     detail: DetailCode | None = None
     edit_ids: tuple[RegistryId, ...] = Field(default=(), max_length=512)
+    # C11 round 2 (Q1, Q2): set only for a sub-span keyword of a repaired edit requirement, whose
+    # ``requirement_id`` is then ``split_key(ledger_requirement_id, n)``; ``subject`` is the
+    # sub-span's exact prompt text. Omitted otherwise, so every unsplit evidence digest holds.
+    ledger_requirement_id: RegistryId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    subject: SubSpanSubject | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @property
+    def ledger_id(self) -> str:
+        """The ledger requirement this keyword stands for (its own id unless a sub-span)."""
+
+        return self.ledger_requirement_id or self.requirement_id
 
     @model_validator(mode="after")
     def validate_decision(self) -> AutoKeywordOutcome:
+        if (self.ledger_requirement_id is None) != (self.subject is None):
+            raise ValueError("a sub-span keyword names its ledger requirement and its subject")
+        if self.ledger_requirement_id is None:
+            # Gemini P3: a split-shaped key is never an unsplit (ledger) keyword.
+            if is_split_shaped(self.requirement_id):
+                raise ValueError("an unsplit keyword never carries a split key")
+        else:
+            if is_split_shaped(self.ledger_requirement_id):
+                raise ValueError("a sub-span keyword's ledger id is never itself a split key")
+            if split_number(self.requirement_id, self.ledger_requirement_id) is None:
+                raise ValueError("a sub-span keyword key is its ledger id and split number")
+            if self.decision_reason == "synthesized_edit":
+                raise ValueError("a sub-span keyword never synthesizes an edit")
         if len(self.edit_ids) != len(set(self.edit_ids)):
             raise ValueError("keyword edit identifiers must be unique")
         names = [item.name for item in self.stated_facets]
@@ -265,6 +357,12 @@ class AutoExcludedRequirement(AutoEvidenceModel):
 
     requirement_id: RegistryId
     reason: ExclusionReason
+
+    @model_validator(mode="after")
+    def validate_ledger_id(self) -> AutoExcludedRequirement:
+        if is_split_shaped(self.requirement_id):
+            raise ValueError("an excluded requirement is a ledger id, never a split key")
+        return self
 
 
 class AutoRequirementRestore(AutoEvidenceModel):
@@ -404,10 +502,181 @@ class AutoNegationJudgement(AutoEvidenceModel):
         return self
 
 
+class AutoMixedSpanSubSpan(AutoEvidenceModel):
+    """One affirmative ENTITY sub-span a split proposed and the re-judge's verdict on it."""
+
+    start: StrictInt = Field(ge=0)
+    end: StrictInt = Field(ge=1)
+    verdict: Literal["affirmed", "negated", "unknown", "not_asked"]
+
+
+class AutoUnsupportedSubSpan(AutoEvidenceModel):
+    """An affirmative ENTITY sub-span the split proposed that cannot become a keyword (v2).
+
+    Its query is over the admitted query bound, holds a control character, states more than
+    ``MAX_STATED_ITEMS`` attributes, or its split key exceeds the registry id bound; it is
+    recorded (never silently dropped), never asked and never queried.
+    """
+
+    start: StrictInt = Field(ge=0)
+    end: StrictInt = Field(ge=1)
+
+
+class AutoMixedSpanOutcome(AutoEvidenceModel):
+    """C11 e3 on the edit path: the repair outcome of one disputed requirement.
+
+    Allowlist invariant: sub-spans are non-empty, in source order, pairwise disjoint and inside
+    the parent's ledger span (``parent_start``..``parent_end``, ``None`` only for an unbound
+    parent, which has no sub-span), and come from the recorded split reply
+    ``split_reply_sha256``. A repaired requirement (``code`` ``None``) has an affirmed sub-span;
+    how many, and whether a coded outcome may carry one, is the evidence version's rule (v1: a
+    repair is exactly one affirmed sub-span; v2: every affirmed sub-span is one keyword and no
+    coded outcome carries one). ``split_call`` (v2 only) is the index of the split call that
+    answered this requirement: identity is the call, never the reply bytes (F2).
+    """
+
+    requirement_id: RegistryId
+    code: RegistryId | None
+    parent_start: StrictInt | None = Field(ge=0)
+    parent_end: StrictInt | None = Field(ge=1)
+    split_reply_sha256: Sha256Digest | None
+    sub_spans: tuple[AutoMixedSpanSubSpan, ...] = Field(default=(), max_length=MAX_AUTO_KEYWORDS)
+    split_call: StrictInt | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    # v2 only (Q5): the proposed sub-spans that cannot become keywords, in source order.
+    unsupported_sub_spans: tuple[AutoUnsupportedSubSpan, ...] = Field(
+        default=(), max_length=MAX_AUTO_KEYWORDS, exclude_if=lambda value: not value
+    )
+
+    @property
+    def affirmed(self) -> int:
+        return sum(item.verdict == "affirmed" for item in self.sub_spans)
+
+    @model_validator(mode="after")
+    def validate_outcome(self) -> AutoMixedSpanOutcome:
+        if is_split_shaped(self.requirement_id):
+            raise ValueError("a disputed requirement is a ledger id, never a split key")
+        if self.code is None and self.affirmed < 1:
+            raise ValueError("a repaired requirement has an affirmed sub-span")
+        if (
+            self.code is not None
+            and self.affirmed
+            and not (self.code == V1_SPLIT_SEVERAL_AFFIRMED and self.affirmed >= 2)
+        ):
+            raise ValueError("a coded outcome carries no affirmed sub-span (v1: several, coded)")
+        if (self.parent_start is None) != (self.parent_end is None):
+            raise ValueError("a parent span names both ends")
+        proposed = (*self.sub_spans, *self.unsupported_sub_spans)
+        if proposed and (self.split_reply_sha256 is None or self.parent_start is None):
+            raise ValueError("a sub-span needs its split reply and its bound parent span")
+        if self.parent_start is not None and self.parent_end is not None:
+            if self.parent_end <= self.parent_start:
+                raise ValueError("a parent span must be non-empty")
+            for spans in (self.sub_spans, self.unsupported_sub_spans):
+                cursor = self.parent_start
+                for item in spans:
+                    if item.start < cursor or item.end <= item.start or item.end > self.parent_end:
+                        raise ValueError(
+                            "sub-spans are non-empty, ordered, disjoint and inside the parent span"
+                        )
+                    cursor = item.end
+        return self
+
+
+class AutoMixedSpanRepair(AutoEvidenceModel):
+    """C11 e3 split-and-re-judge evidence of one job; each reply digest names a stored artifact."""
+
+    template_id: RegistryId
+    template_sha256: Sha256Digest
+    split_calls: StrictInt = Field(ge=0)
+    split_request_sha256s: tuple[Sha256Digest, ...] = Field(max_length=MAX_AUTO_KEYWORDS)
+    # v1: the received replies in call order; v2 (per call): one entry per split call, ``None``
+    # for a call that received no reply, so equal reply bytes of two calls stay two calls.
+    split_reply_sha256s: tuple[Sha256Digest | None, ...] = Field(max_length=MAX_AUTO_KEYWORDS)
+    rejudge_calls: StrictInt = Field(ge=0)
+    rejudge_reply_sha256s: tuple[Sha256Digest, ...] = Field(max_length=MAX_AUTO_KEYWORDS)
+    outcomes: tuple[AutoMixedSpanOutcome, ...] = Field(min_length=1, max_length=MAX_AUTO_KEYWORDS)
+    # v2: the digest of the re-judge request text that was sent (replayed from stored bytes).
+    rejudge_request_sha256: Sha256Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    # C11 round 4 (F1, F2): ``call_records_digest`` of every stored call record of the repair
+    # (a ``call-v1`` job requires it; absent in older evidence, so its bytes are unchanged).
+    call_records_sha256: Sha256Digest | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @property
+    def per_call(self) -> bool:
+        """Whether outcomes name their split call (the v2 shape)."""
+
+        return any(item.split_call is not None for item in self.outcomes)
+
+    @model_validator(mode="after")
+    def validate_counts(self) -> AutoMixedSpanRepair:
+        if len(self.split_request_sha256s) != self.split_calls:
+            raise ValueError("every split call names its request digest")
+        if len(self.split_reply_sha256s) > self.split_calls:
+            raise ValueError("more split replies than split calls")
+        if len(self.rejudge_reply_sha256s) > self.rejudge_calls:
+            raise ValueError("more re-judge replies than re-judge calls")
+        if self.rejudge_request_sha256 is not None and self.rejudge_calls != 1:
+            raise ValueError("a re-judge request digest names the one re-judge call")
+        if len({item.requirement_id for item in self.outcomes}) != len(self.outcomes):
+            raise ValueError("one outcome per disputed requirement")
+        # C11 fix B (allowlist): a sub-span exists only from a recorded split reply, and a
+        # re-judge call exists exactly when a sub-span was asked; a repaired outcome therefore
+        # stands on at least one split call and reply and one answered re-judge reply.
+        replies = {item for item in self.split_reply_sha256s if item is not None}
+        if any(
+            item.split_reply_sha256 is not None and item.split_reply_sha256 not in replies
+            for item in self.outcomes
+        ):
+            raise ValueError("a split outcome names a recorded split reply")
+        if self.per_call:
+            self._validate_calls()
+        elif None in self.split_reply_sha256s:
+            raise ValueError("only a per-call split record holds an unanswered call")
+        asked = any(
+            span.verdict != "not_asked" for item in self.outcomes for span in item.sub_spans
+        )
+        if asked != (self.rejudge_calls > 0):
+            raise ValueError("a re-judge call exists exactly when a sub-span was asked")
+        if any(item.code is None for item in self.outcomes) and (
+            self.split_calls < 1
+            or not replies
+            or self.rejudge_calls < 1
+            or not self.rejudge_reply_sha256s
+        ):
+            raise ValueError(
+                "a repaired outcome needs recorded split and re-judge calls and replies"
+            )
+        return self
+
+    def _validate_calls(self) -> None:
+        """F2 allowlist (v2): every split call answers exactly one disputed requirement.
+
+        The request text holds the prompt and the parent's text, and the reply echoes the prompt
+        digest, so two parents with equal text legitimately get equal bytes; uniqueness is
+        therefore bound to the call index, and each outcome's reply is its own call's reply.
+        """
+
+        if len(self.split_reply_sha256s) != self.split_calls:
+            raise ValueError("a per-call split record has one reply entry per call")
+        named = [item.split_call for item in self.outcomes if item.split_call is not None]
+        if sorted(named) != list(range(self.split_calls)):
+            raise ValueError("each split call belongs to exactly one disputed requirement")
+        for item in self.outcomes:
+            if item.split_call is None:
+                if item.split_reply_sha256 is not None or item.sub_spans:
+                    raise ValueError("a split reply or sub-span needs its split call")
+            elif item.split_reply_sha256 != self.split_reply_sha256s[item.split_call]:
+                raise ValueError("a split outcome names its own call's reply")
+
+
 class AutoReferenceEvidence(AutoEvidenceModel):
     """Planning-time evidence carried in the review bundle (no route decision yet)."""
 
-    schema_version: Literal["auto-reference-evidence-v1"]
+    schema_version: EvidenceVersion
     trigger: Literal["on_vlm_mismatch", "always"]
     ledger_sha256: Sha256Digest
     # Decision 555 (1A): ``cloud`` exactly when a Claude or Gemini judge looked at the references,
@@ -468,6 +737,10 @@ class AutoReferenceEvidence(AutoEvidenceModel):
     judge_receipt: JudgeExecutionReceipt | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # C11 e3 (Q1): omitted when no requirement was disputed, so every earlier digest holds.
+    mixed_span_repair: AutoMixedSpanRepair | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_complete(self) -> AutoReferenceEvidence:
@@ -492,6 +765,8 @@ class AutoReferenceEvidence(AutoEvidenceModel):
         requirement_ids += [item.requirement_id for item in self.excluded]
         if len(requirement_ids) != len(set(requirement_ids)):
             raise ValueError("each ENTITY requirement has exactly one recorded outcome")
+        self._validate_version()
+        self._validate_sub_span_keywords()
         bundle = (
             self.bundle_id,
             self.bundle_sha256,
@@ -551,6 +826,89 @@ class AutoReferenceEvidence(AutoEvidenceModel):
             raise ValueError("cap reasons must be exactly those the keyword outcomes record")
         return self
 
+    def _validate_version(self) -> None:
+        """F3: v2 exactly carries a split repair in the per-call shape; v1 keeps base rules.
+
+        The v1 reader is the base 63789d52 contract: a repaired requirement has exactly one
+        affirmed sub-span and stays its own (parent-keyed) keyword, several affirmed sub-spans
+        stay excluded under a code (``split_several_affirmed``), and no per-call field or
+        sub-span keyword exists.
+        """
+
+        repair = self.mixed_span_repair
+        if self.schema_version == AUTO_REFERENCE_EVIDENCE_SPLIT_VERSION:
+            if repair is None:
+                raise ValueError("a v2 evidence carries its split repair")
+            if repair.split_calls and not repair.per_call:
+                raise ValueError("a v2 split repair names the call of every split")
+            if any(item.code is not None and item.affirmed for item in repair.outcomes):
+                raise ValueError("a coded v2 outcome carries no affirmed sub-span")
+            if repair.rejudge_reply_sha256s and repair.rejudge_request_sha256 is None:
+                raise ValueError("a v2 re-judge reply names its request digest")
+            return
+        if any(item.ledger_requirement_id is not None for item in self.keywords):
+            raise ValueError("a v1 evidence has no sub-span keyword")
+        if repair is None:
+            return
+        if (
+            repair.per_call
+            or repair.rejudge_request_sha256 is not None
+            or repair.call_records_sha256 is not None
+            or any(item.unsupported_sub_spans for item in repair.outcomes)
+        ):
+            raise ValueError("a v1 split repair has no per-call binding")
+        if any((item.code is None) != (item.affirmed == 1) for item in repair.outcomes):
+            raise ValueError("a v1 repaired requirement has exactly one affirmed sub-span")
+
+    def _validate_sub_span_keywords(self) -> None:
+        """C11 round 2 allowlist: a sub-span keyword stands only on its recorded repair.
+
+        Its ledger requirement has a repaired outcome, its split number names an affirmed
+        sub-span whose length its subject has, every affirmed sub-span of a repaired outcome
+        is exactly one keyword, and its ledger id is neither excluded nor an unsplit keyword.
+        Frozen reuse never carries a sub-span keyword (Q5).
+        """
+
+        if self.schema_version != AUTO_REFERENCE_EVIDENCE_SPLIT_VERSION:
+            return  # v1: no sub-span keyword exists (``_validate_version``); base rules only.
+        split = [item for item in self.keywords if item.ledger_requirement_id is not None]
+        repair = self.mixed_span_repair
+        if repair is None:
+            if split:
+                raise ValueError("a sub-span keyword needs its recorded split repair")
+            return
+        if split and (
+            self.frozen_reused_under_unproven_negation
+            or self.frozen_reuse_refused_under_unproven_negation
+        ):
+            raise ValueError("frozen reuse never carries a sub-span keyword")
+        outcomes = {item.requirement_id: item for item in repair.outcomes if item.code is None}
+        plain = {item.requirement_id for item in self.excluded}
+        plain |= {
+            item.requirement_id for item in self.keywords if item.ledger_requirement_id is None
+        }
+        numbers: dict[str, set[int]] = {}
+        for keyword in split:
+            ledger_id = keyword.ledger_id
+            outcome = outcomes.get(ledger_id)
+            number = split_number(keyword.requirement_id, ledger_id)
+            if outcome is None or number is None or ledger_id in plain:
+                raise ValueError("a sub-span keyword names a repaired requirement")
+            if number > len(outcome.sub_spans):
+                raise ValueError("a sub-span keyword names a recorded sub-span")
+            span = outcome.sub_spans[number - 1]
+            if span.verdict != "affirmed" or len(keyword.subject or "") != span.end - span.start:
+                raise ValueError("a sub-span keyword is an affirmed sub-span and its own text")
+            numbers.setdefault(ledger_id, set()).add(number)
+        for ledger_id, outcome in outcomes.items():
+            affirmed = {
+                index
+                for index, span in enumerate(outcome.sub_spans, start=1)
+                if span.verdict == "affirmed"
+            }
+            if numbers.get(ledger_id, set()) != affirmed:
+                raise ValueError("every affirmed sub-span of a repaired requirement is a keyword")
+
     def _validate_negation_judgement(self) -> None:
         """Bind every VLM verdict to the outcome it produced (allowlist, option 4)."""
 
@@ -558,7 +916,8 @@ class AutoReferenceEvidence(AutoEvidenceModel):
         if judgement is None:
             return
         excluded = {item.requirement_id: item.reason for item in self.excluded}
-        requested = {item.requirement_id for item in self.keywords}
+        # Verdicts name ledger requirements; a sub-span keyword stands for its ledger parent.
+        requested = {item.ledger_id for item in self.keywords}
         unproven = set(self.frozen_unproven_requirement_ids)
         refusal = (
             self.retrieval_failure == "negation_scope_unproven"
@@ -567,12 +926,24 @@ class AutoReferenceEvidence(AutoEvidenceModel):
         if judgement.failure is not None and (requested - unproven or not (unproven or refusal)):
             raise ValueError("a failed negation judgement refuses every non-frozen keyword")
         expected = {"negated": "negated", "unknown": "negation_scope_unproven"}
+        # C11 e3: a disputed parent the split repair admitted is requested through its affirmed
+        # sub-spans instead of being excluded; only an outcome with no code earns this (its own
+        # validator requires an affirmed sub-span); everything else keeps the exclusion rule.
+        repair = self.mixed_span_repair
+        repaired = (
+            set()
+            if repair is None
+            else {outcome.requirement_id for outcome in repair.outcomes if outcome.code is None}
+        )
         for item in judgement.verdicts:
             if item.verdict == "affirmed":
                 if item.requirement_id not in requested or item.requirement_id in unproven:
                     raise ValueError("an affirmed requirement becomes a keyword")
             elif item.verdict == "unknown" and item.requirement_id in unproven:
                 continue
+            elif item.requirement_id in repaired:
+                if item.requirement_id not in requested or item.requirement_id in excluded:
+                    raise ValueError("a repaired requirement becomes a keyword, never excluded")
             elif excluded.get(item.requirement_id) != expected[item.verdict]:
                 raise ValueError("a negated or unknown verdict excludes its requirement")
 
@@ -592,17 +963,25 @@ class AutoReferenceEvidence(AutoEvidenceModel):
             return
         negation = self.negation_judgement
         negation_calls = sum(1 for item in receipt.calls if item.kind == KIND_NEGATION)
+        # C11 fix A: the edit split re-judge is a second negation call of the same judge, so the
+        # receipt's negation calls are the judgement's, then the repair's re-judge, in order.
+        repair = self.mixed_span_repair
+        rejudge_calls = 0 if repair is None else repair.rejudge_calls
+        rejudge_replies = () if repair is None else repair.rejudge_reply_sha256s
         if (
             receipt.ledger_sha256 != self.ledger_sha256
             or receipt.replies(KIND_AUDIT) != self.audit_response_sha256s
             or receipt.replies(KIND_NEGATION)
-            != (() if negation is None else negation.reply_sha256s)
+            != (*(() if negation is None else negation.reply_sha256s), *rejudge_replies)
             # A call refused before it reached the provider's ledger leaves no receipt entry, so
-            # the receipt never has more negation calls than the judgement recorded.
-            or negation_calls > (0 if negation is None else negation.calls)
+            # the receipt never has more negation calls than the judgement and re-judge recorded.
+            or negation_calls > (0 if negation is None else negation.calls) + rejudge_calls
             or sum(1 for item in receipt.calls if item.kind == KIND_AUDIT) < self.audit_calls
         ):
             raise ValueError("the judge receipt differs from the recorded judge replies")
+        repaired = repair is not None and any(item.code is None for item in repair.outcomes)
+        if repaired and receipt.answered(KIND_NEGATION) < 2:
+            raise ValueError("a repaired requirement needs an answered re-judge call")
         if any(
             item.audit_verdict in {"matches", "mismatch", "absent"} for item in self.keywords
         ) and not receipt.answered(KIND_AUDIT):
@@ -832,6 +1211,7 @@ def cap_reasons_for(
 
 
 __all__ = [
+    "AUTO_REFERENCE_EVIDENCE_SPLIT_VERSION",
     "AUTO_REFERENCE_EVIDENCE_VERSION",
     "AUTO_REFERENCE_OVERLAY_VERSION",
     "AUTO_REFERENCE_RECORD_VERSION",
@@ -842,8 +1222,11 @@ __all__ = [
     "FROZEN_BUNDLE_ABSENT",
     "FROZEN_BUNDLE_EXPIRED",
     "MAX_PLACEMENT_REPLIES",
+    "MAX_STATED_ATTRIBUTE_CHARACTERS",
     "MAX_STATED_ITEMS",
     "MAX_STATED_TEXT_CHARACTERS",
+    "MAX_SUB_SPAN_SUBJECT_CHARACTERS",
+    "V1_SPLIT_SEVERAL_AFFIRMED",
     "AutoEditAssignment",
     "AutoEditRestore",
     "AutoExcludedRequirement",
@@ -860,6 +1243,9 @@ __all__ = [
     "AutoRequirementRestore",
     "AutoStatedFacet",
     "AutoSynthesizedEdit",
+    "EvidenceVersion",
     "canonical_sha256",
     "cap_reasons_for",
+    "evidence_version",
+    "is_split_shaped",
 ]

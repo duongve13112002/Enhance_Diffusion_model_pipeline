@@ -72,7 +72,11 @@ def test_every_committed_profile_declares_8192_output_limits() -> None:
             checked += 1
         planner = raw.get("requirement_planner")
         # Overlays carry only the chain; full profiles declare the attempt cap and limits.
-        if isinstance(planner, dict) and "gemini_fallback" in planner:
+        fallback = planner.get("gemini_fallback") if isinstance(planner, dict) else None
+        # A bare ``{enabled: false}`` fallback is the switch-off of an overlay (the 691 overlays),
+        # not a declaration of the fallback's limits. The overlays also state ``trust_env: false``
+        # (test_gemini_trust_env_blocks owns that value), which does not make them a declaration.
+        if isinstance(fallback, dict) and set(fallback) - {"trust_env"} != {"enabled"}:
             assert planner["max_attempts"] == 4, name
             assert planner["gemini_fallback"]["max_output_tokens"] == TOKEN_LIMIT, name
             checked += 1

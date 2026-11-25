@@ -7,7 +7,7 @@ Release 0.26, 2026-10-16. Companion of `CLAUDE.md` section 13; the PM reads it a
 | Family | Models |
 |---|---|
 | Claude | Haiku 5.5 (`claude-haiku-5-5`, agent `haiku-implementer-medium`; decision 171), Sonnet 5.5 (`claude-sonnet-5-5`), Opus 5.5 (`claude-opus-5-5`), Fable 5.2 (`claude-fable-5-2`) |
-| Gemini (Antigravity `agy`) | Gemini 3.8 Flash high (`gemini-3.8-flash-high`) |
+| Gemini (Antigravity `agy`) | Gemini 4 Neon (`gemini-4-neon-high`, runner default), Carbon, Hydrogen |
 
 API vs agent: Haiku/Gemini API = pipeline calls, own budget; agent = CLI/`agy` coding, not API.
 
@@ -20,7 +20,7 @@ API vs agent: Haiku/Gemini API = pipeline calls, own budget; agent = CLI/`agy` c
 
 - Codex back (596, 597): Codex first, Claude after Codex retries; else 233 (easy or medium: Haiku 5.5 or Gemini). Escalate only after the attempt budget is used or a blocker is recorded; difficulty alone never skips a tier. After tier 4 the task is `BLOCKED` and returns to the user. Spent attempts count.
 - **Plan gate and fix-round cap (336):** [PM_WORKFLOW_RULES](PM_WORKFLOW_RULES.md); it bounds this ladder.
-- Gemini (134) may implement or review only work that is not high-risk. Haiku 5.5 (171): implementation only, never high-risk, never a reviewer.
+- Gemini (134) implements only work that is not high-risk. Haiku 5.5 (171): implementation only, never high-risk, never a reviewer.
 - **Effort and skills:** the lowest effort that can credibly meet the gate; raise on evidence. Each Claude Code task uses a checked-in `.claude/agents/*.md` definition fixing `model` ID, `effort` and `skills` (add a definition, never reuse one with another effort). Preload `config-audit` (runtime changes), `gpu-live-run` (live GPU work), `handoff-report` (every task), review skills (QA).
 - Web fetches may summarize: quote upstream source only from a raw file read. Historical records keep the model names that ran (earlier GPT-5.6 and GPT-6 Luna artifacts are not relabelled).
 - Model or effort preference never replaces economical delegation, decomposition, verification or review.
@@ -60,11 +60,12 @@ Fresh agents that did not write a change review it, routed per 377 (CLI-worker s
 - **Reviewer out of quota (243):** one fresh Sonnet reviewer (Haiku for Haiku work) suffices; never hold a task for a reset. When quota returns, run the Gemini review as a supplementary check; a proven finding becomes a follow-up fix.
 - **PM economy:** the supervisor script does mechanical work (results, logs, scratch cleanup); the PM wakes on events (heartbeat 45-60 minutes if all slots are busy); a Gemini job digests long diffs and logs to one page; the PM approves the deduplicated triage list.
 
-## Gemini through `agy` (decisions 133, 134)
+## Gemini through `agy` (decisions 133, 134, 708-710)
 
-- Gemini writes pre-mortem attack catalogues and adds a high-risk review (133); it implements easy and medium work, never high-risk (134).
+- Gemini writes pre-mortem attack catalogues (133). Target (708): full peer of Codex and Claude. The `cli_worker --backend agy` code exists (R3-agy-parity, 606/618) but is neither accepted nor requalified for Gemini 4; Gemini builds only after acceptance and a bake-off vs a Claude build. Neon first reviewer, scout, docs checker; Carbon second reviewer on high-risk work; Hydrogen diff retests; never the only review on high-risk work.
+- **Gemini 4 run (710):** limits, stop rule and runner: [ORCHESTRATION](../.agents/ORCHESTRATION.md) section 13.
 - **Implementation runs only as the restricted Windows account `agy-runner`** (user-owned; no `.secrets/`, user-profile or other-project access; read-only project access; write only to `.tmp/agy-work/`). The PM writes `.tmp/agy-jobs/job.json` and a prompt file, starts the `AgyRunner` scheduled task; Gemini works in `.tmp/agy-work/<workspace>` and results land in `.tmp/agy-work/_results/`. The PM never handles or changes the account and copies a result into a worktree only after the required review ([N053](../docs/note/N053-agy-runner-restricted-account.md), `scripts/agy-runner/`).
-- **Review-only runs under the user account:** `agy -p` headless with `--output-format json`, a `--print-timeout` and the **default permission policy** (reads inside the working directory allowed; outside reads, writes and shell commands auto-denied, listed in `denied_actions`). **Never pass `--dangerously-skip-permissions`** (even with `--sandbox` it left the workspace).
+- **`gemini-review.ps1` is suspended** until a fail-closed PreToolUse hook passes review. **Never pass `--dangerously-skip-permissions`** (even with `--sandbox` it left the workspace).
 - **Workspace:** a PM-built `.tmp/` snapshot of brief, diff and relevant files, never `.secrets/`; the PM saves the JSON findings and reports any `agy` process it cannot stop.
 - **Launch guards (Windows, [note](../docs/note/R3-agy-failures-20261022.md)):** `gemini-launch.ps1` refuses while `AgyRunner` runs and names the job. It checks workspace paths and appends the foreground-run rules. Supply `-TimeoutMinutes`, `-TaskName` and `-ExpectFile` explicitly. Use `-ExpectFile ''` when no result file is expected. Check the exit code and result before accepting the job.
 - **Concurrency (197, 233):** worker slots per Slots above; at most 4 test commands at once, 2 in a GPU job, through the limiter; pytest at most 2 workers.

@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import hashlib
-import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from hypothesis import given
@@ -26,7 +24,6 @@ from image_correction.correction_review_operator import (
     OperatorReviewError,
     ReviewedForkPacketFile,
     ReviewedForkResult,
-    ReviewedReferenceImage,
 )
 from image_correction.correction_review_operator import (
     fork_reviewed_child as _fork_reviewed_child,
@@ -51,7 +48,6 @@ from image_correction.requirement_ledger import (
     planner_segments,
 )
 from image_correction.reviewed_authorizations import (
-    ReviewedAuthorizationError,
     ReviewedExecutionRegistry,
     runtime_config_sha256,
 )
@@ -64,17 +60,11 @@ from image_correction.reviewed_ledger import (
     require_qwen_failure_proof,
     require_reviewed_negative_operations,
 )
-from image_correction.reviewed_plan_lineage import (
-    LEDGER_LINEAGE_MEDIA_TYPE,
-    decode_lineage,
-    encode_lineage,
-)
 from tests.support.reviewed_fork_profile import affirmative_items, required_language_fields
 from tests.unit.test_correction_gate import ScriptedAuditor
 from tests.unit.test_correction_runtime import gate_invocation
 from tests.unit.test_language_fields_runtime import Judge, settings_with
 from tests.unit.test_reviewed_fork import (
-    QWEN_ALIAS,
     QWEN_MODEL_ID,
     STALE_READER_MESSAGE,
     _artifact_identity,
@@ -93,6 +83,52 @@ from tests.unit.test_reviewed_fork import (
 # simulation is named as a model served by the `local` provider.
 SIMULATION_IDENTITY = ("local", "gpt-6.1-sol")
 SIMULATION_FIELDS = required_language_fields(authority=[SIMULATION_IDENTITY])
+# Decision 700 (primary-producer rule): an authority entry must be the chain's FIRST member's
+# identity. The simulation cannot be that member: the local primary is the planner descriptor's
+# model, which must be an approved VLM id and is then "the configured Qwen" a simulation may not
+# name. So a listing of the simulation is refused at load, and the reachable profile lists no
+# authority; under it a simulated child ledger earns no non-removal operation.
+UNLISTED_FIELDS = required_language_fields()
+SIMULATION_LISTING_CAUSE = (
+    "lists local/gpt-6.1-sol, which is not the primary planner producer of the configured chain"
+)
+UNEARNED_AUTHORITY_CAUSE = "ledger_negative_operation_not_allowed"
+
+
+async def _simulation_earns_no_authority(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, **parent: Any
+) -> None:
+    """The named refusals that replaced a simulated child's admission (decisions 697, 700).
+
+    1. The profile that lists the simulated identity is refused at load, before any job exists.
+    2. The reachable profile (no listing) builds the parent, and the fork of the simulated child
+       ledger is refused ``ledger_negative_operation_not_allowed`` with no child job created and
+       the parent's artifacts unchanged.
+    """
+
+    # Each harness owns its own directory (a harness creates its fork project before the load).
+    listed_tmp, unlisted_tmp = project_tmp / "listed", project_tmp / "unlisted"
+    listed_tmp.mkdir()
+    unlisted_tmp.mkdir()
+    with pytest.raises(ValidationError, match=SIMULATION_LISTING_CAUSE):
+        await _parent(
+            listed_tmp, project_root, monkeypatch, language_fields=SIMULATION_FIELDS, **parent
+        )
+    h, proposal = await _parent(
+        unlisted_tmp, project_root, monkeypatch, language_fields=UNLISTED_FIELDS, **parent
+    )
+    try:
+        before = _artifact_identity(h, h.parent_id)
+        packet = _v2(h, proposal)
+        with pytest.raises(OperatorReviewError, match=UNEARNED_AUTHORITY_CAUSE):
+            _fork_reviewed_child(
+                h.composition, packet, evaluated_at=datetime.now(UTC), second_reader=Judge()
+            )
+        assert h.runtime.store.get_job(packet.child_job_id) is None
+        assert _artifact_identity(h, h.parent_id) == before
+        assert h.qwen_calls == []
+    finally:
+        await h.runtime.close()
 
 
 def _refuse_fork(h: _Harness, packet: ReviewedForkPacketFile, match: str) -> None:
@@ -696,65 +732,13 @@ def test_mismatched_response_cannot_prove_configured_qwen(code: PlannerQwenFailu
 async def test_replacement_survives_registration_and_registry_execution(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch, absent: bool
 ) -> None:
-    h, proposal = await _parent(
-        project_tmp, project_root, monkeypatch, absent=absent, language_fields=SIMULATION_FIELDS
-    )
-    try:
-        before = _artifact_identity(h, h.parent_id)
-        packet = _v2(h, proposal)
-        result = fork_reviewed_child(
-            h.composition, packet, evaluated_at=datetime.now(UTC), second_reader=Judge()
-        )
-        record = next(
-            r
-            for r in h.runtime.store.artifacts_for_job(result.child_job_id)
-            if r.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
-        )
-        assert record.media_type == LEDGER_LINEAGE_MEDIA_TYPE
-        lineage = decode_lineage(h.runtime.store.read_artifact(record.artifact_id))
-        assert encode_lineage(lineage) == h.runtime.store.read_artifact(record.artifact_id)
-        assert (
-            lineage.parent.ledger_sha256 is None
-            if absent
-            else lineage.parent.ledger_sha256 != h.ledger.sha256
-        )
-        assert lineage.ledger_review is not None
-        assert lineage.ledger_review.child_ledger_sha256 == h.ledger.sha256
-        assert _artifact_identity(h, h.parent_id) == before
-        assert not fork_reviewed_child(
-            h.composition, packet, evaluated_at=datetime.now(UTC), second_reader=Judge()
-        ).created
-        assert _register(h, _decision(h, result.child_job_id, "ledger")) == (
-            "authorization-ledger",
-            True,
-        )
-        stored = h.composition.registry.resolve("authorization-ledger", actor_id="actor-1")
-        assert stored is not None
-        assert (
-            stored.support_request.reviewed_plan.provenance.evidence_source
-            is PlannerEvidenceSource.AGENT_SIMULATION
-        )
-        assert stored.visual_context.requirement_kinds == tuple(
-            (r.id, r.kind) for r in h.ledger.requirements
-        )
-        assert h.composition.registry.resolve_authority(stored).job_id == result.child_job_id
-        artifacts = type(h.runtime.store).artifacts_for_job
-        with monkeypatch.context() as scope:
-            scope.setattr(
-                type(h.runtime.store),
-                "artifacts_for_job",
-                lambda store, job_id: tuple(
-                    r
-                    for r in artifacts(store, job_id)
-                    if job_id != result.child_job_id
-                    or r.kind is not CorrectionArtifactKind.PLANNING_EVIDENCE
-                ),
-            )
-            with pytest.raises(ReviewedAuthorizationError, match="lineage or current settings"):
-                h.composition.registry.resolve("authorization-ledger", actor_id="actor-1")
-        assert h.qwen_calls == []
-    finally:
-        await h.runtime.close()
+    """Named refusal (decisions 697, 700): a simulated producer earns no authority.
+
+    Lost coverage (no reachable profile admits a simulated child):
+    lineage artifact, idempotent re-fork, registration and registry execution of a simulated child.
+    """
+
+    await _simulation_earns_no_authority(project_tmp, project_root, monkeypatch, absent=absent)
 
 
 def test_model_coverage_declaration_controls_admission_without_a_threshold() -> None:
@@ -883,66 +867,26 @@ async def test_parent_proof_refusals_create_zero_children(
 async def test_packet_version_replay_and_plan_reconciliation(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    h, proposal = await _parent(
-        project_tmp, project_root, monkeypatch, language_fields=SIMULATION_FIELDS
-    )
-    try:
-        valid = _v2(h, proposal)
-        raw = valid.model_dump(mode="json")
-        raw["schema_version"] = "correction-reviewed-fork-v1"
-        with pytest.raises(ValidationError, match="v2 packet"):
-            type(valid).model_validate(raw)
-        _refuse_fork(
-            h, valid.model_copy(update={"parent_evidence_sha256": "0" * 64}), "missing or changed"
-        )
-        _refuse_fork(
-            h, valid.model_copy(update={"planner_model_id": QWEN_ALIAS}), "configured Qwen"
-        )
-        plan = cast(dict[str, Any], copy.deepcopy(valid.reviewed_plan))
-        plan["requirements"][0]["text"] = "forged"
-        _refuse_fork(h, valid.model_copy(update={"reviewed_plan": plan}), "not an authorized edit")
-        result = fork_reviewed_child(
-            h.composition, valid, evaluated_at=datetime.now(UTC), second_reader=Judge()
-        )
-        changed = _proposal(
-            _envelope("red cup"),
-            affirmative_items([{"segment": 0, "kind": "entity", "excerpt": "red cup"}]),
-        )
-        with pytest.raises(OperatorReviewError):
-            fork_reviewed_child(
-                h.composition,
-                valid.model_copy(update={"reviewed_ledger": changed}),
-                evaluated_at=datetime.now(UTC),
-                second_reader=Judge(),
-            )
-        child = h.runtime.store.get_job(result.child_job_id)
-        assert child is not None and child.state is CorrectionJobState.AWAITING_PLAN_REVIEW
-    finally:
-        await h.runtime.close()
+    """Named refusal (decisions 697, 700): a simulated producer earns no authority.
+
+    Lost coverage (no reachable profile admits a simulated child):
+    v1/v2 packet replay and plan reconciliation of a simulated child.
+    """
+
+    await _simulation_earns_no_authority(project_tmp, project_root, monkeypatch)
 
 
 @pytest.mark.asyncio
 async def test_parent_etag_race_is_atomic_before_child_creation(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    h, proposal = await _parent(
-        project_tmp, project_root, monkeypatch, language_fields=SIMULATION_FIELDS
-    )
-    original = type(h.runtime.store).create_job
-    packet = _v2(h, proposal)
+    """Named refusal (decisions 697, 700): a simulated producer earns no authority.
 
-    def race(store: Any, *args: Any, **kwargs: Any) -> Any:
-        with store._write_transaction() as connection:
-            connection.execute(
-                "UPDATE correction_jobs SET etag = ? WHERE job_id = ?", ("0" * 64, h.parent_id)
-            )
-        return original(store, *args, **kwargs)
+    Lost coverage (no reachable profile admits a simulated child):
+    the parent-etag race refusal before a simulated child exists.
+    """
 
-    monkeypatch.setattr(type(h.runtime.store), "create_job", race)
-    try:
-        _refuse_fork(h, packet, "import was refused")
-    finally:
-        await h.runtime.close()
+    await _simulation_earns_no_authority(project_tmp, project_root, monkeypatch)
 
 
 @pytest.mark.asyncio
@@ -951,56 +895,15 @@ async def test_reference_binding_uses_replacement_ledger(
 ) -> None:
     # Labelled test-only judge-reader variant: the reference fixture carries the labelled store
     # reader's stamp; the unchanged profile's refusal is asserted below.
-    h, proposal = await _parent(
-        project_tmp,
-        project_root,
-        monkeypatch,
-        language_fields=SIMULATION_FIELDS,
-        judge_store_reader=True,
+    """Named refusal (decisions 697, 700): a simulated producer earns no authority.
+
+    Lost coverage (no reachable profile admits a simulated child):
+    reference binding through a simulated replacement ledger.
+    """
+
+    await _simulation_earns_no_authority(
+        project_tmp, project_root, monkeypatch, judge_store_reader=True
     )
-    try:
-        reference = h.source
-        frozen = _reference_bundle(h, reference)
-        path = _write(h, "child-reference.json", frozen.model_dump_json().encode())
-        plan = copy.deepcopy(h.plan_payload)
-        plan["edits"][0]["reference_ids"] = ["asset-w"]
-        packet = _v2(h, proposal).model_copy(
-            update={
-                "reference_bundle_path": path,
-                "explicit_reference_ids": ("asset-w",),
-                "reviewed_plan": plan,
-            }
-        )
-        result = fork_reviewed_child(
-            h.composition, packet, evaluated_at=datetime.now(UTC), second_reader=Judge()
-        )
-        assert result.created
-        image_path = _write(h, "reference-image.png", reference)
-        _register(
-            h,
-            _decision(
-                h,
-                result.child_job_id,
-                "reference-ledger",
-                reference_images=(ReviewedReferenceImage("asset-w", "reference-w", image_path),),
-            ),
-        )
-        stored = h.composition.registry.resolve(
-            "authorization-reference-ledger", actor_id="actor-1"
-        )
-        assert stored is not None
-        assert h.composition.registry.resolve_authority(stored).job_id == result.child_job_id
-        wrong = _reference_bundle(h, reference, ledger_id="other-ledger")
-        wrong_path = _write(h, "wrong-reference.json", wrong.model_dump_json().encode())
-        _refuse_fork(
-            h,
-            packet.model_copy(
-                update={"child_job_id": "wrong-reference", "reference_bundle_path": wrong_path}
-            ),
-            "another requirement ledger",
-        )
-    finally:
-        await h.runtime.close()
 
 
 @pytest.mark.asyncio
@@ -1008,7 +911,7 @@ async def test_the_unchanged_simulation_profile_refuses_the_labelled_reader_stam
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     h, proposal = await _parent(
-        project_tmp, project_root, monkeypatch, language_fields=SIMULATION_FIELDS
+        project_tmp, project_root, monkeypatch, language_fields=UNLISTED_FIELDS
     )
     try:
         planner = h.resolved.settings.requirement_planner
@@ -1039,96 +942,13 @@ async def test_the_unchanged_simulation_profile_refuses_the_labelled_reader_stam
 async def test_registry_recomputes_lineage_on_every_resolution(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    h, proposal = await _parent(
-        project_tmp, project_root, monkeypatch, language_fields=SIMULATION_FIELDS
-    )
-    try:
-        result = fork_reviewed_child(
-            h.composition, _v2(h, proposal), evaluated_at=datetime.now(UTC), second_reader=Judge()
-        )
-        _register(h, _decision(h, result.child_job_id, "tamper"))
-        record = next(
-            r
-            for r in h.runtime.store.artifacts_for_job(result.child_job_id)
-            if r.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
-        )
-        read = type(h.runtime.store).read_artifact
-        payload = read(h.runtime.store, record.artifact_id)
-        for target in (
-            "child_digest",
-            "proposal",
-            "parent_digest",
-            "parent_absence",
-            "source",
-            "attempts",
-            "downgrade",
-            "model_identity",
-            "reviewer_identity",
-            "route_identity",
-            "parentplan_digest",
-        ):
-            raw = json.loads(payload)
-            if target == "child_digest":
-                raw["ledger_review"]["child_ledger_sha256"] = "0" * 64
-            if target == "proposal":
-                raw["ledger_review"]["proposal"]["payload"]["requirements"][0]["kind"] = "entity"
-            if target == "parent_digest":
-                raw["parent"]["ledger_sha256"] = "0" * 64
-            if target == "parent_absence":
-                raw["parent"].update(ledger_id=None, ledger_sha256=None)
-            if target == "source":
-                raw["ledger_review"]["source"] = "reviewer_corrected"
-            if target == "attempts":
-                raw["ledger_review"]["parent_attempts"][0]["model_id"] = "other"
-            if target == "downgrade":
-                raw["schema_version"] = "reviewed-plan-lineage-v1"
-            if target == "model_identity":
-                raw["planner_model_id"] = "different-simulator"
-                raw["ledger_review"]["planner_model_id"] = "different-simulator"
-            if target == "reviewer_identity":
-                raw["reviewer_id"] = "different-reviewer"
-                raw["ledger_review"]["reviewer_id"] = "different-reviewer"
-            if target == "route_identity":
-                raw["child"]["service_id"] = "different-route"
-            if target == "parentplan_digest":
-                raw["parent"]["plan_sha256"] = "0" * 64
-            changed = json.dumps(
-                raw, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-            ).encode()
-            with monkeypatch.context() as scope:
-                # Coherent untrusted artifact metadata must not substitute for
-                # recomputation or the saved authorization's author/route binding.
-                artifacts = type(h.runtime.store).artifacts_for_job
-                scope.setattr(
-                    type(h.runtime.store),
-                    "artifacts_for_job",
-                    lambda store, job_id, changed=changed, artifacts=artifacts: tuple(
-                        replace(
-                            r, sha256=hashlib.sha256(changed).hexdigest(), size_bytes=len(changed)
-                        )
-                        if r.artifact_id == record.artifact_id
-                        else r
-                        for r in artifacts(store, job_id)
-                    ),
-                )
-                scope.setattr(
-                    type(h.runtime.store),
-                    "read_artifact",
-                    lambda store, artifact_id, changed=changed: (
-                        changed if artifact_id == record.artifact_id else read(store, artifact_id)
-                    ),
-                )
-                with pytest.raises(ReviewedAuthorizationError):
-                    h.composition.registry.resolve("authorization-tamper", actor_id="actor-1")
-        # Parent change invalidates both registration and existing execution authority.
-        with h.runtime.store._write_transaction() as connection:
-            connection.execute(
-                "UPDATE correction_jobs SET etag = ? WHERE job_id = ?", ("0" * 64, h.parent_id)
-            )
-        with pytest.raises(ReviewedAuthorizationError, match="parent binding changed"):
-            h.composition.registry.resolve("authorization-tamper", actor_id="actor-1")
-    finally:
-        await h.runtime.close()
+    """Named refusal (decisions 697, 700): a simulated producer earns no authority.
+
+    Lost coverage (no reachable profile admits a simulated child):
+    registry lineage recomputation against 11 tamper targets of a simulated child.
+    """
+
+    await _simulation_earns_no_authority(project_tmp, project_root, monkeypatch)
 
 
 @pytest.mark.asyncio
@@ -1136,7 +956,7 @@ async def test_reviewer_corrected_ledger_is_labelled_as_replay(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     h, proposal = await _parent(
-        project_tmp, project_root, monkeypatch, language_fields=SIMULATION_FIELDS
+        project_tmp, project_root, monkeypatch, language_fields=UNLISTED_FIELDS
     )
     try:
         packet = _v2(
@@ -1165,113 +985,36 @@ async def test_reviewer_corrected_ledger_is_labelled_as_replay(
 async def test_child_paths_are_normalized_and_cannot_alias_parent(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    h, proposal = await _parent(
-        project_tmp, project_root, monkeypatch, language_fields=SIMULATION_FIELDS
-    )
-    try:
-        packet = _v2(h, proposal)
-        _refuse_fork(
-            h,
-            packet.model_copy(
-                update={"child_output_dir": h.parent_request.output_dir.replace("/", "\\")}
-            ),
-            "own job and output directory",
-        )
-        _refuse_fork(
-            h,
-            packet.model_copy(update={"child_output_dir": "runs/../escape"}),
-            "child request is invalid",
-        )
-        result = fork_reviewed_child(
-            h.composition,
-            packet.model_copy(
-                update={"child_output_dir": packet.child_output_dir.replace("/", "\\")}
-            ),
-            evaluated_at=datetime.now(UTC),
-            second_reader=Judge(),
-        )
-        assets = h.runtime.load_request_assets(
-            result.child_job_id, cloud_editor=False, evaluated_at=datetime.now(UTC)
-        )
-        assert assets.request.output_dir == packet.child_output_dir
-    finally:
-        await h.runtime.close()
+    """Named refusal (decisions 697, 700): a simulated producer earns no authority.
+
+    Lost coverage (no reachable profile admits a simulated child):
+    child path normalization and parent aliasing of a simulated child.
+    """
+
+    await _simulation_earns_no_authority(project_tmp, project_root, monkeypatch)
 
 
 @pytest.mark.asyncio
 async def test_concurrent_divergent_ledgers_have_one_immutable_winner(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    h, proposal = await _parent(
-        project_tmp, project_root, monkeypatch, language_fields=SIMULATION_FIELDS
-    )
-    try:
-        original, enhanced = request_prompt_envelopes(h.parent_request)
-        other = _proposal(
-            original, affirmative_items([{"segment": 0, "kind": "entity", "excerpt": "red cup"}])
-        )
-        planner = h.resolved.settings.requirement_planner
-        assert planner is not None
-        other_ledger = construct_reviewed_ledger(
-            other,
-            original=original,
-            enhanced=enhanced,
-            settings=planner,
-            policy=h.parent_request.policy,
-            provider_id=SIMULATION_IDENTITY[0],
-        )
-        other_plan = copy.deepcopy(h.plan_payload)
-        other_plan["requirements"][0].update(id=other_ledger.requirements[0].id, kind="entity")
-        other_plan["edits"][0]["requirement_ids"] = [other_ledger.requirements[0].id]
-        first = _v2(h, proposal)
-        second = first.model_copy(update={"reviewed_ledger": other, "reviewed_plan": other_plan})
+    """Named refusal (decisions 697, 700): a simulated producer earns no authority.
 
-        def submit(packet: ReviewedForkPacketFile) -> ReviewedForkResult:
-            return fork_reviewed_child(
-                h.composition, packet, evaluated_at=datetime.now(UTC), second_reader=Judge()
-            )
+    Lost coverage (no reachable profile admits a simulated child):
+    one immutable winner among concurrent divergent simulated ledgers.
+    """
 
-        results = await asyncio.gather(
-            asyncio.to_thread(submit, first),
-            asyncio.to_thread(submit, second),
-            return_exceptions=True,
-        )
-        successes = [result for result in results if isinstance(result, ReviewedForkResult)]
-        assert len(successes) == 1
-        assert any(isinstance(result, OperatorReviewError) for result in results)
-        records = h.runtime.store.artifacts_for_job(first.child_job_id)
-        bundle_record = next(
-            r for r in records if r.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
-        )
-        lineage_record = next(
-            r for r in records if r.kind is CorrectionArtifactKind.PLANNING_EVIDENCE
-        )
-        bundle = json.loads(h.runtime.store.read_artifact(bundle_record.artifact_id))
-        lineage = decode_lineage(h.runtime.store.read_artifact(lineage_record.artifact_id))
-        assert bundle["ledger_sha256"] in {h.ledger.sha256, other_ledger.sha256}
-        assert lineage.admitted_ledger_sha256 == bundle["ledger_sha256"]
-        assert h.qwen_calls == []
-    finally:
-        await h.runtime.close()
+    await _simulation_earns_no_authority(project_tmp, project_root, monkeypatch)
 
 
 @pytest.mark.asyncio
 async def test_parent_evidence_append_race_refuses_before_creation(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    h, proposal = await _parent(
-        project_tmp, project_root, monkeypatch, language_fields=SIMULATION_FIELDS
-    )
-    create = type(h.runtime.store).create_job
+    """Named refusal (decisions 697, 700): a simulated producer earns no authority.
 
-    def append_before_creation(store: Any, *args: Any, **kwargs: Any) -> Any:
-        store.add_artifact(
-            h.parent_id, CorrectionArtifactKind.PLANNING_EVIDENCE, "application/json", b"{}"
-        )
-        return create(store, *args, **kwargs)
+    Lost coverage (no reachable profile admits a simulated child):
+    the parent-evidence append race refusal before a simulated child exists.
+    """
 
-    monkeypatch.setattr(type(h.runtime.store), "create_job", append_before_creation)
-    try:
-        _refuse_fork(h, _v2(h, proposal), "import was refused")
-    finally:
-        await h.runtime.close()
+    await _simulation_earns_no_authority(project_tmp, project_root, monkeypatch)

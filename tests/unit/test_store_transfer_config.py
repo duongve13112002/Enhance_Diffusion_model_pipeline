@@ -16,6 +16,7 @@ from image_correction.requirement_runtime import (
     configured_store_transfer_reader,
 )
 from image_correction.vast_flow_profile import build_document, load_spec
+from tests.support.generation_polarity import with_test_authority
 from tests.unit.claude_fixtures import legacy_budget_sha, reserve_evaluation
 from tests.unit.test_store_transfer_stamp import StoreReaderDouble, source, stamp
 
@@ -45,6 +46,8 @@ def active_settings():
     resolved = load_runtime_settings("configs/dev.yaml", ROOT)
     payload = resolved.settings.model_dump(mode="python")
     payload["requirement_planner"]["language_fields"]["mode"] = "required"
+    # C11 e3 keys and the authority stand-in (labelled test double); mode required needs both.
+    with_test_authority(payload)
     reader = payload["requirement_planner"]["language_fields"]["model_text_reader"]
     reader["mode"] = "judge"
     payload["knowledge"]["index"]["transfer_reader"] = {
