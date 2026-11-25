@@ -297,8 +297,10 @@ class AutoThresholdSet(_AutoModel):
     allowed_media_types: tuple[str, ...] = Field(min_length=1)
     cloud_retention_required: StrictBool
     fusion_algorithm: str = Field(min_length=1, max_length=64)
-    lexical_weight: StrictFloat = Field(ge=0.0, le=1.0)
-    dense_weight: StrictFloat = Field(ge=0.0, le=1.0)
+    # Copies of the index profile weights, which are relative (the fusion divides by their sum):
+    # no value above one is out of domain, so no source ceiling repeats the profile (decision 315).
+    lexical_weight: StrictFloat = Field(ge=0.0)
+    dense_weight: StrictFloat = Field(ge=0.0)
     # Artifact-bound: both must equal the approved run identity (``validate_finite``), so the
     # approved artifact is the only width and no source ceiling repeats it.
     embedding_model: str = Field(min_length=1)

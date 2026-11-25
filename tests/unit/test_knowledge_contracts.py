@@ -774,7 +774,7 @@ def test_region_contract_refuses_invalid_normalized_geometry(geometry: dict) -> 
         NormalizedRegionBox.model_validate(geometry)
 
 
-def test_curation_contracts_have_hard_ceilings_and_unique_pins() -> None:
+def test_curation_contracts_have_unique_pins_and_no_source_ceiling() -> None:
     from image_correction.knowledge_contracts import (
         AssetRegionPayload,
         ConflictPayload,
@@ -796,7 +796,6 @@ def test_curation_contracts_have_hard_ceilings_and_unique_pins() -> None:
     for change in (
         {"selector": "client selector"},
         {"concept_ids": ["same", "same"]},
-        {"concept_ids": [f"c-{i}" for i in range(257)]},
     ):
         with pytest.raises(ValidationError):
             AssetRegionPayload.model_validate({**region, **change})
@@ -814,11 +813,6 @@ def test_curation_contracts_have_hard_ceilings_and_unique_pins() -> None:
     for change in (
         {"member_record_ids": ["a", "a"]},
         {"member_version_ids": {"a": "a-v1"}},
-        {"summary": "x" * 4097},
-        {
-            "member_record_ids": [f"m-{i}" for i in range(257)],
-            "member_version_ids": {f"m-{i}": f"v-{i}" for i in range(257)},
-        },
         {"resolution": {"winning_record_id": "outside", "reason": "Winner"}},
         {
             "resolution": {"winning_record_id": "a", "reason": "Winner"},
@@ -827,18 +821,3 @@ def test_curation_contracts_have_hard_ceilings_and_unique_pins() -> None:
     ):
         with pytest.raises(ValidationError):
             ConflictPayload.model_validate({**conflict, **change})
-
-
-def test_conflict_contract_payload_byte_ceiling_is_independent_of_member_count() -> None:
-    from image_correction.knowledge_contracts import ConflictPayload
-
-    ids = tuple(f"{i:03d}-" + "r" * 120 for i in range(200))
-    pins = {record_id: f"{i:03d}-" + "v" * 120 for i, record_id in enumerate(ids)}
-    with pytest.raises(ValidationError, match="protocol ceiling"):
-        ConflictPayload(
-            conflict_id="conflict-1",
-            conflict_type="identity",
-            member_record_ids=ids,
-            member_version_ids=pins,
-            summary="Dispute",
-        )

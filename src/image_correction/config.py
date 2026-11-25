@@ -132,12 +132,6 @@ from .image_generation import (
 )
 from .image_generation_client import GenerationClientSettings
 from .image_transfer import ImageTransferSettings
-from .knowledge_contracts import (
-    MAX_CONFLICT_MEMBERS,
-    MAX_CONFLICT_PAYLOAD_BYTES,
-    MAX_CONFLICT_SUMMARY_CHARS,
-    MAX_REGION_LINKS,
-)
 from .knowledge_text_projection import (
     LexicalColumn,
     LexicalForm,
@@ -5993,8 +5987,10 @@ class KnowledgeIndexSettings(FrozenConfigModel):
     rights_class_uses: dict[str, frozenset[RightsClassUse]]
     dense_backend: DenseBackend
     fusion_algorithm: FusionAlgorithm
-    lexical_weight: StrictFloat = Field(ge=0.0, le=1.0)
-    dense_weight: StrictFloat = Field(ge=0.0, le=1.0)
+    # Relative weights: the fusion divides by their sum (``validate_limits`` requires it finite
+    # and positive), so a value above one is not out of domain (decision 315).
+    lexical_weight: StrictFloat = Field(ge=0.0)
+    dense_weight: StrictFloat = Field(ge=0.0)
     candidate_limit: StrictInt = Field(ge=20, le=SQLITE_COUNT_LIMIT_MAX)
     per_requirement_limit: StrictInt = Field(ge=1)
     max_query_characters: StrictInt = Field(ge=1)
@@ -6544,10 +6540,10 @@ class KnowledgeCurationLimits(FrozenConfigModel):
     # No source ceiling (decision 315): only ``knowledge_api`` reads this profile value.
     max_regions_per_asset: StrictInt = Field(ge=1)
     region_min_normalized_area: StrictFloat = Field(gt=0.0, le=1.0)
-    max_region_links: StrictInt = Field(ge=1, le=MAX_REGION_LINKS)
-    max_conflict_members: StrictInt = Field(ge=2, le=MAX_CONFLICT_MEMBERS)
-    max_conflict_summary_chars: StrictInt = Field(ge=1, le=MAX_CONFLICT_SUMMARY_CHARS)
-    max_conflict_payload_bytes: StrictInt = Field(ge=1, le=MAX_CONFLICT_PAYLOAD_BYTES)
+    max_region_links: StrictInt = Field(ge=1)
+    max_conflict_members: StrictInt = Field(ge=2)
+    max_conflict_summary_chars: StrictInt = Field(ge=1)
+    max_conflict_payload_bytes: StrictInt = Field(ge=1)
 
     @field_validator("region_min_normalized_area")
     @classmethod
