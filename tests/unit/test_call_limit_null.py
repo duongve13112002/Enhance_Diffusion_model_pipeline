@@ -1703,12 +1703,24 @@ def test_the_fold_check_of_every_shipped_stack_is_off(name: str) -> None:
     assert (planner.edit_fold_check.mode, planner.edit_fold_check.timeout_seconds) == ("off", 60.0)
 
 
+# Stacks that legitimately carry no ``correction.references`` block (measured, CI 1125 fix review).
+# Anything else must carry the block, so a lost block fails instead of reading as a skip.
+REFERENCE_LESS_STACKS: frozenset[str] = frozenset()
+
+
+def test_the_two_stack_digest_tables_cover_the_same_stacks() -> None:
+    # ``_CAPTURE_LEAF`` strips the decision-683 leaf from both digest tests; the per-stack pin
+    # below runs over RESOLVED_STACK_SHA256, so the two key sets must be equal.
+    assert set(PRE_UNTRUSTED_STACK_SHA256) == set(RESOLVED_STACK_SHA256)
+
+
 @pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
 def test_the_frozen_reuse_policy_of_every_shipped_stack_is_refuse(name: str) -> None:
     correction = STACKS[name]().correction
-    if correction is None or correction.references is None:
-        pytest.skip("this stack carries no correction references block")
-    assert correction.references.frozen_reuse_unproven_negation == "refuse"
+    references = None if correction is None else correction.references
+    assert (references is None) == (name in REFERENCE_LESS_STACKS)
+    if references is not None:
+        assert references.frozen_reuse_unproven_negation == "refuse"
 
 
 @pytest.mark.parametrize("name", sorted(RESOLVED_STACK_SHA256))
