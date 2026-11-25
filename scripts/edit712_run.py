@@ -54,7 +54,7 @@ import sys
 import time
 import zlib
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Final
@@ -454,11 +454,56 @@ def read_unit(
         or not isinstance(unit["unlabelled"], list)
     ):
         raise Edit712RunError(f"{path}: the unit record has a field of the wrong type")
+    first = unit.get("first_failure")
+    if first is not None and (
+        not isinstance(first, dict)
+        or not isinstance(first.get("status"), str)
+        or not isinstance(first.get("run_tag"), str)
+    ):
+        raise Edit712RunError(f"{path}: the unit record has a malformed first_failure")
     return unit
 
 
 def _strings(value: Any) -> bool:
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def first_failure_of(unit: Mapping[str, Any]) -> dict[str, Any]:
+    """The first failed attempt a rerun of this row replaces: the earlier unit's own status,
+    failure reason and tag. A unit that is itself a rerun already names the first failure; that one
+    is kept, never the later one."""
+
+    kept = unit.get("first_failure")
+    if isinstance(kept, dict):
+        return dict(kept)
+    return {
+        "status": unit["status"],
+        "failure": unit.get("failure"),
+        "run_tag": str(unit.get("run_tag", "")),
+    }
+
+
+def rerun_entries(
+    units: Mapping[str, Mapping[str, Any]], base_units: Mapping[str, Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """Every row of ``units`` that is a tagged rerun, with the first failure it replaced: the
+    unit's own stamp, else derived from the earlier record. A rerun with neither is refused (a
+    verdict never reads a rerun whose first failure is unknown)."""
+
+    entries: list[dict[str, Any]] = []
+    for row_id in sorted(units):
+        unit = units[row_id]
+        tag = str(unit.get("run_tag", ""))
+        if not tag:
+            continue
+        if isinstance(unit.get("first_failure"), dict):
+            first = dict(unit["first_failure"])
+        elif row_id in base_units:
+            first = first_failure_of(base_units[row_id])
+        else:
+            raise Edit712RunError(f"{row_id}: a rerun record without its first failure")
+        entries.append({"row": row_id, "run_tag": tag, "first_failure": first})
+    return entries
 
 
 def classify_unit(
@@ -789,10 +834,13 @@ async def run_rows(
     planner: Planner = real_planner,
     clock: Callable[[], float] = time.monotonic,
     run_tag: str = "",
+    earlier: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], str | None]:
     """Run rows one at a time. Stops (never skips) before a row that could cross a cap, on the
     deadline,
-    after N consecutive failed rows, and on a lost row. Returns the unit records of this run."""
+    after N consecutive failed rows, and on a lost row. Returns the unit records of this run.
+    ``earlier`` are the records a tagged rerun replaces: each rerun record is stamped with the
+    first failure it replaces."""
 
     path = ledger_file(project_root, settings)
     provider = settings.requirement_planner.language_fields.reviewed_second_reader.provider_id
@@ -839,6 +887,8 @@ async def run_rows(
         record["call_ids"] = sorted(item for item in after - held if item.startswith(prefixes))
         record["frozen_sha256"] = frozen.sha256
         record["window"] = frozen.window
+        if run_tag and earlier and row.row_id in earlier:
+            record["first_failure"] = first_failure_of(earlier[row.row_id])
         write_once(
             unit_path(directory, row.row_id),
             json.dumps(record, ensure_ascii=False, sort_keys=True).encode("utf-8"),
@@ -890,11 +940,28 @@ def verify_units_against_ledger(
         raise Edit712RunError("the window ledger holds calls that no unit record names")
 
 
+def rerun_counts(
+    units: Mapping[str, Mapping[str, Any]],
+    reruns: Sequence[Mapping[str, Any]],
+    scope: Collection[str],
+) -> dict[str, int]:
+    """Rows of ``scope`` measured at the first attempt, and rows measured only by a rerun. A rerun
+    that failed again is in neither (it stays a failed row)."""
+
+    rerun_rows = {item["row"] for item in reruns}
+    measured = {row_id for row_id in scope if units[row_id]["status"] == "measured"}
+    return {
+        "first_pass_measured": len(measured - rerun_rows),
+        "rerun_measured": len(measured & rerun_rows),
+    }
+
+
 def bar_725(
     frozen: Any,
     classes: Mapping[str, str],
     units: Mapping[str, Mapping[str, Any]],
     calls_used: int,
+    reruns: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """Decision 725: the 717 bar judged by ``score`` (unchanged) on the rows outside the classes
     that need the image audit path; those classes are reported apart, never hidden and never part
@@ -904,7 +971,13 @@ def bar_725(
     cannot see an unlabelled request (a wider phrase around an excluded entity) or a failed row
     (recorded as nothing requested). The verdict ``passes_717_bar`` is therefore the score's pass
     AND no failed judged row AND no unlabelled keyword among the judged rows; ``blocked_by`` names
-    what stopped it, and the raw score stays under ``score_ungated``."""
+    what stopped it, and the raw score stays under ``score_ungated``.
+
+    A rerun row (``reruns``: row, tag, first failure) is judged on its rerun record, as the bar has
+    always done; it stays visible here with its first failure, and the judged rows split into
+    ``first_pass_measured`` and ``rerun_measured``. Whether a rerun may pass the bar is not decided
+    here. ``passes_725_subset_bar`` is the same value as ``passes_717_bar`` under the name that says
+    what is judged."""
 
     from scripts.edit712_measurement import PASS_BAR_717, score
 
@@ -921,10 +994,14 @@ def bar_725(
     failed = sorted(r for r in judged if units[r]["status"] != "measured")
     unlabelled = sorted(r for r in judged if units[r]["unlabelled"])
     blocked = {"failed_rows": failed, "unlabelled_rows": unlabelled}
+    passes = bool(raw["passes_717_bar"]) and not failed and not unlabelled
     return {
         "rows_judged": len(rest),
-        "passes_717_bar": bool(raw["passes_717_bar"]) and not failed and not unlabelled,
+        "passes_717_bar": passes,
+        "passes_725_subset_bar": passes,
         "blocked_by": {name: rows for name, rows in blocked.items() if rows},
+        "reruns": [dict(item, judged=item["row"] in judged) for item in reruns],
+        **rerun_counts(units, reruns, judged),
         "score_ungated": raw,
         "audit_path_not_measured": {
             name: dict(entry, label=AUDIT_PATH_LABEL)
@@ -944,11 +1021,13 @@ def write_outcomes(
     *,
     reader_provider: str,
     superseded: Sequence[Mapping[str, Any]] = (),
+    reruns: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """``outcomes.json`` (written once; an identical rewrite is accepted) only when every frozen
     row has a unit record and, if ``held`` is given, the records match the window ledger; else the
     derived ``partial-outcomes.json`` (replaced each time). The 725 bar is added for a complete,
-    ledger-bound run with a ledger call count."""
+    ledger-bound run with a ledger call count. ``reruns`` (row, tag, first failure) keep every
+    rerun row visible with the failure it replaced, in the summary and in the bar."""
 
     if held is not None:
         verify_units_against_ledger(units, held, reader_provider, superseded)
@@ -966,7 +1045,8 @@ def write_outcomes(
         (directory / PARTIAL_FILE).unlink(missing_ok=True)
     failed = sorted(row_id for row_id, unit in units.items() if unit["status"] != "measured")
     bound = complete and calls_used is not None and held is not None
-    bar = bar_725(frozen, classes, units, calls_used) if bound else None  # type: ignore[arg-type]
+    bar = bar_725(frozen, classes, units, calls_used, reruns) if bound else None  # type: ignore[arg-type]
+    rerun_rows = {item["row"] for item in reruns}
     return {
         "bar_725": bar,
         "file": name,
@@ -974,6 +1054,11 @@ def write_outcomes(
         "rows": len(units),
         "failed_rows": failed,
         "failed_count": len(failed),
+        "reruns": [dict(item) for item in reruns],
+        # Rows whose first attempt failed: the rows still failed that were not rerun, plus every
+        # rerun row (only a failed row is rerun), so a rerun never hides its first failure.
+        "first_attempt_failed_count": len(set(failed) - rerun_rows) + len(rerun_rows),
+        **rerun_counts(units, reruns, set(units)),
         "unlabelled": {
             row_id: unit["unlabelled"] for row_id, unit in units.items() if unit["unlabelled"]
         },
@@ -1022,6 +1107,22 @@ def rerun_base(
         if unit is None or unit["status"] == "measured":
             raise Edit712RunError(f"{row_id}: only a failed row of the earlier run is rerun")
     return tag, earlier
+
+
+def unbound_summary(
+    error: Exception, rows: int, entries: Sequence[Mapping[str, Any]] | None
+) -> dict[str, Any]:
+    """The summary of a run whose verdict could not be bound. ``entries`` is ``None`` when the
+    rerun list itself was refused: the reruns are then unknown (``reruns`` null, the refusal
+    reason in ``reruns_unknown``), never an empty list that reads as "no rerun"."""
+
+    summary: dict[str, Any] = {"bar_725": None, "unbound": str(error), "rows": rows}
+    if entries is None:
+        summary["reruns"] = None
+        summary["reruns_unknown"] = str(error)
+    else:
+        summary["reruns"] = [dict(item) for item in entries]
+    return summary
 
 
 async def live_run(args: argparse.Namespace, code_root: Path, project_root: Path) -> dict[str, Any]:
@@ -1085,6 +1186,7 @@ async def live_run(args: argparse.Namespace, code_root: Path, project_root: Path
                     args.max_calls, args.deadline_seconds, args.max_consecutive_failures
                 ),
                 run_tag=tag,
+                earlier=base_units,
             )
         finally:
             await runtime.aclose()
@@ -1094,7 +1196,9 @@ async def live_run(args: argparse.Namespace, code_root: Path, project_root: Path
         # stands, and the replaced records stay named for the ledger check.
         merged = {**base_units, **units}
         replaced = [base_units[row_id] for row_id in units if row_id in base_units]
+        entries: list[dict[str, Any]] | None = None
         try:
+            entries = rerun_entries(units, base_units)
             summary = write_outcomes(
                 directory,
                 frozen,
@@ -1104,10 +1208,11 @@ async def live_run(args: argparse.Namespace, code_root: Path, project_root: Path
                 held=held,
                 reader_provider=provider,
                 superseded=replaced,
+                reruns=entries,
             )
         except Edit712RunError as error:
             # The paid rows are recorded; say so and why no verdict is made (never a traceback).
-            summary = {"bar_725": None, "unbound": str(error), "rows": len(units)}
+            summary = unbound_summary(error, len(units), entries)
     finally:
         lock.unlink(missing_ok=True)
     summary["stopped"] = stopped
