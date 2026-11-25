@@ -87,6 +87,7 @@ LMF691_OVERLAYS = (
     ROOT / "configs/overlays/local-2b-lmf691.example.yaml",
 )
 C11_LAPTOP_OVERLAY = ROOT / "configs/overlays/c11-haiku-laptop-gen.example.yaml"
+C11_EDIT_OVERLAY = ROOT / "configs/overlays/c11-haiku-laptop-edit.example.yaml"
 CONCEPTS_OVERLAY = ROOT / "configs/overlays/merged-concepts.example.yaml"
 MANIFEST = ROOT / "configs/evaluation/haiku-arm-jobs.example.json"
 ARM_ROLE = "merged_vlm_primary"
@@ -334,9 +335,10 @@ def test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off() -> N
             assert block["escalation"]["roles"]["planner"] == {"enabled": False}
             assert "primary_vlm_arm" not in block["escalation"]
             continue
-        if path == C11_LAPTOP_OVERLAY:
-            # Decision 706 (97bf3787): the C11 Haiku laptop fragment keeps the whole escalation
-            # off: no arm role (on or off), no arm window; the exact block is the row.
+        if path in {C11_LAPTOP_OVERLAY, C11_EDIT_OVERLAY}:
+            # Decision 706 (97bf3787) and its edit twin, decision 712: the C11 Haiku laptop
+            # fragments keep the whole escalation off: no arm role (on or off), no arm window; the
+            # exact block is the row.
             assert block["escalation"] == {
                 "enabled": False,
                 "roles": {"planner": {"enabled": False}},

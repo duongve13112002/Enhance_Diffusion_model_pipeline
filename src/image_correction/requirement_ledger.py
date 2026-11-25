@@ -1332,31 +1332,31 @@ class RequirementPlannerPayload(LedgerModel):
         failures = planner_binding_failures(self.requirements)
         if failures:
             # The first failure in rule order is the one error (and fixed code) of the refusal.
-            code, _item, _target = failures[0]
-            raise PydanticCustomError(code, _BINDING_MESSAGES[code])
-        for index, item in enumerate(self.requirements):
-            carriers = item.covered_by
-            if carriers is None:
-                continue
-            if item.kind is not RequirementKind.EVENT or not item.requested_edit:
-                raise PydanticCustomError(
-                    "planner_binding_kind", "only command events declare covered_by"
-                )
-            if len(carriers) != len(set(carriers)):
-                raise PydanticCustomError("planner_binding_duplicate", "duplicate coverage index")
-            if index in carriers:
-                raise PydanticCustomError("planner_binding_self", "command cannot cover itself")
-            if any(target < 0 or target >= len(self.requirements) for target in carriers):
-                raise PydanticCustomError("planner_binding_range", "coverage index is out of range")
-            if any(
-                self.requirements[target].kind is RequirementKind.EVENT
-                and self.requirements[target].requested_edit
-                for target in carriers
-            ):
-                raise PydanticCustomError(
-                    "planner_binding_target_kind", "coverage must name retained visual obligations"
-                )
+            error_type, message = planner_binding_error(failures[0][0])
+            raise PydanticCustomError(error_type, message)
         return self
+
+
+# The covered_by rules, each reported by ``planner_binding_failures`` under its own code (so the
+# repair names the field) and raised under the wire error type and message it always had.
+_COVERAGE_ERRORS: Final = {
+    "planner_coverage_kind": ("planner_binding_kind", "only command events declare covered_by"),
+    "planner_coverage_duplicate": ("planner_binding_duplicate", "duplicate coverage index"),
+    "planner_coverage_self": ("planner_binding_self", "command cannot cover itself"),
+    "planner_coverage_range": ("planner_binding_range", "coverage index is out of range"),
+    "planner_coverage_target_kind": (
+        "planner_binding_target_kind",
+        "coverage must name retained visual obligations",
+    ),
+}
+
+
+def planner_binding_error(code: str) -> tuple[str, str]:
+    """The ``(error type, message)`` a failure code of ``planner_binding_failures`` is raised as."""
+
+    if code in _COVERAGE_ERRORS:
+        return _COVERAGE_ERRORS[code]
+    return code, _BINDING_MESSAGES[code]
 
 
 _BINDING_MESSAGES: Final = {
@@ -1372,7 +1372,10 @@ _BINDING_MESSAGES: Final = {
 def planner_binding_failures(
     requirements: Sequence[PlannerRequirementItem],
 ) -> tuple[tuple[str, int | None, int | None], ...]:
-    """Every binding rule the reply breaks, as ``(error type, item position, target position)``.
+    """Every binding rule the reply breaks, as ``(code, item position, target position)``.
+
+    ``code`` is the wire error type for a depends_on rule and a ``planner_coverage_*`` code for a
+    covered_by rule (``planner_binding_error`` gives the wire error type and message of either).
 
     The single source of the binding rules: ``RequirementPlannerPayload.validate_bindings`` raises
     the first entry (rule order: per-item duplicate/self/range, the cycle, then per-item kind,
@@ -1411,6 +1414,25 @@ def planner_binding_failures(
             target = requirements[target_index]
             if target.kind is not RequirementKind.ENTITY:
                 found.append(("planner_binding_target_kind", index, target_index))
+    # covered_by rules, after every depends_on rule (the order the refusal always had).
+    for index, item in enumerate(requirements):
+        carriers = item.covered_by
+        if carriers is None:
+            continue
+        if item.kind is not RequirementKind.EVENT or not item.requested_edit:
+            found.append(("planner_coverage_kind", index, None))
+        if len(carriers) != len(set(carriers)):
+            found.append(("planner_coverage_duplicate", index, None))
+        if index in carriers:
+            found.append(("planner_coverage_self", index, index))
+        if any(target < 0 or target >= count for target in carriers):
+            found.append(("planner_coverage_range", index, None))
+        for target_index in dict.fromkeys(carriers):
+            if 0 <= target_index < count and (
+                requirements[target_index].kind is RequirementKind.EVENT
+                and requirements[target_index].requested_edit
+            ):
+                found.append(("planner_coverage_target_kind", index, target_index))
     return tuple(found)
 
 

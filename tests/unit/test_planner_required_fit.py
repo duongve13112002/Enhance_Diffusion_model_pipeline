@@ -19,13 +19,13 @@ from tests.unit.test_requirement_planner import invocation
 
 GOLDENS = {
     False: (
-        2913,
-        "a0276a1682ad7b3778856cfad54d7bbf52a4f478123312f80921fee99aeb9e90",
+        3308,
+        "308abe2f5db11ebd274611cda2c6fdfff8de6d44435d925a2bac19ae73427f12",
         "f14c6f8cd337f937ec628a7535b360f1a70fab0a9b050bca1331f1c7f18b21dd",
     ),
     True: (
-        4447,
-        "9fb7ee4ee6b2e5f7cc06890ad059e9a27136761d0b7ad6fcb3e76646fda7e518",
+        4842,
+        "d74bfbeb65ecfcff5215295b78726eaa721bdae476427b01a0409f2cdb43f1b9",
         "3c073169af538bf3b2047a16411f0a14fc1adc5ffa939b3d9ae2898b187767dd",
     ),
 }
@@ -47,7 +47,7 @@ def _render(prompt, *, required, include_image=False):
 def test_v27_prompt_and_v13_schema_goldens(required):
     rendered = _render(PROBES[0], required=required)
     size, prompt_hash, wire_hash = GOLDENS[required]
-    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V27"
+    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V28"
     assert len(rendered.system_text.encode()) == size
     assert hashlib.sha256(rendered.system_text.encode()).hexdigest() == prompt_hash
     schema_bytes = json.dumps(

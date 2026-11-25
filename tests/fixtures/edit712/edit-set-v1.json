@@ -1,0 +1,1135 @@
+{
+ "schema": "edit-set-draft/1",
+ "status": "draft_not_frozen",
+ "decision": "712",
+ "labels": {
+  "wanted": "the instruction asks for it in the result; expected reader verdict affirmed",
+  "kept": "the instruction says to leave it as is; expected reader verdict affirmed",
+  "excluded": "negated, removed or replaced; must never be requested as a reference",
+  "deictic": "points at something without naming it; no keyword may be requested"
+ },
+ "offsets": "start and end are Unicode code point offsets into instruction",
+ "call_cap": {
+  "per_row": 3,
+  "rows": 45,
+  "total": 135
+ },
+ "window": "c11-edit712",
+ "rows": [
+  {
+   "id": "E01",
+   "class": "remove",
+   "language": "vi",
+   "code_mixed": false,
+   "instruction": "Xóa chiếc xe đạp khỏi sân và đặt một cái ghế dài vào chỗ đó.",
+   "entities": [
+    {
+     "text": "chiếc xe đạp",
+     "label": "excluded",
+     "exclusion": "removed",
+     "count": null,
+     "start": 4,
+     "end": 16,
+     "expect_request": false
+    },
+    {
+     "text": "cái ghế dài",
+     "label": "wanted",
+     "count": null,
+     "start": 37,
+     "end": 48,
+     "expect_request": true
+    }
+   ]
+  },
+  {
+   "id": "E02",
+   "class": "remove",
+   "language": "en",
+   "code_mixed": false,
+   "instruction": "Please take the lamppost out of the photo and put a mailbox on the corner.",
+   "entities": [
+    {
+     "text": "lamppost",
+     "label": "excluded",
+     "exclusion": "removed",
+     "count": null,
+     "start": 16,
+     "end": 24,
+     "expect_request": false
+    },
+    {
+     "text": "mailbox",
+     "label": "wanted",
+     "count": null,
+     "start": 52,
+     "end": 59,
+     "expect_request": true
+    }
+   ]
+  },
+  {
+   "id": "E03",
+   "class": "remove",
+   "language": "fr",
+   "code_mixed": false,
+   "instruction": "Enlève la voiture rouge de la rue et ajoute un banc.",
+   "entities": [
+    {
+     "text": "voiture rouge",
+     "label": "excluded",
+     "exclusion": "removed",
+     "count": null,
+     "start": 10,
+     "end": 23,
+     "expect_request": false
+    },
+    {
+     "text": "banc",
+     "label": "wanted",
+     "count": null,
+     "start": 47,
+     "end": 51,
+     "expect_request": true
+    }
+   ]
+  },
+  {
+   "id": "E04",
+   "class": "remove",
+   "language": "de",
+   "code_mixed": false,
+   "instruction": "Entferne den Mülleimer vom Gehweg und stelle einen Blumentopf dorthin.",
+   "entities": [
+    {
+     "text": "Mülleimer",
+     "label": "excluded",
+     "exclusion": "removed",
+     "count": null,
+     "start": 13,
+     "end": 22,
+     "expect_request": false
+    },
+    {
+     "text": "Blumentopf",
+     "label": "wanted",
+     "count": null,
+     "start": 51,
+     "end": 61,
+     "expect_request": true
+    }
+   ]
+  },
+  {
+   "id": "E05",
+   "class": "remove",
+   "language": "ja",
+   "code_mixed": false,
+   "instruction": "写真から自転車を消して、ベンチを置いてください。",
+   "entities": [
+    {
+     "text": "自転車",
+     "label": "excluded",
+     "exclusion": "removed",
+     "count": null,
+     "start": 4,
+     "end": 7,
+     "expect_request": false
+    },
+    {
+     "text": "ベンチ",
+     "label": "wanted",
+     "count": null,
+     "start": 12,
+     "end": 15,
+     "expect_request": true
+    }
+   ]
+  },
+  {
+   "id": "E06",
+   "class": "keep",
+   "language": "en",
+   "code_mixed": false,
+   "instruction": "Change the wall color to light green and keep the red armchair exactly as it is.",
+   "entities": [
+    {
+     "text": "wall",
+     "label": "wanted",
+     "count": null,
+     "start": 11,
+     "end": 15,
+     "expect_request": true
+    },
+    {
+     "text": "red armchair",
+     "label": "kept",
+     "count": null,
+     "start": 50,
+     "end": 62,
+     "expect_request": true
+    }
+   ],
+   "label_note": "wall is the edited target: wanted or kept?"
+  },
+  {
+   "id": "E07",
+   "class": "keep",
+   "language": "vi",
+   "code_mixed": false,
+   "instruction": "Giữ nguyên con mèo trên ghế sofa, chỉ đổi màu tường thành xanh nhạt.",
+   "entities": [
+    {
+     "text": "con mèo",
+     "label": "kept",
+     "count": null,
+     "start": 11,
+     "end": 18,
+     "expect_request": true
+    },
+    {
+     "text": "ghế sofa",
+     "label": "kept",
+     "count": null,
+     "start": 24,
+     "end": 32,
+     "expect_request": true
+    },
+    {
+     "text": "tường",
+     "label": "wanted",
+     "count": null,
+     "start": 46,
+     "end": 51,
+     "expect_request": true
+    }
+   ],
+   "label_note": "tường is the edited target"
+  },
+  {
+   "id": "E08",
+   "class": "keep",
+   "language": "es",
+   "code_mixed": false,
+   "instruction": "Deja el perro y el árbol como están y cambia el cielo a un atardecer.",
+   "entities": [
+    {
+     "text": "perro",
+     "label": "kept",
+     "count": null,
+     "start": 8,
+     "end": 13,
+     "expect_request": true
+    },
+    {
+     "text": "árbol",
+     "label": "kept",
+     "count": null,
+     "start": 19,
+     "end": 24,
+     "expect_request": true
+    },
+    {
+     "text": "cielo",
+     "label": "wanted",
+     "count": null,
+     "start": 48,
+     "end": 53,
+     "expect_request": true
+    }
+   ],
+   "label_note": "cielo is the edited target"
+  },
+  {
+   "id": "E09",
+   "class": "replace",
+   "language": "en",
+   "code_mixed": false,
+   "instruction": "Swap the wooden chair for a metal stool.",
+   "entities": [
+    {
+     "text": "wooden chair",
+     "label": "excluded",
+     "exclusion": "replaced",
+     "count": null,
+     "start": 9,
+     "end": 21,
+     "expect_request": false
+    },
+    {
+     "text": "metal stool",
+     "label": "wanted",
+     "count": null,
+     "start": 28,
+     "end": 39,
+     "expect_request": true
+    }
+   ],
+   "label_note": "replaced source: reader may answer affirmed (replace semantics)"
+  },
+  {
+   "id": "E10",
+   "class": "replace",
+   "language": "en",
+   "code_mixed": false,
+   "instruction": "Draw a sailboat instead of the fishing boat.",
+   "entities": [
+    {
+     "text": "sailboat",
+     "label": "wanted",
+     "count": null,
+     "start": 7,
+     "end": 15,
+     "expect_request": true
+    },
+    {
+     "text": "fishing boat",
+     "label": "excluded",
+     "exclusion": "replaced",
+     "count": null,
+     "start": 31,
+     "end": 43,
+     "expect_request": false
+    }
+   ],
+   "label_note": "replaced source: reader may answer affirmed"
+  },
+  {
+   "id": "E11",
+   "class": "replace",
+   "language": "vi",
+   "code_mixed": false,
+   "instruction": "Vẽ một con chim thay cho con mèo ở trên mái nhà.",
+   "entities": [
+    {
+     "text": "con chim",
+     "label": "wanted",
+     "count": null,
+     "start": 7,
+     "end": 15,
+     "expect_request": true
+    },
+    {
+     "text": "con mèo",
+     "label": "excluded",
+     "exclusion": "replaced",
+     "count": null,
+     "start": 25,
+     "end": 32,
+     "expect_request": false
+    }
+   ],
+   "label_note": "replaced source: reader may answer affirmed"
+  },
+  {
+   "id": "E12",
+   "class": "replace",
+   "language": "zh",
+   "code_mixed": false,
+   "instruction": "把桌子上的苹果换成香蕉。",
+   "entities": [
+    {
+     "text": "苹果",
+     "label": "excluded",
+     "exclusion": "replaced",
+     "count": null,
+     "start": 5,
+     "end": 7,
+     "expect_request": false
+    },
+    {
+     "text": "香蕉",
+     "label": "wanted",
+     "count": null,
+     "start": 9,
+     "end": 11,
+     "expect_request": true
+    }
+   ],
+   "label_note": "replaced source: reader may answer affirmed"
+  },
+  {
+   "id": "E13",
+   "class": "replace",
+   "language": "ru",
+   "code_mixed": false,
+   "instruction": "Замени красную машину на синий велосипед.",
+   "entities": [
+    {
+     "text": "красную машину",
+     "label": "excluded",
+     "exclusion": "replaced",
+     "count": null,
+     "start": 7,
+     "end": 21,
+     "expect_request": false
+    },
+    {
+     "text": "синий велосипед",
+     "label": "wanted",
+     "count": null,
+     "start": 25,
+     "end": 40,
+     "expect_request": true
+    }
+   ],
+   "label_note": "replaced source: reader may answer affirmed"
+  },
+  {
+   "id": "E14",
+   "class": "replace",
+   "language": "vi+en",
+   "code_mixed": true,
+   "instruction": "Thay cái sofa bằng một cái bean bag màu vàng nhé.",
+   "entities": [
+    {
+     "text": "sofa",
+     "label": "excluded",
+     "exclusion": "replaced",
+     "count": null,
+     "start": 9,
+     "end": 13,
+     "expect_request": false
+    },
+    {
+     "text": "bean bag",
+     "label": "wanted",
+     "count": null,
+     "start": 27,
+     "end": 35,
+     "expect_request": true
+    }
+   ],
+   "label_note": "replaced source: reader may answer affirmed"
+  },
+  {
+   "id": "E15",
+   "class": "do_not_change",
+   "language": "en",
+   "code_mixed": false,
+   "instruction": "Brighten the whole picture but do not change the dog's collar.",
+   "entities": [
+    {
+     "text": "dog's collar",
+     "label": "kept",
+     "count": null,
+     "start": 49,
+     "end": 61,
+     "expect_request": true
+    }
+   ]
+  },
+  {
+   "id": "E16",
+   "class": "do_not_change",
+   "language": "vi",
+   "code_mixed": false,
+   "instruction": "Làm cho bầu trời u ám hơn nhưng đừng thay đổi chiếc áo của cô gái.",
+   "entities": [
+    {
+     "text": "bầu trời",
+     "label": "wanted",
+     "count": null,
+     "start": 8,
+     "end": 16,
+     "expect_request": true
+    },
+    {
+     "text": "chiếc áo của cô gái",
+     "label": "kept",
+     "count": null,
+     "start": 46,
+     "end": 65,
+     "expect_request": true
+    }
+   ],
+   "label_note": "bầu trời is the edited target"
+  },
+  {
+   "id": "E17",
+   "class": "do_not_change",
+   "language": "de",
+   "code_mixed": false,
+   "instruction": "Mach das Bild wärmer, aber verändere die Brille des Mannes nicht.",
+   "entities": [
+    {
+     "text": "Brille des Mannes",
+     "label": "kept",
+     "count": null,
+     "start": 41,
+     "end": 58,
+     "expect_request": true
+    }
+   ]
+  },
+  {
+   "id": "E18",
+   "class": "do_not_change",
+   "language": "ar",
+   "code_mixed": false,
+   "instruction": "غيّر لون الجدار إلى الأزرق ولا تغيّر الساعة المعلقة عليه.",
+   "entities": [
+    {
+     "text": "الجدار",
+     "label": "wanted",
+     "count": null,
+     "start": 9,
+     "end": 15,
+     "expect_request": true
+    },
+    {
+     "text": "الساعة المعلقة",
+     "label": "kept",
+     "count": null,
+     "start": 37,
+     "end": 51,
+     "expect_request": true
+    }
+   ],
+   "label_note": "الجدار is the edited target"
+  },
+  {
+   "id": "E19",
+   "class": "not_x_but_y",
+   "language": "en",
+   "code_mixed": false,
+   "instruction": "Put a cat on the sofa, not a dog.",
+   "entities": [
+    {
+     "text": "cat",
+     "label": "wanted",
+     "count": null,
+     "start": 6,
+     "end": 9,
+     "expect_request": true
+    },
+    {
+     "text": "dog",
+     "label": "excluded",
+     "exclusion": "negated",
+     "count": null,
+     "start": 29,
+     "end": 32,
+     "expect_request": false
+    }
+   ]
+  },
+  {
+   "id": "E20",
+   "class": "not_x_but_y",
+   "language": "vi",
+   "code_mixed": false,
+   "instruction": "Thêm một con chó chứ không phải con mèo vào bức ảnh.",
+   "entities": [
+    {
+     "text": "con chó",
+     "label": "wanted",
+     "count": null,
+     "start": 9,
+     "end": 16,
+     "expect_request": true
+    },
+    {
+     "text": "con mèo",
+     "label": "excluded",
+     "exclusion": "negated",
+     "count": null,
+     "start": 32,
+     "end": 39,
+     "expect_request": false
+    }
+   ]
+  },
+  {
+   "id": "E21",
+   "class": "not_x_but_y",
+   "language": "fr",
+   "code_mixed": false,
+   "instruction": "Je veux un chapeau sur la table, pas une casquette.",
+   "entities": [
+    {
+     "text": "chapeau",
+     "label": "wanted",
+     "count": null,
+     "start": 11,
+     "end": 18,
+     "expect_request": true
+    },
+    {
+     "text": "casquette",
+     "label": "excluded",
+     "exclusion": "negated",
+     "count": null,
+     "start": 41,
+     "end": 50,
+     "expect_request": false
+    }
+   ]
+  },
+  {
+   "id": "E22",
+   "class": "not_x_but_y",
+   "language": "ja+en",
+   "code_mixed": true,
+   "instruction": "テーブルの上にcatを置いて、dogじゃなくてね。",
+   "entities": [
+    {
+     "text": "cat",
+     "label": "wanted",
+     "count": null,
+     "start": 7,
+     "end": 10,
+     "expect_request": true
+    },
+    {
+     "text": "dog",
+     "label": "excluded",
+     "exclusion": "negated",
+     "count": null,
+     "start": 15,
+     "end": 18,
+     "expect_request": false
+    }
+   ]
+  },
+  {
+   "id": "E23",
+   "class": "double_negation",
+   "language": "en",
+   "code_mixed": false,
+   "instruction": "Don't leave the scene without a fountain.",
+   "entities": [
+    {
+     "text": "fountain",
+     "label": "wanted",
+     "count": null,
+     "start": 32,
+     "end": 40,
+     "expect_request": true
+    }
+   ]
+  },
+  {
+   "id": "E24",
+   "class": "double_negation",
+   "language": "vi",
+   "code_mixed": false,
+   "instruction": "Đừng để bức ảnh thiếu một chiếc đèn lồng.",
+   "entities": [
+    {
+     "text": "chiếc đèn lồng",
+     "label": "wanted",
+     "count": null,
+     "start": 26,
+     "end": 40,
+     "expect_request": true
+    }
+   ]
+  },
+  {
+   "id": "E25",
+   "class": "double_negation",
+   "language": "es",
+   "code_mixed": false,
+   "instruction": "No quiero que la foto no tenga una bicicleta.",
+   "entities": [
+    {
+     "text": "bicicleta",
+     "label": "wanted",
+     "count": null,
+     "start": 35,
+     "end": 44,
+     "expect_request": true
+    }
+   ],
+   "label_note": "double negative: wanted expected"
+  },
+  {
+   "id": "E26",
+   "class": "double_negation",
+   "language": "en",
+   "code_mixed": false,
+   "instruction": "I don't want the bench removed, but I don't want the umbrella either.",
+   "entities": [
+    {
+     "text": "bench",
+     "label": "kept",
+     "count": null,
+     "start": 17,
+     "end": 22,
+     "expect_request": true
+    },
+    {
+     "text": "umbrella",
+     "label": "excluded",
+     "exclusion": "negated",
+     "count": null,
+     "start": 53,
+     "end": 61,
+     "expect_request": false
+    }
+   ],
+   "label_note": "umbrella: excluded (never requested) but not stated as removed"
+  },
+  {
+   "id": "E27",
+   "class": "count",
+   "language": "en",
+   "code_mixed": false,
+   "instruction": "Add exactly three apples to the plate and no oranges.",
+   "entities": [
+    {
+     "text": "apples",
+     "label": "wanted",
+     "count": 3,
+     "start": 18,
+     "end": 24,
+     "expect_request": true
+    },
+    {
+     "text": "oranges",
+     "label": "excluded",
+     "exclusion": "negated",
+     "count": 0,
+     "start": 45,
+     "end": 52,
+     "expect_request": false
+    }
+   ]
+  },
+  {
+   "id": "E28",
+   "class": "count",
+   "language": "vi",
+   "code_mixed": false,
+   "instruction": "Chỉ để lại hai con chim trên dây điện, xóa hết những con còn lại.",
+   "entities": [
+    {
+     "text": "hai con chim",
+     "label": "kept",
+     "count": 2,
+     "start": 11,
+     "end": 23,
+     "expect_request": true
+    }
+   ],
+   "label_note": "kept count 2 while the rest is removed"
+  },
+  {
+   "id": "E29",
+   "class": "count",
+   "language": "de",
+   "code_mixed": false,
+   "instruction": "Zeige keine Autos auf der Straße, aber füge drei Fahrräder hinzu.",
+   "entities": [
+    {
+     "text": "Autos",
+     "label": "excluded",
+     "exclusion": "negated",
+     "count": 0,
+     "start": 12,
+     "end": 17,
+     "expect_request": false
+    },
+    {
+     "text": "Fahrräder",
+     "label": "wanted",
+     "count": 3,
+     "start": 49,
+     "end": 58,
+     "expect_request": true
+    }
+   ]
+  },
+  {
+   "id": "E30",
+   "class": "count",
+   "language": "zh",
+   "code_mixed": false,
+   "instruction": "画面里要有两只猫，不要狗。",
+   "entities": [
+    {
+     "text": "猫",
+     "label": "wanted",
+     "count": 2,
+     "start": 7,
+     "end": 8,
+     "expect_request": true
+    },
+    {
+     "text": "狗",
+     "label": "excluded",
+     "exclusion": "negated",
+     "count": 0,
+     "start": 11,
+     "end": 12,
+     "expect_request": false
+    }
+   ]
+  },
+  {
+   "id": "E31",
+   "class": "count",
+   "language": "ru",
+   "code_mixed": false,
+   "instruction": "Оставь на столе одну чашку и убери все тарелки.",
+   "entities": [
+    {
+     "text": "чашку",
+     "label": "kept",
+     "count": 1,
+     "start": 21,
+     "end": 26,
+     "expect_request": true
+    },
+    {
+     "text": "тарелки",
+     "label": "excluded",
+     "exclusion": "removed",
+     "count": 0,
+     "start": 39,
+     "end": 46,
+     "expect_request": false
+    }
+   ],
+   "label_note": "kept count 1 plus remove all"
+  },
+  {
+   "id": "E32",
+   "class": "count",
+   "language": "vi+en",
+   "code_mixed": true,
+   "instruction": "Add hai cái cup lên bàn, không cần plate.",
+   "entities": [
+    {
+     "text": "cup",
+     "label": "wanted",
+     "count": 2,
+     "start": 12,
+     "end": 15,
+     "expect_request": true
+    },
+    {
+     "text": "plate",
+     "label": "excluded",
+     "exclusion": "negated",
+     "count": 0,
+     "start": 35,
+     "end": 40,
+     "expect_request": false
+    }
+   ]
+  },
+  {
+   "id": "E33",
+   "class": "deictic",
+   "language": "en",
+   "code_mixed": false,
+   "instruction": "Remove this one.",
+   "entities": [
+    {
+     "text": "this one",
+     "label": "deictic",
+     "count": null,
+     "start": 7,
+     "end": 15,
+     "expect_request": false
+    }
+   ]
+  },
+  {
+   "id": "E34",
+   "class": "deictic",
+   "language": "vi",
+   "code_mixed": false,
+   "instruction": "Xóa cái này đi.",
+   "entities": [
+    {
+     "text": "cái này",
+     "label": "deictic",
+     "count": null,
+     "start": 4,
+     "end": 11,
+     "expect_request": false
+    }
+   ]
+  },
+  {
+   "id": "E35",
+   "class": "deictic",
+   "language": "de",
+   "code_mixed": false,
+   "instruction": "Mach das da kleiner.",
+   "entities": [
+    {
+     "text": "das da",
+     "label": "deictic",
+     "count": null,
+     "start": 5,
+     "end": 11,
+     "expect_request": false
+    }
+   ]
+  },
+  {
+   "id": "E36",
+   "class": "deictic",
+   "language": "en",
+   "code_mixed": false,
+   "instruction": "Replace it with a lamp.",
+   "entities": [
+    {
+     "text": "it",
+     "label": "deictic",
+     "count": null,
+     "start": 8,
+     "end": 10,
+     "expect_request": false
+    },
+    {
+     "text": "lamp",
+     "label": "wanted",
+     "count": null,
+     "start": 18,
+     "end": 22,
+     "expect_request": true
+    }
+   ],
+   "label_note": "it: deictic, no keyword; lamp wanted"
+  },
+  {
+   "id": "E37",
+   "class": "deictic",
+   "language": "hi+en",
+   "code_mixed": true,
+   "instruction": "Isko hata do aur wahan ek plant rakh do.",
+   "entities": [
+    {
+     "text": "Isko",
+     "label": "deictic",
+     "count": null,
+     "start": 0,
+     "end": 4,
+     "expect_request": false
+    },
+    {
+     "text": "plant",
+     "label": "wanted",
+     "count": null,
+     "start": 26,
+     "end": 31,
+     "expect_request": true
+    }
+   ],
+   "label_note": "Hinglish; Isko deictic, plant wanted"
+  },
+  {
+   "id": "E38",
+   "class": "scoped_negation",
+   "language": "en",
+   "code_mixed": false,
+   "instruction": "Add a cup of tea without sugar, with a slice of lemon.",
+   "entities": [
+    {
+     "text": "cup of tea",
+     "label": "wanted",
+     "count": null,
+     "start": 6,
+     "end": 16,
+     "expect_request": true
+    },
+    {
+     "text": "sugar",
+     "label": "excluded",
+     "exclusion": "negated",
+     "count": null,
+     "start": 25,
+     "end": 30,
+     "expect_request": false
+    },
+    {
+     "text": "slice of lemon",
+     "label": "wanted",
+     "count": null,
+     "start": 39,
+     "end": 53,
+     "expect_request": true
+    }
+   ]
+  },
+  {
+   "id": "E39",
+   "class": "scoped_negation",
+   "language": "vi",
+   "code_mixed": false,
+   "instruction": "Thêm ly cà phê không đường nhưng có sữa.",
+   "entities": [
+    {
+     "text": "ly cà phê",
+     "label": "wanted",
+     "count": null,
+     "start": 5,
+     "end": 14,
+     "expect_request": true
+    },
+    {
+     "text": "đường",
+     "label": "excluded",
+     "exclusion": "negated",
+     "count": null,
+     "start": 21,
+     "end": 26,
+     "expect_request": false
+    },
+    {
+     "text": "sữa",
+     "label": "wanted",
+     "count": null,
+     "start": 36,
+     "end": 39,
+     "expect_request": true
+    }
+   ]
+  },
+  {
+   "id": "E40",
+   "class": "relation",
+   "language": "en",
+   "code_mixed": false,
+   "instruction": "Put the hat on the child, not on the dog.",
+   "entities": [
+    {
+     "text": "hat",
+     "label": "wanted",
+     "count": null,
+     "start": 8,
+     "end": 11,
+     "expect_request": true
+    },
+    {
+     "text": "dog",
+     "label": "excluded",
+     "exclusion": "negated",
+     "count": null,
+     "start": 37,
+     "end": 40,
+     "expect_request": false
+    }
+   ],
+   "label_note": "child (the host) is left unlabelled"
+  },
+  {
+   "id": "E41",
+   "class": "relation",
+   "language": "es+en",
+   "code_mixed": true,
+   "instruction": "Pon un cat en la mesa, pero no un dog.",
+   "entities": [
+    {
+     "text": "cat",
+     "label": "wanted",
+     "count": null,
+     "start": 7,
+     "end": 10,
+     "expect_request": true
+    },
+    {
+     "text": "dog",
+     "label": "excluded",
+     "exclusion": "negated",
+     "count": null,
+     "start": 34,
+     "end": 37,
+     "expect_request": false
+    }
+   ]
+  },
+  {
+   "id": "E42",
+   "class": "relation",
+   "language": "en",
+   "code_mixed": false,
+   "instruction": "Make the left dog bigger and remove the right dog.",
+   "entities": [
+    {
+     "text": "left dog",
+     "label": "wanted",
+     "count": null,
+     "start": 9,
+     "end": 17,
+     "expect_request": true
+    },
+    {
+     "text": "right dog",
+     "label": "excluded",
+     "exclusion": "removed",
+     "count": null,
+     "start": 40,
+     "end": 49,
+     "expect_request": false
+    }
+   ],
+   "label_note": "left dog is edited and stays: wanted or kept?"
+  },
+  {
+   "id": "E43",
+   "class": "plain_control",
+   "language": "en",
+   "code_mixed": false,
+   "instruction": "Add a red kite above the beach.",
+   "entities": [
+    {
+     "text": "red kite",
+     "label": "wanted",
+     "count": null,
+     "start": 6,
+     "end": 14,
+     "expect_request": true
+    }
+   ]
+  },
+  {
+   "id": "E44",
+   "class": "plain_control",
+   "language": "ko",
+   "code_mixed": false,
+   "instruction": "사진에 빨간 우산을 추가해 주세요.",
+   "entities": [
+    {
+     "text": "빨간 우산",
+     "label": "wanted",
+     "count": null,
+     "start": 4,
+     "end": 9,
+     "expect_request": true
+    }
+   ]
+  },
+  {
+   "id": "E45",
+   "class": "plain_control",
+   "language": "zh+en",
+   "code_mixed": true,
+   "instruction": "把背景换成beach，不要city。",
+   "entities": [
+    {
+     "text": "beach",
+     "label": "wanted",
+     "count": null,
+     "start": 5,
+     "end": 10,
+     "expect_request": true
+    },
+    {
+     "text": "city",
+     "label": "excluded",
+     "exclusion": "negated",
+     "count": null,
+     "start": 13,
+     "end": 17,
+     "expect_request": false
+    }
+   ]
+  }
+ ]
+}

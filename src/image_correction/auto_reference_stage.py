@@ -36,7 +36,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
-from typing import Final, Literal, cast
+from typing import Any, Final, Literal, cast
 
 from image_correction.audit_plan import (
     AuditPlan,
@@ -78,6 +78,7 @@ from image_correction.auto_reference_evidence import (
     AutoMixedSpanRepair,
     AutoMixedSpanSubSpan,
     AutoNegationJudgement,
+    AutoNegationReader,
     AutoNegationVerdict,
     AutoReferenceEvidence,
     AutoUnsupportedSubSpan,
@@ -181,7 +182,11 @@ from image_correction.qwen_client import (
     OwnedRawResponse,
     QwenClientError,
 )
-from image_correction.reader_judges import ReaderIdentity, ledger_model_authors
+from image_correction.reader_judges import (
+    ReaderIdentity,
+    bound_reader_request_policy,
+    ledger_model_authors,
+)
 from image_correction.reference_judge_providers import GeminiReferenceJudge, bound_judge_session
 from image_correction.requirement_ledger import RequirementLedger
 from image_correction.reviewed_placement import PendingPlacementEvidence
@@ -190,6 +195,8 @@ from image_correction.vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI
 # Protocol-bound retrieval-failure codes recorded in evidence (never exception text).
 EXPLICIT_REFERENCES_PRESENT = "explicit_references_present"
 NEGATION_SCOPE_UNPROVEN: Final = "negation_scope_unproven"
+# Protocol-bound failure code: the edit second reader's reply named another model than the reader.
+READER_MODEL_MISMATCH: Final = "reader_model_mismatch"
 EXTRA_VLM_CALLS_UNRESOLVED_FAILURE = EXTRA_VLM_CALLS_UNRESOLVED
 _CLIENT_SETUP_FAILED = "client_setup_failed"
 _RETRIEVAL_FAILED = "retrieval_failed"
@@ -258,6 +265,7 @@ class AutoReferenceStage:
         model_text_reader: ModelTextReader | None = None,
         placement_writer_provider_id: str | None = None,
         span_splitter: SyncSpanSplitter | None = None,
+        reader_identity: Mapping[str, Any] | None = None,
     ) -> None:
         # C11 e3 (sweep row 13): the planner-stage split route of a disputed keyword; ``None``
         # where the composition has no local planner client (``split_route_unsupported``).
@@ -288,9 +296,40 @@ class AutoReferenceStage:
             raise ValueError("the automatic reference source bound must be positive")
         if (placement_limits is None) != (placement_transport is None):
             raise ValueError("placement limits and transport are supplied together")
-        # Option 4: a VLM judge exists exactly in mode vlm; never a silent word-list fallback.
-        if (settings.negation_judgement.mode == "vlm") != (negation_judge is not None):
-            raise ValueError("a negation judge is supplied exactly in negation mode vlm")
+        # Option 4: a VLM judge exists exactly in mode vlm (decision 712: or second_reader); never
+        # a silent word-list fallback.
+        negation_mode = settings.negation_judgement.mode
+        if (negation_mode != "ledger") != (negation_judge is not None):
+            raise ValueError(
+                "a negation judge is supplied exactly in negation mode vlm or second_reader"
+            )
+        # Decision 712: the edit second reader is the profile's ``reviewed_second_reader`` judge
+        # with its identity record; it needs a local audit judge (never beside a cloud judge), the
+        # reader's own timeout and no frozen reuse (an unaffirmed keyword is never requested).
+        self._second_reader = negation_mode == "second_reader"
+        if self._second_reader:
+            reader = planner_settings.language_fields.reviewed_second_reader
+            if (
+                reader_identity is None
+                or cloud_judge is not None
+                or reader.mode != "judge"
+                or reader.timeout_seconds is None
+                or settings.frozen_reuse_unproven_negation != "refuse"
+            ):
+                raise ValueError(
+                    "negation mode second_reader needs the reviewed second reader identity and "
+                    "judge with its timeout, a local audit judge and "
+                    "frozen_reuse_unproven_negation refuse"
+                )
+            self._negation_timeout: float = reader.timeout_seconds
+        else:
+            if reader_identity is not None:
+                raise ValueError(
+                    "a reader identity is supplied only in negation mode second_reader"
+                )
+            timeout = settings.negation_judgement.timeout_seconds
+            self._negation_timeout = float(timeout) if timeout is not None else 0.0
+        self._reader_identity = None if reader_identity is None else dict(reader_identity)
         self._negation_judge = negation_judge
         # S8: an absent semantic guard deliberately leaves both values unset. The
         # keyword records placement_not_configured without spending a placement call.
@@ -737,17 +776,38 @@ class AutoReferenceStage:
         negation_runs: list[NegationRun] = []
         negation_judge = self._negation_judge
 
+        second_reader = self._second_reader
+        reader_model = None if self._reader_identity is None else self._reader_identity["model_id"]
+
         def judge_negation(questions: tuple[NegationQuestion, ...]) -> Mapping[str, str] | None:
-            assert negation_judge is not None and settings.negation_judgement.timeout_seconds
-            run = run_negation_judgement(
-                negation_judge,
-                questions=questions,
-                request_text=original.raw_content,
-                ledger=ledger,
-                timeout_seconds=settings.negation_judgement.timeout_seconds,
-                owner_run_id=f"{request.request_id}.auto-reference-negation"[:256],
-                cancelled=cancelled,
-            )
+            assert negation_judge is not None and self._negation_timeout > 0
+            # The cloud policy is bound where the call is made (a ContextVar is per thread); a
+            # request without it makes the cloud reader refuse before any provider call.
+            with bound_reader_request_policy(request.policy.allow_cloud is True):
+                run = run_negation_judgement(
+                    negation_judge,
+                    questions=questions,
+                    request_text=original.raw_content,
+                    ledger=ledger,
+                    timeout_seconds=self._negation_timeout,
+                    owner_run_id=f"{request.request_id}.auto-reference-negation"[:256],
+                    cancelled=cancelled,
+                )
+            if second_reader and run.verdicts is not None:
+                # Fail closed: a verdict that arrives after a cancel starts nothing, and a reply
+                # that names a model other than the configured reader is not that reader's reading.
+                # ``model_identity`` is the proof (an alias proves nothing); the evidence records
+                # ``model``, which must then be the configured id too.
+                if cancelled():
+                    run = replace(run, verdicts=None, failure="cancelled")
+                elif not (
+                    # Exactly one reply backs the verdicts; with several, none may be accepted
+                    # on the strength of another.
+                    len(run.replies) == 1
+                    and run.replies[0].model_identity == reader_model
+                    and run.replies[0].model == reader_model
+                ):
+                    run = replace(run, verdicts=None, failure=READER_MODEL_MISMATCH)
             negation_runs.append(run)
             return run.verdicts
 
@@ -758,6 +818,7 @@ class AutoReferenceStage:
             planner_settings=self._planner_settings,
             max_keywords=settings.max_keywords,
             negation_judge=None if negation_judge is None else judge_negation,
+            second_reader=second_reader,
         )
         negation_run = negation_runs[-1] if negation_runs else None
         language_decisions = self._language_decisions(ledger, original, negation_run)
@@ -774,7 +835,8 @@ class AutoReferenceStage:
             original=original,
             extraction=extraction,
             run=negation_run,
-            judge=None if negation_judge is None else judge_negation,
+            # No split route under the second reader: a sub-span is not a checked planner item.
+            judge=None if negation_judge is None or second_reader else judge_negation,
             runs=negation_runs,
             extra_calls_left=request.policy.extra_vlm_calls_left(),
             owner_run_id=f"{request.request_id}.auto-reference-split"[:256],
@@ -1150,7 +1212,10 @@ class AutoReferenceStage:
         if rejected and run is not None and failure is None:
             failure, verdicts = "vlm_verdicts_rejected", {}
         return AutoNegationJudgement(
-            mode="vlm",
+            mode="second_reader" if self._second_reader else "vlm",
+            reader=None
+            if self._reader_identity is None
+            else AutoNegationReader(**self._reader_identity),
             template_id=CORRECTION_NEGATION_JUDGE_TEMPLATE_ID,
             template_sha256=CORRECTION_NEGATION_JUDGE_TEMPLATE_SHA256,
             request_sha256=ledger.original_prompt_sha256,

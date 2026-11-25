@@ -1,4 +1,4 @@
-# REQUIREMENT_LEDGER_V27
+# REQUIREMENT_LEDGER_V28
 
 The runtime source is `_PLANNER_SYSTEM_TEXT` in
 `src/image_correction/requirement_planner.py`, projected with wire v13 in every
@@ -6,8 +6,18 @@ language-field mode. The model declares `coverage_complete` and each item's
 `atomic` boolean from meaning. Missing/false declarations produce review, with no
 width or character-count substitute. Dependent items explicitly list participant
 entity indexes in `depends_on` or `[]`; containment never supplies a participant.
-Each command event declares `covered_by`, indexes of retained visual requirements
-that cover its intent. Missing, empty, invalid or unbound coverage goes to review.
+Binding rules the validator enforces, each stated in the runtime text (V28; the
+application names the broken one by item position in a repair): `depends_on`
+lists distinct entity positions of the reply, never the item's own, never one outside
+the reply, no cycle; entity and global items omit `depends_on` and `covered_by`.
+Each command event (`requested_edit` true) declares `covered_by`, distinct indexes of
+retained visual requirements that cover its intent, never its own index and never
+another command event; every other item omits `covered_by` (never `[]`). Example,
+indexes only: item 0 entity; item 1 attribute with `depends_on [0]`; item 2 command
+event with `requested_edit` true, `depends_on [0]`, `covered_by [0]`. A depends_on
+across source segments is allowed (the validator has no segment rule; the legacy
+`binding_segment` label is never raised).
+Missing, empty, invalid or unbound coverage goes to review.
 No carrier is inferred from words, proximity, containment or operation tags.
 See the [requirement planner contract](../../contracts/REQUIREMENT_PLANNER.md)
 for the application's order-check admission after the planner reply.

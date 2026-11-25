@@ -269,7 +269,7 @@ def test_the_one_v17_prompt_carries_both_instructions_in_the_agreed_order() -> N
     text = rendered.system_text
     instructions = (
         "Set requested_edit true only on a removal/swap's negative and command event",
-        "Each command event supplies covered_by",
+        "Each command event (requested_edit true) supplies covered_by",
         "Only if truly unclear add clarification: interpretation usable if one best reading "
         "is executable, none if no reading is; question is one short line in the prompt's "
         "language.",
@@ -277,7 +277,7 @@ def test_the_one_v17_prompt_carries_both_instructions_in_the_agreed_order() -> N
     )
     offsets = [text.index(instruction) for instruction in instructions]
     assert offsets == sorted(offsets)
-    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V27"
+    assert rendered.prompt_revision == "REQUIREMENT_LEDGER_V28"
     assert (
         json.loads(rendered.user_text)["output_schema_revision"] == "requirement-planner-wire-v13"
     )
