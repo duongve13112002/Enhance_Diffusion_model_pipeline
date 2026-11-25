@@ -22,8 +22,10 @@ from image_correction.polarity_authority import (
     checked_item_ok,
     model_negative_scope,
     polarity_decisions,
+    polarity_ok,
     requirement_polarity_scope,
     unproven_neighbourhood,
+    user_span_refusal,
 )
 from image_correction.prompts import PromptEnvelope
 from image_correction.requirement_ledger import LedgerRequirement, RequirementLedger
@@ -112,6 +114,7 @@ def extract_reference_keywords(
     removed_requirement_ids: Collection[str] = (),
     negation_judge: NegationJudge | None = None,
     frozen_requirement_ids: frozenset[str] | None = None,
+    second_reader: bool = False,
 ) -> KeywordExtraction:
     """Return the affirmative ENTITY keywords of ``ledger`` in ledger order.
 
@@ -121,10 +124,18 @@ def extract_reference_keywords(
     proof; it is called at most once, with every keyword that passed steps 1-3 and has
     trusted spans. Frozen reuse can propose unknown queries only for matched requirements
     in its own bundle. Those proposals still need binding before they can be used.
+
+    ``second_reader`` (decision 712) makes the judge a second proof instead of a replacement,
+    as in generation (``generation_keywords.admitted``): a keyword needs the planner's checked
+    affirmative item at its exact span (``polarity_ok``), a plain noun phrase that names no
+    image (``user_span_refusal``) and the reader's ``affirmed``. A keyword that fails the planner
+    half is never put to the reader. Frozen reuse is not defined for this mode.
     """
 
     if type(max_keywords) is not int or max_keywords < 1:
         raise ValueError("max_keywords must be a positive integer")
+    if second_reader and (negation_judge is None or frozen_requirement_ids is not None):
+        raise ValueError("the second reader needs its judge and has no frozen reuse")
     if isinstance(removed_requirement_ids, (str, bytes)):
         # A bare string would otherwise be read as a set of one-character identifiers.
         raise TypeError("removed_requirement_ids must be a collection of identifiers")
@@ -160,12 +171,25 @@ def extract_reference_keywords(
         # (no word is read: decisions 576, 577), unless the VLM judge decides instead. An
         # unproven neighbourhood is never put to the judge.
         withheld = reason is None and unproven_neighbourhood(entity, ledger.requirements, unproven)
+        planner_proof = scope_unproven or negation_judge is None or second_reader
+        # Under the second reader the reader supplies the second proof, so a structure-typed
+        # decision (``polarity_ok``) is enough here, as in generation; alone it never is.
+        proven = polarity_ok if second_reader else checked_item_ok
         if withheld or (
-            (scope_unproven or negation_judge is None)
+            planner_proof
             and reason is None
-            and (scope_unproven or (query.spans and not checked_item_ok(decisions.get(entity.id))))
+            and (scope_unproven or (query.spans and not proven(decisions.get(entity.id))))
         ):
             reason = "negation_scope_unproven"
+        elif (
+            second_reader
+            and reason is None
+            and query.spans
+            and user_span_refusal(ledger, entity) is not None
+        ):
+            # An image-pointing or non-plain span ("this dog") never becomes a reference query and
+            # is not put to the reader: it stays a ``query_unsupported`` candidate.
+            query = _Query(query.text, False, ())
         rows.append((entity, reason, query))
     if negation_judge is not None and not scope_unproven:
         judged = _judge(negation_judge, rows, original.raw_content)
