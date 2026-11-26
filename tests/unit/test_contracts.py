@@ -126,9 +126,13 @@ def test_wire_version_and_sha_are_strict() -> None:
         CorrectionRequest.model_validate(valid_request(source_sha256="A" * 64))
 
 
-def test_prompt_and_explicit_reference_bounds_are_enforced_at_wire_boundary() -> None:
-    with pytest.raises(ValidationError):
-        CorrectionRequest.model_validate(valid_request(original_prompt="x" * 65_537))
+def test_prompt_budget_is_the_profile_and_explicit_reference_bound_is_the_wire() -> None:
+    # Decision 731: the record holds no source prompt ceiling; ``correction.service.
+    # max_prompt_characters`` refuses an over-budget prompt at ``CorrectionRuntime.submit`` and
+    # the HTTP door answers it 422 (``test_correction_prompt_budget`` and ``..._door``).
+    for name in ("original_prompt", "enhanced_prompt"):
+        request = CorrectionRequest.model_validate(valid_request(**{name: "x" * 65_537}))
+        assert len(getattr(request, name)) == 65_537
     with pytest.raises(ValidationError, match="max_reference_images"):
         CorrectionRequest.model_validate(
             valid_request(

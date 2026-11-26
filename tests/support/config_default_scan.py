@@ -265,7 +265,7 @@ class _Collector(ast.NodeVisitor):
 
 
 def _text(value: ast.expr | None) -> str:
-    return "" if value is None else ast.unparse(value)[:120]
+    return "" if value is None else ast.unparse(value)
 
 
 def scan_module(text: str, file: str, *, with_fields: FieldMode) -> list[Finding]:

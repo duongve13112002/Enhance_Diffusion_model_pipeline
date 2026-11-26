@@ -61,7 +61,6 @@ from image_correction.edit_compiler import (
     compile_flux_correction_edit_instruction,
 )
 from image_correction.editor_contracts import (
-    MAX_REFERENCES,
     CancellationSupport,
     CanvasMode,
     CapabilityEvidenceBinding,
@@ -403,10 +402,10 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
                 raise ValueError("native-mask evidence requires source-canvas control tests")
         elif self.mask_empty_full_partial_tested or self.mask_source_canvas_tested:
             raise ValueError("mask observations require a native-mask profile")
-        # Wire-bound: the reference list length (``MAX_REFERENCES``, the editor contract).
-        if not 0 <= self.max_reference_images <= MAX_REFERENCES:
+        # The reference count is the profile value; no source ceiling (decision 315).
+        if self.max_reference_images < 0:
             raise ValueError("max_reference_images is outside its finite supported range")
-        if not 0 <= self.observed_reference_images <= MAX_REFERENCES:
+        if self.observed_reference_images < 0:
             raise ValueError("observed_reference_images is outside its finite supported range")
         if self.reference_support is ReferenceSupport.NONE:
             if self.max_reference_images != 0 or self.observed_reference_images != 0:
@@ -527,8 +526,8 @@ class OpenAIImagesEditConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_operational_bounds(self) -> OpenAIImagesEditConfig:
-        # Wire-bound: the reference list length (``MAX_REFERENCES``, the editor contract).
-        if not 0 <= self.max_reference_images <= MAX_REFERENCES:
+        # The reference count is the profile value; no source ceiling (decision 315).
+        if self.max_reference_images < 0:
             raise ValueError("max_reference_images is outside its finite supported range")
         integer_floors = {
             "max_concurrent_requests": (self.max_concurrent_requests, 1),

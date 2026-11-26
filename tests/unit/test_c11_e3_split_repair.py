@@ -53,14 +53,17 @@ from image_correction.mixed_span_repair import (
     SPLIT_IDENTITY_MISMATCH,
     SPLIT_NOT_AFFIRMED,
     SPLIT_REJUDGE_FAILED,
+    SPLIT_REPLY_INVALID,
     SPLIT_ROUTE_UNSUPPORTED,
     SPLIT_TEMPLATE_SHA256,
+    SplitLimits,
     SplitRepairError,
     SplitReply,
     bind_quote,
     bind_split_reply,
     render_split_request,
     split_queries,
+    split_response_schema,
 )
 from tests.support.reviewed_fork_profile import required_language_fields
 from tests.unit.test_correction_negation_judgement import VLM, NegationDouble, _tags
@@ -149,10 +152,14 @@ def _keyword_set(prompt: str = C11, span: tuple[int, int] | None = None) -> Gene
     )
 
 
-def _fields(*, budget: int = 1, cap: int = 2, timeout: float = 5.0) -> Any:
+LIMITS = SplitLimits(64, 64)  # test-only: the committed profiles' split and stated item bounds
+
+
+def _fields(*, budget: int = 1, cap: int = 2, timeout: float = 5.0, split_items: int = 64) -> Any:
     return SimpleNamespace(
         mixed_span_repair_max_calls=budget,
         mixed_span_repair_timeout_seconds=timeout,
+        mixed_span_repair_max_split_items=split_items,
         reviewed_second_reader=SimpleNamespace(max_calls_per_job=cap),
     )
 
@@ -166,6 +173,7 @@ def _run(
     fields: Any = None,
     dependants: bool = False,
     merged: Any = None,
+    stated_items: int = 64,
 ) -> tuple[GenerationKeywordSet, dict[str, Any] | None]:
     """The real ``_judge_and_repair`` on a runtime double that holds only what it reads."""
 
@@ -173,7 +181,9 @@ def _run(
     if dependants:
         requirements.append(SimpleNamespace(id="req_red", depends_on=("req_c11",)))
     runtime = SimpleNamespace(
-        _planner_settings=SimpleNamespace(language_fields=fields or _fields()),
+        _planner_settings=SimpleNamespace(
+            language_fields=fields or _fields(), max_stated_items=stated_items
+        ),
         _settings=SimpleNamespace(
             retrieval=SimpleNamespace(max_keyword_characters=64, max_keywords=4)
         ),
@@ -224,6 +234,40 @@ def test_c11_replay_admits_ao_dai_and_negates_non_la() -> None:
     assert splitter.calls == 1 and reader.calls == 2
 
 
+C11_THREE = "Cô gái mặc áo dài đỏ lớn cũ, không đội nón lá"
+C11_THREE_ITEMS = [
+    ("Cô gái", "entity", "affirmative", -1),
+    ("mặc", "other", "affirmative", -1),
+    ("áo dài", "entity", "affirmative", -1),
+    ("đỏ", "attribute", "affirmative", 2),
+    ("lớn", "attribute", "affirmative", 2),
+    ("cũ", "attribute", "affirmative", 2),
+    ("không đội", "other", "negative", -1),
+    ("nón lá", "entity", "negative", -1),
+]
+
+
+def test_generation_split_stated_item_bound_comes_from_the_profile() -> None:
+    """The generation runtime bounds a split query's stated attributes by the profile count.
+
+    ``áo dài`` states three attributes: a count of two leaves it out of the requested keywords,
+    the exact count of three requests it. A hard-wired bound admits the narrow case.
+    """
+
+    def queries(stated_items: int) -> set[str]:
+        reader = _Reader({"G1": "negated"}, {"G1s1": "affirmed", "G1s2": "affirmed"})
+        result, _ = _run(
+            _Splitter(_reply(C11_THREE, C11_THREE_ITEMS)),
+            reader,
+            prompt=C11_THREE,
+            stated_items=stated_items,
+        )
+        return {item.query for item in result.requested}
+
+    assert "áo dài đỏ lớn cũ" not in queries(2)
+    assert "áo dài đỏ lớn cũ" in queries(3)
+
+
 def test_split_template_digest_is_pinned() -> None:
     # Witness: introduced by C11 e3 (no old value). A change to the template moves this pin.
     assert SPLIT_TEMPLATE_SHA256 == (
@@ -232,7 +276,7 @@ def test_split_template_digest_is_pinned() -> None:
 
 
 def test_split_request_carries_the_span_never_a_reader_verdict() -> None:
-    request = render_split_request(C11, (0, 38))
+    request = render_split_request(C11, (0, 38), LIMITS)
     payload = json.loads(request.user_text)
     assert set(payload) == {"request_text", "request_sha256", "span_text"}
     assert "negated" not in request.user_text and "affirmed" not in request.user_text
@@ -336,8 +380,9 @@ def test_double_negation_item_stays_negative_and_is_never_queried() -> None:
         prompt=prompt,
         span=(0, len(prompt)),
         request_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
+        limits=LIMITS,
     )
-    assert all("nón lá" not in query.query for query in split_queries(bound, prompt))
+    assert all("nón lá" not in query.query for query in split_queries(bound, prompt, LIMITS))
 
 
 def test_not_x_but_y_inverted_split_is_refused_by_the_rejudge() -> None:
@@ -449,12 +494,13 @@ def test_property_no_negated_entity_is_ever_admitted(words, nfd, verdicts) -> No
             prompt=prompt,
             span=(0, len(prompt)),
             request_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
+            limits=LIMITS,
         )
     except SplitRepairError:
         assert result.requested == ()
         return
     negative = [(i.start, i.end) for i in bound if i.polarity == "negative"]
-    queries = split_queries(bound, prompt)
+    queries = split_queries(bound, prompt, LIMITS)
     for keyword in result.requested:
         assert keyword.source_span is not None
         start, end = keyword.source_span
@@ -505,13 +551,18 @@ def _edit(
     *,
     budget: int = 1,
     extra_left: int | None = None,
+    split_items: int = 64,
+    stated_items: int = 64,
+    prompt: str = EDIT,
 ):
     monkeypatch.setattr(stage_module, "polarity_decisions", lambda *a: {"req1": "ok"})
     monkeypatch.setattr(stage_module, "checked_item_ok", lambda decision: decision == "ok")
     monkeypatch.setattr(stage_module, "_ledger_identity", lambda ledger: IDENTITY)
-    fields = SimpleNamespace(mode="required", **vars(_fields(budget=budget)))
+    fields = SimpleNamespace(
+        mode="required", **vars(_fields(budget=budget, split_items=split_items))
+    )
     stage = SimpleNamespace(
-        _planner_settings=SimpleNamespace(language_fields=fields),
+        _planner_settings=SimpleNamespace(language_fields=fields, max_stated_items=stated_items),
         _span_splitter=splitter,
         _settings=SimpleNamespace(max_keywords=4),
     )
@@ -519,7 +570,7 @@ def _edit(
         id="req1",
         kind=RequirementKind.ENTITY,
         depends_on=(),
-        source=SimpleNamespace(start=0, end=len(EDIT)),
+        source=SimpleNamespace(start=0, end=len(prompt)),
     )
     asked: list[Any] = []
     runs: list[Any] = []
@@ -537,7 +588,7 @@ def _edit(
         stage,  # type: ignore[arg-type]
         # ``sha256``: the ledger digest the call records name (test-only value).
         ledger=SimpleNamespace(requirements=[parent], sha256="0" * 64),  # type: ignore[arg-type]
-        original=SimpleNamespace(raw_content=EDIT),  # type: ignore[arg-type]
+        original=SimpleNamespace(raw_content=prompt),  # type: ignore[arg-type]
         extraction=KeywordExtraction(
             candidates=(),
             excluded=(AutoExcludedRequirement(requirement_id="req1", reason="negated"),),
@@ -628,6 +679,73 @@ def test_edit_path_fail_closed_rows(monkeypatch, splitter, answers, budget, extr
         assert splitter is None or splitter.calls == 0
 
 
+def test_edit_path_split_item_bound_comes_from_the_profile(monkeypatch) -> None:
+    """The edit stage bounds the split reply by the profile value, not a source constant.
+
+    ``EDIT_ITEMS`` holds five items: a profile bound of four refuses that reply, and the exact
+    count of five admits it. A hard-wired ``SplitLimits(64)`` would admit the narrow case.
+    """
+
+    narrow, _ = _edit(
+        monkeypatch,
+        _SyncSplitter(_reply(EDIT, EDIT_ITEMS)),
+        {"req1.split1": "affirmed"},
+        split_items=len(EDIT_ITEMS) - 1,
+    )
+    assert narrow.extraction.requested == ()
+    assert dict(narrow.extraction.admission)[ADMISSION_MIXED_SPAN_UNREPAIRED] == 1
+    assert narrow.evidence is not None and narrow.evidence.outcomes[0].code is not None
+
+    exact, _ = _edit(
+        monkeypatch,
+        _SyncSplitter(_reply(EDIT, EDIT_ITEMS)),
+        {"req1.split1": "affirmed"},
+        split_items=len(EDIT_ITEMS),
+    )
+    assert [c.query for c in exact.extraction.requested] == ["áo dài đỏ"]
+    assert exact.evidence is not None and exact.evidence.outcomes[0].code is None
+
+
+EDIT_THREE = "Thêm áo dài đỏ lớn cũ, không thêm nón lá"
+EDIT_THREE_ITEMS = [
+    ("Thêm", "other", "affirmative", -1),
+    ("áo dài", "entity", "affirmative", -1),
+    ("đỏ", "attribute", "affirmative", 1),
+    ("lớn", "attribute", "affirmative", 1),
+    ("cũ", "attribute", "affirmative", 1),
+    ("không thêm", "other", "negative", -1),
+    ("nón lá", "entity", "negative", -1),
+]
+
+
+def test_edit_path_stated_item_bound_comes_from_the_profile(monkeypatch) -> None:
+    """The edit stage bounds a query's stated attributes by ``max_stated_items``, not a constant.
+
+    The entity states three attributes: a profile count of two records the sub-span unsupported
+    (no keyword), the exact count of three admits it. A hard-wired bound admits the narrow case.
+    """
+
+    def run(stated_items: int):
+        return _edit(
+            monkeypatch,
+            _SyncSplitter(_reply(EDIT_THREE, EDIT_THREE_ITEMS)),
+            {"req1.split1": "affirmed"},
+            stated_items=stated_items,
+            prompt=EDIT_THREE,
+        )[0]
+
+    narrow = run(2)
+    assert narrow.extraction.requested == ()
+    assert dict(narrow.extraction.admission)[ADMISSION_MIXED_SPAN_UNREPAIRED] == 1
+    assert narrow.evidence is not None and narrow.evidence.outcomes[0].code is not None
+
+    exact = run(3)
+    [keyword] = exact.extraction.requested
+    assert keyword.query == "áo dài đỏ lớn cũ"
+    assert len(keyword.stated_attributes) == 3
+    assert exact.evidence is not None and exact.evidence.outcomes[0].code is None
+
+
 def test_a_reply_leaving_a_word_uncovered_is_a_coverage_gap() -> None:
     prompt = "áo dài đỏ"
     with pytest.raises(SplitRepairError) as caught:
@@ -636,6 +754,7 @@ def test_a_reply_leaving_a_word_uncovered_is_a_coverage_gap() -> None:
             prompt=prompt,
             span=(0, len(prompt)),
             request_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
+            limits=LIMITS,
         )
     assert caught.value.code == SPLIT_COVERAGE_GAP
 
@@ -646,8 +765,9 @@ def test_a_negative_entity_never_becomes_a_query() -> None:
         prompt=EDIT,
         span=(0, len(EDIT)),
         request_sha256=hashlib.sha256(EDIT.encode()).hexdigest(),
+        limits=LIMITS,
     )
-    assert [query.query for query in split_queries(bound, EDIT)] == ["áo dài đỏ"]
+    assert [query.query for query in split_queries(bound, EDIT, LIMITS)] == ["áo dài đỏ"]
 
 
 def test_an_off_reader_dump_carries_no_call_cap() -> None:
@@ -688,7 +808,7 @@ def test_edit_composition_splits_only_on_a_local_planner_stage(monkeypatch) -> N
         fields = SimpleNamespace(mode=mode, mixed_span_repair_max_calls=budget)
         return runtime.edit_span_splitter(
             SimpleNamespace(),  # type: ignore[arg-type]
-            SimpleNamespace(language_fields=fields),  # type: ignore[arg-type]
+            SimpleNamespace(language_fields=fields, max_stated_items=64),  # type: ignore[arg-type]
             planner_context=lease,
             managed_clients=None,
             context_injected=False,
@@ -785,6 +905,73 @@ def test_edit_stage_dispute_lands_its_repair_evidence_in_the_job_record(
         AutoReferenceEvidence.model_validate(still_excluded)
 
 
+@pytest.mark.parametrize(("stated_items", "repaired"), [(2, False), (3, True)])
+def test_edit_stage_self_check_replays_under_the_profile_stated_bound(
+    project_tmp: Any, monkeypatch: pytest.MonkeyPatch, stated_items: int, repaired: bool
+) -> None:
+    """The real stage's F1 self-check replays its evidence under the profile's stated count.
+
+    The disputed entity states three attributes. With a count of two the writer records the
+    sub-span unsupported and the self-check must reproduce that outcome; a self-check bound to
+    another count replays a supported query and refuses the stage's own evidence.
+    """
+
+    from image_correction.contracts import CorrectionPolicy
+    from tests.unit.auto_reference_doubles import NOW
+    from tests.unit.test_auto_reference_client import _client as knowledge_client
+    from tests.unit.test_auto_reference_stage import (
+        PLANNER,
+        Harness,
+        _references,
+        _request,
+        _source,
+    )
+    from tests.unit.test_auto_reference_stage import _run as stage_run
+
+    prompt = "entity:hat, entity:red big old cat"
+    double = NegationDouble(
+        answer=lambda item: "negated" if len(double.calls) == 1 and "cat" in item else "affirmed"
+    )
+    original, ledger = _tags(prompt)
+    harness = Harness(project_tmp, ledger)
+    fields = LanguageFieldsSettings.model_validate(
+        required_language_fields(repair_max_calls=1, reader_max_calls=2)
+    )
+    splitter = _SyncSplitter(
+        _reply(
+            prompt,
+            [
+                ("red", "attribute", "affirmative", 3),
+                ("big", "attribute", "affirmative", 3),
+                ("old", "attribute", "affirmative", 3),
+                ("cat", "entity", "affirmative", -1),
+            ],
+        )
+    )
+    harness.stage = AutoReferenceStage(
+        settings=_references(negation_judgement=VLM),
+        planner_settings=PLANNER.model_copy(
+            update={"language_fields": fields, "max_stated_items": stated_items}
+        ),
+        client_factory=lambda: knowledge_client(harness.service),
+        judge=harness.judge,
+        negation_judge=double,
+        project_root=project_tmp,
+        max_source_bytes=1_000_000,
+        clock=lambda: NOW,
+        span_splitter=splitter,  # type: ignore[arg-type]
+    )
+    cat = next(item for item in ledger.requirements if item.text == "red big old cat")
+    monkeypatch.setattr(stage_module, "polarity_decisions", lambda *a: {cat.id: "ok"})
+    monkeypatch.setattr(stage_module, "checked_item_ok", lambda decision: decision == "ok")
+    monkeypatch.setattr(stage_module, "_ledger_identity", lambda value: IDENTITY)
+    request = _request(original_prompt=prompt, policy=CorrectionPolicy(max_extra_vlm_calls=3))
+    repair = stage_run(harness, ledger, original, _source(project_tmp), request=request).evidence
+    assert repair.mixed_span_repair is not None
+    [outcome] = repair.mixed_span_repair.outcomes
+    assert (outcome.code is None) is repaired
+
+
 # --- configuration: override and refusal tests for every new key -------------------------
 
 
@@ -795,6 +982,78 @@ def test_new_keys_load_with_non_default_values() -> None:
     assert loaded.mixed_span_repair_max_calls == 3
     assert loaded.mixed_span_repair_timeout_seconds == 2.5
     assert loaded.reviewed_second_reader.max_calls_per_job == 5
+    assert loaded.mixed_span_repair_max_split_items == 64
+    assert (
+        LanguageFieldsSettings.model_validate(
+            required_language_fields(split_max_items=5)
+        ).mixed_span_repair_max_split_items
+        == 5
+    )
+
+
+MIXED_SPAN_KEYS = (
+    "mixed_span_repair_max_calls",
+    "mixed_span_repair_timeout_seconds",
+    "mixed_span_repair_max_split_items",
+)
+
+
+def test_split_item_bound_is_refused_under_off_even_alone() -> None:
+    document = required_language_fields(reader=False)
+    document = {**document, "mode": "off"}
+    for key in MIXED_SPAN_KEYS:
+        document.pop(key)
+    document["mixed_span_repair_max_split_items"] = 64
+    with pytest.raises(ValidationError):
+        LanguageFieldsSettings.model_validate(document)
+
+
+def test_split_limits_refuse_a_missing_or_invalid_bound() -> None:
+    assert SplitLimits.optional(None, 64) is None
+    assert SplitLimits.optional(7, 64) == SplitLimits(7, 64)
+    with pytest.raises(ValueError):
+        SplitLimits.from_profile(None, 64)
+    for bad in (0, -1, True, 2.0):
+        with pytest.raises(ValueError):
+            SplitLimits(bad, 64)  # type: ignore[arg-type]
+
+
+def test_the_split_item_bound_drives_the_schema_and_the_parser() -> None:
+    count = len(C11_ITEMS)
+    for bound in (2, count):
+        schema = split_response_schema(SplitLimits(bound, 64))["properties"]["items"]
+        assert schema["maxItems"] == bound
+        assert schema["items"]["properties"]["of"]["maximum"] == bound - 1
+    request = render_split_request(C11, (0, len(C11)), SplitLimits(5, 64))
+    assert request.response_schema["properties"]["items"]["maxItems"] == 5
+    digest = hashlib.sha256(C11.encode()).hexdigest()
+
+    def bind(limit: int) -> Any:
+        return bind_split_reply(
+            _reply(C11, C11_ITEMS),
+            prompt=C11,
+            span=(0, len(C11)),
+            request_sha256=digest,
+            limits=SplitLimits(limit, 64),
+        )
+
+    assert len(bind(count)) == count
+    with pytest.raises(SplitRepairError) as caught:
+        bind(count - 1)
+    assert caught.value.code == SPLIT_REPLY_INVALID
+
+
+def test_a_smaller_split_item_bound_changes_the_c11_outcome() -> None:
+    split = {"G1s1": "affirmed", "G1s2": "affirmed"}
+    wide, _ = _run(_Splitter(_GOOD), _Reader({"G1": "negated"}, split), fields=_fields())
+    narrow, mixed = _run(
+        _Splitter(_GOOD),
+        _Reader({"G1": "negated"}, split),
+        fields=_fields(split_items=len(C11_ITEMS) - 1),
+    )
+    assert len(wide.requested) == 2
+    assert narrow.requested == () and mixed is not None and mixed["repaired"] == 0
+    assert _admission(narrow)[ADMISSION_MIXED_SPAN_UNREPAIRED] == 1
 
 
 def test_repair_budget_changes_the_c11_outcome() -> None:
@@ -818,17 +1077,27 @@ def _drop(document: dict[str, Any], *path: str) -> dict[str, Any]:
     [
         _drop(required_language_fields(), "mixed_span_repair_max_calls"),
         _drop(required_language_fields(), "mixed_span_repair_timeout_seconds"),
+        _drop(required_language_fields(), "mixed_span_repair_max_split_items"),
         _drop(required_language_fields(), "reviewed_second_reader", "max_calls_per_job"),
         required_language_fields(repair_max_calls=-1),
         {**required_language_fields(), "mixed_span_repair_timeout_seconds": 0.0},
+        required_language_fields(split_max_items=0),
+        required_language_fields(split_max_items=-3),
+        {**required_language_fields(), "mixed_span_repair_max_split_items": True},
+        {**required_language_fields(), "mixed_span_repair_max_split_items": 2.0},
         required_language_fields(reader_max_calls=0),
     ],
     ids=[
         "repair_missing",
         "timeout_missing",
+        "split_items_missing",
         "reader_cap_missing",
         "repair_negative",
         "timeout_zero",
+        "split_items_zero",
+        "split_items_negative",
+        "split_items_bool",
+        "split_items_float",
         "reader_cap_zero",
     ],
 )
@@ -864,7 +1133,7 @@ def _route(
         reviewed_second_reader=SimpleNamespace(mode=reader, max_calls_per_job=cap),
     )
     settings = SimpleNamespace(
-        requirement_planner=SimpleNamespace(language_fields=fields),
+        requirement_planner=SimpleNamespace(language_fields=fields, max_stated_items=64),
         generation_pipeline=SimpleNamespace(
             retrieval=SimpleNamespace(mode="auto" if generation else "off")
         ),
@@ -918,7 +1187,7 @@ def test_off_mode_refuses_the_keys_it_would_ignore() -> None:
     document = {**document, "mode": "off"}
     with pytest.raises(ValidationError):
         LanguageFieldsSettings.model_validate(document)
-    for key in ("mixed_span_repair_max_calls", "mixed_span_repair_timeout_seconds"):
+    for key in MIXED_SPAN_KEYS:
         document.pop(key)
     assert LanguageFieldsSettings.model_validate(document).mixed_span_repair_max_calls is None
     assert (

@@ -58,7 +58,7 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
-ProjectRelativePath = Annotated[StrictStr, Field(min_length=1, max_length=512)]
+ProjectRelativePath = Annotated[StrictStr, Field(min_length=1)]
 Threshold = Annotated[StrictFloat, Field(ge=0.0, lt=1.0, allow_inf_nan=False)]
 
 

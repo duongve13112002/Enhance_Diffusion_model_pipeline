@@ -25,7 +25,10 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from guard_config import parse_json
+
+import shared_file as shared
 
 GUARDED_TOOLS = {"Bash", "PowerShell"}
 MAX_DEPTH = 4
@@ -1145,21 +1148,20 @@ def classify(command: str, tool_name: str = "Bash") -> str | None:
         )
 
 
+def append_diagnostic(path: Path, record: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    shared.append_bytes(path, (json.dumps(record) + "\n").encode("utf-8"))
+
+
 def _log(tool: str, command: str, reason: str) -> None:
     try:
-        LOG.parent.mkdir(parents=True, exist_ok=True)
-        with LOG.open("a", encoding="utf-8") as fh:
-            fh.write(
-                json.dumps(
-                    {
-                        "ts": dt.datetime.now().isoformat(timespec="seconds"),
-                        "tool": tool,
-                        "reason": reason,
-                        "command": command[:300],
-                    }
-                )
-                + "\n"
-            )
+        record = {
+            "ts": dt.datetime.now().isoformat(timespec="seconds"),
+            "tool": tool,
+            "reason": reason,
+            "command": command[:300],
+        }
+        append_diagnostic(LOG, record)
     except OSError:
         pass
 

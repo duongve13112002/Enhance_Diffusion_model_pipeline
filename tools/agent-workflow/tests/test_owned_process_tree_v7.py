@@ -71,7 +71,7 @@ def test_helper_cannot_return_or_clear_pending_for_unsignaled_member(tmp_path, m
     events = []
     job, proc = ExitingJob(events), Process(events)
     proc.communicate = lambda *a, **kw: (b"done", b"")
-    monkeypatch.setattr(tree, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(tree, "NATIVE_WINDOWS", True)
     monkeypatch.setattr(tree, "WindowsJob", lambda: job)
     monkeypatch.setattr(tree.subprocess, "Popen", lambda *a, **kw: proc)
     before = set(tree.PENDING)

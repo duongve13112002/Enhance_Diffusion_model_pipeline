@@ -9,6 +9,12 @@ import pytest
 from tests.support import config_default_scan as scan
 
 
+def test_named_default_witness_keeps_the_complete_expression() -> None:
+    value = "x" * 150 + "-last-entry"
+    rows = scan.scan_module(f"DEFAULT_VALUES = ({value!r},)", "fixture.py", with_fields=False)
+    assert [row.default for row in rows] == [f"({value!r},)"]
+
+
 def kinds(source: str, *, fields: bool = True) -> list[tuple[str, str]]:
     return [
         (row.kind, f"{row.scope}.{row.field}")

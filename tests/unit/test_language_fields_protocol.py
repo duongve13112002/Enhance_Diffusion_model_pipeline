@@ -109,6 +109,7 @@ def block(**overrides: Any) -> dict[str, Any]:
         overrides = {
             "mixed_span_repair_max_calls": 0,
             "mixed_span_repair_timeout_seconds": 30.0,
+            "mixed_span_repair_max_split_items": 64,
             **overrides,
         }
     return {

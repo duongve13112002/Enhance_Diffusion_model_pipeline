@@ -2488,8 +2488,26 @@ class ReviewedExecutionRegistry:
                 # record format the store wrote at job creation (never chosen by absence).
                 from image_correction.auto_reference_artifacts import stored_records
                 from image_correction.auto_reference_split_replay import replay_split_repair
-                from image_correction.mixed_span_repair import ledger_planner_identity
+                from image_correction.mixed_span_repair import SplitLimits, ledger_planner_identity
 
+                # A profile without a requirement planner (or no resolved profile) declares no
+                # split bound: a job that recorded a split repair then fails the replay instead
+                # of raising here.
+                planner = (
+                    self._resolved.settings.requirement_planner
+                    if isinstance(self._resolved, ResolvedRuntimeSettings)
+                    else None
+                )
+                if planner is not None and any(
+                    max(len(item.stated_attributes), len(item.stated_facets))
+                    > planner.max_stated_items
+                    for item in bundle.auto_references.keywords
+                ):
+                    # The record models carry no static count bound (decision 735): the reader
+                    # that holds the planner settings checks the stored count against them.
+                    raise ReviewedAuthorizationError(
+                        "a stored keyword states more items than the profile's max_stated_items"
+                    )
                 replay_split_repair(
                     bundle.auto_references,
                     prompt=audit_context.original_prompt,
@@ -2497,6 +2515,14 @@ class ReviewedExecutionRegistry:
                     replies=stored_records(self._store, job_id),
                     identity=ledger_planner_identity(bundle.ledger),
                     records_format=job.auto_reference_records,
+                    limits=(
+                        None
+                        if planner is None
+                        else SplitLimits.optional(
+                            planner.language_fields.mixed_span_repair_max_split_items,
+                            planner.max_stated_items,
+                        )
+                    ),
                 )
             result: dict[str, Any] = {
                 "sha256": record.sha256,

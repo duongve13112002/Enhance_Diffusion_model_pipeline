@@ -370,6 +370,7 @@ def _profile(*, authority: bool, reader: str) -> dict[str, Any]:
     fields["mode"] = "required"
     # Test-only C11 e3 keys: no split call; the reader cap only where the reader is read.
     fields.update({"mixed_span_repair_max_calls": 0, "mixed_span_repair_timeout_seconds": 30.0})
+    fields["mixed_span_repair_max_split_items"] = 64
     fields["reviewed_second_reader"]["mode"] = reader
     if reader == "judge":
         fields["reviewed_second_reader"]["max_calls_per_job"] = 2
@@ -578,7 +579,11 @@ def _fields_off(data: dict[str, Any]) -> dict[str, Any]:
     # Mode ``off`` takes no authority list and every reader off (its own load rule).
     fields = data["requirement_planner"]["language_fields"]
     fields.update(mode="off", authority=[])
-    for key in ("mixed_span_repair_max_calls", "mixed_span_repair_timeout_seconds"):
+    for key in (
+        "mixed_span_repair_max_calls",
+        "mixed_span_repair_timeout_seconds",
+        "mixed_span_repair_max_split_items",
+    ):
         fields.pop(key, None)  # refused under mode off
     fields["reviewed_second_reader"]["mode"] = "off"
     fields["reviewed_second_reader"].pop("max_calls_per_job", None)

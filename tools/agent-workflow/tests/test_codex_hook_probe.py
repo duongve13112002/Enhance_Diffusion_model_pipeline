@@ -23,7 +23,7 @@ def fake_identity(cx: dict[str, object], *args: object, **kwargs: object) -> dic
 
 
 @pytest.fixture
-def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+def world(tmp_path: Path, copied_hook_imports: None, monkeypatch: pytest.MonkeyPatch) -> World:
     return World(tmp_path, monkeypatch)
 
 

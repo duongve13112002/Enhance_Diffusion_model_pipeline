@@ -58,9 +58,6 @@ from image_correction.knowledge_auto_bundles import (
     canonical_bundle_response_bytes,
 )
 from image_correction.knowledge_contracts import (
-    MAX_CONFLICT_MEMBERS,
-    MAX_CONFLICT_SUMMARY_CHARS,
-    MAX_REGION_LINKS,
     ApplicabilityPayload,
     AssertionPayload,
     AssetPayload,
@@ -310,7 +307,8 @@ class IndexStatus(StrictApiModel):
 class RetrievalRequest(StrictApiModel):
     requirement_id: str = Field(alias="requirementId", min_length=1, max_length=128)
     query: str = Field(min_length=1, max_length=4_096)
-    language: str = Field(min_length=1, max_length=64)
+    # Carried, never read by a consumer; the whole body is bounded by ``max_request_bytes``.
+    language: str = Field(min_length=1)
     domain: Literal["vietnamese_uniform", "hanoi_landmark", "other"]
     limit: StrictInt = Field(ge=1)
     ledger: RequirementLedger | None = None
@@ -403,7 +401,8 @@ class ImportBody(StrictApiModel):
 
 class ReviewDecisionBody(StrictApiModel):
     state: Literal["approved", "rejected"]
-    reason: str | None = Field(default=None, min_length=1, max_length=4_096)
+    # Text width: ``public_max_payload_bytes``, checked in the route before any write.
+    reason: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def require_rejection_reason(self) -> ReviewDecisionBody:
@@ -420,11 +419,12 @@ class RightsUpdateBody(StrictApiModel):
 
 class RegionCreateBody(StrictApiModel):
     mapping_version: Literal["curator-mapping-v1"]
-    label: str = Field(min_length=1, max_length=1_024)
+    label: str = Field(min_length=1)
     role: ReferenceRole
     geometry: NormalizedRegionBox
-    assertion_ids: tuple[RegistryId, ...] = Field(default=(), max_length=MAX_REGION_LINKS)
-    concept_ids: tuple[RegistryId, ...] = Field(default=(), max_length=MAX_REGION_LINKS)
+    # The link count is ``curation_limits.max_region_links`` (checked in the create route).
+    assertion_ids: tuple[RegistryId, ...] = ()
+    concept_ids: tuple[RegistryId, ...] = ()
 
 
 class ConflictCreateBody(StrictApiModel):
@@ -432,16 +432,16 @@ class ConflictCreateBody(StrictApiModel):
     conflict_type: Literal[
         "version", "identity", "jurisdiction", "context", "negation", "provenance", "rights"
     ]
-    member_record_ids: tuple[RegistryId, ...] = Field(min_length=2, max_length=MAX_CONFLICT_MEMBERS)
-    member_version_ids: dict[RegistryId, RegistryId] = Field(
-        min_length=2, max_length=MAX_CONFLICT_MEMBERS
-    )
-    summary: str = Field(min_length=1, max_length=MAX_CONFLICT_SUMMARY_CHARS)
+    # Member count, summary width and payload size are the ``curation_limits`` profile values
+    # (``_check_conflict_limits``); the body keeps only the two-member floor.
+    member_record_ids: tuple[RegistryId, ...] = Field(min_length=2)
+    member_version_ids: dict[RegistryId, RegistryId] = Field(min_length=2)
+    summary: str = Field(min_length=1)
 
 
 class SupersessionBody(StrictApiModel):
     superseding_record_id: str = Field(alias="supersedingRecordId", min_length=1, max_length=128)
-    reason: str = Field(min_length=1, max_length=4_096)
+    reason: str = Field(min_length=1)
 
     model_config = ConfigDict(
         extra="forbid",
@@ -451,7 +451,7 @@ class SupersessionBody(StrictApiModel):
 
 
 class ConflictDismissalBody(StrictApiModel):
-    reason: str = Field(min_length=1, max_length=4_096)
+    reason: str = Field(min_length=1)
 
 
 class JsonlContentValidator:
@@ -1066,7 +1066,7 @@ def create_knowledge_app(
 
     @router.get("/records")
     async def list_records(
-        search: Annotated[str, Query(max_length=1_024)] = "",
+        search: Annotated[str, Query()] = "",
         state: Annotated[
             Literal["all", "draft", "active", "rejected", "superseded", "withdrawn"],
             Query(),
@@ -1115,6 +1115,7 @@ def create_knowledge_app(
         principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
     ) -> dict[str, object]:
         body = await read_body_model(request, RecordUpdateBody)
+        _check_record_payload_size(body.payload, api_settings)
         actor_id = _require_actor(principal)
         current = await _current_for_write(store, record_id, if_match)
         if isinstance(current.payload, (AssetRegionPayload, ConflictPayload)):
@@ -1279,6 +1280,12 @@ def create_knowledge_app(
         principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
     ) -> dict[str, object]:
         body = await read_body_model(request, RegionCreateBody)
+        _check_public_text(
+            body.label,
+            api_settings,
+            code="region_label_exceeded",
+            message="Region label exceeds the configured public payload limit.",
+        )
         actor = _require_actor(principal)
         record_id = _derived_key("region", actor, idempotency_key)
         async with curation_lock:
@@ -1499,6 +1506,12 @@ def create_knowledge_app(
         principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
     ) -> dict[str, object]:
         body = await read_body_model(request, ReviewDecisionBody)
+        _check_public_text(
+            body.reason,
+            api_settings,
+            code="review_reason_exceeded",
+            message="Review reason exceeds the configured public payload limit.",
+        )
         actor_id = _require_actor(principal)
         reviewed = await _run_owned_thread(store.get_version, review_id)
         if reviewed is None:
@@ -2098,6 +2111,29 @@ def _conflict_resource(record: KnowledgeRecord) -> dict[str, object]:
         KnowledgeLifecycleState.WITHDRAWN: "dismissed",
     }[record.lifecycle_state]
     return {**_resource(record), "status": status}
+
+
+def _check_public_text(
+    text: str | None, settings: KnowledgeApiSettings, *, code: str, message: str
+) -> None:
+    """Refuse a stored free-text field above ``public_max_payload_bytes`` before any write.
+
+    The profile validates that value at most ``min(max_request_bytes, max_response_bytes)``, so
+    a record that passes here can always be returned (decision 315, no source width).
+    """
+    if text is not None and (
+        len(text.encode("utf-8", errors="surrogatepass")) > settings.public_max_payload_bytes
+    ):
+        raise KnowledgeApiError(422, code, message)
+
+
+def _check_record_payload_size(payload: KnowledgePayload, settings: KnowledgeApiSettings) -> None:
+    if len(canonical_json_bytes(payload.model_dump(mode="python"))) > (
+        settings.public_max_payload_bytes
+    ):
+        raise KnowledgeApiError(
+            422, "record_payload_exceeded", "Record payload exceeds the configured public limit."
+        )
 
 
 def _check_conflict_limits(payload: ConflictPayload, settings: KnowledgeApiSettings) -> None:

@@ -7,7 +7,6 @@ not capability or quality evidence.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -26,13 +25,10 @@ from pydantic import (
 )
 
 from image_correction.immutables import deep_freeze, deep_thaw
+from image_correction.route_a_credential_shape import secret_value_shaped
 
 PublicText = Annotated[str, Field(min_length=1, max_length=256)]
 Revision = Annotated[str, Field(min_length=1, max_length=256)]
-_SECRET_VALUE_PATTERN = re.compile(
-    r"(?:hf_[A-Za-z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9]{20,}|"
-    r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)"
-)
 FrozenIntMapping = Annotated[
     Mapping[str, StrictInt],
     AfterValidator(deep_freeze),
@@ -89,7 +85,7 @@ class ImmutablePublicModel(BaseModel):
         if not isinstance(value, str):
             return value
 
-        if _SECRET_VALUE_PATTERN.search(value):
+        if secret_value_shaped(value):
             raise ValueError("public service contracts must not contain credentials")
         if "\\" in value or "/" in value or "://" in value:
             raise ValueError("public service contracts must not contain filesystem paths or URLs")

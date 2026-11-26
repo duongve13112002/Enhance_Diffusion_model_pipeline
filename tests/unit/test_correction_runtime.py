@@ -215,6 +215,7 @@ def runtime_settings() -> CorrectionRuntimeSettings:
         shutdown_timeout_seconds=4.0,
         max_request_bytes=1_000_000,
         max_metadata_bytes=500_000,
+        max_prompt_characters=65_536,
         max_source_image_pixels=1_000,
         max_planner_logical_calls=1,
         max_edit_rounds=1,

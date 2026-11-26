@@ -10,7 +10,6 @@ from typing import Literal
 from image_correction.audit_plan import AuditPlan, EditOperationKind, RequirementKind
 from image_correction.auto_reference_evidence import (
     MAX_STATED_ATTRIBUTE_CHARACTERS,
-    MAX_STATED_ITEMS,
     AutoExcludedRequirement,
 )
 from image_correction.config import (
@@ -165,7 +164,9 @@ def extract_reference_keywords(
         reason = _exclusion(
             entity, ledger.requirements, negative=negative, removed=removed, readings=readings
         )
-        query = _query(entity, ledger.requirements, original, negative)
+        query = _query(
+            entity, ledger.requirements, original, negative, planner_settings.max_stated_items
+        )
         # A keyword without trusted spans is never requested (query_unsupported below); one
         # with spans is emitted only when the planner's checked item says it is affirmative
         # (no word is read: decisions 576, 577), unless the VLM judge decides instead. An
@@ -311,6 +312,7 @@ def _query(
     requirements: Sequence[LedgerRequirement],
     original: PromptEnvelope,
     negative: frozenset[str],
+    max_stated_items: int,
 ) -> _Query:
     """Merge the entity span and its affirmative attribute spans in source order."""
 
@@ -353,7 +355,7 @@ def _query(
         return _Query(fallback, False, bound)
     if len(query) > KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS:
         return _Query(fallback, False, bound)
-    stated = _stated(original, attributes)
+    stated = _stated(original, attributes, max_stated_items)
     if stated is None:
         return _Query(query, False, bound)
     texts, facets = stated
@@ -361,9 +363,12 @@ def _query(
 
 
 def _stated(
-    original: PromptEnvelope, attributes: Sequence[LedgerRequirement]
+    original: PromptEnvelope, attributes: Sequence[LedgerRequirement], max_stated_items: int
 ) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]] | None:
-    """Normalized attribute texts and A2 facets; None when any cannot be stated exactly."""
+    """Normalized attribute texts and A2 facets; None when any cannot be stated exactly.
+
+    More than ``max_stated_items`` (the planner profile's value) distinct texts is not stated.
+    """
 
     texts: list[str] = []
     for item in sorted(attributes, key=lambda value: (value.source.start or 0, value.id)):
@@ -373,7 +378,7 @@ def _stated(
             return None
         if text not in texts:
             texts.append(text)
-    if len(texts) > MAX_STATED_ITEMS:
+    if len(texts) > max_stated_items:
         return None
     # ATTRIBUTE is a model field. A prose "name: value" is not a structured facet.
     return tuple(texts), ()

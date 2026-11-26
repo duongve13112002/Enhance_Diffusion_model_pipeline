@@ -653,6 +653,7 @@ def test_the_edit_refusal_covers_any_listed_authority_not_only_haiku() -> None:
     fields = _fields(data)
     fields.update(mode="required", mixed_span_repair_max_calls=0)
     fields["mixed_span_repair_timeout_seconds"] = 30.0
+    fields["mixed_span_repair_max_split_items"] = 64
     with pytest.raises(ValidationError, match=EDIT_CAUSE):
         _load(data)
 

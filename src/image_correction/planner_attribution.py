@@ -103,6 +103,38 @@ _QWEN_DETAILS: Final[Mapping[str, LedgerCause]] = {
     "service_unavailable": _SYSTEM,
     "other_qwen_failure": _UNCLASSIFIED,
 }
+# Protocol-bound drift set (T93 4E): the codes of ``qwen_client.QWEN_CLIENT_FAILURE_CODES`` the
+# table above has no row for, so the planner records them as ``other_qwen_failure`` (unclassified)
+# or, for ``deadline_exceeded``, by the outcome table. A test requires every exported code to be a
+# row above or listed here; a new client code fails it until someone decides which.
+_CLIENT_CODES_WITHOUT_QWEN_DETAIL: Final = frozenset(
+    {
+        "deadline_exceeded",
+        "evidence_write_failed",
+        "image_budget_exceeded",
+        "image_hash_mismatch",
+        "image_manifest_mismatch",
+        "image_read_failed",
+        "image_transfer_multiframe",
+        "image_transfer_oversized",
+        "image_transfer_total_unfittable",
+        "image_transfer_undecodable",
+        "image_transfer_unfittable",
+        "image_transfer_unsupported_mode",
+        "invalid_image_path",
+        "invalid_json_structure",
+        "invalid_repair_response",
+        "repair_prompt_failed",
+        "repair_validation_failed",
+        "request_budget_mismatch",
+        "response_schema_required",
+        "response_validation_failed",
+        "runtime_response_mismatch",
+        "unexpected_reasoning_output",
+        "unrepairable_response",
+        "unsupported_image",
+    }
+)
 _CLAUDE_DETAILS: Final[Mapping[str, LedgerCause]] = {
     "schema_failure": _SYSTEM,
     "domain_failure": _MODEL,

@@ -8,6 +8,7 @@ check (the file is git-ignored and absent on CI); the other checks still run. No
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
 import sys
@@ -68,24 +69,30 @@ def compare_hooks(example: dict[str, object], live: dict[str, object]) -> list[s
     return drifts
 
 
-def check_footer_slots(footer: str, test_slot_src: str) -> list[str]:
-    """The footer must state the normal limit and the fallback exactly as test_slot.py implements them."""
-    normal = re.search(r"\((\d+) normally", test_slot_src)
-    fallback = re.search(r"except \(OSError, ValueError\):\s*return (\d+)", test_slot_src)
-    if normal is None or fallback is None:
-        return [
-            "test_slot.py: could not read the normal limit or the fallback (parser out of date)"
-        ]
+def check_footer_slots(footer: str, profile: Path) -> list[str]:
+    """Compare the footer with validated slot settings."""
+    path = Path(__file__).resolve().with_name("memory_hooks_config.py")
+    spec = importlib.util.spec_from_file_location("drift_memory_config", path)
+    if spec is None or spec.loader is None:
+        return [f"cannot load {path}"]
+    config = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(config)
+    settings = config.load(profile)
+    try:
+        maximum = settings.int_("test_slot_max_count")
+        missing_count = settings.int_("test_slot_missing_max_count")
+    except config.NotConfigured as exc:
+        return [str(exc)]
     drifts: list[str] = []
     stated = re.search(r"allows (\d+) test commands", footer)
-    if stated is None or stated.group(1) != normal.group(1):
+    if stated is None or stated.group(1) != str(maximum):
         drifts.append(
-            f"footer rule 10: limit {stated.group(1) if stated else 'missing'} vs test_slot.py normal {normal.group(1)}"
+            f"footer rule 10: limit {stated.group(1) if stated else 'missing'} vs profile ceiling {maximum}"
         )
     fall = re.search(r"test-slots/max`[^.;)]*else (\d+)", footer)
-    if fall is None or fall.group(1) != fallback.group(1):
+    if fall is None or fall.group(1) != str(missing_count):
         drifts.append(
-            f"footer rule 10: fallback {fall.group(1) if fall else 'not stated'} vs test_slot.py fallback {fallback.group(1)}"
+            f"footer rule 10: fallback {fall.group(1) if fall else 'not stated'} vs profile missing-file count {missing_count}"
         )
     return drifts
 
@@ -113,7 +120,7 @@ def run(root: Path, live: Path) -> tuple[list[str], list[str]]:
     else:
         not_run.append(f"live settings not found: {live}")
     footer = (root / "tasks" / "AGENT_BRIEF_FOOTER.md").read_text(encoding="utf-8")
-    drifts += check_footer_slots(footer, (wf / "test_slot.py").read_text(encoding="utf-8"))
+    drifts += check_footer_slots(footer, wf / "memory_hooks.json")
     drifts += check_mcp_docstring((wf / "cli_worker.py").read_text(encoding="utf-8"))
     return drifts, not_run
 

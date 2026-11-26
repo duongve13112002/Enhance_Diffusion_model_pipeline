@@ -38,6 +38,7 @@ def test_nondefault_required_mode_policy_round_trips_without_reader_fallback():
     raw["mode"] = "required"
     # Test-only C11 e3 keys (required under mode required): no split call.
     raw.update(mixed_span_repair_max_calls=0, mixed_span_repair_timeout_seconds=30.0)
+    raw["mixed_span_repair_max_split_items"] = 64
     raw["model_text_reader"] = {
         "mode": "judge",
         "provider_id": "gemini",
@@ -51,6 +52,7 @@ def test_nondefault_required_mode_policy_round_trips_without_reader_fallback():
     assert checked.image_reader.mode == "off"
     raw["mode"] = "off"
     del raw["mixed_span_repair_max_calls"], raw["mixed_span_repair_timeout_seconds"]
+    del raw["mixed_span_repair_max_split_items"]
     with pytest.raises(ValidationError, match=r"model_text_reader\.mode off"):
         LanguageFieldsSettings.model_validate(raw)
 
@@ -80,7 +82,9 @@ def test_cloud_model_reader_requires_its_own_enabled_window():
     changed = copy.deepcopy(raw)
     changed["requirement_planner"]["language_fields"]["mode"] = "required"
     changed["requirement_planner"]["language_fields"].update(
-        mixed_span_repair_max_calls=0, mixed_span_repair_timeout_seconds=30.0
+        mixed_span_repair_max_calls=0,
+        mixed_span_repair_timeout_seconds=30.0,
+        mixed_span_repair_max_split_items=64,
     )  # test-only C11 e3 keys
     changed["requirement_planner"]["language_fields"]["model_text_reader"].update(
         mode="judge", provider_id="claude"

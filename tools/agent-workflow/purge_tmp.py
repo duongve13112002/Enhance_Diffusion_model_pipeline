@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import fnmatch
+import importlib.util
 import json
 import os
 import shutil
@@ -27,9 +28,9 @@ from collections.abc import Iterator
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[2]
+WORKFLOW_CONFIG = Path(__file__).resolve().with_name("memory_hooks.json")
 ARCHIVE = PROJECT / ".tmp" / "pm-archive"
 REPORT_SUFFIXES = {".md", ".json", ".log", ".txt", ".patch"}
-MAX_REPORT_BYTES = 2 * 1024 * 1024
 # Safety invariant (CLAUDE.md section 6): ledgers, evidence, credentials, models and environments are never deleted.
 PROTECTED_NAMES = frozenset(
     {"pm-state", "pm-archive", "models", ".venv", "runs", ".secrets", "cli-jobs"}
@@ -243,7 +244,20 @@ def _remove(path: str) -> bool:
     return not os.path.lexists(path)
 
 
-def _archive_reports(worktree: Path) -> int:
+def _archive_report_limit() -> int:
+    path = Path(__file__).resolve().with_name("memory_hooks_config.py")
+    spec = importlib.util.spec_from_file_location("purge_memory_config", path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"purge_tmp: cannot load {path}")
+    config = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(config)
+    try:
+        return int(config.load(WORKFLOW_CONFIG).int_("purge_archive_max_report_bytes"))
+    except config.NotConfigured as exc:
+        raise SystemExit(f"purge_tmp: {exc}") from None
+
+
+def _archive_reports(worktree: Path, report_limit: int) -> int:
     tmp = worktree / ".tmp"
     count = 0
     if not tmp.is_dir() or _is_link(tmp):
@@ -263,7 +277,7 @@ def _archive_reports(worktree: Path) -> int:
             if source.suffix.lower() not in REPORT_SUFFIXES or _is_link(source):
                 continue
             try:
-                if source.stat().st_size > MAX_REPORT_BYTES:
+                if source.stat().st_size > report_limit:
                     continue
             except OSError:
                 continue
@@ -291,6 +305,7 @@ def _refuse_protected_parent(parent: Path) -> None:
 
 def archive_remove(paths: list[str]) -> int:
     """Archive reports, then delete each worktree; returns how many targets were refused."""
+    report_limit = _archive_report_limit()
     busy = _busy_cwds()
     refused = 0
     for raw in paths:
@@ -302,7 +317,7 @@ def archive_remove(paths: list[str]) -> int:
             continue
         is_link = _is_link(worktree)
         before = 0 if is_link else _size(worktree)
-        archived = 0 if is_link else _archive_reports(worktree)
+        archived = 0 if is_link else _archive_reports(worktree, report_limit)
         # Same removal path as the purge commands: a junction is removed as a link, never followed.
         if _remove(str(worktree)):
             state = "removed (link only)" if is_link else "removed"

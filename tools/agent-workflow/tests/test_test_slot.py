@@ -5,13 +5,18 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import sys
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 
 TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+import shared_file as shared  # noqa: E402
+
 GIB = 1024**3
+GRACE_SECONDS = 30
 
 
 def _load() -> ModuleType:
@@ -28,6 +33,7 @@ def slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     slots = tmp_path / "slots"
     slots.mkdir()
     (slots / "max").write_text("2", encoding="ascii")
+    monkeypatch.setattr(module, "_limit", lambda: 2)
     config = tmp_path / "test_slot.json"
     config.write_text(json.dumps({"extra_slot_min_free_gib": 12}), encoding="utf-8")
     monkeypatch.setattr(module, "SLOTS", slots)
@@ -45,8 +51,8 @@ def test_tracked_config_has_positive_threshold() -> None:
 def test_memory_above_threshold_admits_slot_one(slot: ModuleType) -> None:
     assert slot._extra_slot_block() is None
     (slot.SLOTS / "slot-0.lock").write_text(f"{os.getpid()} x\n", encoding="ascii")
-    got = slot._acquire()
-    assert got.name == "slot-1.lock"
+    got = slot._acquire(shared.lock_timing(), GRACE_SECONDS)
+    assert got.path.name == "slot-1.lock"
 
 
 @pytest.mark.parametrize("phys,commit", [(11 * GIB, 50 * GIB), (50 * GIB, 11 * GIB)])
@@ -66,7 +72,9 @@ def test_memory_below_threshold_refuses_slot_one(
 
     monkeypatch.setattr(slot.time, "sleep", stop)
     with pytest.raises(WaitedError):
-        slot._acquire()  # slot 0 busy and memory low: must wait, not take slot 1
+        slot._acquire(
+            shared.lock_timing(), GRACE_SECONDS
+        )  # slot 0 busy and memory low: must wait, not take slot 1
     assert not (slot.SLOTS / "slot-1.lock").exists()
 
 
@@ -74,7 +82,7 @@ def test_free_slot_zero_is_taken_when_memory_low(
     slot: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(slot, "_read_memory", lambda: (1 * GIB, 1 * GIB))
-    assert slot._acquire().name == "slot-0.lock"
+    assert slot._acquire(shared.lock_timing(), GRACE_SECONDS).path.name == "slot-0.lock"
 
 
 @pytest.mark.parametrize(
@@ -120,6 +128,25 @@ def test_stale_slot_one_lock_is_reclaimed(
     (slot.SLOTS / "slot-0.lock").write_text(f"{os.getpid()} x\n", encoding="ascii")
     (slot.SLOTS / "slot-1.lock").write_text("999999 x\n", encoding="ascii")
     monkeypatch.setattr(slot, "_alive", lambda pid: pid == os.getpid())
-    assert slot._try_slot(1) is None  # first pass removes the stale lock
-    assert not (slot.SLOTS / "slot-1.lock").exists()
-    assert slot._try_slot(1) is not None
+    got = slot._acquire(shared.lock_timing(), GRACE_SECONDS)
+    assert got.path.name == "slot-1.lock"  # slot 0 is live, slot 1 was stale and is reclaimed
+    assert slot._inspect(got.path)[2] == os.getpid()
+
+
+def test_waiting_message_names_the_reason_once_per_change(
+    slot: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (slot.SLOTS / "slot-0.lock").write_text(f"{os.getpid()} x\n", encoding="ascii")
+    readings = iter([(1 * GIB, 50 * GIB), (1 * GIB, 50 * GIB), (20 * GIB, 20 * GIB)])
+    monkeypatch.setattr(slot, "_read_memory", lambda: next(readings))
+    monkeypatch.setattr(slot.time, "sleep", lambda _seconds: None)
+    got = slot._acquire(shared.lock_timing(), GRACE_SECONDS)
+    assert got.path.name == "slot-1.lock"
+    lines = [x for x in capsys.readouterr().out.splitlines() if x.startswith("test_slot:")]
+    assert len(lines) == 1 and "need both >= 12 GiB" in lines[0] and "ceiling 2" in lines[0]
+
+
+def test_ceiling_one_never_reads_memory(slot: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(slot, "_limit", lambda: 1)
+    monkeypatch.setattr(slot, "_read_memory", lambda: pytest.fail("memory read with ceiling 1"))
+    assert slot._acquire(shared.lock_timing(), GRACE_SECONDS).path.name == "slot-0.lock"

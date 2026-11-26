@@ -44,7 +44,6 @@ from .config import (
 )
 from .editor_artifacts import verify_sdxl_inpaint_snapshot
 from .editor_contracts import (
-    MAX_REFERENCES,
     EditorCapabilities,
     EditorResult,
     EditorResultStatus,
@@ -373,7 +372,7 @@ class EditorServiceConfig:
         if (
             type(self.reference_evaluation_enabled) is not bool
             or type(self.reference_hard_limit) is not int
-            or not 0 <= self.reference_hard_limit <= MAX_REFERENCES
+            or self.reference_hard_limit < 0
             or type(self.reference_soft_limit) is not int
             or not 0 <= self.reference_soft_limit <= self.reference_hard_limit
             or self.reference_overflow_mode not in {"strict", "warning"}

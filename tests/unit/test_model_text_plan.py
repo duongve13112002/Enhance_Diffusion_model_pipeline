@@ -129,6 +129,7 @@ def test_durable_policy_must_match_the_current_profile_without_calls(change):
     block["mode"] = "required"
     # Test-only C11 e3 keys (required under mode required): no split call.
     block.update(mixed_span_repair_max_calls=0, mixed_span_repair_timeout_seconds=30.0)
+    block["mixed_span_repair_max_split_items"] = 64
     block["model_text_reader"].update(mode="judge", require_different_model=True)
     raw["knowledge"]["index"]["transfer_reader"] = {
         **block["model_text_reader"],

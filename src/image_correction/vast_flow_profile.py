@@ -280,6 +280,20 @@ def _positive_int(value: object, label: str) -> int:
     return value
 
 
+def require_percentile(value: object, label: str = "percentile") -> int:
+    """The one percentile domain, an integer in ``1..100``.
+
+    The same domain as ``method_comparison.ComparisonSpec`` and ``nearest_rank`` (this module stays
+    stdlib-only, so it cannot be imported there; ``test_4e_b1_fix`` pins all three to one
+    accepted set), so a profile cannot name a percentile the report reader refuses.
+    ``FlowProfileError`` is a ``ValueError``.
+    """
+
+    if type(value) is not int or not 0 < value <= 100:
+        raise FlowProfileError(f"{label} must be an integer in (0, 100]")
+    return value
+
+
 def _positive_number(value: object, label: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
         raise FlowProfileError(f"{label} must be a positive number")
@@ -769,7 +783,7 @@ def parse_spec(raw: object) -> FlowProfileSpec:
     comparison = _closed(
         top["comparison"], "comparison", {"target_percentile", "small_n_threshold"}
     )
-    _positive_int(comparison["target_percentile"], "comparison.target_percentile")
+    require_percentile(comparison["target_percentile"], "comparison.target_percentile")
     _positive_int(comparison["small_n_threshold"], "comparison.small_n_threshold")
     spec = FlowProfileSpec(
         documents=_parse_documents(top["documents"]),

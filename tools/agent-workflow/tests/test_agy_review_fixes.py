@@ -107,7 +107,9 @@ def test_linux_escaped_descendant_prevents_complete_exit_claim(owned_world, acl_
 
     start(w)  # trusted Windows-boundary double creates the initial owned record
     w.proc.wait(2)
-    w.controller.platform = "linux"  # model a legacy group owner, not a real job
+    # The recorded legacy owner uses the Linux refusal path after the setup double.
+    w.controller.platform = "linux"
+    w.controller.native_windows = False
     escaped_alive = True
     group_checks = []
     w.controller.group = SimpleNamespace(

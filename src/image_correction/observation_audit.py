@@ -1355,7 +1355,6 @@ PLACEMENT_COORDINATE_SCALE = 1000
 # clamped count would let the reply add the missing objects twice). The parser reads box lists
 # up to the same bound so an over-long list is a named refusal of ``validate_placement``, not a
 # repairable schema failure.
-MAX_PLACEMENT_GROUPS = 8
 MAX_REPLY_BOXES = 64
 MAX_ADDED_INSTANCES = MAX_REPLY_BOXES
 MAX_EXISTING_INSTANCES = MAX_REPLY_BOXES
@@ -1506,8 +1505,8 @@ class PlacementLimits:
         if type(context) is not int or context < 1:
             raise ValueError("placement context byte bound is invalid")
         value = self.max_placements_per_audit
-        if type(value) is not int or not 1 <= value <= MAX_PLACEMENT_GROUPS:
-            raise ValueError("placement max_placements_per_audit is outside its protocol bound")
+        if type(value) is not int or value < 1:
+            raise ValueError("placement max_placements_per_audit must be an integer of at least 1")
         if type(self.max_schema_repairs) is not int or not 0 <= self.max_schema_repairs <= 1:
             raise ValueError("placement allows at most one schema repair")
         if not (
@@ -3054,7 +3053,6 @@ __all__ = [
     "MAX_ADDED_INSTANCES",
     "MAX_CHUNKS_PER_KIND",
     "MAX_PLACEMENT_CALLS",
-    "MAX_PLACEMENT_GROUPS",
     "MAX_PLAN_KINDS",
     "MAX_SCENE_OBJECTS",
     "OBSERVATION_AUDIT_OBSERVE_REVISION",

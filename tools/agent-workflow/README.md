@@ -34,8 +34,8 @@ under `<root>/.tmp/` (`pm-state/`, `cli-jobs/`, `agy-work/`). Run them from the 
 | `hooks/tool_monitor.py`, `hooks/tool_health.py` | Hook F: PostToolUse/PostToolUseFailure monitor; SessionStart probe (`tool_health.py session-start`), `reset <Tool>`, `status` | stdlib, both |
 | `hooks/worker_progress.py` | Worker PreCompact hook G: `--task-file F` | stdlib, both |
 | `guard_config.json`, `hooks/guard_config.py` | Config of hooks E-G and its validator: every field required, unknown keys refused, `--config` must stay in the root | stdlib, both |
-| `eol_check.py` | Line-ending lint of tracked text files (`eol=lf` working copies, CRLF index copies, lone CR); `--fix` rewrites only files whose index copy is LF, keeps the file mode, never follows or replaces a symlink, and prints each one; runs in CI, while hook F checks files after Write, Edit and shell commands (`[eol-warning]`) | git, both |
-| `memory_hooks.json` / `memory_hooks_config.py` | Required settings of the session-memory hooks and their validating loader | stdlib, both |
+| `eol_check.py --timeout 60` | Line-ending lint of tracked text files (`eol=lf` working copies, CRLF index copies, lone CR); `--fix` rewrites only files whose index copy is LF, keeps the file mode, never follows or replaces a symlink, and prints each one; runs in CI, while hook F checks files after Write, Edit and shell commands (`[eol-warning]`) | git, both |
+| `memory_hooks.json` / `memory_hooks_config.py` | Required workflow settings of the session-memory hooks and their validating loader | stdlib, both |
 | `decisions_applied.py` | Lint for the `applied:` marker of decision rows (`check [--index F]` reads the live index plus its closed shards) | stdlib, both |
 | `decision_rows.py` | The one reader of `tasks/DECISIONS_INDEX.md` plus its closed-row shards (`read_rows`, `rows_from_text`, `load_shards`); fails closed ([shards](#decision-index-shards-decisions-165-263-690)) | stdlib, both |
 | `decisions_archive.py` | `close`, `condense --map`, `verify`: moves closed rows and hand-condensed pending rows out of the live index and proves nothing was lost ([shards](#decision-index-shards-decisions-165-263-690)) | stdlib, both |
@@ -45,11 +45,11 @@ under `<root>/.tmp/` (`pm-state/`, `cli-jobs/`, `agy-work/`). Run them from the 
 | `workflow_metrics.py` | Per-worker token, cost, cache-miss and guard metrics from transcripts (evaluation baseline) | both |
 | `cache_check.py`, `usage_breakdown.py` | Prompt-cache hit rate and misses; token totals per model (workers vs one PM transcript) | both |
 | `purge_tmp.py` | PM disk cleanup: `archive-remove <worktree>...`, `purge-children <dir> <glob>...`, `purge-older <dir> <hours>`; refuses paths outside `<root>/.tmp`, keeps trees that hold a candidate-manifest file; also refuses (and reports) any target that holds a protected directory at any depth (`pm-state`, `pm-archive`, `models`, `.venv`, `runs`, `.secrets`, `cli-jobs`, `agy-work/_results`; a nested `.secrets` or `models` holding only `README.md` is the tracked placeholder and does not count) or that is, contains or lies inside the `cwd` of a busy CLI worker; an unreadable worker registry refuses everything; links and junctions are never followed and are removed as links only; `archive-remove` exits 1 when it refused a target. Never reads a file under `.secrets` | both |
-| `test_slot.py` | Machine-wide limiter for test commands (max 4, 2 during GPU jobs; limit in `.tmp/pm-state/test-slots/max`) | both |
+| `test_slot.py` | Project-wide test limiter. `.tmp/pm-state/test-slots/max` sets the live count up to `test_slot_max_count`. An absent file uses `test_slot_missing_max_count`; bad input is refused. | both |
 | `int_delta_tests.ps1` | Run delta tests of an integration worktree through `test_slot.py`; each `-Tests` item is one pytest argument as given (no whitespace splitting); options (`-k`, `-m`, `--opt=value`) and their values are not paths, every other item must be an existing path (a node id `path::name` checks the path part); a missing path, no path or pytest exit 5 fails; the caller's location is restored | PowerShell 5.1 or 7 |
 | `brief_lint.py` | Validates structured worker brief fields and the canonical footer ([contract](#brief-contract)) | stdlib, both |
 | `doc_id_unique.py` | Report duplicate `docs/note` N-numbers (`N078a-` is its own id; tracked and untracked) and duplicate decision ids; renames nothing | stdlib, both |
-| `settings_drift.py` | Compare `settings.example.json` with the live hook settings (`--live`, read-only), footer rule 10 with `test_slot.py` and the `cli_worker.py` MCP docstring with its `--mcp` default | stdlib, both |
+| `settings_drift.py` | Compare `settings.example.json` with the live hook settings (`--live`, read-only), footer rule 10 with the validated slot profile and the `cli_worker.py` MCP docstring with its `--mcp` default | stdlib, both |
 | `pm-supervisor.ps1` | One line per agent-job event (Codex, Gemini, Claude) and per CLI-worker event (`dead_launcher`, `stalled`, `finished`); `-Companion` or `$env:CODEX_COMPANION` locates the Codex plugin script | PowerShell |
 | `gemini-ws.ps1`, `gemini-launch.ps1` | Build a Gemini workspace from a committed head (`-ExtraNotes <project .md files>` copies them into `notes/`; `-Sanitize [-Python P]` rewrites `notes/*.md` with `agy_sanitize.py` so the path lint passes); validate a one-line prompt (path lint of the prompt and `notes/*.md`, review suffix, required `-TimeoutMinutes`, `-ExpectFile` and `-TaskName`, refuse while AgyRunner runs, exit 2 `INCOMPLETE`) before `scripts/agy-runner/invoke-job.ps1`; helpers in `scripts/agy-runner/agy-lib.ps1`; tests `tests/test_agy_lib.py` | Windows PowerShell 5.1 only |
 
@@ -245,7 +245,7 @@ User decision 2026-10-10: workers compact near 200K tokens, and a nudge at 170K 
 
 ## Context audit
 
-`python -B -I tools/agent-workflow/context_audit.py [--worker NAME | --log FILE] [--usage-logs N] [--out FILE] [--json]` reads the first `system/init` event and first call of a worker log and reports
+`python -B -I tools/agent-workflow/context_audit.py --usage-logs 300 [--worker NAME | --log FILE] [--out FILE] [--json]` reads the first `system/init` event and first call of a worker log and reports
 measured first-call tokens, loaded plugins, skills, agents, MCP servers and tools, estimated cost per plugin (4 characters per token, an assumption) and plugins with no recorded use.
 It changes nothing; turning plugins or connectors off is the user's decision.
 
@@ -264,11 +264,11 @@ It changes nothing; turning plugins or connectors off is the user's decision.
 
 ```text
 # baseline: the last 10 completed unguarded workers before the guard
-python -B tools/agent-workflow/workflow_metrics.py --guarded no --last 10 --until 2026-10-10T19:07:02 --out .tmp/wfguard/metrics-baseline.md
+python -B tools/agent-workflow/workflow_metrics.py --read-weight 0.1 --write-weight 2.0 --guarded no --last 10 --until 2026-10-10T19:07:02 --out .tmp/wfguard/metrics-baseline.md
 # comparison: tasks started after the guard
-python -B tools/agent-workflow/workflow_metrics.py --since 2026-10-10T19:30:00 --guarded yes
+python -B tools/agent-workflow/workflow_metrics.py --read-weight 0.1 --write-weight 2.0 --since 2026-10-10T19:30:00 --guarded yes
 # both groups in one report
-python -B tools/agent-workflow/workflow_metrics.py --split 2026-10-10T19:30:00 --last 10
+python -B tools/agent-workflow/workflow_metrics.py --read-weight 0.1 --write-weight 2.0 --split 2026-10-10T19:30:00 --last 10
 ```
 
 `--since` is inclusive and `--until` exclusive on the worker's `created` time; `AGENT_WORKFLOW_ROOT` points the script at another root's data (read-only).
@@ -309,6 +309,8 @@ Two ideas from the claude-mem evaluation (`.tmp/claude-mem-research/report.md`, 
 
 The required [memory_hooks.json](memory_hooks.json) settings control the session note and total output, inbox and PM event budgets, compaction thresholds, loop warnings and recall sizes. `worker_inbox_max_chars` is 8,000 in the tracked profile. Invalid settings emit `not configured` diagnostics. The hook validates inbox limits before consuming pending messages. These are local output budgets. Claude Code transport truncation was unverified in C7.
 
+The workflow profile also sets cache miss shrinkage, the ownerless worker-lock grace, the PreCompact replacement attempt count, the SessionStart notice and cut budgets, the report archive byte limit, and test-slot capacity. Worker logs, context nudges and Codex usage use their respective configured JSONL chunk sizes. Each reads backward to its newest qualifying event or the beginning of the file.
+
 - **IN-FLIGHT (WP-02).** The PM keeps a `## IN-FLIGHT` section in `pm-continuation.md` (running workers and tasks, open user questions, next step). PreCompact copies it, indented, into the snapshot (`inflight_snapshot_chars`; a cut says so); the snapshot's `git status` uses `precompact_git_timeout_seconds` and `precompact_git_status_lines`. PreCompact cannot inject context, so SessionStart injects the section from the note itself (`inject_headings`, `note_inject_chars`, committed 8000 as approved). When the total leaves less room than `note_inject_chars` a `configuration problems` line says so; lower blocks are dropped first and a cut of the note is named.
 - **Branches and worktrees (WP-07).** SessionStart runs read-only `git branch --no-merged <batch_branch>` and `git worktree list --porcelain` (shared deadline `git_timeout_seconds`, `GIT_OPTIONAL_LOCKS=0`, at most `max_branch_lines` and `max_worktree_lines` lines, then `... N more`; worktrees on an unmerged branch come first, then the rest with the last registered first). A timeout, a missing git or an unknown branch prints `unavailable (reason)`. Options checked on git 2.55.0.windows.3.
 - **Settled index (WP-09, WP-10).** `recall.py build --settled` writes `.tmp/pm-state/settled.md` from the decision index and its numbered archives. It retains all parsed IDs, including historical rules that may be superseded. Consult the decision index for current status. The output uses `settled_max_chars` and SessionStart uses `settled_head_chars`. The newest decision block uses `decisions_default`, `decisions_max` and `decision_text_chars`.
@@ -340,7 +342,7 @@ PM tooling only; tests in `tests/test_standing_rules.py`, `test_brief_lint.py`, 
 
 Use `brief_lint.py --brief <brief.md>` for the same full check. [audit_brief.md](audit_brief.md) is a scout example.
 - **Run gate.** Before a GPU or paid run: `run_approval_gate.py record --run R --profile configs/... --approved-by "<date, user words>"` once the user approved the profile; after any later change `approve --run R --key <pointer> --to <json> --source "<date, user words>"`; before the run `check --run R --profile configs/...` (the profile is stored and compared as a root-relative path, so `/`, `\` and `./` spellings are one profile; a path outside the root is exit 2; exit 1 = refused: it lists each added, removed or changed key that is not approved). Manifests are untracked (`.tmp/pm-state/approvals/<run>.json`). It sits next to `scripts/gpu_preflight.py` and `scripts/r3_e2e/preflight_check.py`, which it does not replace.
-- **Periodic audit (standing rule S22).** Daily while work is active, before every GPU round and once after T-MEM: (1) `audit_extract.py` writes `.tmp/pm-state/audit/user-words-<date>.md` (the user's typed messages since the newest `audit-<date>.md`; tool output, notifications and assistant text excluded; keys and `.secrets` paths masked); (2) copy `audit_brief.md` to `.tmp/pm-state/briefs/audit-<date>.msg.md`, fill `<DATE>` and `<SINCE>`, append the footer; (3) `cli_worker.py start --name audit-<date> --profile scout --model claude-haiku-5-5 --effort high --cache-ttl 5m --cwd <root> --message-file <brief>`; (4) the agent writes `.tmp/pm-state/audit/audit-<date>.md` and changes nothing; (5) the PM verifies every "not met" against the artifact before acting, turns real gaps into rules or gates, then retires the worker.
+- **Periodic audit (standing rule S22).** Daily while work is active, before every GPU round and once after T-MEM: (1) `audit_extract.py --default-days 3 --max-message-chars 1500 --max-total-chars 40000` writes `.tmp/pm-state/audit/user-words-<date>.md` (the user's typed messages since the newest `audit-<date>.md`; tool output, notifications and assistant text excluded; keys and `.secrets` paths masked); (2) copy `audit_brief.md` to `.tmp/pm-state/briefs/audit-<date>.msg.md`, fill `<DATE>` and `<SINCE>`, append the footer; (3) `cli_worker.py start --name audit-<date> --profile scout --model claude-haiku-5-5 --effort high --cache-ttl 5m --cwd <root> --message-file <brief>`; (4) the agent writes `.tmp/pm-state/audit/audit-<date>.md` and changes nothing; (5) the PM verifies every "not met" against the artifact before acting, turns real gaps into rules or gates, then retires the worker.
 
 ## Question guard (T-AUDIT-GATES G4)
 

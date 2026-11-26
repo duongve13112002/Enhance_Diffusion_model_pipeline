@@ -22,7 +22,7 @@ from test_cli_worker_codex import THREAD_A, TOOLS, World, cb, cw, worker_dict
 
 
 @pytest.fixture
-def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+def world(tmp_path: Path, copied_hook_imports: None, monkeypatch: pytest.MonkeyPatch) -> World:
     return World(tmp_path, monkeypatch)
 
 
@@ -902,7 +902,7 @@ def test_custody_validates_every_receipt_before_the_first_move(admitted: tuple) 
     assert first.read_bytes() == b"call_1"  # nothing moved
     with (
         path.parent / (json.loads(path.read_text(encoding="utf-8"))["launch_id"] + ".jsonl")
-    ).open("a") as log:
+    ).open("a", encoding="utf-8") as log:
         log.write(json.dumps({"type": "hook_failure", "event": "Stop", "reason": "x"}) + "\n")
     with pytest.raises(ValueError, match="host hook failed"):
         host.read_receipts(worker, path, THREAD_A)

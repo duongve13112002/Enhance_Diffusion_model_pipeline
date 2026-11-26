@@ -6,14 +6,15 @@ A task is one registry worker. Columns:
 - first call: input + cache read + cache write tokens of the first API call (the fixed context a worker pays to start);
 - input-eq: sum over API calls of input x1 + cache read x0.1 + cache write x2 (weights are options);
 - cost: the largest `total_cost_usd` of the result events (the field is cumulative per session), n/a when none;
-- resume miss / call miss: a call whose cache read is more than 4096 tokens below the previous call's context
+- resume miss / call miss: a call whose cache read falls below the previous context by more than the configured threshold
   (first call of a resumed turn / any later call); miss write = tokens rewritten by those calls;
 - blocked: tool results carrying "BLOCKED by process_guard" (actual, only for workers started with the guard);
   would-block: the same classifier replayed over every Bash/PowerShell call (what the guard would have stopped);
 - nudge / loop: the hook rules replayed over the transcript with the worker's stored settings.
   Hook output is not echoed in the stream. Agy and Codex use other event schemas.
 
-Usage: python -B workflow_metrics.py [--since TS] [--until TS] [--last N] [--guarded any|yes|no]
+Usage: python -B workflow_metrics.py --read-weight 0.1 --write-weight 2.0
+       [--since TS] [--until TS] [--last N] [--guarded any|yes|no]
                                     [--split TS] [--out FILE] [--json]
 TS is an ISO date or datetime compared with the worker's `created` time (since inclusive, until exclusive).
 --last N keeps the N newest completed workers (retired or idle, at least one log) after the other filters.
@@ -26,6 +27,7 @@ import argparse
 import datetime as dt
 import importlib.util
 import json
+import math
 import os
 import statistics
 import sys
@@ -34,21 +36,29 @@ from types import ModuleType
 from typing import Any
 
 HERE = Path(__file__).resolve().parent
+WORKFLOW_CONFIG = HERE / "memory_hooks.json"
 # Data root: AGENT_WORKFLOW_ROOT (read-only use, e.g. from a worktree), else the project root above tools/.
 ROOT = Path(os.environ.get("AGENT_WORKFLOW_ROOT") or HERE.parents[1])
 REGISTRY = ROOT / ".tmp" / "pm-state" / "cli-workers.json"
 JOBS = ROOT / ".tmp" / "cli-jobs"
-MISS_TOKENS = 4096  # same noise floor as cache_check.py
 BLOCK_MARKER = "BLOCKED by process_guard"
 
 
-def load_hook(name: str) -> ModuleType:
-    spec = importlib.util.spec_from_file_location(name, HERE / "hooks" / f"{name}.py")
+def load_tool(name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(Path(name).stem, HERE / f"{name}.py")
     if spec is None or spec.loader is None:
-        raise SystemExit(f"cannot load hook module {name}")
+        raise SystemExit(f"cannot load workflow module {name}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def miss_threshold() -> int:
+    config = load_tool("memory_hooks_config")
+    try:
+        return int(config.load(WORKFLOW_CONFIG).int_("cache_miss_min_shrink_tokens"))
+    except config.NotConfigured as exc:
+        raise SystemExit(f"workflow_metrics: {exc}") from None
 
 
 def parse_ts(text: str) -> dt.datetime:
@@ -73,8 +83,12 @@ def read_events(log: Path) -> list[dict[str, Any]]:
 
 
 def analyse_worker(
-    name: str, entry: dict[str, Any], weights: tuple[float, float, float]
+    name: str,
+    entry: dict[str, Any],
+    weights: tuple[float, float, float],
+    threshold: int | None = None,
 ) -> dict[str, Any] | None:
+    threshold = miss_threshold() if threshold is None else threshold
     logs = sorted((JOBS / name).glob("*.jsonl"))
     backend = entry.get("backend")
     if not logs or backend in ("agy", "codex"):
@@ -87,7 +101,7 @@ def analyse_worker(
         raise ValueError("created and label must be text")
     if created:
         dt.datetime.fromisoformat(created)
-    guard, nudge = load_hook("process_guard"), load_hook("ctx_nudge")
+    guard, nudge = load_tool("hooks/process_guard"), load_tool("hooks/ctx_nudge")
     hooks = entry.get("hooks") or {}
     if (
         not isinstance(hooks, dict)
@@ -154,7 +168,7 @@ def analyse_worker(
                 row["input_eq"] += fresh * w_in + read * w_read + write * w_write
                 if row["first_call"] is None:
                     row["first_call"] = context
-                if previous and read + MISS_TOKENS < previous:
+                if previous and read + threshold < previous:
                     row["resume_misses" if call_no == 0 and index > 0 else "call_misses"] += 1
                     row["miss_write"] += write
                 previous = context
@@ -295,14 +309,19 @@ def main() -> int:
     ap.add_argument("--last", type=int)
     ap.add_argument("--guarded", choices=["any", "yes", "no"], default="any")
     ap.add_argument("--split", help="print the before and after groups around this timestamp")
-    ap.add_argument("--read-weight", type=float, default=0.1)
-    ap.add_argument("--write-weight", type=float, default=2.0)
+    ap.add_argument("--read-weight", type=float, required=True)
+    ap.add_argument("--write-weight", type=float, required=True)
     ap.add_argument("--out")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
+    if not math.isfinite(a.read_weight) or a.read_weight < 0:
+        ap.error("--read-weight must be finite and nonnegative")
+    if not math.isfinite(a.write_weight) or a.write_weight < 0:
+        ap.error("--write-weight must be finite and nonnegative")
     if a.last is not None and a.last < 1:
         raise SystemExit("--last must be at least 1")
     weights = (1.0, a.read_weight, a.write_weight)
+    threshold = miss_threshold()
     registry = json.loads(REGISTRY.read_text(encoding="utf-8-sig")) if REGISTRY.exists() else {}
     if not isinstance(registry, dict):
         raise SystemExit("workflow_metrics: worker registry must be an object")
@@ -311,7 +330,7 @@ def main() -> int:
         try:
             if not isinstance(entry, dict):
                 raise ValueError("worker entry must be an object")
-            row = analyse_worker(name, entry, weights)
+            row = analyse_worker(name, entry, weights, threshold)
         except (OSError, ValueError, TypeError, AttributeError) as exc:
             print(f"workflow_metrics: skipped worker {name}: {exc}", file=sys.stderr)
             continue

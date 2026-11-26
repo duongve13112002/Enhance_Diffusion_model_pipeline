@@ -66,7 +66,7 @@ def test_fix_rewrites_only_fixable_files_and_prints_them(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     (repo / "tasks" / "STATUS.md").write_bytes(b"# status\r\nrow\r\n")
-    assert ec.main(["--root", str(repo), "--fix"]) == 1  # legacy index CRLF and the lone CR remain
+    assert ec.main(["--root", str(repo), "--timeout", "60", "--fix"]) == 1
     out = capsys.readouterr().out
     assert "fixed tasks/STATUS.md: CRLF -> LF" in out
     assert "old/legacy.md: index copy has CRLF" in out and "tasks/lonecr.md: lone CR" in out
@@ -102,7 +102,7 @@ def test_fix_never_follows_or_replaces_a_symlink(repo: Path) -> None:
 
 def test_without_fix_nothing_changes(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (repo / "tasks" / "STATUS.md").write_bytes(b"x\r\n")
-    assert ec.main(["--root", str(repo), "tasks/STATUS.md"]) == 1
+    assert ec.main(["--root", str(repo), "--timeout", "60", "tasks/STATUS.md"]) == 1
     assert (
         "tasks/STATUS.md: working copy has CRLF line endings (eol=lf) (run with --fix)"
         in capsys.readouterr().out
@@ -111,17 +111,19 @@ def test_without_fix_nothing_changes(repo: Path, capsys: pytest.CaptureFixture[s
 
 
 def test_clean_and_path_limits(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert ec.main(["--root", str(repo), "tasks/STATUS.md", "frontend/app.js"]) == 0
+    assert (
+        ec.main(["--root", str(repo), "--timeout", "60", "tasks/STATUS.md", "frontend/app.js"]) == 0
+    )
     assert "eol_check: clean" in capsys.readouterr().out
-    assert ec.main(["--root", str(repo), "--fix", "old/legacy.md"]) == 1
+    assert ec.main(["--root", str(repo), "--timeout", "60", "--fix", "old/legacy.md"]) == 1
 
 
 def test_git_failure_exits_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert ec.main(["--root", str(tmp_path / "missing")]) == 2
+    assert ec.main(["--root", str(tmp_path / "missing"), "--timeout", "60"]) == 2
     assert "git ls-files failed" in capsys.readouterr().err
 
 
-def test_timeout_override_and_refusal(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_timeout_override_and_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[object] = []
 
     def fake_run(command: list[str], **kwargs: object) -> ec.subprocess.CompletedProcess[bytes]:
@@ -129,11 +131,14 @@ def test_timeout_override_and_refusal(repo: Path, monkeypatch: pytest.MonkeyPatc
         return ec.subprocess.CompletedProcess(command, 0, b"", b"")
 
     monkeypatch.setattr(ec.subprocess, "run", fake_run)
-    assert ec.main(["--root", str(repo), "--timeout", "7"]) == 0
+    root = ["--root", str(tmp_path)]
+    assert ec.main([*root, "--timeout", "7"]) == 0
     assert seen == [7]
-    with pytest.raises(SystemExit) as exc:
-        ec.main(["--root", str(repo), "--timeout", "soon"])
-    assert exc.value.code == 2
+    for args in ([], ["--timeout", "soon"], ["--timeout", "0"]):
+        with pytest.raises(SystemExit) as exc:
+            ec.main([*root, *args])
+        assert exc.value.code == 2
+    assert seen == [7]
 
 
 def test_parse_eol() -> None:

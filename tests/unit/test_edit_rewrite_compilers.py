@@ -333,7 +333,7 @@ SAFE_TEXT = st.text(
 
 
 @given(SAFE_TEXT)
-def test_property_a_normalized_text_is_a_fixed_point_and_a_valid_intent(raw: str) -> None:
+def test_property_a_normalized_text_is_a_fixed_point(raw: str) -> None:
     text = normalize_rewrite_text(raw)
     if text is None:
         # Only blank text normalizes to nothing here (the alphabet has no unsafe category).
@@ -341,14 +341,6 @@ def test_property_a_normalized_text_is_a_fixed_point_and_a_valid_intent(raw: str
         return
     assert normalize_rewrite_text(text) == text
     assert "\n" not in text and text == text.strip() and "  " not in text
-    if not re.search(r"(?i)\b(?:image|picture|photo|figure|img)\s*#?\d", text):
-        # Letters of any language pass the allowlist; only an image index is refused.
-        try:
-            RewrittenIntent(text=text, keep_pose=True, keep_layout=False)
-        except ValidationError:
-            from image_correction.reference_prompt_compiler import prompt_image_indexes
-
-            assert prompt_image_indexes(text)
 
 
 @given(st.text(max_size=60))

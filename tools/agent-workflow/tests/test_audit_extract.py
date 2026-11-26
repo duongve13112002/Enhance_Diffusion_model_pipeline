@@ -77,7 +77,21 @@ def project(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def run(root: Path, transcripts: Path, *args: str) -> int:
-    return ax.main(["--project-root", str(root), "--transcripts-dir", str(transcripts), *args])
+    return ax.main(
+        [
+            "--project-root",
+            str(root),
+            "--transcripts-dir",
+            str(transcripts),
+            "--default-days",
+            "3",
+            "--max-message-chars",
+            "1500",
+            "--max-total-chars",
+            "40000",
+            *args,
+        ]
+    )
 
 
 def digest(root: Path) -> str:

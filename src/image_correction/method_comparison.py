@@ -69,8 +69,6 @@ E2E_EDIT_PLAN_SCHEMA: Final = "r3-e2e-edit-plan/1"
 MAX_SPEC_BYTES: Final = 1_048_576
 MAX_LABELS_BYTES: Final = 1_048_576
 MAX_RUN_DOCUMENT_BYTES: Final = 67_108_864
-MAX_RUNS: Final = 64
-MAX_RUN_CASES: Final = 10_000
 # Protocol-bound label values: a block that is missing, a field that is null.
 ABSENT: Final = "absent"
 UNSET: Final = "unset"
@@ -328,11 +326,14 @@ class ComparisonRunSpec(_Strict):
     follow the plan's order; the report records them and the digest of the run summary.
     """
 
-    run_directory: str = Field(min_length=1, max_length=512)
+    # No width or count ceiling below: a path is contained by ``ProjectPaths.resolve`` and the
+    # case ids are matched against the run's own plan (unknown, repeated or unordered ids are
+    # refused in ``load_run``), so the document's byte bound is the only size limit.
+    run_directory: str = Field(min_length=1)
     state: Literal["warm", "cold"]
-    labels: str | None = Field(min_length=1, max_length=512)
-    case_ids: tuple[Annotated[str, Field(min_length=1, max_length=128)], ...] | None = Field(
-        default=None, min_length=1, max_length=MAX_RUN_CASES, strict=False
+    labels: str | None = Field(min_length=1)
+    case_ids: tuple[Annotated[str, Field(min_length=1)], ...] | None = Field(
+        default=None, min_length=1, strict=False
     )
 
 
@@ -341,17 +342,23 @@ class ComparisonSpec(_Strict):
 
     schema_id: Literal["method-comparison-spec/1"] = Field(alias="schema")
     latency_target_seconds: float = Field(gt=0, allow_inf_nan=False)
-    target_percentile: Literal[50, 95]
+    # The operator's percentile: the domain of ``nearest_rank`` (a mathematical bound, not a
+    # product choice), so the spec accepts every percentile the report can compute.
+    # Must equal ``vast_flow_profile.require_percentile`` (that module is stdlib-only and an import
+    # edge here would pull its closure into the evidence scopes): ``test_4e_b1_fix`` pins both.
+    target_percentile: int = Field(ge=1, le=100)
     small_n_threshold: int = Field(ge=1)
     # A JSON array becomes the tuple (strict mode refuses a list); each run stays strict.
-    runs: tuple[ComparisonRunSpec, ...] = Field(min_length=1, max_length=MAX_RUNS, strict=False)
+    runs: tuple[ComparisonRunSpec, ...] = Field(min_length=1, strict=False)
 
 
 class _LabelsDocument(_Strict):
     schema_id: Literal["method-comparison-labels/1"] = Field(alias="schema")
-    run_id: str = Field(min_length=1, max_length=64)
+    # Matched against the run's id and plan cases in ``_labels``; an id or case that does not
+    # match is refused there, so no width or count ceiling is needed here.
+    run_id: str = Field(min_length=1)
     plan_sha256: str = Field(pattern=_SHA256_PATTERN)
-    labels: dict[str, HumanLabel] = Field(max_length=10_000)
+    labels: dict[str, HumanLabel]
 
 
 @dataclass(frozen=True, slots=True)

@@ -20,6 +20,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Any, BinaryIO, cast
 
 ROOT = Path(__file__).resolve().parents[3]
 STATE = Path(os.environ.get("AGENT_WORKFLOW_STATE_DIR") or ROOT / ".tmp" / "pm-state")
@@ -32,10 +33,8 @@ TOOLS = Path(__file__).resolve().parents[1]
 CONFIG = TOOLS / "memory_hooks.json"
 # Hooks run with `python -I` (no script directory on sys.path): the settings loader is imported by file path.
 CONFIG_MODULE = TOOLS / "memory_hooks_config.py"
-# Protocol-bound (OS file locking, not a deployment choice): the retry budget is about 2 s in total.
 # The PM may have the note open in an editor or a reader may hold it: `os.replace` onto it fails on Windows while
 # another process holds it without delete sharing, usually for milliseconds.
-REPLACE_ATTEMPTS = 40
 REPLACE_WAIT_SECONDS = 0.05
 # Set only for cli_worker workers (same switch as ctx_nudge and session_context).
 WORKER_ENV_FLAG = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
@@ -48,7 +47,7 @@ def load_json(path: Path) -> object:
         return None
 
 
-def worker_registry() -> dict[str, dict]:
+def worker_registry() -> dict[str, dict[str, Any]]:
     data = load_json(STATE / "cli-workers.json")
     if not isinstance(data, dict):
         return {}
@@ -135,7 +134,9 @@ def inflight_copy(note_text: str) -> list[str]:
     ]
 
 
-def build_snapshot(event: dict, workers: dict[str, dict], note_text: str = "") -> str:
+def build_snapshot(
+    event: dict[str, Any], workers: dict[str, dict[str, Any]], note_text: str = ""
+) -> str:
     busy = [
         f"{name} ({w.get('model', '?')}, {w.get('label', '')}, last_used {w.get('last_used', '?')})"
         for name, w in workers.items()
@@ -173,6 +174,7 @@ def without_snapshots(text: str) -> str:
 
 
 def write_note(snapshot: str) -> None:
+    attempts = int_setting("precompact_replace_attempts")
     # utf-8-sig drops an editor's BOM (it would hide the first heading); surrogateescape keeps stray bytes of the
     # PM's text intact instead of failing the whole snapshot.
     old = NOTE.read_text(encoding="utf-8-sig", errors="surrogateescape") if NOTE.exists() else ""
@@ -180,12 +182,12 @@ def write_note(snapshot: str) -> None:
     tmp = NOTE.with_name(f"{NOTE.name}.{os.getpid()}.tmp")
     try:
         tmp.write_bytes(data)
-        for attempt in range(REPLACE_ATTEMPTS):
+        for attempt in range(attempts):
             try:
                 os.replace(tmp, NOTE)
                 return
             except PermissionError:
-                if attempt < REPLACE_ATTEMPTS - 1:
+                if attempt + 1 < attempts:
                     time.sleep(REPLACE_WAIT_SECONDS)
         NOTE.write_bytes(
             data
@@ -200,7 +202,7 @@ def read_event() -> str:
     stream = getattr(sys.stdin, "buffer", None)
     if stream is None:
         return sys.stdin.read()
-    return stream.read().decode("utf-8-sig", errors="replace")
+    return cast(BinaryIO, stream).read().decode("utf-8-sig", errors="replace")
 
 
 def main() -> int:

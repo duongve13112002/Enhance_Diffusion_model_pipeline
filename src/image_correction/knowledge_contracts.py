@@ -40,14 +40,10 @@ from image_correction.references import (
 )
 
 KNOWLEDGE_SCHEMA_VERSION: Literal["knowledge-v1"] = "knowledge-v1"
-# Protocol-bound (R3-CEILING-SWEEP Q2): parser ceilings of the versioned knowledge-v1 records;
-# the publisher and every reader validate with the same values, so raising one needs a new
-# schema version. Deployment limits may only tighten them.
-MAX_REGION_LINKS = 256
-MAX_CONFLICT_MEMBERS = 256
-MAX_CONFLICT_SUMMARY_CHARS = 4_096
-MAX_CONFLICT_PAYLOAD_BYTES = 65_536
-MAX_REGIONS_PER_ASSET = 4_096
+# No source width or count ceiling on a knowledge-v1 record field (decision 315, ratchet 4E G05):
+# the text and count limits of a curation request are the ``knowledge.api.curation_limits``
+# profile values, checked where a record is created (``knowledge_api``); a width is not part of
+# the payload hash, so a record written under an older width reads and hashes unchanged.
 _NETWORK_LOCATOR = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
 
@@ -107,7 +103,7 @@ class ReviewDecision(KnowledgeModel):
     state: ReviewState
     reviewed_by: RegistryId | None = None
     reviewed_at: datetime | None = None
-    reason: str | None = Field(default=None, min_length=1, max_length=4_096)
+    reason: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def validate_review_evidence(self) -> ReviewDecision:
@@ -125,7 +121,7 @@ class ReviewDecision(KnowledgeModel):
 
 class FacetValue(KnowledgeModel):
     state: FacetState
-    value: str | None = Field(default=None, min_length=1, max_length=1_024)
+    value: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def validate_value_state(self) -> FacetValue:
@@ -144,19 +140,19 @@ FrozenFacetMapping = Annotated[
 class PublisherPayload(KnowledgeModel):
     kind: Literal[KnowledgeRecordKind.PUBLISHER] = KnowledgeRecordKind.PUBLISHER
     publisher_id: RegistryId
-    name: str = Field(min_length=1, max_length=1_024)
-    authority_tier: str = Field(min_length=1, max_length=128)
-    jurisdiction: str | None = Field(default=None, min_length=1, max_length=256)
+    name: str = Field(min_length=1)
+    authority_tier: str = Field(min_length=1)
+    jurisdiction: str | None = Field(default=None, min_length=1)
 
 
 class SourceDocumentPayload(KnowledgeModel):
     kind: Literal[KnowledgeRecordKind.SOURCE_DOCUMENT] = KnowledgeRecordKind.SOURCE_DOCUMENT
     source_document_id: RegistryId
-    title: str = Field(min_length=1, max_length=2_048)
+    title: str = Field(min_length=1)
     publisher_id: RegistryId
     asset_id: RegistryId
-    source_locator: str = Field(min_length=1, max_length=4_096)
-    selector: str = Field(min_length=1, max_length=4_096)
+    source_locator: str = Field(min_length=1)
+    selector: str = Field(min_length=1)
     languages: tuple[str, ...] = ()
     issued_at: datetime | None = None
 
@@ -205,10 +201,10 @@ class SourceDocumentPayload(KnowledgeModel):
 class ProvenanceActivityPayload(KnowledgeModel):
     kind: Literal[KnowledgeRecordKind.PROVENANCE_ACTIVITY] = KnowledgeRecordKind.PROVENANCE_ACTIVITY
     activity_id: RegistryId
-    activity_type: str = Field(min_length=1, max_length=128)
+    activity_type: str = Field(min_length=1)
     agent_id: RegistryId
     input_version_ids: tuple[RegistryId, ...] = ()
-    method: str = Field(min_length=1, max_length=1_024)
+    method: str = Field(min_length=1)
 
     @field_validator("input_version_ids")
     @classmethod
@@ -253,7 +249,7 @@ class AssertionPayload(KnowledgeModel):
 class AssetPayload(KnowledgeModel):
     kind: Literal[KnowledgeRecordKind.ASSET] = KnowledgeRecordKind.ASSET
     asset: ReferenceAsset
-    bundle_path: str = Field(min_length=1, max_length=4_096)
+    bundle_path: str = Field(min_length=1)
     applicability_id: RegistryId
     transfer_policy_id: RegistryId
 
@@ -311,26 +307,27 @@ class AssetRegionPayload(KnowledgeModel):
     asset_id: RegistryId
     asset_version_id: RegistryId
     asset_sha256: Sha256Digest
-    label: str = Field(min_length=1, max_length=1_024)
+    label: str = Field(min_length=1)
     role: ReferenceRole
     geometry: NormalizedRegionBox
-    selector: str = Field(min_length=1, max_length=4_096)
-    assertion_ids: tuple[RegistryId, ...] = Field(default=(), max_length=MAX_REGION_LINKS)
-    concept_ids: tuple[RegistryId, ...] = Field(default=(), max_length=MAX_REGION_LINKS)
+    # Derived from the geometry (checked below), so its width is never a choice.
+    selector: str = Field(min_length=1)
+    assertion_ids: tuple[RegistryId, ...] = ()
+    concept_ids: tuple[RegistryId, ...] = ()
 
     @model_validator(mode="after")
     def validate_region(self) -> AssetRegionPayload:
         if self.selector != self.geometry.selector:
             raise ValueError("region selector must be derived from geometry")
         links = (*self.assertion_ids, *self.concept_ids)
-        if len(links) > MAX_REGION_LINKS or len(links) != len(set(links)):
-            raise ValueError("region links must be unique and bounded")
+        if len(links) != len(set(links)):
+            raise ValueError("region links must be unique")
         return self
 
 
 class ConflictResolution(KnowledgeModel):
     winning_record_id: RegistryId
-    reason: str = Field(min_length=1, max_length=4_096)
+    reason: str = Field(min_length=1)
 
 
 FrozenMemberPins = Annotated[
@@ -346,11 +343,13 @@ class ConflictPayload(KnowledgeModel):
     conflict_type: Literal[
         "version", "identity", "jurisdiction", "context", "negation", "provenance", "rights"
     ]
-    member_record_ids: tuple[RegistryId, ...] = Field(min_length=2, max_length=MAX_CONFLICT_MEMBERS)
-    member_version_ids: FrozenMemberPins = Field(min_length=2, max_length=MAX_CONFLICT_MEMBERS)
-    summary: str = Field(min_length=1, max_length=MAX_CONFLICT_SUMMARY_CHARS)
+    # A conflict needs two members; the member, summary and payload-size limits are the
+    # ``curation_limits`` profile values (``knowledge_api._check_conflict_limits``).
+    member_record_ids: tuple[RegistryId, ...] = Field(min_length=2)
+    member_version_ids: FrozenMemberPins = Field(min_length=2)
+    summary: str = Field(min_length=1)
     resolution: ConflictResolution | None = None
-    dismissal_reason: str | None = Field(default=None, min_length=1, max_length=4_096)
+    dismissal_reason: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def validate_members(self) -> ConflictPayload:
@@ -367,8 +366,6 @@ class ConflictPayload(KnowledgeModel):
                 raise ValueError("conflict winner must be a member")
             if self.dismissal_reason is not None:
                 raise ValueError("a conflict cannot be resolved and dismissed")
-        if len(canonical_json_bytes(self.model_dump(mode="python"))) > MAX_CONFLICT_PAYLOAD_BYTES:
-            raise ValueError("conflict payload exceeds the protocol ceiling")
         return self
 
 

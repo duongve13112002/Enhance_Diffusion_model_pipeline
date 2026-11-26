@@ -61,7 +61,7 @@ Run `start` and `send` from the canonical checkout. The call blocks until the tu
 - **What a miss looks like:** in `.tmp/cli-jobs/<w>/NNN.jsonl` each `assistant` event has `message.usage` with `input_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens` (one API call can repeat under the same `message.id`; count it once). The first call of a session is an expected write. A later call is a miss when `cache_read` is more than 4096 tokens below the previous call's context (input + read + write): the prefix was rewritten, so `cache_creation` is large instead. `send` prints `resume cache: first call read X of previous Y`; X far below Y is a resume miss.
 
 ```text
-python -B tools/agent-workflow/cache_check.py [--since-hours 24] [--name <w>]
+python -B tools/agent-workflow/cache_check.py --since-hours 24 [--name <w>]
 ```
 
 It prints hit rate per log, a total, and each miss (worker, log, "turn start (resume)" or call number, tokens rewritten, minutes after the previous turn); for Gemini jobs it prints `cache_read_tokens` against uncached `input_tokens`. `workflow_metrics.py` counts the same misses per worker (`Resume miss`, `Call miss`, `Miss write`).
@@ -84,7 +84,7 @@ It prints hit rate per log, a total, and each miss (worker, log, "turn start (re
 - **Per worker or task:**
 
 ```text
-python -B tools/agent-workflow/workflow_metrics.py --last 10 [--since TS] [--until TS] [--guarded yes|no] [--split TS] [--out FILE]
+python -B tools/agent-workflow/workflow_metrics.py --read-weight 0.1 --write-weight 2.0 --last 10 [--since TS] [--until TS] [--guarded yes|no] [--split TS] [--out FILE]
 python -B tools/agent-workflow/usage_breakdown.py <PM-transcript.jsonl> --date YYYY-MM-DD
 ```
 

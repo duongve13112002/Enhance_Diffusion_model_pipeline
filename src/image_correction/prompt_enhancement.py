@@ -126,29 +126,17 @@ LEDGER_STAGE = "prompt_enhancement_ledger"
 LEDGER_RECHECK_STAGE = "prompt_enhancement_ledger_recheck"
 # The closed refusal a local candidate ledger that is incomplete or untrusted ends with.
 LEDGER_UNTRUSTED: Final = "candidate_ledger_untrusted"
-# Protocol-bound allowlist of redacted client failure codes that may enter lineage.
-_CLIENT_FAILURE_CODES = frozenset(
-    {
-        "deadline_exceeded",
-        "model_mismatch",
-        "invalid_completion",
-        "truncated_response",
-        "evidence_write_failed",
-        "transport_error",
-        "response_too_large",
-        "invalid_json",
-        "invalid_json_structure",
-        "overloaded",
-        "service_unavailable",
-        "setup_required",
-        "runtime_response_mismatch",
-        "unexpected_reasoning_output",
-    }
-)
+# The redacted client failure codes that may enter lineage are the one closed export of the client
+# that raises them (``qwen_client.QWEN_CLIENT_FAILURE_CODES``); this module keeps no copy. A code
+# outside it is recorded as ``refused_unknown``. Recognising a code only names the reason: whether
+# it enters the failure window or escalates is decided by the set below.
 # Decision 236 trigger allowlist (F5): reasons that mean the local model answered
 # nothing usable or something the checks rejected. Only these enter the failure window
-# or escalate; backpressure (refused_overloaded), setup, identity, evidence-write and
-# unknown failures, and an untrusted original ledger record nothing, as in verification.
+# or escalate; setup, identity, evidence-write, image-transfer, image-budget and unknown
+# failures, and an untrusted original ledger record nothing, as in verification. Decision 707:
+# the five model-answer codes (a response that failed validation, an unsupported finish state,
+# an invalid or failed repair) are model failures; whether they then reach Claude is still the
+# profile's route and budget, never this set.
 _LOCAL_MODEL_FAILURE_REASONS = frozenset(
     {
         "timeout",
@@ -156,12 +144,15 @@ _LOCAL_MODEL_FAILURE_REASONS = frozenset(
         "refused_deadline_exceeded",
         "refused_invalid_completion",
         "refused_truncated_response",
-        "refused_transport_error",
         "refused_response_too_large",
-        "refused_invalid_json",
         "refused_invalid_json_structure",
         "refused_service_unavailable",
         "refused_unexpected_reasoning_output",
+        "refused_response_validation_failed",
+        "refused_unsupported_finish_state",
+        "refused_invalid_repair_response",
+        "refused_repair_validation_failed",
+        "refused_unrepairable_response",
         "generator_token_budget_overflow",
         "candidate_image_index_unbound",
         "candidate_image_reference_invalid",
@@ -2162,10 +2153,11 @@ class PromptEnhancer:
 
     @staticmethod
     def _failure_reason(error: Exception) -> str:
-        from .qwen_client import QwenClientError
+        from . import qwen_client
 
-        if isinstance(error, QwenClientError):
-            code = error.code if error.code in _CLIENT_FAILURE_CODES else "unknown"
+        if isinstance(error, qwen_client.QwenClientError):
+            known = qwen_client.QWEN_CLIENT_FAILURE_CODES
+            code = error.code if error.code in known else "unknown"
             return "refused_" + code
         if isinstance(error, (ValueError, TypeError, AttributeError)):
             return "invalid_output"

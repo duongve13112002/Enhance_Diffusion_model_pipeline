@@ -133,8 +133,10 @@ class HybridRetrievalSettings(BaseModel):
     rights_class_uses: dict[str, frozenset[RightsClassUse]]
     dense_backend: DenseBackend
     fusion_algorithm: FusionAlgorithm
-    lexical_weight: StrictFloat = Field(ge=0.0, le=1.0)
-    dense_weight: StrictFloat = Field(ge=0.0, le=1.0)
+    # Relative weights: the fusion divides by their sum (``validate_settings`` requires it
+    # finite and positive), so no value above one is out of domain (decision 315).
+    lexical_weight: StrictFloat = Field(ge=0.0)
+    dense_weight: StrictFloat = Field(ge=0.0)
     candidate_limit: StrictInt = Field(ge=1, le=SQLITE_COUNT_LIMIT_MAX)
     per_requirement_limit: StrictInt = Field(ge=1)
     max_query_characters: StrictInt = Field(ge=1)
@@ -183,12 +185,15 @@ class RetrievalRecord(BaseModel):
 
     record_id: str = Field(min_length=1, max_length=256)
     # Dense and lexical text; its form is the snapshot's ``text_projection``.
-    searchable_text: str = Field(min_length=1, max_length=1_048_576)
+    # No source width on the two documents or the vectors: the embedding profile bounds the
+    # text (``knowledge_production`` checks it before a snapshot is built), ``dimensions``
+    # fixes the vector length (``validate_snapshot``), and old snapshots read unchanged.
+    searchable_text: str = Field(min_length=1)
     # Canonical JSON of the joined authoritative records this document was indexed with
     # (asset, rights, transfer, assertions). It is never embedded or searched; bundle
     # freezing reads it, and ``records_sha256`` binds it to the snapshot.
-    evidence_document: str = Field(min_length=1, max_length=1_048_576)
-    vector: tuple[StrictFloat, ...] = Field(min_length=1, max_length=65_536)
+    evidence_document: str = Field(min_length=1)
+    vector: tuple[StrictFloat, ...] = Field(min_length=1)
     candidate: ReferenceBindingCandidate
     rights_policy: RightsPolicy
     # The embedding of the asset's own pixels (decision 558), present only when the image
@@ -197,7 +202,6 @@ class RetrievalRecord(BaseModel):
     image_vector: tuple[StrictFloat, ...] | None = Field(
         default=None,
         min_length=1,
-        max_length=65_536,
         exclude_if=lambda value: value is None,
     )
 

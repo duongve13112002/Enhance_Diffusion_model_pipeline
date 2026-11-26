@@ -31,7 +31,7 @@ for name, relative, original, replacement, nodes in cases:
         assert result.returncode == 0
     finally:
         path.write_bytes(baseline)
-    receipt = json.loads((reports / (name + '.json')).read_text())
+    receipt = json.loads((reports / (name + '.json')).read_text(encoding="utf-8"))
     assert receipt['exit_code'] == 1, receipt
     rows.append(dict(name=name, file=relative, original=original, replacement=replacement, nodes=nodes, exit_code=receipt['exit_code']))
 (reports / 'mutants.json').write_text(json.dumps(rows, indent=2), encoding='utf-8')

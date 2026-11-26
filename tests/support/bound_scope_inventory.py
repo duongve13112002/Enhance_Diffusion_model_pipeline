@@ -2,8 +2,9 @@
 
 ``tests/support/bound_scope_inventory.json`` holds one row per bound found by ``bound_scan``
 (``lt=`` in the runtime source, ``le=``/``lt=`` in ``scripts/``, numeric ``Field(default=N)``);
-``tasks/R3_CONFIG_CLEANUP_BOUND_SCOPE.md`` is the table rendered from it. Classes follow CLAUDE.md
-section 5 and are shared with ``le_cap_inventory``.
+``tasks/R3_CONFIG_CLEANUP_BOUND_SCOPE.md`` is the table rendered from that original A4 inventory.
+The supplementary review covers the later scanner expansion and stores a source witness per row.
+Classes follow CLAUDE.md section 5 and are shared with ``le_cap_inventory``.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from tests.support.le_cap_inventory import CLASSES
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 INVENTORY_PATH = REPOSITORY / "tests" / "support" / "bound_scope_inventory.json"
+REVIEW_PATH = REPOSITORY / "tests" / "fixtures" / "bound_scope_review.json"
 MARKDOWN_PATH = REPOSITORY / "tasks" / "R3_CONFIG_CLEANUP_BOUND_SCOPE.md"
 SCHEMA = "bound-scope-inventory-v1"
 MIN_REASON_LENGTH = 40

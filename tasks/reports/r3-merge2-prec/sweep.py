@@ -23,7 +23,7 @@ entries = [
 ]
 rows = []
 for relative, name, status, evidence in entries:
-    source = (ROOT / relative).read_text()
+    source = (ROOT / relative).read_text(encoding="utf-8")
     tree = ast.parse(source)
     nodes = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name]
     if not nodes:
@@ -36,7 +36,7 @@ for relative, name, status, evidence in entries:
 
 # The exact qualification entrypoint names are recorded from the installed merged source.
 for relative in ['src/image_correction/qwen21_qualification.py', 'src/image_correction/managed_service_server.py']:
-    tree = ast.parse((ROOT / relative).read_text())
+    tree = ast.parse((ROOT / relative).read_text(encoding="utf-8"))
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue

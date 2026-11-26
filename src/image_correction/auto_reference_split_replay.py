@@ -80,6 +80,7 @@ from image_correction.mixed_span_repair import (
     SPLIT_STAGE,
     SPLIT_TIMEOUT,
     BoundSplitItem,
+    SplitLimits,
     SplitQuery,
     SplitRepairError,
     SplitReply,
@@ -108,7 +109,7 @@ def _sha256(text: str) -> str:
 
 
 def admitted_sub_spans(
-    items: Sequence[BoundSplitItem], prompt: str, parent_id: str
+    items: Sequence[BoundSplitItem], prompt: str, parent_id: str, limits: SplitLimits
 ) -> tuple[tuple[SplitQuery, ...], tuple[tuple[int, int], ...]]:
     """The sub-span queries that become keywords, and the offsets of those that cannot.
 
@@ -119,7 +120,7 @@ def admitted_sub_spans(
 
     admitted: list[SplitQuery] = []
     refused: list[tuple[int, int]] = []
-    for query in sorted(split_queries(items, prompt), key=lambda item: item.start):
+    for query in sorted(split_queries(items, prompt, limits), key=lambda item: item.start):
         key = split_key(parent_id, len(admitted) + 1)
         if query.supported and len(key) <= MAX_SPLIT_KEY_CHARACTERS:
             admitted.append(query)
@@ -151,8 +152,12 @@ def replay_split_repair(
     replies: Iterable[AutoReferenceRecord],
     identity: tuple[str, str] | None,
     records_format: str | None,
+    limits: SplitLimits | None,
 ) -> None:
     """Refuse a split repair (and its sub-span keywords) the stored records do not reproduce.
+
+    ``limits`` is the profile's split item bound (``None``: the profile declares none, so a job
+    that recorded a split repair cannot be replayed under it).
 
     ``replies`` is every stored record of the job: the replies and the call records.
     ``identity`` is the ledger's planner identity (``ledger_planner_identity``), the only
@@ -172,6 +177,8 @@ def replay_split_repair(
         if strict and any(_split_class(item) for item in stored):
             raise SplitReplayError("a stored split or re-judge reply needs its recorded repair")
         return
+    if limits is None:
+        raise SplitReplayError("a split repair replays under the profile's split item bound")
     if _sha256(prompt) != ledger.original_prompt_sha256 or evidence.ledger_sha256 != ledger.sha256:
         raise SplitReplayError("a split repair replays against its own prompt and ledger")
     if evidence.schema_version != AUTO_REFERENCE_EVIDENCE_SPLIT_VERSION:
@@ -179,7 +186,9 @@ def replay_split_repair(
             raise SplitReplayError("a v1 split repair has no call record")
         if strict:
             raise SplitReplayError("a call-record job records its split repair as v2")
-        _replay_v1(evidence, prompt=prompt, ledger=ledger, stored=stored, identity=identity)
+        _replay_v1(
+            evidence, prompt=prompt, ledger=ledger, stored=stored, identity=identity, limits=limits
+        )
         return
     if (strict or repair.call_records_sha256 is not None) and (
         repair.call_records_sha256 != call_records_digest(calls)
@@ -237,6 +246,7 @@ def replay_split_repair(
             stored=stored,
             identity=identity,
             sent=sent,
+            limits=limits,
         )
         exhausted = code == SPLIT_BUDGET_EXHAUSTED
         if record.call is not None:
@@ -336,9 +346,9 @@ def _parent_span(
     return None if start is None or end is None else (start, end)
 
 
-def _renders(prompt: str, span: tuple[int, int]) -> bool:
+def _renders(prompt: str, span: tuple[int, int], limits: SplitLimits) -> bool:
     try:
-        render_split_request(prompt, span)
+        render_split_request(prompt, span, limits)
     except SplitRepairError:
         return False
     return True
@@ -351,6 +361,7 @@ def _not_sent_code(
     dependants: bool,
     identity: tuple[str, str] | None,
     prompt: str,
+    limits: SplitLimits,
 ) -> str:
     """The recorded reason a call was never sent, within what the ledger allows (stage order:
     budget, route, identity, unbound parent, dependants, cancellation, unrenderable span)."""
@@ -371,7 +382,7 @@ def _not_sent_code(
         return code
     if code == SPLIT_CANCELLED:
         return code
-    if code == SPLIT_PARENT_UNBOUND and not _renders(prompt, span):
+    if code == SPLIT_PARENT_UNBOUND and not _renders(prompt, span, limits):
         return code
     raise SplitReplayError("a call never sent records its reason")
 
@@ -385,6 +396,7 @@ def _rebuild_outcome(
     stored: tuple[StoredReply, ...],
     identity: tuple[str, str] | None,
     sent: int,
+    limits: SplitLimits,
 ) -> tuple[str | None, tuple[SplitQuery, ...], tuple[tuple[int, int], ...]]:
     """One parent's call outcome, its admitted and its refused sub-spans, from its record."""
 
@@ -392,7 +404,12 @@ def _rebuild_outcome(
     dependants = any(outcome.requirement_id in other.depends_on for other in ledger.requirements)
     if record.request_sha256 is None:
         code = _not_sent_code(
-            record.code, span=span, dependants=dependants, identity=identity, prompt=prompt
+            record.code,
+            span=span,
+            dependants=dependants,
+            identity=identity,
+            prompt=prompt,
+            limits=limits,
         )
         return code, (), ()
     if record.call != sent:
@@ -400,7 +417,7 @@ def _rebuild_outcome(
     if identity is None or span is None or dependants:
         raise SplitReplayError("a split call is sent only for a bound parent")
     try:
-        request = render_split_request(prompt, span)
+        request = render_split_request(prompt, span, limits)
     except SplitRepairError:
         raise SplitReplayError("a recorded split request does not render") from None
     if _sha256(request.user_text) != record.request_sha256:
@@ -428,11 +445,11 @@ def _rebuild_outcome(
         return SPLIT_IDENTITY_MISMATCH, (), ()
     try:
         items = bind_split_reply(
-            reply, prompt=prompt, span=span, request_sha256=request.request_sha256
+            reply, prompt=prompt, span=span, request_sha256=request.request_sha256, limits=limits
         )
     except SplitRepairError as error:
         return error.code, (), ()
-    queries, refused = admitted_sub_spans(items, prompt, outcome.requirement_id)
+    queries, refused = admitted_sub_spans(items, prompt, outcome.requirement_id, limits)
     return (None if queries else SPLIT_NO_KEYWORD), queries, refused
 
 
@@ -543,6 +560,7 @@ def _replay_v1(
     ledger: RequirementLedger,
     stored: tuple[StoredReply, ...],
     identity: tuple[str, str] | None,
+    limits: SplitLimits,
 ) -> None:
     """Base (v1) repair: refused when it admitted a keyword; otherwise the base shape checks.
 
@@ -564,7 +582,7 @@ def _replay_v1(
         if span is None:
             raise SplitReplayError("a split call needs its bound parent span")
         try:
-            request = render_split_request(prompt, span)
+            request = render_split_request(prompt, span, limits)
         except SplitRepairError as error:
             raise SplitReplayError("a recorded split request does not render") from error
         if _sha256(request.user_text) not in repair.split_request_sha256s:
@@ -580,12 +598,13 @@ def _replay_v1(
                 prompt=prompt,
                 span=span,
                 request_sha256=request.request_sha256,
+                limits=limits,
             )
         except SplitRepairError:
             items = ()
         queries = tuple(
             sorted(
-                (query for query in split_queries(items, prompt) if query.supported),
+                (query for query in split_queries(items, prompt, limits) if query.supported),
                 key=lambda query: query.start,
             )
         )

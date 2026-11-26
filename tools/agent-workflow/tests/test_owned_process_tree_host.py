@@ -104,10 +104,11 @@ def test_codex_stop_never_falls_back_to_parent_when_taskkill_refuses(
     )
     calls = []
     monkeypatch.setattr(cb, "executable_identity", lambda *a: None)  # Identity-only labelled seam.
+    monkeypatch.setattr(cw, "NATIVE_WINDOWS", True)
     monkeypatch.setattr(
         cw,
         "sys",
-        SimpleNamespace(platform="win32", executable="inert-bootstrap.exe", modules=sys.modules),
+        SimpleNamespace(executable="inert-bootstrap.exe", modules=sys.modules),
     )
     monkeypatch.setattr(cw, "own_start", lambda pid: 123.0)
     monkeypatch.setattr(cw, "update_entry", lambda *a, **k: True)
@@ -159,7 +160,7 @@ def test_codex_stop_never_falls_back_to_parent_when_taskkill_refuses(
 
 
 def test_windows_unowned_stop_is_an_error_without_leader_kill(monkeypatch):
-    monkeypatch.setattr(cw, "sys", SimpleNamespace(platform="win32", modules=sys.modules))
+    monkeypatch.setattr(cw, "NATIVE_WINDOWS", True)
     monkeypatch.setattr(cw, "kill_tree", lambda *a: False)
     proc = SimpleNamespace(pid=123, poll=lambda: None, kill=lambda: pytest.fail("leader-only kill"))
     with pytest.raises(tree.TreeError, match="ownership"):
@@ -300,7 +301,7 @@ def test_native_helper_owns_before_communicate_and_keeps_failed_ownership(
 ):
     events = []
     group, process = Group(events), Process(events)
-    monkeypatch.setattr(tree, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(tree, "NATIVE_WINDOWS", True)
     monkeypatch.setattr(tree, "WindowsJob", lambda: group)
 
     def popen(command, **options):
@@ -359,7 +360,7 @@ def test_native_helper_owns_before_communicate_and_keeps_failed_ownership(
 
 @pytest.mark.parametrize("timeout", [None, True, 0, -1, float("inf"), float("nan")])
 def test_native_helper_refuses_unbounded_cleanup_before_spawn(monkeypatch, timeout):
-    monkeypatch.setattr(tree, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(tree, "NATIVE_WINDOWS", True)
     monkeypatch.setattr(tree.subprocess, "Popen", lambda *a, **k: pytest.fail("unbounded spawn"))
     with pytest.raises(ValueError, match="positive timeout"):
         tree.run(["inert-helper"], timeout=timeout)
@@ -372,7 +373,7 @@ def test_helper_result_waits_for_stop_barrier_even_after_venv_parent_exits(monke
     process.communicate = lambda *a, **k: (b"done", b"")
     # Labelled model: native base-interpreter accounting can outlast parent wait.
     group.active = lambda: 0 if group.terminated else 1
-    monkeypatch.setattr(tree, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(tree, "NATIVE_WINDOWS", True)
     monkeypatch.setattr(tree, "WindowsJob", lambda: group)
     monkeypatch.setattr(tree.subprocess, "Popen", lambda *a, **k: process)
     result = tree.run(["inert-helper"], timeout=7)

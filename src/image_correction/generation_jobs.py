@@ -73,9 +73,6 @@ RECORD_BYTES_PER_CANDIDATE: Final = 4_096
 # Protocol-bound: bound of the structured job record (stage evidence documents): 1 MiB of
 # job-level evidence plus the per-candidate reserve for the most candidates a job can hold.
 MAX_RECORD_BYTES: Final = 1_048_576 + MAX_CANDIDATES_PER_JOB * RECORD_BYTES_PER_CANDIDATE
-# Protocol-bound: bound of one stored artifact (a candidate is bounded far below this by the
-# generator client's own ``max_candidate_bytes``).
-MAX_ARTIFACT_BYTES: Final = 268_435_456
 # Protocol-bound: the stored timestamp format (fixed width, so text order is time order).
 _TIME_FORMAT: Final = "%Y-%m-%dT%H:%M:%S.%fZ"
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -1069,7 +1066,9 @@ class GenerationJobStore:
             or type(ordinal) is not int
             or ordinal < 0
             or not isinstance(data, bytes)
-            or not 0 < len(data) <= MAX_ARTIFACT_BYTES
+            # No store ceiling: a candidate is bounded by the generator client's profile value
+            # ``max_candidate_bytes`` (R-K4); the caller already holds these bytes in memory.
+            or not data
         ):
             raise ValueError("artifact arguments are invalid")
         with self._connection() as connection:
@@ -1480,7 +1479,6 @@ def read_verified_bundle(store: GenerationJobStore, job_id: str) -> GenerationRe
 __all__ = [
     "ARTIFACT_KINDS",
     "CANDIDATE_INDEX_DIGITS",
-    "MAX_ARTIFACT_BYTES",
     "MAX_CANDIDATES_PER_JOB",
     "MAX_RECORD_BYTES",
     "NON_TERMINAL_ORDER",

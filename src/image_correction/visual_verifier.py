@@ -336,7 +336,7 @@ class VisualVerificationRequest(VerificationModel):
 
     request_id: RegistryId
     allow_cloud: StrictBool = False
-    original_prompt: str = Field(min_length=1, max_length=65_536, repr=False)
+    original_prompt: str = Field(min_length=1, repr=False)
     requirements: Annotated[
         tuple[VerificationRequirementInput, ...], Field(min_length=1, max_length=512)
     ]
@@ -453,7 +453,7 @@ class GenerationVerificationRequest(VerificationModel):
 
     request_id: RegistryId
     allow_cloud: StrictBool = False
-    original_prompt: str = Field(min_length=1, max_length=65_536, repr=False)
+    original_prompt: str = Field(min_length=1, repr=False)
     ledger_sha256: Sha256Digest
     requirements: Annotated[
         tuple[VerificationRequirementInput, ...], Field(min_length=1, max_length=512)

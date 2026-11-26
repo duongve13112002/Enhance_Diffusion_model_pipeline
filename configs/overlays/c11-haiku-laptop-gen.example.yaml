@@ -39,6 +39,7 @@ requirement_planner:
     # C11 e3: a Haiku planner has no split route (the route is local only), so no split call.
     mixed_span_repair_max_calls: 0
     mixed_span_repair_timeout_seconds: 30.0
+    mixed_span_repair_max_split_items: 64
     authority:
       - provider_id: claude
         model: claude-haiku-5-5

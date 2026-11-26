@@ -33,15 +33,15 @@ def method(text: str, name: str) -> ast.FunctionDef:
 def main() -> None:
     assert Path.cwd() == ROOT
     if sys.argv[1] == "inspect":
-        hashes = json.loads((REPORT / "candidate-files.json").read_text())
+        hashes = json.loads((REPORT / "candidate-files.json").read_text(encoding="utf-8"))
         assert all(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest() == digest for relative, digest in hashes.items())
-        source = (ROOT / "src/image_correction/config.py").read_text()
+        source = (ROOT / "src/image_correction/config.py").read_text(encoding="utf-8")
         bodies = {}
         for ref, name in ((PARENT, "validate_claude_boundary"), (INCOMING, "validate_managed_generation_binding")):
             original = subprocess.check_output(["git", "show", f"{ref}:src/image_correction/config.py"], cwd=ROOT).decode()
             assert ast.dump(method(original, name)) == ast.dump(method(source, name))
             bodies[name] = f"AST identical to {ref}"
-        pins = (ROOT / "tests/unit/test_auto_reference_off_golden.py").read_text()
+        pins = (ROOT / "tests/unit/test_auto_reference_off_golden.py").read_text(encoding="utf-8")
         original = subprocess.check_output(["git", "show", f"{PARENT}:tests/unit/test_auto_reference_off_golden.py"], cwd=ROOT).decode()
         gates = {}
         for name in ("BASE_EDIT_BUNDLE", "BASE_EDIT_OUTCOME", "BASE_NO_OP_OUTCOME"):

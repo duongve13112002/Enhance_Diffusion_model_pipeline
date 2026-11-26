@@ -213,7 +213,7 @@ jobs:
         shell: pwsh
         run: |
           $python = if ($IsWindows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" }
-          & $python tools/agent-workflow/eol_check.py
+          & $python tools/agent-workflow/eol_check.py --timeout 60
           exit $LASTEXITCODE
 
   coverage:

@@ -297,9 +297,10 @@ class ConceptLabelRule(_ProfileModel):
     exclusions (decisions 434 and 436) as data; the validator refuses them whatever the table says.
     """
 
-    table_file: str = Field(min_length=1, max_length=1_024)
+    # Project-relative paths: containment is checked where they are resolved; no width repeats it.
+    table_file: str = Field(min_length=1)
     table_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    approval_file: str = Field(min_length=1, max_length=1_024)
+    approval_file: str = Field(min_length=1)
     approval_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     max_concepts: StrictInt = Field(gt=0)
     max_aliases_per_concept: StrictInt = Field(gt=0)
@@ -358,7 +359,7 @@ class CuratorImportProfile(_ProfileModel):
     catalogue_filename: str = Field(min_length=1, max_length=255)
     max_catalogue_bytes: StrictInt = Field(gt=0)
     max_rows: StrictInt = Field(gt=0)
-    staging_dir: str = Field(min_length=1, max_length=1_024)
+    staging_dir: str = Field(min_length=1)
     # Human-only factor for terminal decisions (see knowledge_curator_pin).
     pin_file: str
     pin_max_attempts: StrictInt = Field(ge=1)

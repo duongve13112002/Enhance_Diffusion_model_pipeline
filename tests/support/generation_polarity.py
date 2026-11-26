@@ -72,6 +72,7 @@ def with_test_authority(data: dict[str, Any]) -> dict[str, Any]:
     # Test-only C11 e3 keys (required under mode required): no split call.
     fields.setdefault("mixed_span_repair_max_calls", 0)
     fields.setdefault("mixed_span_repair_timeout_seconds", 30.0)
+    fields.setdefault("mixed_span_repair_max_split_items", 64)
     # C11 fix D and the producer check: load refuses an entry that is not the chain's primary
     # planner producer, so the stand-in lists the profile's own local planner model alone (a
     # profile with no local planner keeps ``PLANNER_IDENTITY``); the entry is a placeholder no

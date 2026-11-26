@@ -31,7 +31,7 @@ def main() -> None:
         args += paths
     elif label == "pytest":
         selection = sys.argv[2]
-        files = (REPORT / f"{selection}-selection.txt").read_text().splitlines()
+        files = (REPORT / f"{selection}-selection.txt").read_text(encoding="utf-8").splitlines()
         args = [str(PYTHON), "-B", "-X", "faulthandler", "-m", "pytest", "-q", "-n", "2", "-p", "no:cacheprovider", "-o", f"pythonpath={(ROOT / 'src').as_posix()}", f"--basetemp={SCRATCH / ('pytest-' + selection)}", f"--junitxml={REPORT / (selection + '.xml')}", *files]
         if selection == "shared":
             args += ["-k", "not test_windows_venv_launcher_and_real_child_share_the_owned_job and not test_two_loopback_listeners_keep_dummy_keys_isolated_during_overlap and not test_each_service_inbound_uses_scoped_dummy_key_and_tls and not test_loopback_tls_verifies_ca_hostname_and_key_without_plaintext and not test_loopback_tls_rejects_expired_leaf"]
@@ -44,7 +44,7 @@ def main() -> None:
     receipt = {"label": label, "args": args, "exit_code": result.returncode, "seconds": time.monotonic() - started}
     dump(REPORT / f"{label}-command.json", receipt)
     print(json.dumps(receipt), flush=True)
-    print((REPORT / f"{label}.txt").read_text()[-10000:], flush=True)
+    print((REPORT / f"{label}.txt").read_text(encoding="utf-8")[-10000:], flush=True)
     sys.exit(result.returncode)
 
 

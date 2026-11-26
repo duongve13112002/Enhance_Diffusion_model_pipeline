@@ -23,6 +23,9 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+NATIVE_WINDOWS = hasattr(sys, "getwindowsversion")
+PLATFORM = sys.platform  # Receipt metadata.
+
 # Win32 ABI constants/types, independent of ctypes.c_ulong's POSIX width.
 DWORD = ctypes.c_uint32
 HANDLE = ctypes.c_void_p
@@ -47,6 +50,8 @@ MAX_FINITE_WAIT = 0xFFFFFFFE  # DWORD protocol bound; INFINITE is never a deadli
 JOB_PROCESS_LIST = 3
 PROCESS_WITNESS_ACCESS = 0x00101000  # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION.
 STOP_COMPLETION_KEY = 2  # Private port control packet, distinct from job notifications.
+WINDOWS_PID_MAX = (1 << 32) - 1  # DWORD.
+POSIX_PID_MAX = (1 << 31) - 1  # Signed pid_t on supported POSIX hosts.
 # Native adapter bindings are Any because Windows type stubs omit POSIX APIs.
 # Tests replace these module-local bindings, never the process-global os module.
 POSIX_OS: Any = os
@@ -139,7 +144,7 @@ def suspended_options(options: dict[str, Any]) -> dict[str, Any]:
 class WindowsJob:
     def __init__(self, kernel: Any = None):
         if kernel is None:
-            if sys.platform != "win32":
+            if not NATIVE_WINDOWS:
                 raise TreeError("Windows job API requires Windows")
             kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         self.kernel = kernel
@@ -245,6 +250,8 @@ class WindowsJob:
         documented races of sampling the active list, so a snapshot skips them and
         kernel accounting still decides exit. The suspended leader stays strict.
         """
+        if type(pid) is not int or not 0 < pid <= WINDOWS_PID_MAX:
+            raise TreeError("invalid job member PID")
         with self.condition:
             if any(identity[0] == pid for identity in self.members):
                 return  # Retained handles prevent reuse of these process identities.
@@ -490,10 +497,12 @@ class PosixGroup:
 
     def terminate(self) -> None:
         # Never signal a reused PID/group after the owned leader has disappeared.
+        if type(self.pgid) is not int or not 0 < self.pgid <= POSIX_PID_MAX:
+            raise TreeError("invalid process-group identifier")
         if not self.identity_matches():
             raise TreeError("process-group leader identity cannot be matched")
         try:
-            if POSIX_OS.getpgid(self.process.pid) != self.pgid:
+            if POSIX_OS.getpgid(self.pgid) != self.pgid:
                 raise TreeError("owned process-group identity changed")
             POSIX_OS.killpg(self.pgid, POSIX_SIGNALS.SIGKILL)
         except ProcessLookupError:
@@ -540,7 +549,8 @@ class OwnedTree:
         self.worker, self.owner_dir = worker, owner_dir
         self.python, self.wrapper = python, wrapper
         self.identity_matches = identity_matches
-        self.platform = sys.platform if platform is None else platform
+        self.platform = PLATFORM if platform is None else platform
+        self.native_windows = NATIVE_WINDOWS if platform is None else platform == "win32"
         self.job_factory = job_factory
         self.proc: Any = None
         self.group: Any = None
@@ -612,7 +622,7 @@ class OwnedTree:
         *,
         cleanup_timeout_seconds: float,
     ) -> None:
-        if self.platform != "win32":
+        if not self.native_windows:
             raise TreeError("unsupported: a qualified kernel-backed descendant owner is required")
         if (
             type(cleanup_timeout_seconds) not in (int, float)
@@ -647,7 +657,7 @@ class OwnedTree:
             ) from self.exit_error
         if self.empty:
             return False
-        if self.platform != "win32":
+        if not self.native_windows:
             if self.proc is None:
                 self.empty = True  # Refused before spawn, not a group-emptiness inference.
                 self.exit_verified = True
@@ -675,7 +685,7 @@ class OwnedTree:
                 self.group is not None
                 and remaining_members
                 and self.assigned
-                and (self.platform == "win32" or not natural_exit)
+                and (self.native_windows or not natural_exit)
             ):
                 termination_attempted = True
                 self.group.terminate(deadline)
@@ -706,7 +716,7 @@ class OwnedTree:
                 and self.group is not None
                 and self.assigned
                 and not termination_attempted
-                and (self.platform == "win32" or not natural_exit)
+                and (self.native_windows or not natural_exit)
             ):
                 # A failed accounting query still attempts to stop the owned set;
                 # a best-effort stop is never evidence permitting an ACL reset.
@@ -773,7 +783,7 @@ def run(
     The existing per-call timeout also bounds cleanup; no new polling/default budget.
     POSIX retains the original runner semantics, not a descendant-exit attestation.
     """
-    if sys.platform != "win32":
+    if not NATIVE_WINDOWS:
         return subprocess.run(
             *popenargs,
             input=input,

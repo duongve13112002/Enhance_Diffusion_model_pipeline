@@ -10,7 +10,6 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, cast
 from unittest import mock
 
@@ -341,9 +340,10 @@ def test_a_retired_name_with_an_unverifiable_pid_is_not_reused(
 def test_run_turn_records_the_worker_creation_time_and_stops_only_that_identity(
     reg: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(
-        cw, "sys", SimpleNamespace(platform="linux", modules=sys.modules, executable=sys.executable)
-    )
+    monkeypatch.setattr(cw, "NATIVE_WINDOWS", False)
+    # This single-client launch double exercises registry writes without a foreign OS lock.
+    monkeypatch.setattr(cw.RegistryLock, "acquire_mutex", lambda _lock: True)
+    monkeypatch.setattr(cw, "posix_process_start", lambda _pid: None)
     seen: list[object] = []
     stopped: list[tuple[int, float | None]] = []
 
@@ -378,7 +378,7 @@ def test_run_turn_records_the_worker_creation_time_and_stops_only_that_identity(
 def test_posix_without_a_readable_identity_only_the_popen_child_is_killed_by_its_handle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(cw, "sys", SimpleNamespace(platform="linux", modules=sys.modules))
+    monkeypatch.setattr(cw, "NATIVE_WINDOWS", False)
     calls: list[str] = []
 
     class FakeProc:
@@ -488,9 +488,7 @@ def test_a_lock_of_its_real_owner_is_never_broken_however_old(
     reg: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with Sleeper() as owner:
-        write_lock(
-            reg, f"{owner.pid} tok {owner.created!r}", age_seconds=10 * cw.STALE_LOCK_SECONDS
-        )
+        write_lock(reg, f"{owner.pid} tok {owner.created!r}", age_seconds=3600)
         monkeypatch.setattr(cw.time, "sleep", lambda _s: None)
         cw.RegistryLock.break_stale()
         assert cw.LOCK.exists()

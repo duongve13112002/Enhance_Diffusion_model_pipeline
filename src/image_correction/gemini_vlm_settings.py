@@ -223,9 +223,7 @@ class GeminiUsdBudget(GeminiVlmModel):
     """Monthly USD guard of every Gemini VLM call (shares ``evaluate_usd`` with Claude)."""
 
     # IANA zone whose calendar fixes the month and day boundaries.
-    time_zone: str = Field(
-        pattern=r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,2}$", max_length=64
-    )
+    time_zone: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,2}$")
     # ``even_daily`` caps each day at an even share of the credit left; ``off`` keeps the hard cap.
     pacing: Literal["off", "even_daily"]
     # Calendar month ``YYYY-MM`` -> credit in USD, or an explicit ``null`` for no USD cap that
@@ -311,7 +309,7 @@ class GeminiVlmLedgerSettings(GeminiVlmModel):
     sqlite_driver: Literal["stdlib", "pysqlite3"]
     sqlite_minimum_version: str
     sqlite_accepted_risk: str | None
-    path: str = Field(min_length=1, max_length=512)
+    path: str = Field(min_length=1)
     busy_timeout_ms: StrictInt = Field(ge=1)
 
     @model_validator(mode="after")
@@ -354,7 +352,7 @@ class GeminiVlmSettings(GeminiVlmModel):
     # Valid iff approved (``gemini.approved_models``), reviewed as a text model and priced; the
     # runtime settings check all three.
     model: StrictStr = Field(pattern=r"^gemini-[a-z0-9.-]{3,64}$")
-    api_key_file: str = Field(min_length=1, max_length=512, repr=False)
+    api_key_file: str = Field(min_length=1, repr=False)
     data_boundary: Literal["third_party"]
     # The stages that may call this provider; each needs its own step to adopt it.
     stages: Annotated[tuple[GeminiVlmStage, ...], Field(min_length=1)]

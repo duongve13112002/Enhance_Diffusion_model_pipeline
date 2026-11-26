@@ -1268,40 +1268,28 @@ def evaluate(ctx: Context) -> Result:
 
 def _crash_log(section: str, ctx: Context) -> None:
     try:
-        CRASH_LOG.parent.mkdir(parents=True, exist_ok=True)
-        with CRASH_LOG.open("a", encoding="utf-8") as fh:
-            fh.write(
-                json.dumps(
-                    {
-                        "ts": dt.datetime.now().isoformat(timespec="seconds"),
-                        "hook": "tool_guard",
-                        "check": section,
-                        "tool": ctx.tool,
-                        "command": ctx.command[:300],
-                        "traceback": traceback.format_exc()[-2000:],
-                    }
-                )
-                + "\n"
-            )
+        record = {
+            "ts": dt.datetime.now().isoformat(timespec="seconds"),
+            "hook": "tool_guard",
+            "check": section,
+            "tool": ctx.tool,
+            "command": ctx.command[:300],
+            "traceback": traceback.format_exc()[-2000:],
+        }
+        pg.append_diagnostic(CRASH_LOG, record)
     except OSError:
         pass
 
 
 def _log(tool: str, command: str, reasons: list[str]) -> None:
     try:
-        LOG.parent.mkdir(parents=True, exist_ok=True)
-        with LOG.open("a", encoding="utf-8") as fh:
-            fh.write(
-                json.dumps(
-                    {
-                        "ts": dt.datetime.now().isoformat(timespec="seconds"),
-                        "tool": tool,
-                        "reasons": reasons[:5],
-                        "command": command[:300],
-                    }
-                )
-                + "\n"
-            )
+        record = {
+            "ts": dt.datetime.now().isoformat(timespec="seconds"),
+            "tool": tool,
+            "reasons": reasons[:5],
+            "command": command[:300],
+        }
+        pg.append_diagnostic(LOG, record)
     except OSError:
         pass
 

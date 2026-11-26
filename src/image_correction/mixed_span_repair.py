@@ -37,10 +37,7 @@ from dataclasses import dataclass
 from itertools import pairwise
 from typing import Any, Final, Literal, Protocol, get_args
 
-from image_correction.auto_reference_evidence import (
-    MAX_STATED_ATTRIBUTE_CHARACTERS,
-    MAX_STATED_ITEMS,
-)
+from image_correction.auto_reference_evidence import MAX_STATED_ATTRIBUTE_CHARACTERS
 from image_correction.concept_selection_prompts import read_strict_reply
 from image_correction.config import KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS
 from image_correction.contracts import RegistryId
@@ -80,8 +77,8 @@ SPLIT_TEMPLATE_SHA256: Final = hashlib.sha256(
 # Protocol-bound reply vocabulary of the template.
 SPLIT_KINDS: Final = ("entity", "attribute", "other")
 SPLIT_POLARITIES: Final = ("affirmative", "negative")
-# Parser limits (protocol-bound): items one reply may list and the reply size that is parsed.
-MAX_SPLIT_ITEMS: Final = 64
+# Parser limit (protocol-bound): the reply size that is parsed. The items one reply may list are
+# the profile's ``mixed_span_repair_max_split_items`` (``SplitLimits``), never a source constant.
 MAX_SPLIT_REPLY_BYTES: Final = 65_536
 
 # Protocol-bound closed codes of one disputed requirement that stayed unrepaired.
@@ -111,6 +108,40 @@ _REFUSED_CATEGORIES: Final = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
 
 SplitKind = Literal["entity", "attribute", "other"]
 SplitPolarity = Literal["affirmative", "negative"]
+
+
+@dataclass(frozen=True, slots=True)
+class SplitLimits:
+    """The profile's bounds on a split: ``mixed_span_repair_max_split_items`` (items one reply
+    may list, >= 1) and ``requirement_planner.max_stated_items`` (attribute texts one query may
+    state, >= 1).
+
+    There is no default; ``from_profile`` refuses the absent split bound
+    (``language_fields.mode off`` declares none, and an off profile never splits).
+    """
+
+    max_items: int
+    max_stated_items: int
+
+    def __post_init__(self) -> None:
+        if type(self.max_items) is not int or self.max_items < 1:
+            raise ValueError("split limits need a positive integer item bound")
+        if type(self.max_stated_items) is not int or self.max_stated_items < 1:
+            raise ValueError("split limits need a positive integer stated-item bound")
+
+    @classmethod
+    def optional(cls, max_items: int | None, max_stated_items: int | None) -> SplitLimits | None:
+        """The limits of a profile that declares the bounds, ``None`` of one that does not."""
+
+        if max_items is None or max_stated_items is None:
+            return None
+        return cls(max_items, max_stated_items)
+
+    @classmethod
+    def from_profile(cls, max_items: int | None, max_stated_items: int) -> SplitLimits:
+        if max_items is None:
+            raise ValueError("mixed_span_repair_max_split_items is required to split a span")
+        return cls(max_items, max_stated_items)
 
 
 class SplitRepairError(ValueError):
@@ -181,8 +212,8 @@ class SyncSpanSplitter(Protocol):
     ) -> SplitReply: ...
 
 
-def split_response_schema() -> dict[str, Any]:
-    """The strict reply schema of the split template."""
+def split_response_schema(limits: SplitLimits) -> dict[str, Any]:
+    """The strict reply schema of the split template, bounded by the profile's item count."""
 
     return {
         "type": "object",
@@ -193,7 +224,7 @@ def split_response_schema() -> dict[str, Any]:
             "items": {
                 "type": "array",
                 "minItems": 1,
-                "maxItems": MAX_SPLIT_ITEMS,
+                "maxItems": limits.max_items,
                 "items": {
                     "type": "object",
                     "additionalProperties": False,
@@ -202,7 +233,7 @@ def split_response_schema() -> dict[str, Any]:
                         "quote": {"type": "string", "minLength": 1},
                         "kind": {"type": "string", "enum": list(SPLIT_KINDS)},
                         "polarity": {"type": "string", "enum": list(SPLIT_POLARITIES)},
-                        "of": {"type": "integer", "minimum": -1, "maximum": MAX_SPLIT_ITEMS - 1},
+                        "of": {"type": "integer", "minimum": -1, "maximum": limits.max_items - 1},
                     },
                 },
             },
@@ -210,7 +241,7 @@ def split_response_schema() -> dict[str, Any]:
     }
 
 
-def render_split_request(prompt: str, span: tuple[int, int]) -> SplitRequest:
+def render_split_request(prompt: str, span: tuple[int, int], limits: SplitLimits) -> SplitRequest:
     """The split request of ``prompt[span]``: the span text only, never a reader verdict."""
 
     start, end = span
@@ -221,7 +252,7 @@ def render_split_request(prompt: str, span: tuple[int, int]) -> SplitRequest:
     return SplitRequest(
         system_text=_SPLIT_SYSTEM,
         user_text=json.dumps(document, ensure_ascii=False),
-        response_schema=split_response_schema(),
+        response_schema=split_response_schema(limits),
         request_sha256=digest,
     )
 
@@ -304,7 +335,12 @@ def bind_quote(text: str, span: tuple[int, int], quote: str) -> tuple[int, int]:
 
 
 def bind_split_reply(
-    reply: SplitReply, *, prompt: str, span: tuple[int, int], request_sha256: str
+    reply: SplitReply,
+    *,
+    prompt: str,
+    span: tuple[int, int],
+    request_sha256: str,
+    limits: SplitLimits,
 ) -> tuple[BoundSplitItem, ...]:
     """Bind one split reply to ``prompt[span]``; any defect raises ``SplitRepairError``."""
 
@@ -316,7 +352,7 @@ def bind_split_reply(
     if set(payload) != {"request_sha256", "items"} or payload["request_sha256"] != request_sha256:
         raise SplitRepairError(SPLIT_REPLY_INVALID)
     entries = payload["items"]
-    if not isinstance(entries, list) or not 1 <= len(entries) <= MAX_SPLIT_ITEMS:
+    if not isinstance(entries, list) or not 1 <= len(entries) <= limits.max_items:
         raise SplitRepairError(SPLIT_REPLY_INVALID)
     items: list[BoundSplitItem] = []
     for entry in entries:
@@ -358,11 +394,14 @@ def bind_split_reply(
     return tuple(items)
 
 
-def split_queries(items: Sequence[BoundSplitItem], prompt: str) -> tuple[SplitQuery, ...]:
+def split_queries(
+    items: Sequence[BoundSplitItem], prompt: str, limits: SplitLimits
+) -> tuple[SplitQuery, ...]:
     """The reference query of every affirmative ENTITY item, in source order.
 
     The query is the entity span merged with the affirmative ATTRIBUTE spans bound to it, as
-    the ledger path merges spans; a negative item never joins a query.
+    the ledger path merges spans; a negative item never joins a query. A query that states more
+    than ``limits.max_stated_items`` attribute texts is recorded unsupported.
     """
 
     queries: list[SplitQuery] = []
@@ -392,7 +431,7 @@ def split_queries(items: Sequence[BoundSplitItem], prompt: str) -> tuple[SplitQu
             bool(query)
             and len(query) <= KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS
             and not any(unicodedata.category(c) in {"Cc", "Cf", "Cs"} for c in query)
-            and len(stated) <= MAX_STATED_ITEMS
+            and len(stated) <= limits.max_stated_items
             and all(0 < len(value) <= MAX_STATED_ATTRIBUTE_CHARACTERS for value in stated)
         )
         queries.append(SplitQuery(item.start, item.end, query, supported, stated))
@@ -567,6 +606,7 @@ __all__ = [
     "MergedTransportSplitter",
     "PlannerProviderSplitter",
     "QwenStageSplitter",
+    "SplitLimits",
     "SplitQuery",
     "SplitRepairError",
     "SplitReply",

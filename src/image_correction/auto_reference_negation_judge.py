@@ -62,7 +62,9 @@ CORRECTION_NEGATION_JUDGE_TEMPLATE_SHA256: Final = hashlib.sha256(
 _CALL_STAGE: Final = "negation_judgement"
 # Safety-bound: a judgement reply larger than this is invalid, never parsed.
 _MAX_RESPONSE_CHARACTERS: Final = 65_536
-# Protocol-bound: the reason bound of the reply schema (reasons are not stored).
+# Protocol-bound: the decoding guard of the reply schema sent to the model. Reasons are never
+# stored and carry no verdict, so the parser does not refuse a longer reason (whole replies are
+# bounded by ``_MAX_RESPONSE_CHARACTERS``).
 MAX_NEGATION_REASON_CHARACTERS: Final = 512
 _CODE: Final = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 _SHA256: Final = re.compile(r"^[0-9a-f]{64}$")
@@ -356,7 +358,6 @@ def parse_negation_verdicts(
             or verdict not in NEGATION_VERDICTS
             or not isinstance(reason, str)
             or not reason.strip()
-            or len(reason) > MAX_NEGATION_REASON_CHARACTERS
         ):
             return None
         result[keyword_id] = verdict

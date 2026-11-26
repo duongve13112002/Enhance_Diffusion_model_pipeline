@@ -84,14 +84,13 @@ if TYPE_CHECKING:
 # the Qwen ceiling; ``QWEN21_MAX_REFERENCE_IMAGES`` = 9 counts the SOURCE of an edit and
 # stays for that path).
 QWEN21_MAX_CONDITION_IMAGES = 10
-# Protocol-bound parser and schema bound of the ordered reference list on this wire: the
-# largest list any listener or client block may declare. It is not a model limit. The
-# FLUX.2 Klein limit is configuration (decision 229, R-235): the committed profiles keep
-# four, the number the BFL Klein guide documents ("up to four reference images", N018 and
-# N072), and the pinned Diffusers pipeline has no count cap, only a per-image area cap
-# (``pipeline_flux2_klein.py:766-782``). A value above what the model vendor documents is
-# the operator's choice and is reported with its configured value, never as qualified at
-# the documented one.
+# Artifact-bound: the largest reference count any managed backend card documents (Qwen, ten).
+# It no longer bounds a profile, a request or a limits object: the count is the listener or
+# client profile value. ``LocalEditorSettings`` refuses a Qwen listener above
+# ``QWEN21_MAX_CONDITION_IMAGES`` at load. FLUX is the operator's count (decision 229, R-235):
+# the BFL Klein guide says "up to four reference images" (N018, N072) and the pinned pipeline
+# has no count cap (``pipeline_flux2_klein.py:766-782``). No source reader remains: the served-info
+# parser of ``images_edit_qualification`` accepts the count the listener declares.
 REFERENCE_WIRE_MAX_IMAGES = QWEN21_MAX_CONDITION_IMAGES
 # Protocol-bound capability name and declared extension value of the wire contract.
 REFERENCE_GENERATION_CAPABILITY = "reference_generation"
@@ -136,7 +135,7 @@ REFERENCE_CLIENT_CODES = SERVER_ERROR_CODES | REFERENCE_ERROR_CODES
 class ReferenceBinding(GenerationModel):
     """Hash, media type and geometry of one received reference, in wire order."""
 
-    position: StrictInt = Field(ge=1, le=REFERENCE_WIRE_MAX_IMAGES)
+    position: StrictInt = Field(ge=1)
     sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
     media_type: Literal["image/png", "image/jpeg", "image/webp"]
     width: StrictInt = Field(ge=1)
@@ -153,9 +152,7 @@ class ReferenceGenerationRequest(GenerationRequest):
     rejects the ``references`` field when it is revalidated as a text request).
     """
 
-    references: tuple[ReferenceBinding, ...] = Field(
-        min_length=1, max_length=REFERENCE_WIRE_MAX_IMAGES
-    )
+    references: tuple[ReferenceBinding, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
     def ordered_positions(self) -> Self:
@@ -193,7 +190,7 @@ class ReferenceGenerationLimits:
     def __post_init__(self) -> None:
         if (
             type(self.max_images) is not int
-            or not 1 <= self.max_images <= REFERENCE_WIRE_MAX_IMAGES
+            or self.max_images < 1
             or type(self.max_total_pixels) is not int
             or self.max_total_pixels < 1
         ):
@@ -511,7 +508,7 @@ class ReferenceGenerationClientSettings(GenerationModel):
     """
 
     enabled: StrictBool
-    max_reference_images: StrictInt = Field(ge=1, le=REFERENCE_WIRE_MAX_IMAGES)
+    max_reference_images: StrictInt = Field(ge=1)
     max_reference_bytes: StrictInt = Field(ge=1)
     max_reference_pixels: StrictInt = Field(ge=1)
     max_total_pixels: StrictInt = Field(ge=1)

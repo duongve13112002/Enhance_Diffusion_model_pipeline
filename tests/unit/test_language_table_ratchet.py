@@ -1,6 +1,6 @@
 """Ratchet on natural-language word tables in source (T-LANG-MODEL-FIRST, decisions 576/577).
 
-Every module-level table with eight or more alphabetic entries must be in the registry with a class.
+Every detected alphabetic table must be in the registry with a class.
 Only the ``residual-*`` rows and the ``configs/languages`` data files are language lists; their
 count (and their entry count) may only go down. A list moved into JSON stays counted, so deleting a
 table from source without removing its registry row, or adding a new list anywhere, fails here.
@@ -8,11 +8,26 @@ table from source without removing its registry row, or adding a new list anywhe
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 from typing import Any
 
-from tests.support.language_table_scan import scan_language_tables
+import pytest
+
+from image_correction.config import STANDALONE_SECTIONS, RuntimeSettings
+from tests.support.language_table_scan import (
+    FoundTable,
+    TableOccurrence,
+    scan_language_occurrences,
+    scan_module,
+)
+from tests.support.ratchet_witnesses import (
+    assert_source_witnesses,
+    load_manifest,
+    manifest_witnesses,
+    table_witnesses,
+)
 from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,22 +60,96 @@ def registry() -> dict[str, list[dict[str, Any]]]:
     return json.loads(REGISTRY.read_text(encoding="utf-8"))
 
 
-def test_every_table_in_source_is_registered_and_every_row_is_real() -> None:
+@pytest.fixture(scope="module")
+def found_tables() -> list[TableOccurrence]:
+    return scan_language_occurrences(ROOT)
+
+
+@pytest.mark.parametrize(
+    ("literal", "entries"),
+    [
+        ("sáng|tối", 2),
+        ("một cụm từ được viết dài hơn giới hạn cũ của bộ kiểm tra", 1),
+    ],
+)
+def test_short_alternations_and_long_phrases_are_checked(literal: str, entries: int) -> None:
+    for expression in (repr(literal), repr([literal])):
+        assert scan_module(f"WORDS = {expression}\n", "fixture.py") == [
+            FoundTable("fixture.py", "WORDS", entries)
+        ]
+
+
+def test_every_table_in_source_is_registered_and_every_row_is_real(
+    found_tables: list[TableOccurrence],
+) -> None:
     rows = {(row["file"], row["name"]): row for row in registry()["tables"]}
-    found = {(table.file, table.name): table for table in scan_language_tables(ROOT)}
-    assert set(found) - set(rows) == set(), "unregistered language table: add a row or delete it"
-    assert set(rows) - set(found) == set(), "stale registry row: delete it and lower the ceiling"
+    found = {(hit.table.file, hit.table.name) for hit in found_tables}
+    assert found - rows.keys() == set(), "unregistered language table: add a row or delete it"
+    assert rows.keys() - found == set(), "stale registry row: delete it and lower the ceiling"
 
 
-def test_no_table_grew_beyond_its_registered_entry_count() -> None:
+def test_no_table_grew_beyond_its_registered_entry_count(
+    found_tables: list[TableOccurrence],
+) -> None:
     rows = {(row["file"], row["name"]): row for row in registry()["tables"]}
     grown = [
         f"{table.file}::{table.name} {table.entries} > {rows[(table.file, table.name)]['entries']}"
-        for table in scan_language_tables(ROOT)
+        for table in (hit.table for hit in found_tables)
         if (table.file, table.name) in rows
         and table.entries > int(rows[(table.file, table.name)]["entries"])
     ]
     assert not grown, grown
+
+
+def test_every_table_occurrence_has_a_matching_full_expression_witness(
+    found_tables: list[TableOccurrence],
+) -> None:
+    assert_source_witnesses(
+        table_witnesses(found_tables), manifest_witnesses(load_manifest(), "C25")
+    )
+
+
+def test_standalone_optional_sections_match_the_reviewed_members_and_admission() -> None:
+    name = "STANDALONE_OPTIONAL_SECTIONS"
+    file = "src/image_correction/config.py"
+    row = next(row for row in registry()["tables"] if (row["file"], row["name"]) == (file, name))
+    expected = {role: frozenset(sections) for role, sections in row["schema_members"].items()}
+    tree = ast.parse((ROOT / file).read_text(encoding="utf-8"), filename=file)
+    declaration = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.AnnAssign)
+        and isinstance(node.target, ast.Name)
+        and node.target.id == name
+    )
+    match declaration.value:
+        case ast.Call(
+            func=ast.Name(id="MappingProxyType"), args=[ast.Dict() as roles], keywords=[]
+        ):
+            pass
+        case _:
+            pytest.fail(f"{name} changed its mapping representation")
+    actual: dict[str, frozenset[str]] = {}
+    for key, sections in zip(roles.keys, roles.values, strict=True):
+        role = ast.literal_eval(key)
+        assert isinstance(role, str) and role not in actual
+        match sections:
+            case ast.Call(func=ast.Name(id="frozenset"), args=[ast.Set() as members], keywords=[]):
+                names = [ast.literal_eval(member) for member in members.elts]
+                assert len(set(names)) == len(names)
+                actual[role] = frozenset(names)
+            case _:
+                pytest.fail(f"{name}.{role} changed its section representation")
+    assert actual == expected
+
+    for role, sections in expected.items():
+        base = {"service_profile": role, **dict.fromkeys(STANDALONE_SECTIONS[role], object())}
+        assert RuntimeSettings.restrict_standalone_sections(base) == base
+        allowed = {**base, **dict.fromkeys(sections, object())}
+        assert RuntimeSettings.restrict_standalone_sections(allowed) == allowed
+        for foreign in set().union(*expected.values()) - sections - set(base):
+            with pytest.raises(ValueError, match=f"unrelated sections.*{foreign}"):
+                RuntimeSettings.restrict_standalone_sections({**allowed, foreign: object()})
 
 
 def test_every_row_has_a_known_class_and_a_reason() -> None:

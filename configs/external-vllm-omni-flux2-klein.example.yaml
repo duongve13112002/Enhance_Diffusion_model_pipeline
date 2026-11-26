@@ -396,6 +396,7 @@ editor:
       evaluation_only: true
       resource_domain: remote-vllm-omni
 requirement_planner:
+  max_stated_items: 64
   # Decision 551: save a schema-failing planner reply under runs/ (off in committed profiles).
   schema_failure_capture:
     enabled: false
@@ -752,6 +753,7 @@ count_verification:
   route: vlm
   use: qualify_only
   qualification:
+    report_path: null
     set_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
     min_cases: 60
     max_false_attestations: 1
@@ -849,6 +851,7 @@ correction:
     gateway_actor_id: null
     server_header_enabled: false
     max_metadata_bytes: 2097152
+    max_prompt_characters: 65536
     max_image_bytes: 33554432
     max_request_bytes: 268435456
     max_response_bytes: 268435456

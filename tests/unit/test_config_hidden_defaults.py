@@ -18,6 +18,12 @@ from typing import Any
 
 import pytest
 
+from image_correction.config import (
+    RuntimeSettings,
+    load_runtime_settings,
+    runtime_settings_identity_payload,
+    runtime_settings_profile_payload,
+)
 from tests.support import config_default_scan as scan
 from tests.support.source_root import source_root
 
@@ -106,3 +112,46 @@ def test_the_defect_count_only_falls(document: dict[str, Any]) -> None:
         "lower DEFECT_CEILING with the change that moves a default into the profiles (a rise "
         "means a new hidden default: make the field required instead)"
     )
+
+
+@pytest.mark.parametrize(
+    "profile", ["configs/dev.yaml", "configs/services/correction.example.yaml"]
+)
+def test_correction_capable_profiles_cannot_inherit_the_standalone_policy(
+    project_root: Path, profile: str
+) -> None:
+    settings = load_runtime_settings(profile, project_root).settings
+    raw = runtime_settings_profile_payload(settings, mode="python")
+    assert RuntimeSettings.model_validate(raw).policy == settings.policy
+    del raw["policy"]
+    with pytest.raises(ValueError, match=r"policy is required explicitly|lacks sections.*policy"):
+        RuntimeSettings.model_validate(raw)
+
+
+def test_standalone_knowledge_policy_denies_by_default_and_preserves_identity(
+    project_root: Path,
+) -> None:
+    settings = load_runtime_settings(
+        "configs/services/knowledge.example.yaml", project_root
+    ).settings
+    raw = runtime_settings_profile_payload(settings, mode="python")
+    explicit = RuntimeSettings.model_validate(raw)
+    del raw["policy"]
+    omitted = RuntimeSettings.model_validate(raw)
+
+    policy = omitted.policy
+    assert (
+        not policy.allow_cloud and not policy.allow_pose_change and not policy.allow_layout_change
+    )
+    assert not policy.allow_global_edit and not policy.allow_partial_result
+    assert not policy.reference_asset_paste and not policy.generated_region_reinsert
+    assert policy.require_same_size and policy.placement_approval == "review_required"
+    assert policy.preservation_mode == "semantic" and not policy.change_kind_ceiling
+    assert "policy" not in omitted.model_fields_set
+    assert runtime_settings_identity_payload(omitted) == runtime_settings_identity_payload(explicit)
+
+    override = RuntimeSettings.model_validate(
+        {**raw, "policy": {**policy.model_dump(mode="python"), "allow_cloud": True}}
+    )
+    assert override.policy.allow_cloud
+    assert runtime_settings_identity_payload(override)["policy"] != policy.model_dump(mode="json")

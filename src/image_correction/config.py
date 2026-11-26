@@ -132,13 +132,6 @@ from .image_generation import (
 )
 from .image_generation_client import GenerationClientSettings
 from .image_transfer import ImageTransferSettings
-from .knowledge_contracts import (
-    MAX_CONFLICT_MEMBERS,
-    MAX_CONFLICT_PAYLOAD_BYTES,
-    MAX_CONFLICT_SUMMARY_CHARS,
-    MAX_REGION_LINKS,
-    MAX_REGIONS_PER_ASSET,
-)
 from .knowledge_text_projection import (
     LexicalColumn,
     LexicalForm,
@@ -173,7 +166,7 @@ from .qwen_prompt_contract import (
     require_supported_condition_transport,
     require_supported_qwen_prompt_mapping,
 )
-from .reference_generation import REFERENCE_WIRE_MAX_IMAGES
+from .reference_generation import QWEN21_MAX_CONDITION_IMAGES
 from .resource_admission import check_warm_binding
 from .resource_settings import ResourceCapabilities, ResourceSettings, check_capabilities
 from .rights_classes import (
@@ -660,8 +653,6 @@ LOOPBACK_BIND_HOSTS = frozenset({"127.0.0.1", "::1"})
 # A wildcard bind also serves loopback, so a managed profile's own client URL stays on
 # the loopback address of the same family while remote clients use the interface.
 WILDCARD_BIND_LOOPBACK: Mapping[str, str] = MappingProxyType({"0.0.0.0": "127.0.0.1", "::": "::1"})
-# Parser bound for the explicit trusted-proxy list of one listener.
-MAX_TRUSTED_PROXY_ADDRESSES = 16
 _ACTOR_ID_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"
 
 
@@ -690,7 +681,9 @@ class ServiceTlsSettings(FrozenConfigModel):
     mode: Literal["none", "service", "proxy"]
     certificate_file: str | None
     private_key_file: str | None
-    trusted_proxy_addresses: tuple[str, ...] = Field(max_length=MAX_TRUSTED_PROXY_ADDRESSES)
+    # No source count cap (decision 315): the proxy set is the deployment's own list; every
+    # entry must be an explicit loopback network and the set must be unique (``validate_mode``).
+    trusted_proxy_addresses: tuple[str, ...]
 
     @model_validator(mode="after")
     def validate_mode(self) -> ServiceTlsSettings:
@@ -793,9 +786,9 @@ class GpuSharingSettings(FrozenConfigModel):
     """
 
     mode: Literal["dedicated", "host_lease", "budgeted"]
-    lease_directory: str = Field(min_length=1, max_length=512)
+    lease_directory: str = Field(min_length=1)
     lease_timeout_seconds: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
-    host_service_set: str | None = Field(min_length=1, max_length=512)
+    host_service_set: str | None = Field(min_length=1)
 
     @model_validator(mode="after")
     def validate_sharing(self) -> GpuSharingSettings:
@@ -846,9 +839,9 @@ class GpuLeaseSettings(FrozenConfigModel):
     ``GpuSharingSettings`` view of the pair. ``lease_timeout_seconds`` has no source ceiling.
     """
 
-    lease_directory: str = Field(min_length=1, max_length=512)
+    lease_directory: str = Field(min_length=1)
     lease_timeout_seconds: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
-    host_service_set: str | None = Field(min_length=1, max_length=512)
+    host_service_set: str | None = Field(min_length=1)
 
 
 def gpu_sharing_view(
@@ -1044,7 +1037,7 @@ class ManagedServiceApiSettings(FrozenConfigModel):
     """Explicit ASGI runner settings for one stateful managed service."""
 
     service_id: str = Field(min_length=1, max_length=128)
-    bind_host: str = Field(min_length=1, max_length=253)
+    bind_host: str = Field(min_length=1)
     port: StrictInt = Field(ge=1, le=65_535)
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
@@ -1228,7 +1221,7 @@ class VisionReasoningEvidenceSettings(FrozenConfigModel):
     """
 
     persist_reasoning_text: StrictBool
-    output_directory: str = Field(min_length=1, max_length=512)
+    output_directory: str = Field(min_length=1)
     # ``fail`` rejects a completion whose record cannot be written; ``warn_and_continue``
     # keeps the completion and logs a warning; the mark stays on the internal raw
     # response and never reaches a job result (R2 WP10 QA P2-1 and P3-3, PM decision
@@ -1265,7 +1258,7 @@ class VisionServiceSettings(FrozenConfigModel):
     """
 
     service_id: str = Field(min_length=1, max_length=128)
-    bind_host: str = Field(min_length=1, max_length=253)
+    bind_host: str = Field(min_length=1)
     port: StrictInt = Field(ge=1, le=65_535)
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
@@ -2477,7 +2470,7 @@ class GeminiSettings(FrozenConfigModel):
     bounded by the per-role call ledgers.
     """
 
-    approved_models: tuple[str, ...] = Field(min_length=1, max_length=64)
+    approved_models: tuple[str, ...] = Field(min_length=1)
 
     @field_validator("approved_models")
     @classmethod
@@ -2716,7 +2709,8 @@ class ReferenceGenerationListenerSettings(FrozenConfigModel):
     """
 
     enabled: StrictBool
-    max_reference_images: StrictInt = Field(ge=1, le=REFERENCE_WIRE_MAX_IMAGES)
+    # The backend card limit is refused at load by ``LocalEditorSettings`` (artifact-bound).
+    max_reference_images: StrictInt = Field(ge=1)
     max_total_pixels: StrictInt = Field(ge=1)
 
     @model_validator(mode="before")
@@ -3109,6 +3103,16 @@ class LocalEditorSettings(FrozenConfigModel):
         if (
             global_edit is not None
             and global_edit.mode != "disabled"
+            and global_edit.reference_hard_limit > FLUX2_KLEIN_MAX_REFERENCE_IMAGES
+        ):
+            # Artifact-bound, as for the native edit route (``validate_deployment_and_limits``): the
+            # global projection feeds the same FLUX.2 Klein reference input.
+            raise ValueError(
+                "flux_global_edit.reference_hard_limit exceeds the FLUX.2 Klein input ceiling"
+            )
+        if (
+            global_edit is not None
+            and global_edit.mode != "disabled"
             and (self.deployment_mode != "managed_local" or self.images_edit is None)
         ):
             raise ValueError("global edit requires the managed Images Edit listener")
@@ -3160,6 +3164,17 @@ class LocalEditorSettings(FrozenConfigModel):
         """Refuse an enabled reference-generation listener the runtime cannot honour."""
 
         block = self.reference_generation
+        # Artifact-bound Qwen-Image-2.1 model card (ten, no SOURCE): refused above, never
+        # clamped. FLUX stays the operator's count (decision 229, R-235): BFL documents four,
+        # the pinned pipeline has no count cap (``reference_generation`` note).
+        if (
+            block is not None
+            and self.backend == "qwen_image_2_1"
+            and block.max_reference_images > QWEN21_MAX_CONDITION_IMAGES
+        ):
+            raise ValueError(
+                "reference_generation.max_reference_images exceeds the Qwen card limit"
+            )
         if block is None or not block.enabled:
             return self
         gen = self.images_generations
@@ -4427,7 +4442,7 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
     http_evidence_path: str | None = None
     http_evidence_sha256: str | None = None
     http_qualification: HttpQualificationSettings | None = None
-    resource_domain: str = Field(min_length=1, max_length=128)
+    resource_domain: str = Field(min_length=1)
     capability_evidence_path: str | None = None
     capability_evidence_sha256: str | None = None
     expected_backend_id: str | None = None
@@ -4447,7 +4462,6 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
 
     @field_validator(
         "model_id",
-        "resource_domain",
         "expected_backend_id",
         "expected_provider_id",
         "expected_model_revision",
@@ -4458,6 +4472,16 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
         if value is None:
             return None
         if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", value) is None:
+            raise ValueError("editor service identity is invalid")
+        return value
+
+    @field_validator("resource_domain")
+    @classmethod
+    def validate_resource_domain(cls, value: str) -> str:
+        """Same alphabet as the other identifiers, no width: the deployment names the domain
+        and only a shared domain name is compared (decision 315)."""
+
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]*", value) is None:
             raise ValueError("editor service identity is invalid")
         return value
 
@@ -5080,7 +5104,7 @@ class SqliteRuntimeIdentity(FrozenConfigModel):
     """Strict portable evidence of the engine measured by the selected adapter."""
 
     driver: Literal["stdlib", "pysqlite3"]
-    module_version: str = Field(min_length=1, max_length=64)
+    module_version: str = Field(min_length=1)
     distribution_version: str = Field(min_length=1, max_length=64)
     sqlite_version: str
     sqlite_source_id: str = Field(min_length=1, max_length=256)
@@ -5133,8 +5157,8 @@ class LanguageFieldAuthorityIdentity(FrozenConfigModel):
     """
 
     provider_id: str
-    model: str = Field(min_length=1, max_length=256)
-    report_path: str = Field(min_length=1, max_length=512)
+    model: str = Field(min_length=1)
+    report_path: str = Field(min_length=1)
     report_sha256: Sha256Digest
 
     @model_validator(mode="before")
@@ -5274,7 +5298,11 @@ class ImageReaderSettings(FrozenConfigModel):
 
 # Protocol-bound: the C11 e3 keys that exist only under ``language_fields.mode: required``.
 _MIXED_SPAN_KEYS: Final = frozenset(
-    {"mixed_span_repair_max_calls", "mixed_span_repair_timeout_seconds"}
+    {
+        "mixed_span_repair_max_calls",
+        "mixed_span_repair_timeout_seconds",
+        "mixed_span_repair_max_split_items",
+    }
 )
 
 
@@ -5305,6 +5333,11 @@ class LanguageFieldsSettings(FrozenConfigModel):
     mixed_span_repair_timeout_seconds: StrictFloat | None = Field(
         default=None, gt=0, allow_inf_nan=False, exclude_if=lambda value: value is None
     )
+    # Items one split reply may list (the reply schema's ``maxItems`` and the parser bound). Same
+    # presence rule as the two keys above; no source ceiling (decision 731).
+    mixed_span_repair_max_split_items: StrictInt | None = Field(
+        default=None, ge=1, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -5318,12 +5351,13 @@ class LanguageFieldsSettings(FrozenConfigModel):
         present = (
             self.mixed_span_repair_max_calls is not None,
             self.mixed_span_repair_timeout_seconds is not None,
+            self.mixed_span_repair_max_split_items is not None,
         )
-        if present != ((self.mode == "required"),) * 2:
+        if present != ((self.mode == "required"),) * 3:
             raise ValueError(
-                "language_fields.mixed_span_repair_max_calls and "
-                "mixed_span_repair_timeout_seconds are required under mode required "
-                "and refused under mode off"
+                "language_fields.mixed_span_repair_max_calls, "
+                "mixed_span_repair_timeout_seconds and mixed_span_repair_max_split_items "
+                "are required under mode required and refused under mode off"
             )
         # Which judge re-judges a split depends on the path that reads the budget (generation:
         # the second reader; edit: ``references.negation_judgement``), so that cross-field rule
@@ -5359,7 +5393,7 @@ class PlannerSchemaFailureCaptureSettings(FrozenConfigModel):
     """
 
     enabled: StrictBool
-    directory: str = Field(min_length=1, max_length=512)
+    directory: str = Field(min_length=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -5410,7 +5444,7 @@ class RequirementPlannerSettings(SqliteSettings):
     # chooses planning by carrying or omitting the whole ``requirement_planner`` block (null =
     # off), so ``enabled: false`` would be a second, contradictory way to say "no planner".
     enabled: Literal[True]
-    provider: str = Field(min_length=1, max_length=256)
+    provider: str = Field(min_length=1)
     # No source defaults: ``require_explicit_profile`` refuses any construction that omits a
     # field, so a default here could never apply and only hid the deployment value.
     max_concurrent_requests: StrictInt = Field(ge=2)
@@ -5418,6 +5452,11 @@ class RequirementPlannerSettings(SqliteSettings):
     request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     cleanup_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     max_response_bytes: StrictInt = Field(ge=1)
+    # Most attribute texts (and facets) one reference keyword may state (decisions 731, 735):
+    # extraction and the split repair leave a keyword over it unstated, and every reader that
+    # holds these settings refuses a stored keyword over it. Needed under every
+    # ``language_fields.mode`` (the ledger path states attributes in ``off`` too).
+    max_stated_items: StrictInt = Field(ge=1)
     # Whether requirement extraction also sends SOURCE; extraction reads the prompt only.
     include_source_image: StrictBool
     # Qwen audit protocol used after a complete ledger.
@@ -5601,7 +5640,7 @@ class VlmDiagnosticSettings(SqliteSettings):
     # Valid iff approved AND reviewed as a text model (checked on the runtime settings).
     model: StrictStr
     thinking_level: Literal["minimal", "low", "medium", "high"]
-    api_key_file: str = Field(min_length=1, max_length=512)
+    api_key_file: str = Field(min_length=1)
     # The user's paid-call cap (decisions 18, 47, 48 approved 25); required, no source ceiling
     # beyond the ledger's storage bound (decisions 314(1), 315; R-254). ``null`` is no cap: every
     # call is still counted (decisions 457, 461).
@@ -5611,7 +5650,7 @@ class VlmDiagnosticSettings(SqliteSettings):
     # Artifact-bound: both fields stop at the SQLite INTEGER storage limit of the ledger count.
     transport_retries: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     max_attempts_per_call: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
-    call_ledger_path: str = Field(min_length=1, max_length=512)
+    call_ledger_path: str = Field(min_length=1)
     ledger_busy_timeout_ms: StrictInt = Field(ge=1)
     request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     max_response_bytes: StrictInt = Field(ge=1)
@@ -5622,7 +5661,7 @@ class VlmDiagnosticSettings(SqliteSettings):
     # Decision 479: whether the SDK client honours HTTP(S)_PROXY, SSL_CERT_FILE and similar (see
     # ``GeminiEditorSettings.trust_env``). Required, no default.
     trust_env: StrictBool
-    evidence_directory: str = Field(min_length=1, max_length=512)
+    evidence_directory: str = Field(min_length=1)
     stage_routes: VlmDiagnosticStageProviders
 
     @model_validator(mode="before")
@@ -5730,7 +5769,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     model: str
     dimensions: StrictInt = Field(ge=1)
     # Qwen and Qwen3-VL query instruction; null for embeddinggemma2 and for server-owned prompts.
-    instruction: str | None = Field(min_length=1, max_length=4_096)
+    instruction: str | None = Field(min_length=1)
     # embeddinggemma2 prompt names from closed sets; the strings are read from the
     # verified snapshot (artifact-bound). Null for qwen3_embedding and external services.
     query_prompt_name: str | None = Field(max_length=64)
@@ -6016,8 +6055,10 @@ class KnowledgeIndexSettings(FrozenConfigModel):
     rights_class_uses: dict[str, frozenset[RightsClassUse]]
     dense_backend: DenseBackend
     fusion_algorithm: FusionAlgorithm
-    lexical_weight: StrictFloat = Field(ge=0.0, le=1.0)
-    dense_weight: StrictFloat = Field(ge=0.0, le=1.0)
+    # Relative weights: the fusion divides by their sum (``validate_limits`` requires it finite
+    # and positive), so a value above one is not out of domain (decision 315).
+    lexical_weight: StrictFloat = Field(ge=0.0)
+    dense_weight: StrictFloat = Field(ge=0.0)
     candidate_limit: StrictInt = Field(ge=20, le=SQLITE_COUNT_LIMIT_MAX)
     per_requirement_limit: StrictInt = Field(ge=1)
     max_query_characters: StrictInt = Field(ge=1)
@@ -6066,7 +6107,7 @@ class ManagedEmbeddingApiSettings(FrozenConfigModel):
     """
 
     enabled: StrictBool
-    bind_host: str | None = Field(default=None, min_length=1, max_length=253)
+    bind_host: str | None = Field(min_length=1)
     port: StrictInt | None = Field(default=None, ge=1, le=65_535)
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
@@ -6199,7 +6240,7 @@ class EmbeddingServiceSettings(FrozenConfigModel):
 class DinoApiSettings(FrozenConfigModel):
     """Standalone DINO listener; shared TLS and receiver-key policy."""
 
-    bind_host: str = Field(min_length=1, max_length=253)
+    bind_host: str = Field(min_length=1)
     port: StrictInt = Field(ge=1, le=65_535)
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
@@ -6274,7 +6315,7 @@ class DinoSettings(FrozenConfigModel):
     revision: str
     dimensions: StrictInt = Field(ge=1)
     # Artifact-bound: DINO checkpoints are image-only, so there is no modality choice.
-    snapshot_path: str = Field(min_length=1, max_length=512)
+    snapshot_path: str = Field(min_length=1)
     manifest_sha256: str
     dtype: Literal["float32", "bfloat16", "float16"]
     # float16 is admitted by its recorded drift evidence below, not by a restating flag.
@@ -6307,8 +6348,8 @@ class DinoSettings(FrozenConfigModel):
     max_patch_tokens: StrictInt = Field(ge=1)
     max_image_bytes: StrictInt = Field(ge=1)
     allowed_image_media_types: tuple[Literal["image/png", "image/jpeg", "image/webp"], ...]
-    cache_path: str = Field(min_length=1, max_length=512)
-    temp_path: str = Field(min_length=1, max_length=512)
+    cache_path: str = Field(min_length=1)
+    temp_path: str = Field(min_length=1)
     api: DinoApiSettings
 
     @model_validator(mode="before")
@@ -6370,7 +6411,7 @@ class OcrApiSettings(FrozenConfigModel):
     values and only the port range is a protocol bound.
     """
 
-    bind_host: str = Field(min_length=1, max_length=253)
+    bind_host: str = Field(min_length=1)
     port: StrictInt = Field(ge=1, le=65_535)
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
@@ -6439,11 +6480,11 @@ class OcrVlmSettings(FrozenConfigModel):
     """
 
     runtime: VlmRuntime
-    base_url: str = Field(min_length=1, max_length=2_048)
+    base_url: str = Field(min_length=1)
     allow_remote_endpoint: StrictBool
     api_key_file: str | None
     tls_ca_bundle_file: str | None
-    model_alias: str = Field(min_length=1, max_length=256)
+    model_alias: str = Field(min_length=1)
     prompt: str = Field(min_length=1)
     # Sent on every request so a server launch default can never decide it.
     thinking: StrictBool
@@ -6508,10 +6549,10 @@ class OcrSettings(FrozenConfigModel):
     """
 
     reader: Literal["surya", "paddleocr_vl", "vlm"]
-    model: str = Field(min_length=1, max_length=256)
-    revision: str = Field(min_length=1, max_length=128)
-    weights_path: str | None = Field(min_length=1, max_length=512)
-    venv_path: str | None = Field(min_length=1, max_length=512)
+    model: str = Field(min_length=1)
+    revision: str = Field(min_length=1)
+    weights_path: str | None = Field(min_length=1)
+    venv_path: str | None = Field(min_length=1)
     dtype: Literal["float32", "bfloat16", "float16"] | None
     attention_implementation: Literal["eager", "sdpa"] | None
     surya: OcrSuryaSettings | None
@@ -6537,8 +6578,8 @@ class OcrSettings(FrozenConfigModel):
     worker_start_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     worker_close_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     worker_frame_max_bytes: StrictInt | None = Field(ge=1, le=WORKER_MAX_FRAME_BYTES)
-    cache_path: str | None = Field(min_length=1, max_length=512)
-    temp_path: str | None = Field(min_length=1, max_length=512)
+    cache_path: str | None = Field(min_length=1)
+    temp_path: str | None = Field(min_length=1)
     api: OcrApiSettings
 
     @field_validator("resources", mode="before")
@@ -6577,12 +6618,13 @@ class OcrSettings(FrozenConfigModel):
 
 
 class KnowledgeCurationLimits(FrozenConfigModel):
-    max_regions_per_asset: StrictInt = Field(ge=1, le=MAX_REGIONS_PER_ASSET)
+    # No source ceiling (decision 315): only ``knowledge_api`` reads this profile value.
+    max_regions_per_asset: StrictInt = Field(ge=1)
     region_min_normalized_area: StrictFloat = Field(gt=0.0, le=1.0)
-    max_region_links: StrictInt = Field(ge=1, le=MAX_REGION_LINKS)
-    max_conflict_members: StrictInt = Field(ge=2, le=MAX_CONFLICT_MEMBERS)
-    max_conflict_summary_chars: StrictInt = Field(ge=1, le=MAX_CONFLICT_SUMMARY_CHARS)
-    max_conflict_payload_bytes: StrictInt = Field(ge=1, le=MAX_CONFLICT_PAYLOAD_BYTES)
+    max_region_links: StrictInt = Field(ge=1)
+    max_conflict_members: StrictInt = Field(ge=2)
+    max_conflict_summary_chars: StrictInt = Field(ge=1)
+    max_conflict_payload_bytes: StrictInt = Field(ge=1)
 
     @field_validator("region_min_normalized_area")
     @classmethod
@@ -6595,12 +6637,14 @@ class KnowledgeCurationLimits(FrozenConfigModel):
 class KnowledgeApiSettings(FrozenConfigModel):
     # The listener always runs one server process (``LISTENER_SERVER_WORKERS``, safety-bound:
     # the admission queue, index builds and ledgers are in-process state); not a profile key.
-    bind_host: str = Field(min_length=1, max_length=253)
+    bind_host: str = Field(min_length=1)
     port: StrictInt = Field(ge=1, le=65_535)
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
     tls: ServiceTlsSettings
-    allowed_origins: tuple[str, ...] = Field(max_length=32)
+    # No source count cap (decision 315): the origin list is the deployment's own set and each
+    # entry is validated (``_validate_explicit_origins``: unique, canonical, no wildcard).
+    allowed_origins: tuple[str, ...]
     trusted_gateway_required: StrictBool
     development_actor_id: str | None = Field(default=None, min_length=1, max_length=128)
     # The single curator identity a valid inbound key authenticates (R2 WP12-A1).
@@ -6891,8 +6935,8 @@ class KnowledgeConceptRetrievalSettings(FrozenConfigModel):
     channels: ConceptChannelSettings
     pool: ConceptPoolSettings
     sent_concepts: StrictInt = Field(ge=1)
-    model_pool_profile: str = Field(min_length=1, max_length=512)
-    catalogue_directory: str = Field(min_length=1, max_length=512)
+    model_pool_profile: str = Field(min_length=1)
+    catalogue_directory: str = Field(min_length=1)
     # protocol-bound: the wire text ceiling (``CONCEPT_WIRE_TEXT_CHARACTERS_LIMIT`` above).
     max_prompt_characters: StrictInt = Field(ge=1, le=CONCEPT_WIRE_TEXT_CHARACTERS_LIMIT)
     retrieval_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
@@ -6942,7 +6986,7 @@ class KnowledgeConceptPoolSettings(FrozenConfigModel):
     # The first sentence of a concept description is cut at a word boundary above this length.
     description_max_characters: StrictInt = Field(ge=1)
     # Null exactly when ``restoration`` is off (no model pool is composed then).
-    model_pool_profile: str | None = Field(min_length=1, max_length=512)
+    model_pool_profile: str | None = Field(min_length=1)
     # protocol-bound: the wire text ceiling ``concept_pool_contracts`` (the same limit as above).
     max_prompt_characters: StrictInt = Field(ge=1, le=CONCEPT_WIRE_TEXT_CHARACTERS_LIMIT)
     pool_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
@@ -7462,12 +7506,14 @@ class CorrectionServiceSettings(FrozenConfigModel):
     )
     enabled: StrictBool
     service_id: str = Field(min_length=1, max_length=128)
-    bind_host: str = Field(min_length=1, max_length=253)
+    bind_host: str = Field(min_length=1)
     port: StrictInt = Field(ge=1, le=65_535)
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
     tls: ServiceTlsSettings
-    allowed_origins: tuple[str, ...] = Field(max_length=32)
+    # No source count cap (decision 315): the origin list is the deployment's own set and each
+    # entry is validated (``_validate_explicit_origins``: unique, canonical, no wildcard).
+    allowed_origins: tuple[str, ...]
     trusted_gateway_required: StrictBool
     development_actor_id: str | None = Field(default=None, min_length=1, max_length=128)
     # The single job owner a valid inbound key authenticates (R2 WP12-A1).
@@ -7479,6 +7525,10 @@ class CorrectionServiceSettings(FrozenConfigModel):
     proxy_headers_enabled: StrictBool
     server_header_enabled: StrictBool
     max_metadata_bytes: StrictInt = Field(ge=1)
+    # Characters allowed in the prompt and, separately, in the enhanced prompt of one correction
+    # request (decision 731): a user budget, enforced at ``CorrectionRuntime.submit``. The request
+    # record carries no ceiling of its own; the byte bounds below stay the body limits.
+    max_prompt_characters: StrictInt = Field(ge=1)
     max_image_bytes: StrictInt = Field(ge=1)
     max_request_bytes: StrictInt = Field(ge=1)
     max_response_bytes: StrictInt = Field(ge=1)
@@ -7547,6 +7597,9 @@ class CorrectionServiceSettings(FrozenConfigModel):
         )
         if self.max_request_bytes < self.max_metadata_bytes + self.max_image_bytes:
             raise ValueError("correction request limit cannot hold metadata and one image")
+        # Two prompts of the budget at four UTF-8 bytes per character must fit one metadata part.
+        if 8 * self.max_prompt_characters > self.max_metadata_bytes:
+            raise ValueError("correction max_prompt_characters exceeds the metadata byte bound")
         if any(
             value >= self.job_timeout_seconds
             for value in (
@@ -7696,7 +7749,9 @@ class AutomaticAddSettings(FrozenConfigModel):
     min_area_fraction: StrictFloat = Field(gt=0.0, lt=1.0)
     max_area_fraction: StrictFloat = Field(gt=0.0, le=1.0)
     # Width over height of one selected box in source pixels.
-    min_aspect: StrictFloat = Field(gt=0.0, le=1.0)
+    # No source ceiling on the lower aspect bound (decision 315): ``bounds_are_ordered`` requires
+    # it not to exceed ``max_aspect``, so a landscape-only range is expressible.
+    min_aspect: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     max_aspect: StrictFloat = Field(ge=1.0, allow_inf_nan=False)
     # R-195: read "a second mug" (2nd..999th) as a final total n and add exactly one object
     # when n - 1 are visible; false keeps it terminal.
@@ -7750,6 +7805,8 @@ class AutomaticAddSettings(FrozenConfigModel):
     def bounds_are_ordered(self) -> AutomaticAddSettings:
         if self.min_area_fraction >= self.max_area_fraction:
             raise ValueError("automatic ADD minimum area must be below the maximum")
+        if self.min_aspect > self.max_aspect:
+            raise ValueError("automatic ADD minimum aspect must not exceed the maximum")
         if (self.editor_placed is None) == self.declares_editor_placed:
             raise ValueError(
                 "automatic ADD editor_placed settings are required exactly for "
@@ -7823,14 +7880,11 @@ class CountVerifierQualificationSettings(FrozenConfigModel):
     min_cases: StrictInt = Field(ge=1)
     max_false_attestations: StrictInt = Field(ge=0)
     confidence: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
-    # Omitted from dumps while absent, so a threshold-only block keeps its digest stable.
+    # Required nullable profile value; only the identity projection omits null.
     # POSIX project-relative under runs/ (no backslash, drive, dot segment or hidden name),
     # so one profile resolves alike on Windows and Linux.
     report_path: StrictStr | None = Field(
-        default=None,
-        max_length=512,
         pattern=r"^runs(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$",
-        exclude_if=lambda value: value is None,
     )
     report_sha256: Sha256Digest | None = Field(default=None, exclude_if=lambda value: value is None)
 
@@ -8282,9 +8336,11 @@ class CorrectionCandidatePolicySettings(FrozenConfigModel):
     """
 
     mode: Literal["single", "ordered", "capability_aware"]
-    ordered_service_ids: tuple[str, ...] = Field(min_length=1, max_length=64)
+    # No source count ceiling (decision 315): the deployment's route topology is the limit; each
+    # id keeps its pattern and the lists keep uniqueness (``validate_service_ids``).
+    ordered_service_ids: tuple[str, ...] = Field(min_length=1)
     # Explicit empty lists disable fallback and remain in the settings identity.
-    fallback_service_ids: tuple[str, ...] = Field(max_length=64)
+    fallback_service_ids: tuple[str, ...]
 
     @field_validator("ordered_service_ids", "fallback_service_ids")
     @classmethod
@@ -8315,10 +8371,10 @@ class CorrectionCandidatePolicySettings(FrozenConfigModel):
 class PreservationMetricCalibrationSettings(FrozenConfigModel):
     """Hash-bound calibration evidence that a route's ``gate`` mode must present at load."""
 
-    manifest_path: StrictStr = Field(min_length=1, max_length=512)
+    manifest_path: StrictStr = Field(min_length=1)
     manifest_sha256: Sha256Digest
     # The manifest binds the pre-registration digest; load re-hashes this file against it.
-    pre_registration_path: StrictStr = Field(min_length=1, max_length=512)
+    pre_registration_path: StrictStr = Field(min_length=1)
     max_miss_rate_upper_bound: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
     confidence: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
 
@@ -8593,6 +8649,13 @@ def validate_knowledge_client_url(
         host = f"[{literal}]" if address.version == 6 else literal
     else:
         host = parsed.hostname.casefold()
+    # Reuse the outbound consumer's parser; profile widths are not deployment ceilings.
+    from httpx import URL, InvalidURL
+
+    try:
+        URL(base_url)
+    except InvalidURL as error:
+        raise ValueError(f"{label} base_url is invalid for the HTTP client: {error}") from error
     return f"{scheme}://{host}:{port}"
 
 
@@ -8610,9 +8673,9 @@ class CorrectionReferenceKnowledgeSettings(FrozenConfigModel):
     # Names the consumer in error messages; the generation client subclasses this model.
     _label: ClassVar[str] = "correction knowledge client"
 
-    base_url: str = Field(min_length=1, max_length=2_048)
+    base_url: str = Field(min_length=1)
     allow_remote_endpoint: StrictBool
-    api_key_file: str = Field(min_length=1, max_length=4_096)
+    api_key_file: str = Field(min_length=1)
     tls_ca_bundle_file: str | None
     connect_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     read_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
@@ -8886,9 +8949,9 @@ class CorrectionEditBatchingSettings(FrozenConfigModel):
 
     mode: Literal["batched", "one_pass", "sequential"]
     # Each route's own maximum is a profile value: no wire field limits the edit count
-    # (R3-CEILING-SWEEP Q2); the route set size cap is a collection cap (Sweep-2).
+    # (R3-CEILING-SWEEP Q2); the route set is the deployment's own list, with no source count cap.
     max_edits_per_request_by_route: dict[str, Annotated[StrictInt, Field(ge=1)]] = Field(
-        min_length=1, max_length=64
+        min_length=1
     )
     pass_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
 
@@ -9058,7 +9121,9 @@ class GenerationConceptSelectionSettings(FrozenConfigModel):
     # No source ceiling (decision 315): the upper bound is the job deadline, which must hold the
     # sum of every stage deadline (``GenerationPipelineSettings.concept_selection_fits_in_job``).
     stage_seconds: StrictInt = Field(ge=1)
-    max_pool_response_bytes: StrictInt = Field(ge=1_024, le=268_435_456)
+    # No source ceiling (decision 315): the reader only needs a positive byte bound, so the
+    # profile value is the limit (the 1 KiB floor keeps a reply envelope readable).
+    max_pool_response_bytes: StrictInt = Field(ge=1_024)
     # Decision 446. ``order_policy``: ``planner_order`` spends the cap in the planner's keyword
     # order, ``score_desc`` in descending order of each pool's top retrieval score (ties in planner
     # order); every pool is fetched first either way. ``context_mode``: ``keyword_sentence`` sends
@@ -9329,7 +9394,7 @@ class GenerationDinoClientSettings(FrozenConfigModel):
     endpoints: tuple[EndpointEntry, ...] = Field(min_length=1)
     dispatch: DispatchSettings
     allow_remote_endpoint: StrictBool
-    api_key_file: str = Field(min_length=1, max_length=4_096)
+    api_key_file: str = Field(min_length=1)
     tls_ca_bundle_file: str | None
     model: str = Field(min_length=1, max_length=256)
     connect_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
@@ -9861,11 +9926,6 @@ def _loopback_outbound_destinations(settings: RuntimeSettings) -> list[object]:
     return destinations
 
 
-# Protocol-bound: wire ceiling of ``PlacementLimits``; a test keeps it equal to
-# ``observation_audit.MAX_PLACEMENT_GROUPS``.
-PLACEMENT_GROUPS_WIRE_BOUND = 8
-
-
 class PlacementPlanningSettings(FrozenConfigModel):
     """Bounded Qwen placement of an object that a requirement adds (user decision 123).
 
@@ -9878,10 +9938,11 @@ class PlacementPlanningSettings(FrozenConfigModel):
     """
 
     enabled: StrictBool
-    # Object kinds one human F4 audit may place; one Qwen call (plus repair). The wire bound is
-    # the protocol ceiling. The automatic planner places every object kind of the plan
-    # regardless (decisions 278, 282b) within the planning deadline.
-    max_placements_per_audit: StrictInt = Field(ge=1, le=PLACEMENT_GROUPS_WIRE_BOUND)
+    # Object kinds one human F4 audit may place; one Qwen call (plus repair). No source ceiling
+    # (decision 315); ``one_kind_per_f4_attestation`` refuses any value but 1 by name. The
+    # automatic planner places every object kind of the plan regardless (decisions 278, 282b)
+    # within the planning deadline.
+    max_placements_per_audit: StrictInt = Field(ge=1)
     # D6: UTF-8 bytes of keep and must-not-appear context (prompt lists and their schema
     # sections) one placement call may carry; more refuses as
     # ``placement_context_limit_exceeded``. Size it inside the VLM context window per slot.
@@ -10189,8 +10250,9 @@ class GenerationAdmissionSettings(FrozenConfigModel):
     generator_busy_retries: StrictInt = Field(ge=0)
     generator_busy_backoff_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     # Characters allowed in the prompt and, separately, in the enhanced prompt of one
-    # request; a longer text is refused with a 413 before a job exists. The 65_536 upper
-    # bound is the prompt envelope's own limit (protocol-bound).
+    # request; a longer text is refused with a 413 before a job exists. A profile that hands
+    # jobs to the correction service keeps this at or below
+    # ``correction.service.max_prompt_characters`` (``RuntimeSettings`` refuses it otherwise).
     max_prompt_characters: StrictInt = Field(ge=1)
     # The cloud permission of a request that does not state one (decision 296d). True only in
     # the 8 GB profiles, whose Claude escalation then runs without a per-job opt-in; a request
@@ -11242,7 +11304,7 @@ def _planner_member_identity(settings: Any, kind: str) -> tuple[str, str] | None
 
 class RuntimeSettings(FrozenConfigModel):
     schema_version: Literal["0.5"] = "0.5"
-    profile: str = Field(min_length=1, max_length=128)
+    profile: str = Field(min_length=1)
     # R2 WP12-A1: null for a full single-host profile, or one standalone service kind.
     # ``load_runtime_settings`` requires every YAML profile to declare it.
     service_profile: ServiceProfileKind | None
@@ -11515,6 +11577,20 @@ class RuntimeSettings(FrozenConfigModel):
             for name, generator in pipeline.generators.items()
             if isinstance(generator, GeminiGeneratorSettings) and generator.enabled
         }
+
+    @model_validator(mode="after")
+    def validate_generation_prompt_within_correction_budget(self) -> RuntimeSettings:
+        """A prompt generation admits must also pass the correction request it is handed to."""
+
+        pipeline = self.generation_pipeline
+        if pipeline is None or pipeline.correction is None or self.correction is None:
+            return self
+        if pipeline.admission.max_prompt_characters > self.correction.service.max_prompt_characters:
+            raise ValueError(
+                "generation admission max_prompt_characters exceeds the correction "
+                "service max_prompt_characters"
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_generation_permissions_within_deployment(self) -> RuntimeSettings:
@@ -15376,6 +15452,14 @@ def correction_store_identity_payload(settings: CorrectionSettings) -> dict[str,
 def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, Any]:
     """Runtime evidence projection, distinct from reconstructable profile data."""
     payload = settings.model_dump(mode="json")
+    count = settings.count_verification
+    if (
+        count is not None
+        and count.qualification is not None
+        and count.qualification.report_path is None
+    ):
+        # An explicit null retains the identity of the former threshold-only block.
+        payload["count_verification"]["qualification"].pop("report_path", None)
     if settings.correction is not None:
         payload["correction"]["store"] = correction_store_identity_payload(settings.correction)
         references = settings.correction.references

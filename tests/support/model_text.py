@@ -92,6 +92,7 @@ def enable_fixture_reader(data):
     # Test-only C11 e3 keys (required under mode required): no split call.
     fields.setdefault("mixed_span_repair_max_calls", 0)
     fields.setdefault("mixed_span_repair_timeout_seconds", 30.0)
+    fields.setdefault("mixed_span_repair_max_split_items", 64)
     fields["model_text_reader"].update(mode="judge", require_different_model=False)
     if data.get("knowledge") is not None:
         data["knowledge"]["index"]["transfer_reader"] = {

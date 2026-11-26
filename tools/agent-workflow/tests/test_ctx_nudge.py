@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -41,11 +42,12 @@ def transcript(tmp_path: Path, *usages: int, sidechain_last: int | None = None) 
 
 
 def run(
-    tmp_path: Path, event: dict | str, *args: str, worker_env: bool = False
+    tmp_path: Path, event: dict[str, Any] | str, *args: str, worker_env: bool = False
 ) -> tuple[int, str, str]:
     data = event if isinstance(event, str) else json.dumps(event)
     # The suite may itself run inside a cli_worker, which sets the worker switch; control it explicitly.
     env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_DISABLE_AUTO_MEMORY"}
+    env["AGENT_WORKFLOW_STATE_DIR"] = str(tmp_path / "isolated-state")
     if worker_env:
         env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
     proc = subprocess.run(
@@ -60,7 +62,9 @@ def run(
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def event(tmp_path: Path, t: Path | None, command: str = "ls", session: str = "s1") -> dict:
+def event(
+    tmp_path: Path, t: Path | None, command: str = "ls", session: str = "s1"
+) -> dict[str, Any]:
     return {
         "session_id": session,
         "transcript_path": str(t) if t else str(tmp_path / "missing.jsonl"),
@@ -379,7 +383,7 @@ def test_inbox_message_is_delivered_once_to_the_worker(tmp_path: Path) -> None:
     rc, out, _ = run(tmp_path, event(tmp_path, None), *args)
     assert rc == 0
     assert "[pm-message]" in message(out) and "batch the removal" in message(out)
-    assert list(inbox.iterdir()) == []  # claimed and removed: never delivered twice
+    assert list(inbox.iterdir()) == [inbox / "s1.md.mutex"]
     rc, out, _ = run(tmp_path, event(tmp_path, None, command="pwd"), *args)
     assert rc == 0 and out == ""
 
@@ -414,7 +418,7 @@ def test_empty_or_oversized_inbox_messages(tmp_path: Path) -> None:
     (inbox / "s1.md").write_text("  \n", encoding="utf-8")
     args = ("--thresholds", "off", "--inbox-dir", str(inbox))
     rc, out, _ = run(tmp_path, event(tmp_path, None), *args)
-    assert rc == 0 and out == "" and list(inbox.iterdir()) == []
+    assert rc == 0 and out == "" and list(inbox.iterdir()) == [inbox / "s1.md.mutex"]
     (inbox / "s1.md").write_text("x" * 30000, encoding="utf-8")
     rc, out, _ = run(tmp_path, event(tmp_path, None, command="pwd"), *args)
     assert "[truncated by the hook]" in message(out) and len(message(out)) < 21000

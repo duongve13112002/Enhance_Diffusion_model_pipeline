@@ -1,9 +1,8 @@
 {
   "schema": "config-default-registry-v1",
-  "about": "Reviewed class and reason of every hidden-default shape found by tests/support/config_default_scan.py in src/image_correction (G9a, gate 3, decision 315): DEFAULT_* names, exclude_if predicates that are not pure absence tests, and non-absent field defaults of config.py. A profile must declare a user or deployment choice; a source default is allowed only as protocol-bound, artifact-bound or safety-bound (fail closed). defect rows are hidden defaults not yet moved into the profiles; their count may only fall. A default is never added by adding a row: the field becomes required.",
+  "about": "Reviewed class and reason for every hidden-default shape found by tests/support/config_default_scan.py across application, operator, tooling and test inputs. The approved scope requires explicit profile values for deployment choices. Existing zero-defect allowances are enforced by the ratchet.",
   "reasons": {
     "fail-closed-deny": "the value denies a capability (network, download, cloud, secret use); omission can only make the service refuse more, never spend or send more (CLAUDE.md sections 6 and 10)",
-    "project-layout": "directory below the project root named by CLAUDE.md section 6 (cache, temp, runs, secrets); the value is validated for containment and holds no deployment choice",
     "schema-version": "schema version literal of the profile format; a different value is a different format",
     "url-default-port": "default ports of the http and https schemes (RFC 9110 section 4.2)",
     "standalone-block": "block that a standalone service profile does not read; load_runtime_settings refuses the omission in a full or correction profile (restrict_standalone_sections) and the value is inert",
@@ -25,48 +24,59 @@
     "review-by-default": "an omitted placement approval keeps the human review; omission can only make the service refuse more, never accept more (CLAUDE.md section 10)",
     "request-schema-default": "documented default of a field of the versioned request schema (contracts/DATA_MODEL.md: semantic is the request default; the deployment value is the required profile key policy.preservation_mode and the job records which of the two applied); making the wire field required would refuse every versioned request that omits it",
     "dump-omission-default": "the model dump drops runtime_default so the hashes of stored capability documents stay valid, and an omitted key can only come from such a stored document; a profile never relies on it (the profile route classes refuse a qwen_prompt_contract without the key)",
-    "fail-closed-restrict": "the value is the stricter of the choices (a human reviews a placement, a size change is refused); omission can only make the service refuse more, never accept more (CLAUDE.md section 10: an unverifiable result never passes)",
     "offline-scenario": "Default scenario for the explicitly labelled offline dry-run double only; the live provider path never consumes this fixture selector and its results are never live evidence.",
     "operator-wire-state": "Initial evidence state, schema/page identity, format auto-detection, output column name or diagnostic heading: these describe records/parser output and make no provider, model, cost, path or acceptance choice.",
-    "beta-numerics": "Fixed double-precision continued-fraction convergence parameters. The separately required confidence alpha controls reported uncertainty; these parameters only bound numerical evaluation of that chosen statistic."
+    "beta-numerics": "Fixed double-precision continued-fraction convergence parameters. The separately required confidence alpha controls reported uncertainty; these parameters only bound numerical evaluation of that chosen statistic.",
+    "standalone-policy-deny": "Full and correction profiles require explicit policy. Omission in a knowledge standalone profile denies cloud and editing capabilities, and serializes identically to the explicit deny block.",
+    "review:tests/support/config_default_scan.py:<module>:DEFAULT_NAME": "The AST audit fixture recognizes the spelling of a Python identifier for scan coverage.",
+    "review:tests/support/config_effect_allowlist.py:<module>:DEFAULT_DEFECT_TASK": "The config-effect test helper supplies a follow-up owner label to its findings record.",
+    "review:tests/support/config_effect_allowlist.py:<module>:DEFAULT_DEFECT": "The config-effect test helper builds a finding reason from its marker and owner label.",
+    "review:tests/support/images_edit_mocks.py:MockFault:kind": "The labelled Images Edit transport double initially injects no response fault.",
+    "review:tests/support/merged_vlm_double.py:MergedVlmDouble:default": "After its script is exhausted the fixture returns the explicit concept-ID verdicts supplied by the test, with a synthetic plan payload when requested.",
+    "review:tests/support/merged_vlm_double.py:MergedVlmDouble:malformed_kind": "The test double selects the deliberately malformed JSON response variant for codec coverage.",
+    "review:tests/support/vlm_chat_mocks.py:ChatScript:answer": "The loopback mock completion emits this explicit JSON response payload from the fixture.",
+    "review:tests/support/vlm_chat_mocks.py:ChatScript:reasoning_words": "The loopback mock sets the length of synthetic reasoning response text for transport tests.",
+    "review:tests/unit/auto_reference_doubles.py:Ref:raw": "The reference fixture supplies a raw score to the bundle test without computing a similarity score.",
+    "review:tests/unit/auto_reference_doubles.py:Ref:subjects": "The reference fixture carries an explicit synthetic entity ID for record-binding tests.",
+    "review:tests/unit/auto_reference_doubles.py:Ref:width": "The reference fixture sets the width of its synthetic asset for image metadata checks.",
+    "review:tests/unit/auto_reference_doubles.py:Ref:height": "The reference fixture sets the height of its synthetic asset for image metadata checks.",
+    "review:tests/unit/auto_reference_doubles.py:Ref:concept_state": "The reference fixture declares an initial active state for synthetic store records.",
+    "review:tests/unit/auto_reference_doubles.py:PlanEditDouble:change_instruction": "The synthetic plan double returns literal wording chosen by its fixture rather than extracting instructions from a user prompt.",
+    "review:tests/unit/auto_reference_doubles.py:PlanEditDouble:preserve_content": "The synthetic edit plan supplies explicit preservation text in its fixture output record.",
+    "review:tests/unit/auto_reference_doubles.py:ScriptedPlacement:model": "The placement fixture labels its own emitted response with the test-double model identity.",
+    "review:tests/unit/auto_reference_doubles.py:ScriptedJudge:default_consistency": "The labelled reference judge emits the fixture's fixed consistency value absent a scripted override for the structured ID.",
+    "review:tests/unit/count_qualification_doubles.py:ScriptedVerifier:provider_id": "The count qualification verifier fixture identifies itself as the Qwen route in synthetic evidence records.",
+    "review:tests/unit/count_qualification_doubles.py:ScriptedVerifier:model_id": "The count qualification verifier fixture labels its synthetic evidence with a fixture model identity.",
+    "review:tests/unit/edit_model_check_support.py:ScriptedJudge:reason": "The equivalence judge double returns supplied verdicts by structured positions and emits this fixed fixture explanation.",
+    "review:tests/unit/test_b3_cluster_smoke.py:RuntimeDouble:evidence_type": "The B3 qualification harness double labels its evidence with the CPU process-double kind.",
+    "review:tests/unit/test_claude_count_attestation.py:Counter:max_calls_per_job": "The Claude count unit test counter starts with a fixture-owned two-call allowance for the labelled double.",
+    "review:tests/unit/test_client_dispatch.py:Node:info_status": "The dispatch fixture returns the expected synthetic HTTP status when its fake node serves info.",
+    "review:tests/unit/test_cold_start_harness.py:FakeChild:pid": "The cold-start subprocess double has a sentinel PID for object ownership assertions.",
+    "review:tests/unit/test_cold_start_harness.py:FakeRuntime:now": "The simulated monotonic clock starts at this fixture offset before cold-start events.",
+    "review:tests/unit/test_cold_start_harness.py:FakeRuntime:ready_after": "The simulated cold-start worker becomes ready at this fixture delay for readiness timing assertions.",
+    "review:tests/unit/test_cold_start_harness.py:FakeRuntime:request_seconds": "The simulated request consumes the fixture's scripted duration for cold-start reports.",
+    "review:tests/unit/test_cold_start_harness.py:FakeRuntime:service_seconds": "The simulated service emits this scripted duration in the cold-start receipt.",
+    "review:tests/unit/test_cold_start_harness.py:FakeRuntime:replica_ids": "The cold-start double explicitly supplies repeated replica IDs to verify receipt consistency checks.",
+    "review:tests/unit/test_cold_start_harness.py:FakeRuntime:probe_status": "The cold-start double gives its probe response a successful fixture HTTP status.",
+    "review:tests/unit/test_cold_start_harness.py:FakeRuntime:drain_status": "The cold-start double gives its drain response the fixture's accepted HTTP status.",
+    "review:tests/unit/test_cold_start_harness.py:FakeRuntime:info_status": "The cold-start double gives its info response the fixture's successful HTTP status.",
+    "review:tests/unit/test_edit_batching_config.py:<module>:DEFAULT_MAXIMUM": "The batching fixture sets a known maximum to verify configured overrides and admission behavior.",
+    "review:tests/unit/test_edit_rewrite_compilers.py:<module>:DEFAULT_IGNORABLE_RANGES": "Unicode 16.0 DerivedCoreProperties Default_Ignorable_Code_Point ranges supply the test's independent pinned protocol-data fixture.",
+    "review:tests/unit/test_flux2_reference_smoke.py:_ProbeBackendSettings:reference_overflow_mode": "The reference probe uses a fixture backend settings object to test its strict overflow behavior.",
+    "review:tests/unit/test_flux2_reference_smoke.py:_ProbeBackendSettings:max_prompt_characters": "The reference probe fixture supplies a backend prompt limit for synthetic request admission.",
+    "review:tests/unit/test_gemini_flash_lite_planner.py:FakeCandidate:finish_reason": "The Gemini planner unit double emits the STOP token as synthetic wire data.",
+    "review:tests/unit/test_sam3_client_dispatch.py:Node:info_status": "The SAM dispatch fixture supplies the info response status of its synthetic node.",
+    "review:tests/unit/test_sprint4_evaluation.py:_SuiteService:base_url": "The Sprint 4 harness tests supply this loopback endpoint identity on a synthetic service object.",
+    "review:tests/unit/test_vlm_gaps_1a_coordinator.py:ManifestReader:max_calls_per_job": "The scripted count reader double uses a fixture allowance when verifying manifest and coordinator admission.",
+    "review:tools/agent-workflow/cli_binary.py:<module>:DEFAULT_HOME": "The CLI configuration grammar recognizes the explicit default token as delegation to the CLI's own home lookup.",
+    "review:tools/agent-workflow/codex_backend.py:<module>:DEFAULT_HOME": "The Codex adapter recognizes the explicit default token or an explicit path and omits the home export for that token.",
+    "review:tools/agent-workflow/hooks/ctx_nudge.py:<module>:DEFAULT_STATE": "The hook's ctx-nudge state subdirectory names the state exchange under the workflow state root.",
+    "review:tools/agent-workflow/hooks/ctx_nudge.py:<module>:DEFAULT_INBOX": "The inbox directory names the PM-to-worker event exchange under the workflow state root.",
+    "review:tools/agent-workflow/hooks/guard_config.py:<module>:DEFAULT_PATH": "The guard loader selects its committed guard_config.json input artifact when invoked without an explicit alternate file.",
+    "review:tools/agent-workflow/hooks/pm_invariants.py:<module>:DEFAULT_CONFIG": "The invariants hook uses its committed pm_invariants_config.json input artifact by default and validates an explicit alternate file.",
+    "review:tools/agent-workflow/tests/test_cli_worker_codex.py:<module>:DEFAULT_HOME": "The Codex worker test fixture uses the explicit CLI-owned home token when constructing validation cases."
   },
   "rows": [
-    {
-      "key": "field-default::image_correction/config.py::PathSettings::cache_root",
-      "class": "safety-bound",
-      "reason": "project-layout",
-      "default": "'./.cache'"
-    },
-    {
-      "key": "field-default::image_correction/config.py::PathSettings::temp_root",
-      "class": "safety-bound",
-      "reason": "project-layout",
-      "default": "'./.tmp'"
-    },
-    {
-      "key": "field-default::image_correction/config.py::PathSettings::output_root",
-      "class": "safety-bound",
-      "reason": "project-layout",
-      "default": "'./runs'"
-    },
-    {
-      "key": "field-default::image_correction/config.py::ModelSetupSettings::download_missing",
-      "class": "safety-bound",
-      "reason": "fail-closed-deny",
-      "default": "False"
-    },
-    {
-      "key": "field-default::image_correction/config.py::ModelSetupSettings::allow_network",
-      "class": "safety-bound",
-      "reason": "fail-closed-deny",
-      "default": "False"
-    },
-    {
-      "key": "field-default::image_correction/config.py::ModelSetupSettings::hf_token_file",
-      "class": "safety-bound",
-      "reason": "project-layout",
-      "default": "'./.secrets/huggingface.token'"
-    },
     {
       "key": "field-default::image_correction/config.py::GeminiPlannerFallbackSettings::enabled",
       "class": "safety-bound",
@@ -80,64 +90,16 @@
       "default": "False"
     },
     {
-      "key": "field-default::image_correction/config.py::PolicySettings::allow_cloud",
-      "class": "safety-bound",
-      "reason": "fail-closed-deny",
-      "default": "False"
-    },
-    {
-      "key": "field-default::image_correction/config.py::PolicySettings::allow_pose_change",
-      "class": "safety-bound",
-      "reason": "fail-closed-deny",
-      "default": "False"
-    },
-    {
-      "key": "field-default::image_correction/config.py::PolicySettings::allow_layout_change",
-      "class": "safety-bound",
-      "reason": "fail-closed-deny",
-      "default": "False"
-    },
-    {
-      "key": "field-default::image_correction/config.py::PolicySettings::placement_approval",
-      "class": "safety-bound",
-      "reason": "fail-closed-restrict",
-      "default": "'review_required'"
-    },
-    {
-      "key": "field-default::image_correction/config.py::PolicySettings::require_same_size",
-      "class": "safety-bound",
-      "reason": "fail-closed-restrict",
-      "default": "True"
-    },
-    {
-      "key": "field-default::image_correction/config.py::PolicySettings::reference_asset_paste",
-      "class": "safety-bound",
-      "reason": "fail-closed-deny",
-      "default": "False"
-    },
-    {
-      "key": "field-default::image_correction/config.py::PolicySettings::generated_region_reinsert",
-      "class": "safety-bound",
-      "reason": "fail-closed-deny",
-      "default": "False"
-    },
-    {
       "key": "field-default::image_correction/config.py::RuntimeSettings::policy",
-      "class": "protocol-bound",
-      "reason": "standalone-block",
-      "default": "PolicySettings(preservation_mode='semantic', allow_global_edit=False, allow_partial_result=False, change_kind_ceiling=())"
+      "class": "safety-bound",
+      "reason": "standalone-policy-deny",
+      "default": "PolicySettings(allow_cloud=False, allow_pose_change=False, allow_layout_change=False, placement_approval='review_required', require_same_size=True, reference_asset_paste=False, generated_region_reinsert=False, preservation_mode='semantic', allow_global_edit=False, allow_partial_result=False, change_kind_ceiling=())"
     },
     {
       "key": "field-default::image_correction/config.py::RuntimeSettings::schema_version",
       "class": "protocol-bound",
       "reason": "schema-version",
       "default": "'0.5'"
-    },
-    {
-      "key": "field-default::image_correction/config.py::RuntimeSettings::paths",
-      "class": "safety-bound",
-      "reason": "project-layout",
-      "default": "PathSettings()"
     },
     {
       "key": "field-default::image_correction/config.py::RuntimeSettings::editor",
@@ -179,13 +141,13 @@
       "key": "default-name::image_correction/gpu_preflight.py::<module>::DEFAULT_GROUP_VERIFIERS",
       "class": "protocol-bound",
       "reason": "verifier-registry",
-      "default": "{'sam3': _verify_sam3, 'editor_local': _verify_editor_local, 'vlm_qwen_gguf': _verify_vlm_qwen_gguf, 'ocr_reader': _veri"
+      "default": "{'sam3': _verify_sam3, 'editor_local': _verify_editor_local, 'vlm_qwen_gguf': _verify_vlm_qwen_gguf, 'ocr_reader': _verify_ocr_reader}"
     },
     {
       "key": "default-name::image_correction/knowledge_unicode.py::<module>::DEFAULT_IGNORABLE_RANGES",
       "class": "artifact-bound",
       "reason": "unicode-table",
-      "default": "((173, 173), (847, 847), (1564, 1564), (4447, 4448), (6068, 6069), (6155, 6159), (8203, 8207), (8234, 8238), (8288, 8303"
+      "default": "((173, 173), (847, 847), (1564, 1564), (4447, 4448), (6068, 6069), (6155, 6159), (8203, 8207), (8234, 8238), (8288, 8303), (12644, 12644), (65024, 65039), (65279, 65279), (65440, 65440), (65520, 65528), (113824, 113827), (119155, 119162), (917504, 921599))"
     },
     {
       "key": "default-name::image_correction/observation_audit.py::<module>::_DEFAULT_PRESERVE",
@@ -482,12 +444,6 @@
       "default": "'all'"
     },
     {
-      "key": "field-default::image_correction/sam3_contracts.py::SamQuery::max_candidates",
-      "class": "protocol-bound",
-      "reason": "wire-constant",
-      "default": "32"
-    },
-    {
       "key": "field-default::image_correction/sam3_contracts.py::SamRequest::schema_version",
       "class": "protocol-bound",
       "reason": "wire-constant",
@@ -616,19 +572,19 @@
     {
       "key": "cli-default::scripts/lmf691_negation.py::<function>::'command'",
       "class": "safety-bound",
-      "reason": "fail-closed-restrict",
+      "reason": "fail-closed-deny",
       "default": "'plan'"
     },
     {
       "key": "cli-default::scripts/edit712_measurement.py::<function>::'command'",
       "class": "safety-bound",
-      "reason": "fail-closed-restrict",
+      "reason": "fail-closed-deny",
       "default": "'plan'"
     },
     {
       "key": "cli-default::scripts/edit712_run.py::<function>::'command'",
       "class": "safety-bound",
-      "reason": "fail-closed-restrict",
+      "reason": "fail-closed-deny",
       "default": "'plan'"
     },
     {
@@ -696,6 +652,288 @@
       "class": "protocol-bound",
       "reason": "operator-wire-state",
       "default": "'the dump'"
+    },
+    {
+      "key": "default-name::tests/support/config_default_scan.py::<module>::DEFAULT_NAME",
+      "class": "test-only",
+      "reason": "review:tests/support/config_default_scan.py:<module>:DEFAULT_NAME",
+      "default": "re.compile('^_?DEFAULT_')"
+    },
+    {
+      "key": "default-name::tests/support/config_effect_allowlist.py::<module>::DEFAULT_DEFECT_TASK",
+      "class": "test-only",
+      "reason": "review:tests/support/config_effect_allowlist.py:<module>:DEFAULT_DEFECT_TASK",
+      "default": "'R3-CONFIG-EFFECT-FOLLOWUP'"
+    },
+    {
+      "key": "default-name::tests/support/config_effect_allowlist.py::<module>::DEFAULT_DEFECT",
+      "class": "test-only",
+      "reason": "review:tests/support/config_effect_allowlist.py:<module>:DEFAULT_DEFECT",
+      "default": "DEFECT_PREFIX + DEFAULT_DEFECT_TASK"
+    },
+    {
+      "key": "field-default::tests/support/images_edit_mocks.py::MockFault::kind",
+      "class": "test-only",
+      "reason": "review:tests/support/images_edit_mocks.py:MockFault:kind",
+      "default": "'none'"
+    },
+    {
+      "key": "field-default::tests/support/merged_vlm_double.py::MergedVlmDouble::default",
+      "class": "test-only",
+      "reason": "review:tests/support/merged_vlm_double.py:MergedVlmDouble:default",
+      "default": "'oracle'"
+    },
+    {
+      "key": "field-default::tests/support/merged_vlm_double.py::MergedVlmDouble::malformed_kind",
+      "class": "test-only",
+      "reason": "review:tests/support/merged_vlm_double.py:MergedVlmDouble:malformed_kind",
+      "default": "'not_json'"
+    },
+    {
+      "key": "field-default::tests/support/vlm_chat_mocks.py::ChatScript::answer",
+      "class": "test-only",
+      "reason": "review:tests/support/vlm_chat_mocks.py:ChatScript:answer",
+      "default": "'{\"ok\":true}'"
+    },
+    {
+      "key": "field-default::tests/support/vlm_chat_mocks.py::ChatScript::reasoning_words",
+      "class": "test-only",
+      "reason": "review:tests/support/vlm_chat_mocks.py:ChatScript:reasoning_words",
+      "default": "12"
+    },
+    {
+      "key": "field-default::tests/unit/auto_reference_doubles.py::Ref::raw",
+      "class": "test-only",
+      "reason": "review:tests/unit/auto_reference_doubles.py:Ref:raw",
+      "default": "0.9"
+    },
+    {
+      "key": "field-default::tests/unit/auto_reference_doubles.py::Ref::subjects",
+      "class": "test-only",
+      "reason": "review:tests/unit/auto_reference_doubles.py:Ref:subjects",
+      "default": "('entity-a',)"
+    },
+    {
+      "key": "field-default::tests/unit/auto_reference_doubles.py::Ref::width",
+      "class": "test-only",
+      "reason": "review:tests/unit/auto_reference_doubles.py:Ref:width",
+      "default": "4"
+    },
+    {
+      "key": "field-default::tests/unit/auto_reference_doubles.py::Ref::height",
+      "class": "test-only",
+      "reason": "review:tests/unit/auto_reference_doubles.py:Ref:height",
+      "default": "4"
+    },
+    {
+      "key": "field-default::tests/unit/auto_reference_doubles.py::Ref::concept_state",
+      "class": "test-only",
+      "reason": "review:tests/unit/auto_reference_doubles.py:Ref:concept_state",
+      "default": "'active'"
+    },
+    {
+      "key": "field-default::tests/unit/auto_reference_doubles.py::PlanEditDouble::change_instruction",
+      "class": "test-only",
+      "reason": "review:tests/unit/auto_reference_doubles.py:PlanEditDouble:change_instruction",
+      "default": "'Correct the audited object.'"
+    },
+    {
+      "key": "field-default::tests/unit/auto_reference_doubles.py::PlanEditDouble::preserve_content",
+      "class": "test-only",
+      "reason": "review:tests/unit/auto_reference_doubles.py:PlanEditDouble:preserve_content",
+      "default": "('Everything outside the selected support.',)"
+    },
+    {
+      "key": "field-default::tests/unit/auto_reference_doubles.py::ScriptedPlacement::model",
+      "class": "test-only",
+      "reason": "review:tests/unit/auto_reference_doubles.py:ScriptedPlacement:model",
+      "default": "'test-placement-double'"
+    },
+    {
+      "key": "field-default::tests/unit/auto_reference_doubles.py::ScriptedJudge::default_consistency",
+      "class": "test-only",
+      "reason": "review:tests/unit/auto_reference_doubles.py:ScriptedJudge:default_consistency",
+      "default": "'consistent'"
+    },
+    {
+      "key": "field-default::tests/unit/count_qualification_doubles.py::ScriptedVerifier::provider_id",
+      "class": "test-only",
+      "reason": "review:tests/unit/count_qualification_doubles.py:ScriptedVerifier:provider_id",
+      "default": "'qwen'"
+    },
+    {
+      "key": "field-default::tests/unit/count_qualification_doubles.py::ScriptedVerifier::model_id",
+      "class": "test-only",
+      "reason": "review:tests/unit/count_qualification_doubles.py:ScriptedVerifier:model_id",
+      "default": "'qwen35-2b'"
+    },
+    {
+      "key": "field-default::tests/unit/edit_model_check_support.py::ScriptedJudge::reason",
+      "class": "test-only",
+      "reason": "review:tests/unit/edit_model_check_support.py:ScriptedJudge:reason",
+      "default": "'Both name the same thing.'"
+    },
+    {
+      "key": "field-default::tests/unit/test_b3_cluster_smoke.py::RuntimeDouble::evidence_type",
+      "class": "test-only",
+      "reason": "review:tests/unit/test_b3_cluster_smoke.py:RuntimeDouble:evidence_type",
+      "default": "'cpu_process_double'"
+    },
+    {
+      "key": "field-default::tests/unit/test_claude_count_attestation.py::Counter::max_calls_per_job",
+      "class": "test-only",
+      "reason": "review:tests/unit/test_claude_count_attestation.py:Counter:max_calls_per_job",
+      "default": "2"
+    },
+    {
+      "key": "field-default::tests/unit/test_client_dispatch.py::Node::info_status",
+      "class": "test-only",
+      "reason": "review:tests/unit/test_client_dispatch.py:Node:info_status",
+      "default": "200"
+    },
+    {
+      "key": "field-default::tests/unit/test_cold_start_harness.py::FakeChild::pid",
+      "class": "test-only",
+      "reason": "review:tests/unit/test_cold_start_harness.py:FakeChild:pid",
+      "default": "4242"
+    },
+    {
+      "key": "field-default::tests/unit/test_cold_start_harness.py::FakeRuntime::now",
+      "class": "test-only",
+      "reason": "review:tests/unit/test_cold_start_harness.py:FakeRuntime:now",
+      "default": "100.0"
+    },
+    {
+      "key": "field-default::tests/unit/test_cold_start_harness.py::FakeRuntime::ready_after",
+      "class": "test-only",
+      "reason": "review:tests/unit/test_cold_start_harness.py:FakeRuntime:ready_after",
+      "default": "3.0"
+    },
+    {
+      "key": "field-default::tests/unit/test_cold_start_harness.py::FakeRuntime::request_seconds",
+      "class": "test-only",
+      "reason": "review:tests/unit/test_cold_start_harness.py:FakeRuntime:request_seconds",
+      "default": "2.5"
+    },
+    {
+      "key": "field-default::tests/unit/test_cold_start_harness.py::FakeRuntime::service_seconds",
+      "class": "test-only",
+      "reason": "review:tests/unit/test_cold_start_harness.py:FakeRuntime:service_seconds",
+      "default": "2.0"
+    },
+    {
+      "key": "field-default::tests/unit/test_cold_start_harness.py::FakeRuntime::replica_ids",
+      "class": "test-only",
+      "reason": "review:tests/unit/test_cold_start_harness.py:FakeRuntime:replica_ids",
+      "default": "('replica-1', 'replica-1')"
+    },
+    {
+      "key": "field-default::tests/unit/test_cold_start_harness.py::FakeRuntime::probe_status",
+      "class": "test-only",
+      "reason": "review:tests/unit/test_cold_start_harness.py:FakeRuntime:probe_status",
+      "default": "200"
+    },
+    {
+      "key": "field-default::tests/unit/test_cold_start_harness.py::FakeRuntime::drain_status",
+      "class": "test-only",
+      "reason": "review:tests/unit/test_cold_start_harness.py:FakeRuntime:drain_status",
+      "default": "202"
+    },
+    {
+      "key": "field-default::tests/unit/test_cold_start_harness.py::FakeRuntime::info_status",
+      "class": "test-only",
+      "reason": "review:tests/unit/test_cold_start_harness.py:FakeRuntime:info_status",
+      "default": "200"
+    },
+    {
+      "key": "default-name::tests/unit/test_edit_batching_config.py::<module>::DEFAULT_MAXIMUM",
+      "class": "test-only",
+      "reason": "review:tests/unit/test_edit_batching_config.py:<module>:DEFAULT_MAXIMUM",
+      "default": "5"
+    },
+    {
+      "key": "default-name::tests/unit/test_edit_rewrite_compilers.py::<module>::DEFAULT_IGNORABLE_RANGES",
+      "class": "artifact-bound",
+      "reason": "review:tests/unit/test_edit_rewrite_compilers.py:<module>:DEFAULT_IGNORABLE_RANGES",
+      "default": "((173, 173), (847, 847), (1564, 1564), (4447, 4448), (6068, 6069), (6155, 6159), (8203, 8207), (8234, 8238), (8288, 8303), (12644, 12644), (65024, 65039), (65279, 65279), (65440, 65440), (65520, 65528), (113824, 113827), (119155, 119162), (917504, 921599))"
+    },
+    {
+      "key": "field-default::tests/unit/test_flux2_reference_smoke.py::_ProbeBackendSettings::reference_overflow_mode",
+      "class": "test-only",
+      "reason": "review:tests/unit/test_flux2_reference_smoke.py:_ProbeBackendSettings:reference_overflow_mode",
+      "default": "'strict'"
+    },
+    {
+      "key": "field-default::tests/unit/test_flux2_reference_smoke.py::_ProbeBackendSettings::max_prompt_characters",
+      "class": "test-only",
+      "reason": "review:tests/unit/test_flux2_reference_smoke.py:_ProbeBackendSettings:max_prompt_characters",
+      "default": "1024"
+    },
+    {
+      "key": "field-default::tests/unit/test_gemini_flash_lite_planner.py::FakeCandidate::finish_reason",
+      "class": "test-only",
+      "reason": "review:tests/unit/test_gemini_flash_lite_planner.py:FakeCandidate:finish_reason",
+      "default": "'STOP'"
+    },
+    {
+      "key": "field-default::tests/unit/test_sam3_client_dispatch.py::Node::info_status",
+      "class": "test-only",
+      "reason": "review:tests/unit/test_sam3_client_dispatch.py:Node:info_status",
+      "default": "200"
+    },
+    {
+      "key": "field-default::tests/unit/test_sprint4_evaluation.py::_SuiteService::base_url",
+      "class": "test-only",
+      "reason": "review:tests/unit/test_sprint4_evaluation.py:_SuiteService:base_url",
+      "default": "'http://127.0.0.1:8199/v1'"
+    },
+    {
+      "key": "field-default::tests/unit/test_vlm_gaps_1a_coordinator.py::ManifestReader::max_calls_per_job",
+      "class": "test-only",
+      "reason": "review:tests/unit/test_vlm_gaps_1a_coordinator.py:ManifestReader:max_calls_per_job",
+      "default": "4"
+    },
+    {
+      "key": "default-name::tools/agent-workflow/cli_binary.py::<module>::DEFAULT_HOME",
+      "class": "protocol-bound",
+      "reason": "review:tools/agent-workflow/cli_binary.py:<module>:DEFAULT_HOME",
+      "default": "'default'"
+    },
+    {
+      "key": "default-name::tools/agent-workflow/codex_backend.py::<module>::DEFAULT_HOME",
+      "class": "protocol-bound",
+      "reason": "review:tools/agent-workflow/codex_backend.py:<module>:DEFAULT_HOME",
+      "default": "'default'"
+    },
+    {
+      "key": "default-name::tools/agent-workflow/hooks/ctx_nudge.py::<module>::DEFAULT_STATE",
+      "class": "protocol-bound",
+      "reason": "review:tools/agent-workflow/hooks/ctx_nudge.py:<module>:DEFAULT_STATE",
+      "default": "STATE_DIR / 'ctx-nudge'"
+    },
+    {
+      "key": "default-name::tools/agent-workflow/hooks/ctx_nudge.py::<module>::DEFAULT_INBOX",
+      "class": "protocol-bound",
+      "reason": "review:tools/agent-workflow/hooks/ctx_nudge.py:<module>:DEFAULT_INBOX",
+      "default": "STATE_DIR / 'inbox'"
+    },
+    {
+      "key": "default-name::tools/agent-workflow/hooks/guard_config.py::<module>::DEFAULT_PATH",
+      "class": "artifact-bound",
+      "reason": "review:tools/agent-workflow/hooks/guard_config.py:<module>:DEFAULT_PATH",
+      "default": "ROOT / 'tools' / 'agent-workflow' / 'guard_config.json'"
+    },
+    {
+      "key": "default-name::tools/agent-workflow/hooks/pm_invariants.py::<module>::DEFAULT_CONFIG",
+      "class": "artifact-bound",
+      "reason": "review:tools/agent-workflow/hooks/pm_invariants.py:<module>:DEFAULT_CONFIG",
+      "default": "HERE / 'pm_invariants_config.json'"
+    },
+    {
+      "key": "default-name::tools/agent-workflow/tests/test_cli_worker_codex.py::<module>::DEFAULT_HOME",
+      "class": "test-only",
+      "reason": "review:tools/agent-workflow/tests/test_cli_worker_codex.py:<module>:DEFAULT_HOME",
+      "default": "cb.DEFAULT_HOME"
     }
   ]
 }

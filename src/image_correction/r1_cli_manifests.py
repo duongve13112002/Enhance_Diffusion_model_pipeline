@@ -150,7 +150,7 @@ class VisualReplayArtifact(_ManifestModel):
     """File-backed visual verification inputs plus one reviewed Luna result."""
 
     request_id: RegistryId
-    original_prompt: str = Field(min_length=1, max_length=65_536)
+    original_prompt: str = Field(min_length=1)
     requirements: tuple[VerificationRequirementInput, ...] = Field(min_length=1, max_length=512)
     preservation_goals: tuple[VerificationPreservationInput, ...] = Field(max_length=512)
     applicable_knowledge: FrozenJsonMapping = Field(default_factory=dict)

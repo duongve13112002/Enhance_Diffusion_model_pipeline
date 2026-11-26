@@ -209,27 +209,47 @@ def _repository_json_files(directory: str) -> list[Path]:
     return sorted(base.rglob("*.json")) if base.is_dir() else []
 
 
+def _check_labelled_sets(path: Path) -> bool:
+    document = json.loads(path.read_bytes())
+    if not isinstance(document, dict):
+        return False
+    sets = [
+        value
+        for value in (document, *document.values())
+        if isinstance(value, dict) and value.get("schema_version") == SET_SCHEMA_LABELLED
+    ]
+    for count_set in sets:
+        for case in count_set["cases"]:
+            for claim in case["claims"]:
+                assert isinstance(claim, dict) and claim.get("noun_quote"), (path, claim)
+    return bool(sets)
+
+
+def test_large_wrapped_set_with_an_escaped_schema_and_missing_quote_is_checked(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "large.json"
+    claim: dict[str, str] = {}
+    document = {
+        "padding": " " * 4_000_001,
+        "set": {"schema_version": SET_SCHEMA_LABELLED, "cases": [{"claims": [claim]}]},
+    }
+    escaped_label = f"\\u{ord(SET_SCHEMA_LABELLED[0]):04x}{SET_SCHEMA_LABELLED[1:]}"
+    path.write_text(json.dumps(document).replace(SET_SCHEMA_LABELLED, escaped_label), "utf-8")
+    with pytest.raises(AssertionError, match=r"large\.json"):
+        _check_labelled_sets(path)
+    claim["noun_quote"] = "cups"
+    path.write_text(json.dumps(document), "utf-8")
+    assert _check_labelled_sets(path)
+
+
 def test_every_repository_set_declaring_schema_3_gives_each_claim_a_noun_quote() -> None:
-    declared = []
-    for directory in ("configs", "data", "runs", "tests"):
-        for path in _repository_json_files(directory):
-            if path.stat().st_size > 4_000_000:
-                continue
-            text = path.read_text("utf-8", errors="replace")
-            if f'"{SET_SCHEMA_LABELLED}"' not in text:
-                continue
-            declared.append(path)
-            document = json.loads(text)
-            sets = [document] if document.get("schema_version") == SET_SCHEMA_LABELLED else []
-            sets += [
-                value
-                for value in document.values()
-                if isinstance(value, dict) and value.get("schema_version") == SET_SCHEMA_LABELLED
-            ]
-            for count_set in sets:
-                for case in count_set["cases"]:
-                    for claim in case["claims"]:
-                        assert isinstance(claim, dict) and claim.get("noun_quote"), (path, claim)
+    declared = [
+        path
+        for directory in ("configs", "data", "runs", "tests")
+        for path in _repository_json_files(directory)
+        if _check_labelled_sets(path)
+    ]
     assert EXAMPLE in declared
 
 

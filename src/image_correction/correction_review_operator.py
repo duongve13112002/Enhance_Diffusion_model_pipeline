@@ -819,7 +819,8 @@ class _SupportDecisionFile(_OperatorFileModel):
 class _ReferenceImageFile(_OperatorFileModel):
     reference_asset_id: str = Field(min_length=1, max_length=128)
     image_id: str = Field(min_length=1, max_length=128)
-    path: str = Field(min_length=1, max_length=4_096)
+    # A project-relative locator: containment is checked by ``ProjectPaths``, never by a width.
+    path: str = Field(min_length=1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1369,10 +1370,10 @@ class ReviewedForkPacketFile(_OperatorFileModel):
     parent_expected_etag: str = Field(pattern=r"^[0-9a-f]{64}$")
     parent_evidence_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     child_job_id: str = Field(min_length=1, max_length=128)
-    child_output_dir: str = Field(min_length=1, max_length=4_096)
+    child_output_dir: str = Field(min_length=1)
     child_idempotency_key: str = Field(min_length=1, max_length=128)
     explicit_reference_ids: tuple[str, ...] = Field(max_length=64)
-    reference_bundle_path: str | None = Field(min_length=1, max_length=4_096)
+    reference_bundle_path: str | None = Field(min_length=1)
     service_id: str = Field(min_length=1, max_length=128)
     capability_id: str = Field(min_length=1, max_length=128)
     plan_source: ReviewedPlanSource

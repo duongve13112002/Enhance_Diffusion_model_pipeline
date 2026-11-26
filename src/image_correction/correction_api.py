@@ -47,7 +47,31 @@ from image_correction.json_depth import MAX_REQUEST_JSON_DEPTH, loads_bounded, v
 
 _BOUNDARY = re.compile(rb"[0-9A-Za-z'()+_,./:=?-]{1,70}")
 _FILENAME = re.compile(rb"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
-_PART_NAME = re.compile(r"(?:metadata|source|guide|mask|reference-[0-9]{1,2})")
+_REFERENCE_PREFIX = "reference-"
+# The one owner of the reference part-name grammar (protocol-bound: the multipart name of
+# the ordered reference list). The digits carry no width: the number of references is the
+# profile's ``max_parts``, applied by ``reference_index_within`` and ``check_payload_count``,
+# never a source ceiling (decision 315). No leading zero, so a name has one spelling.
+REFERENCE_PART_PATTERN = re.compile(_REFERENCE_PREFIX + r"(?:0|[1-9][0-9]*)")
+_PART_NAME = re.compile(rf"(?:metadata|source|guide|mask|{REFERENCE_PART_PATTERN.pattern})")
+
+
+def reference_part_name(index: int) -> str:
+    """Multipart name of the reference at ``index`` (zero-based, input order)."""
+    return f"{_REFERENCE_PREFIX}{index}"
+
+
+def is_reference_part_name(name: str) -> bool:
+    return REFERENCE_PART_PATTERN.fullmatch(name) is not None
+
+
+def reference_index_within(name: str, part_limit: int) -> bool:
+    """Whether a reference part name indexes below the profile's part count ``part_limit``.
+
+    The digit count is compared first so an oversized name never reaches ``int()``.
+    """
+    digits = name.removeprefix(_REFERENCE_PREFIX)
+    return len(digits) <= len(str(part_limit)) and int(digits) < part_limit
 
 
 class CorrectionApiModel(BaseModel):
@@ -94,7 +118,7 @@ class ExecutionPayloadRole(StrEnum):
 class ExecutionBinaryMetadata(CorrectionApiModel):
     """Hash-addressed metadata for one binary multipart part."""
 
-    part_name: str = Field(min_length=1, max_length=32)
+    part_name: str = Field(min_length=1)
     image_id: RegistryId
     role: ExecutionPayloadRole
     sha256: Sha256Digest
@@ -147,7 +171,8 @@ class ReviewedCorrectionExecutionEnvelope(CorrectionApiModel):
     capability_id: RegistryId | None = None
     editor_metadata_sha256: Sha256Digest | None = None
     timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
-    payloads: Annotated[tuple[ExecutionBinaryMetadata, ...], Field(min_length=1, max_length=67)]
+    # The payload count is bounded by the profile's ``max_parts`` in ``check_payload_count``.
+    payloads: Annotated[tuple[ExecutionBinaryMetadata, ...], Field(min_length=1)]
 
     @model_validator(mode="after")
     def validate_payload_order(self) -> Self:
@@ -173,7 +198,7 @@ class ReviewedCorrectionExecutionEnvelope(CorrectionApiModel):
         if [rank[item] for item in roles] != sorted(rank[item] for item in roles):
             raise ValueError("execution payload roles are not in canonical order")
         reference_parts = [item.part_name for item in self.payloads if item.role == "reference"]
-        if reference_parts != [f"reference-{index}" for index in range(len(reference_parts))]:
+        if reference_parts != [reference_part_name(index) for index in range(len(reference_parts))]:
             raise ValueError("execution reference part names must be contiguous and ordered")
         if self.payloads[0].sha256 != self.source_sha256:
             raise ValueError("SOURCE payload hash does not match replay metadata")
@@ -353,7 +378,7 @@ def create_correction_app(
             "schema_version": "0.1",
             "assembly_mode": "prevalidated_reviewed_registry",
             "direct_skipvalidation_assembly": False,
-            "execution_envelope": ReviewedCorrectionExecutionEnvelope.model_json_schema(),
+            "execution_envelope": served_envelope_schema(active_limits),
             "receipt": CorrectionExecutionReceipt.model_json_schema(),
             "models_loaded": False,
         }
@@ -397,6 +422,7 @@ def create_correction_app(
             envelope = validate_json_bounded(
                 ReviewedCorrectionExecutionEnvelope, bytes(body), max_depth=MAX_REQUEST_JSON_DEPTH
             )
+            check_payload_count(envelope, active_limits)
         except ValueError:
             return _error(422, "reviewed_execution_invalid")
         return ReviewedExecutionValidationReceipt(
@@ -506,7 +532,15 @@ async def _read_multipart(
     limits: CorrectionApiLimits,
     *,
     part_names: re.Pattern[str] = _PART_NAME,
+    bound_reference_index: bool = True,
 ) -> tuple[bytes, dict[str, bytes], dict[str, str]]:
+    """Read one strict multipart body.
+
+    ``part_names`` is the route's name grammar. ``bound_reference_index`` refuses a reference
+    slot at or above the profile's ``max_parts`` (reviewed execution); the jobs routes turn it
+    off and keep the base refusal codes, because they accept no reference part at all and only
+    classify the slot names (``correction_jobs_api``).
+    """
     from python_multipart.multipart import (  # 0.0.32 pinned; ``_parseparam`` is its tokeniser
         MultipartParser,
         MultipartState,
@@ -581,6 +615,11 @@ async def _read_multipart(
             or _FILENAME.fullmatch(filename) is None
             or part_names.fullmatch(name) is None
             or name in payloads
+            or (
+                bound_reference_index
+                and is_reference_part_name(name)
+                and not reference_index_within(name, limits.max_parts)
+            )
         ):
             raise ValueError("multipart part is invalid")
         if len(payloads) >= limits.max_parts:
@@ -655,12 +694,50 @@ def _parse_envelope(metadata: bytes) -> ReviewedCorrectionExecutionEnvelope:
     return ReviewedCorrectionExecutionEnvelope.model_validate(value)
 
 
+def check_payload_count(
+    envelope: ReviewedCorrectionExecutionEnvelope, limits: CorrectionApiLimits
+) -> None:
+    """Refuse an envelope with more payloads than the profile's ``max_parts`` can carry.
+
+    One multipart slot is the metadata part, so ``max_parts - 1`` binary payloads fit; every
+    reference name must also index inside that count.
+    """
+    if len(envelope.payloads) > limits.max_parts - 1:
+        raise ValueError("execution payload count exceeds the configured part count")
+    for item in envelope.payloads:
+        if is_reference_part_name(item.part_name) and not reference_index_within(
+            item.part_name, limits.max_parts
+        ):
+            raise ValueError("execution reference part index exceeds the configured part count")
+
+
+def served_envelope_schema(limits: CorrectionApiLimits) -> dict[str, Any]:
+    """The envelope JSON schema with the wire bounds the loaded profile enforces.
+
+    ``payloads`` holds at most ``max_parts - 1`` items (one multipart slot is the metadata
+    part; 67 at the committed ``max_parts`` 68). A part name is at most the reference prefix
+    plus the digits of the largest admitted index (``max_parts - 1``, the reader's bound),
+    never shorter than the fixed names. Both follow ``max_parts``; neither is a constant.
+    """
+    schema: dict[str, Any] = ReviewedCorrectionExecutionEnvelope.model_json_schema()
+    schema["properties"]["payloads"]["maxItems"] = limits.max_parts - 1
+    longest_name = max(
+        len(reference_part_name(limits.max_parts - 1)),
+        *(len(name) for name in ("source", "guide", "mask")),
+    )
+    schema["$defs"]["ExecutionBinaryMetadata"]["properties"]["part_name"]["maxLength"] = (
+        longest_name
+    )
+    return schema
+
+
 def _validate_binary_payloads(
     envelope: ReviewedCorrectionExecutionEnvelope,
     binary: Mapping[str, bytes],
     media_types: Mapping[str, str],
     limits: CorrectionApiLimits,
 ) -> None:
+    check_payload_count(envelope, limits)
     if media_types.get("metadata") != "application/json":
         raise ValueError("metadata media type is invalid")
     for metadata in envelope.payloads:
@@ -734,7 +811,7 @@ def _expected_payloads(request: EditRequest) -> tuple[ExecutionBinaryMetadata, .
     for index, reference in enumerate(request.references):
         payloads.append(
             _binary_metadata(
-                f"reference-{index}",
+                reference_part_name(index),
                 ExecutionPayloadRole.REFERENCE,
                 reference.image,
             )

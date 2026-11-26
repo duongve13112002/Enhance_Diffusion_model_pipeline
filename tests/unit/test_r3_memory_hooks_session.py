@@ -298,11 +298,11 @@ def test_line_clip_marks_only_real_overflow(hook) -> None:
     assert hook.clipped_lines(["a", "b", "c"], 2) == ["a", "b", "... 1 more"]
 
 
-def test_a_head_too_small_to_be_useful_is_omitted_and_named(hook) -> None:
-    out = hook.assemble([("first", "a" * 230), ("second", "b" * 500)], 400)
+def test_a_head_too_small_to_be_useful_is_omitted_and_named(hook: ModuleType) -> None:
+    out = hook.assemble([("first", "a" * 230), ("second", "b" * 500)], 400, 100, 40)
     assert out.startswith("a" * 230) and "b" * 5 not in out and "[cut: second" not in out
     assert out.endswith("[not injected, injection budget: second]")
-    cut = hook.assemble([("first", "a" * 100), ("second", "b" * 500)], 400)
+    cut = hook.assemble([("first", "a" * 100), ("second", "b" * 500)], 400, 100, 40)
     assert "[cut: second over the injection budget]" in cut and len(cut) <= 400
 
 
@@ -528,13 +528,16 @@ def test_worker_sessions_still_get_nothing(hook, monkeypatch, capsys) -> None:
     blocks=st.lists(st.tuples(st.text(min_size=1, max_size=12), st.text(max_size=400)), max_size=8),
     limit=st.integers(min_value=0, max_value=1200),
 )
-def test_assemble_never_exceeds_the_limit_and_keeps_a_fitting_first_block(blocks, limit) -> None:
+def test_assemble_never_exceeds_the_limit_and_keeps_a_fitting_first_block(
+    blocks: list[tuple[str, str]], limit: int
+) -> None:
     module = load(HOOKS / "session_context.py", "session_context_property")
-    out = module.assemble(blocks, limit)
+    reserve = limit // 4
+    out = module.assemble(blocks, limit, reserve, 40)
     assert len(out) <= limit
     if blocks:
         first = module.EMAIL.sub("[email]", blocks[0][1]).strip()
-        if first and len(first) <= limit - min(module.NOTICE_RESERVE, limit // 4):
+        if first and len(first) <= limit - reserve:
             assert out.startswith(first)
 
 

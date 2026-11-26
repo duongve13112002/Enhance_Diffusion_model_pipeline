@@ -48,6 +48,7 @@ CEILING_FREE_INT_FIELDS: tuple[tuple[str, str, str, bool], ...] = (
     ("config", "CorrectionServiceSettings", "max_image_pixels", False),
     ("config", "CorrectionServiceSettings", "max_metadata_bytes", False),
     ("config", "CorrectionServiceSettings", "max_parts", False),
+    ("config", "CorrectionServiceSettings", "max_prompt_characters", False),
     ("config", "CorrectionServiceSettings", "max_queue_jobs", False),
     ("config", "CorrectionServiceSettings", "max_request_bytes", False),
     ("config", "CorrectionServiceSettings", "max_response_bytes", False),

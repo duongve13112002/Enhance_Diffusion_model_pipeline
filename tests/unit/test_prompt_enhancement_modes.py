@@ -565,10 +565,12 @@ async def test_a_failed_rewrite_makes_no_ledger_call() -> None:
 
 @pytest.mark.asyncio
 async def test_lease_failure_falls_back_without_calls() -> None:
-    harness = Harness(enter_error=QwenClientError("setup_required", "no pool"))
+    # ``setup_required`` is no longer a client code (no raiser in ``src`` emits it); a refused
+    # model identity stands for any recognised client failure of the pool entry.
+    harness = Harness(enter_error=QwenClientError("model_mismatch", "no pool"))
     result = await harness.run()
     assert result.enhanced_prompt is None
-    assert result.lineage["reason"] == "refused_setup_required"
+    assert result.lineage["reason"] == "refused_model_mismatch"
     assert harness.calls == []
 
 

@@ -52,11 +52,12 @@ CLAUDE_ROW: dict[str, object] = {
 
 
 @pytest.fixture
-def posix_process_double(monkeypatch):
+def posix_process_double(monkeypatch: pytest.MonkeyPatch) -> None:
     """Parent-only FakeProc contracts exercise POSIX; Windows uses job doubles."""
-    monkeypatch.setattr(
-        cw, "sys", SimpleNamespace(platform="linux", modules=sys.modules, executable=sys.executable)
-    )
+    monkeypatch.setattr(cw, "NATIVE_WINDOWS", False)
+    # Keep the fake POSIX launch isolated from the host mutex and PID APIs.
+    monkeypatch.setattr(cw.RegistryLock, "acquire_mutex", lambda _lock: True)
+    monkeypatch.setattr(cw, "posix_process_start", lambda _pid: None)
 
 
 FAKE_CLAUDE = (
@@ -124,7 +125,7 @@ def test_stale_registry_lock_is_broken_and_a_fresh_one_is_not(
     reg: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cw.LOCK.write_text("", encoding="utf-8")
-    old = time.time() - cw.STALE_LOCK_SECONDS - 5
+    old = time.time() - 3600
     os.utime(cw.LOCK, (old, old))
     with cw.RegistryLock():
         assert cw.LOCK.exists()
@@ -193,10 +194,10 @@ def test_live_log_reads_context_from_the_tail_of_a_growing_log(reg: Path) -> Non
     assert cw.live_log(reg / "missing.jsonl") == {}
 
 
-def test_live_log_tail_is_bounded_and_survives_a_cut_first_line(
+def test_live_log_continues_through_small_chunks_until_the_latest_assistant(
     reg: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(cw, "LOG_TAIL_BYTES", 400)
+    monkeypatch.setattr(cw, "workflow_int", lambda field: 400)
     log = reg / "001.jsonl"
     filler = json.dumps({"type": "user", "text": "x" * 300})
     log.write_text(
@@ -204,9 +205,7 @@ def test_live_log_tail_is_bounded_and_survives_a_cut_first_line(
     )
     assert cw.live_log(log)["live_context_tokens"] == 42
     log.write_text("\n".join([assistant(1), filler, filler, filler]), encoding="utf-8")
-    assert (
-        cw.live_log(log)["live_context_tokens"] is None
-    )  # the only assistant event is outside the tail
+    assert cw.live_log(log)["live_context_tokens"] == 1
 
 
 def test_status_shows_live_context_log_activity_and_launcher_for_a_busy_worker(
@@ -665,7 +664,7 @@ def test_a_live_lock_owner_is_never_broken_however_old_the_lock(
     reg: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cw.LOCK.write_text(f"{os.getpid()} tok", encoding="ascii")
-    old = time.time() - 10 * cw.STALE_LOCK_SECONDS
+    old = time.time() - 3600
     os.utime(cw.LOCK, (old, old))
     monkeypatch.setattr(cw.time, "sleep", lambda _s: None)
     with pytest.raises(SystemExit, match=f"owner pid {os.getpid()}"), cw.RegistryLock():
@@ -687,7 +686,7 @@ def test_an_ownerless_lock_is_broken_by_age_only(
     cw.LOCK.write_text("garbage", encoding="ascii")
     with pytest.raises(SystemExit, match="lock busy"), cw.RegistryLock():
         pass
-    old = time.time() - cw.STALE_LOCK_SECONDS - 5
+    old = time.time() - 3600
     os.utime(cw.LOCK, (old, old))
     with cw.RegistryLock():
         pass
@@ -738,10 +737,11 @@ def test_a_lock_that_cannot_record_its_owner_is_removed_again(
 
 
 @pytest.mark.parametrize(
-    ("raises", "expected"), [(None, True), (ProcessLookupError, False), (PermissionError, True)]
+    ("raises", "expected"),
+    [(None, True), (ProcessLookupError, False), (PermissionError, True), (OSError, None)],
 )
 def test_pid_alive_on_posix_uses_signal_zero(
-    monkeypatch: pytest.MonkeyPatch, raises: type[OSError] | None, expected: bool
+    monkeypatch: pytest.MonkeyPatch, raises: type[OSError] | None, expected: bool | None
 ) -> None:
     calls: list[tuple[int, int]] = []
 
@@ -752,8 +752,6 @@ def test_pid_alive_on_posix_uses_signal_zero(
 
     monkeypatch.setattr(cw, "NATIVE_WINDOWS", False)
     # A module-local proxy, never the shared os module (which xdist/subprocess also use).
-    from types import SimpleNamespace
-
     monkeypatch.setattr(cw, "os", SimpleNamespace(kill=fake_kill))
     assert cw.pid_alive(4321) is expected and calls == [(4321, 0)]
 
@@ -807,7 +805,10 @@ def test_pid_alive_on_windows_declares_the_kernel32_types(
     assert k32.OpenProcess.argtypes == [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     assert k32.CloseHandle.argtypes == [wintypes.HANDLE]
     assert k32.GetExitCodeProcess.argtypes[0] is wintypes.HANDLE  # type: ignore[index]
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 87)
     assert cw.pid_alive(9999) is False
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: 5)
+    assert cw.pid_alive(9999) is None
 
 
 def test_a_posix_lock_of_a_live_owner_survives_even_when_rename_would_succeed(
@@ -815,7 +816,7 @@ def test_a_posix_lock_of_a_live_owner_survives_even_when_rename_would_succeed(
 ) -> None:
     """On POSIX `rename` works on an open file, so only the owner check protects a stalled holder."""
     cw.LOCK.write_text("4321 tok", encoding="ascii")
-    old = time.time() - 10 * cw.STALE_LOCK_SECONDS
+    old = time.time() - 3600
     # Labelled POSIX owner/boot doubles: no host API or shared platform string is changed.
     monkeypatch.setattr(cw, "process_start", lambda pid: old - 60)
     monkeypatch.setattr(cw, "boot_time", lambda: old - 120)

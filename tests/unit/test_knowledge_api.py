@@ -2532,3 +2532,134 @@ def test_approval_scan_enforces_nondefault_api_bound(project_root: Path, project
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "store_capacity_exhausted"
     assert store.list_current(17) == heads and store.list_audit_events(17) == audit
+
+
+def _transport_gap_settings(**overrides: object) -> KnowledgeApiSettings:
+    # Committed profiles accept a request far above the response cap (dev: 256 MiB against
+    # 64 MiB); the small fixture keeps that shape: request 64 KiB, response 8 KiB, payload 4 KiB.
+    return _api_settings(
+        max_request_bytes=65_536,
+        max_response_bytes=8_192,
+        public_max_payload_bytes=4_096,
+        enable_asset_regions=True,
+        enable_conflicts=True,
+        **overrides,
+    )
+
+
+def test_region_label_above_response_cap_is_refused_before_commit_and_lists_work(
+    project_root: Path, project_tmp: Path
+) -> None:
+    store = _store(project_root, project_tmp)
+    asset = _seed_asset(store)
+    client = _client(store, api_settings=_transport_gap_settings())
+    path = "/knowledge-v1/assets/asset-1/regions"
+    heads, audit = store.list_current(17), store.list_audit_events(17)
+    refused = client.post(
+        path,
+        json=_region_body(label="x" * 20_000),
+        headers={"If-Match": f'"{asset.etag}"', "Idempotency-Key": "huge-label"},
+    )
+    assert refused.status_code == 422, refused.status_code
+    assert refused.json()["error"]["code"] == "region_label_exceeded"
+    assert store.list_current(17) == heads and store.list_audit_events(17) == audit
+    created = client.post(
+        path,
+        json=_region_body(label="y" * 3_000),
+        headers={"If-Match": f'"{asset.etag}"', "Idempotency-Key": "fits-label"},
+    )
+    assert created.status_code == 200, created.text
+    assert client.get(path).status_code == 200
+    assert client.get("/knowledge-v1/records").status_code == 200
+
+
+def test_review_reason_above_response_cap_is_refused_before_commit_and_lists_work(
+    project_root: Path, project_tmp: Path
+) -> None:
+    store = _store(project_root, project_tmp)
+    _seed(store, _record("publisher-1", name="Original"), "seed-publisher")
+    client = _client(store, api_settings=_transport_gap_settings())
+    current = store.get_current("publisher-1")
+    assert current is not None
+    submitted = client.post(
+        "/knowledge-v1/records/publisher-1/submit-review",
+        headers={"If-Match": f'"{current.etag}"', "Idempotency-Key": "submit-publisher"},
+    )
+    assert submitted.status_code == 200, submitted.text
+    heads, audit = store.list_current(17), store.list_audit_events(17)
+    decisions = f"/knowledge-v1/reviews/{submitted.json()['record']['version_id']}/decisions"
+    refused = client.post(
+        decisions,
+        json={"state": "rejected", "reason": "r" * 20_000},
+        headers={"If-Match": submitted.json()["etag"]},
+    )
+    assert refused.status_code == 422, refused.status_code
+    assert refused.json()["error"]["code"] == "review_reason_exceeded"
+    assert store.list_current(17) == heads and store.list_audit_events(17) == audit
+    rejected = client.post(
+        decisions,
+        json={"state": "rejected", "reason": "r" * 3_000},
+        headers={"If-Match": submitted.json()["etag"]},
+    )
+    assert rejected.status_code == 200, rejected.text
+    assert client.get("/knowledge-v1/records").status_code == 200
+
+
+def test_record_payload_above_response_cap_is_refused_before_commit(
+    project_root: Path, project_tmp: Path
+) -> None:
+    store = _store(project_root, project_tmp)
+    _seed(store, _record("publisher-1", name="Original"), "seed-publisher")
+    client = _client(store, api_settings=_transport_gap_settings())
+    current = store.get_current("publisher-1")
+    assert current is not None
+    heads, audit = store.list_current(17), store.list_audit_events(17)
+
+    def update(name: str):
+        return client.put(
+            "/knowledge-v1/records/publisher-1",
+            json={
+                "mapping_version": "curator-mapping-v1",
+                "payload": {
+                    "kind": "publisher",
+                    "publisher_id": "publisher-1",
+                    "name": name,
+                    "authority_tier": "official",
+                    "jurisdiction": "VN",
+                },
+            },
+            headers={"If-Match": f'"{current.etag}"'},
+        )
+
+    refused = update("n" * 20_000)
+    assert refused.status_code == 422, refused.status_code
+    assert refused.json()["error"]["code"] == "record_payload_exceeded"
+    assert store.list_current(17) == heads and store.list_audit_events(17) == audit
+    assert update("n" * 3_000).status_code == 200
+    assert client.get("/knowledge-v1/records").status_code == 200
+
+
+@pytest.mark.parametrize("route", ["supersession", "dismissal"])
+def test_conflict_reason_above_response_cap_is_refused_before_commit_and_lists_work(
+    project_root: Path, project_tmp: Path, route: str
+) -> None:
+    store = _store(project_root, project_tmp)
+    members = _active_members(store)
+    client = _client(store, api_settings=_transport_gap_settings())
+    created = _create_conflict(client, members)
+    assert created.status_code == 200, created.text
+    path = f"/knowledge-v1/conflicts/{created.json()['record']['record_id']}/{route}"
+    heads, audit = store.list_current(17), store.list_audit_events(17)
+
+    def body(reason: str) -> dict[str, str]:
+        if route == "supersession":
+            return {"supersedingRecordId": members[0].record_id, "reason": reason}
+        return {"reason": reason}
+
+    refused = client.post(
+        path, json=body("c" * 20_000), headers={"If-Match": created.json()["etag"]}
+    )
+    assert refused.status_code == 422, refused.status_code
+    assert refused.json()["error"]["code"] == "conflict_payload_exceeded"
+    assert store.list_current(17) == heads and store.list_audit_events(17) == audit
+    assert client.get("/knowledge-v1/conflicts").status_code == 200

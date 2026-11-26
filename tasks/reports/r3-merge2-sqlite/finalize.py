@@ -25,11 +25,11 @@ def save(name: str, value: object) -> None:
 def main() -> None:
     assert Path.cwd() == ROOT
     if sys.argv[1] == "inspect":
-        refs = json.loads((REPORT / "refs.json").read_text())
-        hashes = json.loads((REPORT / "candidate-files.json").read_text())
+        refs = json.loads((REPORT / "refs.json").read_text(encoding="utf-8"))
+        hashes = json.loads((REPORT / "candidate-files.json").read_text(encoding="utf-8"))
         assert all(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest() == value for relative, value in hashes.items())
         original = subprocess.check_output(["git", "show", refs["parent"] + ":tests/unit/test_auto_reference_off_golden.py"], cwd=ROOT).decode()
-        current = (ROOT / "tests/unit/test_auto_reference_off_golden.py").read_text()
+        current = (ROOT / "tests/unit/test_auto_reference_off_golden.py").read_text(encoding="utf-8")
         gates = {}
         for name in ("BASE_EDIT_BUNDLE", "BASE_EDIT_OUTCOME", "BASE_NO_OP_OUTCOME"):
             def value(text: str) -> str:

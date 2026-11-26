@@ -917,7 +917,6 @@ def test_service_info_projection_refuses_malformed_reference_generation_and_glob
         {**good, "path": "/v1/images/generations"},
         {**good, "enabled": 1},
         {**good, "max_reference_images": 0},
-        {**good, "max_reference_images": REFERENCE_WIRE_MAX_IMAGES + 1},
         {**good, "max_reference_images": True},
         {**good, "max_total_pixels": 0},
         {**good, "max_total_pixels": 1.5},
@@ -928,6 +927,11 @@ def test_service_info_projection_refuses_malformed_reference_generation_and_glob
     for block in bad_blocks:
         with pytest.raises(ServiceInfoRefusedError):
             project_service_info({**info, "reference_generation": block})
+    # B1 fix round (decision 229, R-235): a declared count above ten is the operator's validated
+    # value, so the served-info reader accepts it, as the listener profile does at load.
+    wide = {**good, "max_reference_images": REFERENCE_WIRE_MAX_IMAGES + 1}
+    served_wide = project_service_info({**info, "reference_generation": wide})
+    assert served_wide["reference_generation"]["max_reference_images"] == 11
     # A qualified listener serves its global capability document in this key.
     capability = info["capabilities"]
     served = project_service_info({**info, "global_edit": capability})
@@ -1297,7 +1301,6 @@ def test_qwen_backend_refuses_mixed_over_cap_disabled_and_size_policy(project_tm
     ("count", "total"),
     [
         (0, 1),
-        (REFERENCE_WIRE_MAX_IMAGES + 1, 1),
         (True, 1),
         (1.0, 1),
         (1, 0),
@@ -1309,7 +1312,7 @@ def test_limits_object_refuses_values_outside_the_protocol_bounds(count: Any, to
         ReferenceGenerationLimits(max_images=count, max_total_pixels=total)
     # The wire image-count bound is valid, the pixel budget has no source ceiling, and the
     # private launch wire round-trips exactly.
-    top = ReferenceGenerationLimits(REFERENCE_WIRE_MAX_IMAGES, 10**18)
+    top = ReferenceGenerationLimits(REFERENCE_WIRE_MAX_IMAGES + 1, 10**18)
     assert ReferenceGenerationLimits.from_wire(top.to_wire()) == top
 
 
@@ -1374,22 +1377,16 @@ def test_builder_enforces_the_total_pixel_budget_and_counts_every_reference() ->
 
 
 def test_wire_bound_is_the_qwen_artifact_ceiling(project_tmp: Path) -> None:
-    """The one cap above the configured count is the Qwen artifact ceiling (ten, no SOURCE)."""
+    """The Qwen card ceiling (ten, no SOURCE) is refused at listener load, not by the schema."""
 
     assert REFERENCE_WIRE_MAX_IMAGES == QWEN21_MAX_CONDITION_IMAGES == 10
     backend, pipe = qwen_backend(project_tmp, REFERENCE_WIRE_MAX_IMAGES)
     colors = [(i * 20, i, 3) for i in range(REFERENCE_WIRE_MAX_IMAGES)]
     backend.validate_reference_generation(item_for(colors).request)
-    with pytest.raises(ValidationError):
-        ReferenceGenerationRequest.model_validate(
-            {
-                **item_for(colors).request.model_dump(),
-                "references": [
-                    {**item_for(colors).request.references[0].model_dump(), "position": index}
-                    for index in range(1, REFERENCE_WIRE_MAX_IMAGES + 2)
-                ],
-            }
-        )
+    # An eleventh reference is a valid request model now; the configured limit refuses it.
+    over = [(i * 20, i, 3) for i in range(REFERENCE_WIRE_MAX_IMAGES + 1)]
+    with pytest.raises(Exception, match="reference_limit_exceeded"):
+        backend.validate_reference_generation(item_for(over).request)
     assert pipe.calls == []
 
 
@@ -1911,7 +1908,6 @@ def test_listener_settings_validation() -> None:
         {k: v for k, v in base.items() if k != "enabled"},
         {**base, "enabled": 1},
         {**base, "max_reference_images": 0},
-        {**base, "max_reference_images": REFERENCE_WIRE_MAX_IMAGES + 1},
         {**base, "max_reference_images": True},
         {**base, "max_total_pixels": 0},
         {**base, "max_total_pixels": 1.5},
@@ -1931,7 +1927,6 @@ def test_client_settings_validation_and_evidence_stability() -> None:
             ReferenceGenerationClientSettings.model_validate(values)
     for change in (
         {"max_reference_images": 0},
-        {"max_reference_images": 11},
         {"max_reference_bytes": 0},
         {"max_reference_pixels": 0},
         {"max_total_pixels": 0},
@@ -2014,7 +2009,6 @@ def test_flux_listener_override_and_refusals() -> None:
     assert above.reference_generation.max_reference_images == 6
     assert above.reference_generation.max_total_pixels == 6 * 4096**2
     for bad in (
-        enabled_variant(local, limit=REFERENCE_WIRE_MAX_IMAGES + 1),
         enabled_variant(local, total=0),
         {**enabled_variant(local), "images_generations": local.model_dump()["images_generations"]},
         enabled_variant(local, concurrency_mode="capacity_one"),

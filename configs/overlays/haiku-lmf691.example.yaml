@@ -31,6 +31,7 @@ requirement_planner:
     # budget is 0 (the exclusion stays), so the 222-call window needs no split calls.
     mixed_span_repair_max_calls: 0
     mixed_span_repair_timeout_seconds: 30.0
+    mixed_span_repair_max_split_items: 64
     authority: []
     reviewed_second_reader:
       mode: "judge"

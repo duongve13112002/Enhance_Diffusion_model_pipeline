@@ -1,6 +1,7 @@
 """Digest of the user's own words for the periodic audit agent (T-MEM, standing rule S22).
 
-Usage: python -B -I audit_extract.py [--since YYYY-MM-DD[THH:MM]] [--until ...] [--out FILE]
+Usage: python -B -I audit_extract.py --default-days 3 --max-message-chars 1500
+       --max-total-chars 40000 [--since YYYY-MM-DD[THH:MM]] [--until ...] [--out FILE]
        [--transcripts-dir DIR] [--max-message-chars N] [--max-total-chars N] [--default-days N]
 
 Reads the PM session transcripts (`<projects>/<project slug>/*.jsonl`, read only) and writes ONE Markdown digest of
@@ -179,22 +180,30 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--transcripts-dir", type=Path)
     parser.add_argument("--since")
     parser.add_argument("--until")
-    parser.add_argument("--default-days", type=int, default=3)
-    parser.add_argument("--max-message-chars", type=int, default=1500)
-    parser.add_argument("--max-total-chars", type=int, default=40000)
+    parser.add_argument("--default-days", type=int, required=True)
+    parser.add_argument("--max-message-chars", type=int, required=True)
+    parser.add_argument("--max-total-chars", type=int, required=True)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
+    if args.default_days < 1:
+        parser.error("--default-days must be positive")
+    if args.max_message_chars < 1:
+        parser.error("--max-message-chars must be positive")
+    if args.max_total_chars < 1:
+        parser.error("--max-total-chars must be positive")
     root = args.project_root.resolve()
     audit_dir = contained(root, root / AUDIT_REL)
     if args.since:
         since = parse_moment(args.since)
     else:
         last = last_audit_date(audit_dir) if audit_dir.is_dir() else None
-        since = (
-            parse_moment(last.isoformat())
-            if last
-            else dt.datetime.now().astimezone() - dt.timedelta(days=args.default_days)
-        )
+        if last:
+            since = parse_moment(last.isoformat())
+        else:
+            try:
+                since = dt.datetime.now().astimezone() - dt.timedelta(days=args.default_days)
+            except OverflowError:
+                parser.error("--default-days exceeds the representable date range")
     until = parse_moment(args.until) if args.until else None
     source = args.transcripts_dir or default_transcripts_dir(root)
     if not source.is_dir():

@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from image_correction.config import RuntimeSettings
+from image_correction.config import MAX_CONFIG_BYTES, RuntimeSettings
 from tests.support.tracked_configs import tracked_configs
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,6 +32,35 @@ def load_script() -> ModuleType:
 
 
 ab = load_script()
+
+
+@pytest.mark.parametrize("input_name", ["base", "overlay", "window"])
+def test_each_arm_input_has_the_runtime_profile_byte_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, input_name: str
+) -> None:
+    import yaml
+
+    directory = tmp_path / "configs"
+    directory.mkdir()
+    files = {name: directory / (name + ".yaml") for name in ("base", "overlay", "window")}
+    raw = {"claude": {"role_inference": {"planner": {}}, "ledger": {"role_limits": {}}}}
+    files["base"].write_text(yaml.safe_dump(raw), encoding="utf-8", newline="\n")
+    for name in ("overlay", "window"):
+        files[name].write_text("{}\n", encoding="utf-8", newline="\n")
+    files[input_name].write_bytes(b"#" * (MAX_CONFIG_BYTES + 1))
+    monkeypatch.setattr(ab, "BASE_PROFILE", "configs/base.yaml")
+    monkeypatch.setattr(ab, "OVERLAY_PATH", "configs/overlay.yaml")
+    design = {"arms": [{"arm": "low", "effort": "low"}], "max_calls": 1}
+    with pytest.raises(ab.AbError, match="configuration byte limit"):
+        ab.arm_profile(tmp_path, design, "low", window_overlay="configs/window.yaml")
+
+
+def test_arm_reader_accepts_the_exact_profile_byte_boundary(tmp_path: Path) -> None:
+    directory = tmp_path / "configs"
+    directory.mkdir()
+    prefix = b"key: value\n#"
+    (directory / "boundary.yaml").write_bytes(prefix + b" " * (MAX_CONFIG_BYTES - len(prefix)))
+    assert ab._read_profile(tmp_path, "configs/boundary.yaml") == {"key": "value"}
 
 
 @pytest.fixture

@@ -23,6 +23,8 @@ from functools import cache
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
+NATIVE_WINDOWS = hasattr(sys, "getwindowsversion")
+
 # Win32 ABI and file access masks, not deployment choices.
 SYSTEM32_DLLS = 0x00000800
 SECURITY_FILE = 1
@@ -87,7 +89,7 @@ def no_links(path: Path, *, missing_ok: bool = False) -> None:
 
 @cache
 def windows_roots() -> tuple[Path, ...]:
-    if sys.platform != "win32":
+    if not NATIVE_WINDOWS:
         raise ValueError("Windows authority requires Windows")
     import winreg
 
@@ -294,7 +296,7 @@ def windows_host_sid() -> str:
 
 
 def windows_descriptor(path: Path) -> str:
-    if sys.platform != "win32":
+    if not NATIVE_WINDOWS:
         raise ValueError("Windows ACL read requires Windows")
     advapi = ctypes.WinDLL("advapi32", use_last_error=True, winmode=SYSTEM32_DLLS)
     kernel = ctypes.WinDLL("kernel32", use_last_error=True, winmode=SYSTEM32_DLLS)
@@ -342,7 +344,7 @@ def windows_descriptor(path: Path) -> str:
 def protected_file(
     path: Path, *, position: str, allowed: set[str], workers: set[str | int]
 ) -> None:
-    if sys.platform == "win32":
+    if NATIVE_WINDOWS:
         problem = descriptor_problem(
             windows_descriptor(path),
             path,
@@ -354,7 +356,7 @@ def protected_file(
             raise ValueError(problem)
         return
     info = path.stat()
-    host_uid = os.getuid()
+    host_uid = os.getuid()  # type: ignore[attr-defined, unused-ignore]  # POSIX only
     if info.st_uid in workers or info.st_uid not in {0, host_uid}:
         raise ValueError(
             f"{path}: principal uid {info.st_uid}, right OWNER: untrusted installation owner"
@@ -381,7 +383,7 @@ def _link_count_ok(path: Path, links: int) -> bool:
     """
     if links == 1:
         return True
-    if links < 1 or sys.platform != "win32":
+    if links < 1 or not NATIVE_WINDOWS:
         return False
     try:
         resolved = path.resolve(strict=True)
@@ -414,7 +416,7 @@ def protected_installation(path: Path, *, policy: Any = None) -> None:
         raise ValueError(f"{path}: native installation file/hard-link identity refused")
     allowed: set[str] = set()
     workers = set(policy["worker_principals"])
-    if sys.platform == "win32":
+    if NATIVE_WINDOWS:
         allowed = {
             windows_host_sid(),
             "S-1-5-18",
@@ -426,7 +428,7 @@ def protected_installation(path: Path, *, policy: Any = None) -> None:
             raise ValueError(
                 f"worker principal overlaps host writer authority: {allowed & workers}"
             )
-    elif os.getuid() in workers or 0 in workers:
+    elif os.getuid() in workers or 0 in workers:  # type: ignore[attr-defined, unused-ignore]  # POSIX only
         raise ValueError("worker uid overlaps host/root writer authority")
     current = path
     while True:
@@ -559,7 +561,7 @@ def environment(root: Path, executable: Path, state_dir: str) -> dict[str, str]:
         GIT_OPTIONAL_LOCKS="0",
         LC_ALL="C",
     )
-    if sys.platform == "win32":
+    if NATIVE_WINDOWS:
         system_root = windows_roots()[0]
         env.update(SYSTEMROOT=str(system_root), WINDIR=str(system_root))
         env["PATH"] = os.pathsep.join((str(executable.parent), str(system_root / "System32")))

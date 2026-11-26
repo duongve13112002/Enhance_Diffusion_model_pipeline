@@ -6,7 +6,7 @@ import asyncio
 import math
 from collections.abc import Callable, Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
-from typing import Any
+from typing import Any, Final
 
 from image_correction.fold_order_check import ORDER_CHECK_STAGE, RenderedOrderCheck
 from image_correction.qwen_client import (
@@ -240,17 +240,54 @@ class QwenRequirementPlannerProvider:
         )
 
 
-def _map_qwen_failure(code: str) -> PlannerAttemptOutcome:
-    if code == "deadline_exceeded":
-        return PlannerAttemptOutcome.DEADLINE_EXCEEDED
-    if code in {
+# The client codes that are a response failure; hoisted from the function with the same members.
+_RESPONSE_FAILURE_CLIENT_CODES: Final = frozenset(
+    {
         "invalid_completion",
         "truncated_response",
         "unsupported_finish_state",
         "response_too_large",
         "model_mismatch",
         "service_unavailable",
-    }:
+    }
+)
+# Protocol-bound drift set (T93 4E): the codes of ``qwen_client.QWEN_CLIENT_FAILURE_CODES`` that
+# fall to ``PROVIDER_FAILURE`` on purpose (``deadline_exceeded`` has its own branch). A test
+# requires every exported code to be a response-failure code, ``deadline_exceeded`` or listed
+# here; a new client code fails it until someone decides which.
+_CLIENT_CODES_AS_PROVIDER_FAILURE: Final = frozenset(
+    {
+        "evidence_write_failed",
+        "image_budget_exceeded",
+        "image_hash_mismatch",
+        "image_manifest_mismatch",
+        "image_read_failed",
+        "image_transfer_multiframe",
+        "image_transfer_oversized",
+        "image_transfer_total_unfittable",
+        "image_transfer_undecodable",
+        "image_transfer_unfittable",
+        "image_transfer_unsupported_mode",
+        "invalid_image_path",
+        "invalid_json_structure",
+        "invalid_repair_response",
+        "repair_prompt_failed",
+        "repair_validation_failed",
+        "request_budget_mismatch",
+        "response_schema_required",
+        "response_validation_failed",
+        "runtime_response_mismatch",
+        "unexpected_reasoning_output",
+        "unrepairable_response",
+        "unsupported_image",
+    }
+)
+
+
+def _map_qwen_failure(code: str) -> PlannerAttemptOutcome:
+    if code == "deadline_exceeded":
+        return PlannerAttemptOutcome.DEADLINE_EXCEEDED
+    if code in _RESPONSE_FAILURE_CLIENT_CODES:
         return PlannerAttemptOutcome.RESPONSE_FAILURE
     return PlannerAttemptOutcome.PROVIDER_FAILURE
 

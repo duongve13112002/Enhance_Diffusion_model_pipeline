@@ -1750,20 +1750,20 @@ async def test_enhancer_with_escalation_refuses_a_missing_job_id(tmp_path: Path)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "code", ["overloaded", "setup_required", "model_mismatch", "evidence_write_failed"]
-)
-async def test_enhancer_refusals_never_enter_the_window_or_escalate(
-    tmp_path: Path, code: str
-) -> None:
+# The codes come from the source vocabulary at run time (``non_escalating_codes``, defined at the
+# end of the file): no hand-written copy is kept, so a code removed from or added to the client
+# export is followed here and cannot leave a stale case.
+async def test_enhancer_refusals_never_enter_the_window_or_escalate(tmp_path: Path) -> None:
     """F5: backpressure, setup and identity failures are not local model failures."""
-
-    controller, store, factory = controller_for(tmp_path)
-    local = LocalEnhancerDouble({REWRITE_STAGE: [QwenClientError(code, "refused")]})
-    result = await enhance(controller, local)
-    assert result.enhanced_prompt is None and result.lineage["reason"] == f"refused_{code}"
-    assert "escalation" not in result.lineage
-    assert outcomes(store) == [] and factory.calls == []
+    for code in non_escalating_codes():
+        (tmp_path / code).mkdir()
+        controller, store, factory = controller_for(tmp_path / code)
+        local = LocalEnhancerDouble({REWRITE_STAGE: [QwenClientError(code, "refused")]})
+        result = await enhance(controller, local)
+        assert result.enhanced_prompt is None, code
+        assert result.lineage["reason"] == f"refused_{code}", code
+        assert "escalation" not in result.lineage, code
+        assert outcomes(store) == [] and factory.calls == [], code
 
 
 @pytest.mark.asyncio
@@ -2816,3 +2816,119 @@ async def test_generation_planning_passes_the_job_id(tmp_path: Path) -> None:
     # Both calls counted against the generation job, never the suffixed planner id.
     assert {row[0] for row in outcomes(store)} == {"job-gen"}
     assert store.escalation_counts("job-gen")["successful_24h"] == 2
+
+
+# Decision 707: a model that answered unusably is a local model failure. These tests sit at the
+# end of the file so no line anchor pinned earlier in it moves.
+def _exported_and_escalating() -> tuple[list[str], list[str]]:
+    """Split the client export by the enhancer's own set of local model failures.
+
+    Both sides are read from the source (``qwen_client.QWEN_CLIENT_FAILURE_CODES`` and
+    ``prompt_enhancement._LOCAL_MODEL_FAILURE_REASONS``), so the cases follow the vocabulary.
+    """
+
+    from image_correction import prompt_enhancement, qwen_client
+
+    model_failures = prompt_enhancement._LOCAL_MODEL_FAILURE_REASONS
+    codes = sorted(qwen_client.QWEN_CLIENT_FAILURE_CODES)
+    return (
+        [code for code in codes if f"refused_{code}" in model_failures],
+        [code for code in codes if f"refused_{code}" not in model_failures],
+    )
+
+
+def escalating_codes() -> list[str]:
+    return _exported_and_escalating()[0]
+
+
+def non_escalating_codes() -> list[str]:
+    return _exported_and_escalating()[1]
+
+
+MODEL_ANSWER_CODES = escalating_codes()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", MODEL_ANSWER_CODES)
+async def test_a_model_answer_failure_enters_the_window_and_escalates(
+    tmp_path: Path, code: str
+) -> None:
+    controller, store, factory = controller_for(
+        tmp_path, message(rewrite(EQUIVALENT)), message(reply(FOX_ITEMS))
+    )
+    local = LocalEnhancerDouble({REWRITE_STAGE: [QwenClientError(code, "unusable answer")]})
+    result = await enhance(controller, local)
+    assert result.enhanced_prompt == EQUIVALENT
+    label = result.lineage["escalation"]
+    assert (label["trigger"], label["status"]) == ("per_request", "accepted")
+    assert label["local_attempt"]["reason"] == f"refused_{code}"
+    assert outcomes(store) == [("job-enh", "prompt_enhancement", 1)]
+    assert len(factory.client.calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", MODEL_ANSWER_CODES)
+@pytest.mark.parametrize(
+    "switches, recorded",
+    [
+        # The role is off: nothing is recorded and nothing is sent.
+        ({"roles": ("planner", "verification")}, []),
+        # The role is on but trigger (a) is off: the failure still counts, nothing is sent.
+        ({"per_request": False}, [("job-enh", "prompt_enhancement", 1)]),
+    ],
+    ids=["role-off", "per-request-off"],
+)
+async def test_a_model_answer_failure_is_refused_escalation_when_the_route_is_off(
+    tmp_path: Path, code: str, switches: dict[str, Any], recorded: list[Any]
+) -> None:
+    controller, store, factory = controller_for(
+        tmp_path, configured=escalation_settings(**switches)
+    )
+    local = LocalEnhancerDouble({REWRITE_STAGE: [QwenClientError(code, "unusable answer")]})
+    result = await enhance(controller, local)
+    assert result.enhanced_prompt is None and result.lineage["reason"] == f"refused_{code}"
+    assert "escalation" not in result.lineage
+    assert outcomes(store) == recorded and factory.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", MODEL_ANSWER_CODES)
+async def test_a_model_answer_failure_is_refused_escalation_when_the_job_budget_is_spent(
+    tmp_path: Path, code: str
+) -> None:
+    controller, store, factory = controller_for(
+        tmp_path, configured=escalation_settings(max_calls_per_job=1)
+    )
+    # One call of this job is already reserved: the profile's per-job cap of 1 is spent.
+    assert reserve(store, "spent-1", job="job-enh", role="prompt_enhancement") is not None
+    local = LocalEnhancerDouble({REWRITE_STAGE: [QwenClientError(code, "unusable answer")]})
+    result = await enhance(controller, local)
+    assert result.enhanced_prompt is None and result.lineage["reason"] == f"refused_{code}"
+    label = result.lineage["escalation"]
+    assert label["status"] == "failed" and label["claude_attempt"]["reason"].startswith("claude_")
+    # A client object may exist, but no request was sent and no second call was reserved.
+    assert factory.client.calls == []
+    assert outcomes(store) == [("job-enh", "prompt_enhancement", 1)]
+
+
+def test_the_vocabulary_split_has_both_sides_and_covers_the_export() -> None:
+    from image_correction import qwen_client
+
+    escalating, staying = escalating_codes(), non_escalating_codes()
+    assert escalating and staying and not set(escalating) & set(staying)
+    assert set(escalating) | set(staying) == qwen_client.QWEN_CLIENT_FAILURE_CODES
+
+
+@pytest.mark.asyncio
+async def test_a_code_outside_the_vocabulary_is_unknown_and_never_escalates(tmp_path: Path) -> None:
+    from image_correction import prompt_enhancement, qwen_client
+
+    code = "code_outside_the_client_vocabulary"
+    assert code not in qwen_client.QWEN_CLIENT_FAILURE_CODES
+    assert "refused_unknown" not in prompt_enhancement._LOCAL_MODEL_FAILURE_REASONS
+    controller, store, factory = controller_for(tmp_path)
+    local = LocalEnhancerDouble({REWRITE_STAGE: [QwenClientError(code, "refused")]})
+    result = await enhance(controller, local)
+    assert result.enhanced_prompt is None and result.lineage["reason"] == "refused_unknown"
+    assert "escalation" not in result.lineage
+    assert outcomes(store) == [] and factory.calls == []

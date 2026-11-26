@@ -243,6 +243,7 @@ async def counted_harness(
         # Assigned, not ``setdefault``: an explicit ``None`` left by the base dump must not survive.
         fields["mixed_span_repair_max_calls"] = 0
         fields["mixed_span_repair_timeout_seconds"] = 30.0
+        fields["mixed_span_repair_max_split_items"] = 64
         return resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
 
     monkeypatch.setitem(fork_module._planned_parent.__globals__, "_resolved", counted_resolved)

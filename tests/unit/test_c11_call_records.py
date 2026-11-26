@@ -22,8 +22,8 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from image_correction.auto_reference_artifacts import AutoReferenceCallRecord
-from image_correction.mixed_span_repair import SplitReply, render_split_request
+from image_correction.auto_reference_artifacts import AutoReferenceCallRecord, StoredReplyError
+from image_correction.mixed_span_repair import SplitLimits, SplitReply, render_split_request
 from tests.unit.test_c11_e3_split_repair import IDENTITY, _reply
 from tests.unit.test_c11_round2_sub_span_references import C11, C11_SPLIT
 from tests.unit.test_c11_split_binding import HAT_BOX, HAT_BOX_SPLIT
@@ -46,6 +46,42 @@ def _repair(document: dict[str, Any]) -> dict[str, Any]:
 
 def _with(document: dict[str, Any], **repair: Any) -> dict[str, Any]:
     return {**document, "mixed_span_repair": {**_repair(document), **repair}}
+
+
+def _split_call_record(call: Any) -> AutoReferenceCallRecord:
+    return AutoReferenceCallRecord(
+        kind="split",
+        ledger_sha256="0" * 64,
+        owner="G1",
+        call=call,
+        request_sha256="1" * 64,
+        reply_sha256=None,
+        provider_id=None,
+        model_id=None,
+        code="split_timeout",
+    )
+
+
+@pytest.mark.parametrize("call", [0, 1, 10_000_000])
+def test_a_call_number_has_no_source_ceiling(call: int) -> None:
+    assert _split_call_record(call).call == call
+
+
+@pytest.mark.parametrize("call", [-1, True, 1.0])
+def test_a_call_number_is_a_nonnegative_int(call: Any) -> None:
+    with pytest.raises(StoredReplyError, match="call record number is invalid"):
+        _split_call_record(call)
+
+
+def test_a_replay_without_a_profile_split_bound_refuses_a_recorded_repair(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result, ledger, prompt = _quiet(project_tmp, monkeypatch, budget=1)
+    _replay()(result.evidence, prompt=prompt, ledger=ledger, replies=records(result))
+    with pytest.raises(Exception, match="profile's split item bound"):
+        _replay()(
+            result.evidence, prompt=prompt, ledger=ledger, replies=records(result), limits=None
+        )
 
 
 def _quiet(root: Path, monkeypatch: pytest.MonkeyPatch, budget: int) -> tuple[Any, Any, str]:
@@ -101,7 +137,9 @@ def test_a1_an_added_unanswered_split_call_is_refused(
     first, second = repair["outcomes"]
     assert second["code"] == "split_budget_exhausted" and second.get("split_call") is None
     parent = ledger.requirements[1]
-    request = render_split_request(prompt, (parent.source.start, parent.source.end))
+    request = render_split_request(
+        prompt, (parent.source.start, parent.source.end), SplitLimits(64, 64)
+    )
     digest = hashlib.sha256(request.user_text.encode()).hexdigest()
     forged = _with(
         document,

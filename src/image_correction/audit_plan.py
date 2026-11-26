@@ -503,7 +503,7 @@ class QueryRequest(AuditModel):
 class AuditPlanValidationContext(AuditModel):
     """Trusted application data used to validate untrusted AuditPlan JSON."""
 
-    original_prompt: Annotated[str, Field(min_length=1, max_length=65_536)]
+    original_prompt: Annotated[str, Field(min_length=1)]
     user_selection_sources: FrozenTextMapping = Field(default_factory=dict)
     approved_standard_sources: FrozenTextMapping = Field(default_factory=dict)
     system_default_sources: FrozenTextMapping = Field(default_factory=dict)

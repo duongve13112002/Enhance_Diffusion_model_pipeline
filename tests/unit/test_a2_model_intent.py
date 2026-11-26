@@ -71,7 +71,7 @@ def test_reference_query_binds_canonically_equivalent_model_quote():
             prompt_sha256="bound",
         ),
     )
-    query = _query(entity, (entity,), original, frozenset())
+    query = _query(entity, (entity,), original, frozenset(), 64)
     assert query.supported and query.text == "café"
 
 
@@ -263,7 +263,7 @@ def test_reference_query_preserves_model_bound_spelling_and_shape(raw):
         kind=RequirementKind.ENTITY,
         source=SimpleNamespace(start=0, end=len(raw), excerpt=raw, prompt_sha256="bound"),
     )
-    query = _query(entity, (entity,), original, frozenset())
+    query = _query(entity, (entity,), original, frozenset(), 64)
     assert query.supported and query.text == unicodedata.normalize("NFC", raw)
 
 
@@ -281,7 +281,7 @@ def test_affirmative_attribute_is_not_negated_by_another_dependency():
         depends_on=("entity", "denied"),
         source=SimpleNamespace(start=4, end=8, excerpt="blue", prompt_sha256="bound"),
     )
-    query = _query(entity, (entity, attribute), original, frozenset({"denied"}))
+    query = _query(entity, (entity, attribute), original, frozenset({"denied"}), 64)
     assert query.supported and query.stated_attributes == ("blue",)
 
 

@@ -160,7 +160,9 @@ def extract_generation_keywords(
         reason: ExclusionReason | None = _exclusion(
             entity, ledger.requirements, negative=negative, removed=set(), readings=readings
         )
-        query = _query(entity, ledger.requirements, original, negative)
+        query = _query(
+            entity, ledger.requirements, original, negative, planner_settings.max_stated_items
+        )
         raw_texts = tuple(raw[start:end] for start, end in query.spans) or (entity.text,)
         refusal: str | None = None
         if reason is None and unproven_neighbourhood(entity, ledger.requirements, unproven):

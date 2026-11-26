@@ -114,118 +114,6 @@
    "reason": "wire-vocabulary"
   },
   {
-   "file": "scripts/r3_e2e/collect_references.py",
-   "name": "OFFICIAL_SUFFIX",
-   "class": "protocol-bound",
-   "entries": 4,
-   "reason": "rights-wire"
-  },
-  {
-   "file": "scripts/r3_e2e/collect_references.py",
-   "name": "LICENCE_TOKENS",
-   "class": "protocol-bound",
-   "entries": 6,
-   "reason": "rights-wire"
-  },
-  {
-   "file": "scripts/r3_e2e/collect_references.py",
-   "name": "LICENCE_STEMS",
-   "class": "protocol-bound",
-   "entries": 9,
-   "reason": "rights-wire"
-  },
-  {
-   "file": "scripts/r3_e2e/collect_references.py",
-   "name": "BRACKETS",
-   "class": "protocol-bound",
-   "entries": 4,
-   "reason": "rights-wire"
-  },
-  {
-   "file": "scripts/r3_e2e/collect_references.py",
-   "name": "RIGHTS_FIELDS",
-   "class": "protocol-bound",
-   "entries": 11,
-   "reason": "rights-wire"
-  },
-  {
-   "file": "scripts/r3_e2e/collect_references.py",
-   "name": "PERMISSION_TAGS",
-   "class": "protocol-bound",
-   "entries": 10,
-   "reason": "rights-wire"
-  },
-  {
-   "file": "scripts/r3_e2e/collect_references.py",
-   "name": "PERMISSION_ATTRIBUTES",
-   "class": "protocol-bound",
-   "entries": 8,
-   "reason": "rights-wire"
-  },
-  {
-   "file": "scripts/r3_e2e/collect_references.py",
-   "name": "TEMPLATE_VOID",
-   "class": "protocol-bound",
-   "entries": 2,
-   "reason": "rights-wire"
-  },
-  {
-   "file": "scripts/r3_e2e/collect_references.py",
-   "name": "TEMPLATE_TAGS",
-   "class": "protocol-bound",
-   "entries": 22,
-   "reason": "rights-wire"
-  },
-  {
-   "file": "scripts/r3_e2e/collect_references.py",
-   "name": "TEMPLATE_NAME_TAGS",
-   "class": "protocol-bound",
-   "entries": 5,
-   "reason": "rights-wire"
-  },
-  {
-   "file": "scripts/r3_e2e/collect_references.py",
-   "name": "TEMPLATE_MARKERS",
-   "class": "protocol-bound",
-   "entries": 5,
-   "reason": "rights-wire"
-  },
-  {
-   "file": "scripts/r3_e2e/collect_references.py",
-   "name": "TEMPLATE_ATTRIBUTES",
-   "class": "protocol-bound",
-   "entries": 29,
-   "reason": "rights-wire"
-  },
-  {
-   "file": "scripts/r3_e2e/collect_references.py",
-   "name": "LICENCE_SENTENCES",
-   "class": "protocol-bound",
-   "entries": 10,
-   "reason": "rights-wire"
-  },
-  {
-   "file": "scripts/r3_e2e/collect_references.py",
-   "name": "_Unit.markers",
-   "class": "protocol-bound",
-   "entries": 4,
-   "reason": "wire-vocabulary"
-  },
-  {
-   "file": "scripts/r3_e2e/collect_references.py",
-   "name": "OPENVERSE_RIGHTS_KEYS",
-   "class": "protocol-bound",
-   "entries": 1,
-   "reason": "rights-wire"
-  },
-  {
-   "file": "scripts/r3_e2e/collect_references.py",
-   "name": "RIGHTS_EVIDENCE_KEYS",
-   "class": "protocol-bound",
-   "entries": 3,
-   "reason": "rights-wire"
-  },
-  {
    "file": "scripts/r3_e2e/generate_count_sets.py",
    "name": "APPROVED_AREAS",
    "class": "protocol-bound",
@@ -499,13 +387,6 @@
    "reason": "wire-vocabulary"
   },
   {
-   "file": "scripts/r3_e2e/tool_config.py",
-   "name": "LICENSES",
-   "class": "protocol-bound",
-   "entries": 1,
-   "reason": "wire-vocabulary"
-  },
-  {
    "file": "scripts/r3_e2e/unblind_e2e_results.py",
    "name": "ALLOWED_REQUIREMENT_FIDELITY",
    "class": "protocol-bound",
@@ -546,13 +427,6 @@
    "class": "protocol-bound",
    "entries": 1,
    "reason": "wire-vocabulary"
-  },
-  {
-   "file": "scripts/removal_flag_probe.py",
-   "name": "SPAN_CATEGORIES",
-   "class": "safety-bound",
-   "entries": 1,
-   "reason": "security-parser"
   },
   {
    "file": "scripts/retrieval_eval/acceptance.py",
@@ -608,13 +482,6 @@
    "name": "RELATIONS",
    "class": "protocol-bound",
    "entries": 5,
-   "reason": "wire-vocabulary"
-  },
-  {
-   "file": "scripts/retrieval_eval/concept_route_prompts.py",
-   "name": "PICK_RELATION_SETS",
-   "class": "protocol-bound",
-   "entries": 3,
    "reason": "wire-vocabulary"
   },
   {
@@ -766,13 +633,6 @@
   },
   {
    "file": "scripts/wp13_planner_score.py",
-   "name": "ATOMIC_KINDS",
-   "class": "protocol-bound",
-   "entries": 3,
-   "reason": "wire-vocabulary"
-  },
-  {
-   "file": "scripts/wp13_planner_score.py",
    "name": "DEPENDENT_KINDS",
    "class": "protocol-bound",
    "entries": 6,
@@ -791,13 +651,6 @@
    "class": "protocol-bound",
    "entries": 3,
    "reason": "wire-vocabulary"
-  },
-  {
-   "file": "src/image_correction/add_counts.py",
-   "name": "__all__",
-   "class": "protocol-bound",
-   "entries": 4,
-   "reason": "exports"
   },
   {
    "file": "src/image_correction/api.py",
@@ -1036,13 +889,6 @@
    "class": "protocol-bound",
    "entries": 4,
    "reason": "wire-vocabulary"
-  },
-  {
-   "file": "src/image_correction/auto_reference_keywords.py",
-   "name": "__all__",
-   "class": "protocol-bound",
-   "entries": 4,
-   "reason": "exports"
   },
   {
    "file": "src/image_correction/auto_reference_negation_judge.py",
@@ -1923,8 +1769,22 @@
    "file": "src/image_correction/config.py",
    "name": "STANDALONE_OPTIONAL_SECTIONS",
    "class": "protocol-bound",
-   "entries": 7,
-   "reason": "wire-vocabulary"
+   "entries": 10,
+   "reason": "These section names define which optional settings the standalone profile validator admits for each service role.",
+   "schema_members": {
+    "correction": [
+     "placement_planning",
+     "placement_semantic_guard",
+     "merged_vlm",
+     "claude",
+     "gemini",
+     "generation_pipeline",
+     "text_verification",
+     "qualification"
+    ],
+    "editor": ["gemini", "qualification"],
+    "knowledge": ["claude", "policy"]
+   }
   },
   {
    "file": "src/image_correction/config.py",
@@ -4098,13 +3958,6 @@
   },
   {
    "file": "src/image_correction/language_fields.py",
-   "name": "NUMERIC_CATEGORIES",
-   "class": "safety-bound",
-   "entries": 3,
-   "reason": "security-parser"
-  },
-  {
-   "file": "src/image_correction/language_fields.py",
    "name": "_FIELD_NAMES",
    "class": "protocol-bound",
    "entries": 1,
@@ -4902,13 +4755,6 @@
    "reason": "Keys are pydantic error types; values are fixed English repair wording. No user language is read."
   },
   {
-   "file": "src/image_correction/polarity_authority.py",
-   "name": "_NUMERIC_CATEGORIES",
-   "class": "safety-bound",
-   "entries": 3,
-   "reason": "security-parser"
-  },
-  {
    "file": "src/image_correction/pool_member_resources.py",
    "name": "POOL_MEMBER_CUDA_CAPABILITIES",
    "class": "protocol-bound",
@@ -4987,13 +4833,6 @@
   },
   {
    "file": "src/image_correction/prompt_enhancement.py",
-   "name": "_CLIENT_FAILURE_CODES",
-   "class": "protocol-bound",
-   "entries": 1,
-   "reason": "wire-vocabulary"
-  },
-  {
-   "file": "src/image_correction/prompt_enhancement.py",
    "name": "_LOCAL_MODEL_FAILURE_REASONS",
    "class": "protocol-bound",
    "entries": 1,
@@ -5026,13 +4865,6 @@
    "class": "protocol-bound",
    "entries": 16,
    "reason": "Wire, schema, key or status-code names fixed by a versioned protocol; not user language."
-  },
-  {
-   "file": "src/image_correction/prompt_segments.py",
-   "name": "_SEPARATED_CATEGORIES",
-   "class": "safety-bound",
-   "entries": 4,
-   "reason": "security-parser"
   },
   {
    "file": "src/image_correction/prompt_segments.py",
@@ -5322,13 +5154,6 @@
    "reason": "wire-vocabulary"
   },
   {
-   "file": "src/image_correction/requirement_ledger.py",
-   "name": "_CARRIER_ROLES",
-   "class": "protocol-bound",
-   "entries": 2,
-   "reason": "wire-vocabulary"
-  },
-  {
    "file": "src/image_correction/requirement_planner.py",
    "name": "PLANNER_ILLUSTRATIONS",
    "class": "protocol-bound",
@@ -5427,34 +5252,6 @@
    "reason": "exports"
   },
   {
-   "file": "src/image_correction/reviewed_ledger.py",
-   "name": "_REFUSED_CATEGORIES",
-   "class": "safety-bound",
-   "entries": 5,
-   "reason": "security-parser"
-  },
-  {
-   "file": "src/image_correction/reviewed_ledger.py",
-   "name": "_JSON_SIMPLE_ESCAPES",
-   "class": "protocol-bound",
-   "entries": 5,
-   "reason": "wire-vocabulary"
-  },
-  {
-   "file": "src/image_correction/reviewed_ledger.py",
-   "name": "_XML_NAMED",
-   "class": "protocol-bound",
-   "entries": 5,
-   "reason": "wire-vocabulary"
-  },
-  {
-   "file": "src/image_correction/reviewed_placement.py",
-   "name": "_SHORT_ESCAPES",
-   "class": "protocol-bound",
-   "entries": 7,
-   "reason": "wire-vocabulary"
-  },
-  {
    "file": "src/image_correction/reviewed_plan_lineage.py",
    "name": "__all__",
    "class": "protocol-bound",
@@ -5488,6 +5285,13 @@
    "class": "safety-bound",
    "entries": 8,
    "reason": "Unicode category, script-name or credential-identity invariant, stated as categories."
+  },
+  {
+   "file": "src/image_correction/route_a_credential_shape.py",
+   "name": "_SECRET_FAMILIES",
+   "class": "safety-bound",
+   "entries": 3,
+   "reason": "Credential-shape families (key prefixes and a PEM header) of the one shared owner; not user language."
   },
   {
    "file": "src/image_correction/route_a_credential_shape.py",
@@ -5985,6 +5789,13 @@
    "class": "protocol-bound",
    "entries": 4,
    "reason": "wire-vocabulary"
+  },
+  {
+   "file": "src/image_correction/vast_host.py",
+   "name": "FOREIGN_CREDENTIAL_FAMILIES",
+   "class": "safety-bound",
+   "entries": 2,
+   "reason": "Names of the credential families a rented host refuses, defined by route_a_credential_shape; not user language."
   },
   {
    "file": "src/image_correction/vast_host.py",
@@ -6846,6 +6657,27 @@
    "class": "protocol-bound",
    "entries": 4,
    "reason": "exports"
+  },
+  {
+   "file": "tests/unit/test_4e_g02_limits.py",
+   "name": "_REFUSAL",
+   "class": "test-only",
+   "entries": 2,
+   "reason": "cpu-fixture"
+  },
+  {
+   "file": "tests/unit/test_4e_g03_limits.py",
+   "name": "CLIENT_BLOCK",
+   "class": "test-only",
+   "entries": 1,
+   "reason": "cpu-fixture"
+  },
+  {
+   "file": "tests/unit/test_4e_g04_limits.py",
+   "name": "SHA",
+   "class": "test-only",
+   "entries": 1,
+   "reason": "cpu-fixture"
   }
  ],
  "data_files": [],

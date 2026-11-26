@@ -567,13 +567,12 @@ def test_parser_never_raises_and_returns_only_complete_sets_property(text: str, 
         '"reason":NaN}]}',
         f'{{"request_sha256":"{_SHA}","verdicts":[{{"keyword_id":"N1","verdict":"affirmed",'
         '"reason":"   "}]}',
-        f'{{"request_sha256":"{_SHA}","verdicts":[{{"keyword_id":"N1","verdict":"affirmed",'
-        f'"reason":"{"r" * 513}"}}]}}',
         "[" * 100_000,
         " " * 65_537,
         f'{{"request_sha256":"{_SHA}","verdicts":{{"N1":"affirmed"}}}}',
     ],
-    ids=["duplicate-key", "nan", "blank-reason", "long-reason", "deep", "oversize", "map"],
+    # A long reason is no longer refused (T93 4E G04); see ``test_4e_g04_limits``.
+    ids=["duplicate-key", "nan", "blank-reason", "deep", "oversize", "map"],
 )
 def test_parser_refuses_hostile_replies(content: str) -> None:
     assert parse_negation_verdicts(content, ["N1"], _SHA) is None

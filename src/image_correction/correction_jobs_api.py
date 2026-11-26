@@ -56,7 +56,9 @@ from image_correction.correction_jobs import (
 )
 from image_correction.correction_licence import delivered_licence
 from image_correction.correction_runtime import (
+    PROMPT_BUDGET_EXCEEDED_CODE,
     CorrectionPlanningAlreadyActiveError,
+    CorrectionPromptBudgetError,
     CorrectionRuntimeAdmissionError,
     CorrectionRuntimeError,
     CorrectionSubmission,
@@ -523,6 +525,10 @@ class DurableCorrectionDispatcher:
                     evaluated_at=_utc_now(),
                     user_mask=user_mask,
                 )
+            except CorrectionPromptBudgetError:
+                # A refusal of the request before any write: an already-admitted job of the
+                # same id must not be failed because a replay was refused.
+                raise
             except Exception:
                 await run_non_abandonable_thread(
                     self._runtime.record_background_failure,
@@ -1209,7 +1215,12 @@ def create_correction_jobs_app(
                 deadline_monotonic=deadline,
             )
             async with asyncio.timeout(_remaining_request_seconds(deadline)):
-                metadata, binary, media = await _read_multipart(request, limits.multipart)
+                metadata, binary, media = await _read_multipart(
+                    request,
+                    limits.multipart,
+                    part_names=_JOBS_PART_NAME,
+                    bound_reference_index=False,
+                )
             envelope, source, user_mask = await operations.run(
                 run_non_abandonable_thread(
                     _validate_submission_parts,
@@ -1237,6 +1248,9 @@ def create_correction_jobs_app(
             return _error(429, "correction_admission_full", limits)
         except CorrectionJobConflictError:
             return _error(409, "correction_conflict", limits)
+        except CorrectionPromptBudgetError:
+            # Decision 731: the profile prompt budget is a named client refusal, not a 500.
+            return _error(422, PROMPT_BUDGET_EXCEEDED_CODE, limits)
         except ValueError:
             return _error(422, "correction_submission_invalid", limits)
         except Exception as error:
@@ -1902,7 +1916,12 @@ def _remaining_request_seconds(deadline_monotonic: float) -> float:
     return remaining
 
 
+# Protocol-bound (refusal-code compatibility with revision 0193afe4, R3-T93 4E fix round 1):
+# the jobs routes accept no reference part, so this grammar only decides which refusal code a
+# reference-slot part gets (a valid mask in a slot, any other slot part, or an unknown name).
+# It caps no reference count: references travel as ids in the submission JSON.
 _REFERENCE_PART = re.compile(r"reference-[0-9]{1,2}")
+_JOBS_PART_NAME = re.compile(rf"(?:metadata|source|guide|mask|{_REFERENCE_PART.pattern})")
 
 
 def _validate_submission_parts(

@@ -161,6 +161,7 @@ from image_correction.mixed_span_repair import (
     SPLIT_TEMPLATE_SHA256,
     SPLIT_TIMEOUT,
     BoundSplitItem,
+    SplitLimits,
     SplitQuery,
     SplitRepairError,
     SplitReply,
@@ -490,6 +491,9 @@ class AutoReferenceStage:
             or extraction.failure is not None
         ):
             return unchanged
+        limits = SplitLimits.from_profile(
+            fields.mixed_span_repair_max_split_items, self._planner_settings.max_stated_items
+        )
         verdicts = run.verdicts
         decisions = polarity_decisions(ledger, original, self._planner_settings)
         by_id = {item.id: item for item in ledger.requirements}
@@ -549,7 +553,7 @@ class AutoReferenceStage:
                 calls += 1
                 timeout = fields.mixed_span_repair_timeout_seconds or 0.0
                 code, items, sent, received = _split_blocking(
-                    splitter, raw, (start, end), owner_run_id, timeout
+                    splitter, raw, (start, end), owner_run_id, timeout, limits
                 )
                 if sent is not None:
                     split_call_of[parent_id] = len(request_digests)
@@ -574,7 +578,7 @@ class AutoReferenceStage:
             if code is None:
                 # Source order: sub-span ``n`` is the n-th admitted sub-span (``split_key``);
                 # a sub-span that cannot be a keyword is recorded, never dropped (Q5).
-                queries, refused = admitted_sub_spans(items, raw, parent_id)
+                queries, refused = admitted_sub_spans(items, raw, parent_id, limits)
                 if refused:
                     unsupported[parent_id] = refused
                 if not queries:
@@ -1137,6 +1141,10 @@ class AutoReferenceStage:
             identity=_ledger_identity(ledger),
             # This code writes the current record format (the store stamps new jobs with it).
             records_format=AUTO_REFERENCE_RECORDS_CURRENT,
+            limits=SplitLimits.optional(
+                self._planner_settings.language_fields.mixed_span_repair_max_split_items,
+                self._planner_settings.max_stated_items,
+            ),
         )
         pending = (
             None
@@ -1410,12 +1418,13 @@ def _split_blocking(
     span: tuple[int, int],
     owner_run_id: str,
     timeout_seconds: float,
+    limits: SplitLimits,
 ) -> tuple[str | None, tuple[BoundSplitItem, ...], str | None, SplitReply | None]:
     """One blocking split call: a closed ``split_*`` code or the bound items, the digest of the
     sent request payload (``None`` when nothing was sent) and the bound reply to store."""
 
     try:
-        request = render_split_request(raw, span)
+        request = render_split_request(raw, span, limits)
     except SplitRepairError as error:
         return error.code, (), None, None
     sent = hashlib.sha256(request.user_text.encode("utf-8")).hexdigest()
@@ -1431,7 +1440,7 @@ def _split_blocking(
         return SPLIT_IDENTITY_MISMATCH, (), sent, kept
     try:
         items = bind_split_reply(
-            reply, prompt=raw, span=span, request_sha256=request.request_sha256
+            reply, prompt=raw, span=span, request_sha256=request.request_sha256, limits=limits
         )
     except SplitRepairError as error:
         return error.code, (), sent, kept

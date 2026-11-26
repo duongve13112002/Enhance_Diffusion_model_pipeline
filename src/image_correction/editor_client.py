@@ -20,7 +20,6 @@ from image_correction.wait_limits import bounded_wait
 from .auto_reference_access import explicit_bytes
 from .edit_compiler import compile_edit_instruction
 from .editor_contracts import (
-    MAX_REFERENCES,
     EditorResult,
     EditorResultStatus,
     EditRequest,
@@ -173,7 +172,7 @@ class EditorExternalClientConfig:
         if (
             self.reference_contract_version not in {"0.1", "0.2"}
             or type(self.reference_hard_limit) is not int
-            or not 0 <= self.reference_hard_limit <= MAX_REFERENCES
+            or self.reference_hard_limit < 0
             or type(self.max_total_reference_pixels) is not int
             or self.max_total_reference_pixels < 1
             or (self.reference_contract_version == "0.1" and self.reference_hard_limit != 0)

@@ -113,6 +113,8 @@ PY311_PLUS_NAMES = frozenset(
 HELPER_SOURCES = (
     ROOT / "src/image_correction/vast_host.py",
     ROOT / "src/image_correction/__init__.py",
+    # Reached lazily by the host's credential scan, so it runs on the same pre-venv Python 3.10.
+    ROOT / "src/image_correction/route_a_credential_shape.py",
 )
 
 

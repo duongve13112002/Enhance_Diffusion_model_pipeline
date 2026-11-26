@@ -23,6 +23,7 @@ requirement_planner:
     # C11 e3: 0 while the second reader is off (a split is admitted only by a re-judge).
     mixed_span_repair_max_calls: 0
     mixed_span_repair_timeout_seconds: 30.0  # interim (reader timeout); unmeasured
+    mixed_span_repair_max_split_items: 64
     model_text_reader:
       mode: judge
       role: audit

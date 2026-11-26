@@ -3,18 +3,33 @@
 Each assistant event carries the API usage of one model call. A call is a cache miss when
 the cached prefix shrinks: cache_read is well below the previous call's full context, so
 the prefix was rewritten (cache_creation) instead of read. The first call of a session is
-an expected write. Usage: python -B cache_check.py [--since-hours 24] [--name w1]
+an expected write. Example: python -B cache_check.py --since-hours 24 --name w1
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import importlib.util
 import json
+import math
 from pathlib import Path
 
 JOBS = Path(__file__).resolve().parents[2] / ".tmp" / "cli-jobs"
-MISS_TOKENS = 4096  # a prefix shrink below this is noise (system reminders, tool output)
+WORKFLOW_CONFIG = Path(__file__).resolve().with_name("memory_hooks.json")
+
+
+def miss_threshold() -> int:
+    path = Path(__file__).resolve().with_name("memory_hooks_config.py")
+    spec = importlib.util.spec_from_file_location("cache_memory_config", path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"cache_check: cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        return int(module.load(WORKFLOW_CONFIG).int_("cache_miss_min_shrink_tokens"))
+    except module.NotConfigured as exc:
+        raise SystemExit(f"cache_check: {exc}") from None
 
 
 def calls(log: Path) -> list[dict[str, int]]:
@@ -51,10 +66,13 @@ def calls(log: Path) -> list[dict[str, int]]:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--since-hours", type=float, default=24.0)
+    ap.add_argument("--since-hours", type=float, required=True)
     ap.add_argument("--name")
     a = ap.parse_args()
-    cutoff = dt.datetime.now().timestamp() - a.since_hours * 3600
+    if not math.isfinite(a.since_hours) or a.since_hours < 0:
+        ap.error("--since-hours must be finite and nonnegative")
+    threshold = miss_threshold()
+    now = dt.datetime.now().timestamp()
     total_read = total_write = total_input = 0
     misses: list[str] = []
     for worker in sorted(p for p in (JOBS.iterdir() if JOBS.is_dir() else ()) if p.is_dir()):
@@ -65,7 +83,7 @@ def main() -> None:
         for log in logs:
             mtime = log.stat().st_mtime
             seq = calls(log)
-            if mtime < cutoff:
+            if (now - mtime) / 3600 > a.since_hours:
                 if seq:
                     last = seq[-1]
                     previous_context = last["input"] + last["read"] + last["write"]
@@ -77,7 +95,7 @@ def main() -> None:
             total_input += sum(c["input"] for c in seq)
             for index, c in enumerate(seq):
                 context = c["input"] + c["read"] + c["write"]
-                if previous_context and c["read"] + MISS_TOKENS < previous_context:
+                if previous_context and c["read"] + threshold < previous_context:
                     where = "turn start (resume)" if index == 0 else f"call {index + 1}"
                     gap = ""
                     if index == 0 and logs.index(log) > 0:
@@ -105,7 +123,7 @@ def main() -> None:
     results = JOBS.parent / "agy-work" / "_results"
     g_read = g_input = 0
     for path in sorted(results.glob("*.json"), key=lambda p: p.stat().st_mtime):
-        if path.stat().st_mtime < cutoff:
+        if (now - path.stat().st_mtime) / 3600 > a.since_hours:
             continue
         try:
             usage = json.loads(path.read_text(encoding="utf-8-sig")).get("usage") or {}

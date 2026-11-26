@@ -44,6 +44,7 @@ from image_correction.auto_reference_stage import AutoReferenceStage
 from image_correction.config import LanguageFieldsSettings
 from image_correction.contracts import CorrectionPolicy, CorrectionRequest
 from image_correction.knowledge_auto_bundles import normalize_ingress_text
+from image_correction.mixed_span_repair import SplitLimits
 from image_correction.observation_audit import EditProposal, ObservationVerdict, assemble_audit_plan
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
@@ -106,7 +107,13 @@ def _replay(records_format: str = "call-v1") -> Any:
     # A pre-round-4 replay has no format parameter (before/after measurement only).
     if "records_format" not in inspect.signature(replay_split_repair).parameters:
         return functools.partial(replay_split_repair, identity=IDENTITY)
-    return functools.partial(replay_split_repair, identity=IDENTITY, records_format=records_format)
+    return functools.partial(
+        replay_split_repair,
+        identity=IDENTITY,
+        records_format=records_format,
+        # test-only: the committed profiles' split and stated item bounds
+        limits=SplitLimits(64, 64),
+    )
 
 
 def split_run(
@@ -590,10 +597,17 @@ def test_f4_a_long_sub_span_subject_builds_its_evidence(
     assert keyword.subject == subject and len(subject) > 1_024
     assert keyword.decision != "reference_edit"  # the editor's own subject limit still applies
     _replay()(result.evidence, prompt=prompt, ledger=ledger, replies=records(result))
-    from image_correction.auto_reference_evidence import MAX_SUB_SPAN_SUBJECT_CHARACTERS
+    from image_correction import auto_reference_evidence
 
-    prompt_bound = CorrectionRequest.model_fields["original_prompt"].metadata[-1].max_length
-    assert prompt_bound == MAX_SUB_SPAN_SUBJECT_CHARACTERS
+    # The subject is a slice of the admitted prompt; neither record holds a source width.
+    assert not hasattr(auto_reference_evidence, "MAX_SUB_SPAN_SUBJECT_CHARACTERS")
+    for model, name in (
+        (CorrectionRequest, "original_prompt"),
+        (type(keyword), "subject"),
+    ):
+        assert not any(
+            getattr(meta, "max_length", None) for meta in model.model_fields[name].metadata
+        )
 
 
 BASE_KEYWORD = {
@@ -685,6 +699,63 @@ def test_f1_the_authorization_reload_replays_the_split_repair(tmp_path: Path) ->
     with pytest.raises((ReviewedAuthorizationError, AutoReferenceRevokedError)):
         stored = Stored(tmp_path / "forged", _support(), forge=forge)
         stored.registry.auto_reference_material(stored.authorization)
+
+
+def test_f1_the_authorization_reload_takes_the_profile_split_bound(monkeypatch, tmp_path: Path):
+    """The reload passes the profile's split bound to the replay, never a source constant.
+
+    The registry is built through its public constructor from a profile resolved with
+    ``mixed_span_repair_max_split_items: 2`` (the fixture's value is 64), over the same store as
+    the stored authorization. Nothing private is patched; only the replay is wrapped to record
+    its ``limits`` argument and still runs for real.
+    """
+
+    import image_correction.auto_reference_split_replay as split_replay
+    from image_correction.audit_plan import EditOperationKind
+    from image_correction.config import RuntimeSettings, resolve_runtime_settings
+    from image_correction.mixed_span_repair import SplitLimits
+    from image_correction.reviewed_authorizations import (
+        ReviewedExecutionRegistry,
+        runtime_config_sha256,
+    )
+    from tests.support.generation_polarity import with_edit_judge, with_test_authority
+    from tests.support.model_text import enable_fixture_reader
+    from tests.unit.auto_reference_placement_fixture import addition_fixture, addition_profile_data
+    from tests.unit.test_auto_reference_execution import NOW, Stored, _support
+
+    seen: list[SplitLimits | None] = []
+    original = split_replay.replay_split_repair
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs["limits"])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(split_replay, "replay_split_repair", spy)
+    # REPLACE, not ADD: an ADD job binds a placement proposal to the profile hash, so a profile
+    # with another bound is (correctly) refused as a changed binding. A mismatch verdict is the
+    # one a REPLACE reference edit may carry (an "absent" verdict allows only ADD).
+    stored = Stored(tmp_path / "bound", _support(EditOperationKind.REPLACE), verdict="mismatch")
+    root = Path(__file__).resolve().parents[2]
+    data = with_test_authority(
+        with_edit_judge(
+            enable_fixture_reader(addition_profile_data(addition_fixture()[0].proposal, root))
+        )
+    )
+    # Only the split bound differs from the fixture's profile: with the key at 64 this rebuild
+    # has the fixture's exact config hash (measured), so the override is the sole variable.
+    assert runtime_config_sha256(
+        resolve_runtime_settings(RuntimeSettings.model_validate(data), root)
+    ) == runtime_config_sha256(addition_fixture()[1])
+    data["requirement_planner"]["language_fields"]["mixed_span_repair_max_split_items"] = 2
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(data), root)
+    registry = ReviewedExecutionRegistry(
+        stored.store,
+        config_sha256=stored.authorization.config_sha256,
+        now=lambda: NOW,
+        resolved=resolved,
+    )
+    assert registry.auto_reference_material(stored.authorization) is not None
+    assert seen == [SplitLimits(2, 64)]
 
 
 MUTATIONS = (

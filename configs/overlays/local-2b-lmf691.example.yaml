@@ -27,6 +27,7 @@ requirement_planner:
     # check_runtime refuses any other value. The timeout is required but unused at budget 0.
     mixed_span_repair_max_calls: 0
     mixed_span_repair_timeout_seconds: 30.0
+    mixed_span_repair_max_split_items: 64
     authority: []
     reviewed_second_reader:
       mode: "judge"

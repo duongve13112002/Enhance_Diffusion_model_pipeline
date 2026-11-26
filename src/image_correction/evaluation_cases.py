@@ -75,8 +75,8 @@ class AssetRecord(EvaluationModel):
 class PromptRecord(EvaluationModel):
     declared_format: PromptFormat
     authoritative: StrictBool
-    original_prompt: str = Field(min_length=1, max_length=65_536)
-    enhanced_prompt: str | None = Field(default=None, min_length=1, max_length=65_536)
+    original_prompt: str = Field(min_length=1)
+    enhanced_prompt: str | None = Field(default=None, min_length=1)
 
     @field_validator("original_prompt", "enhanced_prompt")
     @classmethod

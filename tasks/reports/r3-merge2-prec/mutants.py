@@ -24,7 +24,7 @@ for label, function in [('startup', 'test_generation_worker_owns_precision_befor
         shutil.copyfile(source, target)
     if label == 'startup':
         path = tree / 'src/image_correction/editor_worker.py'
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         start = text.index('def _run_text_generation(')
         before, affected = text[:start], text[start:]
         needle = '    initialize_owned_torch_precision((config.backend.allow_tf32,), "editor_worker")\n'
@@ -32,7 +32,7 @@ for label, function in [('startup', 'test_generation_worker_owns_precision_befor
         text = before + affected.replace(needle, '    # MUTANT: missing startup\n')
     else:
         path = tree / 'src/image_correction/qwen21_editor.py'
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         start = text.index('    def generate_batch(')
         before, affected = text[:start], text[start:]
         needle = '            with torch_tf32_scope(torch, self.config.allow_tf32):\n'

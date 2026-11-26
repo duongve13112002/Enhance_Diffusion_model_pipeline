@@ -139,7 +139,7 @@ def example_usd() -> dict[str, Any]:
 
 
 USD_ROWS: dict[str, tuple[Any, tuple[Any, ...]]] = {
-    "time_zone": ("America/New_York", ("", "../x", "a b", "/UTC", 5, None, "x" * 65)),
+    "time_zone": ("America/New_York", ("", "../x", "a b", "/UTC", 5, None, "a/b/c/d")),
     "pacing": ("off", ("daily", "EVEN_DAILY", True, None)),
     "monthly_credit_usd.2026-10": (250.5, (-1.0, math.nan, math.inf, True, "100")),
     "monthly_credit_usd.2026-11": (250.5, (-1.0, math.nan, math.inf, True, "100")),

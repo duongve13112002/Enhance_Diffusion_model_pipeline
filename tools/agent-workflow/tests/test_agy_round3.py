@@ -34,7 +34,7 @@ def boundary(tmp_path, monkeypatch):
     cli = tmp_path / "Users/ADMIN/AppData/Roaming/npm/vendor/bin/codex.exe"
     cli.parent.mkdir(parents=True)
     cli.write_bytes(b"inert native fixture, never executed")
-    monkeypatch.setattr(native.sys, "platform", "win32")
+    monkeypatch.setattr(native, "NATIVE_WINDOWS", True)
     monkeypatch.setattr(native, "windows_host_sid", lambda: HOST)
 
     def descriptor(path):
@@ -197,7 +197,7 @@ def test_each_link_form_refuses_before_descriptor(boundary, monkeypatch, kind):
     ],
 )
 def test_linux_owner_mode_and_sticky_table(monkeypatch, owner, mode, position, ok):
-    monkeypatch.setattr(native.sys, "platform", "linux")
+    monkeypatch.setattr(native, "NATIVE_WINDOWS", False)
     monkeypatch.setattr(native.os, "getuid", lambda: 1000, raising=False)
     monkeypatch.setattr(Path, "stat", lambda *a, **k: SimpleNamespace(st_uid=owner, st_mode=mode))
     if ok:
@@ -224,7 +224,7 @@ def test_allowlist_rechecked_after_pin_and_bytes_still_bound(boundary, tmp_path,
 
 
 def test_configured_worker_uid_overrides_host_ownership(monkeypatch):
-    monkeypatch.setattr(native.sys, "platform", "linux")
+    monkeypatch.setattr(native, "NATIVE_WINDOWS", False)
     monkeypatch.setattr(native.os, "getuid", lambda: 1000, raising=False)
     monkeypatch.setattr(
         Path, "stat", lambda *a, **k: SimpleNamespace(st_uid=1000, st_mode=0o100755)

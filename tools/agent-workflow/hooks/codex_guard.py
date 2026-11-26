@@ -9,6 +9,7 @@ import argparse
 import json
 import re
 import sys
+import time
 import unicodedata
 from pathlib import Path, PureWindowsPath
 from typing import Any, BinaryIO
@@ -418,7 +419,14 @@ def request_continuation(policy: dict[str, Any], directory: Path, reason: str) -
     return {"decision": "block", "reason": reason}
 
 
-def observe(event: dict[str, Any], policy: dict[str, Any], directory: Path, kind: str) -> None:
+def observe(
+    event: dict[str, Any],
+    policy: dict[str, Any],
+    directory: Path,
+    kind: str,
+    *,
+    deadline: float | None = None,
+) -> None:
     import codex_hooks as host
 
     receipt: dict[str, Any] | None = None
@@ -453,9 +461,7 @@ def observe(event: dict[str, Any], policy: dict[str, Any], directory: Path, kind
     if receipt is not None:
         receipt.update(session_id=event["session_id"], turn_id=event["turn_id"])
         path = directory / (policy["launch_id"] + ".jsonl")
-        host.no_links(path)
-        with path.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(receipt) + "\n")
+        host.append_receipt(path, receipt, deadline=deadline)
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -495,11 +501,20 @@ def load_policy(
     return path, policy
 
 
-def run(argv: list[str], stream: BinaryIO, context: dict[str, Any] | None = None) -> dict[str, Any]:
+def run(
+    argv: list[str],
+    stream: BinaryIO,
+    context: dict[str, Any] | None = None,
+    *,
+    started: float | None = None,
+) -> dict[str, Any]:
     # Worker input is read only after the root-owned policy is validated.
+    if started is None:
+        started = time.monotonic()
     args = parse_args(argv)
     path, policy = load_policy(args)
     opts = policy["options"]
+    deadline = started + opts["timeout_seconds"]
     import codex_hooks as host
 
     data = stream.read(opts["max_input_bytes"] + 1)
@@ -513,29 +528,28 @@ def run(argv: list[str], stream: BinaryIO, context: dict[str, Any] | None = None
         output = admit(event, policy)
         if event["tool_name"] == host.IMAGE_TOOL:
             receipt = path.parent / (policy["launch_id"] + ".jsonl")
-            host.no_links(receipt)
-            with receipt.open("a", encoding="utf-8") as file:
-                file.write(
-                    json.dumps(
-                        {
-                            "type": "image_expected",
-                            "call_id": event["tool_use_id"],
-                            "session_id": event["session_id"],
-                            "turn_id": event["turn_id"],
-                        }
-                    )
-                    + "\n"
-                )
+            host.append_receipt(
+                receipt,
+                {
+                    "type": "image_expected",
+                    "call_id": event["tool_use_id"],
+                    "session_id": event["session_id"],
+                    "turn_id": event["turn_id"],
+                },
+                deadline=deadline,
+            )
         return output
     if args.event == "Stop":
         return stop(event, policy, path.parent)
-    observe(event, policy, path.parent, args.event)
+    observe(event, policy, path.parent, args.event, deadline=deadline)
     return {}
 
 
 def failure_reply(
-    argv: list[str], exc: BaseException, event: Any = None
+    argv: list[str], exc: BaseException, event: Any = None, *, started: float | None = None
 ) -> tuple[dict[str, Any], int]:
+    if started is None:
+        started = time.monotonic()
     reason = INVALID_STATE
     try:
         args = parse_args(argv)
@@ -554,11 +568,11 @@ def failure_reply(
         import codex_hooks as host
 
         receipt = path.parent / (policy["launch_id"] + ".jsonl")
-        host.no_links(receipt)
-        with receipt.open("a", encoding="utf-8") as file:
-            file.write(
-                json.dumps({"type": "hook_failure", "event": args.event, "reason": reason}) + "\n"
-            )
+        host.append_receipt(
+            receipt,
+            {"type": "hook_failure", "event": args.event, "reason": reason},
+            deadline=started + policy["options"]["timeout_seconds"],
+        )
         if args.event == "Stop":
             if isinstance(event, dict) and event.get("stop_hook_active") is True:
                 return {}, 0
@@ -584,10 +598,13 @@ def main(argv: list[str] | None = None, stream: BinaryIO | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
     code = 0
     context: dict[str, Any] = {}
+    started = time.monotonic()
     try:
-        output = run(arguments, sys.stdin.buffer if stream is None else stream, context)
+        output = run(
+            arguments, sys.stdin.buffer if stream is None else stream, context, started=started
+        )
     except BaseException as exc:
-        output, code = failure_reply(arguments, exc, context.get("event"))
+        output, code = failure_reply(arguments, exc, context.get("event"), started=started)
     print(json.dumps(output, ensure_ascii=True))
     return code
 

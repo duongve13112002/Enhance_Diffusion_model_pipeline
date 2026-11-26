@@ -34,8 +34,6 @@ from .service_dispatch import DispatchPolicy, RetryClass
 
 # The migration alias for a single URL (refused beside ``endpoints``).
 BASE_URL_ALIAS = "base_url"
-# Protocol-bound parser bound of one endpoint URL, as the section keys it replaces.
-MAX_ENDPOINT_URL_CHARS = 2_048
 
 
 class _EndpointModel(BaseModel):
@@ -48,7 +46,7 @@ class _EndpointModel(BaseModel):
 class EndpointEntry(_EndpointModel):
     """One replica of the service; the section's validators check the URL itself."""
 
-    url: str = Field(min_length=1, max_length=MAX_ENDPOINT_URL_CHARS)
+    url: str = Field(min_length=1)
 
 
 class DispatchSettings(_EndpointModel):

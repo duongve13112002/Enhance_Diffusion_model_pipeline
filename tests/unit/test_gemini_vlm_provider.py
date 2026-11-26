@@ -1031,6 +1031,40 @@ def test_a_reply_shaped_like_a_google_key_is_dropped_whatever_the_configured_key
     assert seen.code == "credential_in_reply" and seen.text is None
 
 
+@pytest.mark.parametrize(
+    "echoed",
+    [
+        "AIza" + "x" * 20,  # below the 35 the old Gemini-only pattern needed
+        "AIza" + "x" * 34,
+        "sk-ant-",
+        "sk-proj-",
+        "hf_" + "y" * 20,
+        "sk-" + "z1" * 10,
+        "-----BEGIN PRIVATE KEY-----",
+    ],
+)
+def test_a_reply_that_spells_any_shared_credential_shape_is_dropped(
+    project_tmp: Path, echoed: str
+) -> None:
+    rig = make_rig(project_tmp, response(json.dumps({"pick": echoed})), key=PLAIN_KEY)
+    seen = ReplyCapture()
+
+    fails(rig, seen=seen)
+
+    assert seen.code == "credential_in_reply" and seen.text is None
+
+
+@pytest.mark.parametrize("plain", ["AIza" + "x" * 19, "hf_" + "y" * 19, "sk-ant", "plain answer"])
+def test_a_reply_below_every_shared_credential_floor_is_kept(project_tmp: Path, plain: str) -> None:
+    rig = make_rig(project_tmp, response(json.dumps({"pick": plain})), key=PLAIN_KEY)
+    seen = ReplyCapture()
+
+    reply = call(rig, seen=seen)
+
+    assert seen.code is None and seen.text is not None
+    assert reply is not None
+
+
 # ----------------------------------------------------------------------- the failure matrix
 
 
