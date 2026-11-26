@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -121,6 +122,31 @@ def discard_settings(path: Path) -> None:
     path.unlink(missing_ok=True)
 
 
+# Process-local sha256 of the `.agents/hooks.json` bytes `prepare` wrote, keyed like WRITTEN.
+HOOKS_WRITTEN: dict[str, str] = {}
+
+
+def discard_workspace_hooks(cwd: Path, policy_file: Path) -> bool:
+    """Remove the workspace hooks file this launch wrote once its turn is over, so a finished
+    turn leaves no untracked `.agents/hooks.json` (the next launch writes it again). Only the
+    exact bytes `prepare` recorded are removed; a changed, linked or unrecorded file is
+    refused and left for the PM. An emptied `.agents` folder is removed too; a non-empty one
+    is kept."""
+    expected = HOOKS_WRITTEN.pop(written_key(policy_file), None)
+    target = cwd / ".agents/hooks.json"
+    backend().module("worktree_acl").no_links(target)
+    if not target.exists():
+        return False
+    if expected is None:
+        raise ValueError("workspace hooks file was not written by this launch; left in place")
+    if target.stat().st_nlink != 1 or hashlib.sha256(target.read_bytes()).hexdigest() != expected:
+        raise ValueError("workspace hooks file changed after the host wrote it; left in place")
+    target.unlink()
+    with contextlib.suppress(OSError):  # a non-empty (tracked `.agents`) folder stays
+        target.parent.rmdir()
+    return True
+
+
 def prepare(worker: dict[str, Any]) -> Path:
     b = backend()
     ax = b.require_worker(worker, launch=True)
@@ -192,6 +218,7 @@ def prepare(worker: dict[str, Any]) -> Path:
     hook_path.parent.mkdir(parents=True, exist_ok=True)
     hook_path.write_text(json.dumps({hooks["hook_name"]: table}), encoding="utf8", newline="\n")
     body["workspace_hooks_sha256"] = hashlib.sha256(hook_path.read_bytes()).hexdigest()
+    HOOKS_WRITTEN[written_key(policy_file)] = body["workspace_hooks_sha256"]
     policy_file.write_text(json.dumps(body, allow_nan=False), encoding="utf8", newline="\n")
     return policy_file
 

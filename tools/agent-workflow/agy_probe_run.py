@@ -1296,6 +1296,13 @@ def default_git_head(rt: dict[str, Any], worktree: Path) -> Callable[[], str]:
     return head
 
 
+def retained_summary(marker: object) -> dict[str, Any] | None:
+    """The report's view of a registry `lease_retained` marker: reasons and owner pid only (no path)."""
+    if not isinstance(marker, dict):
+        return None
+    return {"reasons": marker.get("reasons"), "owner": marker.get("owner")}
+
+
 def instrument(
     cw: Any, rt: dict[str, Any], record: dict[str, Any], ledger_launch: Callable[[], None]
 ) -> Any:
@@ -1442,8 +1449,11 @@ def run_cell(
                 "rc": obs.rc,
                 "elapsed_seconds": round(obs.elapsed, 1),
                 "registry_row": {
-                    k: (obs.row or {}).get(k)
-                    for k in ("status", "tree_unverified", "tree_owner", "worker_pid")
+                    **{
+                        k: (obs.row or {}).get(k)
+                        for k in ("status", "tree_unverified", "tree_owner", "worker_pid")
+                    },
+                    "lease_retained": retained_summary((obs.row or {}).get("lease_retained")),
                 },
                 "result_head": obs.head[:1500],
             },

@@ -80,18 +80,16 @@ def test_hard_link_in_scratch_keeps_lease_and_skips_acl_reset(launcher):
     assert lease_files(w), "the lease must stay for the PM"
 
 
-@pytest.mark.parametrize("mode", ["overflow", "failure", "interrupt"])
+@pytest.mark.parametrize("mode", ["failure", "interrupt"])
 def test_incomplete_link_scan_keeps_lease_and_skips_acl_reset(launcher, mode):
+    # An entry-limit overflow of a tree already over the limit is refused before launch instead
+    # (test_agy_lease_recovery); a scan that dies keeps the lease whenever it dies.
     w = launcher
-    if mode == "overflow":
-        w.cfg["runtime"]["turn_check"]["link_scan_max_entries"] = 1
-        w.config.write_text(json.dumps(w.cfg), encoding="utf8")
-    else:
 
-        def scan(cwd, limit):
-            raise RuntimeError("synthetic") if mode == "failure" else KeyboardInterrupt()
+    def scan(cwd, limit):
+        raise RuntimeError("synthetic") if mode == "failure" else KeyboardInterrupt()
 
-        w.monkeypatch.setattr(tc, "link_scan", scan)
+    w.monkeypatch.setattr(tc, "link_scan", scan)
     assert w.invoke(*w.start) == 1
     assert "acl-after" not in w.events
     text = result_of(w)
@@ -112,7 +110,8 @@ def test_baseline_with_a_link_is_refused_before_launch_and_not_acl_reset(launche
     os.link(w.cwd / "a.txt", w.root / "outside.txt")
     assert w.invoke(*w.start) == 1
     assert "turn" not in w.events and "acl-after" not in w.events
-    assert "baseline is not clean" in result_of(w)
+    # The pre-launch scan sees the hard link before the tree-diff baseline is taken.
+    assert "AGY_WORKTREE_NOT_PLAIN" in result_of(w) and "hard link: a.txt" in result_of(w)
 
 
 def test_baseline_over_the_limit_is_refused_before_launch(launcher):

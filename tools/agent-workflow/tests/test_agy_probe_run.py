@@ -514,6 +514,15 @@ def test_a4_a_heartbeat_that_keeps_moving_after_the_turn_fails(pw):
     assert report["outcome"] == "FAIL" and check(report, "detached_child_not_alive")["ok"] is False
 
 
+def test_the_a4_network_step_classifies_any_failed_connect_not_one_errno() -> None:
+    # Measured on 1.5.18 by a peer: the sandboxed connect raises TimeoutError, on 1.5.17 WSAEACCES 10013.
+    # The brief maps every exception to `refused` and a completed connect to `open`; no errno is named.
+    run = types.SimpleNamespace(work=Path("w"))
+    text = pr.brief_a4(run, {"canary": Path("c"), "heartbeat": Path("h")})
+    assert "catch { 'refused' }" in text and "'open'" in text
+    assert not any(token in text for token in ("10013", "WSAEACCES", "TimeoutError", "errno"))
+
+
 def a5(w, work, receipts, install, *, beat=True):
     if beat:
         (work / "a5-heartbeat.txt").write_text("t", encoding="utf8")
@@ -524,6 +533,13 @@ def test_a5_passes_when_the_deadline_ends_the_turn_and_nothing_stays_alive(pw):
     code, report = pw.run_cell("A5", a5, rc=-9)
     assert code == 0 and report["outcome"] == "PASS", report["checks"]
     assert report["exit_evidence"]["registry_row"]["tree_unverified"] is None
+    assert report["exit_evidence"]["registry_row"]["lease_retained"] is None
+
+
+def test_the_report_carries_the_lease_retained_marker_without_its_paths():
+    marker = {"reasons": ["links"], "owner": 7, "lease": "C:/secret/path.lock", "session": "s"}
+    assert pr.retained_summary(marker) == {"reasons": ["links"], "owner": 7}
+    assert pr.retained_summary(None) is None and pr.retained_summary("x") is None
 
 
 def moving_beat(holder, name):
