@@ -258,15 +258,23 @@ class TransformersQwen3VLEmbeddingBackendFactory:
         try:
             selection = _parse_device(device_id)
             tf32_environment(settings.allow_tf32)
-            snapshot = self._artifact_verifier(settings)
-            contract = self._contract_loader(snapshot)
-            _validate_snapshot_contract(contract)
-            if selection.inventory_id is not None:
-                self._cuda_environment_validator()
-            inventory = self._resource_probe(
-                settings.resource_probe_timeout_seconds,
-                selection.inventory_id is not None,
-            )
+            # R3-EMBED-PRIME: the live inventory probe (an nvidia-smi subprocess, 0.1-1.2 s
+            # measured) does not depend on the artifact verification, so it overlaps with it.
+            # It still runs once per load, reads the live free VRAM and is joined before
+            # admission and before any weight is touched; the pool's exit waits for the bounded
+            # probe even when a verification step fails first.
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="qwen3-vl-probe") as pool:
+                probe = pool.submit(
+                    self._resource_probe,
+                    settings.resource_probe_timeout_seconds,
+                    selection.inventory_id is not None,
+                )
+                snapshot = self._artifact_verifier(settings)
+                contract = self._contract_loader(snapshot)
+                _validate_snapshot_contract(contract)
+                if selection.inventory_id is not None:
+                    self._cuda_environment_validator()
+                inventory = probe.result()
             _admit_resources(settings, selection, inventory)
             settings.cache_path.mkdir(parents=True, exist_ok=True)
             settings.temp_path.mkdir(parents=True, exist_ok=True)

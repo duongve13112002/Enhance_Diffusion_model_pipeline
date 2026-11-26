@@ -80,6 +80,7 @@ def embedding_service_payload(
     api: dict[str, Any] | None = None,
     scaling: dict[str, Any] | None = None,
     preload: bool = False,
+    priming: float | None = None,
 ) -> dict[str, Any]:
     """A standalone ``embedding`` profile carrying the dev profile's engine and listener.
 
@@ -87,7 +88,8 @@ def embedding_service_payload(
     ``gpu_lease`` are replaced whole when given. A longer ``api.request_timeout_seconds`` needs
     a ``scaling.drain_deadline_seconds`` at least as long (S2). ``preload`` sets
     ``embedding.preload_libraries_at_startup``; the tests default to false so a serve test never
-    imports the real model libraries (test-only; the committed profiles say true).
+    imports the real model libraries (test-only; the committed profiles say true). ``priming``
+    sets ``embedding.startup_priming_timeout_seconds`` (None = no start-up self-test).
     """
 
     payload = load_runtime_settings(EMBEDDING_EXAMPLE, project_root).settings.model_dump(
@@ -102,6 +104,7 @@ def embedding_service_payload(
     section["engine"].update(engine or {})
     section["api"].update(api or {})
     section["preload_libraries_at_startup"] = preload
+    section["startup_priming_timeout_seconds"] = priming
     payload["scaling"].update(scaling or {})
     return payload
 
@@ -114,8 +117,9 @@ def embedding_service_resolved(
     api: dict[str, Any] | None = None,
     scaling: dict[str, Any] | None = None,
     preload: bool = False,
+    priming: float | None = None,
 ) -> ResolvedRuntimeSettings:
     payload = embedding_service_payload(
-        project_root, engine=engine, api=api, scaling=scaling, preload=preload
+        project_root, engine=engine, api=api, scaling=scaling, preload=preload, priming=priming
     )
     return resolve_runtime_settings(RuntimeSettings.model_validate(payload), runtime_root)

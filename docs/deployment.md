@@ -97,6 +97,17 @@ operator/curator (HTTPS + key)
   GPU lease; weights still load on demand and unload on drain. A failed import exits embed-serve
   non-zero before it binds, with no lazy fallback. `false` keeps the lazy import and the 504
   risk on a cold first request. All five committed embedding profiles say `true`.
+  The section also carries the required `startup_priming_timeout_seconds` (R-261,
+  R3-EMBED-PRIME): a positive number runs one start-up self-test inside the listener's own
+  startup, before `/health` answers: the backend loads through the normal lease and lifecycle
+  path, serves one tiny embed and (idle timeout 0) unloads again, so nothing stays resident and
+  the first real request no longer pays the checkpoint hash and the first forward (about 40 s of
+  the ~64 s cold request measured on the 8 GB board). The number is that self-test's whole
+  deadline in seconds (the service start then takes about the import time plus that load, ~2
+  minutes cold; the health wait of the launcher and any supervisor must be longer). `null`
+  disables it. A failure or timeout aborts the start (no lazy fallback). The committed Qwen3-VL
+  profile says `180.0`, the other four `null`; a local profile that predates the key is refused
+  until it names the key.
 - **Protocol versions in play:** `X-SAM3-Contract-Version` (SAM), the
   OpenAI SDK's own versioning for `POST /v1/images/edits` (recorded per route
   as `protocol_revision`, for example `openai-3.13.0`), the WP10
