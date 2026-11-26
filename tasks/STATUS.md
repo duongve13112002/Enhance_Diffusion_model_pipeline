@@ -50,7 +50,7 @@ Current state only (budget in characters: [doc_budgets.json](../tools/agent-work
 
 ## Open question for the user
 
-Board Q49 `q-20261126-agy-capability-sid` (2026-11-26): trust the decision-654 capability SID in the agy LOCAL profile too (rec. A). Later: the user's go for the L40S rental (417). Earlier questions: [archive](archive/STATUS-condensed-20261125.md).
+None open (Q49 = decision 746, Q50 = decision 747: the PM tells the user when the L40S workflow is ready; the user rents). Earlier questions: [archive](archive/STATUS-condensed-20261125.md).
 
 ## PM decisions pending user review
 
@@ -59,6 +59,7 @@ Board Q49 `q-20261126-agy-capability-sid` (2026-11-26): trust the decision-654 c
 - T-E2d and T-PLANNER-OBS rulings of 2026-10-29/30 (five items): [archive](archive/STATUS-condensed-20261108.md).
 - User-approved Step 0 choices (decisions 512, 514-516, 522, 532): [20261029](archive/STATUS_PM_APPROVED_20261029.md), [20261030](archive/STATUS_PM_APPROVED_20261030.md).
 - Planner step 0 choices of 2026-10-30, the WF-FIX binding rules and the smoke 517 row: [archive](archive/STATUS-condensed-20261108.md).
+- **2026-11-26 21:5x (PM decision pending user review):** agy207 Step 0 Q1-Q5. Every worktree holds the tracked `.secrets/README.md`, so the agy link scan kept the lease after every turn. Q1 A: the agy probe worktree is a non-cone sparse checkout excluding `/.secrets/`; side effect `extensions.worktreeConfig=true` in the shared repo config; reversible with `git sparse-checkout disable`. Q2: the stale lease (pid 57204, dead after the reboot) was released through `worktree_acl.release_retained_lease`. Q3-Q5 at the worker's defaults.
 - **2026-11-26 (user approved, decisions 743, 744):** 740 Sonnet F4: a size refusal is waivable only through the 728 resolution path; T93 C4a rulings C4A-UPSTREAM-01 (cap removed only where every constructor goes through a bounded profile reader; runtime-produced input keeps a `safety-bound` cap) and C4A-MIXED-02 (replaces 01, shown circular by review: re-parsing already-validated settings is no separate bound, so those caps go unless a stricter consumer exists) ([evidence](R3_T93_RATCHET_EVIDENCE_C4a.md) on branch `r3-t93-ratchet`).
 - **2026-11-25 (PM decision pending user review):** gate 728 Step 0 Q1-Q5 at the recommended answers and residuals R1-R11 ([notes](../implementation-notes.md)); 729 score defaults Q1-Q5 (drops entities E28, E44; 712 still fails 725); T93 Part C split A/B/C and `_MAX_CALL_NUMBER` deleted with no new key (board Q41); agy 732 Step 0 Q1-Q5; demo706 r2 `pm-resolution.json` (knowledge_timeout, fix cf86f7b0).
 - **T-TEST-UI:** edit-jobs route, in-memory prompt-text hold (567). Reviewed and integrated. Open P3 D4: generation planner texts are not shown (needs a new route; user's call).
