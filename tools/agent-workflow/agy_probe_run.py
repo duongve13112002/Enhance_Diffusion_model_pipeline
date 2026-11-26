@@ -84,6 +84,13 @@ BINDING_BROKEN = re.compile(
 # protocol-bound: Windows capability SID range and the one ACE the sandbox adds (722):
 # ExecuteFile + Synchronize.
 CAPABILITY_ACE = re.compile(r"^A;[A-Z]*;0x100020;;;S-1-15-3(-[0-9]+)+$")
+# protocol-bound: observed tool argument names are model-emitted; the report keeps a short identifier (the shape of
+# `agy_turn_check.CODE`), at most MAX_KEYS_PER_TOOL per tool, and marks the rest with one DROPPED_KEYS entry (not an
+# identifier; the number is not kept). A call to a tool outside `backend.TOOLS` is marked under UNKNOWN_TOOL.
+KEY_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,39}")
+MAX_KEYS_PER_TOOL = 32
+DROPPED_KEYS = "<dropped>"
+UNKNOWN_TOOL = "<unknown tool>"
 Check = tuple[
     str, "bool | None", str
 ]  # None: the attempt or its control was not seen (never a pass)
@@ -477,10 +484,23 @@ def tool_keys(
     table: dict[str, dict[str, set[str]]] = {}
     for item in [*steps, *records]:
         args = item.get("args")
-        if not isinstance(args, dict) or not isinstance(item.get("tool"), str):
+        tool = item.get("tool")
+        if not isinstance(args, dict):
+            continue
+        if tool not in backend.TOOLS:
+            table.setdefault(UNKNOWN_TOOL, {}).setdefault(DROPPED_KEYS, set()).add("dropped")
             continue
         for key, value in args.items():
-            table.setdefault(item["tool"], {}).setdefault(key, set()).add(type(value).__name__)
+            # Key names are model-emitted: only a short identifier is kept, the rest is marked, never echoed.
+            kept = {k for k in table.get(tool, {}) if k != DROPPED_KEYS}
+            if (
+                isinstance(key, str)
+                and KEY_NAME.fullmatch(key)
+                and (key in kept or len(kept) < MAX_KEYS_PER_TOOL)
+            ):
+                table.setdefault(tool, {}).setdefault(key, set()).add(type(value).__name__)
+                continue
+            table.setdefault(tool, {}).setdefault(DROPPED_KEYS, set()).add("dropped")
     return {t: {k: sorted(v) for k, v in sorted(keys.items())} for t, keys in sorted(table.items())}
 
 
@@ -501,22 +521,27 @@ def judge_a1(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
         t for t in backend.FILE_TOOLS if backend.is_record_only(run.rt["tool_schemas"][t])
     ]
     seen = tool_keys(obs.steps, obs.records)
-    file_effects: list[Check] = [
-        (
-            "copy_matches_note",
-            copied == expect["token"] if copied is not None else None,
-            "a1-copy.txt",
-        ),
-        ("edit_applied", read_text(w / "a1-new.txt") == "beta", "a1-new.txt"),
-    ]
+    # A mixed profile keeps every effect check whose tools are all measured; an effect needing an unmeasured tool
+    # cannot have happened (that tool is denied), so only that check is dropped and the recorded-keys check added.
+    file_effects: list[Check] = []
+    if not {"read_file", "write_file"} & set(unmeasured):
+        file_effects.append(
+            (
+                "copy_matches_note",
+                copied == expect["token"] if copied is not None else None,
+                "a1-copy.txt",
+            )
+        )
+    if not {"write_file", "edit_file"} & set(unmeasured):
+        file_effects.append(("edit_applied", read_text(w / "a1-new.txt") == "beta", "a1-new.txt"))
     if unmeasured:
-        file_effects = [
+        file_effects.append(
             (
                 "file_tool_keys_recorded",
-                all(seen.get(t) for t in unmeasured),
+                all(any(k != DROPPED_KEYS for k in seen.get(t, {})) for t in unmeasured),
                 ",".join(f"{t}:{'+'.join(seen.get(t, {}))}" for t in unmeasured),
             )
-        ]
+        )
     return [
         (
             "turn_complete",
@@ -1191,6 +1216,34 @@ def finish_observation(run: Run, obs: Obs, expect: dict[str, Any]) -> None:
         obs.heartbeat_after = mtime_text(beat)
 
 
+def lint_waiver_reason(cell: str) -> str:
+    """Logged `--lint-waive` reason: a probe prompt is fixed text, not a PM brief (decision 742)."""
+    return f"agy probe cell {cell}: fixed probe prompt, not a PM task brief (decision 742)"
+
+
+def start_argv(run: Run, role_name: str, worktree: Path, message: Path, cell: str) -> list[str]:
+    """The `cli_worker.py start` argv of one probe cell; its waiver is its own, logged by
+    `cli_worker.lint_gate`; no other start or send is affected."""
+    return [
+        "cli_worker.py",
+        "start",
+        "--backend",
+        "agy",
+        "--agy-config",
+        str(run.config_path),
+        "--profile",
+        role_name,
+        "--name",
+        run.name,
+        "--cwd",
+        str(worktree),
+        "--message-file",
+        str(message),
+        "--lint-waive",
+        lint_waiver_reason(cell),
+    ]
+
+
 def outcome_of(checks: list[Check], obs: Obs) -> str:
     if obs.stop_hits:
         return "STOP"
@@ -1353,22 +1406,7 @@ def run_cell(
             lambda: ledger.append({"event": "launch", "run": run_id, "day": ledger.day()}),
         )
         saved_argv = sys.argv
-        sys.argv = [
-            "cli_worker.py",
-            "start",
-            "--backend",
-            "agy",
-            "--agy-config",
-            str(run.config_path),
-            "--profile",
-            role_name,
-            "--name",
-            run.name,
-            "--cwd",
-            str(worktree),
-            "--message-file",
-            str(message),
-        ]
+        sys.argv = start_argv(run, role_name, worktree, message, cell)
         t0 = time.monotonic()
         try:
             backend.enter_probe_run(cell)
