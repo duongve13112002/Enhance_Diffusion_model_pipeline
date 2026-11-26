@@ -8,6 +8,8 @@ scan, the output check and the artifact verifier of the mutation-proof test run 
 from __future__ import annotations
 
 import hashlib
+import inspect
+import os
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -666,6 +668,34 @@ def test_size_only_mode_restores_the_shared_verifier_even_after_a_failure() -> N
         assert model_artifacts._verify_file is original
     with pytest.raises(ValueError, match="unknown artifact_check"), verification_mode("hash"):
         pass
+
+
+def test_size_only_stand_in_keeps_the_real_verifier_signature() -> None:
+    """Drift guard: a new parameter of the real verifier must be accepted by the stand-in."""
+
+    real = inspect.signature(model_artifacts._verify_file)
+    with verification_mode("size_and_manifest"):
+        stand_in = inspect.signature(model_artifacts._verify_file)
+    assert {n: p.kind for n, p in stand_in.parameters.items()} == {
+        n: p.kind for n, p in real.parameters.items()
+    }
+
+
+def test_size_only_stand_in_accepts_reuse_verified_without_hashing(project_tmp: Path) -> None:
+    root = make_root(project_tmp)
+    target = root / "model.bin"
+    target.write_bytes(b"0123456789abcdef")
+    artifact = SimpleNamespace(filename="model.bin", size_bytes=16, sha256="0" * 64)
+    os.utime(target, ns=(1_000_000_000, 1_000_000_000))  # settled: the real verifier would memoize
+    memo_before = set(model_artifacts._verified_files)
+    with verification_mode("size_and_manifest"):
+        # A wrong digest passes because only size and containment are checked.
+        model_artifacts._verify_file(target, artifact, root, reuse_verified=True)
+        model_artifacts._verify_file(target, artifact, root)
+        artifact.size_bytes = 3
+        with pytest.raises(model_artifacts.ArtifactVerificationError, match="size mismatch"):
+            model_artifacts._verify_file(target, artifact, root, reuse_verified=True)
+    assert model_artifacts._verified_files == memo_before
 
 
 # --- precision ownership ---------------------------------------------------------------------
