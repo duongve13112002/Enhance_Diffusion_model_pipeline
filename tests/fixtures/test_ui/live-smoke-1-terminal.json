@@ -1,0 +1,70 @@
+{
+ "candidate_files": ["candidates/candidate-0.png"],
+ "caps": ["ledger_untrusted"],
+ "case_id": "case-1",
+ "claude_job_escalation": {"status": "not_configured"},
+ "correction": null,
+ "deliverable": {
+  "candidate_index": 0,
+  "correction_result_sha256": null,
+  "generation_candidate_sha256": "7535f1cb67b9959090e9e948cd7c68662e5d1431b65de0708600480fca178f2e",
+  "kind": "generation",
+  "label": "unverified",
+  "reason_codes": [
+   "ledger_not_trusted_original",
+   "verification_failed_ledger_untrusted",
+   "capped_ledger_untrusted",
+   "ledger_untrusted"
+  ],
+  "sha256": "7535f1cb67b9959090e9e948cd7c68662e5d1431b65de0708600480fca178f2e",
+  "state": "completed_unverified",
+  "unmet_requirement_ids": []
+ },
+ "deliverable_error": null,
+ "deliverable_file": "deliverable.png",
+ "deliverable_kind": "generation",
+ "deliverable_label": "unverified",
+ "deliverable_reason_codes": [
+  "ledger_not_trusted_original",
+  "verification_failed_ledger_untrusted",
+  "capped_ledger_untrusted",
+  "ledger_untrusted"
+ ],
+ "deliverable_sha256": "7535f1cb67b9959090e9e948cd7c68662e5d1431b65de0708600480fca178f2e",
+ "deliverable_unmet_requirement_ids": [],
+ "driver_wall_seconds": 50.047,
+ "error": null,
+ "generation": {
+  "candidates": [
+   {
+    "index": 0,
+    "seed": 182,
+    "sha256": "7535f1cb67b9959090e9e948cd7c68662e5d1431b65de0708600480fca178f2e"
+   }
+  ],
+  "failed_seeds": [],
+  "last_failure": null,
+  "produced": 1,
+  "requested": 1,
+  "seed_kind": "seed"
+ },
+ "generator_route": "self_hosted",
+ "job_id": "gen-2a51dd9db5774d32bd1c11a2",
+ "pipeline_passed": false,
+ "raw_candidate_sha256": "7535f1cb67b9959090e9e948cd7c68662e5d1431b65de0708600480fca178f2e",
+ "reason_code": "candidate_unverified",
+ "result": {
+  "label": "unverified",
+  "passed": false,
+  "reason_codes": [
+   "ledger_not_trusted_original",
+   "verification_failed_ledger_untrusted",
+   "capped_ledger_untrusted"
+  ],
+  "selected_candidate": 0,
+  "selection_status": "automatic",
+  "status": "completed_unverified"
+ },
+ "state": "completed_unverified",
+ "status": "completed_unverified"
+}

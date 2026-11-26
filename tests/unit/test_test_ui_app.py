@@ -10,11 +10,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import importlib.util
 import io
 import json
+import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -22,6 +25,7 @@ import pytest
 import yaml
 from PIL import Image
 
+from image_correction.paths import ProjectPaths
 from image_correction.test_ui.app import CSRF_HEADER, create_app
 from image_correction.test_ui.labels import LabelStore
 from image_correction.test_ui.paid_gate import PaidGate, WindowReading
@@ -47,6 +51,28 @@ def png(width: int = 4, height: int = 3, shade: int = 30) -> bytes:
     buffer = io.BytesIO()
     Image.new("RGB", (width, height), (10, 20, shade)).save(buffer, format="PNG")
     return buffer.getvalue()
+
+
+SERVE_SCRIPT = ROOT / "scripts" / "r3_e2e" / "test_ui_serve.py"
+LIVE1_ROW = ROOT / "tests" / "fixtures" / "test_ui" / "live-smoke-1-terminal.json"
+
+
+def real_outcome(project: Path, root: Path, run_id: str) -> StageOutcome:
+    """The outcome the real entry script derives from the terminal row written for ``run_id``."""
+
+    name = "test_ui_serve_for_app_tests"
+    module = sys.modules.get(name)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(name, SERVE_SCRIPT)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    backend = module.DriverBackend(
+        SimpleNamespace(), ProjectPaths(project), module.load_driver(), root=root
+    )
+    result: StageOutcome = backend._outcome(run_id, CASE_ID, 1)
+    return result
 
 
 def settings_with(**updates: Any) -> UiSettings:
@@ -75,25 +101,42 @@ class FakeBackend:
         self.cancel_all_calls = 0
         self.closed = False
         self.status = ProfileStatus(None, frozenset())
+        # What the service's terminal row says about the result (the label-aware double; the
+        # defaults keep the older tests' unlabelled rows). ``row`` replays a saved terminal row
+        # through the real ``DriverBackend._outcome``; ``edit_result`` is (passed, label) of the
+        # edit stage when it differs from the generation stage.
+        self.label: str | None = None
+        self.reason_codes: tuple[str, ...] = ()
+        self.seed: int | None = None
+        self.row: dict[str, Any] | None = None
+        self.edit_result: tuple[bool, str | None] | None = None
 
     def profile_status(self, profile: ProfileSettings) -> ProfileStatus:
         return self.status
 
-    async def _write(self, run_id: str, case_id: str) -> StageOutcome:
+    async def _write(self, run_id: str, case_id: str, kind: str = "generate") -> StageOutcome:
         case = self.runs_dir / run_id / case_id
         case.mkdir(parents=True)
-        (case / "terminal.json").write_text(
-            json.dumps({"status": "ok", "deliverable_file": "final.png"}), encoding="utf-8"
-        )
-        (case / "final.png").write_bytes(self.image)
+        row = self.row or {"status": "ok", "deliverable_file": "final.png"}
+        (case / "terminal.json").write_text(json.dumps(row), encoding="utf-8")
+        (case / str(row.get("deliverable_file", "final.png"))).write_bytes(self.image)
         (case / "details.json").write_text(json.dumps({"verdict": None}), encoding="utf-8")
+        if self.row is not None:
+            return real_outcome(self.project, self.runs_dir.parent, run_id)
         relative = (case / "final.png").relative_to(self.project).as_posix()
+        passed, label = self.passed, self.label
+        if kind == "edit" and self.edit_result is not None:
+            passed, label = self.edit_result
         return StageOutcome(
             run_id,
             0,
-            self.passed,
+            passed,
             self.final_path_override or relative,
             hashlib.sha256(self.image).hexdigest(),
+            label=label,
+            reason_codes=self.reason_codes,
+            status="ok",
+            seed=self.seed,
         )
 
     async def generate(
@@ -115,7 +158,7 @@ class FakeBackend:
         self.calls.append(("edit", run_id, prompt))
         self.sources.append(source)
         await self._wait(run_id)
-        return await self._write(run_id, case_id)
+        return await self._write(run_id, case_id, "edit")
 
     async def _wait(self, run_id: str) -> None:
         if self.gate is None:
@@ -152,7 +195,8 @@ class Served:
             while True:
                 view = (await self.client.get(f"/api/runs/{run_id}")).json()
                 if view["state"] != "running":
-                    return view
+                    finished: dict[str, Any] = view
+                    return finished
                 await asyncio.sleep(0.01)
 
 
@@ -322,7 +366,8 @@ async def test_the_generation_flow_runs_the_backend_and_records_no_prompt_text(
         assert ui.backend.calls == [("generate", run_id, "a very private prompt")]
         (stage,) = view["stages"]
         assert stage["passed"] is True
-        assert stage["images"] == [{"name": "final.png", "role": "delivered"}]
+        assert stage["images"] == [{"name": "final.png", "role": "delivered", "passed": True}]
+        assert (view["outcome"], stage["outcome"]) == ("passed", "passed")
         assert stage["terminal"] == {"status": "ok", "deliverable_file": "final.png"}
         # A generation stage has no details document of its own and no job record here: no slots.
         assert stage["details"] is None
@@ -475,6 +520,164 @@ async def test_generate_then_edit_edits_the_digest_checked_generated_bytes(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("passed", "label", "expected"),
+    [
+        (True, None, "passed"),
+        (True, "passed", "passed"),
+        (False, "unverified", "unverified"),
+        (False, "not_met", "not_met"),
+        (False, "awaiting_review", "awaiting_review"),
+        (False, "not_edited", "not_edited"),
+        (False, None, "not_passed"),
+        (False, "some_new_label", "unknown"),
+        # A label outside the token grammar is kept as ``unrecognised``: never read as no label,
+        # so the verified flag alone cannot make it a pass (reviewer probe: "Passed-v2").
+        (False, "Not A Token!", "unknown"),
+        (True, "Passed-v2", "unknown"),
+        (True, "PASSED", "unknown"),
+        (True, "x" * 200, "unknown"),
+        # A label and the verified flag that disagree are never read as a pass.
+        (True, "unverified", "unknown"),
+        (False, "passed", "unknown"),
+    ],
+)
+async def test_every_terminal_display_follows_the_stage_result_never_the_lifecycle_word(
+    tmp_path: Path, passed: bool, label: str | None, expected: str
+) -> None:
+    async with served(tmp_path) as ui:
+        ui.backend.passed, ui.backend.label = passed, label
+        ui.backend.reason_codes = ("ledger_untrusted",)
+        run_id = (await ui.start()).json()["run_id"]
+        view = await ui.finish(run_id)
+        (stage,) = view["stages"]
+        # The lifecycle word stays ``completed`` (compatible); the result is its own field.
+        assert view["state"] == "completed"
+        assert (view["outcome"], stage["outcome"]) == (expected, expected)
+        assert (view["outcome"] == "passed") == (passed and label in {None, "passed"})
+        assert view["summary"].startswith(f"generation stage: {expected}")
+        assert stage["reason_codes"] == ["ledger_untrusted"]
+        # Only the delivered image of a verified pass is flagged as passed.
+        assert [image["passed"] for image in stage["images"]] == [expected == "passed"]
+        listing = (await ui.client.get("/api/runs")).json()["runs"]
+        assert [row["outcome"] for row in listing] == [expected]
+        stored = json.loads((ui.manager.root / "flows" / f"{run_id}.json").read_text("utf-8"))
+        assert "outcome" not in stored  # computed on read, never persisted as a second truth
+
+
+@pytest.mark.asyncio
+async def test_the_live_smoke_1_terminal_row_replays_as_unverified_with_its_seed(
+    tmp_path: Path,
+) -> None:
+    async with served(tmp_path) as ui:
+        ui.backend.row = json.loads(LIVE1_ROW.read_text("utf-8"))
+        run_id = (await ui.start(prompt="Cô gái mặc áo dài đỏ, không đội nón lá")).json()["run_id"]
+        view = await ui.finish(run_id)
+        (stage,) = view["stages"]
+        assert (view["state"], view["outcome"]) == ("completed", "unverified")
+        assert stage["label"] == "unverified" and stage["passed"] is False
+        assert stage["status"] == "completed_unverified" and stage["seed"] == 182
+        assert stage["reason_codes"] == [
+            "ledger_not_trusted_original",
+            "verification_failed_ledger_untrusted",
+            "capped_ledger_untrusted",
+            "ledger_untrusted",
+        ]
+        assert "unverified" in view["summary"] and "completed" not in view["summary"]
+        assert stage["final_sha256"] is None
+        # The service did return a file, but the view never calls it a pass.
+        assert stage["images"] == [
+            {"name": "deliverable.png", "role": "delivered", "passed": False}
+        ]
+
+
+@pytest.mark.asyncio
+async def test_a_generate_then_edit_run_reads_the_edit_stage_when_it_ran(tmp_path: Path) -> None:
+    async with served(tmp_path) as ui:
+        ui.backend.passed, ui.backend.label = True, "passed"
+        ui.backend.edit_result = (False, "not_met")
+        view = await ui.finish((await ui.generate_edit()).json()["run_id"])
+        assert [stage["outcome"] for stage in view["stages"]] == ["passed", "not_met"]
+        assert (view["state"], view["outcome"]) == ("completed", "not_met")
+        assert view["summary"] == "generation stage: passed; edit stage: not_met"
+        ui.backend.edit_result = (True, "passed")
+        again = await ui.finish((await ui.generate_edit()).json()["run_id"])
+        assert again["outcome"] == "passed"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_or_cancelled_run_keeps_its_lifecycle_word_as_the_outcome(
+    tmp_path: Path,
+) -> None:
+    async with served(tmp_path) as ui:
+
+        async def refuse(*_args: Any, **_kwargs: Any) -> StageOutcome:
+            raise RunRefusedError("upload_missing", 422)
+
+        ui.backend.generate = refuse  # type: ignore[method-assign]
+        failed = await ui.finish((await ui.start()).json()["run_id"])
+        assert (failed["state"], failed["outcome"]) == ("failed", "failed")
+        assert failed["summary"] == "run failed (upload_missing)"
+    async with served(tmp_path / "second") as ui:
+        ui.backend.gate = asyncio.Event()
+        run_id = (await ui.start()).json()["run_id"]
+        await asyncio.sleep(0.05)
+        reply = await ui.post(f"/api/runs/{run_id}/cancel", {})
+        assert reply.json()["outcome"] in {"cancelled", "running"}
+        view = await ui.finish(run_id)
+        assert (view["state"], view["outcome"]) == ("cancelled", "cancelled")
+        assert view["stages"][0]["outcome"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_an_older_stored_record_without_a_label_never_reads_as_a_pass(
+    tmp_path: Path,
+) -> None:
+    async with served(tmp_path) as ui:
+        flows = ui.manager.root / "flows"
+        base = {
+            "schema": "r3-test-ui-flow/1",
+            "flow": "generation",
+            "profile_id": "local-8gb",
+            "state": "completed",
+            "error_code": None,
+        }
+        cases = {
+            "ui-20260101t000000-aaaaaa": ({"kind": "generation", "state": "finished"}, "unknown"),
+            "ui-20260101t000000-bbbbbb": (
+                {"kind": "generation", "state": "finished", "passed": False},
+                "not_passed",
+            ),
+            "ui-20260101t000000-cccccc": (
+                {"kind": "generation", "state": "finished", "passed": True},
+                "passed",
+            ),
+        }
+        for run_id, (stage, _expected) in cases.items():
+            document = base | {"run_id": run_id, "stages": [stage]}
+            (flows / f"{run_id}.json").write_text(json.dumps(document), encoding="utf-8")
+        for run_id, (_stage, expected) in cases.items():
+            assert ui.manager.view(run_id)["outcome"] == expected
+        empty = base | {"run_id": "ui-20260101t000000-dddddd", "stages": []}
+        (flows / "ui-20260101t000000-dddddd.json").write_text(json.dumps(empty), encoding="utf-8")
+        assert ui.manager.view("ui-20260101t000000-dddddd")["outcome"] == "unknown"
+
+
+def test_the_page_prints_the_result_fields_and_never_the_lifecycle_word_alone() -> None:
+    page = (ROOT / "src/image_correction/test_ui/page.html").read_text(encoding="utf-8")
+    # The list, the detail headline and every stage legend carry the server's outcome.
+    assert "[run.flow, run.profile_id, run.outcome, run.state]" in page
+    assert 'kv("result", run.outcome)' in page and 'kv("summary", run.summary)' in page
+    assert 'stage.kind + ": " + stage.outcome' in page
+    assert 'kv("seed used", stage.seed)' in page and 'kv("label", stage.label)' in page
+    assert 'kv("state", run.state)' not in page
+    # A non-pass image is never captioned as the delivered result; the flag comes from the API.
+    assert "returned by the service, NOT a pass" in page and "image.passed" in page
+    assert 'image.role === "delivered" ? "DELIVERED' not in page
+    assert '"completed"' not in page
+
+
+@pytest.mark.asyncio
 async def test_generate_then_edit_skips_the_edit_when_the_generation_did_not_pass(
     tmp_path: Path,
 ) -> None:
@@ -482,7 +685,16 @@ async def test_generate_then_edit_skips_the_edit_when_the_generation_did_not_pas
         ui.backend.passed = False
         view = await ui.finish((await ui.generate_edit()).json()["run_id"])
         assert view["state"] == "completed"
-        assert view["stages"][1] == {"kind": "edit", "state": "skipped", "reason": "no_pass"}
+        assert view["stages"][1] == {
+            "kind": "edit",
+            "state": "skipped",
+            "reason": "no_pass",
+            "outcome": "not_run",
+            "note": "not run (generation not passed)",
+        }
+        # The flow reads what the generation stage says (it did not pass), never "completed".
+        assert (view["state"], view["outcome"]) == ("completed", "not_passed")
+        assert "edit not run (generation not passed)" in view["summary"]
         assert [call[0] for call in ui.backend.calls] == ["generate"]
 
 
@@ -951,7 +1163,10 @@ async def test_a_run_left_running_by_a_crashed_page_is_marked_interrupted_on_res
     manager.recover_interrupted_runs()
     view = manager.view("ui-20260101t000000-aaaaaa")
     assert (view["state"], view["error_code"]) == ("interrupted", "ui_interrupted")
-    assert view["stages"] == [{"kind": "generation", "state": "interrupted"}]
+    assert view["stages"] == [
+        {"kind": "generation", "state": "interrupted", "outcome": "interrupted"}
+    ]
+    assert view["outcome"] == "interrupted"
     assert manager.view("ui-20260101t000000-bbbbbb")["state"] == "completed"
     assert manager.active == 0
 
@@ -972,7 +1187,7 @@ async def test_recovery_skips_its_own_runs_and_tolerates_a_record_without_a_stag
             "error_code": None,
         }
         null_stages = dict(base, run_id="ui-20260101t000000-dddddd", stages=None)
-        own = dict(base, run_id="ui-20260101t000000-eeeeee", stages=[])
+        own: dict[str, Any] = dict(base, run_id="ui-20260101t000000-eeeeee", stages=[])
         for document in (null_stages, own):
             (flows / f"{document['run_id']}.json").write_text(json.dumps(document), "utf-8")
         first.manager._records[str(own["run_id"])] = object()  # type: ignore[assignment]

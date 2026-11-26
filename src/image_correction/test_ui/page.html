@@ -121,13 +121,13 @@ async function refreshRuns() {
   const data = await api("/api/runs");
   const table = $("runs");
   table.replaceChildren();
-  const head = el("tr"); ["Run", "Flow", "Profile", "State"].forEach((h) => head.append(el("th", h)));
+  const head = el("tr"); ["Run", "Flow", "Profile", "Result", "Run state"].forEach((h) => head.append(el("th", h)));
   table.append(head);
   for (const run of data.runs) {
     const row = el("tr");
     const link = el("a", run.run_id); link.href = "#"; link.addEventListener("click", (ev) => { ev.preventDefault(); selected = run.run_id; showRun(run.run_id).catch(showError); });
     const cell = el("td"); cell.append(link); row.append(cell);
-    [run.flow, run.profile_id, run.state].forEach((v) => row.append(el("td", v)));
+    [run.flow, run.profile_id, run.outcome, run.state].forEach((v) => row.append(el("td", v)));
     table.append(row);
   }
 }
@@ -137,11 +137,14 @@ function kv(title, value) {
   return p;
 }
 function stageBlock(run, stage) {
-  const box = el("fieldset"); box.append(el("legend", stage.kind + " (" + stage.state + ")"));
+  const box = el("fieldset"); box.append(el("legend", stage.kind + ": " + stage.outcome + " (stage " + stage.state + ")"));
+  if (stage.note) box.append(el("p", stage.note));
   if (stage.reason) box.append(kv("reason", stage.reason));
   if (stage.parent_run_id) box.append(kv("source from run", stage.parent_run_id));
   if (stage.run_id) {
-    box.append(kv("passed", stage.passed), kv("exit code", stage.exit_code));
+    box.append(kv("result", stage.outcome), kv("label", stage.label), kv("reason codes", stage.reason_codes),
+               kv("passed", stage.passed), kv("service status", stage.status), kv("exit code", stage.exit_code),
+               kv("seed used", stage.seed));
     const terminal = stage.terminal;
     if (terminal) box.append(kv("terminal row", terminal));
     const d = stage.details;
@@ -166,9 +169,11 @@ function stageBlock(run, stage) {
       const figure = el("figure");
       const img = el("img"); img.alt = image.role + ": " + image.name;
       img.src = "/api/stages/" + encodeURIComponent(stage.run_id) + "/images/" + index;
-      const caption = el("figcaption", image.role === "delivered" ? "DELIVERED image (the result of this stage): " + image.name
+      const returned = image.role === "delivered" && !image.passed;
+      const caption = el("figcaption", image.passed ? "DELIVERED image (the result of this stage): " + image.name
+        : returned ? "returned by the service, NOT a pass (" + stage.outcome + "): " + image.name
         : image.role === "candidate" ? "candidate (not the delivered image): " + image.name : image.name,
-        image.role === "delivered" ? "" : "note");
+        image.passed ? "" : "note");
       figure.append(img, caption);
       box.append(figure);
     });
@@ -218,7 +223,8 @@ async function showRun(runId) {
   const run = await api("/api/runs/" + encodeURIComponent(runId));
   const box = $("detail"); box.replaceChildren();
   $("runMsg").textContent = "";
-  box.append(kv("run", run.run_id), kv("flow", run.flow), kv("state", run.state), kv("error", run.error_code));
+  box.append(kv("run", run.run_id), kv("flow", run.flow), kv("result", run.outcome), kv("summary", run.summary),
+             kv("run state (lifecycle only, not the result)", run.state), kv("error", run.error_code));
   if (run.state === "running") {
     const cancel = el("button", "Cancel"); cancel.type = "button";
     cancel.addEventListener("click", () => cancelRun(runId));

@@ -34,6 +34,15 @@ from image_correction.test_ui.ids import (
     is_reserved_name,
 )
 from image_correction.test_ui.labels import LabelRefusedError, LabelStore
+from image_correction.test_ui.outcome import (
+    LABEL_UNRECOGNISED,
+    clean_reason_codes,
+    clean_token,
+    flow_outcome,
+    stage_outcome,
+    stored_label,
+    with_outcome,
+)
 from image_correction.test_ui.paid_gate import (
     PaidGate,
     PaidGateRefusedError,
@@ -52,12 +61,77 @@ from image_correction.test_ui.settings import (
 )
 from image_correction.test_ui.views import generation_details
 
+_LABELS = ["passed", "unverified", "not_met", "not_edited", "awaiting_review"]
+_STAGE_LABEL = st.one_of(st.none(), st.sampled_from(_LABELS), st.text(max_size=12), st.integers())
+
+
+@given(
+    state=st.sampled_from(["finished", "running", "failed", "cancelled", "interrupted", "skipped"]),
+    passed=st.one_of(st.none(), st.booleans(), st.integers(), st.text(max_size=4)),
+    label=_STAGE_LABEL,
+)
+def test_a_stage_outcome_reads_passed_only_for_a_verified_pass(
+    state: str, passed: object, label: object
+) -> None:
+    """Invariant: the word ``passed`` needs a finished stage with ``passed is True`` and a label
+    that is absent or ``passed``; every other record reads some other token."""
+
+    stage = {"kind": "generation", "state": state, "passed": passed, "label": label}
+    outcome = stage_outcome(stage)
+    verified = state == "finished" and passed is True and label in {None, "passed"}
+    assert (outcome == "passed") == verified
+    if state == "finished" and label in set(_LABELS) - {"passed"} and passed is False:
+        assert outcome == label
+    assert flow_outcome("failed", [stage]) == "failed"
+    assert flow_outcome("completed", [stage]) == outcome or outcome == "not_run"
+
+
+@given(value=st.one_of(st.none(), st.integers(), st.text(max_size=80), st.lists(st.text())))
+def test_a_stored_label_is_none_only_when_the_service_gave_none(value: object) -> None:
+    """Invariant: a present label never becomes None, so the flag alone cannot pass it."""
+
+    stored = stored_label(value)
+    assert (stored is None) == (value is None)
+    assert stored in {None, value, LABEL_UNRECOGNISED} if isinstance(value, str | None) else True
+    stage = {"kind": "edit", "state": "finished", "passed": True, "label": stored}
+    assert (stage_outcome(stage) == "passed") == (value is None or value == "passed")
+
+
+@pytest.mark.parametrize("label", [5, ["passed"], {"a": 1}, True, 1.5])
+def test_a_stored_non_string_label_reads_unknown_not_a_crash(label: object) -> None:
+    stage = {"kind": "edit", "state": "finished", "passed": True, "label": label}
+    assert stage_outcome(stage) == "unknown"
+
+
+@given(
+    value=st.one_of(
+        st.none(),
+        st.integers(),
+        st.text(max_size=80),
+        st.lists(st.one_of(st.text(max_size=70), st.integers(), st.none()), max_size=40),
+    )
+)
+def test_cleaning_keeps_only_bounded_lowercase_tokens(value: object) -> None:
+    token = clean_token(value)
+    assert token is None or (isinstance(value, str) and value == token and len(token) <= 64)
+    codes = clean_reason_codes(value)
+    assert len(codes) <= 16 and all(clean_token(code) == code for code in codes)
+
+
+def test_with_outcome_tolerates_a_record_with_odd_stage_entries() -> None:
+    document = {"state": "completed", "error_code": None, "stages": ["x", 3, None]}
+    assert with_outcome(document)["outcome"] == "unknown"
+    assert with_outcome({"state": "completed", "stages": None})["stages"] == []
+    assert with_outcome({"state": "weird", "stages": []})["outcome"] == "unknown"
+
+
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE = "configs/evaluation/r3-test-ui.example.yaml"
 
 
 def raw_settings() -> dict[str, Any]:
-    return yaml.safe_load((ROOT / EXAMPLE).read_text("utf-8"))
+    loaded: dict[str, Any] = yaml.safe_load((ROOT / EXAMPLE).read_text("utf-8"))
+    return loaded
 
 
 def ui_settings(**updates: Any) -> UiSettings:
@@ -65,7 +139,8 @@ def ui_settings(**updates: Any) -> UiSettings:
 
 
 def profile_with(index: int = 0, **updates: Any) -> dict[str, Any]:
-    return raw_settings()["profiles"][index] | updates
+    profile: dict[str, Any] = raw_settings()["profiles"][index]
+    return profile | updates
 
 
 # --- settings ----------------------------------------------------------------------------
@@ -207,7 +282,7 @@ def test_the_plan_grammar_validator_refuses_a_field_without_a_grammar(
     info = SimpleNamespace(field_name=field_name)
     for value in (None, "1:1"):
         with pytest.raises(ValueError, match="no plan grammar"):
-            ProfileSettings.require_plan_grammar(value, info)  # type: ignore[arg-type]
+            ProfileSettings.require_plan_grammar(value, info)
 
 
 def test_the_loader_refuses_unreadable_oversized_and_non_mapping_files(tmp_path: Path) -> None:
@@ -533,7 +608,8 @@ def job_document(**record: Any) -> dict[str, Any]:
 
 
 def test_nothing_is_projected_without_a_job_record() -> None:
-    for job in (None, [], {}, {"record": None}, {"record": "x"}):
+    jobs: tuple[Any, ...] = (None, [], {}, {"record": None}, {"record": "x"})
+    for job in jobs:
         assert generation_details(job, None, None) is None
 
 

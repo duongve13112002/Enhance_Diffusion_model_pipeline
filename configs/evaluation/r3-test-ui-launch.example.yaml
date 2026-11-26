@@ -1,0 +1,94 @@
+# Launch profile of the R3 test UI stack (R-267) for scripts/r3_e2e/test_ui_launch.py (contract
+# r3-test-ui-launch/1). Every field is required; the script has no defaults of its own.
+#
+#   python scripts/r3_e2e/test_ui_launch.py --config configs/evaluation/r3-test-ui-launch.example.yaml up
+#   python scripts/r3_e2e/test_ui_launch.py --config <same> sample --log-dir <log_dir of up> --duration-seconds 120
+#   python scripts/r3_e2e/test_ui_launch.py --config <same> down --log-dir <log_dir of up>
+#
+# services: started in this order, stopped in reverse. command is the argument list after the
+# interpreter (the launcher adds -B); a token "@path:<file>" is a project path that must resolve
+# inside the project root and exist (an ignored *.local.yaml profile that is missing refuses `up`
+# before anything starts). port is bound by the service: free before `up`, free after `down`.
+# health_url must be an http(s) loopback URL answering 200 within health_timeout_seconds.
+# This stack is the local 8 GB entry (local-8gb): the FLUX editor shared by both legs, the
+# generation leg (8070), the edit leg (8071) and the page (8765). The managed VLM (8080) and SAM
+# (8090) are started on demand by the services; they are watched through sample.ports.
+#
+# stop: `down` stops a recorded service only while its PID still has the process creation time
+# recorded at spawn (a reused PID is never signalled) and marks it stopped, so a second `down`
+# stops nothing. stop_grace_seconds: POSIX wait for a stopped group to exit before SIGKILL, and the
+# port wait of `down`. stop_command_timeout_seconds: bound of one `taskkill` and of the wait for the
+# process to disappear (Windows). stop_poll_seconds: interval of those waits.
+#
+# gates: `up` refuses when another process holds more GPU memory than max_gpu_used_mib or
+# fewer than min_free_ram_mb MiB of RAM are free. sample.gpu_command prints one used-memory
+# number (MiB) per GPU line; null means no GPU tool (the GPU gate and GPU samples are skipped).
+schema_version: r3-test-ui-launch/1
+log_root: runs/test-ui-launch
+stop_grace_seconds: 30.0
+stop_command_timeout_seconds: 30.0
+stop_poll_seconds: 0.2
+gates:
+  max_gpu_used_mib: 1024
+  min_free_ram_mb: 8000
+sample:
+  interval_seconds: 1.0
+  ports: [8080, 8090]
+  gpu_command: [nvidia-smi, "--query-gpu=memory.used", "--format=csv,noheader,nounits"]
+  gpu_timeout_seconds: 10.0
+  probe_timeout_seconds: 2.0
+services:
+- name: flux-editor
+  command:
+  - -m
+  - image_correction
+  - editor-serve
+  - --project-root
+  - .
+  - --config
+  - "@path:configs/evaluation/r3-gen-8gb-correction.local.yaml"
+  - --service-id
+  - flux2-klein-editor
+  port: 8101
+  health_url: http://127.0.0.1:8101/health
+  health_timeout_seconds: 420.0
+  health_poll_seconds: 2.0
+- name: correction-gen
+  command:
+  - -m
+  - image_correction
+  - correction-serve
+  - --project-root
+  - .
+  - --config
+  - "@path:configs/evaluation/r3-gen-8gb-correction.local.yaml"
+  port: 8070
+  health_url: http://127.0.0.1:8070/health/live
+  health_timeout_seconds: 420.0
+  health_poll_seconds: 2.0
+- name: correction-edit
+  command:
+  - -m
+  - image_correction
+  - correction-serve
+  - --project-root
+  - .
+  - --config
+  - "@path:configs/evaluation/r3-edit-8gb-correction.local.yaml"
+  port: 8071
+  health_url: http://127.0.0.1:8071/health/live
+  health_timeout_seconds: 420.0
+  health_poll_seconds: 2.0
+- name: test-ui
+  command:
+  - "@path:scripts/r3_e2e/test_ui_serve.py"
+  - --project-root
+  - .
+  - --config
+  - "@path:configs/evaluation/r3-test-ui.example.yaml"
+  - serve
+  - --confirm-live
+  port: 8765
+  health_url: http://127.0.0.1:8765/
+  health_timeout_seconds: 60.0
+  health_poll_seconds: 1.0

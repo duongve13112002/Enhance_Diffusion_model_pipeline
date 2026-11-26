@@ -34,6 +34,13 @@ from image_correction.test_ui.ids import (
     check_run_id,
     contained_child,
 )
+from image_correction.test_ui.outcome import (
+    clean_reason_codes,
+    clean_token,
+    stage_outcome,
+    stored_label,
+    with_outcome,
+)
 from image_correction.test_ui.paid_gate import PaidGate, PaidGateRefusedError
 from image_correction.test_ui.prompt_texts import PromptTextStore
 from image_correction.test_ui.settings import FLOWS, ProfileSettings, UiSettings
@@ -77,6 +84,14 @@ class StageOutcome:
     passed: bool
     final_path: str | None
     final_sha256: str | None
+    # What the service's terminal row says about the result (None when the row does not say):
+    # the deliverable label, its reason codes, the job status token and the seed of the delivered
+    # candidate. They reach the run record so the view never has to read a lifecycle word as a
+    # result (R-267).
+    label: str | None = None
+    reason_codes: tuple[str, ...] = ()
+    status: str | None = None
+    seed: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -379,7 +394,7 @@ class RunManager:
             self._gate.release(profile.profile_id, run_id)
             raise
         self._tasks[run_id] = task
-        return record.document()
+        return with_outcome(record.document())
 
     def _check_ready(self, profile: ProfileSettings) -> None:
         """Refuse an entry whose runtime profiles do not load, and a paid surface nobody declared.
@@ -475,6 +490,10 @@ class RunManager:
             exit_code=outcome.exit_code,
             passed=outcome.passed,
             final_sha256=outcome.final_sha256,
+            label=stored_label(outcome.label),
+            reason_codes=clean_reason_codes(list(outcome.reason_codes)),
+            status=clean_token(outcome.status),
+            seed=outcome.seed if type(outcome.seed) is int else None,
         )
         self._save(record)
         return outcome
@@ -546,7 +565,7 @@ class RunManager:
         if not task.done():
             task.cancel()
             await asyncio.wait({task}, timeout=self._settings.shutdown_grace_seconds)
-        return record.document()
+        return with_outcome(record.document())
 
     async def shutdown(self) -> None:
         """Cancel and await every run, then cancel remote jobs and close the clients."""
@@ -582,7 +601,7 @@ class RunManager:
             live = self._records.get(run_id)
             document = live.document() if live is not None else _read_json(flows / name)
             if isinstance(document, dict) and document.get("schema") == FLOW_SCHEMA:
-                rows.append(document)
+                rows.append(with_outcome(document))
             if len(rows) >= _MAX_LISTED_RUNS:
                 break
         return rows
@@ -607,11 +626,17 @@ class RunManager:
             stage_view = dict(stage)
             stage_run = stage.get("run_id")
             if isinstance(stage_run, str):
-                stage_view.update(self._case_view(stage_run, str(stage.get("kind"))))
+                # An image counts as a pass only when the stage's own outcome is ``passed``
+                # (a contradictory label and flag read ``unknown`` and flag no image).
+                stage_view.update(
+                    self._case_view(
+                        stage_run, str(stage.get("kind")), stage_outcome(stage) == "passed"
+                    )
+                )
             stages.append(stage_view)
-        return {**document, "stages": stages}
+        return with_outcome({**document, "stages": stages})
 
-    def _case_view(self, stage_run_id: str, kind: str) -> dict[str, Any]:
+    def _case_view(self, stage_run_id: str, kind: str, passed: bool) -> dict[str, Any]:
         try:
             case_dir = contained_child(self.runs_dir, check_run_id(stage_run_id), CASE_ID)
         except IdRefusedError:
@@ -626,16 +651,22 @@ class RunManager:
                 _read_json(case_dir / "job.json"), _read_json(case_dir / "timing.json"), terminal
             )
         delivered = None if terminal is None else terminal.get("deliverable_file")
+        images = self.images(stage_run_id)
         return {
             "terminal": terminal,
             "details": details if isinstance(details, dict) else None,
             # Decision 567: the rewritten prompt text the UI copied while the service held it.
             "prompt_text": PromptTextStore(self._root).read(stage_run_id, CASE_ID),
-            "images": [
-                {"name": item.name, "role": self._image_role(case_dir, item, delivered)}
-                for item in self.images(stage_run_id)
-            ],
+            "images": [self._image_entry(case_dir, item, delivered, passed) for item in images],
         }
+
+    def _image_entry(
+        self, case_dir: Path, image: Path, delivered: object, passed: bool
+    ) -> dict[str, Any]:
+        role = self._image_role(case_dir, image, delivered)
+        # ``passed`` is true only for the delivered image of a stage that verified as a pass; the
+        # delivered image of any other stage is what the service returned, not a pass.
+        return {"name": image.name, "role": role, "passed": role == "delivered" and passed}
 
     @staticmethod
     def _image_role(case_dir: Path, image: Path, delivered: object) -> str:

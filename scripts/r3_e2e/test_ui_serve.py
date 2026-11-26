@@ -59,6 +59,24 @@ def load_driver() -> ModuleType:
     return module
 
 
+def _delivered_seed(row: Mapping[str, Any]) -> int | None:
+    """The seed of the delivered candidate as the generation record states it, else None (an
+    edit row has none). It is shown so a user can reproduce the image; nothing is inferred."""
+
+    generation, deliverable = row.get("generation"), row.get("deliverable")
+    if not isinstance(generation, Mapping) or not isinstance(deliverable, Mapping):
+        return None
+    candidates = generation.get("candidates")
+    index = deliverable.get("candidate_index")
+    if not isinstance(candidates, list) or type(index) is not int:
+        return None
+    for candidate in candidates:
+        if isinstance(candidate, Mapping) and candidate.get("index") == index:
+            seed = candidate.get("seed")
+            return seed if type(seed) is int else None
+    return None
+
+
 def plan_sha256(document: Mapping[str, Any]) -> str:
     text = json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(text.encode("ascii")).hexdigest()
@@ -317,7 +335,18 @@ class DriverBackend:
         final = (
             (case_dir / deliverable).relative_to(self._paths.root).as_posix() if passed else None
         )
-        return StageOutcome(run_id, exit_code, passed, final, digest if passed else None)
+        reasons = row.get("deliverable_reason_codes")
+        return StageOutcome(
+            run_id,
+            exit_code,
+            passed,
+            final,
+            digest if passed else None,
+            label=row.get("deliverable_label"),
+            reason_codes=tuple(reasons) if isinstance(reasons, list) else (),
+            status=row.get("status"),
+            seed=_delivered_seed(row),
+        )
 
     async def generate(self, profile: Any, *, run_id: str, case_id: str, prompt: str) -> Any:
         driver = self._driver

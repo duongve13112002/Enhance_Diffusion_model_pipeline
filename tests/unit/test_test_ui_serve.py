@@ -130,7 +130,8 @@ def test_the_tracked_services_match_exactly_one_driver_protocol() -> None:
 
 class _Inner:
     def __init__(self, states: dict[str, str]) -> None:
-        self.states, self.cancelled = states, []
+        self.states = states
+        self.cancelled: list[Any] = []
 
     async def get(self, _actor: str, job_id: str) -> Any:
         if self.states[job_id] == "boom":
@@ -219,6 +220,36 @@ def test_only_a_completed_pipeline_pass_with_a_bound_deliverable_names_a_final_i
     assert not missing.passed
 
 
+def test_the_outcome_carries_the_label_reason_codes_status_and_delivered_seed(
+    tmp_path: Path,
+) -> None:
+    backend = _backend(tmp_path)
+    golden = json.loads(
+        (ROOT / "tests/fixtures/test_ui/live-smoke-1-terminal.json").read_text("utf-8")
+    )
+    _row(tmp_path, "ui-live1", golden)
+    outcome = backend._outcome("ui-live1", "case-1", 1)
+    assert not outcome.passed and outcome.final_path is None and outcome.final_sha256 is None
+    assert outcome.label == "unverified" and outcome.status == "completed_unverified"
+    assert outcome.reason_codes[0] == "ledger_not_trusted_original" and outcome.seed == 182
+    # The seed is the one of the delivered candidate; any other shape gives None, never a guess.
+    for index, row in enumerate(
+        [
+            golden | {"deliverable": {"candidate_index": 1}},
+            golden | {"deliverable": None},
+            golden | {"generation": {"candidates": [{"index": 0, "seed": True}]}},
+            golden | {"generation": {"candidates": "x"}},
+            {k: v for k, v in golden.items() if k != "generation"},
+        ]
+    ):
+        _row(tmp_path, f"ui-seed{index}", row)
+        assert backend._outcome(f"ui-seed{index}", "case-1", 1).seed is None
+    # An edit row without a label or codes reports none (the view then says not_passed/unknown).
+    _row(tmp_path, "ui-edit", {"status": "completed"})
+    bare = backend._outcome("ui-edit", "case-1", 1)
+    assert (bare.label, bare.reason_codes, bare.seed) == (None, (), None)
+
+
 def test_edit_details_are_written_once_beside_the_case_row(tmp_path: Path) -> None:
     backend = _backend(tmp_path)
     _row(tmp_path, "ui-d", {"status": "completed"})
@@ -245,7 +276,8 @@ class _Held:
 class _WithDetails(_Inner):
     def __init__(self, states: dict[str, str], replies: list[Any]) -> None:
         super().__init__(states)
-        self.replies, self.asked = replies, []
+        self.replies = replies
+        self.asked: list[Any] = []
 
     async def details(self, actor_id: str, job_id: str) -> Any:  # type: ignore[override]
         self.asked.append((actor_id, job_id))
@@ -540,9 +572,14 @@ def test_interrupted_run_recovery_runs_only_after_the_server_holds_its_port() ->
             asyncio.run(failing.serve())
     assert recovered == []
 
-    serving = serve.recovering_server(
-        _loopback_config(0), lambda: (recovered.append("ok"), setattr(serving, "should_exit", True))
-    )
+    holder: list[Any] = []
+
+    def recover_then_stop() -> None:
+        recovered.append("ok")
+        holder[0].should_exit = True
+
+    serving = serve.recovering_server(_loopback_config(0), recover_then_stop)
+    holder.append(serving)
     asyncio.run(serving.serve())
     assert recovered == ["ok"]
 
