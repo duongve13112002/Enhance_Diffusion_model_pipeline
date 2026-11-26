@@ -439,10 +439,17 @@ def validate_runtime(value: object) -> dict[str, Any]:
         if name in FILE_TOOLS and raw == RECORD_ONLY:
             continue  # a probe record run only (`record_schemas`); `resolve_worker` refuses it for any other turn
         schema = shape(
-            raw, {"path_key", "command_key", "required", "optional", "types"}, "tool schema"
+            raw,
+            {"path_key", "command_key", "required", "optional", "types", "stream_omitted_keys"},
+            "tool schema",
         )
         required = strings(schema["required"], "required arguments")
         optional = strings(schema["optional"], "optional arguments")
+        # Measured per build: arguments the hook receives but agy's stream leaves out. Only an optional argument may
+        # be dropped (a dropped required one would hide the key the guard binds); `strings` refuses duplicates.
+        omitted = strings(schema["stream_omitted_keys"], "stream_omitted_keys")
+        if not set(omitted) <= set(optional):
+            raise ValueError("stream_omitted_keys must be optional arguments of the tool")
         if (
             set(required) & set(optional)
             or not isinstance(schema["types"], dict)
@@ -519,6 +526,7 @@ def placeholder_schema(tool: str) -> dict[str, Any]:
         "required": [key],
         "optional": [],
         "types": {key: "path"},
+        "stream_omitted_keys": [],
     }
 
 

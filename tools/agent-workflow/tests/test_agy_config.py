@@ -165,6 +165,7 @@ def test_tool_schema_override_controls_admitted_argument_shape(agy_world):
         "required": ["OwnedPath"],
         "optional": [],
         "types": {"OwnedPath": "path"},
+        "stream_omitted_keys": [],
     }
     ax, _ = resolved(w, lambda cfg: cfg["runtime"]["tool_schemas"].__setitem__("read_file", schema))
     assert (

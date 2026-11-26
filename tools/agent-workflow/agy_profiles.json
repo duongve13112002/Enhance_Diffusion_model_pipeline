@@ -19,10 +19,10 @@
       {"path_class": ".gemini", "operation": "shell_name_listing", "decision": "732", "builds": ["a3c1da45993afff85849d15c0c0bdfef1eed8d048489f9c03f046ec3f8d3221d"]}
     ],
     "tool_schemas": {
-      "run_command": {"path_key": null, "command_key": "CommandLine", "required": ["CommandLine"], "optional": [], "types": {"CommandLine": "text"}},
-      "read_file": {"path_key": "<measured read path key>", "command_key": null, "required": ["<measured read path key>"], "optional": [], "types": {"<measured read path key>": "path"}},
-      "write_file": {"path_key": "<measured write path key>", "command_key": null, "required": ["<measured write path key>"], "optional": [], "types": {"<measured write path key>": "path"}},
-      "edit_file": {"path_key": "<measured edit path key>", "command_key": null, "required": ["<measured edit path key>"], "optional": [], "types": {"<measured edit path key>": "path"}}
+      "run_command": {"path_key": null, "command_key": "CommandLine", "required": ["CommandLine"], "optional": ["WaitMsBeforeAsync", "toolSummary"], "types": {"CommandLine": "text", "WaitMsBeforeAsync": "positive_int", "toolSummary": "text"}, "stream_omitted_keys": ["WaitMsBeforeAsync", "toolSummary"]},
+      "read_file": {"path_key": "<measured read path key>", "command_key": null, "required": ["<measured read path key>"], "optional": [], "types": {"<measured read path key>": "path"}, "stream_omitted_keys": []},
+      "write_file": {"path_key": "<measured write path key>", "command_key": null, "required": ["<measured write path key>"], "optional": [], "types": {"<measured write path key>": "path"}, "stream_omitted_keys": []},
+      "edit_file": {"path_key": "<measured edit path key>", "command_key": null, "required": ["<measured edit path key>"], "optional": [], "types": {"<measured edit path key>": "path"}, "stream_omitted_keys": []}
     },
     "qualification_file": ".tmp/pm-state/agy-qualification.json",
     "acl": {

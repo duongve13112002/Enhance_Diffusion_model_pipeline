@@ -88,6 +88,7 @@ def agy_world(tmp_path, monkeypatch):
             "required": ["CommandLine"],
             "optional": [],
             "types": {"CommandLine": "text"},
+            "stream_omitted_keys": [],
         },
         "read_file": {
             "path_key": "AbsolutePath",
@@ -95,6 +96,7 @@ def agy_world(tmp_path, monkeypatch):
             "required": ["AbsolutePath"],
             "optional": [],
             "types": {"AbsolutePath": "path"},
+            "stream_omitted_keys": [],
         },
         "write_file": {
             "path_key": "TargetFile",
@@ -102,6 +104,7 @@ def agy_world(tmp_path, monkeypatch):
             "required": ["TargetFile", "CodeContent"],
             "optional": [],
             "types": {"TargetFile": "path", "CodeContent": "text"},
+            "stream_omitted_keys": [],
         },
         "edit_file": {
             "path_key": "TargetFile",
@@ -109,6 +112,7 @@ def agy_world(tmp_path, monkeypatch):
             "required": ["TargetFile", "TargetContent", "ReplacementContent"],
             "optional": [],
             "types": {"TargetFile": "path", "TargetContent": "text", "ReplacementContent": "text"},
+            "stream_omitted_keys": [],
         },
     }
     for role in cfg["roles"].values():
