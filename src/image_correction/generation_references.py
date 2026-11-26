@@ -498,6 +498,24 @@ class GenerationReferenceVerificationRecord(_Model):
                     raise ValueError("a verified refill needs its own verdict row")
 
 
+# Protocol-bound codes whose failure may carry byte integers (the typed size refusal of the
+# knowledge service and the client's defence against a peer that ignored the budget).
+SIZE_FAILURE_CODES: Final = ("bundle_exceeds_client_bound", "response_too_large")
+
+
+class RetrievalFailureDetail(_Model):
+    """The strict byte integers of a size failure: the client bound and, when exact, the size.
+
+    ``measured_bytes`` is the knowledge service's exact measurement of the refused response;
+    it is absent when only the client's own bound is known (a peer that ignored the budget).
+    """
+
+    bound_bytes: StrictInt = Field(ge=1)
+    measured_bytes: StrictInt | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
+
+
 class GenerationReferenceBundleBody(_Model):
     """Every bound field of a generation bundle; the digest covers exactly this content.
 
@@ -542,6 +560,11 @@ class GenerationReferenceBundleBody(_Model):
     # govern. Empty (and outside the digest) unless route A picked a concept that left a sent
     # reference, so a bundle without route A keeps its bytes and digest.
     route_a: tuple[RouteAConceptRow, ...] = Field(default=(), exclude_if=lambda value: not value)
+    # Decision 740: the byte integers of a size failure. Absent (and outside the digest) when
+    # None, so every record without it keeps its bytes and digest.
+    retrieval_failure_detail: RetrievalFailureDetail | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def validate_body(self) -> Self:
@@ -628,8 +651,23 @@ class GenerationReferenceBundleBody(_Model):
             self.status != "text_only" or "retrieval_unavailable" not in self.cap_reasons
         ):
             raise ValueError("an unavailable retrieval must be text-only and capped")
+        self._validate_failure_detail()
         self._validate_merged()
         self._validate_verification()
+
+    def _validate_failure_detail(self) -> None:
+        """A failure detail belongs to a size failure and agrees with its code."""
+
+        detail = self.retrieval_failure_detail
+        if detail is None:
+            return
+        if self.retrieval_failure not in SIZE_FAILURE_CODES:
+            raise ValueError("a failure detail needs a size failure")
+        if self.retrieval_failure == "bundle_exceeds_client_bound":
+            if detail.measured_bytes is None or detail.measured_bytes <= detail.bound_bytes:
+                raise ValueError("a client-bound refusal needs a measured size above its bound")
+        elif detail.measured_bytes is not None:
+            raise ValueError("an unmeasured size failure carries no measured size")
 
     def _validate_merged(self) -> None:
         """Every sent reference needs exactly one kept concept; every drop needs its verdict.
@@ -1477,6 +1515,7 @@ __all__ = [
     "REFILL_NONE_AVAILABLE",
     "REFILL_VERIFICATION_UNAVAILABLE",
     "ROSTER_STYLES",
+    "SIZE_FAILURE_CODES",
     "VERIFICATION_DROP_OUTCOMES",
     "AllocationOutcome",
     "EnhancedKeywordsSource",
@@ -1499,6 +1538,7 @@ __all__ = [
     "KeywordStatus",
     "RefillStatus",
     "Resolution",
+    "RetrievalFailureDetail",
     "RosterStyle",
     "VariantRequest",
     "allocate_generation_references",

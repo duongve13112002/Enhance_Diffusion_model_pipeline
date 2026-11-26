@@ -76,10 +76,10 @@
   },
   {
     "file": "auto_reference_client.py",
-    "function": "_error_code",
+    "function": "_error_result",
     "parser": "loads_bounded",
     "ordinal": 1,
-    "call": "loads_bounded(_read_bounded(response, _MAX_ERROR_BYTES, deadline, monotonic, cancelled), max_depth=MAX_REQUEST_JSON_DEPTH)",
+    "call": "loads_bounded(_read_bounded(response, _MAX_ERROR_BYTES, deadline, monotonic, cancelled), max_depth=MAX_REQUEST_JSON_DEPTH, object_pairs_hook=unique)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "A3 union: request/knowledge wire 32; stored evidence 64; hooks and refusal mapping retained."
@@ -1962,10 +1962,30 @@
   },
   {
     "file": "knowledge_production.py",
+    "function": "_load_auto_bundle",
+    "parser": "validate_json_bounded",
+    "ordinal": 1,
+    "call": "validate_json_bounded(AutoReferenceBundle, encoded, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_production.py",
     "function": "_snapshot_selection",
     "parser": "loads_bounded",
     "ordinal": 1,
     "call": "loads_bounded(document.evidence_document, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."
+  },
+  {
+    "file": "knowledge_production.py",
+    "function": "_stored_contract_version",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(encoded, max_depth=MAX_STORED_JSON_DEPTH)",
     "bounded": true,
     "class": "BOUNDED",
     "reason": "Same-object bounded entry point; explicit per-family ceiling; caller retains byte/hash/error boundary."

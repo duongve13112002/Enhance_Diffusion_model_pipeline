@@ -14661,6 +14661,12 @@ class RuntimeSettings(FrozenConfigModel):
             or retrieval.per_keyword_max_references > auto.per_keyword_max_references
         ):
             raise ValueError("generation retrieval limits exceed the knowledge auto-bundle limits")
+        # Same-profile link of the blob bound and media types, mirroring the correction check
+        # (decision 740): the client bound and media set stay within what the service serves.
+        if client.max_blob_bytes > auto.blobs.max_blob_bytes:
+            raise ValueError("generation blob bound exceeds the knowledge blob bound")
+        if set(client.allowed_media_types).difference(auto.blobs.allowed_media_types):
+            raise ValueError("generation media types exceed what the knowledge service serves")
         return self
 
     @model_validator(mode="after")

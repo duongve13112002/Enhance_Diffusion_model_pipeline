@@ -65,6 +65,7 @@ from image_correction.json_depth import (
 )
 from image_correction.knowledge_auto_bundles import (
     AUTO_BUNDLE_CONTRACT_VERSION,
+    BUNDLE_EXCEEDS_CLIENT_BOUND,
     SERVICE_PRINCIPAL_ID,
     AutoBundleError,
     AutoBundleRequest,
@@ -84,6 +85,8 @@ _RETRYABLE_STATUSES = frozenset({429, 502, 503, 504})
 _ERROR_CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 # Protocol-bound: the failure code of a bundle whose ``contract_version`` is not this build's.
 BUNDLE_CONTRACT_VERSION_UNSUPPORTED = "bundle_contract_version_unsupported"
+# Protocol-bound: the failure code of a size refusal whose echoed bound is not the budget sent.
+BUNDLE_BOUND_MISMATCH = "bundle_bound_mismatch"
 # Protocol-bound: the request-contract keyword cap (the server applies its own bound).
 _CONTRACT_MAX_KEYWORDS = 256
 # Safety-bound: an error body is read only to this size; its code is all that is kept.
@@ -100,12 +103,25 @@ class AutoReferenceClientError(RuntimeError):
     the service's own specific cause.
     """
 
-    def __init__(self, code: str, *, status: int | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        *,
+        status: int | None = None,
+        measured_bytes: int | None = None,
+        bound_bytes: int | None = None,
+    ) -> None:
         if _ERROR_CODE.fullmatch(code) is None:
             code = "knowledge_error"
         super().__init__(code)
         self.code = code
         self.status = status if type(status) is int and 100 <= status <= 599 else None
+        # Strict integers only: ``measured_bytes`` is the service's exact measurement of the
+        # refused response, ``bound_bytes`` the limit it was compared with. Never free text.
+        self.measured_bytes = (
+            measured_bytes if type(measured_bytes) is int and measured_bytes >= 0 else None
+        )
+        self.bound_bytes = bound_bytes if type(bound_bytes) is int and bound_bytes >= 1 else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +188,10 @@ class AutoReferenceKnowledgeClient:
             "cloud",
         }:
             raise AutoReferenceClientError("request_invalid")
+        # The budget the service measures against is the one this client enforces on the read
+        # below, by construction: a request built for another budget is never sent.
+        if request.max_bundle_bytes != self._settings.max_bundle_bytes:
+            raise AutoReferenceClientError("request_invalid")
         try:
             keywords = normalize_auto_bundle_request(
                 request,
@@ -219,6 +239,7 @@ class AutoReferenceKnowledgeClient:
                 deadline=deadline,
                 cancelled=cancelled,
                 network_stream=network_stream,
+                sent_budget=request.max_bundle_bytes,
             )[0]
             bundle = _parse_bundle(bundle_bytes)
             _verify_binding(
@@ -289,8 +310,13 @@ class AutoReferenceKnowledgeClient:
         deadline: float,
         cancelled: Callable[[], bool],
         network_stream: dict[str, Any],
+        sent_budget: int | None = None,
     ) -> tuple[bytes, Mapping[str, str]]:
-        """One idempotent exchange with bounded retries; returns the 200 body."""
+        """One idempotent exchange with bounded retries; returns the 200 body.
+
+        ``sent_budget`` is the byte budget the request body states (the bundle POST only): a
+        size refusal must echo exactly that bound.
+        """
 
         settings = self._settings
         headers = {
@@ -355,16 +381,23 @@ class AutoReferenceKnowledgeClient:
                         # Keep the service's own specific code (an unavailable embedding names
                         # its cause here) and the status that classifies it; a missing or
                         # malformed body keeps the status code.
-                        last_code = _error_code(
+                        last_code = _error_result(
                             response, status, deadline, self._monotonic, cancelled
-                        )
+                        )[0]
                         last_status = status
                         continue
                     if 300 <= status < 400:
                         raise AutoReferenceClientError("redirect_refused")
-                    code = _error_code(response, status, deadline, self._monotonic, cancelled)
+                    code, measured, bound = _error_result(
+                        response, status, deadline, self._monotonic, cancelled, sent_budget
+                    )
                     # A 410 is its own fixed code (bundle_expired), not a status class.
-                    raise AutoReferenceClientError(code, status=None if status == 410 else status)
+                    raise AutoReferenceClientError(
+                        code,
+                        status=None if status == 410 else status,
+                        measured_bytes=measured,
+                        bound_bytes=bound,
+                    )
             except AutoReferenceClientError:
                 raise
             except (httpx.TimeoutException, httpx.TransportError, httpx.StreamClosed) as error:
@@ -479,7 +512,9 @@ def _read_bounded(
     if declared is not None:
         try:
             if int(declared) > limit:
-                raise AutoReferenceClientError("response_too_large")
+                # A peer that ignored the stated budget: only the client's own bound is
+                # certain here; the declared length is the peer's claim, never a measurement.
+                raise AutoReferenceClientError("response_too_large", bound_bytes=limit)
         except ValueError:
             raise AutoReferenceClientError("response_length_invalid") from None
     body = bytearray()
@@ -489,7 +524,7 @@ def _read_bounded(
         if monotonic() >= deadline:
             raise AutoReferenceClientError("deadline_exceeded")
         if len(body) + len(chunk) > limit:
-            raise AutoReferenceClientError("response_too_large")
+            raise AutoReferenceClientError("response_too_large", bound_bytes=limit)
         body.extend(chunk)
     if cancelled():
         # A stream the cancel watcher closed may end early; never return a partial body.
@@ -499,26 +534,74 @@ def _read_bounded(
     return bytes(body)
 
 
-def _error_code(
+def _error_result(
     response: httpx.Response,
     status: int,
     deadline: float,
     monotonic: Callable[[], float],
     cancelled: Callable[[], bool],
-) -> str:
+    sent_budget: int | None = None,
+) -> tuple[str, int | None, int | None]:
+    """The service's error code and, for the size refusal only, its two strict integers.
+
+    The body is read under its own ``_MAX_ERROR_BYTES`` bound (independent of the bundle
+    budget). Only ``bundle_exceeds_client_bound`` keeps numbers, and only when its details are
+    exactly ``{measured_bytes, bound_bytes}`` as strict integers with measured above bound;
+    anything else keeps the code alone. When ``sent_budget`` is given the echoed bound must
+    equal it, else the answer is ``bundle_bound_mismatch`` (a peer that measured against
+    another bound is not trusted with numbers). No message text is ever retained.
+    """
+
     if status == 410:
-        return "bundle_expired"
+        return "bundle_expired", None, None
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        value: dict[str, Any] = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError("duplicate error key")
+            value[key] = item
+        return value
+
     try:
         payload = loads_bounded(
             _read_bounded(response, _MAX_ERROR_BYTES, deadline, monotonic, cancelled),
             max_depth=MAX_REQUEST_JSON_DEPTH,
+            object_pairs_hook=unique,
         )
-        code = payload["error"]["code"]
-    except (AutoReferenceClientError, ValueError, KeyError, TypeError):
-        return f"knowledge_http_{status}" if 400 <= status < 600 else "knowledge_error"
-    if isinstance(code, str) and _ERROR_CODE.fullmatch(code):
-        return code
-    return f"knowledge_http_{status}"
+        error = payload["error"]
+        code = error["code"]
+    except AutoReferenceClientError as read_error:
+        # A cancel that arrives while the error body is read is a cancel, not an HTTP code.
+        if read_error.code == "cancelled":
+            raise
+        return (
+            (f"knowledge_http_{status}" if 400 <= status < 600 else "knowledge_error"),
+            None,
+            None,
+        )
+    except (ValueError, KeyError, TypeError):
+        return (
+            (f"knowledge_http_{status}" if 400 <= status < 600 else "knowledge_error"),
+            None,
+            None,
+        )
+    if not (isinstance(code, str) and _ERROR_CODE.fullmatch(code)):
+        return f"knowledge_http_{status}", None, None
+    if code != BUNDLE_EXCEEDS_CLIENT_BOUND:
+        return code, None, None
+    details = error.get("details")
+    if (
+        isinstance(details, dict)
+        and set(details) == {"measured_bytes", "bound_bytes"}
+        and type(details["measured_bytes"]) is int
+        and type(details["bound_bytes"]) is int
+        and details["measured_bytes"] > details["bound_bytes"] >= 1
+    ):
+        if sent_budget is not None and details["bound_bytes"] != sent_budget:
+            raise AutoReferenceClientError(BUNDLE_BOUND_MISMATCH)
+        return code, details["measured_bytes"], details["bound_bytes"]
+    return code, None, None
 
 
 def _parse_bundle(data: bytes, *, max_depth: int = MAX_REQUEST_JSON_DEPTH) -> AutoReferenceBundle:
@@ -542,7 +625,7 @@ def _parse_bundle(data: bytes, *, max_depth: int = MAX_REQUEST_JSON_DEPTH) -> Au
         version = payload.get("contract_version") if isinstance(payload, dict) else None
         if isinstance(version, str) and version != AUTO_BUNDLE_CONTRACT_VERSION:
             raise AutoReferenceClientError(BUNDLE_CONTRACT_VERSION_UNSUPPORTED)
-        return AutoReferenceBundle.model_validate(payload)
+        return AutoReferenceBundle.from_wire(payload)
     except (ValueError, ValidationError, RecursionError):
         raise AutoReferenceClientError("bundle_invalid") from None
 
@@ -597,6 +680,7 @@ def knowledge_bearer_authorization(secret: LoadedSecret) -> bytes:
 
 
 __all__ = [
+    "BUNDLE_BOUND_MISMATCH",
     "BUNDLE_CONTRACT_VERSION_UNSUPPORTED",
     "AutoReferenceClientError",
     "AutoReferenceKnowledgeClient",

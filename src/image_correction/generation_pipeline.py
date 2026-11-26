@@ -4667,6 +4667,12 @@ class GenerationPipelineService:
             # E12: what was sent, dropped and why, digest-bound to this bundle.
             "reference_trim": reference_trim_of(bundle),
         }
+        if bundle.retrieval_failure_detail is not None:
+            # Decision 740: the byte integers of a size failure (bound, and the measured size
+            # when the service measured it), digest-bound through the frozen bundle.
+            run.record["retrieval"]["failure_detail"] = bundle.retrieval_failure_detail.model_dump(
+                mode="json"
+            )
         if not_requested := _not_requested_of(bundle):
             # Decision 538: no main entity leaves retrieval without its reason in the record.
             run.record["retrieval"]["excluded"] = not_requested

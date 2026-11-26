@@ -288,8 +288,10 @@ def request_sha256(
     facets: Mapping[str, Sequence[tuple[str, str]]] | None = None,
     principal_id: str = SERVICE_PRINCIPAL_ID,
     destination: str = "local",
+    max_bundle_bytes: int = 1_048_576,
+    per_keyword_max_references: int = 1,
 ) -> str:
-    """The v1 request digest the knowledge service binds (R3-A2 contract, recomputed)."""
+    """The v4 request digest the knowledge service binds (R3-A2 contract, recomputed)."""
 
     stated = facets or {}
     items: list[dict[str, object]] = []
@@ -304,10 +306,12 @@ def request_sha256(
         canonical_json_bytes(
             {
                 "principal_id": principal_id,
-                "request_version": "auto-bundle-request-v1",
+                "request_version": "auto-bundle-request-v4",
                 "job_id": job_id,
                 "ledger_sha256": ledger_sha256,
                 "destination": destination,
+                "max_bundle_bytes": max_bundle_bytes,
+                "per_keyword_max_references": per_keyword_max_references,
                 "keywords": items,
             }
         )
@@ -330,6 +334,7 @@ def build_bundle(
     job_id: str = JOB_ID,
     ledger_sha256: str = LEDGER_SHA,
     per_keyword: int = 2,
+    request_k: int = 1,
     min_cosine: float = 0.5,
     frozen_at: datetime = NOW,
     max_age_seconds: int = 3600,
@@ -406,6 +411,7 @@ def build_bundle(
             facets=stated,
             principal_id=principal_id,
             destination=destination,
+            per_keyword_max_references=request_k,
         ),
         destination=destination,
         snapshot_id="snapshot-test",

@@ -601,6 +601,7 @@ def _edit(
         ],
         job_id="auto-job",
         ledger_sha256=ledger.sha256,
+        request_k=2,  # the stage states k = 2 (decision 740)
     )
     harness.service = Service(harness.built)
     merged: MergedConceptInput | None = None

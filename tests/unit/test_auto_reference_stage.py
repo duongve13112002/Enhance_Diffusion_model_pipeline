@@ -69,6 +69,13 @@ from tests.unit.test_correction_gate import (
 from tests.unit.test_missing_object_placement import LIMITS
 from tests.unit.test_reviewed_ledger_simulation import _settings as planner_settings
 
+
+def _stage_bundle(*args: Any, **kwargs: Any) -> Any:
+    """``build_bundle`` for a stage whose reference settings state k = 2 (decision 740)."""
+
+    return build_bundle(*args, request_k=2, **kwargs)
+
+
 # The correction path earns authority only from a checked planner item (decisions 576, 589), so
 # the fixtures use a ``required`` profile that lists the double's identity and a stated ledger.
 PLANNER = required_planner(planner_settings())
@@ -186,7 +193,7 @@ class Harness:
         hat, cat = (item.id for item in ledger.requirements[:2])
         self.hat, self.cat = hat, cat
         self.ledger = ledger
-        self.built = build_bundle(
+        self.built = _stage_bundle(
             [
                 (hat, "hat", [Ref("hat-1", raw=0.9), Ref("hat-2", raw=0.8)]),
                 (cat, "cat", [Ref("cat-1", raw=0.2)]),
@@ -361,6 +368,57 @@ def test_retrieval_failure_is_text_only_and_capped_fail_01(
     assert harness.judge.calls == []
 
 
+def test_a_size_refusal_records_its_numbers_in_the_correction_evidence(tmp_path: Path) -> None:
+    """Decision 740: the correction record keeps the two integers, not only the code."""
+
+    original, ledger = _ledger()
+    harness = Harness(tmp_path, ledger)
+    body = {
+        "error": {
+            "code": "bundle_exceeds_client_bound",
+            "message": "x",
+            "details": {"measured_bytes": 3_000_000, "bound_bytes": 1_048_576},
+        }
+    }
+    harness.service.override = lambda _request: httpx.Response(422, json=body)
+    evidence = _run(harness, ledger, original, _source(tmp_path)).evidence
+    assert evidence.retrieval_failure == "bundle_exceeds_client_bound"
+    assert evidence.retrieval_failure_detail is not None
+    assert (
+        evidence.retrieval_failure_detail.measured_bytes,
+        evidence.retrieval_failure_detail.bound_bytes,
+    ) == (3_000_000, 1_048_576)
+    assert evidence.cap_reasons == ("auto_reference_retrieval_unavailable",)
+    # Another failure carries no detail and the key stays out of the dump (digest-neutral).
+    other = Harness(tmp_path, ledger)
+    other.service.override = lambda _request: httpx.Response(
+        503, json={"error": {"code": "unavailable", "message": "x"}}
+    )
+    plain = _run(other, ledger, original, _source(tmp_path)).evidence
+    assert plain.retrieval_failure_detail is None
+    assert "retrieval_failure_detail" not in plain.model_dump(mode="json")
+
+
+def test_a_failure_detail_must_agree_with_its_failure_code(tmp_path: Path) -> None:
+    original, ledger = _ledger()
+    harness = Harness(tmp_path, ledger)
+    harness.service.override = lambda _request: httpx.Response(
+        503, json={"error": {"code": "unavailable", "message": "x"}}
+    )
+    evidence = _run(harness, ledger, original, _source(tmp_path)).evidence
+    values = evidence.model_dump(mode="python")
+    for failure, detail in (
+        ("unavailable", {"bound_bytes": 5}),
+        ("bundle_exceeds_client_bound", {"bound_bytes": 5}),
+        ("bundle_exceeds_client_bound", {"bound_bytes": 5, "measured_bytes": 5}),
+        ("response_too_large", {"bound_bytes": 5, "measured_bytes": 9}),
+    ):
+        with pytest.raises(ValueError):
+            type(evidence).model_validate(
+                {**values, "retrieval_failure": failure, "retrieval_failure_detail": detail}
+            )
+
+
 def test_unreadable_source_means_no_audit_call(tmp_path: Path) -> None:
     original, ledger = _ledger()
     harness = Harness(tmp_path, ledger)
@@ -419,7 +477,7 @@ def _gate_stage(
         ledger = _served_ledger(invocation.planning.original_prompt)
     harness = Harness.__new__(Harness)
     requirement = ledger.requirements[0].id
-    harness.built = build_bundle(
+    harness.built = _stage_bundle(
         [(requirement, "cat", [Ref("cat-1", raw=raw)])],
         job_id="gate-job",
         ledger_sha256=ledger.sha256,
@@ -719,7 +777,7 @@ async def test_runtime_persists_the_exact_bundle_and_blobs_before_the_evidence(
         ),
     )
     ledger = _served_ledger(invocation.planning.original_prompt)
-    built = build_bundle(
+    built = _stage_bundle(
         [(ledger.requirements[0].id, "cat", [Ref("cat-1"), Ref("cat-2", raw=0.8)])],
         job_id="runtime-job",
         ledger_sha256=ledger.sha256,

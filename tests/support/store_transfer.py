@@ -264,3 +264,105 @@ class LabelledStoreProductionService(ConcreteKnowledgeProductionService):
         kwargs.setdefault("transfer_reader_policy", fixture_store_policy())
         kwargs.setdefault("transfer_reader_factory", labelled_store_reader)
         super().__init__(**kwargs)
+
+
+def bundle_with_batches(bundle, batches=None, *, per_entry=None):
+    """Rebuild ``bundle`` with ``batches`` as every entry's proof.
+
+    ``per_entry(entry)`` may return a batches tuple, or ``None`` for an entry without a store
+    proof. Synthetic: the receipts are whatever the caller passes, never a live reading.
+    """
+    from image_correction.knowledge_auto_bundles import (
+        AutoBundleEntry,
+        AutoKeywordResolution,
+        build_auto_reference_bundle,
+    )
+
+    keywords = []
+    for keyword in bundle.keywords:
+        entries = []
+        for entry in keyword.entries:
+            chosen = batches if per_entry is None else per_entry(entry)
+            proof = (
+                None
+                if chosen is None
+                else StoreTransferProof(
+                    record_id=entry.transfer.policy_id,
+                    payload_sha256=entry.transfer.payload_sha256,
+                    batches=chosen,
+                )
+            )
+            payload = entry.model_dump(mode="python")
+            payload["candidate"]["store_transfer_proof"] = proof
+            payload["binding"]["store_transfer_proof"] = proof
+            payload["transfer"]["proof"] = proof
+            entries.append(AutoBundleEntry.model_validate(payload))
+        keywords.append(
+            AutoKeywordResolution.model_validate(
+                {**keyword.model_dump(mode="python"), "entries": entries}
+            )
+        )
+    return build_auto_reference_bundle(
+        owner_principal=bundle.owner_principal,
+        job_id=bundle.job_id,
+        ledger_sha256=bundle.ledger_sha256,
+        request_sha256=bundle.request_sha256,
+        destination=bundle.destination,
+        snapshot_id=bundle.snapshot_id,
+        threshold_set=bundle.threshold_set,
+        frozen_at=bundle.frozen_at,
+        max_age_seconds=int((bundle.expires_at - bundle.frozen_at).total_seconds()),
+        keywords=keywords,
+        transfer_reader_policy=bundle.transfer_reader_policy,
+    )
+
+
+def synthetic_store_batches(
+    bundle, filler_sources, *, refused=(), tag="synthetic", own=True, distinct_phrases=24
+):
+    """Stamp the bundle's own phrases (``own``) plus ``filler_sources`` synthetic ones.
+
+    Labelled SYNTHETIC: the filler records exist only to give the batch an index-sized source
+    list (the demo656 proof carries 1,260 sources); the reader is the labelled double.
+    ``own=False`` builds a set with disjoint coverage (no source of the bundle's entries).
+    """
+    phrases = []
+    for keyword in bundle.keywords if own else ():
+        for entry in keyword.entries:
+            for role, texts in (
+                ("allowed", entry.binding.allowed_transfers),
+                ("prohibited", entry.binding.prohibited_transfers),
+            ):
+                for text in texts:
+                    phrases.append(
+                        (
+                            StoreTransferSource(
+                                record_id=entry.transfer.policy_id,
+                                payload_sha256=entry.transfer.payload_sha256,
+                                transfer_role=role,
+                                phrase_sha256=hashlib.sha256(text.encode()).hexdigest(),
+                            ),
+                            text,
+                        )
+                    )
+    for index in range(filler_sources):
+        # Records share curator phrases, so sources outnumber distinct phrases as in a real index.
+        text = f"{tag} phrase {index % distinct_phrases}"
+        phrases.append(
+            (
+                StoreTransferSource(
+                    record_id=f"{tag}-record-{index}",
+                    payload_sha256=hashlib.sha256(f"{tag}-payload-{index}".encode()).hexdigest(),
+                    transfer_role="allowed",
+                    phrase_sha256=hashlib.sha256(text.encode()).hexdigest(),
+                ),
+                text,
+            )
+        )
+    return labelled_store_reader(refused).stamp_store(
+        phrases,
+        allow_cloud=False,
+        owner_run_id="synthetic-store-build",
+        remaining_seconds=lambda: 60.0,
+        cancelled=lambda: False,
+    )

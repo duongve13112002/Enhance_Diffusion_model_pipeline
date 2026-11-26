@@ -113,6 +113,7 @@ async def inherited(tmp_path, project_root, monkeypatch, request):
         job_id=request.request_id,
         ledger_sha256=ledger.sha256,
         frozen_at=now,
+        request_k=2,  # the stage states k = 2 (decision 740)
     )
     references = _references(synthesize_absent_add=True)
     data = _resolved(project_root).settings.model_dump(mode="python")

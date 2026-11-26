@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import stat
 import sys
 from collections import Counter
@@ -62,6 +63,47 @@ REASON_NO_CONCEPT: Final = "no_concept_matched"
 REASON_ALL_DROPPED: Final = "all_references_dropped"
 REASON_UNRECORDED: Final = "reason_unrecorded"
 KNOWN_ZERO_REASONS: Final = (REASON_NO_CONCEPT, REASON_ALL_DROPPED)
+# Decision 740: a recorded retrieval failure (``retrieval.failure``) is a named pipeline defect,
+# never an allowed zero: the reason is ``retrieval_failed:<code>`` and it is NOT in
+# ``KNOWN_ZERO_REASONS``, so no allow list can admit it. Protocol-bound closed vocabulary of the
+# codes the generation retrieval and the knowledge client/service record; the
+# ``knowledge_http_<status>`` form is a fixed grammar; any other string is reported as
+# ``retrieval_failed:unknown`` and never echoed.
+RETRIEVAL_FAILED_PREFIX: Final = "retrieval_failed:"
+RETRIEVAL_FAILED_CONTRADICTED_PREFIX: Final = "retrieval_failed_contradicted:"
+RETRIEVAL_FAILURE_CODES: Final = (
+    "bundle_exceeds_client_bound",
+    "bundle_bound_mismatch",
+    "response_too_large",
+    "per_keyword_limit_exceeded",
+    "bundle_invalid",
+    "bundle_contract_version_unsupported",
+    "bundle_expired",
+    "blob_outside_client_bounds",
+    "blob_total_exceeds_bound",
+    "request_invalid",
+    "client_setup_failed",
+    "client_principal_invalid",
+    "retrieval_failed",
+    "retrieval_timeout",
+    "index_not_active",
+    "embedding_identity_mismatch",
+    "idempotency_conflict",
+    "auto_bundle_too_large",
+    "auto_bundle_freeze_failed",
+    "knowledge_error",
+    "knowledge_timeout",
+    "knowledge_transport_failed",
+    "tls_configuration_invalid",
+    "redirect_refused",
+    "response_media_type_mismatch",
+    "response_encoding_refused",
+    "response_length_invalid",
+    "response_empty",
+    "deadline_exceeded",
+    "cancelled",
+)
+_HTTP_FAILURE: Final = re.compile(r"^knowledge_http_[1-5][0-9]{2}$")
 # Protocol-bound: the closed set of reasons a job record gives for a keyword that was not
 # requested (the ``ExclusionReason`` values plus the two keyword statuses); any other string in
 # a record is reported as ``unknown`` and never echoed.
@@ -149,18 +191,33 @@ def zero_reference_reason(record: Mapping[str, Any]) -> str | None:
     ``None`` for a skipped retrieval (the planner ledger was untrusted or retrieval did not run:
     a pipeline defect under S25, never an allowed reason). ``no_concept_matched`` when the merged
     retrieval answered with zero concepts, ``all_references_dropped`` when the bundle listed drops
-    and sent nothing, else ``reason_unrecorded``. The preflight proves a drop is deliberate; this
-    reader only names what the record shows.
+    and sent nothing, else ``reason_unrecorded``; a recorded ``retrieval.failure`` is
+    ``retrieval_failed:<code>`` and wins over both (decision 740; beside no-concept or drop
+    evidence it is ``retrieval_failed_contradicted:<code>``, still never allowed). The preflight
+    proves a drop is deliberate; this reader only names what the record shows.
     """
 
     retrieval = _mapping(record.get("retrieval"))
     if retrieval.get("status") == "skipped":
         return None
+    failure = retrieval.get("failure")
     merged = _mapping(_mapping(record.get("merged_vlm")).get("retrieval"))
     concepts = merged.get("sent")
+    dropped = _mapping(retrieval.get("reference_trim")).get("dropped")
+    explained = (merged.get("status") == "ok" and type(concepts) is int and concepts == 0) or (
+        isinstance(dropped, list) and bool(dropped)
+    )
+    if failure is not None:
+        # A retrieval that failed outranks every other zero reason: the failure is the cause,
+        # so no-concept or drop evidence beside it can never turn it into an allowed zero.
+        # With such evidence the reason is the distinct, still non-allowed contradicted form.
+        known = isinstance(failure, str) and (
+            failure in RETRIEVAL_FAILURE_CODES or _HTTP_FAILURE.fullmatch(failure) is not None
+        )
+        prefix = RETRIEVAL_FAILED_CONTRADICTED_PREFIX if explained else RETRIEVAL_FAILED_PREFIX
+        return f"{prefix}{failure if known else REASON_UNKNOWN}"
     if merged.get("status") == "ok" and type(concepts) is int and concepts == 0:
         return REASON_NO_CONCEPT
-    dropped = _mapping(retrieval.get("reference_trim")).get("dropped")
     if isinstance(dropped, list) and dropped:
         return REASON_ALL_DROPPED
     return REASON_UNRECORDED

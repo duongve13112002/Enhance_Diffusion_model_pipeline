@@ -48,11 +48,14 @@ from image_correction.knowledge_api import (
     _run_owned_thread,
 )
 from image_correction.knowledge_auto_bundles import (
+    AUTO_BUNDLE_CONTRACT_VERSION,
     AUTO_BUNDLE_ID_PATTERN,
     AUTO_THRESHOLD_SET_VERSION,
     BLOB_ID_PATTERN,
+    BUNDLE_EXCEEDS_CLIENT_BOUND,
     FACET_POLICY,
     MULTIPLICITY_POLICY,
+    PER_KEYWORD_LIMIT_EXCEEDED,
     QUERY_NORMALIZATION,
     QUERY_UNICODE_VERSION,
     AutoBundleBlob,
@@ -69,6 +72,7 @@ from image_correction.knowledge_auto_bundles import (
     SnapshotAuthorization,
     auto_bundle_request_sha256,
     build_auto_reference_bundle,
+    canonical_bundle_response_bytes,
     destination_vlm_use,
     editor_class_permits,
     may_send_to_cloud,
@@ -1589,6 +1593,19 @@ class ConcreteKnowledgeProductionService:
         )
         if active is None:
             raise KnowledgeApiError(409, "index_not_active", "No knowledge index is active.")
+        # A fresh freeze only (a stored bundle replays unchanged): a request k above the
+        # profile's k is refused before any embedding work, never clamped (decision 315); a
+        # smaller k governs the selection and the threshold set (decision 740).
+        if request.per_keyword_max_references > settings.per_keyword_max_references:
+            raise KnowledgeApiError(
+                422,
+                PER_KEYWORD_LIMIT_EXCEEDED,
+                "The request asks for more references per keyword than the service allows.",
+                details={
+                    "requested": request.per_keyword_max_references,
+                    "limit": settings.per_keyword_max_references,
+                },
+            )
         # Zero-cost checks first: a concept keyword is refused before any embedding work unless
         # the service itself recorded the pool result that offered it.
         bound_assets = self._bound_concept_assets(
@@ -1649,7 +1666,7 @@ class ConcreteKnowledgeProductionService:
         snapshot_id = active.snapshot.descriptor.snapshot_id
         policy = AutoSelectionPolicy(
             min_dense_cosine=settings.min_dense_cosine,
-            per_keyword_max_references=settings.per_keyword_max_references,
+            per_keyword_max_references=request.per_keyword_max_references,
             candidate_window=retrieval.candidate_limit,
             min_rights_validity_seconds=settings.min_rights_validity_seconds,
             destination=request.destination,
@@ -1701,7 +1718,7 @@ class ConcreteKnowledgeProductionService:
         threshold_set = AutoThresholdSet(
             version=AUTO_THRESHOLD_SET_VERSION,
             min_dense_cosine=settings.min_dense_cosine,
-            per_keyword_max_references=settings.per_keyword_max_references,
+            per_keyword_max_references=request.per_keyword_max_references,
             candidate_window=retrieval.candidate_limit,
             min_rights_validity_seconds=settings.min_rights_validity_seconds,
             max_blob_bytes=settings.blobs.max_blob_bytes,
@@ -1745,8 +1762,28 @@ class ConcreteKnowledgeProductionService:
             raise KnowledgeApiError(
                 500, "auto_bundle_freeze_failed", "Automatic bundle could not be frozen."
             ) from None
-        # The stored form must also be servable: a bundle the API could never return is
-        # refused at freeze time instead of replaying as an error forever.
+        # The client states the byte budget it enforces; the response is measured as the exact
+        # canonical bytes the route serves (headers excluded). A bigger bundle is refused with
+        # both integers, never trimmed, before anything is stored, so a refusal publishes no
+        # operation and a retry with a larger budget is a new request.
+        measured = len(canonical_bundle_response_bytes(bundle))
+        if measured > request.max_bundle_bytes:
+            raise KnowledgeApiError(
+                422,
+                BUNDLE_EXCEEDS_CLIENT_BOUND,
+                "The automatic bundle exceeds the byte budget stated in the request.",
+                details={"measured_bytes": measured, "bound_bytes": request.max_bundle_bytes},
+            )
+        # A bundle the API could never return is refused at freeze time instead of replaying
+        # as an error forever. Each bound is compared with the bytes it limits: the route
+        # serves the canonical bytes (the server response cap), the store writes the JSON-mode
+        # form (the storage bound, and the stored-bytes check of the loader).
+        if measured > self._runtime.api.max_response_bytes:
+            raise KnowledgeApiError(
+                500,
+                "auto_bundle_too_large",
+                "Automatic bundle exceeds the configured response bound.",
+            )
         encoded_size = len(_encode_json(bundle.model_dump(mode="json")))
         if encoded_size > min(
             self._auto_bundle_file_max_bytes(), self._runtime.api.max_response_bytes
@@ -2000,9 +2037,12 @@ class ConcreteKnowledgeProductionService:
         """Read a stored bundle with the exact size and digest recorded at freeze time.
 
         A missing record is None. A record above the current API response bound could
-        never be served, so it is refused like a damaged one.
+        never be served, so it is refused like a damaged one. A record frozen under another
+        contract version answers ``bundle_contract_version_unsupported`` (409) and is not parsed.
         """
 
+        bundle: AutoReferenceBundle | None = None
+        version: str | None = None
         try:
             stored = self._read_owned_model(
                 self._auto_bundle_file_path(bundle_id),
@@ -2016,19 +2056,34 @@ class ConcreteKnowledgeProductionService:
                 or stored.byte_size > self._runtime.api.max_response_bytes
             ):
                 raise ValueError("stored automatic bundle record does not match")
-            bundle = self._read_owned_model(
-                self._auto_bundle_path(bundle_id),
-                AutoReferenceBundle,
-                max_bytes=stored.byte_size,
-                expected_bytes=stored.byte_size,
-                expected_sha256=stored.sha256,
-            )
-        except (OSError, ValueError, KnowledgeStoredJsonError):
+            try:
+                encoded = self._read_owned_bytes(
+                    self._auto_bundle_path(bundle_id),
+                    max_bytes=stored.byte_size,
+                    expected_bytes=stored.byte_size,
+                    expected_sha256=stored.sha256,
+                )
+            except FileNotFoundError:
+                return None
+            version = _stored_contract_version(encoded)
+            if version is None or version == AUTO_BUNDLE_CONTRACT_VERSION:
+                bundle = validate_json_bounded(
+                    AutoReferenceBundle, encoded, max_depth=MAX_STORED_JSON_DEPTH
+                )
+        except (OSError, ValueError, KnowledgeStoredJsonError, JsonDepthError, JsonEncodingError):
             # ValueError covers ValidationError, a size or digest mismatch and a changed
             # directory identity; none of them may serve the stored bytes.
             raise KnowledgeApiError(
                 500, "auto_bundle_invalid", "Stored automatic bundle failed validation."
             ) from None
+        if version is not None and version != AUTO_BUNDLE_CONTRACT_VERSION:
+            # An operation frozen under another contract is never parsed, served or re-frozen
+            # under the same key; the files stay as evidence (decision 740).
+            raise KnowledgeApiError(
+                409,
+                "bundle_contract_version_unsupported",
+                "The stored automatic bundle was frozen under another contract version.",
+            )
         if bundle is not None and bundle.bundle_id != bundle_id:
             raise KnowledgeApiError(
                 500, "auto_bundle_invalid", "Stored automatic bundle failed validation."
@@ -3336,7 +3391,7 @@ def _policy_head_current(head: KnowledgeRecord, payload_sha256: str) -> bool:
 
 
 def _auto_api_error(error: AutoBundleError) -> KnowledgeApiError:
-    return KnowledgeApiError(error.status_code, error.code, error.message)
+    return KnowledgeApiError(error.status_code, error.code, error.message, details=error.details)
 
 
 def _encode_json(payload: object) -> bytes:
@@ -3539,6 +3594,17 @@ def _read_bounded_bytes(
         expected_bytes=expected_bytes,
         expected_sha256=expected_sha256,
     )
+
+
+def _stored_contract_version(encoded: bytes) -> str | None:
+    """The ``contract_version`` string of stored bundle bytes, ``None`` when there is none."""
+
+    try:
+        document = loads_bounded(encoded, max_depth=MAX_STORED_JSON_DEPTH)
+    except (JsonDepthError, JsonEncodingError):
+        raise KnowledgeStoredJsonError("stored knowledge artifact integrity check failed") from None
+    version = document.get("contract_version") if isinstance(document, dict) else None
+    return version if isinstance(version, str) else None
 
 
 def _read_model[T: BaseModel](

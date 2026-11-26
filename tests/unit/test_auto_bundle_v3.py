@@ -20,7 +20,7 @@ from pydantic import ValidationError
 
 from image_correction.knowledge_auto_bundles import (
     AUTO_BUNDLE_REQUEST_VERSION,
-    AUTO_BUNDLE_REQUEST_VERSION_V3,
+    AUTO_BUNDLE_REQUEST_VERSION_CONCEPT,
     AutoBundleBlob,
     AutoBundleError,
     AutoBundleKeyword,
@@ -511,13 +511,15 @@ def request_body(version: str, *keywords: dict[str, Any]) -> dict[str, Any]:
         "job_id": "job-1",
         "ledger_sha256": "b" * 64,
         "destination": "local",
+        "max_bundle_bytes": 16_777_216,
+        "per_keyword_max_references": 2,
         "keywords": list(keywords or [keyword_body()]),
     }
 
 
 def v3(**changes: Any) -> dict[str, Any]:
     return request_body(
-        AUTO_BUNDLE_REQUEST_VERSION_V3,
+        AUTO_BUNDLE_REQUEST_VERSION_CONCEPT,
         keyword_body(**{"concept_id": "concept-1", "pool_sha256": POOL, **changes}),
     )
 
@@ -527,7 +529,7 @@ def test_a_v3_request_with_a_concept_is_accepted_and_round_trips() -> None:
 
     assert request.keywords[0].concept_id == "concept-1"
     assert AutoBundleRequest.model_validate_json(request.model_dump_json()) == request
-    plain = AutoBundleRequest.model_validate(request_body(AUTO_BUNDLE_REQUEST_VERSION_V3))
+    plain = AutoBundleRequest.model_validate(request_body(AUTO_BUNDLE_REQUEST_VERSION_CONCEPT))
     assert "concept_id" not in plain.keywords[0].model_dump(mode="json")
 
 
@@ -536,13 +538,16 @@ def test_concept_id_needs_v3() -> None:
         AUTO_BUNDLE_REQUEST_VERSION, keyword_body(concept_id="concept-1", pool_sha256=POOL)
     )
 
-    with pytest.raises(ValidationError, match="needs auto-bundle-request-v3"):
+    with pytest.raises(ValidationError, match="needs auto-bundle-request-v5"):
         AutoBundleRequest.model_validate(body)
 
 
-def test_v4_version_is_refused() -> None:
+@pytest.mark.parametrize(
+    "version", ["auto-bundle-request-v1", "auto-bundle-request-v3", "auto-bundle-request-v6"]
+)
+def test_retired_and_unknown_request_versions_are_refused(version: str) -> None:
     with pytest.raises(ValidationError):
-        AutoBundleRequest.model_validate({**v3(), "request_version": "auto-bundle-request-v4"})
+        AutoBundleRequest.model_validate({**v3(), "request_version": version})
 
 
 @pytest.mark.parametrize(
@@ -555,7 +560,7 @@ def test_v4_version_is_refused() -> None:
     ],
 )
 def test_a_concept_id_and_its_pool_digest_travel_together(changes: dict[str, Any]) -> None:
-    body = request_body(AUTO_BUNDLE_REQUEST_VERSION_V3, keyword_body(**changes))
+    body = request_body(AUTO_BUNDLE_REQUEST_VERSION_CONCEPT, keyword_body(**changes))
     with pytest.raises(ValidationError):
         AutoBundleRequest.model_validate(body)
 
@@ -580,7 +585,7 @@ def test_a_concept_id_and_its_pool_digest_travel_together(changes: dict[str, Any
 )
 def test_v3_concept_id_wire_is_ascii_exact(concept_id: str) -> None:
     body = request_body(
-        AUTO_BUNDLE_REQUEST_VERSION_V3, keyword_body(concept_id=concept_id, pool_sha256=POOL)
+        AUTO_BUNDLE_REQUEST_VERSION_CONCEPT, keyword_body(concept_id=concept_id, pool_sha256=POOL)
     )
     with pytest.raises(ValidationError):
         AutoBundleRequest.model_validate(body)
@@ -589,7 +594,7 @@ def test_v3_concept_id_wire_is_ascii_exact(concept_id: str) -> None:
 def test_a_case_variant_is_a_different_concept_not_a_folded_one() -> None:
     lower = AutoBundleRequest.model_validate(v3())
     upper_body = request_body(
-        AUTO_BUNDLE_REQUEST_VERSION_V3, keyword_body(concept_id="Concept-1", pool_sha256=POOL)
+        AUTO_BUNDLE_REQUEST_VERSION_CONCEPT, keyword_body(concept_id="Concept-1", pool_sha256=POOL)
     )
     upper = AutoBundleRequest.model_validate(upper_body)
 
@@ -603,7 +608,7 @@ def test_the_pool_digest_is_lowercase_hex_exact(digest: str) -> None:
     with pytest.raises(ValidationError):
         AutoBundleRequest.model_validate(
             request_body(
-                AUTO_BUNDLE_REQUEST_VERSION_V3,
+                AUTO_BUNDLE_REQUEST_VERSION_CONCEPT,
                 keyword_body(concept_id="concept-1", pool_sha256=digest),
             )
         )
@@ -653,7 +658,7 @@ def test_v3_digest_covers_the_concept_and_the_pool_digest() -> None:
 
 
 def test_v3_digest_differs_from_the_same_keywords_under_v1() -> None:
-    plain = AutoBundleRequest.model_validate(request_body(AUTO_BUNDLE_REQUEST_VERSION_V3))
+    plain = AutoBundleRequest.model_validate(request_body(AUTO_BUNDLE_REQUEST_VERSION_CONCEPT))
     as_v1 = AutoBundleRequest.model_validate(request_body(AUTO_BUNDLE_REQUEST_VERSION))
     assert auto_bundle_request_sha256("p", plain, normalized(plain)) != auto_bundle_request_sha256(
         "p", as_v1, normalized(as_v1)
@@ -665,7 +670,7 @@ def test_the_retired_v2_version_and_the_name_key_field_are_refused() -> None:
 
     with pytest.raises(ValidationError):
         AutoBundleRequest.model_validate(request_body("auto-bundle-request-v2"))
-    for version in (AUTO_BUNDLE_REQUEST_VERSION, AUTO_BUNDLE_REQUEST_VERSION_V3):
+    for version in (AUTO_BUNDLE_REQUEST_VERSION, AUTO_BUNDLE_REQUEST_VERSION_CONCEPT):
         with pytest.raises(ValidationError):
             AutoBundleRequest.model_validate(
                 request_body(version, keyword_body(name_key="landmark|81|"))
@@ -690,13 +695,15 @@ def test_the_v1_and_v3_digests_are_exactly_the_documented_form() -> None:
             "job_id": "job-1",
             "ledger_sha256": "b" * 64,
             "destination": "local",
+            "max_bundle_bytes": 16_777_216,
+            "per_keyword_max_references": 2,
             "keywords": [item],
         }
         return hashlib.sha256(canonical_json_bytes(body)).hexdigest()
 
     for version, with_concept in (
         (AUTO_BUNDLE_REQUEST_VERSION, False),
-        (AUTO_BUNDLE_REQUEST_VERSION_V3, True),
+        (AUTO_BUNDLE_REQUEST_VERSION_CONCEPT, True),
     ):
         request = AutoBundleRequest.model_validate(request_body(version))
         assert auto_bundle_request_sha256("principal", request, normalized(request)) == expected(
@@ -731,7 +738,7 @@ DIGESTS = st.one_of(
 VERSIONS = st.sampled_from(
     [
         AUTO_BUNDLE_REQUEST_VERSION,
-        AUTO_BUNDLE_REQUEST_VERSION_V3,
+        AUTO_BUNDLE_REQUEST_VERSION_CONCEPT,
     ]
 )
 
@@ -753,7 +760,7 @@ def test_property_a_request_validates_only_when_the_v3_binding_invariant_holds(
         and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", concept_id) is not None
         and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
     )
-    expected = wellformed and (concept_id is None or version == AUTO_BUNDLE_REQUEST_VERSION_V3)
+    expected = wellformed and (concept_id is None or version == AUTO_BUNDLE_REQUEST_VERSION_CONCEPT)
     try:
         request = AutoBundleRequest.model_validate(request_body(version, body))
     except ValidationError:
@@ -780,7 +787,7 @@ def test_property_the_request_digest_separates_every_distinct_binding(
         try:
             request = AutoBundleRequest.model_validate(
                 request_body(
-                    AUTO_BUNDLE_REQUEST_VERSION_V3,
+                    AUTO_BUNDLE_REQUEST_VERSION_CONCEPT,
                     keyword_body(concept_id=pair[0], pool_sha256=pair[1]),
                 )
             )

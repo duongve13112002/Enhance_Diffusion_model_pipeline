@@ -55,6 +55,7 @@ from image_correction.knowledge_auto_bundles import (
     AutoBundleError,
     AutoBundleRequest,
     AutoReferenceBundle,
+    canonical_bundle_response_bytes,
 )
 from image_correction.knowledge_contracts import (
     MAX_CONFLICT_MEMBERS,
@@ -165,11 +166,20 @@ class ConceptPoolPort(Protocol):
 class KnowledgeApiError(RuntimeError):
     """A safe, structured API failure that may be returned to the curator."""
 
-    def __init__(self, status_code: int, code: str, message: str) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        *,
+        details: Mapping[str, int] | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
+        # Integer diagnostics only (measured and bound byte counts); never free text.
+        self.details = None if details is None else dict(details)
 
 
 class _RequestTooLargeError(RuntimeError):
@@ -887,11 +897,11 @@ def create_knowledge_app(
 
     @app.exception_handler(KnowledgeApiError)
     async def knowledge_api_error(_: Request, error: KnowledgeApiError) -> JSONResponse:
-        return _json_error(error.status_code, error.code, error.message)
+        return _json_error(error.status_code, error.code, error.message, error.details)
 
     @app.exception_handler(AutoBundleError)
     async def auto_bundle_error(_: Request, error: AutoBundleError) -> JSONResponse:
-        return _json_error(error.status_code, error.code, error.message)
+        return _json_error(error.status_code, error.code, error.message, error.details)
 
     @app.exception_handler(RequestValidationError)
     @app.exception_handler(ValidationError)
@@ -1881,7 +1891,7 @@ def _canonical_bundle_response(bundle: AutoReferenceBundle) -> Response:
     """
 
     return Response(
-        content=canonical_json_bytes(bundle.model_dump(mode="python")),
+        content=canonical_bundle_response_bytes(bundle),
         media_type="application/json",
     )
 
@@ -2354,11 +2364,13 @@ async def _send_error(
     await send({"type": "http.response.body", "body": body})
 
 
-def _json_error(status_code: int, code: str, message: str) -> JSONResponse:
-    return JSONResponse(
-        status_code=status_code,
-        content={"error": {"code": code, "message": message}},
-    )
+def _json_error(
+    status_code: int, code: str, message: str, details: Mapping[str, int] | None = None
+) -> JSONResponse:
+    error: dict[str, object] = {"code": code, "message": message}
+    if details is not None:
+        error["details"] = dict(details)
+    return JSONResponse(status_code=status_code, content={"error": error})
 
 
 __all__ = [
