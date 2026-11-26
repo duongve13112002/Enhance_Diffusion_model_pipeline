@@ -41,6 +41,8 @@
       "sites": {
         "image_correction/auto_reference_client.py": [
           "300 <= status < 400",
+          "400 <= status < 600",
+          "100 <= status <= 599",
           "400 <= status < 600"
         ],
         "image_correction/b3_cluster_smoke.py": [
@@ -55,10 +57,12 @@
         ],
         "image_correction/concept_retrieval_client.py": [
           "300 <= status < 400",
-          "400 <= status < 600"
+          "400 <= status < 600",
+          "100 <= status <= 599"
         ],
         "image_correction/correction_gate.py": [
-          "status < 500"
+          "status < 500",
+          "status >= 400"
         ],
         "image_correction/correction_http_client.py": [
           "300 <= status < 400",
@@ -98,6 +102,15 @@
           "300 <= status < 400",
           "status < 300",
           "status >= 400"
+        ],
+        "image_correction/knowledge_api.py": [
+          "100 <= upstream <= 599"
+        ],
+        "image_correction/knowledge_production.py": [
+          "status < 500"
+        ],
+        "image_correction/openai_embeddings.py": [
+          "100 <= status_code <= 599"
         ],
         "image_correction/openai_images_editor.py": [
           "500 <= status_code <= 599"
@@ -448,6 +461,9 @@
         "image_correction/vast_host.py": [
           "33 <= byte <= 126"
         ],
+        "scripts/r3_e2e/resolution_check.py": [
+          "ord(char) < 32"
+        ],
         "tools/agent-workflow/hooks/agy_review_guard.py": [
           "32 <= o < 127",
           "o < 65536",
@@ -514,6 +530,9 @@
         ],
         "tools/agent-workflow/hooks/agy_review_guard.py": [
           "len(raw) >= 3"
+        ],
+        "scripts/r3_e2e/resolution_check.py": [
+          "len(lines) < 3"
         ]
       }
     },
@@ -527,6 +546,11 @@
           "count >= 131072",
           "len(command.encode('utf-16-le')) // 2 >= 32767",
           "len(environment.encode('utf-16-le')) // 2 >= 32767"
+        ],
+        "tools/agent-workflow/agy_backend.py": [
+          "CMDLINE_LIMIT=32767",
+          "ENV_STRING_LIMIT=32767",
+          "PATH_LIMIT=260"
         ]
       }
     },
@@ -588,6 +612,9 @@
         ],
         "image_correction/local_editor.py": [
           "self.max_prompt_characters < 1024"
+        ],
+        "image_correction/managed_embeddings.py": [
+          "max(0.001, timeout_seconds - (loop.time() - began))"
         ],
         "image_correction/preservation_metric.py": [
           "variance < 1e-09"
@@ -1190,7 +1217,7 @@
         ],
         "image_correction/images_edit_qualification.py": [
           "MAX_SERVICE_INFO_BYTES=4194304",
-          "_MAX_ERROR_BODY_BYTES=65536"
+          "_MAX_ERROR_BODY_BYTES=16384|65536"
         ],
         "image_correction/job_manifest.py": [
           "MAX_MANIFEST_BYTES=1048576|4194304|8388608"
@@ -1216,6 +1243,9 @@
         ],
         "image_correction/ocr_supervisor.py": [
           "STDERR_TAIL_BYTES=8192"
+        ],
+        "image_correction/openai_embeddings.py": [
+          "_MAX_ERROR_BODY_BYTES=16384|65536"
         ],
         "image_correction/outbound_tls.py": [
           "MAX_CA_BUNDLE_BYTES=4194304"
@@ -1325,6 +1355,9 @@
         ],
         "image_correction/wp8_live_process.py": [
           "_LOG_LIMIT=9999"
+        ],
+        "scripts/planner_effort_ab.py": [
+          "MAX_CONFIG_BYTES=262144"
         ]
       }
     },
@@ -1934,6 +1967,10 @@
         "scripts/retrieval_eval/metrics.py": [
           "max(0, math.ceil(quantile * len(ordered)) - 1)"
         ],
+        "tools/agent-workflow/agy_turn_check.py": [
+          "max(limit - 3, 0)",
+          "max(limit - 3, 0)"
+        ],
         "tools/agent-workflow/hooks/agy_review_guard.py": [
           "max(0, depth - 1)"
         ]
@@ -2058,6 +2095,9 @@
         ],
         "scripts/r3_e2e/pcr2_measure.py": [
           "MAX_FILE_BYTES=4194304|8388608"
+        ],
+        "scripts/r3_e2e/resolution_check.py": [
+          "MAX_CODE_CHARS=64"
         ],
         "scripts/r3_e2e/round_agreement.py": [
           "MAX_JSON_BYTES=16777216",

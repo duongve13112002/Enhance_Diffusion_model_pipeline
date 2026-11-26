@@ -137,7 +137,10 @@ def test_reviewed_bounds_match_their_call_and_have_a_reason(
 def _producer_tree(file: str) -> ast.Module:
     parent = inventory.REPOSITORY
     path = (parent / file).resolve()
-    assert path.is_relative_to(parent / "src") or path.is_relative_to(parent / "scripts")
+    # The agent-workflow tools are scanned like scripts, so their argparse declarations may produce.
+    assert any(
+        path.is_relative_to(parent / root) for root in ("src", "scripts", "tools/agent-workflow")
+    )
     return ast.parse(path.read_text(encoding="utf-8"), filename=file)
 
 
