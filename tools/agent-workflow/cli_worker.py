@@ -1691,8 +1691,9 @@ def release_retained_turn(name: str) -> int:
 
     Mechanical evidence only: the marker binds this row's session, platform, lease file and owner; the lease
     file still names that owner; the owner process (pid plus creation time) is gone; every recorded reason is
-    proven again (fresh link scan, `acl.check(after=True)`); the owned scratch is gone. Any other state
-    refuses and changes nothing. The row keeps its status: the turn was never validated, so it is retired.
+    proven again (fresh link scan, `acl.check(after=True)`); the owned scratch is gone. Every refusal
+    before the scratch cleanup changes nothing; a later one (registry changed, release failed) keeps the
+    lease and the marker, but the owned scratch is already removed, as in phase B. The row keeps its status: the turn was never validated, so it is retired.
     """
     acl, backend, tc = sibling("worktree_acl"), sibling("agy_backend"), sibling("agy_turn_check")
     with RegistryLock():

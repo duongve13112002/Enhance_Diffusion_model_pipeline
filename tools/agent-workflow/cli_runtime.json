@@ -25,7 +25,7 @@
       "agent_config_names": [".agents", ".gemini"],
       "builds": [
         {
-          "sha256": "eaec8e3fc809df032dd8c496a86f6d53351942ec6c5cb7215d04f2c72a85bff8",
+          "sha256": "a3c1da45993afff85849d15c0c0bdfef1eed8d048489f9c03f046ec3f8d3221d",
           "matcher": "*",
           "status": "unprobed"
         }

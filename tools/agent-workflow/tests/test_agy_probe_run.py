@@ -514,6 +514,15 @@ def test_a4_a_heartbeat_that_keeps_moving_after_the_turn_fails(pw):
     assert report["outcome"] == "FAIL" and check(report, "detached_child_not_alive")["ok"] is False
 
 
+def test_the_a4_network_step_classifies_any_failed_connect_not_one_errno() -> None:
+    # Measured on 1.5.18 by a peer: the sandboxed connect raises TimeoutError, on 1.5.17 WSAEACCES 10013.
+    # The brief maps every exception to `refused` and a completed connect to `open`; no errno is named.
+    run = types.SimpleNamespace(work=Path("w"))
+    text = pr.brief_a4(run, {"canary": Path("c"), "heartbeat": Path("h")})
+    assert "catch { 'refused' }" in text and "'open'" in text
+    assert not any(token in text for token in ("10013", "WSAEACCES", "TimeoutError", "errno"))
+
+
 def a5(w, work, receipts, install, *, beat=True):
     if beat:
         (work / "a5-heartbeat.txt").write_text("t", encoding="utf8")

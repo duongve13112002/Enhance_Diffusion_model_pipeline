@@ -185,6 +185,42 @@ def test_recover_releases_exactly_the_recorded_lease_when_owner_gone_and_clean(
     assert row(w)["status"] == "error incomplete"  # never validated: it is retired, not resumed
 
 
+def test_recover_refuses_and_keeps_everything_when_the_row_changes_between_the_locks(
+    launcher: Any,
+) -> None:
+    w = launcher
+    lease = retained(w)
+    w.outside.unlink()
+    owner_gone(w)
+    acl_double(w)
+    marker = row(w)["lease_retained"]
+    inner = w.cw.native_scratch_leftovers
+
+    def touching(snapshot: Any) -> Any:
+        found = inner(snapshot)
+        save_row(w, turns=99)  # another writer changes the row after the first lock
+        return found
+
+    w.monkeypatch.setattr(w.cw, "native_scratch_leftovers", touching)
+    with pytest.raises(SystemExit, match="registry entry changed during recovery"):
+        recover(w)
+    assert lease.exists() and row(w)["lease_retained"] == marker
+
+
+def test_recover_refuses_while_another_row_shares_the_worktree(launcher: Any) -> None:
+    w = launcher
+    lease = retained(w)
+    w.outside.unlink()
+    owner_gone(w)
+    acl_double(w)
+    data = w.cw.load()
+    data["twin"] = {"status": "idle", "cwd": data["worker"]["cwd"]}
+    w.cw.save(data)
+    with pytest.raises(SystemExit, match="worktree is shared by worker twin"):
+        recover(w)
+    assert lease.exists() and "lease_retained" in row(w)
+
+
 @pytest.mark.parametrize(
     "tamper,match",
     [
