@@ -16,6 +16,7 @@
     "env_allow": ["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "LANG"],
     "extra_deny_paths": [".tmp/pm-state/test-slots/max"],
     "shared_write_paths": [".tmp/pm-state/test-slots"],
+    "protected_read_allow": [".agents/skills"],
     "external_deny_paths": ["<absolute denied auth-file path>", "<absolute denied CLI-state path>", "<absolute user-profile .codex directory>", "<absolute user-profile .claude directory>", "<absolute user-profile .gemini directory>", "<absolute user-profile .ssh directory>"],
     "profile_shell_residual": [
       {"path_class": ".gemini", "operation": "shell_name_listing", "decision": "732", "builds": ["a3c1da45993afff85849d15c0c0bdfef1eed8d048489f9c03f046ec3f8d3221d"]}

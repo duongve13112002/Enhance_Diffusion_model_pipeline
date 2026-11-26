@@ -39,6 +39,7 @@ RUNTIME_KEYS = {
     "max_output_bytes",
     "stream_value_limit",
     "stream_truncation_marker",
+    "protected_read_allow",
     "env_allow",
     "extra_deny_paths",
     "shared_write_paths",
@@ -113,6 +114,10 @@ HOOK_KEYS = {
 # Measured hook names only. Argument shapes need explicit host qualification.
 TOOLS = {"run_command", "read_file", "write_file", "edit_file"}
 PROTECTED = {".secrets", ".git", ".venv", ".agents", ".claude", ".codex", ".gemini"}
+# safety-bound: every protected name except `.agents` (the project's own tooling folder) is a credential, auth or VCS
+# state location that no read exception (`protected_read_allow`) may name in any path part. Derived from PROTECTED, so
+# a protected name added later is refused until a decision lists it here.
+READ_EXCEPTION_REFUSED = frozenset(PROTECTED - {".agents"})
 USAGE_KEYS = {"cache_warn_ratio"}
 SESSION = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 
@@ -170,6 +175,39 @@ def relative(value: object, owner: str) -> str:
     if any(p.casefold() in PROTECTED for p in text.split("/")):
         raise ValueError(f"{owner}: protected path")
     return text
+
+
+def normal_part(part: str) -> str:
+    """The comparison form of one path part (NFKC + casefold), shared by the profile check and the hook."""
+    return unicodedata.normalize("NFKC", part).casefold()
+
+
+def read_prefixes(value: object) -> list[str]:
+    """`runtime.protected_read_allow`: project-relative `/` prefixes inside protected names that a worker may READ in
+    its own worktree. Each has at least two parts (never a bare protected name), no ambiguous part, no credential or
+    state name (`READ_EXCEPTION_REFUSED`), and the list holds no duplicate in comparison form. An empty list keeps
+    every protected name denied."""
+    if not isinstance(value, list):
+        raise ValueError("protected_read_allow: list required")
+    seen: set[tuple[str, ...]] = set()
+    for item in value:
+        text = plain(item, "protected_read_allow")
+        parts = text.split("/")
+        if (
+            "\\" in text
+            or ":" in text
+            or Path(text).is_absolute()
+            or len(parts) < 2
+            or any(p in {"", ".", ".."} or p.rstrip(" .") != p or "~" in p for p in parts)
+        ):
+            raise ValueError(
+                "protected_read_allow: unambiguous relative prefix of 2+ parts required"
+            )
+        key = tuple(normal_part(p) for p in parts)
+        if any(p in READ_EXCEPTION_REFUSED for p in key) or key in seen:
+            raise ValueError("protected_read_allow: credential/state name or duplicate refused")
+        seen.add(key)
+    return list(value)
 
 
 def strings(value: object, owner: str) -> list[str]:
@@ -397,6 +435,7 @@ def validate_runtime(value: object) -> dict[str, Any]:
         positive(rt[field], field)
     # Measured per agy build: the stream cuts a long string value to `stream_value_limit` characters and appends
     # `stream_truncation_marker`; the receipt keeps the full value (see `agy_review_guard.stream_value_matches`).
+    rt["protected_read_allow"] = read_prefixes(rt["protected_read_allow"])
     positive(rt["stream_value_limit"], "stream_value_limit")
     plain(rt["stream_truncation_marker"], "stream_truncation_marker")
     rt["env_allow"] = strings(rt["env_allow"], "env_allow")
