@@ -568,6 +568,11 @@ class OwnedTree:
         }
         self.receipt.write_text(json.dumps(body, allow_nan=False), encoding="utf8", newline="\n")
 
+    def wrapped(self, command: list[str]) -> list[str]:
+        """The argv the host really passes to CreateProcess; -S keeps wrapper startup isolated and
+        suspension also covers the venv launcher. Launch preflights measure this exact list."""
+        return [str(self.python), "-B", "-I", "-S", str(self.wrapper), "--", *command]
+
     def start(
         self,
         command: list[str],
@@ -577,8 +582,7 @@ class OwnedTree:
         *,
         cleanup_timeout_seconds: float,
     ) -> None:
-        # -S keeps wrapper startup isolated; suspension also covers the venv launcher.
-        command = [str(self.python), "-B", "-I", "-S", str(self.wrapper), "--", *command]
+        command = self.wrapped(command)
         options = {
             **options,
             "stdin": subprocess.PIPE,

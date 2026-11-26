@@ -1309,7 +1309,12 @@ def instrument(
         required = ("--sandbox", "--settings", "--output-format", "--model", "--effort")
         if cmd[0] != rt["agy_command"] or any(flag not in cmd for flag in required):
             raise ValueError("probe argv is not the production sandboxed agy form")
-        record["argv_sha256"] = sha("\0".join(cmd))
+        # The digest binds the session settings' bytes: a path argument is replaced by the file's content.
+        bound = list(cmd)
+        where = bound.index("--settings") + 1
+        if not bound[where].startswith("{"):
+            bound[where] = Path(bound[where]).read_text(encoding="utf8")
+        record["argv_sha256"] = sha("\0".join(bound))
         record["launched"] = True
         ledger_launch()
         return int(inner(name, worker, cmd, *args, **kwargs))

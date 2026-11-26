@@ -13,6 +13,7 @@ import json
 import os
 import platform
 import re
+import subprocess
 import sys
 import unicodedata
 import uuid
@@ -886,7 +887,56 @@ def child_env(worker: Mapping[str, Any], base: Mapping[str, str]) -> dict[str, s
     return env
 
 
-def build_command(worker: Mapping[str, Any], message_file: Path, resume: bool) -> list[str]:
+# protocol-bound: Windows CreateProcess limits. The command line and each environment string hold at most 32,767
+# characters including the terminating NUL; the current directory and the module path hold MAX_PATH (260) including
+# the NUL (long-path support is unmeasured here, so the conservative bound applies).
+CMDLINE_LIMIT = 32767
+ENV_STRING_LIMIT = 32767
+PATH_LIMIT = 260
+
+
+def check_launch_limits(
+    command: list[str],
+    wrapped: list[str],
+    env: Mapping[str, str],
+    paths: Mapping[str, str],
+) -> None:
+    """Refuse, before any spawn, a launch the OS would reject with WinError 206. The refusal is
+    `AGY_LAUNCH_LIMIT:<argv|inner_argv|env|env_var|path>` and names the part and its measured length, never a value."""
+
+    def refuse(part: str, detail: str) -> None:
+        raise ValueError(f"AGY_LAUNCH_LIMIT:{part}: {detail}")
+
+    for part, argv in (("inner_argv", command), ("argv", wrapped)):
+        length = len(subprocess.list2cmdline(argv)) + 1
+        if length > CMDLINE_LIMIT:
+            index = max(range(len(argv)), key=lambda i: len(argv[i]))
+            owner = argv[index - 1] if index and argv[index - 1].startswith("-") else "(positional)"
+            refuse(
+                part,
+                f"{length} chars exceeds {CMDLINE_LIMIT}; largest item is {len(argv[index])} chars after {owner}",
+            )
+    for name, value in env.items():
+        if len(name) + len(value) + 2 > ENV_STRING_LIMIT:
+            refuse(
+                "env_var", f"{name} is {len(name) + len(value) + 2} chars, limit {ENV_STRING_LIMIT}"
+            )
+    block = sum(len(name) + len(value) + 2 for name, value in env.items()) + 1
+    if block > ENV_STRING_LIMIT:
+        refuse("env", f"environment block is {block} chars, limit {ENV_STRING_LIMIT}")
+    for label, value in paths.items():
+        if len(value) + 1 > PATH_LIMIT:
+            refuse("path", f"{label} is {len(value)} chars, limit {PATH_LIMIT - 1}")
+
+
+def build_command(
+    worker: Mapping[str, Any],
+    message_file: Path,
+    resume: bool,
+    settings_file: Path | None = None,
+) -> list[str]:
+    """`settings_file` is the host-written session settings (see `agy_hooks.prepare`); without one the JSON is
+    inline, which `check_launch_limits` refuses once the deny list outgrows the command line."""
     ax = require_worker(worker, launch=True)
     rt, settings = ax["config"]["runtime"], ax["settings"]
     prompt = (
@@ -907,7 +957,7 @@ def build_command(worker: Mapping[str, Any], message_file: Path, resume: bool) -
         prompt,
         "--sandbox",
         "--settings",
-        json.dumps(module("agy_hooks").settings(ax), separators=(",", ":")),
+        module("agy_hooks").settings_text(ax) if settings_file is None else str(settings_file),
         "--model",
         settings["model"],
         "--effort",
