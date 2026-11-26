@@ -87,7 +87,12 @@ from image_correction.service_boundary import (
     load_inbound_security,
     wrap_inbound_app,
 )
-from image_correction.service_drain import DrainController, DrainHooks, draining_runner
+from image_correction.service_drain import (
+    DrainController,
+    DrainHooks,
+    StartupInterruptedError,
+    draining_runner,
+)
 from image_correction.service_signal_front import (
     ActiveRequests,
     SignalContext,
@@ -391,8 +396,20 @@ def create_managed_embedding_app(
             if startup_priming_timeout_seconds is not None:
                 # R3-EMBED-PRIME: the listener answers /health only after the self-test; a
                 # failure aborts the start-up (uvicorn exits non-zero), no lazy fallback.
+                priming = service.prime(timeout_seconds=startup_priming_timeout_seconds)
+                drain = None if front is None else front.drain
                 try:
-                    await service.prime(timeout_seconds=startup_priming_timeout_seconds)
+                    # A stop request during the self-test cancels it and aborts the start-up
+                    # before the listener binds (uvicorn's drain only starts after start-up).
+                    if drain is None:
+                        await priming
+                    else:
+                        await drain.run_startup(priming)
+                except StartupInterruptedError:
+                    logging.getLogger(__name__).warning(
+                        "embedding start-up self-test cancelled by a stop request"
+                    )
+                    raise
                 except Exception as error:
                     code = getattr(error, "code", type(error).__name__)
                     logging.getLogger(__name__).error(

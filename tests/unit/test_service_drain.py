@@ -1257,3 +1257,103 @@ def test_a_shutdown_key_accepts_a_value_above_the_removed_ceiling(
     assert node == above
     with pytest.raises(ValidationError):
         _revalidated(_example(service), **{dotted: below})
+
+
+async def _never() -> None:
+    await asyncio.sleep(60.0)
+
+
+@pytest.mark.asyncio
+async def test_startup_work_that_finishes_first_returns_its_result_or_its_own_failure() -> None:
+    drain = DrainController(deadline_seconds=1)
+
+    async def value() -> int:
+        return 7
+
+    async def broken() -> int:
+        raise ValueError("start-up step failed")
+
+    assert await drain.run_startup(value()) == 7
+    with pytest.raises(ValueError, match="start-up step failed"):
+        await drain.run_startup(broken())
+    assert not drain.requested
+
+
+@pytest.mark.asyncio
+async def test_a_stop_request_cancels_startup_work_and_aborts_the_start_up() -> None:
+    drain = DrainController(deadline_seconds=1)
+    cancelled = asyncio.Event()
+
+    async def work() -> None:
+        try:
+            await _never()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    runner = asyncio.ensure_future(drain.run_startup(work()))
+    await asyncio.sleep(0.1)
+    drain.request("sigint")
+    drain.request("sigint")
+    with pytest.raises(service_drain.StartupInterruptedError):
+        await asyncio.wait_for(runner, timeout=5.0)
+    assert cancelled.is_set()
+    # The requests stay recorded: the second operator signal is not lost.
+    assert drain.requested
+    assert drain._expedited is True
+
+
+@pytest.mark.asyncio
+async def test_startup_work_is_awaited_to_its_end_after_the_cancel_never_abandoned() -> None:
+    drain = DrainController(deadline_seconds=1)
+    finished = asyncio.Event()
+
+    async def work() -> None:
+        try:
+            await _never()
+        except asyncio.CancelledError:
+            # An owned cleanup that outlives the cancel (a shielded unload).
+            await asyncio.sleep(0.3)
+            finished.set()
+            raise
+
+    runner = asyncio.ensure_future(drain.run_startup(work()))
+    await asyncio.sleep(0.1)
+    drain.request("sigterm")
+    with pytest.raises(service_drain.StartupInterruptedError):
+        await asyncio.wait_for(runner, timeout=5.0)
+    assert finished.is_set()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_requested_before_the_work_starts_runs_none_of_it() -> None:
+    drain = DrainController(deadline_seconds=1)
+    drain.request("sigterm")
+    ran: list[int] = []
+
+    async def work() -> None:
+        ran.append(1)
+
+    with pytest.raises(service_drain.StartupInterruptedError):
+        await drain.run_startup(work())
+    assert ran == []
+
+
+@pytest.mark.asyncio
+async def test_cancelling_the_start_up_cancels_its_work() -> None:
+    drain = DrainController(deadline_seconds=1)
+    cancelled = asyncio.Event()
+
+    async def work() -> None:
+        try:
+            await _never()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    runner = asyncio.ensure_future(drain.run_startup(work()))
+    await asyncio.sleep(0.1)
+    runner.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await runner
+    assert cancelled.is_set()

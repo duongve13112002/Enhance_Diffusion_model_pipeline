@@ -83,6 +83,10 @@ class DrainError(RuntimeError):
     """A drain composition error (fixed text, no paths)."""
 
 
+class StartupInterruptedError(Exception):
+    """A stop was requested while the lifespan start-up was still running (fixed text)."""
+
+
 def counters_busy(counters: SignalCounters) -> bool:
     """Owned work the service still reports (requests, queue, busy slots)."""
     return counters.requests_active > 0 or counters.queue_depth > 0 or counters.slots_busy > 0
@@ -245,6 +249,51 @@ class DrainController:
             if self._signalled:
                 self._expedited = True
             self._signalled = True
+
+    async def run_startup[T](self, work: Awaitable[T]) -> T:
+        """Run start-up work that a stop request must be able to interrupt.
+
+        uvicorn installs its signal handlers before the lifespan start-up, but the drain task
+        only starts from the server tick, which runs after start-up. Without this a stop signal
+        during a long start-up step (a model self-test) is ignored until the step ends. The work
+        runs as a task raced against the drain request: on a request the task is cancelled
+        through its own cancel path and awaited to its end (owned loads and closes finish, never
+        abandoned), then :class:`StartupInterruptedError` aborts the start-up before any listener is
+        bound. The request stays recorded, so a later operator signal still counts as the second
+        one. A failure of the work itself propagates unchanged. A step that runs in a thread
+        and is drained by its owner (a model load) cannot be interrupted mid-step: the abort
+        waits for that step to end, then skips everything after it.
+        """
+        if self._trigger is not None:
+            # Requested before the work began: none of it runs.
+            if asyncio.iscoroutine(work):
+                work.close()
+            raise StartupInterruptedError("a stop was requested during start-up")
+        task = asyncio.ensure_future(work)
+        watcher = asyncio.get_running_loop().create_task(
+            self._wait_requested(), name="startup-drain-watch"
+        )
+        interrupted = False
+        try:
+            await asyncio.wait({task, watcher}, return_when=asyncio.FIRST_COMPLETED)
+            interrupted = not task.done()
+        finally:
+            watcher.cancel()
+            if not task.done():
+                task.cancel(msg=DRAIN_CANCELLED_CODE)
+                # The work is being abandoned: its own outcome after the cancel is not reported
+                # (a failed unload stays visible in the service's own cleanup state).
+                with contextlib.suppress(Exception, asyncio.CancelledError):
+                    await wait_non_abandonable_task(task)
+        if interrupted:
+            raise StartupInterruptedError("a stop was requested during start-up")
+        return task.result()
+
+    async def _wait_requested(self) -> None:
+        # Polled like the drain itself: ``request`` runs in a signal handler, which does not
+        # wake the loop on every platform, so an event would be set but not noticed in time.
+        while self._trigger is None:
+            await asyncio.sleep(_POLL_SECONDS)
 
     def ensure_running(self) -> None:
         if self._trigger is not None and self._run_task is None:
@@ -450,6 +499,7 @@ __all__ = [
     "DrainState",
     "DrainTrigger",
     "DrainingServer",
+    "StartupInterruptedError",
     "counters_busy",
     "counters_released",
     "counters_stopped_resident",

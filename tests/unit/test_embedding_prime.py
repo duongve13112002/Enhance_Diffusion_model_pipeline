@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ from image_correction.managed_embeddings import (
     ManagedEmbeddingError,
     ManagedEmbeddingSettings,
 )
+from image_correction.service_drain import StartupInterruptedError
 from tests.support.embedding_service_profile import (
     embedding_service_payload,
     embedding_service_resolved,
@@ -51,6 +53,9 @@ class _Backend:
         self, input_texts: Sequence[str], *, instruction: str | None
     ) -> ManagedEmbeddingBackendResult:
         self._factory.encoded.append(tuple(input_texts))
+        self._factory.encode_started.set()
+        if self._factory.encode_seconds:
+            await asyncio.sleep(self._factory.encode_seconds)
         return ManagedEmbeddingBackendResult(
             vectors=tuple((1.0,) * self._factory.dimensions for _ in input_texts),
             token_counts=tuple(1 for _ in input_texts),
@@ -74,8 +79,12 @@ class _Factory:
         fail: bool = False,
         close_seconds: float = 0.0,
         close_error: bool = False,
+        encode_seconds: float = 0.0,
     ) -> None:
         self.loads = 0
+        self.load_started = threading.Event()
+        self.encode_started = threading.Event()
+        self.encode_seconds = encode_seconds
         self.encoded: list[tuple[str, ...]] = []
         self.closed: list[bool] = []
         self.dimensions = 0
@@ -89,6 +98,7 @@ class _Factory:
     ) -> ManagedEmbeddingBackend:
         self.loads += 1
         self.dimensions = settings.dimensions
+        self.load_started.set()
         if self._load_seconds:
             await asyncio.sleep(self._load_seconds)
         if self._fail:
@@ -236,6 +246,153 @@ def test_priming_load_failure_is_a_start_up_failure_without_lazy_fallback(
         raise AssertionError("the listener must not start")
     assert raised.value.code == "managed_embedding_backend_unavailable"
     assert factory.loads == 1
+
+
+def _stop_while_priming(
+    composition: Any, started: threading.Event, *, signals: int = 1
+) -> tuple[dict[str, Any], float]:
+    """Start the app, send stop requests once the self-test is under way, time the exit."""
+
+    outcome: dict[str, Any] = {}
+
+    def serve() -> None:
+        try:
+            with TestClient(composition.app):
+                outcome["listener"] = True
+        except BaseException as error:  # the start-up abort is the result under test
+            outcome["error"] = error
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    assert started.wait(10.0), "the self-test never started"
+    began = time.monotonic()
+    for _ in range(signals):
+        composition.drain.request("sigterm")
+    thread.join(10.0)
+    assert not thread.is_alive(), "a stop request during priming was ignored"
+    return outcome, time.monotonic() - began
+
+
+def test_a_stop_during_a_slow_priming_load_aborts_the_start_up_without_a_listener(
+    project_root: Path, project_tmp: Path
+) -> None:
+    # The load is owned by the worker and drained, never abandoned: the abort waits for it
+    # (1.5 s here); the batch the worker already holds may still finish its one tiny forward,
+    # then the backend is unloaded and no listener is bound.
+    factory = _Factory(load_seconds=1.5)
+    composition = _compose(project_root, project_tmp, factory, priming=120.0)
+    # Two operator signals: the second must stay recorded (it counts as the expediting one).
+    outcome, elapsed = _stop_while_priming(composition, factory.load_started, signals=2)
+    assert isinstance(outcome["error"], StartupInterruptedError)
+    assert "listener" not in outcome
+    assert elapsed < 6.0
+    assert factory.closed == [True]
+    assert composition.service.snapshot().worker_count == 0
+    assert composition.drain._expedited is True
+    assert composition.drain.state == "closed"
+
+
+def test_a_stop_during_the_first_forward_unloads_the_backend_before_the_exit(
+    project_root: Path, project_tmp: Path
+) -> None:
+    factory = _Factory(encode_seconds=1.5)
+    composition = _compose(project_root, project_tmp, factory, priming=120.0)
+    outcome, elapsed = _stop_while_priming(composition, factory.encode_started)
+    assert isinstance(outcome["error"], StartupInterruptedError)
+    assert "listener" not in outcome
+    assert elapsed < 6.0
+    # The cancel path unloaded the loaded backend and released its worker.
+    assert factory.closed == [True]
+    assert composition.service.snapshot().worker_count == 0
+
+
+def test_priming_that_ends_before_any_stop_request_is_unchanged_with_a_drain(
+    project_root: Path, project_tmp: Path
+) -> None:
+    factory = _Factory()
+    composition = _compose(project_root, project_tmp, factory, priming=30.0)
+    assert composition.drain is not None
+    with TestClient(composition.app) as client:
+        assert client.get("/health").status_code == 200
+    assert factory.closed == [True]
+
+
+def test_priming_unload_budget_shrinks_by_the_time_the_load_already_took(
+    project_root: Path, project_tmp: Path
+) -> None:
+    # Load 0.6 s plus unload 0.6 s overrun a 1.0 s deadline although each alone fits it.
+    factory = _Factory(load_seconds=0.6, close_seconds=0.6)
+    composition = _compose(project_root, project_tmp, factory, priming=1.0)
+    with pytest.raises(ManagedEmbeddingError) as raised, TestClient(composition.app):
+        raise AssertionError("the listener must not start")
+    assert raised.value.code == "managed_embedding_prime_unload_timeout"
+
+
+@pytest.mark.asyncio
+async def test_the_probe_is_joined_even_when_the_verification_fails_first(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction.qwen3_vl_embedding_artifacts import Qwen3VLEmbeddingArtifactError
+
+    vl, settings, _profile = _vl_factory_and_settings(project_root, project_tmp)
+    probe_done = threading.Event()
+
+    def probe(_timeout: float, _include_gpus: bool) -> Any:
+        time.sleep(0.4)
+        probe_done.set()
+        return None
+
+    def verifier(_settings: Any) -> Any:
+        raise Qwen3VLEmbeddingArtifactError()
+
+    monkeypatch.setattr(vl, "_validate_snapshot_contract", lambda _contract: None)
+    factory = vl.TransformersQwen3VLEmbeddingBackendFactory(
+        artifact_verifier=verifier,
+        contract_loader=lambda _snapshot: None,
+        library_loader=lambda: None,
+        resource_probe=probe,
+        cuda_environment_validator=lambda: None,
+        host_memory_releaser=lambda: None,
+    )
+    with pytest.raises(vl.Qwen3VLEmbeddingBackendError):
+        await factory(settings, device_id=settings.device_ids[0])
+    # No probe thread outlives the failed load (it would still be running nvidia-smi).
+    assert probe_done.is_set()
+
+
+@pytest.mark.asyncio
+async def test_a_probe_that_outlasts_the_verification_still_gives_a_successful_load(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vl, settings, _profile = _vl_factory_and_settings(project_root, project_tmp)
+    inventory = object()
+    admitted: list[object] = []
+
+    class _ReachedError(Exception):
+        pass
+
+    def probe(_timeout: float, _include_gpus: bool) -> Any:
+        time.sleep(0.4)
+        return inventory
+
+    def admit(_settings: Any, _selection: Any, seen: Any) -> None:
+        admitted.append(seen)
+        raise _ReachedError
+
+    monkeypatch.setattr(vl, "_validate_snapshot_contract", lambda _contract: None)
+    monkeypatch.setattr(vl, "_admit_resources", admit)
+    factory = vl.TransformersQwen3VLEmbeddingBackendFactory(
+        artifact_verifier=lambda _settings: settings.snapshot_path,
+        contract_loader=lambda _snapshot: None,
+        library_loader=lambda: None,
+        resource_probe=probe,
+        cuda_environment_validator=lambda: None,
+        host_memory_releaser=lambda: None,
+    )
+    with pytest.raises(Exception):  # noqa: B017 - only the admission point is asserted
+        await factory(settings, device_id=settings.device_ids[0])
+    # The verification returned at once; the load waited for the slow probe's real result.
+    assert admitted == [inventory]
 
 
 @pytest.mark.asyncio
