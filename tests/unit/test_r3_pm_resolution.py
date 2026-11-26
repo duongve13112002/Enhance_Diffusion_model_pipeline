@@ -1534,9 +1534,9 @@ def test_a_hanging_git_is_killed_at_the_configured_timeout(tmp_path: Path) -> No
     assert time.monotonic() - started < 20
     beat = folder / "beat.txt"
     time.sleep(1.0)
-    first = beat.read_text()
+    first = beat.read_text(encoding="utf-8")
     time.sleep(1.0)
-    assert beat.read_text() == first  # the child no longer runs
+    assert beat.read_text(encoding="utf-8") == first  # the child no longer runs
 
 
 def test_a_missing_or_relative_git_is_unavailable(tmp_path: Path) -> None:

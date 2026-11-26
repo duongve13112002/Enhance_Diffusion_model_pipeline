@@ -81,8 +81,14 @@ def test_the_planner_text_puts_the_flag_on_the_negative_and_the_command_event() 
         "Never flag depicted actions, relations, new items, plain absence, preservation, "
         "exceptions or double negation.",
         "Otherwise omit it or set false per OUTPUT_SCHEMA; ignore unflagged negative change_kind.",
-        "Each command event supplies covered_by: indexes of retained visual obligations that "
-        "cover its intent, never another command. Missing, empty or unbound coverage means review.",
+        # V28 (712 fix round 3 class A, commit 69e4d839) reworded the covered_by rule on purpose:
+        # distinct indexes, never its own index, other items omit it, and a command without
+        # bound coverage means review.
+        "Each command event (requested_edit true) supplies covered_by: distinct indexes of "
+        "retained visual obligations that cover its intent, never its own index, never another "
+        "command.",
+        "Every other item omits covered_by (never []).",
+        "Missing, empty or unbound coverage on a command means review.",
     )
     offsets = [_PLANNER_SYSTEM_TEXT.index(instruction) for instruction in instructions]
     assert offsets == sorted(offsets)

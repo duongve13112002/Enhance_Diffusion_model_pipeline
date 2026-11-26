@@ -916,6 +916,7 @@ def test_every_script_that_builds_the_runtime_from_a_profile_stamps_the_arm() ->
     )
 
     assert [path.name for path in runners] == [
+        "edit712_run.py",  # decision 712 runner: stamps the arm in its live summary
         "lmf1_experiment.py",  # T-LANG-MODEL-FIRST: labelled by its own report, see OWN_LABEL
         "lmf691_negation.py",  # decision 691: labelled by its own report, see OWN_LABEL
         "planner_effort_ab.py",  # decision 540: stamps the arm of each A/B profile

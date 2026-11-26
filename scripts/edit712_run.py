@@ -1364,6 +1364,8 @@ def unbound_summary(
 
 async def live_run(args: argparse.Namespace, code_root: Path, project_root: Path) -> dict[str, Any]:
     check_code_origin(code_root)
+    from image_correction.vlm_arm import vlm_arm_from_settings
+
     frozen = load_pinned_set(code_root)
     classes = row_classes(code_root)
     rows = select_rows(frozen, args.rows)
@@ -1452,6 +1454,8 @@ async def live_run(args: argparse.Namespace, code_root: Path, project_root: Path
             summary = unbound_summary(error, len(units), entries)
     finally:
         lock.unlink(missing_ok=True)
+    # The arm and role table the profile ran (decision 412 sibling sweep): no unlabelled artifact.
+    summary["vlm_arm"] = vlm_arm_from_settings(settings).as_record()
     summary["stopped"] = stopped
     summary["ledger_calls_total"] = ledger_spent(path, resolved.settings)
     summary["run_rows"] = sorted(done)
