@@ -13,7 +13,6 @@ from types import SimpleNamespace
 
 import agy_guard as guard
 import pytest
-from test_agy_hooks import command_world as command_world
 from test_cli_worker_agy import agy
 from test_cli_worker_agy import agy_world as agy_world
 from test_cli_worker_agy import launcher as launcher
@@ -35,22 +34,10 @@ def test_hooks_json_changed_during_turn_fails_the_turn(agy_world):
     w = agy_world
     host = agy.module("agy_hooks")
     policy = host.prepare(w.worker)
-    receipts = policy.with_suffix(".receipts")
-    receipts.mkdir()
-    (receipts / "synthetic.json").write_text(
-        json.dumps(
-            {
-                "launch": policy.stem,
-                "tool": "read_file",
-                "decision": "allow",
-                "input_sha256": "a" * 64,
-            }
-        ),
-        encoding="utf8",
-    )
     (w.cwd / ".agents/hooks.json").write_text("{}", encoding="utf8")
-    with pytest.raises(ValueError):
-        host.read_receipts(w.worker, policy)
+    body = json.loads(policy.read_text("utf8"))
+    with pytest.raises(ValueError, match="changed during turn"):
+        host.verify_declaration(w.ax, body)
 
 
 def test_malformed_stdin_returns_deny_and_measured_exit(agy_world, monkeypatch, capsys):
@@ -58,7 +45,7 @@ def test_malformed_stdin_returns_deny_and_measured_exit(agy_world, monkeypatch, 
     policy = agy.module("agy_hooks").prepare(w.worker)
     monkeypatch.setattr(guard, "HOST", w.root / "tools/agent-workflow")
     monkeypatch.setattr(guard.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b"{")))
-    actual = guard.main(["--policy", str(policy), "--deny-exit", "7"])
+    actual = guard.main(["--policy", str(policy), "--deny-exit", "7", "--event", "pre"])
     assert json.loads(capsys.readouterr().out)["decision"] == "deny"
     # Sister-host measured exit, not a live observation on this host.
     assert actual == 7
@@ -80,7 +67,7 @@ def test_denial_exit_override_changes_hook_and_malformed_input(agy_world, monkey
     assert "--deny-exit 9" in (w.cwd / ".agents/hooks.json").read_text("utf8")
     monkeypatch.setattr(guard, "HOST", w.root / "tools/agent-workflow")
     monkeypatch.setattr(guard.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b"{")))
-    assert guard.main(["--policy", str(policy), "--deny-exit", "9"]) == 9
+    assert guard.main(["--policy", str(policy), "--deny-exit", "9", "--event", "pre"]) == 9
     assert json.loads(capsys.readouterr().out)["decision"] == "deny"
 
 
@@ -120,22 +107,15 @@ def test_junction_created_during_turn_blocks_reset_and_refuses(acl_world, monkey
 def test_every_admitted_tool_has_a_closed_schema_or_denies(agy_world, tool):
     schema = agy_world.cfg["runtime"]["tool_schemas"][tool]
     assert schema["required"]
-    with pytest.raises(ValueError, match="argument shape"):
+    with pytest.raises(ValueError, match="argument missing"):
         guard.decide({"toolCall": {"name": tool, "args": {}}}, agy_world.ax)
 
 
-def test_wrapper_stems_and_tool_classes_come_from_profile(command_world):
-    w = command_world
-    w.cfg["runtime"]["command_policy"] = {
-        "interpreter_stems": ["alternate-python"],
-        "forbidden_stems": ["alternate-agent"],
-        "allowed_tool_classes": ["read"],
-    }
+def test_tool_classes_come_from_profile(agy_world):
+    w = agy_world
+    w.cfg["runtime"]["command_policy"] = {"allowed_tool_classes": ["read"]}
     w.config.write_text(json.dumps(w.cfg), encoding="utf8")
     ax = agy.resolve_worker(w.cfg, "agy-dev", w.root, w.cwd, "worker", w.config, {})
-    for line in ["alternate-agent -p x", "alternate-python -B alternate-agent.py x"]:
-        with pytest.raises(ValueError, match="nested"):
-            guard.command_check(line, ax)
     with pytest.raises(ValueError, match="class is disabled"):
         guard.decide({"toolCall": {"name": "write_file", "args": {}}}, ax)
     assert (

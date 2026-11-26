@@ -87,29 +87,44 @@ def prepare(worker: dict[str, Any]) -> Path:
     _, python = b.module("codex_backend").venv_layout(
         b.contained(root, ax["config"]["runtime"]["venv_dir"])
     )
-    argv = [
-        str(python),
-        "-B",
-        "-I",
-        str(Path(__file__).parent / "hooks/agy_guard.py"),
-        "--policy",
-        str(policy_file),
-        "--deny-exit",
-        str(hooks["deny_exit_code"]),
-    ]
-    if os.name == "nt" and any(any(c in part for c in ' \t"&|<>^%') for part in argv):
-        raise ValueError("unmeasured Windows hook command quoting refused")
-    command = " ".join(argv) if os.name == "nt" else shlex.join(argv)
-    table = {
-        "PreToolUse": [
+    matcher = b.current_build(ax["config"]["runtime"], {"probed", "probe"})["matcher"]
+
+    def hook_command(event: str) -> str:
+        argv = [
+            str(python),
+            "-B",
+            "-I",
+            str(Path(__file__).parent / "hooks/agy_guard.py"),
+            "--policy",
+            str(policy_file),
+            "--deny-exit",
+            str(hooks["deny_exit_code"]),
+            "--event",
+            event,
+        ]
+        if os.name == "nt" and any(any(c in part for c in ' \t"&|<>^%') for part in argv):
+            raise ValueError("unmeasured Windows hook command quoting refused")
+        return " ".join(argv) if os.name == "nt" else shlex.join(argv)
+
+    def entry(event: str) -> list[dict[str, Any]]:
+        return [
             {
-                "matcher": ".*",
+                "matcher": matcher,
                 "hooks": [
-                    {"type": "command", "command": command, "timeout": hooks["timeout_seconds"]}
+                    {
+                        "type": "command",
+                        "command": hook_command(event),
+                        "timeout": hooks["timeout_seconds"],
+                    }
                 ],
             }
         ]
-    }
+
+    table = {"PreToolUse": entry("pre"), "PostToolUse": entry("post")}
+    # The host creates the receipts folder; a hook never creates it, so a missing folder is itself evidence.
+    receipts = policy_file.with_suffix(".receipts")
+    b.module("worktree_acl").no_links(receipts)
+    receipts.mkdir(exist_ok=True)
     hook_path = cwd / ".agents/hooks.json"
     b.module("worktree_acl").no_links(hook_path)
     if hook_path.exists():
@@ -131,35 +146,3 @@ def verify_declaration(ax: dict[str, Any], policy: dict[str, Any]) -> None:
         raise ValueError("workspace hooks missing or linked")
     if hashlib.sha256(target.read_bytes()).hexdigest() != policy["workspace_hooks_sha256"]:
         raise ValueError("workspace hooks changed during turn")
-
-
-def read_receipts(worker: dict[str, Any], policy_file: Path) -> None:
-    """Require observed dispatch for this exact launch; admission is not execution proof."""
-    b = backend()
-    ax = b.require_worker(worker)
-    hooks = ax["config"]["runtime"]["hooks"]
-    directory = policy_file.with_suffix(".receipts")
-    b.module("worktree_acl").no_links(directory)
-    if not directory.is_dir():
-        raise ValueError("no Agy hook receipt; tool dispatch not established")
-    count, seen = 0, False
-    for file in directory.iterdir():
-        b.module("worktree_acl").no_links(file)
-        count += file.stat().st_size
-        if count > ax["config"]["runtime"]["max_output_bytes"]:
-            raise ValueError("hook receipts exceed configured output budget")
-        record = b.read_json(file, hooks["max_input_bytes"], hooks["max_depth"])
-        record = b.shape(record, {"launch", "tool", "decision", "input_sha256"}, "hook receipt")
-        if (
-            record["launch"] != policy_file.stem
-            or record["tool"] not in ax["settings"]["allowed_tools"]
-            or record["decision"] not in {"allow", "deny"}
-        ):
-            raise ValueError("hook receipt launch/tool mismatch")
-        if not isinstance(record["input_sha256"], str) or len(record["input_sha256"]) != 64:
-            raise ValueError("invalid input digest receipt")
-        seen = seen or record["decision"] == "allow"
-    if not seen:
-        raise ValueError("no allowed tool admission was observed in this launch")
-    policy = b.read_json(policy_file, b.CONFIG_BYTES, b.CONFIG_DEPTH)
-    verify_declaration(ax, policy)

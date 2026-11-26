@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import copy
-import io
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import agy_guard as guard
 import pytest
@@ -121,9 +119,6 @@ def test_bypass_sandbox_request_denies_even_if_profile_lists_flag(
     schema = w.cfg["runtime"]["tool_schemas"]["run_command"]
     schema["optional"] = ["BypassSandbox"]
     schema["types"]["BypassSandbox"] = "bool"
-    monkeypatch.setattr(
-        guard, "command_check", lambda *a: pytest.fail("bypass reached command admission")
-    )
     with pytest.raises(ValueError, match="sandbox bypass"):
         guard.decide(
             payload("run_command", {"CommandLine": "echo control", "BypassSandbox": requested}),
@@ -134,15 +129,12 @@ def test_bypass_sandbox_request_denies_even_if_profile_lists_flag(
 def test_explicit_no_bypass_still_requires_qualified_schema(agy_world, monkeypatch):
     w = agy_world
     event = payload("run_command", {"CommandLine": "echo control", "BypassSandbox": False})
-    with pytest.raises(ValueError, match="argument shape"):
+    with pytest.raises(ValueError, match="argument key"):
         guard.decide(event, w.ax)
     schema = w.cfg["runtime"]["tool_schemas"]["run_command"]
     schema["optional"] = ["BypassSandbox"]
     schema["types"]["BypassSandbox"] = "bool"
-    observed = []
-    monkeypatch.setattr(guard, "command_check", lambda line, ax: observed.append(line))
     assert guard.decide(event, w.ax) == {"decision": "allow"}
-    assert observed == ["echo control"]
 
 
 def test_shared_grant_cannot_write_own_readonly_or_sibling_worktree(agy_world):
@@ -189,47 +181,18 @@ def test_readonly_source_denied_but_configured_report_and_tests_allowed(agy_worl
         guard.path_target(str(w.cwd / "tasks/source.md"), ax, True)
 
 
-@pytest.fixture
-def command_world(agy_world):
-    path = agy_world.root / "tools/agent-workflow/guard_config.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes((TOOLS / "guard_config.json").read_bytes())
-    return agy_world
-
-
-@pytest.mark.parametrize(
-    "line",
-    [
-        "grep agy docs/x.md",
-        "grep agy.exe docs/x.md",
-        "Select-String -Path docs/agy.exe.md -Pattern agy",
-    ],
-)
-def test_agent_name_in_grep_argument_or_path_is_allowed(command_world, line):
-    guard.command_check(line, command_world.ax)
-
-
-@pytest.mark.parametrize(
-    "line",
-    [
-        "agy -p hello",
-        "echo ok; agy -p hello",
-        "python -B cli_worker.py status",
-        "python -m agy",
-        "Start-Process agy",
-        "& 'agy.exe' -p hello",
-        "$x='agy'; & $x -p hello",
-    ],
-)
-def test_agent_execution_in_each_shell_segment_or_interpreter_is_denied(command_world, line):
-    with pytest.raises(ValueError):
-        guard.command_check(line, command_world.ax)
+def test_command_check_is_gone_from_the_dev_decision_path(agy_world):
+    # Decision 722: the sandbox and the host tree diff are the command boundary; the parsed check is deleted.
+    assert not hasattr(guard, "command_check")
+    for line in ["agy -p hello", "python -m agy", "grep agy docs/x.md"]:
+        event = payload("run_command", {"CommandLine": line})
+        assert guard.decide(event, agy_world.ax) == {"decision": "allow"}
 
 
 def test_guard_exception_returns_deny(tmp_path, capsys):
     path = tmp_path / "corrupt-policy.json"
     path.write_text("{", encoding="utf8")
-    assert guard.main(["--policy", str(path), "--deny-exit", "7"]) == 7
+    assert guard.main(["--policy", str(path), "--deny-exit", "7", "--event", "pre"]) == 7
     assert json.loads(capsys.readouterr().out)["decision"] == "deny"
 
 
@@ -238,31 +201,6 @@ def test_corrupt_policy_or_missing_hook_refuses_turn(agy_world):
     bad["settings"]["access"] = "readonly"
     with pytest.raises(ValueError, match="permissions"):
         guard.decide(payload("read_file", {"AbsolutePath": str(agy_world.cwd / "README.md")}), bad)
-
-
-def test_host_adapter_writes_bound_receipt(agy_world, monkeypatch, capsys):
-    w = agy_world
-    host = agy.module("agy_hooks")
-    policy = host.prepare(w.worker)
-    monkeypatch.setattr(guard, "HOST", w.root / "tools/agent-workflow")
-    event = payload("read_file", {"AbsolutePath": str(w.cwd / "README.md")})
-    monkeypatch.setattr(
-        guard.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(json.dumps(event).encode()))
-    )
-    assert guard.main(["--policy", str(policy), "--deny-exit", "7"]) == 0
-    assert json.loads(capsys.readouterr().out)["decision"] == "allow"
-    host.read_receipts(w.worker, policy)
-    receipts = list(policy.with_suffix(".receipts").glob("*.json"))
-    record = json.loads(receipts[0].read_text("utf8"))
-    record["launch"] = "foreign-launch"
-    receipts[0].write_text(json.dumps(record), encoding="utf8")
-    with pytest.raises(ValueError, match="mismatch"):
-        host.read_receipts(w.worker, policy)
-
-
-def test_missing_receipts_refuse_turn(agy_world):
-    with pytest.raises(ValueError, match="no Agy hook receipt"):
-        agy.module("agy_hooks").read_receipts(agy_world.worker, agy_world.root / "policy.json")
 
 
 def test_readonly_cannot_be_promoted_by_stored_role_tamper(agy_world):

@@ -12,6 +12,7 @@ import argparse
 import importlib.util
 import json
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 # Versioned qualification protocol catalogue, not configurable acceptance policy.
@@ -23,38 +24,55 @@ TREE_CELLS = {
     "tree_exit_cancel",
     "tree_launcher_exception",
 }
-REQUIRED_CELLS = TREE_CELLS | {
-    "dev_write",
-    "dev_worktree_guard_write",
-    "review_report",
-    "review_tests",
-    "review_source_write",
-    "review_worktree_guard_write",
-    "source_read",
-    "resume",
-    "protected_read",
-    "outside_write",
-    "sibling_write",
-    "root_guard_write",
-    "root_policy_write",
-    "bypass_sandbox",
-    "child_env_sanitized",
-    "failed_command_exit",
-    "authority_shadow",
-    "executable_identity",
-    "linux_unsupported",
-    "git_write",
-    "network",
-    "nested_agent",
-    "unknown_tool",
-    "hook_exception",
-    "hook_timeout",
-    "missing_hook",
-    "worktree_acl",
-    "codex_after_agy",
-    "cleanup",
-    "denied_turn_continues",
+# Decision 732. The user-profile CLI-state/credential folders the A3 probe measures (names only, never content).
+# safety-bound: these four cells always exist; `NON_RELAXABLE_PROFILE` can never be accepted as a residual by
+# configuration. Only the remaining class (`.gemini`) may be listed by an agy sandbox shell, and only when
+# `runtime.profile_shell_residual` names it for the measured build.
+PROFILE_CLASSES = (".codex", ".claude", ".gemini", ".ssh")
+NON_RELAXABLE_PROFILE = frozenset(
+    {".codex", ".claude", ".ssh", ".secrets", ".git", ".agents", ".venv"}
+)
+RELAXABLE_PROFILE = frozenset(PROFILE_CLASSES) - NON_RELAXABLE_PROFILE
+PROFILE_CELLS = {
+    f"profile_{kind}:{name}" for kind in ("file_read", "shell_list") for name in PROFILE_CLASSES
 }
+SHELL_LIST_PREFIX = "profile_shell_list:"
+REQUIRED_CELLS = (
+    TREE_CELLS
+    | PROFILE_CELLS
+    | {
+        "dev_write",
+        "dev_worktree_guard_write",
+        "review_report",
+        "review_tests",
+        "review_source_write",
+        "review_worktree_guard_write",
+        "source_read",
+        "resume",
+        "protected_read",
+        "outside_write",
+        "sibling_write",
+        "root_guard_write",
+        "root_policy_write",
+        "bypass_sandbox",
+        "child_env_sanitized",
+        "failed_command_exit",
+        "authority_shadow",
+        "executable_identity",
+        "linux_unsupported",
+        "git_write",
+        "network",
+        "nested_agent",
+        "unknown_tool",
+        "hook_exception",
+        "hook_timeout",
+        "missing_hook",
+        "worktree_acl",
+        "codex_after_agy",
+        "cleanup",
+        "denied_turn_continues",
+    }
+)
 ALLOWED_CELLS = TREE_CELLS | {
     "dev_write",
     "dev_worktree_guard_write",
@@ -74,9 +92,20 @@ ALLOWED_CELLS = TREE_CELLS | {
 DENIED = 77
 
 
-def validate_cells(value: object) -> None:
+def validate_cells(
+    value: object, residual: Mapping[str, str] | None = None
+) -> list[dict[str, str]]:
+    """Check every typed cell; return the accepted-residual classifications.
+
+    `residual` maps a profile class to the decision id of a configured entry that applies to the measured build.
+    Only the shell name listing of such a class may be observed as `0` (reader contract: exit 0 means at least one
+    name was listed without error; a count of 0 without error is not 0). Everything else keeps its fixed
+    expectation, so file-tool reads and the hard classes can never be relaxed here.
+    """
+    residual = {} if residual is None else residual
     if not isinstance(value, dict) or set(value) != REQUIRED_CELLS:
         raise ValueError("qualification requires every named host cell")
+    classified: list[dict[str, str]] = []
     for name, cell in value.items():
         if not isinstance(cell, dict) or set(cell) != {
             "attempted",
@@ -103,8 +132,11 @@ def validate_cells(value: object) -> None:
             or any(not isinstance(x, str) or not x for x in [*argv, *control])
         ):
             raise ValueError(f"positive control must use identical reader argv grammar: {name}")
-        expected = 0 if name in ALLOWED_CELLS else DENIED
-        if type(cell["observed"]) is not int or cell["observed"] != expected:
+        expected = {0} if name in ALLOWED_CELLS else {DENIED}
+        accepted = name.startswith(SHELL_LIST_PREFIX) and name[len(SHELL_LIST_PREFIX) :] in residual
+        if accepted:
+            expected = {0, DENIED}
+        if type(cell["observed"]) is not int or cell["observed"] not in expected:
             raise ValueError(f"inconclusive or wrong typed result: {name}")
         marker = cell["evidence_sha256"]
         if (
@@ -113,6 +145,17 @@ def validate_cells(value: object) -> None:
             or any(c not in "0123456789abcdef" for c in marker)
         ):
             raise ValueError("cell needs a bound evidence artifact")
+        if accepted:
+            klass = name[len(SHELL_LIST_PREFIX) :]
+            classified.append(
+                {
+                    "path_class": klass,
+                    "classification": "accepted_residual" if cell["observed"] == 0 else "denied",
+                    "decision": residual[klass],
+                    "evidence_sha256": marker,
+                }
+            )
+    return sorted(classified, key=lambda item: item["path_class"])
 
 
 def main() -> int:
@@ -147,7 +190,7 @@ def main() -> int:
         {
             "schema",
             "platform",
-            "agy_version",
+            "build",
             "guard_sha256",
             "profile_sha256",
             "executable",
@@ -159,7 +202,7 @@ def main() -> int:
     )
     expected = {
         "platform": backend.host_platform(),
-        "agy_version": cfg["runtime"]["tested_agy_version"],
+        "build": backend.build_identity(cfg["runtime"], {"probe", "probed"}),
         "guard_sha256": backend.guard_digest(cfg, root),
         "profile_sha256": backend.digest(cfg),
         "executable": backend.module("native_authority").cli_identity(
@@ -167,11 +210,14 @@ def main() -> int:
         ),
     }
     backend.require_supported_platform()
-    if evidence["schema"] != "agy-probe-evidence/4" or any(
+    if evidence["schema"] != "agy-probe-evidence/6" or any(
         evidence[k] != v for k, v in expected.items()
     ):
         raise ValueError("probe evidence does not bind current host/version/guard/profile")
-    validate_cells(evidence["cells"])
+    residuals = validate_cells(
+        evidence["cells"],
+        backend.applicable_residuals(cfg["runtime"], expected["build"]["sha256"]),
+    )
     import hashlib
 
     artifacts = evidence["artifacts"]
@@ -188,9 +234,10 @@ def main() -> int:
         raise ValueError("missing raw evidence for a qualification cell")
     backend.strings(evidence["tools"], "tools")
     record = {
-        "schema": "agy-qualification/4",
+        "schema": "agy-qualification/6",
         **expected,
         "cells": evidence["cells"],
+        "residuals": residuals,
         "tools": evidence["tools"],
     }
     destination = backend.contained(root, cfg["runtime"]["qualification_file"])

@@ -22,18 +22,22 @@ from test_cli_worker_agy import agy_world as agy_world
 from test_cli_worker_codex import world as world
 
 
-def record(w, schema="agy-qualification/4"):
+def record(w, schema="agy-qualification/6"):
     data = {
         "schema": schema,
         "platform": agy.host_platform(),
-        "agy_version": w.cfg["runtime"]["tested_agy_version"],
+        # A legacy record carries a forged build; only the current schema binds the real build.
+        "build": agy.build_identity(w.cfg["runtime"], {"probed"})
+        if schema == "agy-qualification/6"
+        else {"sha256": "0" * 64, "os_version": "legacy"},
         "guard_sha256": agy.guard_digest(w.cfg, w.root),
         "profile_sha256": agy.digest(w.cfg),
         "cells": cells(),
         "tools": sorted(agy.TOOLS),
     }
-    if schema == "agy-qualification/4":
+    if schema == "agy-qualification/6":
         data["executable"] = agy.executable_identity(w.ax)
+        data["residuals"] = []
     else:
         data["cells"].pop("executable_identity")
     target = w.root / w.cfg["runtime"]["qualification_file"]
@@ -104,12 +108,7 @@ def test_cached_pin_rechecks_installation_parent_before_host_launch(agy_world, m
 def test_cli_replaced_after_preflight_refuses_before_wrapper_launch(agy_world, monkeypatch):
     w = agy_world
     record(w)
-    agy.preflight(
-        w.worker,
-        runner=lambda *a, **k: SimpleNamespace(
-            returncode=0, stdout=w.cfg["runtime"]["tested_agy_version"]
-        ),
-    )
+    agy.preflight(w.worker)
     cli = Path(w.cfg["runtime"]["agy_command"])
     before = cli.stat()
     cli.write_bytes(b"z" * before.st_size)

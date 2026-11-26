@@ -240,8 +240,14 @@ def registered(root: Path, cwd: Path, cfg: dict[str, Any], runner: Callable[...,
     backlink = Path(reverse.read_text("utf8").strip())
     if not backlink.is_absolute() or backlink.resolve() != gitfile:
         raise ValueError("worktree reciprocal gitdir mismatch")
-    # /T must never traverse a junction, even one whose target stays in the tree.
-    for directory, folders, files in os.walk(cwd, followlinks=False):
+
+    # /T must never traverse a junction, and must never rewrite the DACL of an object a hard link shares with a file
+    # outside the tree. The walk covers every folder (an unreadable one is an error, never a silent skip) and
+    # runs immediately before every remaining recursive write (pre-turn repair and PM recovery).
+    def unreadable(exc: OSError) -> None:
+        raise ValueError(f"unreadable descendant prevents recursive ACL reset: {exc}") from exc
+
+    for directory, folders, files in os.walk(cwd, followlinks=False, onerror=unreadable):
         for name in (*folders, *files):
             item = Path(directory) / name
             info = item.lstat()
@@ -250,10 +256,12 @@ def registered(root: Path, cwd: Path, cfg: dict[str, Any], runner: Callable[...,
                 or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
             ):
                 raise ValueError(f"reparse descendant prevents recursive ACL reset: {item}")
+            if stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
+                raise ValueError(f"hard-linked descendant prevents recursive ACL reset: {item}")
     return cwd
 
 
-def flags(root: Path, cwd: Path, cfg: dict[str, Any], runner: Callable[..., Any]) -> str:
+def read_sddl(root: Path, cwd: Path, cfg: dict[str, Any], runner: Callable[..., Any]) -> str:
     output = execute(
         [
             cfg["powershell_command"],
@@ -267,10 +275,148 @@ def flags(root: Path, cwd: Path, cfg: dict[str, Any], runner: Callable[..., Any]
         runner,
         root=root,
     ).stdout
-    match = re.search(r"D:([A-Z]*)(?=\(|$)", output.strip()) if isinstance(output, str) else None
+    if not isinstance(output, str):
+        raise ValueError("cannot read the worktree DACL")
+    return output.strip()
+
+
+def flags(root: Path, cwd: Path, cfg: dict[str, Any], runner: Callable[..., Any]) -> str:
+    match = re.search(r"D:([A-Z]*)(?=\(|$)", read_sddl(root, cwd, cfg, runner))
     if not match:
         raise ValueError("cannot inspect worktree DACL flags")
     return match[1]
+
+
+# Protocol-bound: SDDL writes one parenthesised entry per ACE, and the Windows AppContainer package and capability
+# SIDs sit in the S-1-15-2 and S-1-15-3 authority ranges (documented well-known SID ranges).
+ACE_ENTRY = re.compile(r"\(([^()]*)\)")
+# The whole descriptor must match: owner, group, DACL flags, a run of plain ACEs and an optional SACL tail. A
+# conditional ACE (nested parentheses), a missing section or trailing text leaves a remainder, which is refused.
+SDDL = re.compile(r"O:([^()\s]*?)G:([^()\s]*?)D:([A-Z]*)((?:\([^()]*\))*)(S:.*)?", re.DOTALL)
+CAPABILITY_SID = re.compile(r"S-1-15-[23](?:-[0-9]+)*")
+
+
+class Dacl(NamedTuple):
+    """The parts of a worktree folder's security descriptor that can change who may remove the tree."""
+
+    owner: str
+    group: str
+    flags: str
+    aces: tuple[str, ...]
+    tail: str
+
+
+def parse_sddl(sddl: str) -> Dacl:
+    match = SDDL.fullmatch(sddl.strip())
+    if match is None:
+        raise ValueError("cannot read the worktree DACL entries: unparsable security descriptor")
+    return Dacl(match[1], match[2], match[3], tuple(ACE_ENTRY.findall(match[4])), match[5] or "")
+
+
+def root_aces(
+    root: Path,
+    cwd: Path,
+    policy: object,
+    *,
+    runner: Callable[..., Any] | None = None,
+    platform: str | None = None,
+) -> Dacl | None:
+    """The owner, group, DACL flags, ACEs and SACL tail of the worktree folder itself (a read; nothing is written
+    and nothing recurses). `None` off Windows."""
+    runner = native.controlled_run if runner is None else runner
+    cfg = validate(policy)
+    if (sys.platform if platform is None else platform) != "win32":
+        return None
+    no_links(root)
+    no_links(cwd)
+    return parse_sddl(read_sddl(root, cwd, cfg, runner))
+
+
+def dacl_changes(before: Dacl, after: Dacl) -> dict[str, list[str]]:
+    """Every difference between two descriptors: ACEs added and removed (multiset), and the other fields by name.
+    Anything that differs is residue; nothing is classified as benign."""
+    pending = list(before.aces)
+    added = []
+    for entry in after.aces:
+        if entry in pending:
+            pending.remove(entry)
+        else:
+            added.append(entry)
+    changed = [
+        f"{field}: {old!r} -> {new!r}"
+        for field, old, new in (
+            ("owner", before.owner, after.owner),
+            ("group", before.group, after.group),
+            ("flags", before.flags, after.flags),
+            ("sacl", before.tail, after.tail),
+        )
+        if old != new
+    ]
+    if not added and not pending and before.aces != after.aces:
+        changed.append("ace order")
+    return {"added": added, "removed": pending, "changed": changed}
+
+
+def residue(
+    root: Path,
+    cwd: Path,
+    policy: object,
+    before: Dacl | None,
+    save_dir: str,
+    *,
+    runner: Callable[..., Any] | None = None,
+    platform: str | None = None,
+) -> dict[str, Any]:
+    """Post-turn ACL step: compare the worktree folder's owner, group, DACL flags, ACEs (added, removed, reordered)
+    and SACL tail with the pre-turn descriptor and, on any difference, save its DACL with `icacls /save`
+    (non-recursive) to a new owned file under `<worktree>/<save_dir>`. It never writes an ACL: no `/reset`, no `/T`, so
+    no recursive write can reach a linked path. `capability` lists the added ACEs with a package or capability SID."""
+    runner = native.controlled_run if runner is None else runner
+    cfg = validate(policy)
+    result: dict[str, Any] = {
+        "added": [],
+        "removed": [],
+        "changed": [],
+        "capability": [],
+        "saved": None,
+    }
+    if (sys.platform if platform is None else platform) != "win32":
+        return result
+    if not isinstance(before, Dacl):
+        raise ValueError("no pre-turn DACL was recorded")
+    now = root_aces(root, cwd, cfg, runner=runner, platform="win32")
+    if now is None:
+        raise ValueError("cannot read the worktree DACL")
+    result.update(dacl_changes(before, now))
+    result["capability"] = [
+        e for e in result["added"] if CAPABILITY_SID.fullmatch(e.rsplit(";", 1)[-1])
+    ]
+    if not (result["added"] or result["removed"] or result["changed"]):
+        return result
+    if (
+        Path(save_dir).is_absolute()
+        or any(p in {"", ".", ".."} or p.rstrip(" .") != p for p in save_dir.split("/"))
+        or "\\" in save_dir
+        or ":" in save_dir
+    ):
+        raise ValueError("acl save directory must be an unambiguous relative directory")
+    directory = cwd / save_dir
+    no_links(directory.parent)
+    directory.mkdir(parents=True, exist_ok=True)
+    no_links(directory)
+    if not directory.resolve().is_relative_to(cwd.resolve()):
+        raise ValueError("acl save directory must stay inside the worktree")
+    saved = directory / (uuid.uuid4().hex + ".acl")
+    execute([cfg["icacls_command"], str(cwd), "/save", str(saved)], cfg, runner, root=root)
+    try:
+        no_links(saved)
+        info = saved.lstat()
+    except OSError as exc:
+        raise ValueError("icacls /save did not leave one nonempty regular file") from exc
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size == 0:
+        raise ValueError("icacls /save did not leave one nonempty regular file")
+    result["saved"] = str(saved)
+    return result
 
 
 def check(

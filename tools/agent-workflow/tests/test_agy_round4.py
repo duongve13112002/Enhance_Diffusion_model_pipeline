@@ -73,11 +73,17 @@ def config_entry(entrypoint, extras, workers):
         # Resolve only unrelated example placeholders; parsing never executes this path.
         data[entrypoint + "_command"] = str(TOOLS / "tests/inert-never-executed.exe")
         if entrypoint == "agy":
-            data["external_deny_paths"] = [str(TOOLS / "tests/private-canary")]
+            data["external_deny_paths"] = [
+                str(TOOLS / "tests/private-canary"),
+                *(
+                    str(TOOLS / "tests/profile" / n)
+                    for n in (".codex", ".claude", ".gemini", ".ssh")
+                ),
+            ]
             for name, schema in data["tool_schemas"].items():
                 if name != "run_command":
                     schema.update(
-                        path_key="TestPath", required=["TestPath"], types={"TestPath": "text"}
+                        path_key="TestPath", required=["TestPath"], types={"TestPath": "path"}
                     )
         principal = data["acl"]
         principal.update(

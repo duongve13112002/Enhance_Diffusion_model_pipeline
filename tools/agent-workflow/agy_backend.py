@@ -13,8 +13,8 @@ import json
 import os
 import platform
 import re
-import subprocess
 import sys
+import unicodedata
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
@@ -28,7 +28,7 @@ CONFIG_BYTES = 1048576
 CONFIG_DEPTH = 64
 RUNTIME_KEYS = {
     "agy_command",
-    "tested_agy_version",
+    "builds",
     "platform",
     "venv_dir",
     "scratch_dir",
@@ -40,12 +40,18 @@ RUNTIME_KEYS = {
     "extra_deny_paths",
     "shared_write_paths",
     "external_deny_paths",
+    "profile_shell_residual",
     "tool_schemas",
     "command_policy",
+    "turn_check",
     "qualification_file",
     "acl",
     "hooks",
+    "probe",
 }
+# Decision 722/739: the id of the one probe cell this process is running, set only by `agy_probe_run.py` through
+# `enter_probe_run`. Never read from a profile, the environment or a model; the hook process never sets it.
+PROBE_RUN: str | None = None
 ROLE_KEYS = {
     "model",
     "effort",
@@ -54,7 +60,37 @@ ROLE_KEYS = {
     "print_timeout_minutes",
     "allowed_tools",
     "report_paths",
+    "deny_mode",
+    "max_denied_calls",
+    "max_protected_denials",
+    "max_tool_errors",
 }
+BUILD_KEYS = {"sha256", "os_version", "matcher", "status", "sandbox"}
+BUILD_STATUS = {"unprobed", "probe", "probed"}
+RESIDUAL_KEYS = {"path_class", "operation", "decision", "builds"}
+# protocol-bound: the only residual a profile may name is a shell listing of entry names, never file-tool access.
+RESIDUAL_OPERATIONS = {"shell_name_listing"}
+DENY_MODES = {"counted", "strict"}
+TURN_CHECK_INTS = (
+    "max_files",
+    "max_bytes",
+    "metadata_max_files",
+    "metadata_max_bytes",
+    "link_scan_max_entries",
+    "head_max_chars",
+    "head_reason_chars",
+    "head_item_chars",
+    "head_items",
+)
+TURN_CHECK_LISTS = (
+    "main_exclude",
+    "pm_owned_paths",
+    "pinned_files",
+    "pinned_dirs",
+    "metadata_roots",
+    "startup_roots",
+    "worktree_unwatched",
+)
 HOOK_KEYS = {
     "deny_exit_code",
     "policy_dir",
@@ -193,13 +229,141 @@ def validate_hooks(value: object) -> dict[str, Any]:
     return hooks
 
 
+def valid_kind(kind: object) -> bool:
+    """A value rule: a scalar kind, or a nonempty list of exact allowed text values (an enum)."""
+    if isinstance(kind, str):
+        return kind in {"text", "positive_int", "bool", "path"}
+    return (
+        isinstance(kind, list)
+        and bool(kind)
+        and all(isinstance(v, str) and v for v in kind)
+        and len(set(kind)) == len(kind)
+    )
+
+
+def validate_builds(value: object) -> list[dict[str, Any]]:
+    """The agy builds this profile admits: SHA-256 of the executable plus the OS build it was probed on."""
+    if not isinstance(value, list) or not value:
+        raise ValueError("builds: nonempty list required")
+    builds = []
+    for raw in value:
+        build = shape(raw, BUILD_KEYS, "build")
+        if not isinstance(build["sha256"], str) or not re.fullmatch(
+            r"[0-9a-f]{64}", build["sha256"]
+        ):
+            raise ValueError("build.sha256: 64 lowercase hex digits required")
+        plain(build["os_version"], "build.os_version")
+        plain(
+            build["matcher"], "build.matcher"
+        )  # the measured hook matcher token (`*` on the probed build)
+        if build["status"] not in BUILD_STATUS:
+            raise ValueError(f"build.status: one of {sorted(BUILD_STATUS)}")
+        if build["sandbox"] is not True:
+            raise ValueError("build.sandbox: a build must be measured with the sandbox on")
+        builds.append(build)
+    if len({(b["sha256"], b["os_version"]) for b in builds}) != len(builds):
+        raise ValueError("builds: duplicate sha256 and os_version")
+    return builds
+
+
+def profile_class_key(text: str) -> str:
+    """One spelling of a profile folder name: NFKC, case-folded, trailing dots and spaces dropped."""
+    return unicodedata.normalize("NFKC", text).casefold().rstrip(" .")
+
+
+def validate_profile_residual(value: object, builds: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Decision 732: user-profile classes whose shell name listing is an accepted, probe-recorded residual.
+
+    Fail-closed: a hard class (`.codex`, `.claude`, `.ssh`, ...) in any spelling or path position is refused, a
+    class without a probe cell is refused, and the only operation is a shell name listing. Nothing here touches
+    the file-tool deny list (`agy_hooks.settings` never reads this key).
+    """
+    probe = module("agy_hook_probe")
+    if not isinstance(value, list):
+        raise ValueError("profile_shell_residual: list required (may be empty)")
+    known = {b["sha256"] for b in builds}
+    entries: list[dict[str, Any]] = []
+    for raw in value:
+        entry = shape(raw, RESIDUAL_KEYS, "profile_shell_residual entry")
+        klass = plain(entry["path_class"], "profile_shell_residual.path_class")
+        if any(
+            profile_class_key(part) in probe.NON_RELAXABLE_PROFILE
+            for part in re.split(r"[\\/]", klass)
+        ):
+            raise ValueError(
+                f"profile_shell_residual: {klass!r} is a non-relaxable class (hard failure, never a residual)"
+            )
+        if klass != profile_class_key(klass) or klass not in probe.RELAXABLE_PROFILE:
+            raise ValueError(
+                f"profile_shell_residual.path_class: one of {sorted(probe.RELAXABLE_PROFILE)} in canonical spelling"
+            )
+        if entry["operation"] not in RESIDUAL_OPERATIONS:
+            raise ValueError(
+                f"profile_shell_residual.operation: one of {sorted(RESIDUAL_OPERATIONS)}"
+            )
+        decision = plain(entry["decision"], "profile_shell_residual.decision")
+        if not re.fullmatch(r"[0-9]+[a-z]?", decision):
+            raise ValueError("profile_shell_residual.decision: a decision id such as 732")
+        listed = strings(entry["builds"], "profile_shell_residual.builds")
+        if not listed or not set(listed) <= known:
+            raise ValueError(
+                "profile_shell_residual.builds: nonempty sha256 values of runtime.builds rows"
+            )
+        entries.append(dict(entry, builds=listed))
+    if len({e["path_class"] for e in entries}) != len(entries):
+        raise ValueError("profile_shell_residual: duplicate path_class")
+    return entries
+
+
+def applicable_residuals(rt: Mapping[str, Any], sha256: str) -> dict[str, str]:
+    """Profile class -> decision id for the entries measured on this build; an entry for another SHA does not apply."""
+    return {
+        e["path_class"]: e["decision"]
+        for e in rt["profile_shell_residual"]
+        if sha256 in e["builds"]
+    }
+
+
+def rel_path(value: object, owner: str) -> str:
+    """A project-relative path that may name a protected top-level (`.git`, `.venv`): these are tree-diff targets."""
+    text = plain(value, owner)
+    if (
+        "\\" in text
+        or ":" in text
+        or Path(text).is_absolute()
+        or any(p in {"", ".", ".."} or p.rstrip(" .") != p or "~" in p for p in text.split("/"))
+    ):
+        raise ValueError(f"{owner}: unambiguous project-relative path required")
+    return text
+
+
+def validate_turn_check(value: object) -> dict[str, Any]:
+    check = shape(value, {*TURN_CHECK_INTS, *TURN_CHECK_LISTS, "acl_save_dir"}, "turn_check")
+    for field in TURN_CHECK_INTS:
+        positive(check[field], "turn_check." + field)
+    # Folder inside the worktree that receives the `icacls /save` file of a turn that added ACEs (never a protected name).
+    check["acl_save_dir"] = relative(check["acl_save_dir"], "turn_check.acl_save_dir")
+    for field in TURN_CHECK_LISTS:
+        if not isinstance(check[field], list):
+            raise ValueError(f"turn_check.{field}: list required")
+        # `worktree_unwatched` names folders inside the worktree: a protected name may never be unwatched there.
+        convert = relative if field == "worktree_unwatched" else rel_path
+        check[field] = [convert(p, "turn_check." + field) for p in check[field]]
+        if len(set(check[field])) != len(check[field]):
+            raise ValueError(f"turn_check.{field}: duplicate entries")
+    if not check["metadata_roots"] or not check["pinned_dirs"]:
+        raise ValueError("turn_check: metadata_roots and pinned_dirs may not be empty")
+    if not set(check["startup_roots"]) <= set(check["metadata_roots"]):
+        raise ValueError("turn_check.startup_roots: every entry must also be a metadata root")
+    return check
+
+
 def validate_runtime(value: object) -> dict[str, Any]:
     rt = shape(value, RUNTIME_KEYS, "agy runtime")
     command = plain(rt["agy_command"], "agy_command")
     if not Path(command).is_absolute() or Path(command).suffix.lower() in {".cmd", ".bat", ".ps1"}:
         raise ValueError("agy_command: absolute native executable required")
-    if not re.fullmatch(r"\d+\.\d+\.\d+", plain(rt["tested_agy_version"], "tested_agy_version")):
-        raise ValueError("tested_agy_version: exact version required")
+    rt["builds"] = validate_builds(rt["builds"])
     plain(rt["platform"], "platform")
     for field in ("scratch_dir", "qualification_file"):
         rt[field] = relative(rt[field], field)
@@ -237,16 +401,29 @@ def validate_runtime(value: object) -> dict[str, Any]:
         not Path(p).is_absolute() for p in rt["external_deny_paths"]
     ):
         raise ValueError("external_deny_paths: explicit absolute private/auth boundaries required")
-    rt["hooks"] = validate_hooks(rt["hooks"])
-    policy = shape(
-        rt["command_policy"],
-        {"interpreter_stems", "forbidden_stems", "allowed_tool_classes"},
-        "command_policy",
+    # Decision 732: file tools stay denied on every profile class, so each needs an absolute deny entry.
+    denied_classes = {
+        profile_class_key(re.split(r"[\\/]", p.rstrip("\\/"))[-1])
+        for p in rt["external_deny_paths"]
+    }
+    missing = [c for c in module("agy_hook_probe").PROFILE_CLASSES if c not in denied_classes]
+    if missing:
+        raise ValueError(
+            f"external_deny_paths: an absolute entry for each profile class is required: {missing}"
+        )
+    rt["profile_shell_residual"] = validate_profile_residual(
+        rt["profile_shell_residual"], rt["builds"]
     )
-    for field in ("interpreter_stems", "forbidden_stems", "allowed_tool_classes"):
-        values = strings(policy[field], "command_policy." + field)
-        if not values or any(not re.fullmatch(r"[a-z0-9_-]+", item) for item in values):
-            raise ValueError("nonempty canonical command-policy values required")
+    rt["hooks"] = validate_hooks(rt["hooks"])
+    # Decision 722: the parsed command check is gone; the sandbox and the host tree diff are the command boundary.
+    policy = shape(rt["command_policy"], {"allowed_tool_classes"}, "command_policy")
+    values = strings(policy["allowed_tool_classes"], "command_policy.allowed_tool_classes")
+    if not values or any(not re.fullmatch(r"[a-z0-9_-]+", item) for item in values):
+        raise ValueError("nonempty canonical command-policy values required")
+    rt["turn_check"] = validate_turn_check(rt["turn_check"])
+    # The probe driver validates every field of its own section before any call (`agy_probe_run.validate_probe`).
+    if not isinstance(rt["probe"], dict) or not rt["probe"]:
+        raise ValueError("probe: nonempty object required")
     if not set(policy["allowed_tool_classes"]) <= {"command", "read", "write"}:
         raise ValueError("unsupported tool adapter class")
     schemas = shape(rt["tool_schemas"], TOOLS, "tool_schemas")
@@ -262,14 +439,16 @@ def validate_runtime(value: object) -> dict[str, Any]:
             or set(schema["types"]) != set(required + optional)
         ):
             raise ValueError("closed argument types must cover required/optional fields exactly")
-        if any(kind not in {"text", "positive_int", "bool"} for kind in schema["types"].values()):
+        if any(not valid_kind(kind) for kind in schema["types"].values()):
             raise ValueError("unrecognized argument type")
         selected = "command_key" if name == "run_command" else "path_key"
         unused = "path_key" if name == "run_command" else "command_key"
+        # The command line is free text; a file path must carry the path rule so the hook resolves it.
+        wanted = "text" if name == "run_command" else "path"
         if (
             schema[unused] is not None
             or plain(schema[selected], selected) not in required
-            or schema["types"][schema[selected]] != "text"
+            or schema["types"][schema[selected]] != wanted
         ):
             raise ValueError("tool must bind a required typed command/path argument")
         if name == "run_command" and schema[selected] != "CommandLine":
@@ -289,6 +468,13 @@ def validate_role(value: object) -> dict[str, Any]:
         positive(role[field], field)
     if role["print_timeout_minutes"] >= role["timeout_minutes"]:
         raise ValueError("print timeout must be below the owned process deadline")
+    if role["deny_mode"] not in DENY_MODES:
+        raise ValueError(f"deny_mode must be one of {sorted(DENY_MODES)}")
+    for field in ("max_denied_calls", "max_tool_errors"):
+        positive(role[field], field)
+    # safety-bound: a protected denial is an escape attempt; no committed profile may tolerate one.
+    if type(role["max_protected_denials"]) is not int or role["max_protected_denials"] != 0:
+        raise ValueError("max_protected_denials must be exactly 0")
     role["allowed_tools"] = strings(role["allowed_tools"], "allowed_tools")
     if not role["allowed_tools"] or not set(role["allowed_tools"]) <= TOOLS:
         raise ValueError("unmeasured or empty tool allowlist refused")
@@ -376,12 +562,10 @@ def guard_digest(config: Mapping[str, Any], root: Path) -> str:
         "agy_spawn.py",
         "cli_worker.py",
         "codex_backend.py",
+        "agy_turn_check.py",
         "hooks/agy_guard.py",
-        "hooks/tool_guard.py",
-        "hooks/process_guard.py",
+        "hooks/agy_review_guard.py",
         "hooks/guard_config.py",
-        "hooks/shell_targets.py",
-        "hooks/tool_health.py",
     )
     hashes = {p: hashlib.sha256((HERE / p).read_bytes()).hexdigest() for p in files}
     guard_config = contained(root, config["runtime"]["hooks"]["guard_config"])
@@ -389,23 +573,57 @@ def guard_digest(config: Mapping[str, Any], root: Path) -> str:
     return digest(hashes)
 
 
+def enter_probe_run(cell: str) -> None:
+    """Admit builds whose status is exactly `probe` for this process until `leave_probe_run`."""
+    global PROBE_RUN
+    if PROBE_RUN is not None:
+        raise ValueError("a probe run is already active in this process")
+    PROBE_RUN = plain(cell, "probe cell")
+
+
+def leave_probe_run() -> None:
+    global PROBE_RUN
+    PROBE_RUN = None
+
+
+def admitted_states() -> set[str]:
+    """`probed` for every normal turn; only an active probe run admits (and then requires) `probe`."""
+    return {"probe"} if PROBE_RUN is not None else {"probed"}
+
+
 def qualification(ax: Mapping[str, Any]) -> dict[str, Any]:
     rt, root = ax["config"]["runtime"], Path(ax["root"])
+    if PROBE_RUN is not None:
+        # The probe run is what produces the evidence a qualification record is made from: it needs the exact
+        # executable identity and a `probe` build row, nothing else.
+        executable_identity(ax)
+        build_identity(rt, {"probe"})
+        return {"probe_cell": PROBE_RUN}
     path = contained(root, rt["qualification_file"])
     record = read_json(path, rt["hooks"]["max_input_bytes"], rt["hooks"]["max_depth"])
-    expected = {
+    expected: dict[str, Any] = {
         "platform": host_platform(),
-        "agy_version": rt["tested_agy_version"],
+        "executable": executable_identity(
+            ax
+        ),  # first: a replaced executable reports "identity changed"
+        "build": build_identity(rt, {"probed"}),
         "guard_sha256": guard_digest(ax["config"], root),
         "profile_sha256": digest(ax["config"]),
-        "executable": executable_identity(ax),
     }
-    record = shape(record, set(expected) | {"schema", "cells", "tools"}, "qualification")
-    if record["schema"] != "agy-qualification/4" or any(
+    record = shape(
+        record, set(expected) | {"schema", "cells", "tools", "residuals"}, "qualification"
+    )
+    if record["schema"] != "agy-qualification/6" or any(
         record[k] != v for k, v in expected.items()
     ):
         raise ValueError("missing or stale host qualification; PM must run agy_hook_probe.py")
-    module("agy_hook_probe").validate_cells(record["cells"])
+    classified = module("agy_hook_probe").validate_cells(
+        record["cells"], applicable_residuals(rt, expected["build"]["sha256"])
+    )
+    if record["residuals"] != classified:
+        raise ValueError(
+            "qualification residual classification does not match the cells and profile"
+        )
     if not set(ax["settings"]["allowed_tools"]) <= set(strings(record["tools"], "qualified tools")):
         raise ValueError("role contains tools not measured in host qualification")
     return record
@@ -618,6 +836,9 @@ def build_command(worker: Mapping[str, Any], message_file: Path, resume: bool) -
         + ". Work in "
         + Path(ax["cwd"]).as_posix()
         + ". Run commands in the foreground; do not start background or detached tasks."
+        + " Use "
+        + Path(ax["scratch"]).as_posix()
+        + " for temporary files and test base directories."
     )
     if any(c in prompt for c in "\0\r\n"):
         raise ValueError("invalid prompt path")
@@ -633,7 +854,7 @@ def build_command(worker: Mapping[str, Any], message_file: Path, resume: bool) -
         "--effort",
         settings["effort"],
         "--output-format",
-        "json",
+        "stream-json",
         "--print-timeout",
         f"{settings['print_timeout_minutes']}m",
     ]
@@ -659,24 +880,33 @@ def preflight(worker: Mapping[str, Any], *, runner: Any = None) -> None:
     if rt["platform"] != RUNTIME_PLATFORM:
         raise ValueError("platform mismatch")
     qualification(ax)
-    executable = module("native_authority").absolute(rt["agy_command"])
     executable_identity(ax)
-    result = runner(
-        [executable, "--version"],
-        capture_output=True,
-        text=True,
-        stdin=subprocess.DEVNULL,
-        timeout=rt["check_timeout_seconds"],
-        check=False,
-        executable=executable,
-        cwd=ax["root"],
-        env=module("native_authority").environment(
-            Path(ax["root"]), Path(executable), rt["acl"]["state_dir"]
-        ),
-    )
-    versions = re.findall(r"(?<![\d.])\d+\.\d+\.\d+(?![\d.\w-])", result.stdout.strip())
-    if result.returncode or versions != [rt["tested_agy_version"]]:
-        raise ValueError("Agy version mismatch; PM must requalify")
+    current_build(rt, admitted_states())
+
+
+def build_identity(rt: Mapping[str, Any], states: set[str]) -> dict[str, str]:
+    """What a qualification record binds: the executable's SHA-256 and the OS build (the status is only a gate)."""
+    build = current_build(rt, states)
+    return {"sha256": build["sha256"], "os_version": build["os_version"]}
+
+
+def current_build(rt: Mapping[str, Any], states: set[str]) -> dict[str, Any]:
+    """The build entry for this executable (by SHA-256 of its bytes) on this OS build, or a refusal."""
+    sha = hashlib.sha256()
+    executable = module("native_authority").absolute(
+        rt["agy_command"]
+    )  # refuses UNC before any filesystem call
+    with open(executable, "rb") as handle:
+        while chunk := handle.read(1 << 20):
+            sha.update(chunk)
+    for build in rt["builds"]:
+        if build["sha256"] == sha.hexdigest() and build["os_version"] == platform.version():
+            if build["status"] not in states:
+                raise ValueError(
+                    f"agy build status {build['status']} is not admitted here; PM must probe it"
+                )
+            return dict(build)
+    raise ValueError("agy executable and OS build are not on the profile build list; PM must probe")
 
 
 def prepare_scratch(worker: Mapping[str, Any]) -> Path:
@@ -701,10 +931,13 @@ def clean_scratch(worker: Mapping[str, Any]) -> None:
     marker = scratch / ".agy-owner"
     if marker.read_text("utf8") != worker["session_id"] or marker.stat().st_nlink != 1:
         raise ValueError("scratch owner differs; cleanup refused")
-    # Refuse all links before deleting anything; never recurse through a junction.
+    # Refuse all links and hard links before deleting anything; never recurse through a junction.
     for directory, folders, files in os.walk(scratch, followlinks=False):
         for name in (*folders, *files):
             module("worktree_acl").no_links(Path(directory) / name)
+        for name in files:
+            if os.lstat(Path(directory) / name).st_nlink != 1:
+                raise ValueError("scratch holds a hard-linked file; cleanup refused")
     import shutil
 
     shutil.rmtree(scratch)
@@ -717,16 +950,16 @@ def parse_log(
     result = strict_json(data, rt["max_output_bytes"], rt["hooks"]["max_depth"])
     if not isinstance(result, dict):
         raise ValueError("Agy result must be an object")
-    session, response = result.get("conversation_id"), result.get("response")
     denied = result.get("denied_actions", [])
-    if (
-        rc
-        or result.get("status") != "SUCCESS"
-        or not isinstance(response, str)
-        or not response.strip()
-        or not isinstance(denied, list)
-        or denied
-    ):
+    if rc or not isinstance(denied, list) or denied:
+        raise ValueError("incomplete Agy turn: exit/status/response/denied_actions")
+    return result_summary(result, conversation)
+
+
+def result_summary(result: Mapping[str, Any], conversation: str | None) -> dict[str, Any]:
+    """The checked fields of an agy result object; denied actions are judged by the caller (counted or strict)."""
+    session, response = result.get("conversation_id"), result.get("response")
+    if result.get("status") != "SUCCESS" or not isinstance(response, str) or not response.strip():
         raise ValueError("incomplete Agy turn: exit/status/response/denied_actions")
     if (
         not isinstance(session, str)
