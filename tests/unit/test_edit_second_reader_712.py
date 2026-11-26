@@ -65,6 +65,8 @@ from image_correction.requirement_ledger import (
 from tests.support.generation_polarity import stated_ledger
 from tests.support.model_ledger_fixtures import annotated_model_ledger
 from tests.unit.auto_reference_doubles import NOW, plan_double
+from tests.unit.claude_fixtures import paths as claude_paths
+from tests.unit.claude_fixtures import settings as claude_settings
 from tests.unit.test_auto_reference_client import _client as knowledge_client
 from tests.unit.test_auto_reference_stage import (
     PLANNER,
@@ -74,6 +76,7 @@ from tests.unit.test_auto_reference_stage import (
     _run,
     _source,
 )
+from tests.unit.test_c11_e3_split_repair import IDENTITY, _reply, _SyncSplitter
 from tests.unit.test_c11_haiku_laptop_overlay import (
     EDIT_BASE,
     EDIT_FLOW,
@@ -84,6 +87,8 @@ from tests.unit.test_c11_haiku_laptop_overlay import (
     _set,
     _yaml,
 )
+from tests.unit.test_claude_call_ledger import ledger as claude_ledger
+from tests.unit.test_claude_call_ledger import reserve
 from tests.unit.test_correction_negation_judgement import DOUBLE_MODEL, NegationDouble
 
 OVERLAY = "configs/overlays/c11-haiku-laptop-edit.example.yaml"
@@ -786,9 +791,6 @@ def test_stage_second_reader_never_routes_a_split_even_with_a_budget(
     # Defence in depth: config refuses a split budget beside this mode, but a stage built with a
     # budget of 1, a disputed span and a working splitter must still make no split and no second
     # reader call, and the disputed keyword stays excluded.
-    from image_correction import auto_reference_stage as stage_module
-    from tests.unit.test_c11_e3_split_repair import IDENTITY, _reply, _SyncSplitter
-
     text = "entity:hat, entity:red cat"
     original, ledger, _ = _build(text)
     cat = next(item for item in ledger.requirements if item.text == "red cat")
@@ -1161,10 +1163,6 @@ def test_requested_keywords_the_set_does_not_label_are_reported() -> None:  # B 
 
 
 def test_calls_used_comes_from_the_window_ledger_and_a_repair_counts(tmp_path: Path) -> None:
-    from tests.unit.claude_fixtures import settings as claude_settings
-    from tests.unit.test_claude_call_ledger import ledger as claude_ledger
-    from tests.unit.test_claude_call_ledger import reserve
-
     module = _harness_module()
     store = claude_ledger(tmp_path)
     first = reserve(store, "edit-job-1", "planner")
@@ -1190,9 +1188,6 @@ def _window_store(root: Path, calls: int) -> Any:
     """A real ledger file named for the edit window, holding ``calls`` settled reservations."""
 
     from image_correction.claude_call_ledger import ClaudeCallLedger
-    from tests.unit.claude_fixtures import paths as claude_paths
-    from tests.unit.claude_fixtures import settings as claude_settings
-    from tests.unit.test_claude_call_ledger import reserve
 
     configured = claude_settings().ledger.model_dump()
     configured.update(

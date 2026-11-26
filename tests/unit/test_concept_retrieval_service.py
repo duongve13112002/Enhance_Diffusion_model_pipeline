@@ -570,7 +570,11 @@ def test_a_cold_warm_pool_fails_the_first_request_closed_and_serves_the_next(
         await harness.ready()
         first = await harness.service.retrieve(request(job="job-a"))
         release.set()
-        await asyncio.sleep(0.1)
+        # Wait for the pool-owned load to finish instead of a fixed sleep (a loaded CI runner
+        # needs more than 0.1 s); the bound only keeps a broken load from hanging the test.
+        async with asyncio.timeout(30.0):
+            while (await pool.snapshot())["reranker"] != "running":
+                await asyncio.sleep(0.01)
         second = await harness.service.retrieve(request(job="job-b"))
         return first, second, list(loads)
 

@@ -380,7 +380,9 @@ def test_schema_feedback_is_only_admissible_on_repair_and_prompt_states_omission
         "distinct zero-based entity indexes from this reply across source segments"
         in rendered.system_text
     )
-    assert "No cycles" in rendered.system_text
+    # V28 (712 fix round 3 class A, commit 69e4d839) folded the cycle rule into the index rule.
+    assert "never its own index, never an index outside this reply" in rendered.system_text
+    assert "no cycles" in rendered.system_text
 
 
 @pytest.mark.parametrize("provider", ["qwen", "gemini"])

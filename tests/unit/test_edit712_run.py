@@ -173,10 +173,10 @@ def test_a_second_runner_is_refused_by_the_ledger_scoped_lock_in_any_directory(
     project = stage_project(tmp_path)
     lock = ledger_lock(project)
     lock.parent.mkdir(parents=True, exist_ok=True)
-    lock.write_text("1")
+    lock.write_text("1", encoding="utf-8")
     with pytest.raises(run.Edit712RunError, match="never overwritten"):
         asyncio.run(run.live_run(live_args(output_directory=directory), ROOT, project))
-    assert lock.read_text() == "1"  # the other runner's lock is left alone
+    assert lock.read_text(encoding="utf-8") == "1"  # the other runner's lock is left alone
 
 
 def test_the_lock_is_released_after_a_refusal_and_after_a_run(
@@ -220,7 +220,7 @@ def test_a_stray_unit_file_refuses_before_any_call(
     project = stage_project(tmp_path)
     stray = project / "runs/edit712-x/units/extra.json"
     stray.parent.mkdir(parents=True)
-    stray.write_text("{}")
+    stray.write_text("{}", encoding="utf-8")
     preflight_refusal(project, monkeypatch, "not a row of the frozen set")
 
 
@@ -264,13 +264,17 @@ def test_two_live_invocations_resume_without_paying_a_recorded_row_again(
     first = asyncio.run(run.live_run(live_args(max_calls=3), ROOT, project))
     assert seen == ["E01"] and first["run_rows"] == ["E01"] and "unbound" not in first
     assert first["ledger_calls_total"] == 2 and not ledger_lock(project).exists()
+    # The summary names the arm and role table of the profile it ran (claude arm report sweep).
+    from image_correction.vlm_arm import vlm_arm_from_settings
+
+    assert first["vlm_arm"] == vlm_arm_from_settings(resolved.settings).as_record()
     second = asyncio.run(run.live_run(live_args(rows=["E01", "E02"], max_calls=6), ROOT, project))
     assert seen == ["E01", "E02"] and second["run_rows"] == ["E02"]  # E01 is not paid again
     assert second["stopped"] is None and "unbound" not in second and second["rows"] == 2
     unit_dir = project / "runs/edit712-x/units"
     names = sorted(p.name for p in unit_dir.iterdir())
     assert names == ["E01.json", "E02.json"]
-    record = json.loads((unit_dir / "E02.json").read_text())
+    record = json.loads((unit_dir / "E02.json").read_text(encoding="utf-8"))
     assert len(record["call_ids"]) == 2 and second["ledger_calls_total"] == 4
 
 
@@ -638,7 +642,7 @@ def test_outcomes_json_only_for_a_complete_run(tmp_path: Path) -> None:
     failed = unit("E02", status="failed")
     done = outcomes(full, frozen, classes, {"E01": one, "E02": failed})
     assert done["complete"] is True and done["failed_count"] == 1
-    assert json.loads((full / run.OUTCOMES_FILE).read_text()) == {
+    assert json.loads((full / run.OUTCOMES_FILE).read_text(encoding="utf-8")) == {
         "E01": {"requested": ["cat"]},
         "E02": {"requested": []},
     }
@@ -654,7 +658,8 @@ def test_a_second_partial_write_replaces_and_a_complete_run_removes_it(tmp_path:
     outcomes(tmp_path, frozen, classes, {"E01": unit("E01")})
     second = outcomes(tmp_path, frozen, classes, {"E01": unit("E01", requested=["cat"])})
     assert second["complete"] is False
-    assert json.loads((tmp_path / run.PARTIAL_FILE).read_text())["E01"] == {"requested": ["cat"]}
+    partial = json.loads((tmp_path / run.PARTIAL_FILE).read_text(encoding="utf-8"))
+    assert partial["E01"] == {"requested": ["cat"]}
     units = {"E01": unit("E01", requested=["cat"]), "E02": unit("E02")}
     outcomes(tmp_path, frozen, classes, units)
     assert not (tmp_path / run.PARTIAL_FILE).exists() and (tmp_path / run.OUTCOMES_FILE).exists()
@@ -709,7 +714,7 @@ def test_loop_stops_on_consecutive_failures_and_records_each_row(
     seen, settings = loop_fixture(monkeypatch, tmp_path, {"E01": "failed", "E02": "failed"}, set())
     done, stopped = run_loop(settings, tmp_path, max_consecutive_failures=1)
     assert seen == ["E01"] and stopped is not None and list(done) == ["E01"]
-    record = json.loads((tmp_path / "out" / "units" / "E01.json").read_text())
+    record = json.loads((tmp_path / "out" / "units" / "E01.json").read_text(encoding="utf-8"))
     assert record["frozen_sha256"] == "s" and record["window"] == "w"
 
 
@@ -1673,7 +1678,7 @@ def test_f1_the_loop_stamps_the_first_failure_into_the_rerun_record_and_it_survi
 
     base = unit("E01", status="failed", failure="planner_error:A")
     done = rerun(tmp_path / "b", {"E01": base}, "r3a")
-    stamped = json.loads((tmp_path / "b" / "units" / "E01.json").read_text())
+    stamped = json.loads((tmp_path / "b" / "units" / "E01.json").read_text(encoding="utf-8"))
     expected = {"status": "failed", "failure": "planner_error:A", "run_tag": ""}
     assert stamped["first_failure"] == expected
     assert "first_failure" not in done["E02"]  # a row the earlier run did not hold: no stamp
