@@ -5,6 +5,8 @@ the recorded probe A1 run 7c600b (stream `001.jsonl`, Pre receipts). Offline dou
 from __future__ import annotations
 
 import copy
+import json
+from pathlib import Path
 
 import pytest
 from agy_stream_double import CONV, INSTALL, allowed_step, denied_step, stream_text
@@ -19,6 +21,8 @@ rg = tc.review_guard()
 DIR = "D:/p/.tmp/agy-probe-run/20261126T170851-7c600b"
 OMIT_RUN = ["WaitMsBeforeAsync", "toolSummary"]
 OMIT_WRITE = ["Content", "Overwrite"]
+LIMIT, MARKER = 512, "…"  # today's committed runtime profile values (agy 1.5.18)
+SV = (LIMIT, MARKER)
 
 # Step 7 of the recorded run: stream shows CommandLine only, the receipt holds all three keys.
 STREAM_7 = {"CommandLine": 'powershell -NoProfile -Command "exit 0"'}
@@ -60,7 +64,9 @@ def run7(stream=STREAM_7, receipt=RECEIPT_7, schemas=SCHEMAS):
         rec("PreToolUse", 7, "run_command", receipt),
         rec("PostToolUse", 7, "run_command", receipt),
     ]
-    return tc.bind_dev(steps, records, INSTALL, strict=False, schemas=schemas)["reasons"]
+    return tc.bind_dev(steps, records, INSTALL, strict=False, schemas=schemas, stream_value=SV)[
+        "reasons"
+    ]
 
 
 def write5(schemas=SCHEMAS, stream=STREAM_5, receipt=RECEIPT_5):
@@ -68,7 +74,9 @@ def write5(schemas=SCHEMAS, stream=STREAM_5, receipt=RECEIPT_5):
     records = [
         rec("PreToolUse", 5, "write_file", receipt, "deny", "policy:record_only"),
     ]
-    return tc.bind_dev(steps, records, INSTALL, strict=False, schemas=schemas)["reasons"]
+    return tc.bind_dev(steps, records, INSTALL, strict=False, schemas=schemas, stream_value=SV)[
+        "reasons"
+    ]
 
 
 MISMATCH = "agy recorded another call than the guard decided"
@@ -115,11 +123,13 @@ def test_a_receipt_key_the_profile_does_not_list_and_the_stream_lacks_mismatches
 
 def test_a_step_without_a_receipt_stays_a_failure_and_a_tool_swap_mismatches():
     steps = [stream_step(7, "run_command", STREAM_7, "DONE")]
-    reasons = tc.bind_dev(steps, [], INSTALL, strict=False, schemas=SCHEMAS)["reasons"]
-    assert any("has no guard receipt" in r for r in reasons)
+    reasons = tc.bind_dev(steps, [], INSTALL, strict=False, schemas=SCHEMAS, stream_value=SV)
+    assert any("has no guard receipt" in r for r in reasons["reasons"])
     swapped = [rec("PreToolUse", 7, "write_file", RECEIPT_7)]
     assert mismatched(
-        tc.bind_dev(steps, swapped, INSTALL, strict=False, schemas=SCHEMAS)["reasons"]
+        tc.bind_dev(steps, swapped, INSTALL, strict=False, schemas=SCHEMAS, stream_value=SV)[
+            "reasons"
+        ]
     )
 
 
@@ -210,7 +220,7 @@ def test_step_problems_reads_bypass_sandbox_from_the_receipt():
 # --- verify_turn wires both checks to the profile and the receipts ---------------------------------------------------------
 
 
-def verdict(folder, steps, schemas):
+def verdict(folder, steps, schemas, stream_value=SV):
     return tc.verify_turn(
         stream_text(steps),
         "",
@@ -221,6 +231,7 @@ def verdict(folder, steps, schemas):
         caps={"max_denied_calls": 5, "max_protected_denials": 0, "max_tool_errors": 5},
         allowed_tools=list(schemas),
         schemas=schemas,
+        stream_value=stream_value,
         conversation=None,
     )
 
@@ -302,3 +313,205 @@ def test_a_duplicate_omitted_key_is_refused(agy_world):
     )
     with pytest.raises(ValueError, match="duplicate"):
         agy.validate_runtime(rt)
+
+
+# --- agy cuts long streamed strings; the receipt keeps the full value ----------------------------------------------------------
+# The pair is copied from the recorded probe A1 try 4, step 15: the stream CommandLine is 513 characters (512 + U+2026),
+# the Pre receipt CommandLine 649 characters plus the two dropped keys.
+
+PAIR = json.loads(
+    (Path(__file__).parent / "fixtures" / "agy_truncated_stream_pair.json").read_text("utf-8")
+)
+
+
+def long_run(stream_value, stream=None, receipt=None, schemas=SCHEMAS):
+    stream = PAIR["stream_args"] if stream is None else stream
+    receipt = PAIR["receipt_args"] if receipt is None else receipt
+    steps = [stream_step(15, "run_command", stream, "DONE")]
+    records = [
+        rec("PreToolUse", 15, "run_command", receipt),
+        rec("PostToolUse", 15, "run_command", receipt),
+    ]
+    out = tc.bind_dev(
+        steps, records, INSTALL, strict=False, schemas=schemas, stream_value=stream_value
+    )
+    return out["reasons"]
+
+
+def test_recorded_try_4_step_15_binds_with_the_profile_cut_and_not_without_it():
+    cl, full = PAIR["stream_args"]["CommandLine"], PAIR["receipt_args"]["CommandLine"]
+    assert (len(cl), len(full), cl[-1]) == (513, 649, MARKER) and cl[:512] == full[:512]
+    assert long_run(SV) == []
+    # Another limit or marker is another build's cut: the recorded value no longer matches.
+    assert mismatched(long_run((600, MARKER)))
+    assert mismatched(long_run((511, MARKER)))
+    assert mismatched(long_run((LIMIT, "~")))
+    # The review bind takes the same pair; its default stays exact (the recorded residual of `verify`).
+    steps = [stream_step(15, "run_command", PAIR["stream_args"], "DONE")]
+    records = [
+        rec("PreToolUse", 15, "run_command", PAIR["receipt_args"]),
+        rec("PostToolUse", 15, "run_command", PAIR["receipt_args"]),
+    ]
+    omitted = {"run_command": frozenset(OMIT_RUN)}
+    assert rg.bind(steps, records, INSTALL, omitted, SV) == []
+    assert mismatched(rg.bind(steps, records, INSTALL, omitted))
+
+
+def test_the_cut_never_excuses_an_omitted_key_or_a_changed_head():
+    only_summary = {
+        "run_command": schema_of("run_command", ["CommandLine"], OMIT_RUN, ["toolSummary"])
+    }
+    assert mismatched(long_run(SV, schemas=only_summary))
+    head = PAIR["stream_args"]["CommandLine"]
+    assert mismatched(long_run(SV, stream={"CommandLine": "X" + head[1:]}))
+    assert mismatched(long_run(SV, stream={"CommandLine": head, "Cwd": "x"}))
+
+
+def test_override_limit_and_marker_bind_their_own_cut_only():
+    receipt = {"CommandLine": "abcdefgh" * 20}
+    cut = {"CommandLine": receipt["CommandLine"][:64] + "~"}
+    assert long_run((64, "~"), cut, receipt) == []
+    assert mismatched(long_run((512, "~"), cut, receipt))
+    assert mismatched(long_run((64, MARKER), cut, receipt))
+    full = {"CommandLine": receipt["CommandLine"][:512] + "~"}
+    assert mismatched(long_run((64, "~"), full, receipt))
+
+
+def match(streamed, receipt, stream_value=SV):
+    return rg.stream_value_matches(streamed, receipt, stream_value)
+
+
+def test_cut_matching_is_exact_on_every_edge():
+    long = "a" * 600
+    assert match(long[:LIMIT] + MARKER, long)
+    assert not match(long[: LIMIT - 1] + MARKER, long)  # cut one early
+    assert not match(long[: LIMIT + 1] + MARKER, long)  # cut one late
+    assert not match(long[:LIMIT], long)  # no marker on a longer value
+    assert not match(long[:LIMIT] + MARKER + MARKER, long)
+    assert not match("b" + long[1:LIMIT] + MARKER, long)  # same length, other head
+    assert not match(long[:LIMIT] + "~", long)
+    # A value at or below the limit is never cut: a marker form of it is a different value.
+    for size in (LIMIT - 1, LIMIT):
+        short = "a" * size
+        assert match(short, short)
+        assert not match(short[: size - 1] + MARKER, short)
+        assert not match(short + MARKER, short)
+
+
+def test_cut_matching_without_a_measured_cut_is_equality_only():
+    long = "a" * 600
+    assert not match(long[:LIMIT] + MARKER, long, None)
+    assert match(long, long, None)
+
+
+def test_only_strings_are_cut_and_types_never_blur():
+    items = ["x"] * 600
+    assert match(items, list(items)) and not match([*items[:LIMIT], MARKER], items)
+    assert match({"k": "v"}, {"k": "v"}) and not match({"k": "v"}, {"k": "w"})
+    assert match(5, 5) and not match(5, 6)
+    assert not match(1, True) and not match(True, 1) and not match(1.0, 1)
+    assert not match("a" * LIMIT + MARKER, ["a"] * 600) and not match(None, "a" * 600)
+
+
+def test_a_marker_inside_a_real_value_is_handled_by_equality_first():
+    tail = "a" * 600 + MARKER
+    assert match(tail, tail)  # a genuine value ending in the marker
+    assert not match(tail[:LIMIT] + MARKER, "a" * 100 + MARKER)
+    inner = (
+        "a" * (LIMIT - 1) + MARKER + "b" * 100
+    )  # marker at the cut position inside a longer value
+    assert match(inner[:LIMIT] + MARKER, inner) and not match(inner[:LIMIT], inner)
+
+
+def test_non_ascii_cuts_count_characters_and_fail_closed_in_other_units():
+    chars = "é" * 600  # 2 bytes per character in UTF-8
+    assert match(chars[:LIMIT] + MARKER, chars)
+    assert not match(chars.encode("utf-8")[:LIMIT].decode("utf-8", "ignore") + MARKER, chars)
+    astral = "\U0001f600" * 600  # two UTF-16 units per character
+    assert match(astral[:LIMIT] + MARKER, astral)
+    assert not match(
+        astral[: LIMIT // 2] + MARKER, astral
+    )  # a UTF-16 unit cut: unmeasured, refused
+
+
+@given(
+    receipt=st.text("ab…é", max_size=40),
+    limit=st.integers(1, 12),
+    marker=st.sampled_from(["…", "~", "..."]),
+    mutation=st.sampled_from(
+        ["equal", "cut", "short_cut", "long_cut", "no_marker", "head", "extra"]
+    ),
+)
+def test_property_cut_binds_iff_equal_or_exact_cut_of_a_longer_receipt(
+    receipt, limit, marker, mutation
+):
+    stream = {
+        "equal": receipt,
+        "cut": receipt[:limit] + marker,
+        "short_cut": receipt[: limit - 1] + marker,
+        "long_cut": receipt[: limit + 1] + marker,
+        "no_marker": receipt[:limit],
+        "head": ("z" + receipt[1:limit] + marker) if receipt else marker,
+        "extra": receipt + marker,
+    }[mutation]
+    expected = stream == receipt or (len(receipt) > limit and stream == receipt[:limit] + marker)
+    cut = (limit, marker)
+    assert rg.stream_value_matches(stream, receipt, cut) is expected
+    assert rg.stream_args_match({"k": stream}, {"k": receipt}, frozenset(), cut) is expected
+    assert rg.stream_args_match({"k": stream}, {"k": receipt}, frozenset(), None) is (
+        stream == receipt
+    )
+
+
+# --- the two profile fields ----------------------------------------------------------------------------------------------------
+
+
+def test_committed_profile_holds_today_values_and_validates(agy_world):
+    committed = json.loads(agy.CONFIG.read_text("utf-8"))["runtime"]
+    assert (committed["stream_value_limit"], committed["stream_truncation_marker"]) == SV
+    rt = runtime_of(agy_world)
+    assert (rt["stream_value_limit"], rt["stream_truncation_marker"]) == SV
+    rt.update(stream_value_limit=64, stream_truncation_marker="~")  # non-default override
+    out = agy.validate_runtime(rt)
+    assert (out["stream_value_limit"], out["stream_truncation_marker"]) == (64, "~")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("stream_value_limit", 0),
+        ("stream_value_limit", -1),
+        ("stream_value_limit", True),
+        ("stream_value_limit", 512.0),
+        ("stream_value_limit", "512"),
+        ("stream_value_limit", None),
+        ("stream_truncation_marker", ""),
+        ("stream_truncation_marker", " "),
+        ("stream_truncation_marker", 5),
+        ("stream_truncation_marker", None),
+        ("stream_truncation_marker", ["…"]),
+    ],
+)
+def test_invalid_cut_fields_are_refused(agy_world, field, value):
+    rt = runtime_of(agy_world)
+    rt[field] = value
+    with pytest.raises(ValueError):
+        agy.validate_runtime(rt)
+
+
+@pytest.mark.parametrize("field", ["stream_value_limit", "stream_truncation_marker"])
+def test_a_missing_cut_field_is_refused(agy_world, field):
+    rt = runtime_of(agy_world)
+    del rt[field]
+    with pytest.raises(ValueError):
+        agy.validate_runtime(rt)
+
+
+def test_verify_turn_binds_the_recorded_long_step_only_with_the_profile_cut(tmp_path):
+    folder = tmp_path / "receipts"
+    folder.mkdir()
+    step = allowed_step(folder, 15, "run_command", PAIR["receipt_args"])
+    step["step_update"]["tool_info"]["parameters"] = PAIR["stream_args"]
+    assert verdict(folder, [step], SCHEMAS)["reasons"] == []
+    other = verdict(folder, [step], SCHEMAS, (LIMIT, "~"))["reasons"]
+    assert sum(MISMATCH in r for r in other) == 1

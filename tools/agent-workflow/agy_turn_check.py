@@ -331,10 +331,13 @@ def bind_dev(
     strict: bool,
     conversation: str | None = None,
     schemas: dict[str, Any] | None = None,
+    stream_value: tuple[int, str],
 ) -> dict[str, Any]:
     """Bind stream steps to receipts for a worker turn. Differences from the review `bind`: a typed deny is counted
     (`strict` restores any deny = INCOMPLETE) and an allowed step that ends in ERROR is counted, not a reason.
-    `schemas` supplies each tool's `stream_omitted_keys`; without it every argument must match exactly."""
+    `schemas` supplies each tool's `stream_omitted_keys`; without it every argument must match exactly.
+    `stream_value` is the profile's (`stream_value_limit`, `stream_truncation_marker`), required: agy cuts long
+    streamed strings and the receipt keeps the full value."""
     rg = review_guard()
     reasons: list[str] = []
     denies: list[tuple[str, str, str]] = []
@@ -380,7 +383,7 @@ def bind_dev(
         if recorded is None:
             reasons.append(f"a guard receipt for step {r['step']} has no step in agy's stream")
         elif recorded["tool"] != r["tool"] or not rg.stream_args_match(
-            recorded["args"], r["args"], omitted_keys(schemas, r["tool"])
+            recorded["args"], r["args"], omitted_keys(schemas, r["tool"]), stream_value
         ):
             reasons.append(
                 f"tool step {recorded['index']}: agy recorded another call than the guard decided"
@@ -482,6 +485,7 @@ def verify_turn(
     caps: dict[str, int],
     allowed_tools: list[str],
     schemas: dict[str, Any],
+    stream_value: tuple[int, str],
     conversation: str | None,
 ) -> dict[str, Any]:
     """Every check runs in its own guarded step: one failure never hides the others. Returns reasons, the final
@@ -547,6 +551,7 @@ def verify_turn(
             strict=strict,
             conversation=conversation or result_conversation,
             schemas=schemas,
+            stream_value=stream_value,
         ),
     )
     if bound is not None:

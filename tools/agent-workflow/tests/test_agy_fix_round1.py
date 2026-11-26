@@ -394,7 +394,7 @@ def step(state="DONE", index=1):
 
 
 def bound(steps, records, install=INSTALL):
-    return tc.bind_dev(steps, records, install, strict=False)["reasons"]
+    return tc.bind_dev(steps, records, install, strict=False, stream_value=(512, "…"))["reasons"]
 
 
 def test_bind_dev_refuses_receipts_without_identity_or_with_unknown_states():

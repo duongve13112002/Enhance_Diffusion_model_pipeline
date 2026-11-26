@@ -37,6 +37,8 @@ RUNTIME_KEYS = {
     "shutdown_timeout_seconds",
     "tree_poll_milliseconds",
     "max_output_bytes",
+    "stream_value_limit",
+    "stream_truncation_marker",
     "env_allow",
     "extra_deny_paths",
     "shared_write_paths",
@@ -393,6 +395,10 @@ def validate_runtime(value: object) -> dict[str, Any]:
         "max_output_bytes",
     ):
         positive(rt[field], field)
+    # Measured per agy build: the stream cuts a long string value to `stream_value_limit` characters and appends
+    # `stream_truncation_marker`; the receipt keeps the full value (see `agy_review_guard.stream_value_matches`).
+    positive(rt["stream_value_limit"], "stream_value_limit")
+    plain(rt["stream_truncation_marker"], "stream_truncation_marker")
     rt["env_allow"] = strings(rt["env_allow"], "env_allow")
     cb = module("codex_backend")
     if any(

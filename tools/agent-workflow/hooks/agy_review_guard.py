@@ -1234,20 +1234,43 @@ def parse_stream(text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]],
     return list(steps.values()), results, problems
 
 
+def stream_value_matches(
+    streamed: object, receipt: object, stream_value: tuple[int, str] | None
+) -> bool:
+    """Whether one streamed argument value is the receipt value. Equal values match. agy 1.5.18 also cuts a long
+    string to `limit` characters and appends `marker` (the profile's `stream_value_limit` and
+    `stream_truncation_marker`): such a cut matches only a string receipt value longer than the limit whose first
+    `limit` characters are the streamed head. Any other shape (another cut length, another type, no marker on a longer
+    value, a marker on a short one) is a mismatch; `None` means no cut is measured, so only equality matches. The cut
+    unit is Python characters; a cut in another unit (non-ASCII text) is unmeasured and fails closed."""
+    if type(streamed) is type(receipt) and streamed == receipt:
+        return True
+    if stream_value is None or type(streamed) is not str or type(receipt) is not str:
+        return False
+    limit, marker = stream_value
+    return len(receipt) > limit and streamed == receipt[:limit] + marker
+
+
 def stream_args_match(
-    stream_args: object, receipt_args: object, omitted: Collection[str] | None = frozenset()
+    stream_args: object,
+    receipt_args: object,
+    omitted: Collection[str] | None = frozenset(),
+    stream_value: tuple[int, str] | None = None,
 ) -> bool:
     """Whether agy's streamed arguments describe the call the guard decided on.
 
     The receipt holds the full hook arguments; some agy builds stream only a subset (measured on 1.5.18: write_file
-    drops Content and Overwrite, run_command drops WaitMsBeforeAsync and toolSummary). `omitted` names the receipt keys
-    the stream may leave out (a profile value). Every streamed key must be a receipt key with an equal value, and every
-    receipt key absent from the stream must be listed. `None` means the omitted set is unmeasured (a probe record run,
-    where the guard denies the call): then only the streamed keys are compared."""
+    drops Content and Overwrite, run_command drops WaitMsBeforeAsync and toolSummary) and cut long strings (see
+    `stream_value_matches`). `omitted` names the receipt keys the stream may leave out (a profile value). Every
+    streamed key must be a receipt key with a matching value, and every receipt key absent from the stream must be
+    listed. `None` means the omitted set is unmeasured (a probe record run, where the guard denies the call): then
+    only the streamed keys are compared."""
     if not isinstance(stream_args, dict) or not isinstance(receipt_args, dict):
         return False
     for key, value in stream_args.items():
-        if key not in receipt_args or receipt_args[key] != value:
+        if key not in receipt_args or not stream_value_matches(
+            value, receipt_args[key], stream_value
+        ):
             return False
     if omitted is None:
         return True
@@ -1259,10 +1282,13 @@ def bind(
     records: list[dict[str, Any]],
     install_id: str,
     omitted: Mapping[str, Collection[str] | None] | None = None,
+    stream_value: tuple[int, str] | None = None,
 ) -> list[str]:
     """Bind each stream tool step one-to-one to its PreToolUse receipt and each executed call to its PostToolUse.
     `omitted` maps a tool to the receipt keys its stream steps may leave out; the review profile measured none
-    (read_file streams every key), so the default compares exactly."""
+    (read_file streams every key), so the default compares exactly. `stream_value` is the (limit, marker) of a
+    measured string cut (`stream_value_matches`); `verify` passes none, so a review string over the cut limit fails
+    to bind (fail closed, a recorded residual)."""
     reasons: list[str] = []
     pres = [r for r in records if r["event"] == PRE]
     posts = [r for r in records if r["event"] == POST]
@@ -1295,7 +1321,7 @@ def bind(
                 f"a guard receipt for step {r['step']} ({r['tool']}) has no step in agy's stream"
             )
         elif s["tool"] != r["tool"] or not stream_args_match(
-            s["args"], r["args"], (omitted or {}).get(s["tool"], frozenset())
+            s["args"], r["args"], (omitted or {}).get(s["tool"], frozenset()), stream_value
         ):
             reasons.append(
                 f"tool step {s['index']}: agy recorded another call than the guard decided"
