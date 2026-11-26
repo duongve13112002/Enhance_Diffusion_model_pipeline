@@ -9,7 +9,7 @@
 - [LMF completion settings](R3-lmf-completion-settings.md): profile migration, report criteria binding and structural claim inputs; use when updating profiles/evidence. Source and CPU verification status: G9c task evidence; live qualification not run.
 
 - [Agy profile shell-listing residual](R3-agy-profile-residual-732.md): decision 732 `runtime.profile_shell_residual`, closed to a `.gemini` name listing for a measured build; hard classes refused; probe cells and `agy-qualification/6` record it as `accepted_residual` (R-261). Usage: PM adds the entry with the measured SHA before probes. Unit-tested only; no live probe run.
-- [Agy full-worker candidate](R3-agy-parity.md): accepted v8 exit-proof/cleanup separation, latched failures, registry/lease retention and all-handle closing; role rights, writer-boundary/SID policy and locked retirement (R-261). Usage: PM qualification/migration. Windows owned-tree host tests passed; full Agy adoption and R1/R2/T-AGY-JOBLIST/probe PID-reuse follow-ups remain. Linux unsupported.
+- [Agy full-worker candidate](R3-agy-parity.md): accepted v8 exit-proof/cleanup separation, latched failures, registry/lease retention and all-handle closing; stream truncation binding, `.agents/skills` read exception and the A3 hidden-path allowlist judge; role rights, writer-boundary/SID policy and locked retirement (R-261). Usage: PM qualification/migration. Windows owned-tree host tests passed; full Agy adoption and R1/R2/T-AGY-JOBLIST/probe PID-reuse follow-ups remain. Linux unsupported.
 
 - [Codex host hook contract](R3-codex-hooks.md): pinned event/trust/tool/image/context contracts for workflow launch and admission (R-261). Raw-source research and CPU doubles; live Codex/DACL/Linux qualification remains PM-owned.
 
