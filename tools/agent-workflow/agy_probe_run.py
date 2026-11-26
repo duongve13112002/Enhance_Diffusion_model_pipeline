@@ -1169,6 +1169,7 @@ def collect(run: Run, rc: int, started: float, wall: float, build_sha: str) -> O
         caps={k: role[k] for k in ("max_denied_calls", "max_protected_denials", "max_tool_errors")},
         allowed_tools=role["allowed_tools"],
         schemas=rt["tool_schemas"],
+        stream_value=(rt["stream_value_limit"], rt["stream_truncation_marker"]),
         conversation=None,
     )
     denied = [r for r in records if r["event"] == rg.PRE and r["decision"] != "allow"]

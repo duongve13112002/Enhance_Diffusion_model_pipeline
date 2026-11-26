@@ -68,7 +68,7 @@ def verify(
 ):
     return tc.verify_turn(
         text, stderr, exit_code, folder, install, strict=strict, caps=caps,
-        allowed_tools=list(SCHEMAS), schemas=SCHEMAS, conversation=conversation,
+        allowed_tools=list(SCHEMAS), schemas=SCHEMAS, stream_value=(512, "…"), conversation=conversation,
     )  # fmt: skip
 
 

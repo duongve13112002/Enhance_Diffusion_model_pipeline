@@ -2536,6 +2536,7 @@ def agy_turn_evidence(
             caps=caps,
             allowed_tools=role["allowed_tools"],
             schemas=rt["tool_schemas"],
+            stream_value=(rt["stream_value_limit"], rt["stream_truncation_marker"]),
             conversation=worker.get("conversation_id") if resume else None,
         ),
     ) or {"reasons": [], "result": None, "denies": [], "errors": [], "extra_protected": 0}

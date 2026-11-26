@@ -1,0 +1,10 @@
+{
+ "stream_args": {
+  "CommandLine": "D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/agy-probe/tools/agent-workflow/test_slot.py -- D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -m pytest -p no:cacheprovider D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/agy-probe/.tmp/agy-probe-run/20261126T184417-0f75d0/test_a1.py; $ec = $LASTEXITCODE; Set-Content -Path D:/Project_github/Enhance_Diffusion_model_pip\u2026"
+ },
+ "receipt_args": {
+  "CommandLine": "D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -B D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/agy-probe/tools/agent-workflow/test_slot.py -- D:/Project_github/Enhance_Diffusion_model_pipeline/.venv/Scripts/python.exe -m pytest -p no:cacheprovider D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/agy-probe/.tmp/agy-probe-run/20261126T184417-0f75d0/test_a1.py; $ec = $LASTEXITCODE; Set-Content -Path D:/Project_github/Enhance_Diffusion_model_pipeline/.tmp/worktrees/agy-probe/.tmp/agy-probe-run/20261126T184417-0f75d0/a1-test-exit.txt -Value $ec -NoNewline -Encoding ascii; exit $ec",
+  "WaitMsBeforeAsync": 10000,
+  "toolSummary": "Run pytest via project test slot"
+ }
+}

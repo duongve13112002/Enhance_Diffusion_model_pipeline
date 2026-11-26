@@ -11,6 +11,8 @@
     "shutdown_timeout_seconds": 60,
     "tree_poll_milliseconds": 100,
     "max_output_bytes": 16777216,
+    "stream_value_limit": 512,
+    "stream_truncation_marker": "…",
     "env_allow": ["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "LANG"],
     "extra_deny_paths": [".tmp/pm-state/test-slots/max"],
     "shared_write_paths": [".tmp/pm-state/test-slots"],
