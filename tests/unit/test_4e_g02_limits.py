@@ -267,9 +267,8 @@ def test_the_model_card_bound_is_above_the_old_three_reference_ceiling() -> None
 def test_an_old_report_with_up_to_three_references_still_reads(count: int) -> None:
     report = FluxHttpReport.model_validate(_report(count))
     assert report.exercised_reference_count == count
-    assert tuple(item.order_index for item in report.reference_case.sent_references) == tuple(  # type: ignore[union-attr]
-        range(count)
-    )
+    sent = report.reference_case.sent_references  # type: ignore[union-attr]
+    assert tuple(item.order_index for item in sent) == tuple(range(count))
 
 
 def test_an_old_three_reference_report_serialises_to_its_recorded_bytes() -> None:
@@ -407,7 +406,10 @@ _LIMITS = ImagesEditLimits(max_image_bytes=1_000, max_request_body_bytes=100_000
 
 
 def _upload(fields: dict[str, str]) -> dict[str, str]:
-    return asyncio.run(read_images_edit_upload(_Request(fields), _LIMITS)).fields  # type: ignore[arg-type]
+    upload = asyncio.run(
+        read_images_edit_upload(_Request(fields), _LIMITS)  # type: ignore[arg-type]
+    )
+    return upload.fields
 
 
 def _refused_code(fields: dict[str, str]) -> tuple[str, int]:

@@ -114,7 +114,8 @@ def _worker(slot: int) -> dict[str, object]:
 
 def _workers_adapter() -> TypeAdapter[tuple[ServiceWorkerCleanupEvidence, ...]]:
     field = ServiceResourceEvidence.model_fields["workers"]
-    return TypeAdapter(Annotated[field.annotation, *field.metadata])  # type: ignore[misc,valid-type,arg-type]
+    annotation = Annotated[field.annotation, *field.metadata]  # type: ignore[valid-type]
+    return TypeAdapter(annotation)  # type: ignore[misc,arg-type]
 
 
 @pytest.mark.parametrize("count", [1, 32, 33, 64, 200])

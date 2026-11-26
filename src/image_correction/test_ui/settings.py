@@ -121,9 +121,13 @@ class ProfileSettings(FrozenConfigModel):
             "aspect_ratio": ASPECT_RATIO_PATTERN,
             "size": SIZE_PATTERN,
         }
+        # Fail closed: a validator bound to an unnamed or unlisted field has no grammar to apply.
+        pattern = None if info.field_name is None else patterns.get(info.field_name)
+        if pattern is None:
+            raise ValueError("profile value has no plan grammar for its field")
         if value is None:
             return None
-        if not isinstance(value, str) or re.fullmatch(patterns[info.field_name], value) is None:
+        if not isinstance(value, str) or re.fullmatch(pattern, value) is None:
             raise ValueError("profile value does not match its plan grammar")
         return value
 

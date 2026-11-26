@@ -430,7 +430,8 @@ async def _served_schema(max_parts: int) -> dict[str, object]:
 
 def _served_bounds(schema: dict[str, object]) -> tuple[int, int]:
     payloads = schema["properties"]["payloads"]  # type: ignore[index]
-    name = schema["$defs"]["ExecutionBinaryMetadata"]["properties"]["part_name"]  # type: ignore[index]
+    defs = schema["$defs"]
+    name = defs["ExecutionBinaryMetadata"]["properties"]["part_name"]  # type: ignore[index]
     return payloads["maxItems"], name["maxLength"]
 
 

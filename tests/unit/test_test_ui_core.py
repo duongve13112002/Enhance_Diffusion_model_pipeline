@@ -199,6 +199,17 @@ def test_an_unsafe_profile_is_refused(updates: dict[str, Any]) -> None:
         ProfileSettings.model_validate(profile_with() | updates)
 
 
+@pytest.mark.parametrize("field_name", [None, "label"])
+def test_the_plan_grammar_validator_refuses_a_field_without_a_grammar(
+    field_name: str | None,
+) -> None:
+    # Pydantic always names the field; the validator still refuses instead of guessing a grammar.
+    info = SimpleNamespace(field_name=field_name)
+    for value in (None, "1:1"):
+        with pytest.raises(ValueError, match="no plan grammar"):
+            ProfileSettings.require_plan_grammar(value, info)  # type: ignore[arg-type]
+
+
 def test_the_loader_refuses_unreadable_oversized_and_non_mapping_files(tmp_path: Path) -> None:
     paths = ProjectPaths(tmp_path)
     (tmp_path / "configs").mkdir()

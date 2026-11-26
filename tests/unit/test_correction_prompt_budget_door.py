@@ -30,7 +30,10 @@ async def _post(
     runtime._settings = replace(runtime._settings, max_prompt_characters=BUDGET)
     failures: list[str] = []
     real = runtime.record_background_failure
-    runtime.record_background_failure = lambda job_id: (failures.append(job_id), real(job_id))[1]  # type: ignore[method-assign]
+    runtime.record_background_failure = lambda job_id: (  # type: ignore[method-assign]
+        failures.append(job_id),
+        real(job_id),
+    )[1]
     app = create_correction_jobs_app(
         runtime=runtime,
         limits=api_limits(),
