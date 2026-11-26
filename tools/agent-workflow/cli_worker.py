@@ -2052,13 +2052,29 @@ def launch_agy_process(
                 Path(__file__).with_name("agy_spawn.py"),
                 lambda pid, created: process_state(pid, created) == ALIVE,
             )
+            backend.qualification(ax)
+            if cmd[0] != runtime["agy_command"]:
+                raise ValueError("Agy host command differs from qualified executable")
+            settings_arg = cmd[cmd.index("--settings") + 1] if "--settings" in cmd else "{"
+            if not settings_arg.startswith("{"):  # a path, not inline JSON
+                sibling("agy_hooks").verify_settings_file(ax, Path(settings_arg))
+            # Refused before any spawn: the outer wrapper line and the inner agy line both
+            # pass CreateProcess.
+            backend.check_launch_limits(
+                cmd,
+                tree.wrapped(cmd),
+                env,
+                {
+                    "cwd": worker["cwd"],
+                    "executable": cmd[0],
+                    "python": str(tree.python),
+                    "wrapper": str(tree.wrapper),
+                },
+            )
             with (
                 log.open("w", encoding="utf8") as out,
                 stderr_file.open("w", encoding="utf8") as errors,
             ):
-                backend.qualification(ax)
-                if cmd[0] != runtime["agy_command"]:
-                    raise ValueError("Agy host command differs from qualified executable")
                 tree.start(
                     cmd,
                     {"cwd": worker["cwd"], "env": env, "stdout": out, "stderr": errors},
@@ -2509,7 +2525,9 @@ def run_agy_turn(
         backend.prepare_scratch(worker)
         policy_file = sibling("agy_hooks").prepare(worker)
         state["policy_file"] = policy_file
-        cmd = backend.build_command(worker, prompt_file, resume)
+        settings_file = sibling("agy_hooks").settings_path(policy_file)
+        state["settings_file"] = settings_file
+        cmd = backend.build_command(worker, prompt_file, resume, settings_file)
         bad = tc.argv_problems(cmd, role["model"], role["effort"])
         if bad:
             raise ValueError("; ".join(bad))
@@ -2518,7 +2536,7 @@ def run_agy_turn(
             **rt["turn_check"],
             "pinned_files": [*rt["turn_check"]["pinned_files"], rt["qualification_file"]],
         }
-        state["extra_pins"] = (("brief", prompt_file),)
+        state["extra_pins"] = (("brief", prompt_file), ("agy-settings", settings_file))
         state["before"] = tc.take_snapshot(
             Path(ax["root"]),
             Path(ax["cwd"]),
@@ -2634,6 +2652,13 @@ def run_agy_turn(
                 backend.clean_scratch(worker)
             except (OSError, ValueError) as exc:
                 problems.append("scratch cleanup: " + str(exc))
+            if (
+                "settings_file" in state
+            ):  # kept while the turn ran; the post-turn pin is already read
+                try:
+                    sibling("agy_hooks").discard_settings(state["settings_file"])
+                except OSError as exc:
+                    problems.append("settings file cleanup: " + str(exc))
     ok = not problems
     verdict = (
         evidence["verdict"]

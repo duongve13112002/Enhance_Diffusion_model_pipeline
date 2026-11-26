@@ -364,6 +364,8 @@ def launcher(agy_world, monkeypatch):
         policy = w.root / ".tmp/pm-state/agy-hooks" / (uuid.uuid4().hex + ".json")
         policy.parent.mkdir(parents=True, exist_ok=True)
         policy.write_text("{}", encoding="utf8")
+        hooks = agy.module("agy_hooks")  # the real session settings file the launch verifies
+        hooks.write_settings(worker["agy"], hooks.settings_path(policy))
         policy.with_suffix(".receipts").mkdir(exist_ok=True)
         w.policy = policy
         return policy
@@ -434,6 +436,25 @@ def launcher(agy_world, monkeypatch):
         str(w.message),
     ]
     return w
+
+
+def test_settings_file_lives_through_the_turn_and_is_deleted_at_teardown(launcher):
+    w = launcher
+    seen = []
+    inner = w.cw.launch_turn
+
+    def watching(name, worker, cmd, *args, **kwargs):
+        path = Path(cmd[cmd.index("--settings") + 1])
+        seen.append(path.is_file())
+        return inner(name, worker, cmd, *args, **kwargs)
+
+    w.monkeypatch.setattr(w.cw, "launch_turn", watching)
+    assert w.invoke(*w.start) == 0
+    hooks = agy.module("agy_hooks")
+    settings_file = hooks.settings_path(w.policy)
+    assert seen == [True]  # present while the turn runs
+    assert not settings_file.exists() and hooks.written_key(settings_file) not in hooks.WRITTEN
+    assert w.policy.exists()  # the policy and receipts keep their own lifecycle
 
 
 def test_start_send_status_retire_and_notify_contract(launcher, capsys):

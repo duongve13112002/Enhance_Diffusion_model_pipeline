@@ -67,6 +67,60 @@ def settings(ax: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def settings_text(ax: dict[str, Any]) -> str:
+    return json.dumps(settings(ax), separators=(",", ":"))
+
+
+def settings_path(policy_file: Path) -> Path:
+    """The per-turn session settings file lives beside the launch policy."""
+    return policy_file.with_suffix(".settings.json")
+
+
+# Process-local record of the bytes `write_settings` wrote, keyed by normalized path. The launch
+# checks the file against this record, never against a recomputation (the sibling-worktree list
+# moves under it).
+WRITTEN: dict[str, str] = {}
+
+
+def written_key(path: Path) -> str:
+    return os.path.normcase(str(path))
+
+
+def write_settings(ax: dict[str, Any], path: Path) -> str:
+    """Create the settings file exclusively and record the sha256 of exactly the bytes written."""
+    backend().module("worktree_acl").no_links(path)
+    data = settings_text(ax).encode("utf8")
+    with path.open("xb") as handle:
+        handle.write(data)
+    WRITTEN[written_key(path)] = hashlib.sha256(data).hexdigest()
+    return WRITTEN[written_key(path)]
+
+
+def verify_settings_file(ax: dict[str, Any], path: Path) -> str:
+    """Refuse a settings file outside this launch's policy directory, not written by
+    `write_settings`, linked, or whose bytes differ from the recorded sha256; returns that
+    sha256."""
+    b = backend()
+    root, hooks = Path(ax["root"]), ax["config"]["runtime"]["hooks"]
+    if path.resolve().parent != b.contained(root, hooks["policy_dir"]):
+        raise ValueError("agy settings file is outside this launch's policy directory")
+    b.module("worktree_acl").no_links(path)
+    if not path.is_file() or path.stat().st_nlink != 1:
+        raise ValueError("agy settings file missing or linked")
+    expected = WRITTEN.get(written_key(path))
+    if expected is None:
+        raise ValueError("agy settings file was not written by this host")
+    if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+        raise ValueError("agy settings file changed after the host wrote it")
+    return expected
+
+
+def discard_settings(path: Path) -> None:
+    """Delete the per-turn settings file once its turn is over (the post-turn pin has been read)."""
+    WRITTEN.pop(written_key(path), None)
+    path.unlink(missing_ok=True)
+
+
 def prepare(worker: dict[str, Any]) -> Path:
     b = backend()
     ax = b.require_worker(worker, launch=True)
@@ -125,6 +179,10 @@ def prepare(worker: dict[str, Any]) -> Path:
     receipts = policy_file.with_suffix(".receipts")
     b.module("worktree_acl").no_links(receipts)
     receipts.mkdir(exist_ok=True)
+    # The deny list grows with every sibling worktree and no longer fits a command line, so the
+    # JSON is a file next to the policy (exclusive create, no links). Launch checks it against the
+    # recorded sha256, the snapshot pins it, and the turn teardown deletes it.
+    write_settings(ax, settings_path(policy_file))
     hook_path = cwd / ".agents/hooks.json"
     b.module("worktree_acl").no_links(hook_path)
     if hook_path.exists():
