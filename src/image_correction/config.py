@@ -786,9 +786,9 @@ class GpuSharingSettings(FrozenConfigModel):
     """
 
     mode: Literal["dedicated", "host_lease", "budgeted"]
-    lease_directory: str = Field(min_length=1, max_length=512)
+    lease_directory: str = Field(min_length=1)
     lease_timeout_seconds: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
-    host_service_set: str | None = Field(min_length=1, max_length=512)
+    host_service_set: str | None = Field(min_length=1)
 
     @model_validator(mode="after")
     def validate_sharing(self) -> GpuSharingSettings:
@@ -839,9 +839,9 @@ class GpuLeaseSettings(FrozenConfigModel):
     ``GpuSharingSettings`` view of the pair. ``lease_timeout_seconds`` has no source ceiling.
     """
 
-    lease_directory: str = Field(min_length=1, max_length=512)
+    lease_directory: str = Field(min_length=1)
     lease_timeout_seconds: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
-    host_service_set: str | None = Field(min_length=1, max_length=512)
+    host_service_set: str | None = Field(min_length=1)
 
 
 def gpu_sharing_view(
@@ -1037,7 +1037,7 @@ class ManagedServiceApiSettings(FrozenConfigModel):
     """Explicit ASGI runner settings for one stateful managed service."""
 
     service_id: str = Field(min_length=1, max_length=128)
-    bind_host: str = Field(min_length=1, max_length=253)
+    bind_host: str = Field(min_length=1)
     port: StrictInt = Field(ge=1, le=65_535)
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
@@ -1221,7 +1221,7 @@ class VisionReasoningEvidenceSettings(FrozenConfigModel):
     """
 
     persist_reasoning_text: StrictBool
-    output_directory: str = Field(min_length=1, max_length=512)
+    output_directory: str = Field(min_length=1)
     # ``fail`` rejects a completion whose record cannot be written; ``warn_and_continue``
     # keeps the completion and logs a warning; the mark stays on the internal raw
     # response and never reaches a job result (R2 WP10 QA P2-1 and P3-3, PM decision
@@ -1258,7 +1258,7 @@ class VisionServiceSettings(FrozenConfigModel):
     """
 
     service_id: str = Field(min_length=1, max_length=128)
-    bind_host: str = Field(min_length=1, max_length=253)
+    bind_host: str = Field(min_length=1)
     port: StrictInt = Field(ge=1, le=65_535)
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
@@ -5158,7 +5158,7 @@ class LanguageFieldAuthorityIdentity(FrozenConfigModel):
 
     provider_id: str
     model: str = Field(min_length=1)
-    report_path: str = Field(min_length=1, max_length=512)
+    report_path: str = Field(min_length=1)
     report_sha256: Sha256Digest
 
     @model_validator(mode="before")
@@ -5393,7 +5393,7 @@ class PlannerSchemaFailureCaptureSettings(FrozenConfigModel):
     """
 
     enabled: StrictBool
-    directory: str = Field(min_length=1, max_length=512)
+    directory: str = Field(min_length=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -5444,7 +5444,7 @@ class RequirementPlannerSettings(SqliteSettings):
     # chooses planning by carrying or omitting the whole ``requirement_planner`` block (null =
     # off), so ``enabled: false`` would be a second, contradictory way to say "no planner".
     enabled: Literal[True]
-    provider: str = Field(min_length=1, max_length=256)
+    provider: str = Field(min_length=1)
     # No source defaults: ``require_explicit_profile`` refuses any construction that omits a
     # field, so a default here could never apply and only hid the deployment value.
     max_concurrent_requests: StrictInt = Field(ge=2)
@@ -5640,7 +5640,7 @@ class VlmDiagnosticSettings(SqliteSettings):
     # Valid iff approved AND reviewed as a text model (checked on the runtime settings).
     model: StrictStr
     thinking_level: Literal["minimal", "low", "medium", "high"]
-    api_key_file: str = Field(min_length=1, max_length=512)
+    api_key_file: str = Field(min_length=1)
     # The user's paid-call cap (decisions 18, 47, 48 approved 25); required, no source ceiling
     # beyond the ledger's storage bound (decisions 314(1), 315; R-254). ``null`` is no cap: every
     # call is still counted (decisions 457, 461).
@@ -5650,7 +5650,7 @@ class VlmDiagnosticSettings(SqliteSettings):
     # Artifact-bound: both fields stop at the SQLite INTEGER storage limit of the ledger count.
     transport_retries: StrictInt = Field(ge=0, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
     max_attempts_per_call: StrictInt = Field(ge=1, le=GEMINI_CALL_LIMIT_STORAGE_BOUND)
-    call_ledger_path: str = Field(min_length=1, max_length=512)
+    call_ledger_path: str = Field(min_length=1)
     ledger_busy_timeout_ms: StrictInt = Field(ge=1)
     request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     max_response_bytes: StrictInt = Field(ge=1)
@@ -5661,7 +5661,7 @@ class VlmDiagnosticSettings(SqliteSettings):
     # Decision 479: whether the SDK client honours HTTP(S)_PROXY, SSL_CERT_FILE and similar (see
     # ``GeminiEditorSettings.trust_env``). Required, no default.
     trust_env: StrictBool
-    evidence_directory: str = Field(min_length=1, max_length=512)
+    evidence_directory: str = Field(min_length=1)
     stage_routes: VlmDiagnosticStageProviders
 
     @model_validator(mode="before")
@@ -5769,7 +5769,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     model: str
     dimensions: StrictInt = Field(ge=1)
     # Qwen and Qwen3-VL query instruction; null for embeddinggemma2 and for server-owned prompts.
-    instruction: str | None = Field(min_length=1, max_length=4_096)
+    instruction: str | None = Field(min_length=1)
     # embeddinggemma2 prompt names from closed sets; the strings are read from the
     # verified snapshot (artifact-bound). Null for qwen3_embedding and external services.
     query_prompt_name: str | None = Field(max_length=64)
@@ -6107,7 +6107,7 @@ class ManagedEmbeddingApiSettings(FrozenConfigModel):
     """
 
     enabled: StrictBool
-    bind_host: str | None = Field(default=None, min_length=1, max_length=253)
+    bind_host: str | None = Field(min_length=1)
     port: StrictInt | None = Field(default=None, ge=1, le=65_535)
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
@@ -6232,7 +6232,7 @@ class EmbeddingServiceSettings(FrozenConfigModel):
 class DinoApiSettings(FrozenConfigModel):
     """Standalone DINO listener; shared TLS and receiver-key policy."""
 
-    bind_host: str = Field(min_length=1, max_length=253)
+    bind_host: str = Field(min_length=1)
     port: StrictInt = Field(ge=1, le=65_535)
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
@@ -6307,7 +6307,7 @@ class DinoSettings(FrozenConfigModel):
     revision: str
     dimensions: StrictInt = Field(ge=1)
     # Artifact-bound: DINO checkpoints are image-only, so there is no modality choice.
-    snapshot_path: str = Field(min_length=1, max_length=512)
+    snapshot_path: str = Field(min_length=1)
     manifest_sha256: str
     dtype: Literal["float32", "bfloat16", "float16"]
     # float16 is admitted by its recorded drift evidence below, not by a restating flag.
@@ -6340,8 +6340,8 @@ class DinoSettings(FrozenConfigModel):
     max_patch_tokens: StrictInt = Field(ge=1)
     max_image_bytes: StrictInt = Field(ge=1)
     allowed_image_media_types: tuple[Literal["image/png", "image/jpeg", "image/webp"], ...]
-    cache_path: str = Field(min_length=1, max_length=512)
-    temp_path: str = Field(min_length=1, max_length=512)
+    cache_path: str = Field(min_length=1)
+    temp_path: str = Field(min_length=1)
     api: DinoApiSettings
 
     @model_validator(mode="before")
@@ -6403,7 +6403,7 @@ class OcrApiSettings(FrozenConfigModel):
     values and only the port range is a protocol bound.
     """
 
-    bind_host: str = Field(min_length=1, max_length=253)
+    bind_host: str = Field(min_length=1)
     port: StrictInt = Field(ge=1, le=65_535)
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
@@ -6472,7 +6472,7 @@ class OcrVlmSettings(FrozenConfigModel):
     """
 
     runtime: VlmRuntime
-    base_url: str = Field(min_length=1, max_length=2_048)
+    base_url: str = Field(min_length=1)
     allow_remote_endpoint: StrictBool
     api_key_file: str | None
     tls_ca_bundle_file: str | None
@@ -6543,8 +6543,8 @@ class OcrSettings(FrozenConfigModel):
     reader: Literal["surya", "paddleocr_vl", "vlm"]
     model: str = Field(min_length=1)
     revision: str = Field(min_length=1)
-    weights_path: str | None = Field(min_length=1, max_length=512)
-    venv_path: str | None = Field(min_length=1, max_length=512)
+    weights_path: str | None = Field(min_length=1)
+    venv_path: str | None = Field(min_length=1)
     dtype: Literal["float32", "bfloat16", "float16"] | None
     attention_implementation: Literal["eager", "sdpa"] | None
     surya: OcrSuryaSettings | None
@@ -6570,8 +6570,8 @@ class OcrSettings(FrozenConfigModel):
     worker_start_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     worker_close_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     worker_frame_max_bytes: StrictInt | None = Field(ge=1, le=WORKER_MAX_FRAME_BYTES)
-    cache_path: str | None = Field(min_length=1, max_length=512)
-    temp_path: str | None = Field(min_length=1, max_length=512)
+    cache_path: str | None = Field(min_length=1)
+    temp_path: str | None = Field(min_length=1)
     api: OcrApiSettings
 
     @field_validator("resources", mode="before")
@@ -6629,7 +6629,7 @@ class KnowledgeCurationLimits(FrozenConfigModel):
 class KnowledgeApiSettings(FrozenConfigModel):
     # The listener always runs one server process (``LISTENER_SERVER_WORKERS``, safety-bound:
     # the admission queue, index builds and ledgers are in-process state); not a profile key.
-    bind_host: str = Field(min_length=1, max_length=253)
+    bind_host: str = Field(min_length=1)
     port: StrictInt = Field(ge=1, le=65_535)
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
@@ -6927,8 +6927,8 @@ class KnowledgeConceptRetrievalSettings(FrozenConfigModel):
     channels: ConceptChannelSettings
     pool: ConceptPoolSettings
     sent_concepts: StrictInt = Field(ge=1)
-    model_pool_profile: str = Field(min_length=1, max_length=512)
-    catalogue_directory: str = Field(min_length=1, max_length=512)
+    model_pool_profile: str = Field(min_length=1)
+    catalogue_directory: str = Field(min_length=1)
     # protocol-bound: the wire text ceiling (``CONCEPT_WIRE_TEXT_CHARACTERS_LIMIT`` above).
     max_prompt_characters: StrictInt = Field(ge=1, le=CONCEPT_WIRE_TEXT_CHARACTERS_LIMIT)
     retrieval_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
@@ -6978,7 +6978,7 @@ class KnowledgeConceptPoolSettings(FrozenConfigModel):
     # The first sentence of a concept description is cut at a word boundary above this length.
     description_max_characters: StrictInt = Field(ge=1)
     # Null exactly when ``restoration`` is off (no model pool is composed then).
-    model_pool_profile: str | None = Field(min_length=1, max_length=512)
+    model_pool_profile: str | None = Field(min_length=1)
     # protocol-bound: the wire text ceiling ``concept_pool_contracts`` (the same limit as above).
     max_prompt_characters: StrictInt = Field(ge=1, le=CONCEPT_WIRE_TEXT_CHARACTERS_LIMIT)
     pool_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
@@ -7498,7 +7498,7 @@ class CorrectionServiceSettings(FrozenConfigModel):
     )
     enabled: StrictBool
     service_id: str = Field(min_length=1, max_length=128)
-    bind_host: str = Field(min_length=1, max_length=253)
+    bind_host: str = Field(min_length=1)
     port: StrictInt = Field(ge=1, le=65_535)
     allow_remote_bind: StrictBool
     inbound_api_key_file: str | None
@@ -7872,14 +7872,11 @@ class CountVerifierQualificationSettings(FrozenConfigModel):
     min_cases: StrictInt = Field(ge=1)
     max_false_attestations: StrictInt = Field(ge=0)
     confidence: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
-    # Omitted from dumps while absent, so a threshold-only block keeps its digest stable.
+    # Required nullable profile value; only the identity projection omits null.
     # POSIX project-relative under runs/ (no backslash, drive, dot segment or hidden name),
     # so one profile resolves alike on Windows and Linux.
     report_path: StrictStr | None = Field(
-        default=None,
-        max_length=512,
         pattern=r"^runs(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$",
-        exclude_if=lambda value: value is None,
     )
     report_sha256: Sha256Digest | None = Field(default=None, exclude_if=lambda value: value is None)
 
@@ -8366,10 +8363,10 @@ class CorrectionCandidatePolicySettings(FrozenConfigModel):
 class PreservationMetricCalibrationSettings(FrozenConfigModel):
     """Hash-bound calibration evidence that a route's ``gate`` mode must present at load."""
 
-    manifest_path: StrictStr = Field(min_length=1, max_length=512)
+    manifest_path: StrictStr = Field(min_length=1)
     manifest_sha256: Sha256Digest
     # The manifest binds the pre-registration digest; load re-hashes this file against it.
-    pre_registration_path: StrictStr = Field(min_length=1, max_length=512)
+    pre_registration_path: StrictStr = Field(min_length=1)
     max_miss_rate_upper_bound: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
     confidence: StrictFloat = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
 
@@ -8644,6 +8641,13 @@ def validate_knowledge_client_url(
         host = f"[{literal}]" if address.version == 6 else literal
     else:
         host = parsed.hostname.casefold()
+    # Reuse the outbound consumer's parser; profile widths are not deployment ceilings.
+    from httpx import URL, InvalidURL
+
+    try:
+        URL(base_url)
+    except InvalidURL as error:
+        raise ValueError(f"{label} base_url is invalid for the HTTP client: {error}") from error
     return f"{scheme}://{host}:{port}"
 
 
@@ -8661,9 +8665,9 @@ class CorrectionReferenceKnowledgeSettings(FrozenConfigModel):
     # Names the consumer in error messages; the generation client subclasses this model.
     _label: ClassVar[str] = "correction knowledge client"
 
-    base_url: str = Field(min_length=1, max_length=2_048)
+    base_url: str = Field(min_length=1)
     allow_remote_endpoint: StrictBool
-    api_key_file: str = Field(min_length=1, max_length=4_096)
+    api_key_file: str = Field(min_length=1)
     tls_ca_bundle_file: str | None
     connect_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
     read_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
@@ -9382,7 +9386,7 @@ class GenerationDinoClientSettings(FrozenConfigModel):
     endpoints: tuple[EndpointEntry, ...] = Field(min_length=1)
     dispatch: DispatchSettings
     allow_remote_endpoint: StrictBool
-    api_key_file: str = Field(min_length=1, max_length=4_096)
+    api_key_file: str = Field(min_length=1)
     tls_ca_bundle_file: str | None
     model: str = Field(min_length=1, max_length=256)
     connect_timeout_seconds: StrictFloat = Field(gt=0.0, allow_inf_nan=False)
@@ -11292,7 +11296,7 @@ def _planner_member_identity(settings: Any, kind: str) -> tuple[str, str] | None
 
 class RuntimeSettings(FrozenConfigModel):
     schema_version: Literal["0.5"] = "0.5"
-    profile: str = Field(min_length=1, max_length=128)
+    profile: str = Field(min_length=1)
     # R2 WP12-A1: null for a full single-host profile, or one standalone service kind.
     # ``load_runtime_settings`` requires every YAML profile to declare it.
     service_profile: ServiceProfileKind | None
@@ -15434,6 +15438,14 @@ def correction_store_identity_payload(settings: CorrectionSettings) -> dict[str,
 def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, Any]:
     """Runtime evidence projection, distinct from reconstructable profile data."""
     payload = settings.model_dump(mode="json")
+    count = settings.count_verification
+    if (
+        count is not None
+        and count.qualification is not None
+        and count.qualification.report_path is None
+    ):
+        # An explicit null retains the identity of the former threshold-only block.
+        payload["count_verification"]["qualification"].pop("report_path", None)
     if settings.correction is not None:
         payload["correction"]["store"] = correction_store_identity_payload(settings.correction)
         references = settings.correction.references

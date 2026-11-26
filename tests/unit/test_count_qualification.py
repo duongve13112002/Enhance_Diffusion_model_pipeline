@@ -132,7 +132,7 @@ def registered(
 
 
 def pinned(count_set: CountVerifierSet, **thresholds: Any) -> RuntimeSettings:
-    block = {"set_sha256": set_digest(count_set), **(LENIENT | thresholds)}
+    block = {"set_sha256": set_digest(count_set), "report_path": None, **(LENIENT | thresholds)}
     return with_block(dev(), qualification=block)
 
 
@@ -655,7 +655,9 @@ def test_the_run_refuses_before_any_call(project_tmp: Path, damage: str, message
     settings = pinned(count_set)
     source = project_tmp / count_set.cases[1].source_image
     if damage == "unregistered":
-        settings = with_block(dev(), qualification={"set_sha256": UNREGISTERED_SHA256, **LENIENT})
+        settings = with_block(
+            dev(), qualification={"set_sha256": UNREGISTERED_SHA256, "report_path": None, **LENIENT}
+        )
     elif damage == "other_set":
         settings = pinned(count_set.model_copy(update={"set_id": "other"}))
     elif damage == "altered_image":
@@ -1573,7 +1575,12 @@ def test_a_report_of_another_vlm_device_is_refused(project_tmp: Path, gpu_ids: A
 def _block(settings: RuntimeSettings, **changes: Any) -> RuntimeSettings:
     block = settings.count_verification.qualification  # type: ignore[union-attr]
     assert block is not None
-    return with_block(settings, qualification=block.model_dump(mode="python") | changes)
+    return with_block(
+        settings,
+        qualification=block.model_dump(mode="python")
+        | {"report_path": block.report_path}
+        | changes,
+    )
 
 
 def test_a_changed_prompt_rendering_refuses_the_report(
@@ -1740,6 +1747,7 @@ async def test_an_attested_total_must_lie_inside_the_qualification_at_use(
 def test_threshold_settings_are_validated(change: dict[str, Any], message: str) -> None:
     block = {
         "set_sha256": "c" * 64,
+        "report_path": None,
         "min_cases": 60,
         "max_false_attestations": 1,
         "confidence": 0.95,
@@ -1810,6 +1818,7 @@ def _script_project(root: Path, count_set: CountVerifierSet) -> None:
     document = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
     document["count_verification"]["qualification"] = {
         "set_sha256": set_digest(count_set),
+        "report_path": None,
         **LENIENT,
     }
     (root / "configs/qual.yaml").write_text(yaml.safe_dump(document), encoding="utf-8")

@@ -16,13 +16,27 @@ from pathlib import Path
 from typing import ClassVar, Final, Literal, Self
 
 import yaml
-from pydantic import Field, StrictBool, StrictFloat, StrictInt, model_validator
+from pydantic import (
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from image_correction.config import (
     MAX_CONFIG_BYTES,
     ConfigurationError,
     FrozenConfigModel,
     UniqueKeySafeLoader,
+)
+from image_correction.contracts import RegistryId
+from image_correction.generation_registry import (
+    ASPECT_RATIO_PATTERN,
+    GENERATOR_ID_PATTERN,
+    SIZE_PATTERN,
 )
 from image_correction.paths import ProjectPathError, ProjectPaths
 
@@ -70,7 +84,7 @@ class ProfileSettings(FrozenConfigModel):
     """One run profile: which flows it offers, the service it targets and the plan numbers."""
 
     profile_id: str = Field(pattern=PROFILE_ID.pattern)
-    label: str = Field(min_length=1, max_length=120)
+    label: str = Field(min_length=1)
     flows: tuple[Literal["generation", "edit", "generate_edit"], ...] = Field(min_length=1)
     # The runtime profile each service runs (the driver binds its runs to it): the generation
     # listener has generation_pipeline.enabled, the correction one has the pipeline disabled.
@@ -85,18 +99,33 @@ class ProfileSettings(FrozenConfigModel):
     inter_job_cooldown_seconds: StrictFloat = Field(ge=0.0)
     success_budget: StrictInt = Field(ge=0)
     images: StrictInt = Field(ge=1)
-    generator_id: str | None = Field(min_length=1, max_length=128)
+    generator_id: RegistryId | None = Field(min_length=1, max_length=128)
     seed: StrictInt | None = Field(ge=0)
     allow_cloud: StrictBool
     aspect_ratio: str | None = Field(min_length=1, max_length=32)
     size: str | None = Field(min_length=1, max_length=32)
-    edit_provider_profile_id: str = Field(min_length=1, max_length=128)
+    edit_provider_profile_id: RegistryId = Field(min_length=1, max_length=128)
     # Every request permission of the correction policy, stated in full (the driver's plan parser
     # validates the values; a missing or extra key is refused here and there).
     edit_policy: dict[str, bool | int | str | None]
     paid: PaidSettings | None
 
     _label: ClassVar[str] = "test UI profile"
+
+    @field_validator("generator_id", "aspect_ratio", "size", mode="before")
+    @classmethod
+    def require_plan_grammar(cls, value: object, info: ValidationInfo) -> str | None:
+        # Protocol-bound: use the same grammars as registry selection and the plan reader.
+        patterns = {
+            "generator_id": GENERATOR_ID_PATTERN,
+            "aspect_ratio": ASPECT_RATIO_PATTERN,
+            "size": SIZE_PATTERN,
+        }
+        if value is None:
+            return None
+        if not isinstance(value, str) or re.fullmatch(patterns[info.field_name], value) is None:
+            raise ValueError("profile value does not match its plan grammar")
+        return value
 
     @model_validator(mode="before")
     @classmethod
@@ -126,7 +155,7 @@ class UiSettings(FrozenConfigModel):
     """The page itself: where it listens, who may talk to it, its bounds and its profiles."""
 
     contract: Literal["r3-test-ui/1"]
-    bind_host: str = Field(min_length=1, max_length=64)
+    bind_host: str = Field(min_length=1)
     port: StrictInt = Field(ge=1, le=65_535)
     allowed_hosts: tuple[str, ...] = Field(min_length=1)
     allowed_origins: tuple[str, ...] = Field(min_length=1)

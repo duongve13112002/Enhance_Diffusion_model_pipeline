@@ -371,8 +371,8 @@ class ClaudeRoleLimits(ClaudeConfigModel):
 class ClaudeNamedEscalationRoleLimits(ClaudeConfigModel):
     """Weighted lifetime grants for the escalation roles of a shared named window."""
 
-    merged_vlm: StrictInt = Field(ge=0, le=CALL_LIMIT_STORAGE_BOUND)
-    sam_concept: StrictInt = Field(ge=0, le=CALL_LIMIT_STORAGE_BOUND)
+    merged_vlm: StrictInt = Field(ge=0)
+    sam_concept: StrictInt = Field(ge=0)
 
     def ceiling(self, role: str) -> int | None:
         if role == "merged_vlm":
@@ -494,7 +494,7 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
     sqlite_driver: Literal["stdlib", "pysqlite3"]
     sqlite_minimum_version: str
     sqlite_accepted_risk: str | None
-    path: str = Field(min_length=1, max_length=512)
+    path: str = Field(min_length=1)
     busy_timeout_ms: StrictInt = Field(ge=1)
     # Lifetime evaluation calls in total; ``null`` is no limit, every call is still counted. The
     # lifetime limits are part of the ledger budget hash: a ledger refuses a changed value.
@@ -742,9 +742,7 @@ class ClaudeUsdBudget(ClaudeConfigModel):
     """Monthly USD spend guard of every Claude call (decisions 297c, 301b, R-094)."""
 
     # IANA zone whose calendar fixes the month and day boundaries.
-    time_zone: str = Field(
-        pattern=r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,2}$", max_length=64
-    )
+    time_zone: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,2}$")
     # ``even_daily`` caps each day at an even share of the credit left; ``off`` keeps the hard cap.
     pacing: Literal["off", "even_daily"]
     # Calendar month ``YYYY-MM`` -> credit in USD, or an explicit ``null`` for no USD cap that
@@ -930,7 +928,7 @@ class ClaudeNamedSamConcept(ClaudeConfigModel):
     """Explicit job authorization for the text-only named-window SAM route."""
 
     authorizing_decision: StrictStr = Field(pattern=r"^[1-9][0-9]*$")
-    job_manifest_path: StrictStr = Field(min_length=1, max_length=512)
+    job_manifest_path: StrictStr = Field(min_length=1)
     job_manifest_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
 
     @field_validator("job_manifest_path")
@@ -957,7 +955,7 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
         default=None, exclude_if=lambda value: value is None
     )
     # Decision 242: one review record per local/Claude verification disagreement.
-    disagreement_directory: str = Field(min_length=1, max_length=512)
+    disagreement_directory: str = Field(min_length=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -1166,7 +1164,7 @@ class ClaudeSettings(ClaudeConfigModel):
     # The user's approved Claude identities (decision 316(3), N088 G5): the client model, the
     # escalation model and the count model must each be one of these and have a price row.
     approved_model_ids: Annotated[tuple[str, ...], Field(min_length=1)]
-    api_key_file: str = Field(min_length=1, max_length=512, repr=False)
+    api_key_file: str = Field(min_length=1, repr=False)
     base_url: str | None
     request_timeout_seconds: StrictFloat = Field(gt=0, allow_inf_nan=False)
     # Anthropic SDK retries per logical call (decision 321(2): configurable, default 0). The
@@ -1187,11 +1185,11 @@ class ClaudeSettings(ClaudeConfigModel):
     inference_geo: Literal["us", "global"] | None
     prompt_cache: Literal["off", "system"]
     prompt_cache_ttl: Literal["5m", "1h"] | None
-    capability_snapshot_path: str = Field(min_length=1, max_length=512)
+    capability_snapshot_path: str = Field(min_length=1)
     capability_snapshot_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     ledger: ClaudeLedgerSettings
     roles: ClaudeRoleSettings
-    evidence_directory: str = Field(min_length=1, max_length=512)
+    evidence_directory: str = Field(min_length=1)
     escalation: ClaudeEscalationSettings
 
     @field_validator("approved_model_ids")

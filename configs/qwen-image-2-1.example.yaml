@@ -692,6 +692,7 @@ count_verification:
   route: vlm
   use: qualify_only
   qualification:
+    report_path: null
     set_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
     min_cases: 60
     max_false_attestations: 1

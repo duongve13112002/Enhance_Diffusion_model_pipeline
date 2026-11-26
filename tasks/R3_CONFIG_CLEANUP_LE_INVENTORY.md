@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **300** in 67 files. Classes: protocol-bound 237, artifact-bound 58, safety-bound 5.
+Total caps: **345** in 67 files. Classes: protocol-bound 271, artifact-bound 65, safety-bound 9.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -319,6 +319,51 @@ Total caps: **300** in 67 files. Classes: protocol-bound 237, artifact-bound 58,
 | 298 | `knowledge_api.py` | `create_knowledge_app.list_records` | `-` | `record_scan_limit` | `ge=_MIN_PAGE_SIZE` | protocol-bound | keep | R53 |
 | 299 | `knowledge_api.py` | `create_knowledge_app.list_regions` | `-` | `record_scan_limit` | `ge=_MIN_PAGE_SIZE` | protocol-bound | keep | R53 |
 | 300 | `knowledge_api.py` | `create_knowledge_app.list_conflicts` | `-` | `record_scan_limit` | `ge=_MIN_PAGE_SIZE` | protocol-bound | keep | R53 |
+| 301 | `config.py` | `ManagedImagesEditSettings` | `extension_fields` | `max_length=8` | - | protocol-bound | keep | R54 |
+| 302 | `config.py` | `OpenAIImagesEditorSettings` | `extension_fields` | `max_length=8` | - | protocol-bound | keep | R55 |
+| 303 | `config.py` | `KnowledgeServicePrincipalSettings` | `scopes` | `max_length=len(KNOWLEDGE_AUTO_BUNDLE_SCOPES)` | - | protocol-bound | keep | R56 |
+| 304 | `config.py` | `KnowledgeAutoBundleBlobSettings` | `allowed_media_types` | `max_length=len(KNOWLEDGE_AUTO_BUNDLE_MEDIA_TYPES)` | - | protocol-bound | keep | R57 |
+| 305 | `config.py` | `CorrectionReferenceKnowledgeSettings` | `allowed_media_types` | `max_length=len(KNOWLEDGE_AUTO_BUNDLE_MEDIA_TYPES)` | - | protocol-bound | keep | R58 |
+| 306 | `config.py` | `GenerationReferenceVerificationSettings` | `provider_id` | `max_length=64` | - | protocol-bound | keep | R59 |
+| 307 | `config.py` | `GenerationConceptSelectionSettings` | `label` | `max_length=64` | - | protocol-bound | keep | R60 |
+| 308 | `config.py` | `GenerationConceptSelectionSettings` | `provider_id` | `max_length=64` | - | protocol-bound | keep | R61 |
+| 309 | `config.py` | `GenerationConceptSelectionSettings` | `prompt_id` | `max_length=128` | - | protocol-bound | keep | R62 |
+| 310 | `config.py` | `GenerationConceptSelectionSettings` | `pick_relations` | `max_length=2` | - | protocol-bound | keep | R63 |
+| 311 | `config.py` | `ModelMemoryConfirmerSettings` | `provider_id` | `max_length=64` | - | protocol-bound | keep | R64 |
+| 312 | `config.py` | `ManagedServiceApiSettings` | `service_id` | `max_length=128` | - | protocol-bound | keep | R65 |
+| 313 | `config.py` | `VisionServiceSettings` | `service_id` | `max_length=128` | - | protocol-bound | keep | R66 |
+| 314 | `config.py` | `LocalEditorSettings` | `model_family` | `max_length=128` | - | artifact-bound | keep | R67 |
+| 315 | `config.py` | `LocalEditorSettings` | `model_variant` | `max_length=128` | - | artifact-bound | keep | R67 |
+| 316 | `config.py` | `LocalEditorSettings` | `model_task` | `max_length=128` | - | artifact-bound | keep | R67 |
+| 317 | `config.py` | `LocalEditorSettings` | `model_primary_format` | `max_length=128` | - | artifact-bound | keep | R67 |
+| 318 | `config.py` | `LocalEditorSettings` | `model_quantization_profile` | `max_length=128` | - | artifact-bound | keep | R68 |
+| 319 | `config.py` | `LocalEditorSettings` | `negative_prompt` | `max_length=SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS` | - | protocol-bound | keep | R69 |
+| 320 | `config.py` | `OpenAIImagesEditorSettings.reject_unsafe_raw_model_identity` | `-` | `max_length=128` | - | protocol-bound | keep | R70 |
+| 321 | `config.py` | `EditorServiceSelectionSettings` | `model_id` | `max_length=128` | - | protocol-bound | keep | R71 |
+| 322 | `config.py` | `SqliteSettings` | `sqlite_accepted_risk` | `max_length=1024` | - | protocol-bound | keep | R72 |
+| 323 | `config.py` | `SqliteRuntimeIdentity` | `distribution_version` | `max_length=64` | - | safety-bound | keep | R73 |
+| 324 | `config.py` | `SqliteRuntimeIdentity` | `sqlite_source_id` | `max_length=256` | - | safety-bound | keep | R73 |
+| 325 | `config.py` | `SqliteRuntimeIdentity` | `accepted_risk` | `max_length=1024` | - | protocol-bound | keep | R74 |
+| 326 | `config.py` | `RequirementPlannerSettings` | `chain` | `max_length=PLANNER_CHAIN_MAX_MEMBERS` | - | protocol-bound | keep | R75 |
+| 327 | `config.py` | `KnowledgeImportSettings` | `allowed_media_types` | `max_length=32` | - | protocol-bound | keep | R76 |
+| 328 | `config.py` | `KnowledgeEmbeddingSettings` | `query_prompt_name` | `max_length=64` | - | artifact-bound | keep | R77 |
+| 329 | `config.py` | `KnowledgeEmbeddingSettings` | `document_prompt_name` | `max_length=64` | - | artifact-bound | keep | R78 |
+| 330 | `config.py` | `KnowledgeEmbeddingSettings` | `modalities` | `max_length=4` | - | protocol-bound | keep | R79 |
+| 331 | `config.py` | `KnowledgeEmbeddingSettings` | `allowed_image_media_types` | `max_length=8` | - | protocol-bound | keep | R80 |
+| 332 | `config.py` | `KnowledgeApiSettings` | `development_actor_id` | `max_length=128` | - | protocol-bound | keep | R81 |
+| 333 | `config.py` | `KnowledgeApiSettings` | `gateway_actor_id` | `max_length=128` | - | protocol-bound | keep | R82 |
+| 334 | `config.py` | `CorrectionServiceSettings` | `service_id` | `max_length=128` | - | protocol-bound | keep | R83 |
+| 335 | `config.py` | `CorrectionServiceSettings` | `development_actor_id` | `max_length=128` | - | protocol-bound | keep | R84 |
+| 336 | `config.py` | `CorrectionServiceSettings` | `gateway_actor_id` | `max_length=128` | - | protocol-bound | keep | R84 |
+| 337 | `config.py` | `SamCountRouteSettings` | `concept_provider_id` | `max_length=64` | - | protocol-bound | keep | R85 |
+| 338 | `config.py` | `GenerationDinoClientSettings` | `model` | `max_length=256` | - | protocol-bound | keep | R86 |
+| 339 | `config.py` | `GenerationCorrectionSettings` | `provider_profile_id` | `max_length=128` | - | protocol-bound | keep | R87 |
+| 340 | `config.py` | `ConceptRetrievalClientSettings` | `base_url` | `max_length=2048` | - | safety-bound | keep | R88 |
+| 341 | `config.py` | `ConceptRetrievalClientSettings` | `api_key_file` | `max_length=4096` | - | safety-bound | keep | R88 |
+| 342 | `test_ui/settings.py` | `ProfileSettings` | `generator_id` | `max_length=128` | - | protocol-bound | keep | R89 |
+| 343 | `test_ui/settings.py` | `ProfileSettings` | `aspect_ratio` | `max_length=32` | - | protocol-bound | keep | R90 |
+| 344 | `test_ui/settings.py` | `ProfileSettings` | `size` | `max_length=32` | - | protocol-bound | keep | R91 |
+| 345 | `test_ui/settings.py` | `ProfileSettings` | `edit_provider_profile_id` | `max_length=128` | - | protocol-bound | keep | R92 |
 
 ## Reasons
 
@@ -377,6 +422,45 @@ Total caps: **300** in 67 files. Classes: protocol-bound 237, artifact-bound 58,
 | R51 | protocol-bound | 1 | TCP/UDP port is a 16-bit unsigned protocol field; the configured listener port must be representable. |
 | R52 | protocol-bound | 1 | Mirrors the versioned SAM request wire bound (SamQuery.max_candidates le=128, sam3_contracts.py): the correction profile must not accept a value the SAM service refuses. |
 | R53 | protocol-bound | 3 | Query parameter of a knowledge-store list endpoint whose upper bound is the validated profile value KnowledgeApiSettings.record_scan_limit (a variable, not a source literal; the scanner matches the keyword); the profile value itself is bounded by SQLITE_COUNT_LIMIT_MAX. |
+| R54 | protocol-bound | 1 | ImagesEditExtensionField is seed or strength; the owner refuses duplicates, so the two-symbol extension wire cannot exceed eight entries. Governing consumer: config.py:2663,2686-2688. |
+| R55 | protocol-bound | 1 | The same two-symbol ImagesEditExtensionField wire and duplicate refusal govern the external endpoint. Governing consumer: config.py:2663,4278-4279. |
+| R56 | protocol-bound | 1 | Unique scopes must be a subset of the exact receiver route scope vocabulary; its cardinality is the ceiling. Governing consumer: config.py:314-327,6745-6749; knowledge_service_identity.py:76,108. |
+| R57 | protocol-bound | 1 | Unique media types must be a subset of the three raster decode media types; its cardinality is the ceiling. Governing consumer: config.py:328,6772-6776; knowledge_auto_bundles.py:282-284. |
+| R58 | protocol-bound | 1 | The client rejects duplicates and anything outside the same three-type raster wire domain. Governing consumer: config.py:328,8697-8702; auto_reference_client.py:234. |
+| R59 | protocol-bound | 1 | profile_provider_id admits only local, claude or gemini; every legal wire symbol is shorter than 64 characters. Governing consumer: config.py:9034-9040; vlm_provider_ids.py:31-35,82-93. |
+| R60 | protocol-bound | 1 | The label must equal evidence_class_of(provider_id), a closed evidence vocabulary whose longest value fits 64 characters. Governing consumer: config.py:9165-9169; concept_selection_schema.py:54-66,186-194. |
+| R61 | protocol-bound | 1 | profile_provider_id admits only the three explicit provider wire symbols, all shorter than 64 characters. Governing consumer: config.py:9140-9142; vlm_provider_ids.py:31-35,82-93. |
+| R62 | protocol-bound | 1 | resolve_prompt accepts only the registered prompt ids, each shorter than 128 characters, and checks its exact digest. Governing consumer: config.py:9204; concept_selection_prompts.py:354-368,386-399. |
+| R63 | protocol-bound | 1 | The parser accepts only (), (same,) or (same,narrower), depending on prompt kind; no legal relation tuple exceeds two. Governing consumer: config.py:9204; concept_selection_prompts.py:34,371-383. |
+| R64 | protocol-bound | 1 | profile_provider_id admits only the three explicit provider wire symbols, all shorter than 64 characters. Governing consumer: config.py:10691-10696; vlm_provider_ids.py:31-35,82-93. |
+| R65 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. config.py:1058-1061 service-id grammar; contracts.py:82-88 RegistryId used in service evidence |
+| R66 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. config.py:1292-1295 service-id grammar; contracts.py:82-88 RegistryId |
+| R67 | artifact-bound | 4 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. config.py:3221-3290,3627-3642 approved Qwen/FLUX component and safetensors package identities; fixed family/variant/task/format strings |
+| R68 | artifact-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. editor_package_identity.py:107 quantization_profile width128; config.py:3221-3290,3627-3642 approved package identities |
+| R69 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. local_editor.py:315-324 Sdxl backend rejects negative_prompt above SDXL_NEGATIVE_PROMPT_MAX_CHARACTERS |
+| R70 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. images_edit_endpoint.py:100,295-304 model multipart field byte bound; openai_transport_safety.py:25-35 identifier parser |
+| R71 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. config.py:14376-14389 route model binding; OpenAIImagesEditorSettings.model / images_edit_endpoint.py:100,295-304 (128); editor_package_identity.py:113 package model id |
+| R72 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. sqlite_driver.py:58-65 SqlitePolicy accepted-risk ASCII parser refuses above 1024 |
+| R73 | safety-bound | 2 | PM ruling C4A-UPSTREAM-01(b): bounded parsing of runtime-generated non-choice metadata. Producer: sqlite_driver.py:122,129,172-200; gemini_smoke.py:444-446,574-576. |
+| R74 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. sqlite_driver.py:58-65 same SqlitePolicy parser; config.py:5118-5119 runtime identity validates it |
+| R75 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. config.py:5023-5040 PLANNER_CHAIN_COMBINATIONS; :5524-5529 rejects unsupported sequences, at most two members |
+| R76 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. config.py:308-310 five implemented MIME types; :5727-5734 unique subset validator |
+| R77 | artifact-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. embedding_families.py:96-102,208-211 immutable embeddinggemma2 query prompt-name allowlist |
+| R78 | artifact-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. embedding_families.py:96-102,208-211 immutable embeddinggemma2 document prompt-name allowlist |
+| R79 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. embedding_families.py:235-243 unique text/image modalities, at most two |
+| R80 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. embedding_families.py:105-106,280-283 unique subset of PNG/JPEG/WebP, at most three |
+| R81 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. knowledge_contracts.py:452 actor_id RegistryId; contracts.py:82-88 width128; config.py:6693-6698 development-actor grammar |
+| R82 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. config.py:751-777 gateway-actor grammar; knowledge_contracts.py:452 actor_id RegistryId / contracts.py:82-88 |
+| R83 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. correction_http_client.py:133 expected_service_id width128; contracts.py:82-88 and r1_cli_manifests.py:90 service_id RegistryId |
+| R84 | protocol-bound | 2 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): correction_jobs_api.py:1791-1796 / correction_production.py:299-303 forwards the actor; correction_jobs.py:877,97,5517-5519 validates actor_id with the 128-character identifier grammar. |
+| R85 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. vlm_provider_ids.py:31-35 closed provider ids; config.py:8033-8037 profile_provider_id normalizer |
+| R86 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. dino_server.py:80 request.model width256; ocr_contracts.py:76 inherited text-reader request.model width256 |
+| R87 | protocol-bound | 1 | C4a QA F1/F2; PM ruling C4A-MIXED-02 (replaces 01, pending user review): retained consumer constraint. contracts.py:330 CorrectionRequest.provider_profile_id uses RegistryId from :82-88 (128) |
+| R88 | safety-bound | 2 | orphan client schema, no constructor (src/image_correction/config.py:11120; src/image_correction/concept_retrieval_client.py:30,63,69; grep src/ scripts/ tools/); retained safety-bound by PM closeout ruling. |
+| R89 | protocol-bound | 1 | C4a QA F1/F2: protocol-bound plan constraint. generation_registry.py:54,145-148 generator-id grammar (64); run_generation_e2e.py:352 (128); shared GENERATOR_ID_PATTERN and RegistryId at load |
+| R90 | protocol-bound | 1 | C4a QA F1/F2: protocol-bound plan constraint. generation_registry.py:127 aspect-ratio four-digit grammar; run_generation_e2e.py:386-389 fullmatch; shared ASPECT_RATIO_PATTERN at load |
+| R91 | protocol-bound | 1 | C4a QA F1/F2: protocol-bound plan constraint. generation_registry.py:128 size four-digit grammar; run_generation_e2e.py:391 fullmatch; shared SIZE_PATTERN at load |
+| R92 | protocol-bound | 1 | C4a QA F1/F2: protocol-bound plan constraint. contracts.py:82-88 RegistryId (128); run_generation_e2e.py:424-428 consumer TypeAdapter; shared RegistryId at load |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 
@@ -411,6 +495,59 @@ Fields without any upper bound in source: the configured value is the guard on u
 | `editor_concurrency_smoke.py` | `ServiceWorkerCleanupEvidence` | `slot` | yes | configurable | worker slot index of the deployed service, whose worker count is a profile value (A4, decision 315) |
 | `generation_registry.py` | `GeminiGeneratorSettings` | `max_input_tokens` | yes | configurable | input window of the chosen Gemini model, a profile value (A4, decision 315); the prompt-characters relation still binds it |
 | `generation_registry.py` | `GeminiGeneratorSettings` | `max_tokens_per_reference_image` | yes | configurable | admission cost of one sent reference image under the chosen Gemini model (A4, decision 315); the documented-default floor still binds it |
+| `config.py` | `GpuSharingSettings` | `lease_directory` | yes | configurable | C4a: required profile-owned path/URL or role grant; no source ceiling (decisions 315/457/589). |
+| `config.py` | `GpuSharingSettings` | `host_service_set` | yes | configurable | C4a: required profile-owned path/URL or role grant; no source ceiling (decisions 315/457/589). |
+| `config.py` | `GpuLeaseSettings` | `lease_directory` | yes | configurable | C4a: required profile-owned path/URL or role grant; no source ceiling (decisions 315/457/589). |
+| `config.py` | `GpuLeaseSettings` | `host_service_set` | yes | configurable | C4a: required profile-owned path/URL or role grant; no source ceiling (decisions 315/457/589). |
+| `config.py` | `VisionReasoningEvidenceSettings` | `output_directory` | yes | configurable | C4a: required profile-owned path/URL or role grant; no source ceiling (decisions 315/457/589). |
+| `config.py` | `PlannerSchemaFailureCaptureSettings` | `directory` | yes | configurable | C4a: required profile-owned path/URL or role grant; no source ceiling (decisions 315/457/589). |
+| `config.py` | `VlmDiagnosticSettings` | `api_key_file` | yes | configurable | C4a: required profile-owned path/URL or role grant; no source ceiling (decisions 315/457/589). |
+| `config.py` | `VlmDiagnosticSettings` | `call_ledger_path` | yes | configurable | C4a: required profile-owned path/URL or role grant; no source ceiling (decisions 315/457/589). |
+| `config.py` | `VlmDiagnosticSettings` | `evidence_directory` | yes | configurable | C4a: required profile-owned path/URL or role grant; no source ceiling (decisions 315/457/589). |
+| `claude_settings.py` | `ClaudeNamedEscalationRoleLimits` | `merged_vlm` | yes | configurable | C4a: required profile-owned path/URL or role grant; no source ceiling (decisions 315/457/589). |
+| `claude_settings.py` | `ClaudeNamedEscalationRoleLimits` | `sam_concept` | yes | configurable | C4a: required profile-owned path/URL or role grant; no source ceiling (decisions 315/457/589). |
+| `claude_settings.py` | `ClaudeLedgerSettings` | `path` | yes | configurable | C4a: required profile-owned path/URL or role grant; no source ceiling (decisions 315/457/589). |
+| `claude_settings.py` | `ClaudeNamedSamConcept` | `job_manifest_path` | yes | configurable | C4a: required profile-owned path/URL or role grant; no source ceiling (decisions 315/457/589). |
+| `claude_settings.py` | `ClaudeEscalationSettings` | `disagreement_directory` | yes | configurable | C4a: required profile-owned path/URL or role grant; no source ceiling (decisions 315/457/589). |
+| `claude_settings.py` | `ClaudeSettings` | `api_key_file` | yes | configurable | C4a: required profile-owned path/URL or role grant; no source ceiling (decisions 315/457/589). |
+| `claude_settings.py` | `ClaudeSettings` | `capability_snapshot_path` | yes | configurable | C4a: required profile-owned path/URL or role grant; no source ceiling (decisions 315/457/589). |
+| `claude_settings.py` | `ClaudeSettings` | `evidence_directory` | yes | configurable | C4a: required profile-owned path/URL or role grant; no source ceiling (decisions 315/457/589). |
+| `gemini_vlm_settings.py` | `GeminiVlmLedgerSettings` | `path` | yes | configurable | C4a: required profile-owned path/URL or role grant; no source ceiling (decisions 315/457/589). |
+| `gemini_vlm_settings.py` | `GeminiVlmSettings` | `api_key_file` | yes | configurable | C4a: required profile-owned path/URL or role grant; no source ceiling (decisions 315/457/589). |
+| `endpoint_settings.py` | `EndpointEntry` | `url` | yes | configurable | C4a: required profile-owned path/URL or role grant; no source ceiling (decisions 315/457/589). |
+| `gpu_preflight_profile.py` | `PreflightProfile` | `runtime_profiles` | yes | configurable | PM ruling C4A-UPSTREAM-01(a): all production constructors use the bounded standalone profile reader; field is required with no source ceiling. |
+| `test_ui/settings.py` | `ProfileSettings` | `label` | yes | configurable | PM ruling C4A-UPSTREAM-01(a): all production constructors use the bounded standalone profile reader; field is required with no source ceiling. |
+| `test_ui/settings.py` | `UiSettings` | `bind_host` | yes | configurable | PM ruling C4A-UPSTREAM-01(a): all production constructors use the bounded standalone profile reader; field is required with no source ceiling. |
+| `config.py` | `LanguageFieldAuthorityIdentity` | `report_path` | yes | configurable | PM ruling C4A-MIXED-02: required profile value; downstream consumer has no matching source width. language_fields.py:613-643 and paths.py:139-163 authority report containment; path has no 512-character consumer bound |
+| `config.py` | `KnowledgeEmbeddingSettings` | `instruction` | yes | configurable | PM ruling C4A-MIXED-02: required profile value; downstream consumer has no matching source width. knowledge_runtime.py:150-163 forwards instruction; embedding_families.py:176-230 prompt ownership/family checks, no 4096-character consumer bound |
+| `config.py` | `DinoSettings` | `snapshot_path` | yes | configurable | PM ruling C4A-MIXED-02: required profile value; downstream consumer has no matching source width. dino_settings.py:86-100 path containment; disk catalog dino_smoke.py:117-125,171-183 uses dino_artifacts.py:19,47-51 bounded 1048576-byte reader |
+| `config.py` | `DinoSettings` | `cache_path` | yes | configurable | PM ruling C4A-MIXED-02: required profile value; downstream consumer has no matching source width. dino_settings.py:86-100 contained cache path; no consumer width512 |
+| `config.py` | `DinoSettings` | `temp_path` | yes | configurable | PM ruling C4A-MIXED-02: required profile value; downstream consumer has no matching source width. dino_settings.py:86-100 contained temp path; no consumer width512 |
+| `config.py` | `OcrSettings` | `weights_path` | yes | configurable | PM ruling C4A-MIXED-02: required profile value; downstream consumer has no matching source width. ocr_settings.py:146-173 contained worker weights; no width512 consumer bound |
+| `config.py` | `OcrSettings` | `venv_path` | yes | configurable | PM ruling C4A-MIXED-02: required profile value; downstream consumer has no matching source width. ocr_settings.py:37-57,165-173 contained interpreter directory; no width512 consumer bound |
+| `config.py` | `OcrSettings` | `cache_path` | yes | configurable | PM ruling C4A-MIXED-02: required profile value; downstream consumer has no matching source width. ocr_settings.py:163 contained cache path; no width512 consumer bound |
+| `config.py` | `OcrSettings` | `temp_path` | yes | configurable | PM ruling C4A-MIXED-02: required profile value; downstream consumer has no matching source width. ocr_settings.py:164 contained temp path; no width512 consumer bound |
+| `config.py` | `KnowledgeConceptRetrievalSettings` | `model_pool_profile` | yes | configurable | PM ruling C4A-MIXED-02: required profile value; downstream consumer has no matching source width. concept_pool_stack.py profile loader and config.py:6914-6960 model-pool profile path; no path width512 consumer |
+| `config.py` | `KnowledgeConceptRetrievalSettings` | `catalogue_directory` | yes | configurable | PM ruling C4A-MIXED-02: required profile value; downstream consumer has no matching source width. config.py:6914-6960 catalogue directory; native path resolution has no source width512 |
+| `config.py` | `KnowledgeConceptPoolSettings` | `model_pool_profile` | yes | configurable | PM ruling C4A-MIXED-02: required profile value; downstream consumer has no matching source width. config.py:6963-7035 model-pool profile path; no source width512 consumer |
+| `config.py` | `PreservationMetricCalibrationSettings` | `manifest_path` | yes | configurable | PM ruling C4A-MIXED-02: required profile value; downstream consumer has no matching source width. preservation_calibration.py manifest reader via project paths; no width512 path consumer |
+| `config.py` | `PreservationMetricCalibrationSettings` | `pre_registration_path` | yes | configurable | PM ruling C4A-MIXED-02: required profile value; downstream consumer has no matching source width. preservation_label_kit.py:404 resolves pre-registration path; no width512 consumer |
+| `config.py` | `CorrectionReferenceKnowledgeSettings` | `api_key_file` | yes | configurable | PM ruling C4A-MIXED-02: required profile value; downstream consumer has no matching source width. config.py:8690-8695 direct secret-child syntax; no source width4096 consumer; no credential file read |
+| `config.py` | `GenerationDinoClientSettings` | `api_key_file` | yes | configurable | PM ruling C4A-MIXED-02: required profile value; downstream consumer has no matching source width. config.py:9413-9417 direct secret-child syntax; no source width4096 consumer; no credential file read |
+| `config.py` | `RuntimeSettings` | `profile` | yes | configurable | PM ruling C4A-MIXED-02: required profile value; downstream consumer has no matching source width. config.py:11391-11400 root profile identity and serialized in-memory snapshots; no independent width128 consumer found |
+| `config.py` | `ManagedServiceApiSettings` | `bind_host` | yes | configurable | C4a row 6; decision 744, C4A-UPSTREAM-01 + C4A-MIXED-02: bounded profile input, semantic consumer guards retained; required value without a source width cap (evidence R3_T93_RATCHET_EVIDENCE_C4a.md) |
+| `config.py` | `VisionServiceSettings` | `bind_host` | yes | configurable | C4a row 9; decision 744, C4A-UPSTREAM-01 + C4A-MIXED-02: bounded profile input, semantic consumer guards retained; required value without a source width cap (evidence R3_T93_RATCHET_EVIDENCE_C4a.md) |
+| `config.py` | `RequirementPlannerSettings` | `provider` | yes | configurable | C4a row 26; decision 744, C4A-UPSTREAM-01 + C4A-MIXED-02: bounded profile input, semantic consumer guards retained; required value without a source width cap (evidence R3_T93_RATCHET_EVIDENCE_C4a.md) |
+| `config.py` | `ManagedEmbeddingApiSettings` | `bind_host` | yes | configurable | C4a row 37; decision 744, C4A-UPSTREAM-01 + C4A-MIXED-02: bounded profile input, semantic consumer guards retained; required value without a source width cap (evidence R3_T93_RATCHET_EVIDENCE_C4a.md) |
+| `config.py` | `DinoApiSettings` | `bind_host` | yes | configurable | C4a row 38; decision 744, C4A-UPSTREAM-01 + C4A-MIXED-02: bounded profile input, semantic consumer guards retained; required value without a source width cap (evidence R3_T93_RATCHET_EVIDENCE_C4a.md) |
+| `config.py` | `OcrApiSettings` | `bind_host` | yes | configurable | C4a row 42; decision 744, C4A-UPSTREAM-01 + C4A-MIXED-02: bounded profile input, semantic consumer guards retained; required value without a source width cap (evidence R3_T93_RATCHET_EVIDENCE_C4a.md) |
+| `config.py` | `OcrVlmSettings` | `base_url` | yes | configurable | C4a row 43; decision 744, C4A-UPSTREAM-01 + C4A-MIXED-02: bounded profile input, semantic consumer guards retained; required value without a source width cap (evidence R3_T93_RATCHET_EVIDENCE_C4a.md) |
+| `config.py` | `KnowledgeApiSettings` | `bind_host` | yes | configurable | C4a row 48; decision 744, C4A-UPSTREAM-01 + C4A-MIXED-02: bounded profile input, semantic consumer guards retained; required value without a source width cap (evidence R3_T93_RATCHET_EVIDENCE_C4a.md) |
+| `config.py` | `CorrectionServiceSettings` | `bind_host` | yes | configurable | C4a row 57; decision 744, C4A-UPSTREAM-01 + C4A-MIXED-02: bounded profile input, semantic consumer guards retained; required value without a source width cap (evidence R3_T93_RATCHET_EVIDENCE_C4a.md) |
+| `config.py` | `CountVerifierQualificationSettings` | `report_path` | yes | configurable | C4a row 60; decision 744, C4A-UPSTREAM-01 + C4A-MIXED-02: bounded profile input, semantic consumer guards retained; required value without a source width cap (evidence R3_T93_RATCHET_EVIDENCE_C4a.md) |
+| `config.py` | `CorrectionReferenceKnowledgeSettings` | `base_url` | yes | configurable | C4a row 64; decision 744, C4A-UPSTREAM-01 + C4A-MIXED-02: bounded profile input, semantic consumer guards retained; required value without a source width cap (evidence R3_T93_RATCHET_EVIDENCE_C4a.md) |
+| `claude_settings.py` | `ClaudeUsdBudget` | `time_zone` | yes | configurable | C4a row 82; decision 744, C4A-UPSTREAM-01 + C4A-MIXED-02: bounded profile input, semantic consumer guards retained; required value without a source width cap (evidence R3_T93_RATCHET_EVIDENCE_C4a.md) |
+| `gemini_vlm_settings.py` | `GeminiUsdBudget` | `time_zone` | yes | configurable | C4a row 88; decision 744, C4A-UPSTREAM-01 + C4A-MIXED-02: bounded profile input, semantic consumer guards retained; required value without a source width cap (evidence R3_T93_RATCHET_EVIDENCE_C4a.md) |
 
 ## Sample of `protocol-bound`/`artifact-bound`/`safety-bound` rows opened in full (A4)
 

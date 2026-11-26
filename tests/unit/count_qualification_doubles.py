@@ -368,7 +368,7 @@ def bound_settings(
     pinned = with_block(
         settings,
         use="qualify_only",
-        qualification={"set_sha256": set_digest(count_set), **thresholds},
+        qualification={"set_sha256": set_digest(count_set), "report_path": None, **thresholds},
     )
     verifier = ScriptedVerifier(
         truth, settings.verification.provider_id, settings.verification.model_id

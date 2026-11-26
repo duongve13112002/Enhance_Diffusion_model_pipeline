@@ -61,7 +61,7 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
-ProjectRelativePath = Annotated[StrictStr, Field(min_length=1, max_length=512)]
+ProjectRelativePath = Annotated[StrictStr, Field(min_length=1)]
 
 
 def _syntactic_path(value: str) -> str:
@@ -98,7 +98,7 @@ class PreflightProfile(_Model):
     schema_id: Annotated[StrictStr, Field(alias="schema")]
     enabled: StrictBool
     run_kind: Annotated[StrictStr, Field(pattern=_NAME.pattern)]
-    runtime_profiles: tuple[ProjectRelativePath, ...] = Field(min_length=1, max_length=16)
+    runtime_profiles: tuple[ProjectRelativePath, ...] = Field(min_length=1)
     artifact_groups: tuple[ArtifactGroup, ...]
     artifact_check: ArtifactCheck
     outputs: tuple[ProjectRelativePath, ...]

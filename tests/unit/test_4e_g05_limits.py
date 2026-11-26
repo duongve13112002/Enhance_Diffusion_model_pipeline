@@ -60,6 +60,7 @@ from image_correction.knowledge_runtime import assemble_knowledge_runtime_settin
 from image_correction.reference_retrieval import HybridRetrievalSettings, RetrievalRecord
 from image_correction.references import ReferenceAsset, ReferenceRole
 from tests.support.embedding_service_profile import managed_knowledge_dev_payload
+from tests.support.tracked_configs import tracked_configs
 from tests.unit import test_knowledge_auto_bundles as pure
 from tests.unit.test_reference_retrieval import record as retrieval_helper
 from tests.unit.test_reference_retrieval import retrieval_settings
@@ -554,7 +555,7 @@ def test_conflict_limits_follow_the_profile_value() -> None:
 def test_committed_profiles_keep_today_values_below_the_old_ceiling() -> None:
     old = {key: ceiling for key, _, ceiling in LIMIT_KEYS}
     seen = 0
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in tracked_configs(ROOT):
         loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
         node = (
             loaded.get("knowledge", {}).get("api", {}).get("curation_limits")
@@ -725,7 +726,7 @@ def test_threshold_set_old_weights_keep_their_digest() -> None:
 
 def test_committed_profile_weights_keep_today_values() -> None:
     seen = 0
-    for path in sorted((ROOT / "configs").rglob("*.yaml")):
+    for path in tracked_configs(ROOT):
         loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
         node = (
             loaded.get("knowledge", {}).get("index")

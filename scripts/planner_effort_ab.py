@@ -122,6 +122,25 @@ def deep_merge(base: Mapping[str, Any], overlay: Mapping[str, Any]) -> dict[str,
     return result
 
 
+def _read_profile(root: Path, configured: str) -> dict[str, Any]:
+    """Read each arm input under the same parser bound as the runtime profile loader."""
+
+    from image_correction.config import MAX_CONFIG_BYTES, load_profile_yaml
+    from image_correction.paths import ProjectPaths
+
+    path = ProjectPaths(root).resolve(
+        configured, approved_directories={"configs"}, require_exists=True
+    )
+    with path.open("rb") as handle:
+        encoded = handle.read(MAX_CONFIG_BYTES + 1)
+    if len(encoded) > MAX_CONFIG_BYTES:
+        raise AbError("arm profile exceeds the configuration byte limit")
+    raw = load_profile_yaml(encoded.decode("utf-8"))
+    if not isinstance(raw, dict):
+        raise AbError("arm profile root must be a mapping")
+    return raw
+
+
 def arm_profile(
     root: Path, manifest: Mapping[str, Any], arm: str, *, window_overlay: str | None = None
 ) -> dict[str, Any]:
@@ -133,15 +152,11 @@ def arm_profile(
     efforts = {item["arm"]: item["effort"] for item in manifest["arms"]}
     if arm not in efforts:
         raise AbError("unknown arm")
-    from image_correction.config import load_profile_yaml
-
-    base = load_profile_yaml((root / BASE_PROFILE).read_text(encoding="utf-8"))
-    overlay = load_profile_yaml((root / OVERLAY_PATH).read_text(encoding="utf-8"))
+    base = _read_profile(root, BASE_PROFILE)
+    overlay = _read_profile(root, OVERLAY_PATH)
     merged = deep_merge(base, overlay)
     if window_overlay is not None:
-        merged = deep_merge(
-            merged, load_profile_yaml((root / window_overlay).read_text(encoding="utf-8"))
-        )
+        merged = deep_merge(merged, _read_profile(root, window_overlay))
     merged["claude"]["role_inference"]["planner"]["effort"] = efforts[arm]
     merged["claude"]["ledger"]["max_successful_calls"] = manifest["max_calls"]
     limits = merged["claude"]["ledger"]["role_limits"]

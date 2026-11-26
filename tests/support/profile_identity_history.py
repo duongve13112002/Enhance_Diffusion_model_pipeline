@@ -11,6 +11,14 @@ def restore_pre_672_candidate_check(
     payload: dict[str, Any], *, previous_claude_cap: int | None = None
 ) -> dict[str, Any]:
     """Restore the approved mode and, when applicable, a changed effective Claude cap."""
+    count = payload.get("count_verification")
+    if (
+        count is not None
+        and (qualification := count.get("qualification")) is not None
+        and qualification.get("report_path") is None
+    ):
+        # C4a made the former implicit null explicit; historical dumps omitted it.
+        qualification.pop("report_path", None)
     merged = payload["merged_vlm"]
     assert merged["candidate_check"] == "structured_then_vlm"
     merged["candidate_check"] = "structured_only"
