@@ -31,13 +31,18 @@ tc = agy.module("agy_turn_check")
 tc.configure_head(300, 100, 8)
 
 SCHEMAS = {
-    "read_file": {"required": ["AbsolutePath"], "optional": []},
-    "write_file": {"required": ["TargetFile", "CodeContent"], "optional": []},
+    "read_file": {"required": ["AbsolutePath"], "optional": [], "stream_omitted_keys": []},
+    "write_file": {
+        "required": ["TargetFile", "CodeContent"],
+        "optional": [],
+        "stream_omitted_keys": [],
+    },
     "edit_file": {
         "required": ["TargetFile", "TargetContent", "ReplacementContent"],
         "optional": [],
+        "stream_omitted_keys": [],
     },
-    "run_command": {"required": ["CommandLine"], "optional": []},
+    "run_command": {"required": ["CommandLine"], "optional": [], "stream_omitted_keys": []},
 }
 CAPS = {"max_denied_calls": 3, "max_protected_denials": 0, "max_tool_errors": 2}
 READ = {"AbsolutePath": "x.md"}

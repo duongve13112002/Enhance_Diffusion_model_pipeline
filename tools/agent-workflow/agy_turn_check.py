@@ -252,20 +252,50 @@ def denied_keys(records: list[dict[str, Any]]) -> frozenset[tuple[Any, Any]]:
     )
 
 
+def omitted_keys(schemas: dict[str, Any] | None, tool: Any) -> frozenset[str] | None:
+    """The receipt keys agy's stream may leave out for `tool` (profile `stream_omitted_keys`). A tool without a
+    schema compares exactly (empty set); a record-only schema has no measured list: None (see `stream_args_match`)."""
+    schema = (schemas or {}).get(tool)
+    if schema is None:
+        return frozenset()
+    if schema == RECORD_ONLY:
+        return None
+    return frozenset(schema["stream_omitted_keys"])
+
+
+def pre_args(records: list[dict[str, Any]]) -> dict[tuple[Any, Any], dict[str, Any]]:
+    """(conversation, step) -> the full hook arguments of every Pre receipt that names both."""
+    return {
+        (r["conversation_id"], r["step"]): r["args"]
+        for r in records
+        if r["event"] == review_guard().PRE
+        and r["conversation_id"] is not None
+        and r["step"] is not None
+        and isinstance(r["args"], dict)
+    }
+
+
 def step_problems(
     steps: list[dict[str, Any]],
     allowed: list[str],
     schemas: dict[str, Any],
     denied: frozenset[tuple[Any, Any]] = frozenset(),
+    receipt_args: dict[tuple[Any, Any], dict[str, Any]] | None = None,
 ) -> tuple[list[str], int]:
     """Re-check every recorded step against the role: tool allowed, exact key set, no sandbox bypass. A step the hook
     denied and agy recorded as ERROR is skipped (its receipt counts it once); a denied step that shows DONE is not.
-    Returns (reasons, protected denials to count)."""
+    The stream shows only part of the arguments (`stream_omitted_keys`), so the key set and the bypass flag are read
+    from the step's Pre receipt (the full hook arguments); a step without one is judged on its streamed keys plus the
+    profile's omitted keys. Returns (reasons, protected denials to count)."""
     reasons: list[str] = []
     protected = 0
     for step in steps:
         tool, args = step["tool"], step["args"]
-        if "BypassSandbox" in args and args["BypassSandbox"] is not False:
+        full = (receipt_args or {}).get((step["conversation_id"], step["index"]))
+        if any(
+            "BypassSandbox" in shown and shown["BypassSandbox"] is not False
+            for shown in (args, full or {})
+        ):
             # Checked before the denied-step shortcut: an ordinary deny code never excuses a sandbox bypass request.
             reasons.append(f"step {step['index']} asked to bypass the sandbox")
             protected += 1
@@ -283,7 +313,8 @@ def step_problems(
             )
             protected += 1
             continue
-        keys = set(args)
+        # Full arguments when the hook saw them; else what the stream shows plus what the profile says it drops.
+        keys = set(args) | (set(full) if full is not None else set(schema["stream_omitted_keys"]))
         if not set(schema["required"]) <= keys or keys - set(schema["required"]) - set(
             schema["optional"]
         ):
@@ -299,9 +330,11 @@ def bind_dev(
     *,
     strict: bool,
     conversation: str | None = None,
+    schemas: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Bind stream steps to receipts for a worker turn. Differences from the review `bind`: a typed deny is counted
-    (`strict` restores any deny = INCOMPLETE) and an allowed step that ends in ERROR is counted, not a reason."""
+    (`strict` restores any deny = INCOMPLETE) and an allowed step that ends in ERROR is counted, not a reason.
+    `schemas` supplies each tool's `stream_omitted_keys`; without it every argument must match exactly."""
     rg = review_guard()
     reasons: list[str] = []
     denies: list[tuple[str, str, str]] = []
@@ -346,7 +379,9 @@ def bind_dev(
         recorded = step_of.get(key)
         if recorded is None:
             reasons.append(f"a guard receipt for step {r['step']} has no step in agy's stream")
-        elif recorded["tool"] != r["tool"] or recorded["args"] != r["args"]:
+        elif recorded["tool"] != r["tool"] or not rg.stream_args_match(
+            recorded["args"], r["args"], omitted_keys(schemas, r["tool"])
+        ):
             reasons.append(
                 f"tool step {recorded['index']}: agy recorded another call than the guard decided"
             )
@@ -495,7 +530,9 @@ def verify_turn(
     out["reasons"] += receipt_problems
     problems = guarded(
         "step arguments",
-        lambda: step_problems(steps, allowed_tools, schemas, denied_keys(records)),
+        lambda: step_problems(
+            steps, allowed_tools, schemas, denied_keys(records), pre_args(records)
+        ),
     )
     extra = 0
     if problems is not None:
@@ -509,6 +546,7 @@ def verify_turn(
             install_id,
             strict=strict,
             conversation=conversation or result_conversation,
+            schemas=schemas,
         ),
     )
     if bound is not None:
