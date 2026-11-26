@@ -288,7 +288,10 @@ def _size_only_file_verification() -> Iterator[None]:
 
     original = model_artifacts._verify_file
 
-    def size_only(path: Path, artifact: Any, root: Path) -> None:
+    def size_only(path: Path, artifact: Any, root: Path, *, reuse_verified: bool = False) -> None:
+        # ``reuse_verified`` only mirrors the real signature: this stand-in never hashes, so
+        # it neither reads nor fills the verified-file memo.
+        del reuse_verified
         try:
             if path.is_symlink() or not path.is_file():
                 raise model_artifacts.ArtifactVerificationError(
