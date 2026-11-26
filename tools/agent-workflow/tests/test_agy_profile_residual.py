@@ -66,9 +66,20 @@ def runtime(w):
 # --- loader ---------------------------------------------------------------------------------------------------
 
 
-def test_committed_profile_lists_no_residual_and_four_profile_deny_slots():
+def test_committed_profile_lists_one_gemini_residual_bound_to_the_unprobed_build():
     committed = json.loads((TOOLS / "agy_profiles.json").read_text("utf8"))["runtime"]
-    assert committed["profile_shell_residual"] == []  # the PM adds the entry with the measured SHA
+    shas = [b["sha256"] for b in committed["builds"]]
+    # The PM flips the status only after the live probes pass.
+    assert [b["status"] for b in committed["builds"]] == ["unprobed"]
+    assert committed["profile_shell_residual"] == [
+        {
+            "path_class": ".gemini",
+            "operation": "shell_name_listing",
+            "decision": "732",
+            "builds": shas,
+        }
+    ]
+    assert shas == ["f3b6f4bf4ef2ec1807cc64a496e4ba310dc3939bfbf496ed822ad57ba9b8bfa6"]
     assert "tested_agy_version" not in committed
     text = " ".join(committed["external_deny_paths"])
     assert all(name in text for name in probe.PROFILE_CLASSES)

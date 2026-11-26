@@ -73,6 +73,8 @@ def agy_world(tmp_path, monkeypatch):
             "sandbox": True,
         }
     ]
+    # The committed residual names the real build's SHA; this double has its own build.
+    cfg["runtime"]["profile_shell_residual"] = []
     cfg["runtime"]["platform"] = "win32"
     cfg["runtime"]["external_deny_paths"] = [
         str(tmp_path / "private-canary"),

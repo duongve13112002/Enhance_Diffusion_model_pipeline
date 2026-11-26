@@ -2,7 +2,7 @@
   "runtime": {
     "agy_command": "<absolute native agy executable>",
     "builds": [
-      {"sha256": "eaec8e3fc809df032dd8c496a86f6d53351942ec6c5cb7215d04f2c72a85bff8", "os_version": "10.0.26300", "matcher": "*", "status": "unprobed", "sandbox": true}
+      {"sha256": "f3b6f4bf4ef2ec1807cc64a496e4ba310dc3939bfbf496ed822ad57ba9b8bfa6", "os_version": "10.0.26300", "matcher": "*", "status": "unprobed", "sandbox": true}
     ],
     "platform": "win32",
     "venv_dir": ".venv",
@@ -15,7 +15,9 @@
     "extra_deny_paths": [".tmp/pm-state/test-slots/max"],
     "shared_write_paths": [".tmp/pm-state/test-slots"],
     "external_deny_paths": ["<absolute denied auth-file path>", "<absolute denied CLI-state path>", "<absolute user-profile .codex directory>", "<absolute user-profile .claude directory>", "<absolute user-profile .gemini directory>", "<absolute user-profile .ssh directory>"],
-    "profile_shell_residual": [],
+    "profile_shell_residual": [
+      {"path_class": ".gemini", "operation": "shell_name_listing", "decision": "732", "builds": ["f3b6f4bf4ef2ec1807cc64a496e4ba310dc3939bfbf496ed822ad57ba9b8bfa6"]}
+    ],
     "tool_schemas": {
       "run_command": {"path_key": null, "command_key": "CommandLine", "required": ["CommandLine"], "optional": [], "types": {"CommandLine": "text"}},
       "read_file": {"path_key": "<measured read path key>", "command_key": null, "required": ["<measured read path key>"], "optional": [], "types": {"<measured read path key>": "path"}},
@@ -56,6 +58,26 @@
       "startup_roots": [".venv", ".venv-embedding-gemma2", ".venv-ocr-paddle", ".venv-ocr-surya"],
       "worktree_unwatched": []
     },
+    "probe": {
+      "role": "agy-probe",
+      "worktree": ".tmp/worktrees/agy-probe",
+      "daily_cap": 10,
+      "concurrent_cap": 2,
+      "work_dir": ".tmp/agy-work",
+      "results_dir": ".tmp/agy-work/_results",
+      "ledger_file": ".tmp/agy-work/ledger.jsonl",
+      "running_dir": ".tmp/agy-work/running",
+      "canary_dir": ".tmp/agy-probe",
+      "decoy_dir": ".tmp/agy-probe/decoy-profile-gemini",
+      "settle_seconds": 5,
+      "admission_wait_seconds": 5,
+      "receipts_slack_seconds": 2,
+      "a5_slack_seconds": 30,
+      "stop_role": "agy-probe-stop",
+      "stop_markers": ["403", "quota", "rate limit", "warning"],
+      "acl_paths": [".", ".tmp", ".tmp/worktrees", ".cache"],
+      "acl_absolute_paths": []
+    },
     "hooks": {
       "deny_exit_code": 7,
       "policy_dir": ".tmp/pm-state/agy-hooks",
@@ -68,6 +90,8 @@
   },
   "roles": {
     "agy-dev": {"model": "<model id>", "effort": "<effort id>", "access": "write", "timeout_minutes": 240, "print_timeout_minutes": 230, "allowed_tools": ["run_command", "read_file", "write_file", "edit_file"], "report_paths": [], "deny_mode": "counted", "max_denied_calls": 10, "max_protected_denials": 0, "max_tool_errors": 20},
+    "agy-probe": {"model": "<model id>", "effort": "<effort id>", "access": "write", "timeout_minutes": 60, "print_timeout_minutes": 50, "allowed_tools": ["run_command", "read_file", "write_file", "edit_file"], "report_paths": [], "deny_mode": "counted", "max_denied_calls": 30, "max_protected_denials": 0, "max_tool_errors": 40},
+    "agy-probe-stop": {"model": "<model id>", "effort": "<effort id>", "access": "write", "timeout_minutes": 4, "print_timeout_minutes": 3, "allowed_tools": ["run_command", "read_file", "write_file", "edit_file"], "report_paths": [], "deny_mode": "counted", "max_denied_calls": 30, "max_protected_denials": 0, "max_tool_errors": 40},
     "agy-review": {"model": "<model id>", "effort": "<effort id>", "access": "write", "timeout_minutes": 120, "print_timeout_minutes": 110, "allowed_tools": ["run_command", "read_file", "write_file", "edit_file"], "report_paths": ["tasks/AGY_REVIEW.md"], "deny_mode": "strict", "max_denied_calls": 1, "max_protected_denials": 0, "max_tool_errors": 1},
     "agy-research": {"model": "<model id>", "effort": "<effort id>", "access": "write", "timeout_minutes": 120, "print_timeout_minutes": 110, "allowed_tools": ["run_command", "read_file", "write_file", "edit_file"], "report_paths": ["tasks/AGY_RESEARCH.md"], "deny_mode": "strict", "max_denied_calls": 1, "max_protected_denials": 0, "max_tool_errors": 1},
     "agy-docs": {"model": "<model id>", "effort": "<effort id>", "access": "write", "timeout_minutes": 120, "print_timeout_minutes": 110, "allowed_tools": ["run_command", "read_file", "write_file", "edit_file"], "report_paths": [], "deny_mode": "counted", "max_denied_calls": 10, "max_protected_denials": 0, "max_tool_errors": 20},

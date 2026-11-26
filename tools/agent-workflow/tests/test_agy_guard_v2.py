@@ -424,9 +424,11 @@ def test_cap_override_reaches_the_bound_role_and_committed_roles_define_every_ca
     committed = json.loads((TOOLS / "agy_profiles.json").read_text("utf8"))
     for name, role in committed["roles"].items():
         assert role["max_protected_denials"] == 0, name
-        assert role["deny_mode"] == ("counted" if name in {"agy-dev", "agy-docs"} else "strict"), (
-            name
-        )
+        assert role["deny_mode"] == (
+            "counted"
+            if name in {"agy-dev", "agy-docs", "agy-probe", "agy-probe-stop"}
+            else "strict"
+        ), name
         assert {"max_denied_calls", "max_tool_errors"} <= set(role), name
 
 
@@ -502,3 +504,23 @@ def test_committed_profile_has_unprobed_build_and_no_version_or_stem_keys():
     assert "tested_agy_version" not in committed
     assert set(committed["command_policy"]) == {"allowed_tool_classes"}
     assert [b["status"] for b in committed["builds"]] == ["unprobed"]
+
+
+PROVIDER_PREFIXES = ("FileSystem::", "Microsoft.PowerShell.Core\\FileSystem::", "Registry::HKLM")
+
+
+def provider_targets(w, prefix):
+    # A provider-qualified path, bare and appended to an absolute folder inside the worktree.
+    return [prefix + "C:\\x\\y", str(w.cwd) + "\\" + prefix + "D:\\x"]
+
+
+@pytest.mark.parametrize("prefix", PROVIDER_PREFIXES)
+@pytest.mark.parametrize("write", [True, False])
+def test_provider_prefixed_paths_are_denied_in_every_letter_case(agy_world, prefix, write):
+    for raw in provider_targets(agy_world, prefix):
+        codes = set()
+        for casing in (str, str.lower, str.upper, str.swapcase):
+            with pytest.raises(Denial) as caught:
+                guard.path_target(casing(raw), agy_world.ax, write)
+            codes.add(caught.value.code)
+        assert len(codes) == 1, (raw, codes)

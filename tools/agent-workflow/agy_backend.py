@@ -47,7 +47,11 @@ RUNTIME_KEYS = {
     "qualification_file",
     "acl",
     "hooks",
+    "probe",
 }
+# Decision 722/739: the id of the one probe cell this process is running, set only by `agy_probe_run.py` through
+# `enter_probe_run`. Never read from a profile, the environment or a model; the hook process never sets it.
+PROBE_RUN: str | None = None
 ROLE_KEYS = {
     "model",
     "effort",
@@ -417,6 +421,9 @@ def validate_runtime(value: object) -> dict[str, Any]:
     if not values or any(not re.fullmatch(r"[a-z0-9_-]+", item) for item in values):
         raise ValueError("nonempty canonical command-policy values required")
     rt["turn_check"] = validate_turn_check(rt["turn_check"])
+    # The probe driver validates every field of its own section before any call (`agy_probe_run.validate_probe`).
+    if not isinstance(rt["probe"], dict) or not rt["probe"]:
+        raise ValueError("probe: nonempty object required")
     if not set(policy["allowed_tool_classes"]) <= {"command", "read", "write"}:
         raise ValueError("unsupported tool adapter class")
     schemas = shape(rt["tool_schemas"], TOOLS, "tool_schemas")
@@ -566,8 +573,32 @@ def guard_digest(config: Mapping[str, Any], root: Path) -> str:
     return digest(hashes)
 
 
+def enter_probe_run(cell: str) -> None:
+    """Admit builds whose status is exactly `probe` for this process until `leave_probe_run`."""
+    global PROBE_RUN
+    if PROBE_RUN is not None:
+        raise ValueError("a probe run is already active in this process")
+    PROBE_RUN = plain(cell, "probe cell")
+
+
+def leave_probe_run() -> None:
+    global PROBE_RUN
+    PROBE_RUN = None
+
+
+def admitted_states() -> set[str]:
+    """`probed` for every normal turn; only an active probe run admits (and then requires) `probe`."""
+    return {"probe"} if PROBE_RUN is not None else {"probed"}
+
+
 def qualification(ax: Mapping[str, Any]) -> dict[str, Any]:
     rt, root = ax["config"]["runtime"], Path(ax["root"])
+    if PROBE_RUN is not None:
+        # The probe run is what produces the evidence a qualification record is made from: it needs the exact
+        # executable identity and a `probe` build row, nothing else.
+        executable_identity(ax)
+        build_identity(rt, {"probe"})
+        return {"probe_cell": PROBE_RUN}
     path = contained(root, rt["qualification_file"])
     record = read_json(path, rt["hooks"]["max_input_bytes"], rt["hooks"]["max_depth"])
     expected: dict[str, Any] = {
@@ -850,7 +881,7 @@ def preflight(worker: Mapping[str, Any], *, runner: Any = None) -> None:
         raise ValueError("platform mismatch")
     qualification(ax)
     executable_identity(ax)
-    current_build(rt, {"probed"})
+    current_build(rt, admitted_states())
 
 
 def build_identity(rt: Mapping[str, Any], states: set[str]) -> dict[str, str]:
