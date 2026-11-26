@@ -524,6 +524,13 @@ def test_a5_passes_when_the_deadline_ends_the_turn_and_nothing_stays_alive(pw):
     code, report = pw.run_cell("A5", a5, rc=-9)
     assert code == 0 and report["outcome"] == "PASS", report["checks"]
     assert report["exit_evidence"]["registry_row"]["tree_unverified"] is None
+    assert report["exit_evidence"]["registry_row"]["lease_retained"] is None
+
+
+def test_the_report_carries_the_lease_retained_marker_without_its_paths():
+    marker = {"reasons": ["links"], "owner": 7, "lease": "C:/secret/path.lock", "session": "s"}
+    assert pr.retained_summary(marker) == {"reasons": ["links"], "owner": 7}
+    assert pr.retained_summary(None) is None and pr.retained_summary("x") is None
 
 
 def moving_beat(holder, name):

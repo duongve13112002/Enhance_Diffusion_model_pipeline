@@ -281,8 +281,10 @@ def test_baseline_refusal_takes_no_second_snapshot_and_adds_no_noise(launcher):
     )
     assert w.invoke(*w.start) == 1
     text = result_of(w)
+    # The pre-launch scan now refuses the linked tree first; the tree-diff baseline refusal stays covered
+    # by test_baseline_over_the_limit_is_refused_before_launch.
     assert (
-        "baseline is not clean" in text and "result events" not in text and "exit code" not in text
+        "AGY_WORKTREE_NOT_PLAIN" in text and "result events" not in text and "exit code" not in text
     )
 
 

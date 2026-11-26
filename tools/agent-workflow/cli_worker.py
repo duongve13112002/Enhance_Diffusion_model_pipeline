@@ -1517,6 +1517,9 @@ def recover_tree(name: str, worktree_only: bool = False) -> int:
     """
     if worktree_only:
         return release_worktree(name)
+    held = load().get(name)
+    if isinstance(held, dict) and "lease_retained" in held and not held.get("tree_unverified"):
+        return release_retained_turn(name)
     with RegistryLock():
         data = load()
         entry = data.get(name)
@@ -1679,6 +1682,101 @@ def release_worktree(name: str) -> int:
         save(data)
     print(
         f"worker {name}: worktree lease released after the ACL check and scratch cleanup; retire it next"
+    )
+    return 0
+
+
+def release_retained_turn(name: str) -> int:
+    """Release the lease an Agy turn kept after a CLEAN owned-tree exit (a link finding or ACL residue).
+
+    Mechanical evidence only: the marker binds this row's session, platform, lease file and owner; the lease
+    file still names that owner; the owner process (pid plus creation time) is gone; every recorded reason is
+    proven again (fresh link scan, `acl.check(after=True)`); the owned scratch is gone. Any other state
+    refuses and changes nothing. The row keeps its status: the turn was never validated, so it is retired.
+    """
+    acl, backend, tc = sibling("worktree_acl"), sibling("agy_backend"), sibling("agy_turn_check")
+    with RegistryLock():
+        entry = load().get(name)
+        marker = entry.get("lease_retained") if isinstance(entry, dict) else None
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(marker, dict)
+            or entry.get("backend") != "agy"
+            or entry.get("tree_unverified")
+            or entry.get("worktree_quarantined")
+        ):
+            raise SystemExit(f"recover-tree: worker {name} has no retained worktree lease marker")
+        reasons = marker.get("reasons")
+        owner = as_pid(marker.get("owner"))
+        if (
+            not isinstance(reasons, list)
+            or not reasons
+            or any(r not in LEASE_REASONS for r in reasons)
+            or marker.get("platform") != sys.platform
+            or marker.get("session") != entry.get("session_id")
+            or owner is None
+        ):
+            raise SystemExit(native_refusal("the retained-lease marker does not bind this row"))
+        root, cwd, policy = native_binding(entry)
+        require_exclusive_worktree(load(), name, cwd)
+        try:
+            target = acl.lease_target(ROOT, cwd, policy)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(native_refusal(f"retained worktree lease unusable ({exc})")) from exc
+        if marker.get("lease") != str(target):
+            raise SystemExit(native_refusal("the recorded worktree lease is not this worktree's"))
+        try:
+            holder = acl.retained_lease_owner(target)
+        except FileNotFoundError as exc:
+            raise SystemExit(native_refusal(NO_LEASE_REASON)) from exc
+        except (OSError, ValueError) as exc:
+            raise SystemExit(native_refusal(f"retained worktree lease unusable ({exc})")) from exc
+        if holder != str(owner):
+            raise SystemExit(native_refusal("the retained worktree lease names another launcher"))
+        # Without a recorded creation time a running process of that pid cannot be told from the owner: alive.
+        alive = process_state(owner, as_time(marker.get("owner_created")), lambda _started: ALIVE)
+        if alive != GONE:
+            raise SystemExit(
+                native_refusal(f"the lease owner process {owner} is {alive}, not gone")
+            )
+        snapshot = copy.deepcopy(entry)
+        ax = backend.require_worker(entry)
+        rt = ax["config"]["runtime"]
+    check = rt["turn_check"]
+    tc.configure_head(check["head_reason_chars"], check["head_item_chars"], check["head_items"])
+    if "links" in reasons:
+        found = tc.link_scan(cwd, check["link_scan_max_entries"])
+        if found:
+            raise SystemExit(native_refusal(not_plain_message(tc, found)))
+    if "acl" in reasons:
+        try:
+            acl.check(root, cwd, policy, after=True)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(
+                native_refusal(f"the post-turn ACL check did not pass ({exc})")
+            ) from exc
+    try:
+        leftovers = native_scratch_leftovers(snapshot)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(native_refusal(f"the scratch cleanup did not pass ({exc})")) from exc
+    if leftovers:
+        raise SystemExit(native_refusal("scratch cleanup: " + "; ".join(leftovers)))
+    with RegistryLock():
+        data = load()
+        if data.get(name) != snapshot:
+            raise SystemExit(
+                native_refusal("registry entry changed during recovery; the lease is kept")
+            )
+        try:
+            acl.release_retained_lease(target, owner)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(native_refusal(f"the lease release failed ({exc})")) from exc
+        data[name].pop("lease_retained")
+        data[name]["lease_retained_released_at"] = now()
+        save(data)
+    print(
+        f"worker {name}: retained worktree lease released after {' and '.join(reasons)} re-proved "
+        "clean and the lease owner gone; retire it next"
     )
     return 0
 
@@ -2477,6 +2575,45 @@ def agy_turn_evidence(
     return {"verdict": verdict, "reasons": reasons, "links": links, "parsed": parsed}
 
 
+# Protocol-bound: the refusal code of a worktree the pre-launch scan rejects, and the reasons a clean-exit turn
+# can leave its lease retained (row schema, same class as `worktree_quarantined`).
+NOT_PLAIN_CODE = "AGY_WORKTREE_NOT_PLAIN"
+LEASE_REASONS = ("links", "acl")
+SETUP_DOC = "docs/note/R3-agy-parity.md"
+
+
+def not_plain_message(tc: Any, findings: list[str]) -> str:
+    """The pre-launch refusal: findings capped like every other head, plus the one documented fix."""
+    cap = tc.head_caps()["items"]
+    return (
+        f"{NOT_PLAIN_CODE}: {len(findings)} finding(s): "
+        + "; ".join(tc.item(x) for x in findings[:cap])
+        + f"; set the worktree up with a sparse checkout excluding /.secrets/ ({SETUP_DOC})"
+    )
+
+
+def retained_marker(
+    worker: dict[str, Any], ax: dict[str, Any], rt: dict[str, Any], reasons: list[str]
+) -> dict[str, Any]:
+    """Registry record of a lease kept after a turn whose owned tree exit WAS established (a link finding or
+    ACL residue). The launcher pid and creation time bind the lease to this process for `recover-tree`."""
+    try:
+        lease = str(
+            sibling("worktree_acl").lease_target(Path(ax["root"]), Path(ax["cwd"]), rt["acl"])
+        )
+    except (OSError, ValueError):
+        lease = None  # recover-tree refuses a marker that names no lease
+    return {
+        "reasons": reasons,
+        "lease": lease,
+        "owner": os.getpid(),
+        "owner_created": own_start(os.getpid()),
+        "session": worker["session_id"],
+        "platform": sys.platform,
+        "at": now(),
+    }
+
+
 def run_agy_turn(
     name: str,
     worker: dict[str, Any],
@@ -2520,6 +2657,12 @@ def run_agy_turn(
         admitted = True
         # The worktree folder's ACEs before the turn: the post-turn step reports what the turn added.
         state["aces_before"] = acl.root_aces(Path(ax["root"]), Path(ax["cwd"]), rt["acl"])
+        # The post-turn scan would keep the lease after every turn of a tree it already rejects (a tracked
+        # `.secrets` folder, a link), so the same scan runs first: nothing was spawned, nothing needs verifying.
+        plain = tc.link_scan(Path(ax["cwd"]), check["link_scan_max_entries"])
+        if plain:
+            admitted = False
+            raise ValueError(not_plain_message(tc, plain))
         state["pins"] = tc.module_hashes()
         state["row_before"] = {k: (load().get(name) or {}).get(k) for k in tc.BINDING_KEYS}
         backend.prepare_scratch(worker)
@@ -2659,6 +2802,15 @@ def run_agy_turn(
                     sibling("agy_hooks").discard_settings(state["settings_file"])
                 except OSError as exc:
                     problems.append("settings file cleanup: " + str(exc))
+            if (
+                "policy_file" in state
+            ):  # the turn is over; the next launch writes the hooks file again
+                try:
+                    sibling("agy_hooks").discard_workspace_hooks(
+                        Path(ax["cwd"]), state["policy_file"]
+                    )
+                except (OSError, ValueError) as exc:
+                    problems.append("workspace hooks cleanup: " + str(exc))
     ok = not problems
     verdict = (
         evidence["verdict"]
@@ -2705,6 +2857,17 @@ def run_agy_turn(
             if exit_established:
                 current.pop("tree_unverified", None)
                 current.pop("tree_owner", None)
+                reasons = [
+                    reason
+                    for reason, verified in (("links", links_verified), ("acl", acl_verified))
+                    if not verified
+                ]
+                if reasons:
+                    # The owned tree is gone, so recover-tree phase A has nothing to release; this marker is
+                    # what lets `recover-tree` find the retained lease and re-prove each recorded reason.
+                    current["lease_retained"] = retained_marker(worker, ax, rt, reasons)
+                else:
+                    current.pop("lease_retained", None)
             else:
                 current["tree_unverified"] = True
                 current.update({key: worker[key] for key in PROCESS_KEYS if key in worker})
@@ -3121,6 +3284,10 @@ def leased_worker_command(
             if isinstance(held, dict) and held.get("worktree_quarantined") is True:
                 raise SystemExit(
                     f"{exc}; worktree quarantined: run `recover-tree --name {a.name} --worktree-only` first"
+                ) from exc
+            if isinstance(held, dict) and "lease_retained" in held:
+                raise SystemExit(
+                    f"{exc}; worktree lease retained: run `recover-tree --name {a.name}` first"
                 ) from exc
             raise SystemExit(str(exc)) from exc
         raise
