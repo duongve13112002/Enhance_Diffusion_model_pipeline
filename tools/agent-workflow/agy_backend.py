@@ -52,6 +52,13 @@ RUNTIME_KEYS = {
 # Decision 722/739: the id of the one probe cell this process is running, set only by `agy_probe_run.py` through
 # `enter_probe_run`. Never read from a profile, the environment or a model; the hook process never sets it.
 PROBE_RUN: str | None = None
+# protocol-bound: the probe cells that MEASURE the file-tool argument names (the driver's record mode). Only these
+# admit the committed `<measured ...>` placeholders, and only as the record-only marker below.
+RECORD_CELLS = frozenset({"A1"})
+# protocol-bound: the in-memory form of a file-tool schema whose keys are not measured yet. It is never a profile
+# value (a file carrying it is refused); the guard denies the tool and records its argument names.
+RECORD_ONLY: dict[str, Any] = {"record_only": True}
+FILE_TOOLS = ("read_file", "write_file", "edit_file")
 ROLE_KEYS = {
     "model",
     "effort",
@@ -428,6 +435,8 @@ def validate_runtime(value: object) -> dict[str, Any]:
         raise ValueError("unsupported tool adapter class")
     schemas = shape(rt["tool_schemas"], TOOLS, "tool_schemas")
     for name, raw in schemas.items():
+        if name in FILE_TOOLS and raw == RECORD_ONLY:
+            continue  # a probe record run only (`record_schemas`); `resolve_worker` refuses it for any other turn
         schema = shape(
             raw, {"path_key", "command_key", "required", "optional", "types"}, "tool schema"
         )
@@ -496,7 +505,39 @@ def validate_usage(value: object) -> dict[str, Any]:
     return usage
 
 
-def load_config(path: Path = CONFIG, *, root: Path | None = None) -> dict[str, Any]:
+def is_record_only(schema: object) -> bool:
+    return isinstance(schema, dict) and schema == RECORD_ONLY
+
+
+def placeholder_schema(tool: str) -> dict[str, Any]:
+    """The committed template entry of a file tool, whose argument name only a live probe can measure."""
+    key = f"<measured {tool.removesuffix('_file')} path key>"
+    return {
+        "path_key": key,
+        "command_key": None,
+        "required": [key],
+        "optional": [],
+        "types": {key: "path"},
+    }
+
+
+def record_schemas(runtime: object, record: bool) -> object:
+    """Turn the exact committed file-tool placeholders into the record-only marker, for a probe record run only.
+    Any other placeholder text stays and is refused by `plain`; a profile file may never carry the marker itself."""
+    if not isinstance(runtime, dict) or not isinstance(runtime.get("tool_schemas"), dict):
+        return runtime
+    schemas = dict(runtime["tool_schemas"])
+    for tool in FILE_TOOLS:
+        if tool in schemas and schemas[tool] == RECORD_ONLY:
+            raise ValueError(f"{tool}: the record-only marker is not a profile value")
+        if record and schemas.get(tool) == placeholder_schema(tool):
+            schemas[tool] = dict(RECORD_ONLY)
+    return {**runtime, "tool_schemas": schemas}
+
+
+def load_config(
+    path: Path = CONFIG, *, root: Path | None = None, record_cell: str | None = None
+) -> dict[str, Any]:
     if module("native_authority").is_unc(str(path)):
         raise ValueError("UNC config refused before resolution")
     base = HERE.parents[1] if root is None else root.resolve()
@@ -505,7 +546,9 @@ def load_config(path: Path = CONFIG, *, root: Path | None = None) -> dict[str, A
     cfg = shape(
         read_json(path, CONFIG_BYTES, CONFIG_DEPTH), {"runtime", "roles", "usage"}, "agy config"
     )
-    cfg["runtime"] = validate_runtime(cfg["runtime"])
+    # Record mode is the driver's explicit cell argument or the active probe run, never a profile or env value.
+    record = record_cell in RECORD_CELLS or PROBE_RUN in RECORD_CELLS
+    cfg["runtime"] = validate_runtime(record_schemas(cfg["runtime"], record))
     if not isinstance(cfg["roles"], dict) or not cfg["roles"]:
         raise ValueError("roles: nonempty object required")
     cfg["roles"] = {
@@ -660,6 +703,12 @@ def resolve_worker(
     settings = validate_role({**cfg["roles"][role], **overrides})
     rt = cfg["runtime"]
     require_supported_platform()
+    if any(is_record_only(rt["tool_schemas"].get(t)) for t in FILE_TOOLS) and (
+        PROBE_RUN not in RECORD_CELLS
+    ):
+        raise ValueError(
+            "unmeasured file-tool argument names: only a probe record run may start a turn"
+        )
     if rt["platform"] != RUNTIME_PLATFORM:
         raise ValueError("agy platform requires separate host qualification")
     module("worktree_acl").no_links(root)
