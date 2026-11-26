@@ -18,7 +18,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, Literal, Self
+from typing import Any, Final, Literal, Self, TypeGuard, cast
 
 from PIL import Image
 from pydantic import (
@@ -750,7 +750,7 @@ _PRUNED_NODE_TYPES: Final = frozenset({ast.Constant, ast.Name, ast.Load, ast.Sto
 _SEQUENCE_NODE_TYPES: Final = frozenset({ast.List, ast.Tuple, ast.Set})
 
 
-def _is_constant(node: object) -> bool:
+def _is_constant(node: object) -> TypeGuard[ast.Constant]:
     # ``ast.Constant`` has a Python-level ``__instancecheck__`` (deprecated Num/Str shims) that
     # made ``isinstance`` the dominant startup cost; ``ast.parse`` yields the exact class.
     return type(node) is ast.Constant
@@ -767,23 +767,26 @@ def _module_targets(tree: ast.AST) -> set[str]:
         if kind in _PRUNED_NODE_TYPES:
             continue
         items: Sequence[ast.AST] = ()
+        # ``kind`` is the exact class, so each cast below is a static narrowing only.
         if kind is ast.ImportFrom:
-            module = node.module or ""
-            if (node.level == 1 and not module) or module == "image_correction":
-                targets.update(alias.name for alias in node.names)
-            elif node.level == 1:
+            import_from = cast(ast.ImportFrom, node)
+            module = import_from.module or ""
+            if (import_from.level == 1 and not module) or module == "image_correction":
+                targets.update(alias.name for alias in import_from.names)
+            elif import_from.level == 1:
                 targets.add(module.split(".")[0])
             elif module.startswith("image_correction."):
                 targets.add(module.split(".")[1])
         elif kind is ast.Import:
             targets.update(
                 alias.name.split(".")[1]
-                for alias in node.names
+                for alias in cast(ast.Import, node).names
                 if alias.name.startswith("image_correction.")
             )
         elif kind is ast.Call:
-            items = node.args
-            function = node.func
+            call = cast(ast.Call, node)
+            items = call.args
+            function = call.func
             method = (
                 function.attr
                 if isinstance(function, ast.Attribute)
@@ -796,7 +799,7 @@ def _module_targets(tree: ast.AST) -> set[str]:
                 elif isinstance(value, str) and value.startswith("."):
                     targets.add(value.lstrip(".").split(".")[0])
         elif kind in _SEQUENCE_NODE_TYPES:
-            items = node.elts
+            items = cast(ast.List | ast.Tuple | ast.Set, node).elts
         for index in range(len(items) - 1):
             flag = items[index]
             entry = items[index + 1]
