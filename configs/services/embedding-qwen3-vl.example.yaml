@@ -139,6 +139,12 @@ embedding:
   # R-261: true imports the model libraries (torch, transformers) before /health answers; weights
   # still load on demand and unload on drain. false leaves the import inside the first request.
   preload_libraries_at_startup: true
+  # R3-EMBED-PRIME (R-261): a positive number runs one start-up self-test inside the listener
+  # start (load, one tiny embed, unload; nothing stays resident) under that deadline in seconds,
+  # so /health answers only after the first-load costs are paid and the first request is warm.
+  # null disables it (the first request then pays load, checksum and first forward: ~64 s cold
+  # measured on the 8 GB board).
+  startup_priming_timeout_seconds: 180.0
   api:
     enabled: true
     bind_host: 0.0.0.0

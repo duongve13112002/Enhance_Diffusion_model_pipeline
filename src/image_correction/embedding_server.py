@@ -87,7 +87,12 @@ from image_correction.service_boundary import (
     load_inbound_security,
     wrap_inbound_app,
 )
-from image_correction.service_drain import DrainController, DrainHooks, draining_runner
+from image_correction.service_drain import (
+    DrainController,
+    DrainHooks,
+    StartupInterruptedError,
+    draining_runner,
+)
 from image_correction.service_signal_front import (
     ActiveRequests,
     SignalContext,
@@ -354,8 +359,13 @@ def create_managed_embedding_app(
     healthy: Callable[[], bool] = lambda: True,
     prompts: EmbeddingGemma2Prompts | None = None,
     signals: SignalContext | None = None,
+    startup_priming_timeout_seconds: float | None = None,
 ) -> FastAPI:
     """Create the bounded API without loading the configured model.
+
+    ``startup_priming_timeout_seconds`` (R3-EMBED-PRIME) makes the app's own startup run one
+    self-test embed under that deadline before it can answer ``/health``; ``None`` keeps the
+    fully lazy start.
 
     ``gpu_ledger_view`` (``GpuLeaseManager.ledger_view``) blocks briefly on the host ledger, so
     only the keyed ``/v1/service-info`` calls it, in a worker thread; ``/ready`` and ``/health``
@@ -383,6 +393,29 @@ def create_managed_embedding_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> Any:
         try:
+            if startup_priming_timeout_seconds is not None:
+                # R3-EMBED-PRIME: the listener answers /health only after the self-test; a
+                # failure aborts the start-up (uvicorn exits non-zero), no lazy fallback.
+                priming = service.prime(timeout_seconds=startup_priming_timeout_seconds)
+                drain = None if front is None else front.drain
+                try:
+                    # A stop request during the self-test cancels it and aborts the start-up
+                    # before the listener binds (uvicorn's drain only starts after start-up).
+                    if drain is None:
+                        await priming
+                    else:
+                        await drain.run_startup(priming)
+                except StartupInterruptedError:
+                    logging.getLogger(__name__).warning(
+                        "embedding start-up self-test cancelled by a stop request"
+                    )
+                    raise
+                except Exception as error:
+                    code = getattr(error, "code", type(error).__name__)
+                    logging.getLogger(__name__).error(
+                        "embedding start-up self-test failed (%s); no lazy fallback is used", code
+                    )
+                    raise
             yield
         finally:
             await close_service(front, service.close)
@@ -749,6 +782,11 @@ def compose_managed_embedding_service(
         ),
         prompts=prompts,
         signals=signals,
+        startup_priming_timeout_seconds=(
+            None
+            if resolved.settings.embedding is None
+            else resolved.settings.embedding.startup_priming_timeout_seconds
+        ),
     )
     return ManagedEmbeddingComposition(
         app=wrap_inbound_app(app, security, bearer=True, public_paths=signals.policy.public_paths),

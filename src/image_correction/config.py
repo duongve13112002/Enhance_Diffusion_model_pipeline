@@ -6162,6 +6162,14 @@ class EmbeddingServiceSettings(FrozenConfigModel):
     # spend its per-step deadline on the import; weights still load on demand and unload on
     # drain. False keeps the lazy import inside the first request (measured 11-56 s cold).
     preload_libraries_at_startup: StrictBool
+    # R3-EMBED-PRIME (R-261): required, no default. A positive number runs one start-up
+    # self-test inside the listener's own startup, before it answers /health: the backend loads
+    # through the same lease and lifecycle path as a request, serves one tiny embed and (with a
+    # zero idle timeout) unloads again, so the first real request no longer pays the checkpoint
+    # hash and the first forward (measured ~40 s of a ~64 s cold request) and nothing stays
+    # resident. The number is the deadline for that whole self-test in seconds; null disables
+    # it. A failure or a timeout is a start-up failure with no lazy fallback.
+    startup_priming_timeout_seconds: StrictFloat | None = Field(gt=0.0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def validate_service(self) -> EmbeddingServiceSettings:

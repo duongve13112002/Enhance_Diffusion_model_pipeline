@@ -62,6 +62,9 @@ ManagedEmbeddingRevision = Literal[
 # Families whose backend owns its prompts and embeds through ``encode_role``.
 _ROLE_AWARE_FAMILIES = frozenset({EMBEDDINGGEMMA2_FAMILY, QWEN3_VL_EMBEDDING_FAMILY})
 logger = logging.getLogger(__name__)
+# Protocol-bound: the one-input text of the start-up self-test (``ManagedEmbeddingService.prime``);
+# any valid text exercises the same load and first-forward path, so it is not a deployment choice.
+_PRIMING_TEXTS: tuple[str, ...] = ("x",)
 
 
 class ManagedEmbeddingError(RuntimeError):
@@ -370,6 +373,45 @@ class ManagedEmbeddingService:
             allowed_kinds=frozenset({"query", "document"}),
         )
 
+    async def prime(self, *, timeout_seconds: float) -> None:
+        """Start-up self-test: load, serve one tiny embed, then wait for the unload.
+
+        The request goes through the normal admission, worker, lease and lifecycle path with
+        ``timeout_seconds`` as its deadline instead of ``request_timeout_seconds``, so the
+        first load, the checkpoint verification and the first forward are paid here and not by
+        the first caller. With a zero idle timeout the worker unloads as soon as the queue
+        drains; this method returns only after that unload finished, so nothing stays
+        resident. A non-zero idle timeout is the profile's own residency choice: the worker
+        then unloads after that idle period and this method does not wait for it.
+        """
+
+        if not math.isfinite(timeout_seconds) or timeout_seconds <= 0.0:
+            raise ValueError("timeout_seconds must be finite and positive")
+        loop = asyncio.get_running_loop()
+        began = loop.time()
+        await self._admit(
+            _PRIMING_TEXTS,
+            "query",
+            self._validate_inputs,
+            allowed_kinds=frozenset({"query", "document"}),
+            request_timeout_seconds=timeout_seconds,
+        )
+        if self._settings.idle_timeout_seconds == 0.0:
+            workers = tuple(self._workers.values())
+            if workers:
+                try:
+                    await asyncio.wait_for(
+                        asyncio.gather(*workers, return_exceptions=True),
+                        timeout=max(0.001, timeout_seconds - (loop.time() - began)),
+                    )
+                except TimeoutError:
+                    raise ManagedEmbeddingError(
+                        "managed_embedding_prime_unload_timeout",
+                        "Managed embedding start-up self-test did not unload in time.",
+                    ) from None
+        if self._cleanup_error is not None:
+            raise self._cleanup_error
+
     async def embed_images(self, images: Sequence[EmbeddingImage]) -> EmbeddingBatchResult:
         """Embed decoded images under the ``image`` role, which takes no prompt prefix."""
 
@@ -392,8 +434,14 @@ class ManagedEmbeddingService:
         validator: Callable[[Any], tuple[object, ...]],
         *,
         allowed_kinds: frozenset[str],
+        request_timeout_seconds: float | None = None,
     ) -> EmbeddingBatchResult:
         loop = asyncio.get_running_loop()
+        deadline_seconds = (
+            self._settings.request_timeout_seconds
+            if request_timeout_seconds is None
+            else request_timeout_seconds
+        )
         async with self._lock:
             if self._closed:
                 raise ManagedEmbeddingError(
@@ -423,7 +471,7 @@ class ManagedEmbeddingService:
                 texts=texts,
                 input_kind=role,
                 future=future,
-                deadline=loop.time() + self._settings.request_timeout_seconds,
+                deadline=loop.time() + deadline_seconds,
             )
             self._queue.put_nowait(request)
             self._active_requests += 1
