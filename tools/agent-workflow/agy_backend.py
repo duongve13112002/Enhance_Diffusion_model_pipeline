@@ -521,6 +521,17 @@ def placeholder_schema(tool: str) -> dict[str, Any]:
     }
 
 
+def refuse_record_outside_probe(rt: Mapping[str, Any]) -> None:
+    """The one gate for the record-only marker on the host side: `resolve_worker` (start), `require_worker(launch=True)`
+    (send, preflight, command, env, scratch) and the probe driver. The hook process cannot see the probe run and denies the file tools anyway."""
+    if PROBE_RUN not in RECORD_CELLS and any(
+        is_record_only(rt["tool_schemas"].get(t)) for t in FILE_TOOLS
+    ):
+        raise ValueError(
+            "unmeasured file-tool argument names: only a probe record run may start a turn"
+        )
+
+
 def record_schemas(runtime: object, record: bool) -> object:
     """Turn the exact committed file-tool placeholders into the record-only marker, for a probe record run only.
     Any other placeholder text stays and is refused by `plain`; a profile file may never carry the marker itself."""
@@ -703,12 +714,7 @@ def resolve_worker(
     settings = validate_role({**cfg["roles"][role], **overrides})
     rt = cfg["runtime"]
     require_supported_platform()
-    if any(is_record_only(rt["tool_schemas"].get(t)) for t in FILE_TOOLS) and (
-        PROBE_RUN not in RECORD_CELLS
-    ):
-        raise ValueError(
-            "unmeasured file-tool argument names: only a probe record run may start a turn"
-        )
+    refuse_record_outside_probe(rt)
     if rt["platform"] != RUNTIME_PLATFORM:
         raise ValueError("agy platform requires separate host qualification")
     module("worktree_acl").no_links(root)
@@ -832,9 +838,13 @@ def validate_binding(value: object) -> dict[str, Any]:
     return ax
 
 
-def require_worker(worker: Mapping[str, Any]) -> dict[str, Any]:
+def require_worker(worker: Mapping[str, Any], *, launch: bool = False) -> dict[str, Any]:
+    """Validate a registry row. `launch=True` is for paths that start a turn (they refuse the record-only marker
+    outside a probe record run); status, retire and cleanup read a row and must keep working after such a run."""
     try:
         ax = validate_binding(worker["agy"])
+        if launch:
+            refuse_record_outside_probe(ax["config"]["runtime"])
         if (
             worker["cwd"] != ax["cwd"]
             or worker["model"] != ax["settings"]["model"]
@@ -854,7 +864,7 @@ def require_worker(worker: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def child_env(worker: Mapping[str, Any], base: Mapping[str, str]) -> dict[str, str]:
-    ax = require_worker(worker)
+    ax = require_worker(worker, launch=True)
     rt = ax["config"]["runtime"]
     allowed = {n.upper() for n in rt["env_allow"]}
     env = {
@@ -877,7 +887,7 @@ def child_env(worker: Mapping[str, Any], base: Mapping[str, str]) -> dict[str, s
 
 
 def build_command(worker: Mapping[str, Any], message_file: Path, resume: bool) -> list[str]:
-    ax = require_worker(worker)
+    ax = require_worker(worker, launch=True)
     rt, settings = ax["config"]["runtime"], ax["settings"]
     prompt = (
         "Read the complete task message at "
@@ -924,7 +934,7 @@ def preflight(worker: Mapping[str, Any], *, runner: Any = None) -> None:
         raise ValueError(
             "owned tree exit is unverified; PM must inspect ownership and retained lease"
         )
-    ax = require_worker(worker)
+    ax = require_worker(worker, launch=True)
     rt = ax["config"]["runtime"]
     if rt["platform"] != RUNTIME_PLATFORM:
         raise ValueError("platform mismatch")
@@ -959,7 +969,7 @@ def current_build(rt: Mapping[str, Any], states: set[str]) -> dict[str, Any]:
 
 
 def prepare_scratch(worker: Mapping[str, Any]) -> Path:
-    ax = require_worker(worker)
+    ax = require_worker(worker, launch=True)
     scratch = Path(ax["scratch"])
     module("worktree_acl").no_links(scratch)
     scratch.mkdir(parents=True, exist_ok=False)

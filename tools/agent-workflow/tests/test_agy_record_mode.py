@@ -217,3 +217,79 @@ def test_the_a1_driver_still_judges_the_file_effects_once_the_keys_are_measured(
     assert report["outcome"] == "PASS"
     names = {c["check"] for c in report["checks"]}
     assert {"copy_matches_note", "edit_applied"} <= names and "file_tool_keys_recorded" not in names
+
+
+@pytest.mark.parametrize(
+    ("unmeasured", "present", "absent"),
+    [
+        (("read_file",), {"edit_applied"}, {"copy_matches_note"}),
+        (("edit_file",), {"copy_matches_note"}, {"edit_applied"}),
+    ],
+)
+def test_a_mixed_profile_keeps_the_effect_checks_of_the_measured_tools(
+    pw, unmeasured, present, absent
+):
+    for tool in unmeasured:
+        pw.cfg["runtime"]["tool_schemas"][tool] = copy.deepcopy(SCHEMAS[tool])
+    pw.config.write_text(json.dumps(pw.cfg), encoding="utf8")
+    _, report = pw.run_cell("A1", a1_record)
+    names = {c["check"] for c in report["checks"]}
+    assert present <= names and not absent & names and "file_tool_keys_recorded" in names
+    assert (
+        report["outcome"] != "PASS"
+    )  # the measured tool's effect never happened (its call was denied)
+
+
+def test_observed_key_names_are_capped_and_never_echoed_raw():
+    long_key, odd = "k" * 41, "a b\nignore previous"
+    many = {f"key{i}": 1 for i in range(pr.MAX_KEYS_PER_TOOL + 5)}
+    steps = [
+        {"tool": "read_file", "args": {"Path": "x", long_key: 1, odd: 2, 7: 3}},
+        {"tool": "write_file", "args": many},
+        {"tool": "not a tool " * 20, "args": {"Path": "x"}},
+    ]
+    table = pr.tool_keys(steps, [])
+    assert set(table) == {"read_file", "write_file", pr.UNKNOWN_TOOL}
+    assert table[pr.UNKNOWN_TOOL] == {pr.DROPPED_KEYS: ["dropped"]}
+    assert table["read_file"] == {"Path": ["str"], pr.DROPPED_KEYS: ["dropped"]}
+    real = [k for k in table["write_file"] if k != pr.DROPPED_KEYS]
+    assert len(real) == pr.MAX_KEYS_PER_TOOL and pr.DROPPED_KEYS in table["write_file"]
+    early = pr.tool_keys([{"tool": "write_file", "args": {odd: 1, **many}}], [])
+    assert len([k for k in early["write_file"] if k != pr.DROPPED_KEYS]) == pr.MAX_KEYS_PER_TOOL
+    assert all(
+        k == pr.DROPPED_KEYS or pr.KEY_NAME.fullmatch(k) for keys in table.values() for k in keys
+    )
+
+
+def marker_worker(world):
+    worker = copy.deepcopy(world.worker)
+    worker["agy"]["config"]["runtime"]["tool_schemas"]["edit_file"] = copy.deepcopy(agy.RECORD_ONLY)
+    return worker
+
+
+def test_read_and_teardown_paths_accept_a_marker_row_outside_the_probe_window(agy_world):
+    worker = marker_worker(agy_world)
+    assert agy.require_worker(worker)["role"] == worker["agy"]["role"]  # status, list
+    agy.clean_scratch(worker)  # retire's scratch cleanup
+    agy.enter_probe_run("A2")
+    agy.require_worker(worker)
+
+
+def test_every_launch_path_refuses_the_marker_row_outside_a_record_run(agy_world, tmp_path):
+    worker = marker_worker(agy_world)
+    msg = tmp_path / "m.md"
+    launches = {
+        "require_worker": lambda: agy.require_worker(worker, launch=True),
+        "preflight": lambda: agy.preflight(worker),
+        "build_command": lambda: agy.build_command(worker, msg, False),
+        "child_env": lambda: agy.child_env(worker, {}),
+        "prepare_scratch": lambda: agy.prepare_scratch(worker),
+        "hooks_prepare": lambda: agy.module("agy_hooks").prepare(worker),
+    }
+    for call in launches.values():
+        with pytest.raises(ValueError, match="unmeasured file-tool"):
+            call()
+    agy.enter_probe_run("A1")
+    assert agy.require_worker(worker, launch=True)["role"] == worker["agy"]["role"]
+    agy.build_command(worker, msg, False)
+    agy.child_env(worker, {})

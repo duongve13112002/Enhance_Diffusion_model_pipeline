@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
+import importlib.util
 import json
 import os
 import shutil
@@ -1262,3 +1263,41 @@ def test_f7_the_a5_deadline_check_names_elapsed_seconds_and_the_registry_row(pw)
     _code, report = pw.run_cell("A5", a5, rc=-9)
     detail = check(report, "turn_ended_by_deadline")["detail"]
     assert "elapsed_seconds" in detail and "registry_row" in detail and "tree_unverified" in detail
+
+
+# probe launches pass their own logged lint waiver (decision 742); nothing else is waived
+
+
+def real_lint_gate(root, waivers):
+    """A private copy of `cli_worker` whose `lint_gate` is the real one (the fixture replaces the shared module's)."""
+    spec = importlib.util.spec_from_file_location("cw_real_lint", TOOLS / "cli_worker.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.ROOT = root
+    module.log_waiver = waivers.append
+    return module
+
+
+@pytest.mark.parametrize("cell", sorted(pr.CELLS))
+def test_every_probe_cell_start_argv_carries_its_own_lint_waiver(pw, cell):
+    seen = []
+    pw.monkeypatch.setattr(pw.cw, "lint_gate", lambda *a: seen.append(a))
+    pw.run_cell(cell)
+    assert len(seen) == 1
+    command, name, _message, waive = seen[0]
+    assert command == "start" and waive == pr.lint_waiver_reason(cell)
+    assert f"cell {cell}:" in waive and "decision 742" in waive and name.startswith("agyprobe-")
+
+
+def test_the_probe_waiver_is_logged_and_a_plain_start_is_still_refused(pw):
+    waivers = []
+    gate = real_lint_gate(pw.root, waivers).lint_gate
+    brief = "agy probe prompt, not a task brief\n"
+    with pytest.raises(SystemExit, match="brief lint refused start"):
+        gate("start", "plain-worker", brief, None)
+    with pytest.raises(SystemExit, match="brief lint refused start"):
+        gate("start", "plain-worker", brief, "  ")
+    assert waivers == []
+    gate("start", "agyprobe-a1-x", brief, pr.lint_waiver_reason("A1"))
+    assert len(waivers) == 1 and "cell A1" in waivers[0]["reason"]
+    assert waivers[0]["worker"] == "agyprobe-a1-x" and waivers[0]["rules"]

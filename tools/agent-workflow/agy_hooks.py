@@ -69,7 +69,7 @@ def settings(ax: dict[str, Any]) -> dict[str, Any]:
 
 def prepare(worker: dict[str, Any]) -> Path:
     b = backend()
-    ax = b.require_worker(worker)
+    ax = b.require_worker(worker, launch=True)
     root, cwd = Path(ax["root"]), Path(ax["cwd"])
     # Running a worktree's copy would let its worker modify the executing guard.
     if (root / ".git").is_file() or Path(__file__).resolve().is_relative_to(cwd):
