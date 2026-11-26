@@ -54,18 +54,88 @@ def path_text(raw: object) -> str:
     return raw
 
 
-def path_target(raw: object, ax: dict[str, Any], write: bool, must_exist: bool = False) -> Path:
+def norm_parts(text: str) -> list[str]:
+    """The nonempty path parts of `text` in comparison form (NFKC + casefold, either separator)."""
+    return [backend.normal_part(p) for p in re.split(r"[\\/]", text) if p]
+
+
+# safety-bound: the only case folding the ALLOW side uses. Full Unicode folding (casefold, NFKC) maps look-alikes such
+# as U+017F, U+212A or full-width letters onto ASCII, yet NTFS keeps them as other folders; the deny side stays wide.
+ASCII_FOLD = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def ascii_parts(text: str) -> list[str]:
+    """The nonempty path parts of `text` with ASCII-only case folding (either separator)."""
+    return [p.translate(ASCII_FOLD) for p in re.split(r"[\\/]", text) if p]
+
+
+def exempt_span(parts: list[str], cwds: list[list[str]], prefixes: list[list[str]]) -> range:
+    """Lexical gate of the read exception, on `ascii_parts` forms: a profile prefix (`protected_read_allow`) directly
+    below one of the turn's own worktree spellings, with at least one more part below it. Empty when nothing matches.
+    The grant itself is decided on the resolved target (`resolved_exempt`)."""
+    for cwd in cwds:
+        if parts[: len(cwd)] != cwd:
+            continue
+        for prefix in prefixes:
+            end = len(cwd) + len(prefix)
+            if len(parts) > end and parts[len(cwd) : end] == prefix:
+                return range(len(cwd), end)
+    return range(0)
+
+
+def read_bases(ax: dict[str, Any]) -> list[tuple[tuple[str, ...], int]]:
+    """(on-disk parts of `<cwd>/<prefix>`, prefix part count) for each profile prefix whose real folder sits where the
+    profile says (same depth, names equal up to ASCII case): a link or junction that redirects it grants nothing."""
+    cwd = Path(ax["cwd"]).resolve()
+    found: list[tuple[tuple[str, ...], int]] = []
+    for prefix in ax["config"]["runtime"]["protected_read_allow"]:
+        names = prefix.split("/")
+        base = cwd.joinpath(*names).resolve().parts
+        tail = base[len(cwd.parts) :]
+        if base[: len(cwd.parts)] == cwd.parts and [t.translate(ASCII_FOLD) for t in tail] == [
+            n.translate(ASCII_FOLD) for n in names
+        ]:
+            found.append((base, len(names)))
+    return found
+
+
+def resolved_exempt(target: tuple[str, ...], bases: list[tuple[tuple[str, ...], int]]) -> range:
+    """The indices of the prefix parts of the resolved `target` when it lies strictly below a real prefix folder, by
+    EXACT part equality (no NFKC, no case folding: a look-alike name is another folder). Empty otherwise."""
+    for base, count in bases:
+        if len(target) > len(base) and target[: len(base)] == base:
+            return range(len(base) - count, len(base))
+    return range(0)
+
+
+def protected_hit(parts: list[str], skip: range) -> bool:
+    return any(p in backend.PROTECTED for i, p in enumerate(parts) if i not in skip)
+
+
+def path_target(
+    raw: object,
+    ax: dict[str, Any],
+    write: bool,
+    must_exist: bool = False,
+    allow_protected_read: bool = False,
+) -> Path:
+    """`allow_protected_read` (set for `read_file` only) honours the profile's `protected_read_allow` prefixes inside
+    the turn's own worktree; every other protected part, and every write, still denies."""
     text = path_text(raw)
     spellings = (text, unicodedata.normalize("NFKC", text))
+    exempt = allow_protected_read and not write
+    cwds: list[list[str]] = []
+    prefixes: list[list[str]] = []
+    if exempt:
+        cwds = [ascii_parts(str(ax["cwd"])), ascii_parts(str(Path(ax["cwd"]).resolve()))]
+        prefixes = [ascii_parts(p) for p in ax["config"]["runtime"]["protected_read_allow"]]
     # Refuse both UNC spellings, including compatibility characters, before any
     # filesystem call. Network path inspection is itself an unwanted side effect.
     if any(is_unc(value) for value in spellings):
         raise Denial("unc_device", "UNC/device path refused")
     for value in spellings:
         parts = re.split(r"[\\/]", value)
-        if any(
-            unicodedata.normalize("NFKC", part).casefold() in backend.PROTECTED for part in parts
-        ):
+        if protected_hit(norm_parts(value), exempt_span(ascii_parts(value), cwds, prefixes)):
             raise Denial("protected_name", "protected target")
         if any(
             part in {".", ".."} or part.rstrip(" .") != part or "~" in part
@@ -90,9 +160,8 @@ def path_target(raw: object, ax: dict[str, Any], write: bool, must_exist: bool =
     except ValueError as exc:
         raise Denial("link", str(exc)) from exc
     target = Path(text).resolve()
-    if any(
-        unicodedata.normalize("NFKC", part).casefold() in backend.PROTECTED for part in target.parts
-    ):
+    skip = resolved_exempt(target.parts, read_bases(ax)) if exempt else range(0)
+    if protected_hit([backend.normal_part(p) for p in target.parts], skip):
         raise Denial("protected_name", "resolved protected target")
     root, cwd = Path(ax["root"]), Path(ax["cwd"])
     if target.exists() and target.is_file() and target.stat().st_nlink != 1:
@@ -134,9 +203,8 @@ def check_value(field: str, value: object, kind: object, tool: str, ax: dict[str
         if "\0" in value or any(unicodedata.category(c) == "Cs" for c in value):
             raise Denial("text_spoof", f"{field}: NUL or surrogate in text")
     elif kind == "path":
-        path_target(
-            value, ax, tool in WRITE_TOOLS
-        )  # a run_command working directory is a read scope
+        # A run_command working directory is a read scope; only a read_file target may use the read exception.
+        path_target(value, ax, tool in WRITE_TOOLS, allow_protected_read=tool == "read_file")
     elif kind == "positive_int":
         if type(value) is not int or value <= 0:
             raise Denial("malformed_call", "positive integer required")
@@ -185,7 +253,13 @@ def decide(payload: object, ax: dict[str, Any]) -> dict[str, str]:
         if spoofed(command, COMMAND_WHITESPACE):
             raise Denial("text_spoof", "command carries control or format characters")
     else:
-        path_target(args[schema["path_key"]], ax, name != "read_file", name == "edit_file")
+        path_target(
+            args[schema["path_key"]],
+            ax,
+            name != "read_file",
+            name == "edit_file",
+            allow_protected_read=name == "read_file",
+        )
     return {"decision": "allow"}
 
 
