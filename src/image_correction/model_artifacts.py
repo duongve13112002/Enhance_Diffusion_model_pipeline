@@ -22,7 +22,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
-from threading import Event, RLock, Thread
+from threading import Event, Lock, RLock, Thread
 from types import ModuleType
 from typing import Protocol, Self
 from uuid import uuid4
@@ -41,6 +41,14 @@ _SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 _SAFE_SEGMENT_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 _MANIFEST_FILENAME = ".artifact-manifest.json"
 _HUGGING_FACE_ENVIRONMENT_LOCK = RLock()
+# Process-local memo of offline SHA-256 passes that succeeded, keyed by the resolved file, the
+# expected digest and size, and the file's observed size and mtime_ns. A startup that checks
+# one bundle through several call sites hashes each file once; a file whose size or mtime
+# changed, or that is checked against a different expectation, is hashed again. Never shared
+# across processes, and a first check in a process always reads the file.
+_MEMO_SETTLED_NS = 2_000_000_000
+_VERIFIED_FILE_LOCK = Lock()
+_verified_files: set[tuple[str, str, int | None, int, int]] = set()
 _WINDOWS_RESERVED_NAMES = {
     "CON",
     "PRN",
@@ -1640,6 +1648,8 @@ def _verify_file(
     path: Path,
     artifact: ArtifactFile | ArtifactArchive,
     root: Path,
+    *,
+    reuse_verified: bool = False,
 ) -> None:
     try:
         if path.is_symlink() or not path.is_file():
@@ -1651,14 +1661,31 @@ def _verify_file(
             raise ArtifactVerificationError(
                 f"artifact path is unsafe: {artifact.filename}"
             ) from None
-        if artifact.size_bytes is not None and path.stat().st_size != artifact.size_bytes:
+        observed = path.stat()
+        if artifact.size_bytes is not None and observed.st_size != artifact.size_bytes:
             raise ArtifactVerificationError(f"artifact size mismatch: {artifact.filename}")
+        memo_key = (
+            str(resolved),
+            artifact.sha256,
+            artifact.size_bytes,
+            observed.st_size,
+            observed.st_mtime_ns,
+        )
+        if reuse_verified:
+            with _VERIFIED_FILE_LOCK:
+                if memo_key in _verified_files:
+                    return
         digest = hashlib.sha256()
         with path.open("rb") as handle:
             for chunk in iter(lambda: handle.read(1024 * 1024), b""):
                 digest.update(chunk)
         if digest.hexdigest() != artifact.sha256:
             raise ArtifactVerificationError(f"artifact sha256 mismatch: {artifact.filename}")
+        # A file modified inside the timestamp-granularity window could change again without
+        # moving its mtime, so only a settled file is remembered (safety-bound).
+        if reuse_verified and time.time_ns() - observed.st_mtime_ns >= _MEMO_SETTLED_NS:
+            with _VERIFIED_FILE_LOCK:
+                _verified_files.add(memo_key)
     except OSError:
         raise ArtifactVerificationError(f"artifact cannot be read: {artifact.filename}") from None
 
@@ -1762,7 +1789,7 @@ def _verify_directory(
         paths: list[Path] = []
         for artifact in manifest.installed_files:
             path = directory / Path(*PurePosixPath(artifact.filename).parts)
-            _verify_file(path, artifact, directory)
+            _verify_file(path, artifact, directory, reuse_verified=True)
             paths.append(path)
     except (OSError, UnicodeError, ValueError):
         raise ArtifactVerificationError("artifact manifest marker is missing or invalid") from None

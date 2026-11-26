@@ -10,7 +10,6 @@ import ast
 import base64
 import hashlib
 import io
-import itertools
 import json
 import math
 import re
@@ -736,20 +735,96 @@ async def read_generation_json(request: Any, *, max_bytes: int) -> dict[str, Any
     return raw
 
 
-def _walk_implementation_files() -> tuple[Path, ...]:
-    """Full static/dynamic import and subprocess-entry closure, without exemptions."""
-    here = Path(__file__).parent
+_SCOPE_ROOT_MODULES: Final = (
+    "__init__",
+    "image_generation",
+    "image_generation_client",
+    "editor_service",
+    "editor_worker",
+    "qwen21_editor",
+    "managed_service_server",
+    "external_openai_services",
+)
+# Node kinds with no descendant that can name a module: pruned from the closure traversal.
+_PRUNED_NODE_TYPES: Final = frozenset({ast.Constant, ast.Name, ast.Load, ast.Store, ast.Del})
+_SEQUENCE_NODE_TYPES: Final = frozenset({ast.List, ast.Tuple, ast.Set})
+
+
+def _is_constant(node: object) -> bool:
+    # ``ast.Constant`` has a Python-level ``__instancecheck__`` (deprecated Num/Str shims) that
+    # made ``isinstance`` the dominant startup cost; ``ast.parse`` yields the exact class.
+    return type(node) is ast.Constant
+
+
+def _module_targets(tree: ast.AST) -> set[str]:
+    """Names of package modules a parsed file imports, runs with ``-m`` or loads dynamically."""
+    targets: set[str] = set()
+    fields_of: dict[type[ast.AST], tuple[str, ...]] = {}
+    stack: list[ast.AST] = [tree]
+    while stack:
+        node = stack.pop()
+        kind = type(node)
+        if kind in _PRUNED_NODE_TYPES:
+            continue
+        items: Sequence[ast.AST] = ()
+        if kind is ast.ImportFrom:
+            module = node.module or ""
+            if (node.level == 1 and not module) or module == "image_correction":
+                targets.update(alias.name for alias in node.names)
+            elif node.level == 1:
+                targets.add(module.split(".")[0])
+            elif module.startswith("image_correction."):
+                targets.add(module.split(".")[1])
+        elif kind is ast.Import:
+            targets.update(
+                alias.name.split(".")[1]
+                for alias in node.names
+                if alias.name.startswith("image_correction.")
+            )
+        elif kind is ast.Call:
+            items = node.args
+            function = node.func
+            method = (
+                function.attr
+                if isinstance(function, ast.Attribute)
+                else getattr(function, "id", "")
+            )
+            if method in {"import_module", "__import__"} and items and _is_constant(items[0]):
+                value = items[0].value
+                if isinstance(value, str) and value.startswith("image_correction."):
+                    targets.add(value.split(".")[1])
+                elif isinstance(value, str) and value.startswith("."):
+                    targets.add(value.lstrip(".").split(".")[0])
+        elif kind in _SEQUENCE_NODE_TYPES:
+            items = node.elts
+        for index in range(len(items) - 1):
+            flag = items[index]
+            entry = items[index + 1]
+            if (
+                _is_constant(flag)
+                and flag.value == "-m"
+                and _is_constant(entry)
+                and isinstance(entry.value, str)
+            ):
+                if entry.value == "image_correction":
+                    targets.add("__main__")
+                elif entry.value.startswith("image_correction."):
+                    targets.add(entry.value.split(".")[1])
+        fields = fields_of.get(kind)
+        if fields is None:
+            fields = fields_of[kind] = tuple(kind._fields)
+        for field in fields:
+            child = getattr(node, field, None)
+            if isinstance(child, list):
+                stack.extend(item for item in child if isinstance(item, ast.AST))
+            elif isinstance(child, ast.AST):
+                stack.append(child)
+    return targets
+
+
+def _closure_files(here: Path, roots: Sequence[str]) -> tuple[Path, ...]:
     modules = {path.stem for path in here.glob("*.py")}
-    pending = [
-        "__init__",
-        "image_generation",
-        "image_generation_client",
-        "editor_service",
-        "editor_worker",
-        "qwen21_editor",
-        "managed_service_server",
-        "external_openai_services",
-    ]
+    pending = list(roots)
     visited: set[str] = set()
     while pending:
         name = pending.pop()
@@ -759,56 +834,15 @@ def _walk_implementation_files() -> tuple[Path, ...]:
         if not path.is_file():
             raise GenerationError("generation_scope_missing", 503)
         visited.add(name)
-        tree = ast.parse(path.read_text(encoding="utf-8-sig"))
-        for node in ast.walk(tree):
-            targets: set[str] = set()
-            if isinstance(node, ast.ImportFrom):
-                module = node.module or ""
-                if (node.level == 1 and not module) or module == "image_correction":
-                    targets.update(alias.name for alias in node.names)
-                elif node.level == 1:
-                    targets.add(module.split(".")[0])
-                elif module.startswith("image_correction."):
-                    targets.add(module.split(".")[1])
-            elif isinstance(node, ast.Import):
-                targets.update(
-                    alias.name.split(".")[1]
-                    for alias in node.names
-                    if alias.name.startswith("image_correction.")
-                )
-            elif isinstance(node, ast.Call):
-                function = node.func
-                method = (
-                    function.attr
-                    if isinstance(function, ast.Attribute)
-                    else getattr(function, "id", "")
-                )
-                if (
-                    method in {"import_module", "__import__"}
-                    and node.args
-                    and isinstance(node.args[0], ast.Constant)
-                ):
-                    value = node.args[0].value
-                    if isinstance(value, str) and value.startswith("image_correction."):
-                        targets.add(value.split(".")[1])
-                    elif isinstance(value, str) and value.startswith("."):
-                        targets.add(value.lstrip(".").split(".")[0])
-            items = (
-                node.elts
-                if isinstance(node, (ast.List, ast.Tuple, ast.Set))
-                else node.args
-                if isinstance(node, ast.Call)
-                else []
-            )
-            values = [item.value if isinstance(item, ast.Constant) else None for item in items]
-            for flag, entry in itertools.pairwise(values):
-                if flag == "-m" and isinstance(entry, str):
-                    if entry == "image_correction":
-                        targets.add("__main__")
-                    elif entry.startswith("image_correction."):
-                        targets.add(entry.split(".")[1])
-            pending.extend(targets & modules - visited)
+        pending.extend(
+            _module_targets(ast.parse(path.read_text(encoding="utf-8-sig"))) & modules - visited
+        )
     return tuple(here / (name + ".py") for name in sorted(visited))
+
+
+def _walk_implementation_files() -> tuple[Path, ...]:
+    """Full static/dynamic import and subprocess-entry closure, without exemptions."""
+    return _closure_files(Path(__file__).parent, _SCOPE_ROOT_MODULES)
 
 
 def _hash_implementation_files(files: Sequence[Path]) -> dict[str, str]:
