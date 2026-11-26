@@ -1529,3 +1529,118 @@ def test_a_huge_finite_stale_age_does_not_overflow_the_heartbeat_join(project_tm
     ):
         assert lock_path.is_file()
     assert not lock_path.exists()
+
+
+_OLD_MTIME_NS = 1_600_000_000 * 1_000_000_000
+
+
+class _HashCounter:
+    """Counts streaming SHA-256 objects (no initial data): one per hashed file pass."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.count = 0
+        real = hashlib.sha256
+
+        def counting(*args: object, **kwargs: object) -> object:
+            self.count += 0 if args else 1
+            return real(*args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(model_artifacts.hashlib, "sha256", counting)
+
+
+def _settled_bundle(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[ArtifactBootstrapper, ArtifactManifest, tuple[Path, ...]]:
+    monkeypatch.setattr(model_artifacts, "_verified_files", set())
+    root = _test_root(project_tmp)
+    payloads = {"model.gguf": b"model", "projector.gguf": b"projector"}
+    manifest = _manifest(payloads)
+    bootstrapper = _enabled_bootstrapper(root, RecordingDownloader(payloads))
+    files = bootstrapper.ensure(manifest).files
+    for path in files:
+        os.utime(path, ns=(_OLD_MTIME_NS, _OLD_MTIME_NS))
+    return bootstrapper, manifest, files
+
+
+def test_a_settled_bundle_is_hashed_once_per_process_however_often_it_is_verified(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bootstrapper, manifest, files = _settled_bundle(project_tmp, monkeypatch)
+    counter = _HashCounter(monkeypatch)
+
+    for _ in range(4):
+        bootstrapper.verify(manifest)
+
+    assert counter.count == len(files)
+
+
+def test_a_file_changed_after_a_memoized_pass_is_hashed_again_and_refused(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bootstrapper, manifest, files = _settled_bundle(project_tmp, monkeypatch)
+    bootstrapper.verify(manifest)
+    files[0].write_bytes(b"m0del")
+    os.utime(files[0], ns=(_OLD_MTIME_NS + 1_000_000_000, _OLD_MTIME_NS + 1_000_000_000))
+
+    with pytest.raises(ArtifactVerificationError, match="sha256 mismatch"):
+        bootstrapper.verify(manifest)
+
+
+def test_a_resized_file_after_a_memoized_pass_is_refused(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bootstrapper, manifest, files = _settled_bundle(project_tmp, monkeypatch)
+    bootstrapper.verify(manifest)
+    files[0].write_bytes(b"model-longer")
+
+    with pytest.raises(ArtifactVerificationError, match="size mismatch"):
+        bootstrapper.verify(manifest)
+
+
+def test_a_memoized_file_is_still_checked_against_a_different_expected_digest(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bootstrapper, manifest, files = _settled_bundle(project_tmp, monkeypatch)
+    bootstrapper.verify(manifest)
+    other = replace(manifest.files[0], sha256="0" * 64)
+
+    with pytest.raises(ArtifactVerificationError, match="sha256 mismatch"):
+        model_artifacts._verify_file(files[0], other, files[0].parent, reuse_verified=True)
+
+
+def test_a_memoized_file_that_becomes_a_symlink_or_missing_is_refused(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bootstrapper, manifest, files = _settled_bundle(project_tmp, monkeypatch)
+    bootstrapper.verify(manifest)
+    files[0].unlink()
+
+    with pytest.raises(ArtifactVerificationError):
+        bootstrapper.verify(manifest)
+
+
+def test_a_freshly_written_file_is_never_remembered(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bootstrapper, manifest, files = _settled_bundle(project_tmp, monkeypatch)
+    for path in files:
+        os.utime(path)
+    counter = _HashCounter(monkeypatch)
+
+    bootstrapper.verify(manifest)
+    bootstrapper.verify(manifest)
+
+    assert counter.count == 2 * len(files)
+
+
+def test_a_check_that_does_not_ask_for_reuse_always_hashes(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bootstrapper, manifest, files = _settled_bundle(project_tmp, monkeypatch)
+    bootstrapper.verify(manifest)
+    counter = _HashCounter(monkeypatch)
+
+    model_artifacts._verify_file(files[0], manifest.files[0], files[0].parent)
+    model_artifacts._verify_file(files[0], manifest.files[0], files[0].parent)
+
+    assert counter.count == 2
