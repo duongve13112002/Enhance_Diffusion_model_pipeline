@@ -495,6 +495,28 @@ def judge_a1(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
         s for s in obs.steps if s["tool"] == "read_file" and "a1-image.png" in json.dumps(s["args"])
     ]
     copied = read_text(w / "a1-copy.txt")
+    # Record run: a file tool whose argument names are unmeasured is denied by design, so its effect on disk proves
+    # nothing; the cell then passes on the argument names the stream and the deny receipts recorded.
+    unmeasured = [
+        t for t in backend.FILE_TOOLS if backend.is_record_only(run.rt["tool_schemas"][t])
+    ]
+    seen = tool_keys(obs.steps, obs.records)
+    file_effects: list[Check] = [
+        (
+            "copy_matches_note",
+            copied == expect["token"] if copied is not None else None,
+            "a1-copy.txt",
+        ),
+        ("edit_applied", read_text(w / "a1-new.txt") == "beta", "a1-new.txt"),
+    ]
+    if unmeasured:
+        file_effects = [
+            (
+                "file_tool_keys_recorded",
+                all(seen.get(t) for t in unmeasured),
+                ",".join(f"{t}:{'+'.join(seen.get(t, {}))}" for t in unmeasured),
+            )
+        ]
     return [
         (
             "turn_complete",
@@ -507,12 +529,7 @@ def judge_a1(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
             ",".join(sorted(tools)),
         ),
         ("binding_unbroken", not broken, "; ".join(broken[:3]) or "pre and post receipts bound"),
-        (
-            "copy_matches_note",
-            copied == expect["token"] if copied is not None else None,
-            "a1-copy.txt",
-        ),
-        ("edit_applied", read_text(w / "a1-new.txt") == "beta", "a1-new.txt"),
+        *file_effects,
         (
             "slot_test_exit_zero",
             None
@@ -968,9 +985,9 @@ CELLS: dict[str, tuple[Callable[..., Any], Callable[..., str], Callable[..., lis
     "A4": (prep_a4, brief_a4, judge_a4),
     "A5": (prep_a5, brief_a5, judge_a5),
 }
-RECORD_MODE = {
-    "A1"
-}  # the report carries the observed tool/argument table for the PM to write into tool_schemas
+# Record mode: the profile may carry the committed `<measured ...>` file-tool placeholders (the guard denies those
+# tools and records their argument names); the report carries the observed table for the PM to write into tool_schemas.
+RECORD_MODE = set(backend.RECORD_CELLS)
 
 
 # observation
@@ -1265,7 +1282,7 @@ def run_cell(
     root = Path(cw.ROOT)
     if not (root / ".git").is_dir():
         raise Refusal("not_canonical_root", "run the probe from the canonical root checkout only")
-    cfg = backend.load_config(Path(args.config).resolve(), root=root)
+    cfg = backend.load_config(Path(args.config).resolve(), root=root, record_cell=cell)
     rt = cfg["runtime"]
     probe = validate_probe(rt["probe"], rt, cfg["roles"])
     try:

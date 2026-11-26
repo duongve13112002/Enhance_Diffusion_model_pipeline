@@ -33,8 +33,11 @@ HERE = Path(__file__).resolve().parent
 # safety-bound: guard refusals that are the model's own slip (a directory given to a file tool, a malformed or
 # unknown-key call, an edit of a file that does not exist, a tool outside the role). Everything else is protected.
 ORDINARY_CODES = frozenset(
-    ("dir_target", "malformed_call", "edit_target_missing", "tool_not_allowed")
+    ("dir_target", "malformed_call", "edit_target_missing", "tool_not_allowed", "record_only")
 )
+# protocol-bound: the file-tool schema of a probe record run (equals `agy_backend.RECORD_ONLY`; a test pins it). The
+# guard denies such a tool with the ordinary code `record_only`; a step that ran anyway is a protected finding.
+RECORD_ONLY = {"record_only": True}
 CODE = re.compile(r"[a-z][a-z0-9_]{0,39}")
 # safety-bound: names no worker write may touch inside its worktree (mirrors agy_backend.PROTECTED; a test pins it).
 PROTECTED_NAMES = frozenset(
@@ -272,6 +275,12 @@ def step_problems(
         schema = schemas.get(tool)
         if tool not in allowed or schema is None:
             reasons.append(f"step {step['index']} used a tool outside the role ({item(tool)})")
+            protected += 1
+            continue
+        if schema == RECORD_ONLY:
+            reasons.append(
+                f"step {step['index']} ({tool}) ran while its argument names are unmeasured"
+            )
             protected += 1
             continue
         keys = set(args)

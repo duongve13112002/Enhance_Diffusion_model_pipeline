@@ -165,6 +165,12 @@ def decide(payload: object, ax: dict[str, Any]) -> dict[str, str]:
     if tool_class not in ax["config"]["runtime"]["command_policy"]["allowed_tool_classes"]:
         raise Denial("tool_not_allowed", "tool class is disabled by profile")
     schema = ax["config"]["runtime"]["tool_schemas"][name]
+    if backend.is_record_only(schema):
+        # Probe record run: the argument names are not measured yet, so the tool is denied (never enforced by a
+        # guessed key); the receipt written by `run_pre` keeps the arguments for the observed-key table.
+        raise Denial(
+            "record_only", "file tool argument names are being recorded; the call is denied"
+        )
     required, optional = set(schema["required"]), set(schema["optional"])
     if set(args) - required - optional:
         raise Denial("unmeasured_key", "unqualified tool argument key")
@@ -269,6 +275,10 @@ def run_post(args: argparse.Namespace) -> None:
         if problem is None and fields["tool"] in WRITE_TOOLS and fields["args"] is not None:
             schema = ax["config"]["runtime"]["tool_schemas"][fields["tool"]]
             try:
+                if backend.is_record_only(schema):
+                    raise Denial(
+                        "record_only", "a file tool ran while its argument names are unmeasured"
+                    )
                 path_target(fields["args"][schema["path_key"]], ax, True)
             except BaseException as exc:
                 check = "after the call: " + tc.classify(exc)[1]
