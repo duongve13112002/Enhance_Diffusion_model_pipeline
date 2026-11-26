@@ -138,6 +138,7 @@ class CloudHarness:
             job_id="auto-job",
             ledger_sha256=self.ledger.sha256,
             destination="cloud",
+            request_k=2,  # the stage states k = 2 (decision 740)
         )
         self.service = Service(self.built)
         self.rig = rig

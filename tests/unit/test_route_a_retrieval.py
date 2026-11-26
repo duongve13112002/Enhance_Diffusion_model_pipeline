@@ -25,11 +25,12 @@ from image_correction.config import KNOWLEDGE_AUTO_BUNDLE_MAX_QUERY_CHARACTERS
 from image_correction.generation_references import GenerationReferenceError
 from image_correction.generation_retrieval import (
     ROUTE_A_BINDING_REFUSALS,
+    RetrievalFailureDetail,
     build_retrieval_request,
 )
 from image_correction.knowledge_auto_bundles import (
     AUTO_BUNDLE_REQUEST_VERSION,
-    AUTO_BUNDLE_REQUEST_VERSION_V3,
+    AUTO_BUNDLE_REQUEST_VERSION_CONCEPT,
     AutoBundleRequest,
     auto_bundle_request_sha256,
     normalize_auto_bundle_request,
@@ -37,6 +38,7 @@ from image_correction.knowledge_auto_bundles import (
 from image_correction.route_a_evidence import RouteAPick
 from tests.unit.auto_reference_doubles import build_bundle
 from tests.unit.test_generation_retrieval import (
+    LIMITS,
     PREFIX,
     Service,
     _client,
@@ -66,7 +68,7 @@ class V3Service(Service):
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.method == "POST" and request.url.path == PREFIX:
             parsed = AutoBundleRequest.model_validate(json.loads(request.content))
-            if parsed.request_version == AUTO_BUNDLE_REQUEST_VERSION_V3:
+            if parsed.request_version == AUTO_BUNDLE_REQUEST_VERSION_CONCEPT:
                 keywords = normalize_auto_bundle_request(
                     parsed,
                     max_keywords=256,
@@ -105,7 +107,10 @@ class Recorder:
 
     def retrieve(self, request: Any, **kwargs: Any) -> Any:
         self.requests.append(request)
-        if self.refuse is not None and request.request_version == AUTO_BUNDLE_REQUEST_VERSION_V3:
+        if (
+            self.refuse is not None
+            and request.request_version == AUTO_BUNDLE_REQUEST_VERSION_CONCEPT
+        ):
             if isinstance(self.refuse, Exception):
                 raise self.refuse
             raise AutoReferenceClientError(self.refuse)
@@ -119,9 +124,11 @@ def test_picks_make_a_v3_request_with_each_pick_on_its_own_keyword_only() -> Non
     keyword_set = _two_keywords()
     cat = _pick(keyword_set, 0, "concept-cat")
 
-    request = build_retrieval_request(keyword_set, job_id="job-1", picks={cat.requirement_id: cat})
+    request = build_retrieval_request(
+        keyword_set, job_id="job-1", picks={cat.requirement_id: cat}, **LIMITS
+    )
 
-    assert request.request_version == AUTO_BUNDLE_REQUEST_VERSION_V3
+    assert request.request_version == AUTO_BUNDLE_REQUEST_VERSION_CONCEPT
     first, second = request.keywords
     assert (first.concept_id, first.pool_sha256) == ("concept-cat", POOL)
     assert (second.concept_id, second.pool_sha256) == (None, None)
@@ -135,7 +142,10 @@ def test_two_picks_keep_their_own_pool_digest() -> None:
     )
 
     request = build_retrieval_request(
-        keyword_set, job_id="job-1", picks={cat.requirement_id: cat, hat.requirement_id: hat}
+        keyword_set,
+        job_id="job-1",
+        picks={cat.requirement_id: cat, hat.requirement_id: hat},
+        **LIMITS,
     )
 
     assert [(k.concept_id, k.pool_sha256) for k in request.keywords] == [
@@ -150,10 +160,10 @@ def test_without_picks_the_request_is_the_unchanged_v1_request(
 ) -> None:
     keyword_set = _two_keywords()
 
-    request = build_retrieval_request(keyword_set, job_id="job-1", picks=picks)
+    request = build_retrieval_request(keyword_set, job_id="job-1", picks=picks, **LIMITS)
 
     assert request.request_version == AUTO_BUNDLE_REQUEST_VERSION
-    assert request == build_retrieval_request(keyword_set, job_id="job-1")
+    assert request == build_retrieval_request(keyword_set, job_id="job-1", **LIMITS)
     assert all(item.concept_id is None and item.pool_sha256 is None for item in request.keywords)
     assert "concept_id" not in request.model_dump(mode="json")["keywords"][0]
 
@@ -163,7 +173,7 @@ def test_a_pick_for_a_keyword_that_is_not_requested_is_refused() -> None:
     ghost = RouteAPick("req_ghost", "concept-x", POOL, ("asset-x",))
 
     with pytest.raises(GenerationReferenceError):
-        build_retrieval_request(keyword_set, job_id="job-1", picks={"req_ghost": ghost})
+        build_retrieval_request(keyword_set, job_id="job-1", picks={"req_ghost": ghost}, **LIMITS)
 
 
 # --- the freeze ---------------------------------------------------------------------------------
@@ -177,7 +187,7 @@ def test_a_pick_rides_the_one_freeze_and_the_outcome_names_it() -> None:
 
     outcome = _retrieve(keyword_set, lambda: wrapper, picks=(cat,))
 
-    assert [r.request_version for r in wrapper.requests] == [AUTO_BUNDLE_REQUEST_VERSION_V3]
+    assert [r.request_version for r in wrapper.requests] == [AUTO_BUNDLE_REQUEST_VERSION_CONCEPT]
     sent = json.loads(service.requests[0].content)["keywords"]
     assert (sent[0]["concept_id"], sent[0]["pool_sha256"]) == ("concept-cat", POOL)
     assert "concept_id" not in sent[1]
@@ -195,7 +205,7 @@ def test_a_binding_refusal_freezes_the_job_again_without_any_pick(code: str) -> 
     outcome = _retrieve(keyword_set, lambda: wrapper, picks=picks)
 
     versions = [r.request_version for r in wrapper.requests]
-    assert versions == [AUTO_BUNDLE_REQUEST_VERSION_V3, AUTO_BUNDLE_REQUEST_VERSION]
+    assert versions == [AUTO_BUNDLE_REQUEST_VERSION_CONCEPT, AUTO_BUNDLE_REQUEST_VERSION]
     assert all(k.concept_id is None for k in wrapper.requests[1].keywords)
     assert outcome.route_a_refusal == code and outcome.route_a_picks == ()
     assert outcome.bundle.status == "references" and outcome.bundle.retrieval_failure is None
@@ -234,7 +244,7 @@ def test_a_refusal_of_the_second_freeze_is_the_ordinary_failure() -> None:
             self.requests.append(request)
             raise AutoReferenceClientError(
                 "concept_binding_stale"
-                if request.request_version == AUTO_BUNDLE_REQUEST_VERSION_V3
+                if request.request_version == AUTO_BUNDLE_REQUEST_VERSION_CONCEPT
                 else "knowledge_http_503"
             )
 
@@ -244,6 +254,35 @@ def test_a_refusal_of_the_second_freeze_is_the_ordinary_failure() -> None:
     assert len(wrapper.requests) == 2
     assert outcome.bundle.status == "text_only"
     assert outcome.bundle.retrieval_failure == "knowledge_http_503"
+    assert outcome.route_a_picks == ()
+
+
+def test_the_size_refusal_of_the_second_freeze_records_its_numbers() -> None:
+    """Review gap 19: the retry branch records the detail like the first branch does."""
+    keyword_set = _two_keywords()
+
+    class SizeOnRetry(Recorder):
+        def retrieve(self, request: Any, **kwargs: Any) -> Any:
+            self.requests.append(request)
+            if request.request_version == AUTO_BUNDLE_REQUEST_VERSION_CONCEPT:
+                raise AutoReferenceClientError("concept_binding_stale")
+            raise AutoReferenceClientError(
+                "bundle_exceeds_client_bound", measured_bytes=900, bound_bytes=500
+            )
+
+    wrapper = SizeOnRetry(None)
+    outcome = _retrieve(keyword_set, lambda: wrapper, picks=(_pick(keyword_set, 0, "concept-cat"),))
+
+    assert [r.request_version for r in wrapper.requests] == [
+        AUTO_BUNDLE_REQUEST_VERSION_CONCEPT,
+        AUTO_BUNDLE_REQUEST_VERSION,
+    ]
+    assert all(k.concept_id is None for k in wrapper.requests[1].keywords)
+    assert outcome.bundle.status == "text_only"
+    assert outcome.bundle.retrieval_failure == "bundle_exceeds_client_bound"
+    assert outcome.bundle.retrieval_failure_detail == RetrievalFailureDetail(
+        bound_bytes=500, measured_bytes=900
+    )
     assert outcome.route_a_picks == ()
 
 

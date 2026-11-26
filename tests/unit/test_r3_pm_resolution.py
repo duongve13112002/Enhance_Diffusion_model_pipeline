@@ -386,6 +386,26 @@ def test_a_skipped_retrieval_is_not_resolvable(tmp_path: Path) -> None:
     assert resolution_codes(report) == ["resolution_not_eligible"]
 
 
+def test_a_size_refusal_fails_the_gate_without_a_resolution_and_unlisted_is_not_waivable(
+    tmp_path: Path,
+) -> None:
+    """Review F4: a size refusal is waivable only through the decision-728 evidence path."""
+    size = "bundle_exceeds_client_bound"
+    retrieval = {"status": "text_only", "failure": size, "references": 0}
+    config = cfg()
+    assert size not in config.pm_resolution.eligible_failures
+    job = failed_job(tmp_path, retrieval=retrieval)
+    judge(job, config)
+    report = run(tmp_path, config, fix=FakeFix())
+    assert codes(report) == [("references_zero", f"{SMOKE_ROOT}/run-0/gen-1")]
+    assert report["resolutions_applied"] == []
+    # Even a resolution document does not lift it while the operator config does not list it.
+    forced(tmp_path, job, config)
+    refused = run(tmp_path, config, fix=FakeFix())
+    assert resolution_codes(refused) == ["resolution_not_eligible"]
+    assert refused["resolutions_applied"] == []
+
+
 def test_a_no_concept_job_is_not_resolvable_even_with_a_failure_code(tmp_path: Path) -> None:
     # The merged retrieval answered with zero concepts: that has its own allowlist, never this one.
     config = gate_config(zero_reference_allowed_reasons=[])
@@ -393,7 +413,11 @@ def test_a_no_concept_job_is_not_resolvable_even_with_a_failure_code(tmp_path: P
         tmp_path, config, record={"merged_vlm": {"retrieval": {"status": "ok", "sent": 0}}}
     )
     assert resolution_codes(report) == ["resolution_not_eligible"]
-    assert report["failures"][0]["detail"]["zero_reason"] == "no_concept_matched"
+    # Decision 740: a recorded failure beside no-concept evidence is a contradicted failure,
+    # never the allowed no-concept zero and never resolvable.
+    assert report["failures"][0]["detail"]["zero_reason"].startswith(
+        "retrieval_failed_contradicted:"
+    )
 
 
 def test_dropped_references_are_not_resolvable(tmp_path: Path) -> None:

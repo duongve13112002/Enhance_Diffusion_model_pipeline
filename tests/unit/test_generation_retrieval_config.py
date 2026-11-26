@@ -929,3 +929,72 @@ def test_every_tracked_generation_profile_turns_the_untrusted_retrieval_on(profi
     assert block.mode == "on" and block.negation_judge.unknown_policy == "exclude"
     dump = settings.model_dump(mode="json")["generation_pipeline"]["retrieval"]
     assert dump["untrusted_ledger"]["mode"] == "on"
+
+
+# Decision 740 (pre-mortem item 18): the generation client's blob bound and media types link to
+# the service of the same profile, as the correction check does; a remote client keeps its own.
+def _blob_pair(payload: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    return (
+        payload["knowledge"]["auto_bundle"]["blobs"],
+        payload["generation_pipeline"]["retrieval"]["knowledge"],
+    )
+
+
+def test_a_combined_profile_refuses_a_client_blob_bound_above_the_service() -> None:
+    payload = _combined_payload(generation_key=".secrets/generation-retrieval.key")
+    server, client = _blob_pair(payload)
+    client["max_blob_bytes"] = server["max_blob_bytes"] + 1
+    client["max_total_blob_bytes"] = max(client["max_total_blob_bytes"], client["max_blob_bytes"])
+    with pytest.raises(ValidationError, match="generation blob bound exceeds"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_a_combined_profile_accepts_a_smaller_client_blob_bound_and_the_exact_bound() -> None:
+    for delta in (0, -1):
+        payload = _combined_payload(generation_key=".secrets/generation-retrieval.key")
+        server, client = _blob_pair(payload)
+        client["max_blob_bytes"] = server["max_blob_bytes"] + delta
+        client["max_total_blob_bytes"] = max(
+            client["max_total_blob_bytes"], client["max_blob_bytes"]
+        )
+        settings = RuntimeSettings.model_validate(payload)
+        assert settings.generation_pipeline is not None
+        knowledge = settings.generation_pipeline.retrieval.knowledge
+        assert (
+            knowledge is not None and knowledge.max_blob_bytes == server["max_blob_bytes"] + delta
+        )
+
+
+def test_a_combined_profile_refuses_client_media_types_the_service_does_not_serve() -> None:
+    payload = _combined_payload(generation_key=".secrets/generation-retrieval.key")
+    server, client = _blob_pair(payload)
+    served = list(server["allowed_media_types"])
+    assert len(served) >= 2, "the dev profile must serve at least two media types"
+    # The client keeps its full set while the service narrows to one: the link refuses.
+    client["allowed_media_types"] = served
+    server["allowed_media_types"] = served[:1]
+    with pytest.raises((ValidationError, ValueError)) as refused:
+        RuntimeSettings.model_validate(payload)
+    assert "media types" in str(refused.value)
+
+
+def test_a_combined_profile_accepts_a_narrower_client_media_set() -> None:
+    payload = _combined_payload(generation_key=".secrets/generation-retrieval.key")
+    server, client = _blob_pair(payload)
+    served = list(server["allowed_media_types"])
+    assert len(served) >= 2
+    client["allowed_media_types"] = served[:1]
+    assert RuntimeSettings.model_validate(payload).generation_pipeline is not None
+
+
+def test_a_client_of_another_service_does_not_inherit_the_local_blob_limits() -> None:
+    payload = _combined_payload(generation_key=".secrets/generation-retrieval.key")
+    server, client = _blob_pair(payload)
+    client["max_blob_bytes"] = server["max_blob_bytes"] + 1
+    client["max_total_blob_bytes"] = max(client["max_total_blob_bytes"], client["max_blob_bytes"])
+    own_port = payload["knowledge"]["api"]["port"]
+    # A different port is not this profile's own listener: the link does not apply.
+    client["base_url"] = client["base_url"].replace(f":{own_port}", f":{own_port + 1}")
+    client["api_key_file"] = ".secrets/generation-other-service.key"
+    settings = RuntimeSettings.model_validate(payload)
+    assert settings.generation_pipeline is not None

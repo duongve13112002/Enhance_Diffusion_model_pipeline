@@ -35,17 +35,23 @@ import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Final, Literal, get_args
+from typing import Annotated, Any, Final, Literal, get_args
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SerializationInfo,
+    SerializerFunctionWrapHandler,
     StrictBool,
     StrictFloat,
     StrictInt,
     StringConstraints,
+    TypeAdapter,
+    ValidationError,
+    ValidationInfo,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -91,6 +97,7 @@ from image_correction.references import (
     RightsDecision,
     RightsPolicy,
     StoreReaderPolicy,
+    StoreTransferBatch,
     StoreTransferProof,
     evaluate_reference_binding,
 )
@@ -106,18 +113,31 @@ from image_correction.wait_limits import bounded_offset
 # Protocol-bound identifiers. A change to any of them is a contract change, and the
 # text-form, normalization, facet and multiplicity ids are part of the threshold digest
 # so that a semantic change invalidates every calibrated threshold.
-AUTO_BUNDLE_REQUEST_VERSION: Literal["auto-bundle-request-v1"] = "auto-bundle-request-v1"
-# v3 (R3-ROUTE-A W1): a keyword may also carry a ``concept_id`` and the ``pool_sha256`` of the
-# ``concept-pool-v1`` result that offered it. The service then resolves that keyword over the
-# assets it recorded for that concept and skips only the keyword's cosine floor; every other
-# gate still runs. v1 stays accepted with its digest bytes. The retired v2 name key is gone:
-# no model-authored field carries it, so no version names it.
-AUTO_BUNDLE_REQUEST_VERSION_V3: Literal["auto-bundle-request-v3"] = "auto-bundle-request-v3"
-AutoBundleRequestVersion = Literal["auto-bundle-request-v1", "auto-bundle-request-v3"]
+# v4 (decision 740): the plain request. It states the client's byte budget for the response
+# (``max_bundle_bytes``) and per-keyword reference count (``per_keyword_max_references``), both
+# required and bound into ``request_sha256``, so the service measures against the bound the
+# consumer actually enforces. The retired v1 and v3 names are refused: they carry neither field.
+AUTO_BUNDLE_REQUEST_VERSION: Literal["auto-bundle-request-v4"] = "auto-bundle-request-v4"
+# v5 (R3-ROUTE-A W1 form, decision 740 fields): a keyword may also carry a ``concept_id`` and the
+# ``pool_sha256`` of the ``concept-pool-v1`` result that offered it. The service then resolves
+# that keyword over the assets it recorded for that concept and skips only the keyword's cosine
+# floor; every other gate still runs. The retired v2 name key is gone: no model-authored field
+# carries it, so no version names it.
+AUTO_BUNDLE_REQUEST_VERSION_CONCEPT: Literal["auto-bundle-request-v5"] = "auto-bundle-request-v5"
+AutoBundleRequestVersion = Literal["auto-bundle-request-v4", "auto-bundle-request-v5"]
+# Protocol-bound code of the typed refusal when the frozen bundle's canonical response bytes
+# exceed the request's ``max_bundle_bytes``; its error body carries two integers, no payload.
+BUNDLE_EXCEEDS_CLIENT_BOUND = "bundle_exceeds_client_bound"
+# Protocol-bound code of the typed refusal when the request asks for more references per keyword
+# than the service profile allows (never clamped silently, decision 315).
+PER_KEYWORD_LIMIT_EXCEEDED = "per_keyword_limit_exceeded"
 # v3 (GEN-PIPELINE PM-1): every entry's rights block carries the licence id, the rights
 # holder and the attribution duties. A v2 peer cannot parse a v3 bundle and the reverse
 # (``extra="forbid"``), so the version names the schema and a mismatch is refused precisely.
-AUTO_BUNDLE_CONTRACT_VERSION: Literal["auto_reference_bundle_v3"] = "auto_reference_bundle_v3"
+# v4 (decision 740): the index-wide ``batches`` of the store transfer proof are serialized once
+# per bundle in ``store_transfer_batches`` and every entry names its set by digest. A v3 bundle
+# (three inline proof copies per entry) is refused by version, never parsed.
+AUTO_BUNDLE_CONTRACT_VERSION: Literal["auto_reference_bundle_v4"] = "auto_reference_bundle_v4"
 # v4 (R3-KB-IMPORT): binds the lexical form, its column weights and the rights-class use map.
 AUTO_THRESHOLD_SET_VERSION: Literal["auto-threshold-set-v4"] = "auto-threshold-set-v4"
 # v3 (R3-FIX-282-B P3-c): casefolding keeps the Greek final sigma, so the embedded query
@@ -184,11 +204,20 @@ BlobSizeVerdict = Literal["blob_exceeds_byte_bound", "blob_exceeds_pixel_bound"]
 class AutoBundleError(RuntimeError):
     """A safe, structured automatic-bundle failure with an HTTP status and code."""
 
-    def __init__(self, status_code: int, code: str, message: str) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        *,
+        details: Mapping[str, int] | None = None,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
+        # Integer diagnostics only (for example measured and bound byte counts); never text.
+        self.details = None if details is None else dict(details)
 
 
 class _AutoModel(BaseModel):
@@ -230,20 +259,27 @@ class AutoBundleKeyword(_AutoModel):
 
 
 class AutoBundleRequest(_AutoModel):
-    """Retrieve-and-freeze request; it has no threshold, limit or score fields."""
+    """Retrieve-and-freeze request; it has no threshold or score field.
+
+    It states two consumer limits, both required strict positive integers (no default, no
+    coercion): the byte budget the client enforces on the response body and the number of
+    references per keyword it will use. Both are covered by ``request_sha256``.
+    """
 
     request_version: AutoBundleRequestVersion
     job_id: RegistryId
     ledger_sha256: Sha256Digest
     destination: AutoDestination
+    max_bundle_bytes: StrictInt = Field(ge=1)
+    per_keyword_max_references: StrictInt = Field(ge=1)
     keywords: tuple[AutoBundleKeyword, ...] = Field(min_length=1, max_length=_MAX_REQUEST_KEYWORDS)
 
     @model_validator(mode="after")
     def validate_version(self) -> AutoBundleRequest:
-        if self.request_version != AUTO_BUNDLE_REQUEST_VERSION_V3 and any(
+        if self.request_version != AUTO_BUNDLE_REQUEST_VERSION_CONCEPT and any(
             keyword.concept_id is not None for keyword in self.keywords
         ):
-            raise ValueError("a concept id needs auto-bundle-request-v3")
+            raise ValueError("a concept id needs auto-bundle-request-v5")
         return self
 
 
@@ -511,7 +547,7 @@ class AutoProjectionEntry(_AutoModel):
 class AutoReferenceBundleBody(_AutoModel):
     """Every bound field of a bundle; the digest covers exactly this content."""
 
-    contract_version: Literal["auto_reference_bundle_v3"]
+    contract_version: Literal["auto_reference_bundle_v4"]
     owner_principal: RegistryId
     job_id: RegistryId
     ledger_sha256: Sha256Digest
@@ -537,12 +573,52 @@ class AutoReferenceBundleBody(_AutoModel):
     def validate_times(cls, value: datetime) -> datetime:
         return _utc(value, "bundle time")
 
+    @model_validator(mode="before")
+    @classmethod
+    def hydrate_store_proofs(cls, value: object, info: ValidationInfo) -> object:
+        """Wire form in, in-memory form out; the in-memory entries carry their full proof."""
+
+        if not isinstance(value, Mapping):
+            return value
+        if _WIRE_TABLE_KEY not in value:
+            if info.mode == "json":
+                # Stored and served bytes are always the wire form: a v4 body without its table
+                # is never read as inline proofs.
+                raise ValueError("a v4 bundle needs its store transfer batch table")
+            return value
+        try:
+            return _hydrate_wire(value)
+        except (KeyError, TypeError, AttributeError):
+            raise ValueError("malformed v4 bundle store transfer table") from None
+
+    @model_serializer(mode="wrap")
+    def serialize_wire(
+        self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
+    ) -> dict[str, Any]:
+        """The only serialized form: every distinct ``batches`` set once, entries by digest.
+
+        Every ``model_dump`` (bundle identity, HTTP body, stored file) goes through here, so a
+        hydrated in-memory bundle can never reach the digest or the wire with inline proofs.
+        The inline proofs are never dumped per entry (that would copy the index-sized set once
+        per consumer): the stripped bundle is dumped and each distinct set is dumped once.
+        """
+
+        return _dedupe_wire(handler(_without_proofs(self)), self, info.mode)
+
 
 class AutoReferenceBundle(AutoReferenceBundleBody):
     """A frozen, self-hashed automatic bundle; every invariant is rechecked on load."""
 
     bundle_id: str = Field(pattern=AUTO_BUNDLE_ID_PATTERN)
     bundle_sha256: Sha256Digest
+
+    @classmethod
+    def from_wire(cls, payload: object) -> AutoReferenceBundle:
+        """Validate parsed wire JSON; the v4 batch table is required, never defaulted."""
+
+        if not isinstance(payload, Mapping) or _WIRE_TABLE_KEY not in payload:
+            raise ValueError("a v4 bundle needs its store transfer batch table")
+        return cls.model_validate(payload)
 
     @model_validator(mode="after")
     def validate_bundle(self) -> AutoReferenceBundle:
@@ -692,9 +768,9 @@ def auto_bundle_request_sha256(
 ) -> str:
     """The request digest the service stores and the client recomputes (ATK-ID-01).
 
-    A v1 request hashes exactly the fields it always did; v3 adds the concept id and the pool
-    digest (so a changed concept is a changed request, an idempotency conflict and a different
-    bundle).
+    Both versions hash the client byte budget and per-keyword reference count (so a changed
+    limit is a changed request, an idempotency conflict and a different bundle); the concept
+    version also hashes each keyword's concept id and pool digest.
     """
 
     items: list[dict[str, object]] = []
@@ -704,7 +780,7 @@ def auto_bundle_request_sha256(
             "query_text": keyword.query_text,
             "facets": [list(facet) for facet in keyword.facets],
         }
-        if request.request_version == AUTO_BUNDLE_REQUEST_VERSION_V3:
+        if request.request_version == AUTO_BUNDLE_REQUEST_VERSION_CONCEPT:
             item["concept_id"] = keyword.concept_id
             item["pool_sha256"] = keyword.pool_sha256
         items.append(item)
@@ -716,10 +792,23 @@ def auto_bundle_request_sha256(
                 "job_id": request.job_id,
                 "ledger_sha256": request.ledger_sha256,
                 "destination": request.destination,
+                "max_bundle_bytes": request.max_bundle_bytes,
+                "per_keyword_max_references": request.per_keyword_max_references,
                 "keywords": items,
             }
         )
     ).hexdigest()
+
+
+def canonical_bundle_response_bytes(bundle: AutoReferenceBundle) -> bytes:
+    """The single canonical byte form of a bundle response body (what the HTTP route serves).
+
+    The canonical encoding (the one ``bundle_sha256`` is computed with) sorts keys and set
+    members, so the measured size, the served bytes and a later reread are identical. The
+    client byte budget is compared with ``len`` of exactly these bytes (headers excluded).
+    """
+
+    return canonical_json_bytes(bundle.model_dump(mode="python"))
 
 
 BlobVerdict = AutoBundleBlob | BlobSizeVerdict
@@ -1580,6 +1669,153 @@ def _utc(value: datetime, label: str) -> datetime:
     return value.astimezone(UTC)
 
 
+# Protocol-bound wire names of the v4 bundle (a change is a new contract version).
+_WIRE_TABLE_KEY: Final = "store_transfer_batches"
+_WIRE_ROW_KEYS: Final = frozenset({"batches_sha256", "batches"})
+_WIRE_TRANSFER_KEYS: Final = frozenset({"policy_id", "payload_sha256", "batches_sha256"})
+_INLINE_PROOF_KEY: Final = "store_transfer_proof"
+_BATCHES_ADAPTER: Final = TypeAdapter(tuple[StoreTransferBatch, ...])
+
+
+def _batches_digest(batches: object) -> str:
+    return hashlib.sha256(canonical_json_bytes(batches)).hexdigest()
+
+
+def store_batches_sha256(batches: Sequence[StoreTransferBatch]) -> str:
+    """Identity of one deduplicated set: the canonical list of its batches, in order."""
+
+    return _batches_digest([item.model_dump(mode="python") for item in batches])
+
+
+def _without_proofs[B: AutoReferenceBundleBody](bundle: B) -> B:
+    """A shallow copy whose entries carry no inline proof (no validation, no deep copy)."""
+
+    keywords = tuple(
+        keyword.model_copy(
+            update={
+                "entries": tuple(
+                    entry.model_copy(
+                        update={
+                            "candidate": entry.candidate.model_copy(
+                                update={_INLINE_PROOF_KEY: None}
+                            ),
+                            "binding": entry.binding.model_copy(update={_INLINE_PROOF_KEY: None}),
+                            "transfer": entry.transfer.model_copy(update={"proof": None}),
+                        }
+                    )
+                    for entry in keyword.entries
+                )
+            }
+        )
+        for keyword in bundle.keywords
+    )
+    return bundle.model_copy(update={"keywords": keywords})
+
+
+def _dedupe_wire(
+    data: dict[str, Any], source: AutoReferenceBundleBody, mode: str
+) -> dict[str, Any]:
+    """Name each entry's set by digest and add the table of distinct sets, each dumped once.
+
+    ``data`` is the dump of the proof-free copy; ``source`` still holds the in-memory proofs.
+    """
+
+    rows: dict[str, Any] = {}
+    seen: dict[tuple[int, ...], str] = {}
+    for dumped, keyword in zip(data.get("keywords", ()), source.keywords, strict=True):
+        for wire, entry in zip(dumped["entries"], keyword.entries, strict=True):
+            proof = entry.transfer.proof
+            if (
+                entry.candidate.store_transfer_proof != proof
+                or entry.binding.store_transfer_proof != proof
+            ):
+                raise ValueError("an entry carries different store transfer proofs")
+            if proof is None:
+                continue
+            if (
+                proof.record_id != entry.transfer.policy_id
+                or proof.payload_sha256 != entry.transfer.payload_sha256
+            ):
+                raise ValueError("an entry proof belongs to another transfer policy")
+            # Entries of one hydrated bundle share their batch instances: dump each set once.
+            identity = tuple(id(batch) for batch in proof.batches)
+            digest = seen.get(identity)
+            if digest is None:
+                batches = [batch.model_dump(mode=mode) for batch in proof.batches]
+                digest = seen[identity] = _batches_digest(batches)
+                rows.setdefault(digest, batches)
+            wire["transfer"]["batches_sha256"] = digest
+    data[_WIRE_TABLE_KEY] = [
+        {"batches_sha256": digest, "batches": rows[digest]} for digest in sorted(rows)
+    ]
+    return data
+
+
+def _hydrate_wire(value: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate the table and give every entry back ITS proof around the shared batches."""
+
+    table = value[_WIRE_TABLE_KEY]
+    if not isinstance(table, (list, tuple)):
+        raise ValueError("the store transfer batch table must be a list")
+    rows: dict[str, Any] = {}
+    previous = ""
+    for row in table:
+        if not isinstance(row, Mapping) or set(row) != _WIRE_ROW_KEYS:
+            raise ValueError("a store transfer batch row has the wrong shape")
+        digest = row["batches_sha256"]
+        if not isinstance(digest, str) or digest <= previous:
+            raise ValueError("store transfer batch rows must be sorted and unique")
+        if _batches_digest(row["batches"]) != digest:
+            raise ValueError("a store transfer batch row does not match its digest")
+        # Validated exactly once: every entry (and each of its three proof consumers) wraps
+        # this one immutable instance, so memory follows the table, not the entry count.
+        try:
+            rows[digest] = _BATCHES_ADAPTER.validate_python(row["batches"])
+        except ValidationError:
+            raise ValueError("a store transfer batch row is not a valid reading") from None
+        previous = digest
+    referenced: set[str] = set()
+    keywords = []
+    for keyword in value["keywords"]:
+        entries = []
+        for entry in keyword["entries"]:
+            transfer = entry["transfer"]
+            if not isinstance(transfer, Mapping) or not set(transfer) <= _WIRE_TRANSFER_KEYS:
+                raise ValueError("a v4 entry transfer has the wrong shape")
+            if _INLINE_PROOF_KEY in entry["candidate"] or _INLINE_PROOF_KEY in entry["binding"]:
+                raise ValueError("a v4 entry must not carry an inline store transfer proof")
+            if "batches_sha256" not in transfer:
+                entries.append(entry)
+                continue
+            digest = transfer["batches_sha256"]
+            if not isinstance(digest, str) or digest not in rows:
+                raise ValueError("an entry names a store transfer set that is not in the table")
+            referenced.add(digest)
+            # One proof object per entry, shared by its candidate, binding and transfer.
+            proof = StoreTransferProof(
+                record_id=transfer["policy_id"],
+                payload_sha256=transfer["payload_sha256"],
+                batches=rows[digest],
+            )
+            entries.append(
+                {
+                    **entry,
+                    "candidate": {**entry["candidate"], _INLINE_PROOF_KEY: proof},
+                    "binding": {**entry["binding"], _INLINE_PROOF_KEY: proof},
+                    "transfer": {
+                        "policy_id": transfer["policy_id"],
+                        "payload_sha256": transfer["payload_sha256"],
+                        "proof": proof,
+                    },
+                }
+            )
+        keywords.append({**keyword, "entries": entries})
+    if referenced != set(rows):
+        raise ValueError("the store transfer table holds a set no entry names")
+    rest = {key: item for key, item in value.items() if key != _WIRE_TABLE_KEY}
+    return {**rest, "keywords": keywords}
+
+
 def _bundle_body_sha256(payload: Mapping[str, object]) -> str:
     return hashlib.sha256(canonical_json_bytes(payload)).hexdigest()
 
@@ -1592,13 +1828,15 @@ __all__ = [
     "AUTO_BUNDLE_CONTRACT_VERSION",
     "AUTO_BUNDLE_ID_PATTERN",
     "AUTO_BUNDLE_REQUEST_VERSION",
-    "AUTO_BUNDLE_REQUEST_VERSION_V3",
+    "AUTO_BUNDLE_REQUEST_VERSION_CONCEPT",
     "AUTO_FACET_NAMES",
     "AUTO_THRESHOLD_SET_VERSION",
     "BLOB_ID_PATTERN",
+    "BUNDLE_EXCEEDS_CLIENT_BOUND",
     "FACET_POLICY",
     "GENERATION_PRINCIPAL_ID",
     "MULTIPLICITY_POLICY",
+    "PER_KEYWORD_LIMIT_EXCEEDED",
     "QUERY_NORMALIZATION",
     "QUERY_UNICODE_VERSION",
     "SERVICE_PRINCIPAL_ID",
@@ -1626,6 +1864,7 @@ __all__ = [
     "blob_ids_of",
     "build_auto_reference_bundle",
     "bundle_lapse",
+    "canonical_bundle_response_bytes",
     "concept_candidates",
     "derive_auto_projections",
     "destination_vlm_use",
@@ -1640,5 +1879,6 @@ __all__ = [
     "rights_valid_after",
     "snapshot_asset",
     "snapshot_authorization",
+    "store_batches_sha256",
     "threshold_set_digest",
 ]

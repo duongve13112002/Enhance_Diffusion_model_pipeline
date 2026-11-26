@@ -71,6 +71,7 @@ if TYPE_CHECKING or __package__:
         CAUSE_UNRECORDED,
         KNOWN_ZERO_REASONS,
         REASON_UNRECORDED,
+        RETRIEVAL_FAILED_PREFIX,
         is_link,
         row_of,
     )
@@ -83,6 +84,7 @@ else:
         CAUSE_UNRECORDED,
         KNOWN_ZERO_REASONS,
         REASON_UNRECORDED,
+        RETRIEVAL_FAILED_PREFIX,
         is_link,
         row_of,
     )
@@ -785,7 +787,15 @@ def check_resolution(
     # The cause comes from the job's own record; the resolution only has to agree with it.
     if (
         row["cause"] != CAUSE_NONE_SENT
-        or row["zero_reason"] != REASON_UNRECORDED
+        # Decision 740: a recorded retrieval failure is the typed form of the old unrecorded
+        # zero; eligibility still needs the operator's failure code to match (never widened).
+        or not (
+            row["zero_reason"] == REASON_UNRECORDED
+            or (
+                isinstance(row["zero_reason"], str)
+                and row["zero_reason"].startswith(RETRIEVAL_FAILED_PREFIX)
+            )
+        )
         or not isinstance(code, str)
         or code not in config.eligible_failures
         or code != document["failure_code"]

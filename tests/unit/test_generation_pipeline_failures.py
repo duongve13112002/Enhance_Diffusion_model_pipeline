@@ -1166,3 +1166,49 @@ async def test_dl11_cancel_in_awaiting_selection_and_id10_select_in_automatic_mo
         await automatic.select(ACTOR, done.job_id, 0)
     assert (refused.value.status, refused.value.code) == (409, "manual_selection_not_enabled")
     await automatic.aclose()
+
+
+class _SizeRefusingClient:
+    """Labelled double: a knowledge client whose retrieval fails with a given client error."""
+
+    principal_id = "generation_retrieval"
+
+    def __init__(self, error: AutoReferenceClientError) -> None:
+        self._error = error
+
+    def retrieve(self, *_args: Any, **_kwargs: Any) -> Any:
+        raise self._error
+
+
+@pytest.mark.parametrize(
+    ("error", "detail"),
+    [
+        (
+            AutoReferenceClientError(
+                "bundle_exceeds_client_bound", status=422, measured_bytes=3_000, bound_bytes=1_000
+            ),
+            {"bound_bytes": 1_000, "measured_bytes": 3_000},
+        ),
+        (AutoReferenceClientError("response_too_large", bound_bytes=1_000), {"bound_bytes": 1_000}),
+        (AutoReferenceClientError("index_not_active", status=409), None),
+    ],
+    ids=["typed_refusal", "legacy_peer", "other_failure"],
+)
+@pytest.mark.asyncio
+async def test_decision_740_job_record_carries_the_size_numbers_of_a_failed_retrieval(
+    tmp_path: Path, error: AutoReferenceClientError, detail: dict[str, int] | None
+) -> None:
+    settings = pipeline_settings(retrieval=retrieval_settings())
+    stages = ScriptedStages(settings, retrieval_client_factory=lambda: _SizeRefusingClient(error))
+    stages.plan_text = PAIR
+    stages.enhanced_tags = None
+    service, _, _ = dated(tmp_path, settings, stages)
+    job = await finished(service)
+    retrieval = job.record["retrieval"]
+    assert retrieval["failure"] == error.code
+    if detail is None:
+        assert "failure_detail" not in retrieval
+    else:
+        assert retrieval["failure_detail"] == detail
+    assert "retrieval_unavailable" in job.record["caps"]
+    await service.aclose()

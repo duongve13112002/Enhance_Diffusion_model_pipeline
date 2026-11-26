@@ -70,13 +70,14 @@ from image_correction.generation_references import (
     GenerationRefillCandidate,
     KeywordStatus,
     Resolution,
+    RetrievalFailureDetail,
     VariantRequest,
     allocate_generation_references,
     build_generation_bundle,
 )
 from image_correction.knowledge_auto_bundles import (
     AUTO_BUNDLE_REQUEST_VERSION,
-    AUTO_BUNDLE_REQUEST_VERSION_V3,
+    AUTO_BUNDLE_REQUEST_VERSION_CONCEPT,
     GENERATION_PRINCIPAL_ID,
     AutoBundleFacet,
     AutoBundleKeyword,
@@ -529,15 +530,18 @@ def build_retrieval_request(
     keyword_set: GenerationKeywordSet,
     *,
     job_id: str,
+    max_bundle_bytes: int,
+    per_keyword_max_references: int,
     picks: Mapping[str, RouteAPick] | None = None,
 ) -> AutoBundleRequest:
     """The knowledge request for the request-status keywords (local destination only).
 
-    ``auto-bundle-request-v1`` (no keyword carries a name key any more: the generation client
-    never sends one, decisions 576, 577). ``auto-bundle-request-v3`` only when a route-A pick
+    ``auto-bundle-request-v4`` (no keyword carries a name key any more: the generation client
+    never sends one, decisions 576, 577). ``auto-bundle-request-v5`` only when a route-A pick
     (``picks``, by requirement id) rides the request: the pick's keyword carries its
     ``concept_id`` and the digest of the pool it came from. A pick for a keyword that is not
-    requested is a defect and is refused.
+    requested is a defect and is refused. Both versions state the profile's client byte budget
+    and per-keyword reference count (decision 740), which the service measures against.
     """
 
     requested = keyword_set.requested
@@ -546,12 +550,14 @@ def build_retrieval_request(
     chosen = dict(picks or {})
     if not set(chosen) <= {item.requirement_id for item in requested}:
         raise GenerationReferenceError("a route-A pick names a keyword that is not requested")
-    version = AUTO_BUNDLE_REQUEST_VERSION_V3 if chosen else AUTO_BUNDLE_REQUEST_VERSION
+    version = AUTO_BUNDLE_REQUEST_VERSION_CONCEPT if chosen else AUTO_BUNDLE_REQUEST_VERSION
     return AutoBundleRequest(
         request_version=version,
         job_id=job_id,
         ledger_sha256=keyword_set.ledger_sha256,
         destination="local",
+        max_bundle_bytes=max_bundle_bytes,
+        per_keyword_max_references=per_keyword_max_references,
         keywords=tuple(
             AutoBundleKeyword(
                 requirement_id=item.requirement_id,
@@ -589,7 +595,7 @@ def retrieve_generation_references(
     ``variants`` (decision 357) makes the allocator send one variant per keyword.
 
     ``picks`` are the experimental route-A picks (R3-ROUTE-A-W2). They ride the one freeze
-    as ``auto-bundle-request-v3`` keyword bindings. When the service refuses a binding with
+    as ``auto-bundle-request-v5`` keyword bindings. When the service refuses a binding with
     one of ``ROUTE_A_BINDING_REFUSALS`` the job is frozen once more WITHOUT the picks (the
     refused request froze nothing), the code is recorded on the outcome and no pick is kept.
     """
@@ -604,7 +610,19 @@ def retrieve_generation_references(
     if not requested:
         return _text_only(keyword_set, settings, job_id, failure=None, resolution="not_retrieved")
     by_keyword = _picks_by_keyword(picks, requested)
-    request = build_retrieval_request(keyword_set, job_id=job_id, picks=by_keyword)
+    if settings.knowledge is None:
+        return _text_only(keyword_set, settings, job_id, failure=CLIENT_SETUP_FAILED)
+    # Both limits come from this profile: the byte budget is the one the client enforces on
+    # the read, the per-keyword count the one the allocator applies (decision 740).
+    max_bundle_bytes = settings.knowledge.max_bundle_bytes
+    per_keyword = settings.per_keyword_max_references
+    request = build_retrieval_request(
+        keyword_set,
+        job_id=job_id,
+        max_bundle_bytes=max_bundle_bytes,
+        per_keyword_max_references=per_keyword,
+        picks=by_keyword,
+    )
     try:
         client = client_factory()
     except Exception:
@@ -616,18 +634,27 @@ def retrieve_generation_references(
         retrieved: RetrievedBundle = client.retrieve(request, now=now, cancelled=cancelled)
     except AutoReferenceClientError as error:
         if not by_keyword or error.code not in ROUTE_A_BINDING_REFUSALS:
-            return _text_only(keyword_set, settings, job_id, failure=error.code)
+            return _text_only(
+                keyword_set, settings, job_id, failure=error.code, detail=_failure_detail(error)
+            )
         route_a_refusal = error.code
         by_keyword = {}
     except Exception:
         return _text_only(keyword_set, settings, job_id, failure=RETRIEVAL_FAILED)
     if route_a_refusal is not None:
         # Fail closed to the unchanged pre-route-A request: no pick survives a refused binding.
-        request = build_retrieval_request(keyword_set, job_id=job_id)
+        request = build_retrieval_request(
+            keyword_set,
+            job_id=job_id,
+            max_bundle_bytes=max_bundle_bytes,
+            per_keyword_max_references=per_keyword,
+        )
         try:
             retrieved = client.retrieve(request, now=now, cancelled=cancelled)
         except AutoReferenceClientError as error:
-            return _text_only(keyword_set, settings, job_id, failure=error.code)
+            return _text_only(
+                keyword_set, settings, job_id, failure=error.code, detail=_failure_detail(error)
+            )
         except Exception:
             return _text_only(keyword_set, settings, job_id, failure=RETRIEVAL_FAILED)
     try:
@@ -680,6 +707,20 @@ def retrieve_generation_references(
     )
 
 
+def _failure_detail(error: AutoReferenceClientError) -> RetrievalFailureDetail | None:
+    """The strict byte integers of a size failure, or None (no number is invented)."""
+
+    bound, measured = error.bound_bytes, error.measured_bytes
+    if bound is None:
+        return None
+    if error.code == "bundle_exceeds_client_bound" and measured is not None and measured > bound:
+        return RetrievalFailureDetail(bound_bytes=bound, measured_bytes=measured)
+    if error.code == "response_too_large":
+        # A peer that ignored the budget: only the client's own bound is certain.
+        return RetrievalFailureDetail(bound_bytes=bound)
+    return None
+
+
 def _picks_by_keyword(
     picks: Sequence[RouteAPick], requested: Sequence[GenerationKeyword]
 ) -> dict[str, RouteAPick]:
@@ -701,6 +742,7 @@ def _text_only(
     *,
     failure: str | None,
     resolution: Resolution = "retrieval_unavailable",
+    detail: RetrievalFailureDetail | None = None,
 ) -> GenerationRetrievalOutcome:
     """Text-only evidence: unavailable (``failure`` set, capped) or no keyword (not capped)."""
 
@@ -720,6 +762,7 @@ def _text_only(
             threshold_set_digest=None,
             expires_at=None,
             failure=failure,
+            failure_detail=detail,
             cap=None,
             references=(),
             allocations=(),
@@ -745,6 +788,7 @@ def _body(
     references: object,
     allocations: object,
     cap_reasons: tuple[str, ...],
+    failure_detail: RetrievalFailureDetail | None = None,
 ) -> dict[str, object]:
     reasons = set(keyword_set.cap_reasons) | set(cap_reasons)
     if failure is not None:
@@ -768,6 +812,7 @@ def _body(
         "threshold_set_digest": threshold_set_digest,
         "expires_at": expires_at,
         "retrieval_failure": failure,
+        "retrieval_failure_detail": failure_detail,
         "cap": cap,
         "keywords": tuple(
             GenerationKeywordRecord(

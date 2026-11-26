@@ -331,7 +331,9 @@ def _bundle(
 
 def _request(**overrides: object) -> dict[str, object]:
     values: dict[str, object] = {
-        "request_version": "auto-bundle-request-v1",
+        "request_version": "auto-bundle-request-v4",
+        "max_bundle_bytes": 16_777_216,
+        "per_keyword_max_references": 2,
         "job_id": "job-1",
         "ledger_sha256": "b" * 64,
         "destination": "local",

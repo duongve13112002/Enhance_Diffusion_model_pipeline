@@ -149,8 +149,10 @@ def test_a3_parser_union_refuses_depth_before_recursive_decode(
     else:
         reply = httpx.Response(400, content=raw)
         try:
-            assert knowledge._error_code(reply, 400, 1.0, lambda: 0.0, lambda: False) == (
-                "knowledge_http_400"
+            assert knowledge._error_result(reply, 400, 1.0, lambda: 0.0, lambda: False) == (
+                "knowledge_http_400",
+                None,
+                None,
             )
         finally:
             reply.close()

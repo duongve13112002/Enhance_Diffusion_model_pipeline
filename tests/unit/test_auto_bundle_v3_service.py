@@ -23,7 +23,7 @@ from image_correction.concept_pool_contracts import ConceptPoolRequest
 from image_correction.concept_pool_service import ConceptPoolService, PoolDigests
 from image_correction.config import KnowledgeConceptPoolSettings
 from image_correction.knowledge_auto_bundles import (
-    AUTO_BUNDLE_REQUEST_VERSION_V3,
+    AUTO_BUNDLE_REQUEST_VERSION_CONCEPT,
     SERVICE_PRINCIPAL_ID,
     AutoBundleRequest,
 )
@@ -80,10 +80,12 @@ def request(
 ) -> AutoBundleRequest:
     return AutoBundleRequest.model_validate(
         {
-            "request_version": AUTO_BUNDLE_REQUEST_VERSION_V3,
+            "request_version": AUTO_BUNDLE_REQUEST_VERSION_CONCEPT,
             "job_id": job_id,
             "ledger_sha256": "b" * 64,
             "destination": kwargs.get("destination", "local"),
+            "max_bundle_bytes": 16_777_216,
+            "per_keyword_max_references": 3,
             "keywords": list(keywords or (keyword(),)),
         }
     )

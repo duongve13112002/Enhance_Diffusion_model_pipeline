@@ -42,6 +42,7 @@ from image_correction.knowledge_api import (
 from image_correction.knowledge_auto_bundles import (
     SERVICE_PRINCIPAL_ID,
     AutoBundleBlob,
+    AutoBundleError,
     AutoBundleRequest,
     AutoReferenceBundle,
 )
@@ -410,10 +411,12 @@ def _request_body(
     destination: str = "local",
 ) -> dict[str, object]:
     return {
-        "request_version": "auto-bundle-request-v1",
+        "request_version": "auto-bundle-request-v4",
         "job_id": job_id,
         "ledger_sha256": "b" * 64,
         "destination": destination,
+        "max_bundle_bytes": 16_777_216,
+        "per_keyword_max_references": 3,
         "keywords": list(keywords or (_keyword("req-insignia", "blue shoulder insignia"),)),
     }
 
@@ -910,6 +913,55 @@ async def test_stored_bundle_tampering_and_lost_bundle_fail_closed(
             500,
             "auto_bundle_ledger_inconsistent",
         )
+
+
+async def test_existing_v3_operation_gets_the_typed_refusal_and_is_never_refrozen(
+    project_root: Path, project_tmp: Path
+) -> None:
+    """Decision 740, pre-mortem item 8: a stored v3 operation is neither parsed nor rebuilt."""
+    import hashlib
+
+    embedding = _KeywordEmbedding()
+    async with _service(project_root, project_tmp, embedding=embedding) as env:
+        service = env.service
+        request = _request()
+        bundle = await service.freeze_auto_bundle(request, principal_id=SERVICE_PRINCIPAL_ID)
+        directory = service._paths.auto_bundles
+        path = directory / f"{bundle.bundle_id}.json"
+        file_path = directory / f"{bundle.bundle_id}.file.json"
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        stored["contract_version"] = "auto_reference_bundle_v3"
+        data = json.dumps(stored).encode("utf-8")
+        path.write_bytes(data)
+        record = json.loads(file_path.read_text(encoding="utf-8"))
+        record.update(byte_size=len(data), sha256=hashlib.sha256(data).hexdigest())
+        file_path.write_text(json.dumps(record), encoding="utf-8")
+
+        def snapshot() -> dict[str, bytes]:
+            return {
+                str(item): item.read_bytes()
+                for folder in (directory, service._paths.auto_bundle_operations)
+                for item in sorted(folder.glob("*.json"))
+            }
+
+        before = snapshot()
+        embedding.query_started.clear()
+        for body in (request, _request(_keyword("req-other", "another query"))):
+            expected = (
+                (409, "bundle_contract_version_unsupported")
+                if body is request
+                else (409, "idempotency_conflict")
+            )
+            await _expect_error(
+                service.freeze_auto_bundle(body, principal_id=SERVICE_PRINCIPAL_ID), *expected
+            )
+        await _expect_error(
+            service.get_auto_bundle(bundle.bundle_id, principal_id=SERVICE_PRINCIPAL_ID),
+            409,
+            "bundle_contract_version_unsupported",
+        )
+        assert snapshot() == before  # files untouched, nothing re-frozen under the same key
+        assert not embedding.query_started.is_set()  # no retrieval work was started
 
 
 # Blob route through the real identity middleware (ATK-ID-04, PRO-02..06).
@@ -1717,6 +1769,52 @@ def test_auto_routes_require_the_marked_principal_and_scope(
     assert auto.calls == []
 
 
+class _RaisingAutoService(_RecordingAutoService):
+    """Auto-bundle double whose freeze raises the given error (a labelled test double)."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__()
+        self.error = error
+
+    async def freeze_auto_bundle(self, request: AutoBundleRequest, *, principal_id: str) -> Any:
+        raise self.error
+
+
+_DETAILS = {"measured_bytes": 9, "bound_bytes": 5}
+
+
+@pytest.mark.parametrize(
+    ("error", "details"),
+    [
+        (
+            KnowledgeApiError(422, "bundle_exceeds_client_bound", "m", details=_DETAILS),
+            _DETAILS,
+        ),
+        (AutoBundleError(422, "bundle_exceeds_client_bound", "m", details=_DETAILS), _DETAILS),
+        (KnowledgeApiError(422, "per_keyword_limit_exceeded", "m"), None),
+        (AutoBundleError(422, "per_keyword_limit_exceeded", "m"), None),
+    ],
+)
+def test_error_details_reach_the_http_body_through_the_real_app_handlers(
+    project_tmp: Path, error: Exception, details: dict[str, int] | None
+) -> None:
+    """Review gap 14: only the FastAPI handlers put ``details`` into the 422 body."""
+    _, app = _auto_app(
+        _RaisingAutoService(error), store=api_fixture._store(project_tmp, project_tmp)
+    )
+    with TestClient(app, raise_server_exceptions=False) as client:
+        response = client.post(
+            AUTO_BUNDLE_ROUTE_PREFIX, json=_request_body(), headers=SERVICE_HEADERS
+        )
+    assert response.status_code == 422, response.text
+    body = response.json()["error"]
+    assert body["code"] == error.code  # type: ignore[attr-defined]
+    if details is None:
+        assert "details" not in body
+    else:
+        assert body["details"] == details
+
+
 def test_service_scopes_limit_routes_and_shape_is_validated_neg_01_id_03(
     project_tmp: Path,
 ) -> None:
@@ -1737,7 +1835,7 @@ def test_service_scopes_limit_routes_and_shape_is_validated_neg_01_id_03(
     with TestClient(app, raise_server_exceptions=False) as client:
         for body in (
             _request_body() | {"min_dense_cosine": 0.0},
-            _request_body() | {"per_keyword_max_references": 16},
+            _request_body() | {"candidate_window": 16},
             _request_body(bad_kind),
             _request_body(negated),
             _request_body(_keyword("req-1", "insignia") | {"min_dense_cosine": -1.0}),

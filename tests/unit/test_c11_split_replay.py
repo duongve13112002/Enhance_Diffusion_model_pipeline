@@ -195,7 +195,8 @@ def split_run(
     # Nothing answered: a never-called service (the bundle double needs one keyword).
     unused = [("req_unused", "unused", [Ref("unused", raw=0.9)])]
     service = Service(
-        build_bundle(entries or unused, job_id="auto-job", ledger_sha256=ledger.sha256)
+        # The stage states k = 2 (decision 740): the double must echo the same request k.
+        build_bundle(entries or unused, job_id="auto-job", ledger_sha256=ledger.sha256, request_k=2)
     )
     fields = LanguageFieldsSettings.model_validate(
         required_language_fields(

@@ -81,6 +81,7 @@ from image_correction.auto_reference_evidence import (
     AutoNegationReader,
     AutoNegationVerdict,
     AutoReferenceEvidence,
+    AutoRetrievalFailureDetail,
     AutoUnsupportedSubSpan,
     DecisionReason,
     ReferenceConsistency,
@@ -132,6 +133,7 @@ from image_correction.correction_jobs import AUTO_REFERENCE_RECORDS_CURRENT
 from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.knowledge_auto_bundles import (
+    AUTO_BUNDLE_REQUEST_VERSION,
     AutoBundleFacet,
     AutoBundleKeyword,
     AutoBundleRequest,
@@ -864,6 +866,7 @@ class AutoReferenceStage:
         repair_spent = repair.spent
         retrieved: RetrievedBundle | None = None
         failure: str | None = None
+        failure_detail: AutoRetrievalFailureDetail | None = None
         frozen_reuse_refused = False
         # Q5 (fixes round-1 F8): a frozen bundle is keyed by the generation job's keywords and
         # cannot prove an edit sub-span, so frozen reuse with a sub-span keyword is refused.
@@ -938,7 +941,9 @@ class AutoReferenceStage:
             elif frozen is not None:
                 retrieved, failure = self._use_frozen(frozen, ledger, requested)
             else:
-                retrieved, failure = self._retrieve(request, ledger, requested, cancelled)
+                retrieved, failure, failure_detail = self._retrieve(
+                    request, ledger, requested, cancelled
+                )
         bundle = None if retrieved is None else retrieved.bundle
         statuses = (
             {} if bundle is None else {item.requirement_id: item.status for item in bundle.keywords}
@@ -1094,6 +1099,7 @@ class AutoReferenceStage:
             keywords=decided.outcomes,
             excluded=extraction.excluded,
             retrieval_failure=failure,
+            retrieval_failure_detail=failure_detail,
             audit_template_sha256=audit_template,
             audit_calls=len(audit_digests),
             execution_extra_vlm_calls_remaining=extra_left if settings.multipass.enabled else None,
@@ -1235,12 +1241,19 @@ class AutoReferenceStage:
         ledger: RequirementLedger,
         requested: tuple[KeywordCandidate, ...],
         cancelled: Callable[[], bool],
-    ) -> tuple[RetrievedBundle | None, str | None]:
+    ) -> tuple[RetrievedBundle | None, str | None, AutoRetrievalFailureDetail | None]:
+        knowledge = self._settings.knowledge
+        if knowledge is None:
+            return None, _CLIENT_SETUP_FAILED, None
         bundle_request = AutoBundleRequest(
-            request_version="auto-bundle-request-v1",
+            request_version=AUTO_BUNDLE_REQUEST_VERSION,
             job_id=request.request_id,
             ledger_sha256=ledger.sha256,
             destination=self._destination,
+            # Decision 740: the profile's client byte budget and per-keyword count ride the
+            # request, so the service measures against what this client enforces.
+            max_bundle_bytes=knowledge.max_bundle_bytes,
+            per_keyword_max_references=self._settings.per_keyword_max_references,
             keywords=tuple(
                 AutoBundleKeyword(
                     requirement_id=item.requirement_id,
@@ -1259,13 +1272,14 @@ class AutoReferenceStage:
         try:
             client = self._client_factory()
         except Exception:
-            return None, _CLIENT_SETUP_FAILED
+            return None, _CLIENT_SETUP_FAILED, None
         try:
-            return client.retrieve(bundle_request, now=self._clock(), cancelled=cancelled), None
+            retrieved = client.retrieve(bundle_request, now=self._clock(), cancelled=cancelled)
+            return retrieved, None, None
         except AutoReferenceClientError as error:
-            return None, error.code
+            return None, error.code, _failure_detail(error)
         except Exception:
-            return None, _RETRIEVAL_FAILED
+            return None, _RETRIEVAL_FAILED, None
 
     def _use_frozen(
         self,
@@ -1440,6 +1454,19 @@ def _ledger_identity(ledger: RequirementLedger) -> tuple[str, str] | None:
     """The planner identity that produced ``ledger``, or ``None`` when it is not one identity."""
 
     return ledger_planner_identity(ledger)
+
+
+def _failure_detail(error: AutoReferenceClientError) -> AutoRetrievalFailureDetail | None:
+    """The strict byte integers of a size failure, or None (no number is invented)."""
+
+    bound, measured = error.bound_bytes, error.measured_bytes
+    if bound is None:
+        return None
+    if error.code == "bundle_exceeds_client_bound" and measured is not None and measured > bound:
+        return AutoRetrievalFailureDetail(bound_bytes=bound, measured_bytes=measured)
+    if error.code == "response_too_large":
+        return AutoRetrievalFailureDetail(bound_bytes=bound)
+    return None
 
 
 def _evidence(

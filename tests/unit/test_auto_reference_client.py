@@ -75,10 +75,12 @@ def _settings(**updates: Any) -> CorrectionReferenceKnowledgeSettings:
 
 def _request(*keywords: tuple[str, str]) -> AutoBundleRequest:
     return AutoBundleRequest(
-        request_version="auto-bundle-request-v1",
+        request_version="auto-bundle-request-v4",
         job_id=JOB_ID,
         ledger_sha256=LEDGER_SHA,
         destination="local",
+        max_bundle_bytes=1_048_576,
+        per_keyword_max_references=1,
         keywords=tuple(
             AutoBundleKeyword(
                 requirement_id=requirement_id,
@@ -258,15 +260,16 @@ def _with_version(data: bytes, version: Any) -> bytes:
     return json.dumps(document, separators=(",", ":")).encode("utf-8")
 
 
-def test_the_producer_and_the_client_agree_on_bundle_contract_v3() -> None:
-    """F5 (GEN-PIPELINE attempt 2): the licence fields made the wire bundle v3."""
+def test_the_producer_and_the_client_agree_on_bundle_contract_v4() -> None:
+    """F5 (GEN-PIPELINE attempt 2) made the wire bundle v3; decision 740 dedupes proofs (v4)."""
 
-    assert AUTO_BUNDLE_CONTRACT_VERSION == "auto_reference_bundle_v3"
-    assert _built().bundle.contract_version == "auto_reference_bundle_v3"
+    assert AUTO_BUNDLE_CONTRACT_VERSION == "auto_reference_bundle_v4"
+    assert _built().bundle.contract_version == "auto_reference_bundle_v4"
 
 
 @pytest.mark.parametrize(
-    "version", ["auto_reference_bundle_v1", "auto_reference_bundle_v2", "v9", ""]
+    "version",
+    ["auto_reference_bundle_v1", "auto_reference_bundle_v2", "auto_reference_bundle_v3", "v9", ""],
 )
 def test_a_bundle_of_another_contract_version_is_refused_with_a_precise_code(
     version: str,
@@ -297,7 +300,7 @@ def test_a_genuine_v2_shaped_bundle_gets_the_version_code_not_a_schema_error() -
     assert _code(_client(service)) == "bundle_contract_version_unsupported"
 
 
-@pytest.mark.parametrize("version", [None, 3, ["auto_reference_bundle_v3"], {"v": 3}])
+@pytest.mark.parametrize("version", [None, 3, ["auto_reference_bundle_v4"], {"v": 4}])
 def test_a_missing_or_non_string_contract_version_is_an_invalid_bundle(version: Any) -> None:
     built = _built()
     data = _with_version(built.bundle_bytes, version)
@@ -401,7 +404,8 @@ def test_the_bundle_limit_is_enforced_while_streaming_pro_03() -> None:
             200, headers={"content-type": "application/json"}, stream=service.stream(chunks)
         )
     ]
-    assert _code(_client(service, max_bundle_bytes=1_024)) == "response_too_large"
+    small = REQUEST.model_copy(update={"max_bundle_bytes": 1_024})
+    assert _code(_client(service, max_bundle_bytes=1_024), small) == "response_too_large"
     log = service.streams[0]
     # Refused at the chunk that crossed the bound, never after reading the whole body.
     assert log["read"] == 3 < len(chunks)
@@ -683,10 +687,12 @@ FACETED = {"req-hat": (("rank", "sergeant"),)}
 
 def _faceted_request() -> AutoBundleRequest:
     return AutoBundleRequest(
-        request_version="auto-bundle-request-v1",
+        request_version="auto-bundle-request-v4",
         job_id=JOB_ID,
         ledger_sha256=LEDGER_SHA,
         destination="local",
+        max_bundle_bytes=1_048_576,
+        per_keyword_max_references=1,
         keywords=(
             AutoBundleKeyword(
                 requirement_id="req-hat",

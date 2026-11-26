@@ -166,6 +166,10 @@ UNTRUSTED_LEDGER: dict[str, Any] = {
 }
 
 
+# The limits a request built for ``retrieval_settings()`` states (decision 740).
+LIMITS = {"max_bundle_bytes": 1_048_576, "per_keyword_max_references": 2}
+
+
 def retrieval_settings(**updates: Any) -> GenerationRetrievalSettings:
     values: dict[str, Any] = {
         "mode": "auto",
@@ -299,7 +303,7 @@ def test_caller_enhanced_keywords_are_ranked_after_every_original_keyword() -> N
         ledger.sha256, enhanced_ledger.sha256
     )
     assert keyword_set.ledger_sha256 != ledger.sha256
-    request = build_retrieval_request(keyword_set, job_id=JOB_ID)
+    request = build_retrieval_request(keyword_set, job_id=JOB_ID, **LIMITS)
     assert request.destination == "local" and request.job_id == JOB_ID
     assert [item.query for item in request.keywords] == [
         "cat",
@@ -1043,7 +1047,7 @@ def test_a_bundle_of_the_other_principal_is_refused_in_both_directions() -> None
     assert outcome.bundle.references == () and outcome.images == {}
     assert not any("/blobs/" in request.url.path for request in replay.requests)
     # Direction 2: a correction client refuses a bundle signed as the generation principal.
-    request = build_retrieval_request(keyword_set, job_id=JOB_ID)
+    request = build_retrieval_request(keyword_set, job_id=JOB_ID, **LIMITS)
     reverse = Service(refs, signer=GENERATION)
     with pytest.raises(AutoReferenceClientError) as raised:
         _client(reverse, "correction_retrieval").retrieve(request, now=NOW)
@@ -1093,7 +1097,7 @@ def test_no_requested_keyword_is_text_only_without_a_service_call_and_not_capped
     empty = _keyword_set("global:park")
     assert _retrieve(empty, factory).bundle.cap_reasons == ()
     with pytest.raises(GenerationReferenceError, match="no keyword"):
-        build_retrieval_request(empty, job_id=JOB_ID)
+        build_retrieval_request(empty, job_id=JOB_ID, **LIMITS)
 
 
 def test_an_unproven_negative_scope_caps_and_never_retrieves() -> None:

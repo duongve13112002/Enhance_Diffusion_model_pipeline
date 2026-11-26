@@ -186,6 +186,7 @@ def c11_edit_run(
         ],
         job_id="auto-job",
         ledger_sha256=ledger.sha256,
+        request_k=2,  # the stage states k = 2 (decision 740)
     )
     service = Service(built)
     fields = LanguageFieldsSettings.model_validate(

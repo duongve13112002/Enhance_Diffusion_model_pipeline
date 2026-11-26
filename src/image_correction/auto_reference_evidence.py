@@ -175,6 +175,9 @@ _FROZEN_ADMISSION_FAILURES = frozenset(
 )
 CAP_REASON_BUNDLE_EXPIRED = "bundle_expired"
 RetrievalFailure = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+# Protocol-bound codes whose failure may carry byte integers (decision 740): the knowledge
+# service's typed size refusal and the client's defence against a peer that ignored the budget.
+SIZE_FAILURE_CODES = ("bundle_exceeds_client_bound", "response_too_large")
 DetailCode = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 # Protocol-bound bounds of recorded stated text: the A2 facet schema's value bound (facet values
 # only) and a keyword's dependent count within one bounded plan.
@@ -708,6 +711,15 @@ class AutoMixedSpanRepair(AutoEvidenceModel):
                 raise ValueError("a split outcome names its own call's reply")
 
 
+class AutoRetrievalFailureDetail(AutoEvidenceModel):
+    """The strict byte integers of a size failure: the client bound and, when exact, the size."""
+
+    bound_bytes: StrictInt = Field(ge=1)
+    measured_bytes: StrictInt | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
+
+
 class AutoReferenceEvidence(AutoEvidenceModel):
     """Planning-time evidence carried in the review bundle (no route decision yet)."""
 
@@ -724,6 +736,11 @@ class AutoReferenceEvidence(AutoEvidenceModel):
     keywords: tuple[AutoKeywordOutcome, ...] = Field(max_length=4 * MAX_AUTO_KEYWORDS)
     excluded: tuple[AutoExcludedRequirement, ...] = Field(max_length=4 * MAX_AUTO_KEYWORDS)
     retrieval_failure: RetrievalFailure | None = None
+    # Decision 740: the byte integers of a size failure; absent (and outside the digest) when
+    # None, so every record without it keeps its bytes and digest.
+    retrieval_failure_detail: AutoRetrievalFailureDetail | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     audit_template_sha256: Sha256Digest | None = None
     # Every received audit reply, including one carried by a failed call (T9); each
     # digest names a stored ``auto_reference_reply`` job artifact.
@@ -777,6 +794,20 @@ class AutoReferenceEvidence(AutoEvidenceModel):
         default=None, exclude_if=lambda value: value is None
     )
 
+    def _validate_failure_detail(self) -> None:
+        """A failure detail belongs to a size failure and agrees with its code."""
+
+        detail = self.retrieval_failure_detail
+        if detail is None:
+            return
+        if self.retrieval_failure not in SIZE_FAILURE_CODES:
+            raise ValueError("a failure detail needs a size failure")
+        if self.retrieval_failure == "bundle_exceeds_client_bound":
+            if detail.measured_bytes is None or detail.measured_bytes <= detail.bound_bytes:
+                raise ValueError("a client-bound refusal needs a measured size above its bound")
+        elif detail.measured_bytes is not None:
+            raise ValueError("an unmeasured size failure carries no measured size")
+
     @model_validator(mode="after")
     def validate_complete(self) -> AutoReferenceEvidence:
         if self.frozen_reuse_refused_under_unproven_negation and (
@@ -786,6 +817,7 @@ class AutoReferenceEvidence(AutoEvidenceModel):
             raise ValueError(
                 "a refused frozen reuse needs an unproven exclusion and frozen failure"
             )
+        self._validate_failure_detail()
         self._validate_negation_judgement()
         self._validate_merged_concepts()
         self._validate_judge_receipt()
