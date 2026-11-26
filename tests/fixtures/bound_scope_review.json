@@ -1830,6 +1830,31 @@
       "class": "test-only",
       "reason": "In _f5_report_and_deliver, run.store.read_bytes bounds reads and parses of generated reviewer or report artifacts in the fixture evaluation run; reviewed input max_bytes=run.settings.limits.max_report_bytes.",
       "call_sha256": "f8f713b71f7c7fa38144cad90252a65bcb0f72636cc80326ca381c28f1948988"
+    },
+    {
+      "key": "scripts-cap::scripts/r3_e2e/resolution_check.py::PmResolutionConfig::git_timeout_seconds::le=threading.TIMEOUT_MAX",
+      "class": "protocol-bound",
+      "reason": "threading.TIMEOUT_MAX is the platform's own limit for a timer: above it the timer thread raises and no git timeout would be enforced. The field is a required profile value; any lower ceiling is the deployment's choice and is not set here.",
+      "call_sha256": "60bd5839cba17162b35ce0ec2a46fabab44d2c19352073f950f19ec3f0b1308d"
+    },
+    {
+      "key": "scripts-cap::tools/agent-workflow/tests/test_agy_turn_check.py::test_tree_diff_limits_refuse_invalid_values_and_overflow_is_incomplete::-::max_bytes=3",
+      "class": "test-only",
+      "reason": "The test sets a three-byte snapshot limit to prove that overflow makes the tree diff incomplete; a fixture value that never reaches runtime.",
+      "call_sha256": "2e586bb33f5990dc431cee35b1b3d61f0cac174b16ee42d0642433ef66483c98"
+    },
+    {
+      "key": "scripts-cap::tools/agent-workflow/hooks/agy_review_guard.py::main::pins::max_bytes=a.max_bytes",
+      "class": "configurable",
+      "reason": "install_review receives the operator's required --max-bytes snapshot budget, parsed as an int with required=True, and the caller forwards that argument unchanged; no literal ceiling is set in source.",
+      "call_sha256": "8a76db02088ab21deb3a360d476f464f092ce6292be09d759d40916491a699ce",
+      "profile_value": {
+        "name": "--max-bytes",
+        "producer": "tools/agent-workflow/hooks/agy_review_guard.py",
+        "anchors": [
+          "ins.add_argument('--max-bytes', type=int, required=True)"
+        ]
+      }
     }
   ]
 }

@@ -74,7 +74,8 @@
     "review:tools/agent-workflow/hooks/ctx_nudge.py:<module>:DEFAULT_INBOX": "The inbox directory names the PM-to-worker event exchange under the workflow state root.",
     "review:tools/agent-workflow/hooks/guard_config.py:<module>:DEFAULT_PATH": "The guard loader selects its committed guard_config.json input artifact when invoked without an explicit alternate file.",
     "review:tools/agent-workflow/hooks/pm_invariants.py:<module>:DEFAULT_CONFIG": "The invariants hook uses its committed pm_invariants_config.json input artifact by default and validates an explicit alternate file.",
-    "review:tools/agent-workflow/tests/test_cli_worker_codex.py:<module>:DEFAULT_HOME": "The Codex worker test fixture uses the explicit CLI-owned home token when constructing validation cases."
+    "review:tools/agent-workflow/tests/test_cli_worker_codex.py:<module>:DEFAULT_HOME": "The Codex worker test fixture uses the explicit CLI-owned home token when constructing validation cases.",
+    "process-exit-status": "Accepted exit status of a spawned process: zero is the success convention of POSIX and Windows; a caller widens it per command and the default makes no provider, model, cost, path or acceptance choice."
   },
   "rows": [
     {
@@ -934,6 +935,12 @@
       "class": "test-only",
       "reason": "review:tools/agent-workflow/tests/test_cli_worker_codex.py:<module>:DEFAULT_HOME",
       "default": "cb.DEFAULT_HOME"
+    },
+    {
+      "key": "function-default::scripts/r3_e2e/resolution_check.py::_run::ok",
+      "class": "protocol-bound",
+      "reason": "process-exit-status",
+      "default": "(0,)"
     }
   ]
 }
