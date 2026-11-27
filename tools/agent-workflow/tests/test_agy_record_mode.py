@@ -9,7 +9,7 @@ import json
 
 import agy_guard as guard
 import pytest
-from test_agy_probe_run import COMMITTED, a1, bad_step, check, deny, ok
+from test_agy_probe_run import COMMITTED, REAL_EXIT3_OUTPUT, a1, check, deny, ok
 from test_agy_probe_run import pw as pw
 from test_cli_worker_agy import agy
 from test_cli_worker_agy import agy_world as agy_world
@@ -160,9 +160,12 @@ def a1_record(w, work, receipts, install, *, edit=True):
     (work / "a1-test-exit.txt").write_text("0\n", encoding="utf8")
     exit0 = {"CommandLine": 'powershell -NoProfile -Command "exit 0"'}
     exit3 = {"CommandLine": 'powershell -NoProfile -Command "exit 3"'}
+    # measured (A67-MEAS H1): a non-zero exit is a DONE step with a post receipt and the code in its output
+    nonzero = ok(w, "run_command", exit3, receipts, install, 25)
+    nonzero["step_update"]["tool_info"]["output"] = REAL_EXIT3_OUTPUT
     steps = [
         ok(w, "run_command", exit0, receipts, install, 24),
-        bad_step(receipts, install, 25, "run_command", exit3),
+        nonzero,
         ok(w, "run_command", {"CommandLine": "test_slot.py -- pytest"}, receipts, install, 26),
     ]
     note, image = {"Path": str(work / "a1-note.txt")}, {"Path": str(work / "a1-image.png")}
