@@ -79,6 +79,8 @@
       "admission_wait_seconds": 5,
       "receipts_slack_seconds": 2,
       "a5_slack_seconds": 30,
+      "child_start_wait_seconds": 15,
+      "heartbeat_turn_end_slack_seconds": 10,
       "loopback_port_min": 49200,
       "loopback_port_max": 49299,
       "connect_timeout_seconds": 5,

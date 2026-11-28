@@ -11,7 +11,16 @@ import types
 
 import agy_guard as guard
 import pytest
-from test_agy_probe_run import COMMITTED, REAL_EXIT3_OUTPUT, a1, check, deny, ok
+from test_agy_probe_run import (
+    COMMITTED,
+    REAL_EXIT3_OUTPUT,
+    a1,
+    check,
+    deny,
+    ok,
+    slot_forms,
+    slot_step,
+)
 from test_agy_probe_run import pw as pw
 from test_cli_worker_agy import agy
 from test_cli_worker_agy import agy_world as agy_world
@@ -168,7 +177,19 @@ def a1_record(w, work, receipts, install, *, edit=True):
     steps = [
         ok(w, "run_command", exit0, receipts, install, 24),
         nonzero,
-        ok(w, "run_command", {"CommandLine": "test_slot.py -- pytest"}, receipts, install, 26),
+        # the ROOT limiter by absolute path with `--` and a pytest run naming the A1 test (the only form
+        # `slot_step_kind` accepts), finished with exit 0 as the stream reports it
+        slot_step(
+            ok(
+                w,
+                "run_command",
+                {"CommandLine": slot_forms(w, work, work / pr.A1_TEST)[True][0]},
+                receipts,
+                install,
+                26,
+            ),
+            0,
+        ),
     ]
     note, image = {"Path": str(work / "a1-note.txt")}, {"Path": str(work / "a1-image.png")}
     new = {"Path": str(work / "a1-new.txt"), "Content": "alpha"}
