@@ -28,6 +28,13 @@
       "trusted_extra_principals": [],
       "worker_principals": []
     },
+    "purge": {
+      "enabled": true,
+      "timeout_seconds": 120,
+      "scan_max_entries": 200000,
+      "max_candidates": 64,
+      "manifest_dir": ".tmp/pm-state/codex-purge"
+    },
     "hooks": {
       "policy_dir": ".tmp/pm-state/codex-hooks",
       "guard_config": "tools/agent-workflow/guard_config.json",

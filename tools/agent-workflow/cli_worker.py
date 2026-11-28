@@ -1681,6 +1681,13 @@ def release_worktree(name: str) -> int:
         if holder != str(owner):
             raise SystemExit(native_refusal("the retained worktree lease names another launcher"))
         snapshot = copy.deepcopy(entry)
+    if snapshot.get("backend") == "codex":
+        backend = sibling("codex_backend")
+        try:
+            # The retained lease names the recorded launcher, which phase A proved gone.
+            backend.purge_unreadable(snapshot, root, owner_pid=as_pid(owner))
+        except backend.purge_module().PurgeRefusedError as exc:
+            return worktree_blocked(name, cwd, "the unreadable scratch purge", exc)
     try:
         acl.check(root, cwd, policy, after=True)
     except (OSError, ValueError) as exc:
@@ -2429,6 +2436,11 @@ def run_codex_turn(
     backend.acl_check(worker)
     rc = launch_turn(name, worker, cmd, env, log, timeout_minutes, stdin_file=prompt_file)
     seconds = time.monotonic() - started
+    try:
+        # Sandbox-owned 0o700 entries the host cannot read or delete (task r3-cxpurge); the next start retries.
+        backend.purge_unreadable(worker, ROOT)
+    except backend.purge_module().PurgeRefusedError as exc:  # the one error contract of the purge
+        print(f"WARNING: unreadable scratch not purged: {exc}", file=sys.stderr)
     leftovers = clean_scratch(cx, worker["cwd"])
     if leftovers:
         print("WARNING: scratch not fully removed: " + "; ".join(leftovers), file=sys.stderr)
@@ -3450,6 +3462,7 @@ def worker_command(
                 entry.pop(key, None)
             save(data)
             failed: list[str] = []
+            deferred: dict[str, Any] | None = None
             if entry.get("backend") == "agy":
                 try:
                     sibling("agy_backend").clean_scratch(entry)
@@ -3463,7 +3476,9 @@ def worker_command(
                         f"worker {a.name} retired; incompatible stored configuration ({problem}); cleanup skipped"
                     )
                 else:
-                    failed += clean_scratch(entry["codex"], str(entry["cwd"]), drop_directory=True)
+                    # The purge can run for minutes: it and the scratch cleanup run after the registry lock is
+                    # released (the worktree lease still serializes this worktree).
+                    deferred = copy.deepcopy(entry)
             if a.purge_transcript:
                 if entry.get("backend") == "agy":
                     print(
@@ -3495,10 +3510,17 @@ def worker_command(
                         failed=failed,
                     )
                     print("\n".join(f"deleted {p}" for p in deleted) or "no transcript found")
-            if failed:
-                print("\n".join(f"NOT removed {line}" for line in failed))
-                print(f"worker {a.name} is retired; {len(failed)} path(s) could not be removed")
-                return 1
+        if deferred is not None:
+            backend = sibling("codex_backend")
+            try:
+                backend.purge_unreadable(deferred, ROOT)
+            except backend.purge_module().PurgeRefusedError as exc:
+                failed.append(f"unreadable scratch not purged: {exc}")
+            failed += clean_scratch(deferred["codex"], str(deferred["cwd"]), drop_directory=True)
+        if failed:
+            print("\n".join(f"NOT removed {line}" for line in failed))
+            print(f"worker {a.name} is retired; {len(failed)} path(s) could not be removed")
+            return 1
         return 0
 
     if a.cmd == "notify":

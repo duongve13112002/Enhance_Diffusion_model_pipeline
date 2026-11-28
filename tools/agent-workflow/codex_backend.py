@@ -50,6 +50,7 @@ RUNTIME_KEYS = (
     "hook_probe_record",
     "hooks",
     "acl",
+    "purge",
 )
 # `codex_home` value that leaves the home to Codex itself (its own default under the user profile); any other value is
 # an explicit path. A relative path named exactly like this is written `./default` (protocol-bound spelling).
@@ -195,6 +196,10 @@ def _sibling(name: str) -> Any:
         sys.modules[name] = module
         spec.loader.exec_module(module)
     return sys.modules[name]
+
+
+def purge_module() -> Any:
+    return _sibling("codex_purge")
 
 
 def hook_module() -> Any:
@@ -373,6 +378,7 @@ def validate_runtime(entry: object) -> dict[str, Any]:
             entry["disabled_features"], hooks.DISABLED_FEATURES, "runtime.disabled_features", "apps"
         )
         hook_options = hooks.options(entry["hooks"])
+        purge = purge_module().validate(entry["purge"])
     except ValueError as exc:
         refuse(str(exc))
     version = validate_codex_version(owner, entry["codex_version"])
@@ -416,6 +422,7 @@ def validate_runtime(entry: object) -> dict[str, Any]:
     return {
         "env_allow": allowed,
         "acl": acl_policy,
+        "purge": purge,
         "disabled_features": disabled,
         "codex_version": version,
         "binary_change": binary_change,
@@ -767,6 +774,8 @@ def resolve_worker(
         "hook_allowed_tools": settings["hook_allowed_tools"],
         "hook_id": uuid.uuid4().hex,
         "acl": runtime["acl"],
+        # Optional in stored rows (older rows stay loadable); purge_unreadable refuses a row without it.
+        "purge": runtime["purge"],
         "executable": None,
     }
     try:
@@ -1242,6 +1251,18 @@ def prepare_scratch(cx: Mapping[str, Any], cwd: Path) -> Path:
 
 def child_env(worker: Mapping[str, Any], base: Mapping[str, str], root: Path) -> dict[str, str]:
     """Build the allowlisted environment with configured home and checkout-local storage."""
+    env = sandbox_env(worker, base)
+    cx = worker["codex"]
+    scratch = prepare_scratch(cx, Path(worker["cwd"]))
+    env.update(child_storage(scratch, scratch / "tmp"))
+    scripts, _ = venv_layout(Path(cx["venv_dir"]))
+    env["PATH"] = str(scripts) + os.pathsep + env.get("PATH", "")
+    env["PYTHONPATH"] = (Path(worker["cwd"]) / "src").as_posix()
+    return env
+
+
+def sandbox_env(worker: Mapping[str, Any], base: Mapping[str, str]) -> dict[str, str]:
+    """The allowlisted environment and configured home, without scratch storage (host-launched sandbox runs)."""
     require_worker(worker)
     cx = worker["codex"]
     allowed = ENV_ALLOWLIST | {n.upper() for n in cx["env_allow"]}
@@ -1258,11 +1279,6 @@ def child_env(worker: Mapping[str, Any], base: Mapping[str, str], root: Path) ->
             module.refuse_home_divergence(env, Path.home())
         except module.BinaryError as exc:
             refuse(f"Codex home refused: {exc}")
-    scratch = prepare_scratch(cx, Path(worker["cwd"]))
-    env.update(child_storage(scratch, scratch / "tmp"))
-    scripts, _ = venv_layout(Path(cx["venv_dir"]))
-    env["PATH"] = str(scripts) + os.pathsep + env.get("PATH", "")
-    env["PYTHONPATH"] = (Path(worker["cwd"]) / "src").as_posix()
     return env
 
 
@@ -1492,16 +1508,23 @@ def startup_check(
             "codex startup check: no tracked .secrets/README.md to probe; the check cannot prove the deny"
         )
     check_prefix(cx["command"])
+    try:
+        # Before the first acl_check: one unreadable sandbox-owned entry would refuse it (task r3-cxpurge).
+        purge_unreadable(worker, root, env, runner)
+    except purge_module().PurgeRefusedError as exc:
+        refuse(f"codex startup check: unreadable scratch not purged: {exc}")
     check_dir = prepare_scratch(cx, cwd) / "check"
+    # The worker may write its scratch: a planted link at `check` would redirect the host writes below.
+    if check_dir.is_symlink() or os.path.isjunction(check_dir):
+        refuse(f"codex startup check: {check_dir} is a link; nothing is written through it")
     check_dir.mkdir(exist_ok=True)
+    if check_dir.resolve() != check_dir or not check_dir.is_dir():
+        refuse(f"codex startup check: {check_dir} is not a plain directory of the scratch")
     control = check_dir / "control.txt"
-    control.write_text(CONTROL_TOKEN, encoding="utf-8")
+    _fresh_write(control, CONTROL_TOKEN)
     reader_script = check_dir / "reader.py"
-    reader_script.write_text(READER_SOURCE, encoding="utf-8")
-    prefix = [*cx["command"], "sandbox", "-C", str(cwd)]
-    for item in permission_overrides(cx):
-        prefix += ["-c", item]
-    prefix += ["-P", cx["permission_profile"]]
+    _fresh_write(reader_script, READER_SOURCE)
+    prefix = sandbox_prefix(cx, cwd)
 
     def read(path: Path, echo: bool = False) -> tuple[int, str, str]:
         argv = [*prefix, *reader_argv(interpreter, reader_script, path, echo)]
@@ -1551,6 +1574,136 @@ def startup_check(
                 f"codex startup check inconclusive: the read of {label} ended with rc={code} "
                 f"(stderr {err.strip()[:120]!r}), which does not prove a permission denial; the job is not started"
             )
+
+
+def _fresh_write(path: Path, text: str) -> None:
+    """Write a host file in worker-writable scratch: an old plain single-linked file is removed first; a link, a
+    reparse point, a hard-linked or special file is refused (a write through it would land outside the scratch)."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        info = None
+    if info is not None:
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            refuse(f"codex startup check: {path} is a link or not a plain file; nothing is written")
+        path.unlink()
+    with path.open("x", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def sandbox_prefix(cx: Mapping[str, Any], cwd: Path) -> list[str]:
+    """`codex sandbox` with exactly the job's permission overrides and profile (no extra write root)."""
+    prefix = [*cx["command"], "sandbox", "-C", str(cwd)]
+    for item in permission_overrides(cx):
+        prefix += ["-c", item]
+    return [*prefix, "-P", cx["permission_profile"]]
+
+
+def purge_unreadable(
+    worker: Mapping[str, Any],
+    root: Path,
+    env: Mapping[str, str] | None = None,
+    runner: Callable[..., Any] | None = None,
+    *,
+    owner_pid: int | None = None,
+    platform: str | None = None,
+) -> dict[str, Any]:
+    """Delete the host-unreadable entries below `<cwd>/.tmp/` as their owner, the job's sandbox user (codex_purge).
+
+    Windows only (the protected 0o700 DACL is Windows behaviour). A disabled profile does nothing, so a poisoned
+    worktree stays refused by acl_check. Runs only while the worktree lease names `owner_pid` (default: this
+    process; recovery passes the recorded, verified-gone launcher) and no owned process tree is pending. Raises
+    codex_purge.PurgeRefusedError and nothing else: every failure (git, timeout, parse, identity, ownership, stale
+    row, OS) becomes that refusal with its reason, so no caller is left with a half-finished turn or a busy row.
+    Success is a host re-scan that finds nothing unreadable."""
+    module = purge_module()
+    if (READER_PLATFORM if platform is None else platform) != "win32":
+        return {"candidates": 0, "skipped": "platform"}
+    try:
+        return _purge_unreadable(module, worker, root, env, runner, owner_pid)
+    except module.PurgeRefusedError:
+        raise
+    except (Exception, SystemExit) as exc:
+        raise module.PurgeRefusedError(f"{type(exc).__name__}: {exc}") from exc
+
+
+def _purge_unreadable(
+    module: Any,
+    worker: Mapping[str, Any],
+    root: Path,
+    env: Mapping[str, str] | None,
+    runner: Callable[..., Any] | None,
+    owner_pid: int | None,
+) -> dict[str, Any]:
+    cx = worker["codex"]
+    if isinstance(cx, dict) and "purge" not in cx:
+        # A row stored before the purge existed keeps the old behaviour: nothing is deleted and acl_check still
+        # refuses a poisoned worktree; retire and restart the worker to get the setting.
+        return {"candidates": 0, "skipped": "row predates runtime.purge"}
+    require_worker(worker)
+    try:
+        settings = module.validate(cx.get("purge"))
+    except ValueError as exc:
+        raise module.PurgeRefusedError(
+            f"worker row has no valid purge settings ({exc}); retire and restart"
+        ) from exc
+    if not settings["enabled"]:
+        return {"candidates": 0, "skipped": "disabled"}
+    cwd = Path(worker["cwd"])
+    run = acl_module().native.controlled_run if runner is None else runner
+    acl = acl_module()
+    pid = os.getpid() if owner_pid is None else owner_pid
+
+    def lease_check() -> str | None:
+        if _sibling("owned_process_tree").pending_for(cwd):
+            return "an owned process tree of this worktree is still pending"
+        problem: str | None = module.lease_problem(
+            cwd, acl, Path(cx["project_root"]), cx["acl"], pid
+        )
+        return problem
+
+    def tracked() -> list[str]:
+        done = run(
+            [cx["acl"]["git_command"], "-C", str(cwd), "ls-files", "-z", "--", module.SCAN_DIR],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=cx["acl"]["timeout_seconds"],
+            cwd=str(root),
+            stdin=subprocess.DEVNULL,
+        )
+        if int(done.returncode) != 0:
+            raise module.PurgeRefusedError(
+                f"tracked-file listing failed (rc={done.returncode}); nothing purged"
+            )
+        return [p for p in str(done.stdout or "").split("\0") if p]
+
+    def guarded(argv: list[str], **kwargs: Any) -> Any:
+        check_argv(argv[len(cx["command"]) :], "sandbox", cx["write"])
+        executable_identity(cx)
+        return run(argv, **kwargs)
+
+    result: dict[str, Any] = module.run_purge(
+        cwd=cwd,
+        root=root,
+        scratch_root=Path(cx["scratch_root"]),
+        settings=settings,
+        prefix=sandbox_prefix(cx, cwd),
+        interpreter=lambda: reader_interpreter(cx, root),
+        tracked=tracked,
+        runner=guarded,
+        # The turn's own environment (TEMP/TMP and caches inside the worker scratch, CLAUDE.md section 6), built only
+        # when there is something to purge.
+        env=(lambda: child_env(worker, os.environ, root)) if env is None else (lambda: env),
+        lease_check=lease_check,
+        stem=f"{re.sub(r'[^A-Za-z0-9_-]', '_', cx['scratch_owner'])[:40]}-{uuid.uuid4().hex[:12]}",
+    )
+    return result
 
 
 def parse_log(text: str) -> dict[str, Any]:
