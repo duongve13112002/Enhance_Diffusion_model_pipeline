@@ -114,7 +114,12 @@ from tests.unit.gpu_preflight_support import DOUBLE_PROFILE, preflight_gate_pass
 EXAMPLE_SET = "configs/evaluation/count-verifier-set.example.json"
 REPORT = "runs/count/report.json"
 # Test-only thresholds of the tiny sets here (the profiles use decision 308b: 60 and 1).
-LENIENT = {"min_cases": 1, "max_false_attestations": 0, "confidence": 0.95}
+LENIENT = {
+    "min_cases": 1,
+    "max_false_attestations": 0,
+    "confidence": 0.95,
+    "report_path": None,
+}
 
 
 def dev() -> RuntimeSettings:

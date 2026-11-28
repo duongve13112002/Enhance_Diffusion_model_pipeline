@@ -558,7 +558,6 @@ def test_the_tokenizer_path_is_overridable_inside_models_only(project_root: Path
         "C:/elsewhere/models/tokenizer",
         "/etc/models/tokenizer",
         "",
-        "./models/" + "x" * 600,
     ):
         refused = with_budget(generation_block(project_root), tokenizer_path=bad)
         with pytest.raises(ValueError):

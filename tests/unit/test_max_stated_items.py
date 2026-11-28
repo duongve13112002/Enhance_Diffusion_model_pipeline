@@ -30,6 +30,7 @@ from tests.unit.test_auto_reference_keywords import (
     extract_reference_keywords,
     plan_double,
 )
+from tests.unit.test_generation_retrieval import PLANNER, retrieval_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 TODAY = 64  # test-only: the committed profiles' value
@@ -131,7 +132,6 @@ def test_the_generation_ledger_path_states_attributes_up_to_the_profile_count(
     from image_correction.generation_keywords import extract_generation_keywords
     from image_correction.generation_retrieval import keyword_gate
     from tests.support.generation_prose import prose_ledger
-    from tests.unit.test_generation_retrieval import PLANNER, retrieval_settings
 
     original, ledger = prose_ledger(
         "A red big old hat.",

@@ -587,7 +587,7 @@ def test_edit_reader_failure_modes_yield_zero_keywords(double: NegationDouble) -
     assert result.requested == () and result.failure == "negation_scope_unproven"
 
 
-def test_edit_reader_reason_bound_is_the_only_text_check() -> None:  # M5
+def test_edit_reader_reason_has_no_character_cap() -> None:  # M5; cap removed in 668f82e5
     def reason(length: int) -> Callable[[dict[str, Any]], dict[str, Any]]:
         def mutate(body: dict[str, Any]) -> dict[str, Any]:
             for entry in body["verdicts"]:
@@ -598,8 +598,9 @@ def test_edit_reader_reason_bound_is_the_only_text_check() -> None:  # M5
 
     ok, _, _, ids = _extract("entity:cup", NegationDouble(mutate=reason(512)))
     assert _requested(ok, ids) == {"cup"}
-    bad, _, _, _ = _extract("entity:cup", NegationDouble(mutate=reason(513)))
-    assert bad.requested == ()
+    # The former 512-character cap is gone (decision 744): only the wire size bounds the reason.
+    longer, _, _, longer_ids = _extract("entity:cup", NegationDouble(mutate=reason(513)))
+    assert _requested(longer, longer_ids) == {"cup"}
 
 
 def test_edit_same_object_text_twice_verdicts_follow_wire_ids() -> None:  # I2

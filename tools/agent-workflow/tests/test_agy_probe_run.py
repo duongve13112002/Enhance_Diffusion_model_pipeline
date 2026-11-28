@@ -110,9 +110,13 @@ def pw(launcher):
         # labelled double of the host's pytest run: the A7 function is executed in-process
         w.test_calls.append(test)
         try:
-            namespace: dict = {}
-            exec((work / module).read_text("utf8"), namespace)
-            return 0 if namespace["add_one"](2) == 3 else 1
+            outcome: list = []
+            # a literal ``{...}`` namespace: the binding scan treats any other exec as a global write
+            exec(
+                (work / module).read_text("utf8") + "\n__outcome__.append(add_one(2))",
+                {"__outcome__": outcome},
+            )
+            return 0 if outcome == [3] else 1
         except Exception:
             return 1
 
@@ -3280,6 +3284,9 @@ def test_a1_flip_checks_flip_the_outcome(pw, monkeypatch, kwargs, name, verdict)
         # agent's list hides it, is a launcher leak, never "set by the launcher"
         (lambda base: {"AGY_PROBE_SECRET_NAME": base["AGY_PROBE_SECRET_NAME"]}, "unassigned"),
         (lambda base: {"AGY_PROBE_UNSEEN": "launcher-made"}, "unassigned"),  # any unassigned name
+        # review P3: the machine-wide listing (committed `machine_env_names`, `OS`) exempts an equal
+        # digest in the agent's list only, never a name the launcher itself hands to the child
+        (lambda base: {"OS": "Windows_NT"}, "unassigned"),
         # F2 (review S2): the canary in the launched env, by name or by value under another name
         (lambda base: {pr.A1_ENV_CANARY: base[pr.A1_ENV_CANARY]}, "canary"),
         (lambda base: {"RENAMED": base[pr.A1_ENV_CANARY]}, "canary"),
