@@ -234,7 +234,13 @@ def test_the_label_pairing_admits_exactly_count_with_its_primary_route(
         "model_memory_confirm": "primary_vlm_route",  # T-E2f
         "sam_concept": "primary_vlm_route",  # T-VLM-GAPS-1B
     }
-    expected = (role, trigger) == ("sam_concept", "named_sam_concept") or (
+    # Decision 755 adds the named primary label for exactly its two named primary roles; the
+    # reference verifier keeps its arm label as well (the rewrite role takes no other label).
+    named_primary = trigger == "named_primary_route" and role in {
+        "prompt_enhancement_primary",
+        "reference_verify_primary",
+    }
+    expected = ((role, trigger) == ("sam_concept", "named_sam_concept") or named_primary) or (
         known
         and (
             trigger == own[role]

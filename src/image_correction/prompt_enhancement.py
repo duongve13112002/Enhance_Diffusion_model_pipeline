@@ -716,6 +716,8 @@ _ATTEMPT_KEYS: Final = (
     "model_text_writer",
     "model_text_roster",
     "reference_text_check",
+    "reason_detail",
+    "rewrite_output_bound",
 )
 
 
@@ -1434,6 +1436,8 @@ class PromptEnhancer:
                     current_model_text_session().require_active()
                 except ModelTextReadingError as error:
                     reason, prompt = error.code, None
+                    if error.detail is not None:
+                        lineage["reason_detail"] = error.detail
             lineage["reason"] = reason
             if prompt is not None:
                 lineage["enhancement_status"] = "accepted"
@@ -2128,6 +2132,8 @@ class PromptEnhancer:
                 )
                 current_model_text_session().require_active()
             except ModelTextReadingError as error:
+                if error.detail is not None:
+                    lineage["reason_detail"] = error.detail
                 return None, error.code
             if receipt.fields[0].presence != "absent":
                 return None, "candidate_contains_image_index"

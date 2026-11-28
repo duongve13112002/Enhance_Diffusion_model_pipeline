@@ -357,7 +357,7 @@ async def test_atk15_16_ledger_and_verifier_authority_remain_original() -> None:
             ((0, "entity", "logo"),),
         ),
         ("entity:猫", "entity:cat", "candidate_requirements_differ", ((0, "entity", "cat"),)),
-        ("entity:cat", "entity:cat\u200b", "model_text_reader_failed", None),
+        ("entity:cat", "entity:cat\u200b", "model_text_reader_binding_invalid", None),
         (
             "entity:cat,attribute:red cat",
             "entity:cat,attribute:blue dog",
@@ -380,7 +380,10 @@ async def test_atk17_18_unproven_counts_negation_binding_language_fallback(
     )
     assert result.enhanced_prompt is None
     assert result.lineage["reason"] == reason
-    if reason == "model_text_reader_failed":
+    if reason == "model_text_reader_binding_invalid":
+        # The refusal carries the exception class name only, never the candidate text.
+        assert result.lineage["reason_detail"] == "ValueError"
+        assert "cat" not in result.lineage["reason_detail"]
         assert result.lineage["calls"] == len(calls) == 1
         assert result.lineage["verification_calls"] == 0
         assert result.lineage["candidate_ledger_sha256"] is None
@@ -392,6 +395,33 @@ async def test_atk17_18_unproven_counts_negation_binding_language_fallback(
         assert result.lineage["candidate_ledger_sha256"] is not None
     assert result.lineage["original_ledger_sha256"] == ledger(original).sha256
     assert closed == [True]
+
+
+class SessionRevokingBudget(GeneratorTokenizerDouble):
+    """Labelled double: a later failed reader batch revokes the job after the candidate read."""
+
+    def count(self, prompt: str) -> int:
+        from image_correction.model_text_reader import current_model_text_session
+
+        session = current_model_text_session()
+        if session.spent:
+            session.invalidate("model_text_reader_failed", "RuntimeError")
+        return super().count(prompt)
+
+
+@pytest.mark.asyncio
+async def test_a_job_revoked_after_an_accepted_read_falls_back_with_the_first_code_and_detail() -> (
+    None
+):
+    original = "entity:cat"
+    result, _, _ = await run_enhancer(
+        original, {"prompt": original}, candidate_items=None, budget=SessionRevokingBudget(64)
+    )
+    assert result.enhanced_prompt is None
+    assert result.lineage["reason"] == "model_text_reader_failed"
+    assert result.lineage["reason_detail"] == "RuntimeError"
+    assert result.lineage["enhancement_status"] == "fallback"
+    assert "model_text_reading" not in result.lineage
 
 
 @pytest.mark.asyncio
