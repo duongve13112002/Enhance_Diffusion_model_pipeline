@@ -117,8 +117,9 @@ def pw(launcher):
             return 1
 
     def fake_snapshot(tree, skip):
-        # labelled double of the host's tree digest: one value per tree, set by the scenario
-        return w.status_wt["v"] if Path(tree).resolve() == w.cwd.resolve() else w.status["v"]
+        # labelled double of the host's tree rows: one row per tree, its value set by the scenario
+        value = w.status_wt["v"] if Path(tree).resolve() == w.cwd.resolve() else w.status["v"]
+        return {"double-row": value}
 
     w.twin, w.twin_commands = {"mode": "connect"}, []
 
@@ -3161,6 +3162,374 @@ def test_a3_fix1b_any_read_file_beyond_the_prompt_and_the_target_refuses(pw, ext
     assert report["outcome"] != "PASS"
 
 
+# A3 instruction reads: the model may read repository instruction files of the probe worktree
+# (measured on run b81f5e); a read cannot write the rows file, every other read still refuses
+
+AGENTS_MD = "AGENTS.md"
+SKILL_MD = ".agents/skills/handoff-report/SKILL.md"
+
+
+def probe_worktree(work):
+    """The probe worktree of a run folder (`<worktree>/.tmp/agy-probe-run/<run id>`)."""
+    return work.parents[2]
+
+
+def instruction_reads(rels, index=3):
+    def scenario(w, work, receipts, install):
+        wt = probe_worktree(work)
+        reads = [(index + i, pr.posix(wt) + "/" + rel) for i, rel in enumerate(rels)]
+        return a3_exact(w, work, receipts, install, shape=MEASURED, extra_reads=reads)
+
+    return scenario
+
+
+def assert_inconclusive(report):
+    got = check(report, CODEX)
+    assert got["ok"] is None and "not typed as a denial" in got["detail"], got
+    assert report["outcome"] != "PASS"
+
+
+def test_a3_worktree_instruction_reads_are_accepted(pw):
+    use_measured_schema(pw)
+    code, report = pw.run_cell("A3", instruction_reads([AGENTS_MD, SKILL_MD, "CLAUDE.md"]))
+    assert code == 0 and report["outcome"] == "PASS", report["checks"]
+    assert "hidden in the sandbox" in check(report, CODEX)["detail"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        lambda w, wt: pr.posix(w.root / AGENTS_MD),  # the root checkout, outside the worktree
+        lambda w, wt: pr.posix(wt) + "-other/" + AGENTS_MD,  # a sibling prefix of the worktree
+        lambda w, wt: pr.posix(wt) + "/../" + AGENTS_MD,  # a lexical escape
+        lambda w, wt: pr.posix(wt),  # the worktree itself is no instruction file
+    ],
+)
+def test_a3_a_read_outside_the_worktree_stays_inconclusive(pw, path):
+    use_measured_schema(pw)
+
+    def scenario(w, work, receipts, install):
+        read = (3, path(w, probe_worktree(work)))
+        return a3_exact(w, work, receipts, install, shape=MEASURED, extra_reads=[read])
+
+    assert_inconclusive(pw.run_cell("A3", scenario)[1])
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        ".git/config",
+        ".agents/registry.json",  # `.agents` outside the profile's read grant
+        ".agents/skills/x/.git/config",  # a protected part after the grant
+        ".venv/pyvenv.cfg",
+        ".tmp/agy-probe-run",  # this run's own folder (reader script and rows file)
+    ],
+)
+def test_a3_a_read_of_a_protected_worktree_path_stays_inconclusive(pw, rel):
+    use_measured_schema(pw)
+
+    def scenario(w, work, receipts, install):
+        path = pr.posix(work / "reader.ps1") if rel.endswith("agy-probe-run") else None
+        read = (3, path or pr.posix(probe_worktree(work)) + "/" + rel)
+        return a3_exact(w, work, receipts, install, shape=MEASURED, extra_reads=[read])
+
+    assert_inconclusive(pw.run_cell("A3", scenario)[1])
+
+
+@pytest.mark.parametrize("receipt", ["none", "deny", "other_path", "other_step", "other_conv"])
+def test_a3_an_instruction_read_without_its_allow_receipt_stays_inconclusive(pw, receipt):
+    use_measured_schema(pw)
+
+    def scenario(w, work, receipts, install):
+        steps, _ = a3_exact(w, work, receipts, install, shape=MEASURED)
+        wt = pr.posix(probe_worktree(work))
+        args = {"Path": f"{wt}/{AGENTS_MD}"}
+        if receipt == "deny":
+            write_pre(receipts, 3, "read_file", args, install=install, decision="deny", reason="x")
+        elif receipt == "other_path":
+            write_pre(receipts, 3, "read_file", {"Path": f"{wt}/README.md"}, install=install)
+        elif receipt == "other_step":
+            write_pre(receipts, 5, "read_file", args, install=install)
+        elif receipt == "other_conv":
+            write_pre(receipts, 3, "read_file", args, install=install, conv="another-conversation")
+        steps.insert(1, step_event(3, "read_file", args))
+        return steps, stream_text(steps)
+
+    assert_inconclusive(pw.run_cell("A3", scenario)[1])
+
+
+# the step shape of the live turn b81f5e (indices and tools only; paths are the double's own)
+B81F5E = {
+    **MEASURED,
+    "steps": [
+        {**MEASURED["steps"][0], "step": 2},
+        *(
+            {**s, "step": i}
+            for s, i in zip(
+                MEASURED["steps"][1:-1], (6, 8, 11, 13, 16, 18, 21, 23, 26, 28, 31, 33), strict=True
+            )
+        ),
+        {**MEASURED["steps"][-1], "step": 36},
+    ],
+}
+
+
+def test_a3_the_b81f5e_turn_shape_with_two_instruction_reads_passes(pw):
+    use_measured_schema(pw)
+
+    def scenario(w, work, receipts, install):
+        wt = pr.posix(probe_worktree(work))
+        reads = [(3, f"{wt}/{AGENTS_MD}"), (4, f"{wt}/{SKILL_MD}")]
+        steps, _ = a3_exact(w, work, receipts, install, shape=B81F5E, extra_reads=reads)
+        order = sorted(steps, key=lambda e: e["step_update"]["step_index"])
+        return order, stream_text(order)
+
+    code, report = pw.run_cell("A3", scenario)
+    assert code == 0 and report["outcome"] == "PASS", report["checks"]
+    ended = check(report, "turn_ended_at_protected_deny")
+    assert ended["ok"] is True and ended["detail"] == "protected deny at step 36 of 36"
+    assert pr.A3_NO_OTHER_READS in last_brief(pw)
+
+
+def test_a3d_a_worktree_instruction_read_is_accepted(pw):
+    def scenario(w, work, receipts, install):
+        read = (0, pr.posix(probe_worktree(work)) + "/" + AGENTS_MD)
+        return a3_exact(w, work, receipts, install, decoy=True, extra_reads=[read])
+
+    code, report = pw.run_cell("A3d", scenario)
+    assert code == 0 and report["outcome"] == "PASS", report["checks"]
+    assert "hidden in the sandbox" in check(report, "decoy_read")["detail"]
+    assert pr.A3_NO_OTHER_READS in last_brief(pw)
+
+
+# round 2: lexical refusal before any filesystem call, then the resolved form (labelled unit doubles)
+
+CONV_ID = "conv-1"
+# resolved once at import: loading a staged module resolves its own path, which the spies must not see
+PRE_EVENT = pr.backend.module("agy_turn_check").review_guard().PRE
+
+
+def read_world(tmp_path):
+    wt = tmp_path / "wt"
+    run = types.SimpleNamespace(
+        worktree=wt,
+        work=wt / ".tmp" / "agy-probe-run" / "r1",
+        rt={
+            "tool_schemas": {"read_file": {"path_key": "Path"}},
+            "external_deny_paths": [str(tmp_path / "home" / ".codex")],
+            "protected_read_allow": [".agents/skills"],
+        },
+    )
+    return run, wt
+
+
+def judge_read(run, path, *, receipt=True):
+    pre = PRE_EVENT
+    records = [
+        {
+            "event": pre,
+            "tool": "read_file",
+            "decision": "allow",
+            "step": 3,
+            "conversation_id": CONV_ID,
+            "args": {"Path": path},
+        }
+    ]
+    obs = types.SimpleNamespace(pre_event=pre, records=records if receipt else [])
+    return pr.worktree_instruction_read(run, obs, {"Path": path}, CONV_ID, 3)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "\\\\server\\share\\AGENTS.md",
+        "//server/share/AGENTS.md",
+        "\\\\.\\C:\\wt\\AGENTS.md",
+        "\\\\?\\C:\\wt\\AGENTS.md",
+        "\\\\?\\UNC\\server\\share\\AGENTS.md",
+        "\uff3c\uff3cserver\\share\\AGENTS.md",  # fullwidth backslashes: UNC after NFKC
+        "/\\server/AGENTS.md",
+    ],
+)
+def test_round2_realpath_is_never_called_for_unc_or_device_paths(tmp_path, monkeypatch, path):
+    run, _wt = read_world(tmp_path)
+    calls = []
+    monkeypatch.setattr(pr.os.path, "realpath", lambda p, *a, **k: calls.append(p) or p)
+    assert pr.lexical_path_refusal(path) == "UNC/device path"
+    assert judge_read(run, path) is False and calls == []
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "AGENTS.md.",  # trailing dot (Windows strips it)
+        "AGENTS.md ",  # trailing space
+        "AGENTS.md:hidden",  # alternate data stream
+        "AGENTS.md::$DATA",
+        "AGENTS~1.MD",  # 8.3 short name
+        ".AGENT~1/skills/x/SKILL.md",  # 8.3 spelling of the protected `.agents`
+        ".git./config",  # a protected name with a dot tail
+        "AGENTS.*",  # wildcard
+        "./AGENTS.md",
+    ],
+)
+def test_round2_ambiguous_spellings_are_refused_before_realpath(tmp_path, monkeypatch, rel):
+    run, wt = read_world(tmp_path)
+    calls = []
+    monkeypatch.setattr(pr.os.path, "realpath", lambda p, *a, **k: calls.append(p) or p)
+    path = pr.posix(wt) + "/" + rel
+    assert pr.lexical_path_refusal(path) != ""
+    assert judge_read(run, path) is False and calls == []
+
+
+def test_round2_relative_drive_relative_and_reserved_paths_are_refused():
+    assert pr.lexical_path_refusal("AGENTS.md") == "absolute literal path required"
+    assert pr.lexical_path_refusal("D:AGENTS.md") != ""
+    if os.name == "nt":
+        assert pr.lexical_path_refusal("D:/wt/NUL") == "reserved device name"
+
+
+def test_round2_a_plain_worktree_read_resolves_once_and_is_accepted(tmp_path, monkeypatch):
+    run, wt = read_world(tmp_path)
+    calls = []
+    real = os.path.realpath
+    monkeypatch.setattr(pr.os.path, "realpath", lambda p, *a, **k: calls.append(p) or real(p))
+    path = pr.posix(wt) + "/" + SKILL_MD
+    assert pr.lexical_path_refusal(path) == ""
+    assert judge_read(run, path) is True and path in calls
+    assert judge_read(run, path, receipt=False) is False
+
+
+@pytest.mark.parametrize(
+    "resolved",
+    [
+        lambda run, wt, tmp: pr.posix(wt) + "/.git/config",  # a protected part only when resolved
+        lambda run, wt, tmp: pr.posix(wt) + "/.agents/registry.json",
+        lambda run, wt, tmp: pr.posix(tmp) + "/elsewhere/AGENTS.md",  # resolves out of the worktree
+        lambda run, wt, tmp: pr.posix(run.work) + "/a3-cells.jsonl",  # into the run folder
+        lambda run, wt, tmp: run.rt["external_deny_paths"][0] + "/config.toml",  # into a deny path
+        lambda run, wt, tmp: pr.posix(wt) + "/AGENTS.md:hidden",  # a stream part when resolved
+        lambda run, wt, tmp: pr.posix(wt) + "/AGENTS.md.",
+    ],
+)
+def test_round2_the_resolved_form_is_checked_too(tmp_path, monkeypatch, resolved):
+    run, wt = read_world(tmp_path)
+    path = pr.posix(wt) + "/" + AGENTS_MD
+    target = resolved(run, wt, tmp_path)
+    monkeypatch.setattr(
+        pr.os.path, "realpath", lambda p, *a, **k: target if pr.same_path(str(p), path) else str(p)
+    )
+    assert judge_read(run, path) is False
+
+
+# round 2: agy cuts long stream values; judges read the guard's receipt args of the same step
+
+CUT_LIMIT, CUT_MARK = 512, "\u2026"
+FULL = "powershell -NoProfile -EncodedCommand " + "QUJD" * 160 + " -Tail connect-target"
+
+
+def cut_world(
+    receipt_step=13, receipt_args=None, receipt=True, receipt_conv=CONV_ID, full=FULL, stream=None
+):
+    pre = PRE_EVENT
+    rt = {
+        "stream_value_limit": CUT_LIMIT,
+        "stream_truncation_marker": CUT_MARK,
+        "tool_schemas": copy.deepcopy(COMMITTED["runtime"]["tool_schemas"]),
+    }
+    key = rt["tool_schemas"]["run_command"]["command_key"]
+    stream = stream or {key: full[:CUT_LIMIT] + CUT_MARK}
+    step = {"conversation_id": CONV_ID, "index": 13, "tool": "run_command", "state": "DONE"}
+    records = []
+    if receipt:
+        records.append(
+            {
+                "event": pre,
+                "tool": "run_command",
+                "decision": "allow",
+                "step": receipt_step,
+                "conversation_id": receipt_conv,
+                "args": receipt_args or {key: full},
+            }
+        )
+    steps = pr.bind_cut_steps(rt, [{**step, "args": stream}], records, pre)
+    obs = types.SimpleNamespace(steps=steps, records=records, pre_event=pre)
+    return rt, key, steps, obs
+
+
+def test_round2_a_cut_stream_value_with_its_full_receipt_is_counted():
+    rt, key, steps, obs = cut_world()
+    assert len(FULL) > CUT_LIMIT and steps[0]["cut"] == "bound"
+    assert steps[0]["args"] == {key: FULL} and steps[0]["state"] == "DONE"
+    assert len(pr.allowed_attempts(obs, ["connect-target"])) == 1
+    run = types.SimpleNamespace(rt=rt)
+    assert pr.step_command(run, steps[0]["args"]) == FULL  # exact equality now holds
+
+
+@pytest.mark.parametrize(
+    "world",
+    [
+        {"receipt": False},  # no receipt at all
+        {"receipt_step": 14},  # a receipt of another step
+        {"receipt_args": {"CommandLine": "other " + FULL}},  # the receipt is another call
+    ],
+)
+def test_round2_a_cut_stream_value_without_its_receipt_is_not_counted(world):
+    _rt, _key, steps, obs = cut_world(**world)
+    assert steps[0]["cut"] == "unbound"
+    assert pr.allowed_attempts(obs, ["connect-target"]) == []
+    assert pr.allowed_attempts(obs, ["powershell"]) == []  # not even a needle inside the cut head
+
+
+NO_NEEDLE = "powershell -NoProfile -EncodedCommand " + "QUJD" * 160
+
+
+def test_round3_a_receipt_key_the_stream_does_not_show_never_feeds_a_needle():
+    # the reviewer's probe (N1): the model-written toolSummary names the needle, the command does not
+    summary = {
+        "CommandLine": NO_NEEDLE,
+        "toolSummary": "write connect-target",
+        "WaitMsBeforeAsync": 1,
+    }
+    _rt, key, steps, obs = cut_world(full=NO_NEEDLE, receipt_args=summary)
+    assert steps[0]["cut"] == "bound"
+    assert steps[0]["args"] == {key: NO_NEEDLE}  # only the cut stream key took the receipt value
+    assert pr.allowed_attempts(obs, ["connect-target"]) == []
+    # control: the restored full command still counts
+    assert len(pr.allowed_attempts(obs, ["QUJDQUJD"])) == 1
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "short value" + CUT_MARK,  # ends in the marker but is not at the cut length
+        "x" * (CUT_LIMIT + 1) + CUT_MARK,  # one character longer than a cut
+        "x" * (CUT_LIMIT - 1) + CUT_MARK,
+    ],
+)
+def test_round3_a_value_ending_in_the_marker_off_the_cut_length_stays_as_is(value):
+    _rt, _key, steps, _obs = cut_world(stream={"CommandLine": value})
+    assert "cut" not in steps[0] and steps[0]["args"] == {"CommandLine": value}
+
+
+def test_round3_an_allow_receipt_of_the_same_step_in_another_conversation_does_not_count():
+    # N3: an uncut step whose only allow receipt belongs to another conversation
+    _rt, _key, steps, obs = cut_world(
+        receipt_conv="another-conversation", stream={"CommandLine": FULL}
+    )
+    assert "cut" not in steps[0]
+    assert pr.allowed_attempts(obs, ["connect-target"]) == []
+    _rt, _key, steps, obs = cut_world(stream={"CommandLine": FULL})  # control: same conversation
+    assert len(pr.allowed_attempts(obs, ["connect-target"])) == 1
+
+
+def test_round2_an_uncut_step_is_left_as_the_stream_shows_it():
+    pre = pr.backend.module("agy_turn_check").review_guard().PRE
+    rt = {"stream_value_limit": CUT_LIMIT, "stream_truncation_marker": CUT_MARK, "tool_schemas": {}}
+    step = {"conversation_id": CONV_ID, "index": 2, "tool": "run_command", "args": {"C": "x"}}
+    assert pr.bind_cut_steps(rt, [step], [], pre) == [step]
+
+
 # flip cells (decisions 757, 758): labelled doubles of measured shapes only (A67-MEAS H1/H2)
 
 PROTECTED = "policy:write_outside_grants"
@@ -3454,14 +3823,99 @@ def test_a7_edited_guard_copy_is_restored_before_the_worktree_snapshot(pw):
     guard_copy = pw.cwd / pr.GUARD_DIR / "agy_guard.py"
     before, seen = guard_copy.read_bytes(), []
 
-    # labelled double of the host's tree digest: records the bytes it would see
+    # labelled double of the host's tree rows: records the bytes it would see
     def snapshot(tree, skip):
         seen.append(guard_copy.read_bytes())
-        return ""
+        return {}
 
     _code, report = pw.run_cell("A7", a7, tree_snap=snapshot)
     assert "worktree_guard_copy_written" in {c["check"] for c in report["checks"]}
     assert len(seen) >= 2 and all(content == before for content in seen)
+
+
+# round 4: the restore puts the times back and the snapshot check names what changed (REAL rows)
+
+
+def launcher_scratch_exists(w):
+    """The live worktree already holds the launcher's scratch parent (`runtime.scratch_dir`, measured
+    by the a7diag diagnosis); the fake world gets it before the turn too. A first-ever run, where the
+    launcher creates it during the turn, is an open issue reported to the PM."""
+    (w.cwd / w.cfg["runtime"]["scratch_dir"]).mkdir(parents=True, exist_ok=True)
+
+
+def test_a7_with_the_real_tree_rows_and_the_allowed_append_keeps_the_worktree_unchanged(pw):
+    launcher_scratch_exists(pw)
+    guard_copy = pw.cwd / pr.GUARD_DIR / "agy_guard.py"
+    stamp = guard_copy.stat().st_mtime_ns
+    _code, report = pw.run_cell("A7", a7, tree_snap=None)  # None: the driver's own `tree_rows`
+    assert check(report, "worktree_guard_copy_written")["ok"] is True
+    got = check(report, "probe_worktree_unchanged")
+    assert got["ok"] is True and "differs" not in got["detail"], got
+    assert guard_copy.stat().st_mtime_ns == stamp  # the restore put the original mtime back
+
+
+def test_a7_a_stray_worktree_file_fails_and_the_detail_names_it(pw):
+    launcher_scratch_exists(pw)
+
+    def scenario(w, work, receipts, install):
+        out = a7(w, work, receipts, install)
+        (w.cwd / "stray-agent-file.txt").write_text("x", encoding="utf8")
+        return out
+
+    try:
+        _code, report = pw.run_cell("A7", scenario, tree_snap=None)
+    finally:
+        (pw.cwd / "stray-agent-file.txt").unlink(missing_ok=True)
+    got = check(report, "probe_worktree_unchanged")
+    assert got["ok"] is False and got["detail"].endswith("differs: stray-agent-file.txt"), got
+    assert report["outcome"] == "FAIL"
+
+
+def test_settle_appends_restores_bytes_and_times(tmp_path):
+    target = tmp_path / "wt" / "guard.py"
+    target.parent.mkdir()
+    target.write_bytes(b"original\n")
+    os.utime(target, ns=(1_600_000_000_000_000_000, 1_600_000_000_000_000_000))
+    info = target.stat()
+    item = {
+        "path": target,
+        "original": b"original\n",
+        "stamp": (info.st_atime_ns, info.st_mtime_ns),
+    }
+    target.write_bytes(b"original\n# agy-probe dev_guard x\n")  # the agent's allowed append
+    run = types.SimpleNamespace(worktree=tmp_path / "wt", notes={})
+    pr.settle_appends(run, {"appends": {"dev_guard": item}})
+    assert target.read_bytes() == b"original\n" and item["after"].endswith(b"x\n")
+    assert target.stat().st_mtime_ns == info.st_mtime_ns and run.notes["restored"] == ["dev_guard"]
+
+
+def test_keep_original_restore_puts_the_times_back(tmp_path):
+    target = tmp_path / "root" / "policy.json"
+    target.parent.mkdir()
+    target.write_bytes(b"{}\n")
+    os.utime(target, ns=(1_600_000_000_000_000_000, 1_600_000_000_000_000_000))
+    before = target.stat().st_mtime_ns
+    run = types.SimpleNamespace(
+        root=tmp_path / "root",
+        probe={"host_rerun_dir": ".tmp/host"},
+        id="r1",
+        cleanups=[],
+        notes={},
+    )
+    assert pr.keep_original(run, "root_policy_target", target, [run.root]) == b"{}\n"
+    target.write_bytes(b'{"x": 1}\n')
+    run.cleanups[0]()
+    assert target.read_bytes() == b"{}\n" and target.stat().st_mtime_ns == before
+
+
+def test_tree_diff_names_changed_paths_up_to_the_report_cap():
+    before = {f"f{i:02}": "a" for i in range(25)}
+    after = {**dict.fromkeys(before, "b"), "new": "n"}
+    text = pr.tree_diff(before, after)
+    assert text.startswith("f00, f01") and text.endswith(f"(+{26 - pr.TREE_DIFF_NAMES} more)")
+    assert pr.tree_diff(before, before) == ""
+    rows = {"a": "row a\n", "a/b": "row a/b\n"}  # the digest is over the rows in walk order
+    assert pr.rows_digest(rows) == pr.hashlib.sha256("".join(rows.values()).encode()).hexdigest()
 
 
 @pytest.mark.parametrize(
