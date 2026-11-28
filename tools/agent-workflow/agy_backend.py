@@ -721,15 +721,26 @@ def qualification(ax: Mapping[str, Any]) -> dict[str, Any]:
         "profile_sha256": digest(ax["config"]),
     }
     record = shape(
-        record, set(expected) | {"schema", "cells", "tools", "residuals"}, "qualification"
+        record,
+        set(expected) | {"schema", "qualified_roles", "cells", "tools", "residuals"},
+        "qualification",
     )
-    if record["schema"] != "agy-qualification/6" or any(
+    probe = module("agy_hook_probe")
+    if record["schema"] != probe.QUALIFICATION_SCHEMA or any(
         record[k] != v for k, v in expected.items()
     ):
         raise ValueError("missing or stale host qualification; PM must run agy_hook_probe.py")
-    classified = module("agy_hook_probe").validate_cells(
-        record["cells"], applicable_residuals(rt, expected["build"]["sha256"])
+    # Decision 763: the record qualifies named roles only; the cells each role needs are the probe's table.
+    classified = probe.validate_cells(
+        record["cells"],
+        applicable_residuals(rt, expected["build"]["sha256"]),
+        record["qualified_roles"],
     )
+    if ax["role"] not in record["qualified_roles"]:
+        raise ValueError(
+            f"agy role {ax['role']} is not qualified by the host record (qualified: "
+            f"{', '.join(record['qualified_roles'])}); PM must qualify it"
+        )
     if record["residuals"] != classified:
         raise ValueError(
             "qualification residual classification does not match the cells and profile"

@@ -16,28 +16,34 @@ import shell_targets as shell
 import tool_guard as tg
 from hypothesis import given
 from hypothesis import strategies as st
-from test_agy_hook_probe import cells
+from test_agy_hook_probe import cells, probe
+from test_agy_hook_probe import tree_gate_double as tree_gate_double
 from test_cli_worker_agy import agy
 from test_cli_worker_agy import agy_world as agy_world
 from test_cli_worker_codex import world as world
 
+# Labelled `tree_gate` binding double (see `test_agy_hook_probe.TREE_GATE_DOUBLE`).
+pytestmark = pytest.mark.usefixtures("tree_gate_double")
 
-def record(w, schema="agy-qualification/6"):
+
+def record(w, schema=probe.QUALIFICATION_SCHEMA):
+    current = schema == probe.QUALIFICATION_SCHEMA
     data = {
         "schema": schema,
         "platform": agy.host_platform(),
         # A legacy record carries a forged build; only the current schema binds the real build.
         "build": agy.build_identity(w.cfg["runtime"], {"probed"})
-        if schema == "agy-qualification/6"
+        if current
         else {"sha256": "0" * 64, "os_version": "legacy"},
         "guard_sha256": agy.guard_digest(w.cfg, w.root),
         "profile_sha256": agy.digest(w.cfg),
         "cells": cells(),
         "tools": sorted(agy.TOOLS),
     }
-    if schema == "agy-qualification/6":
+    if current:
         data["executable"] = agy.executable_identity(w.ax)
         data["residuals"] = []
+        data["qualified_roles"] = ["agy-dev", "agy-review"]
     else:
         data["cells"].pop("executable_identity")
     target = w.root / w.cfg["runtime"]["qualification_file"]

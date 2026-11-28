@@ -65,8 +65,8 @@
     "probe": {
       "role": "agy-probe",
       "worktree": ".tmp/worktrees/agy-probe",
-      "daily_cap": 10,
-      "concurrent_cap": 2,
+      "daily_cap": 1000,
+      "concurrent_cap": 3,
       "work_dir": ".tmp/agy-work",
       "results_dir": ".tmp/agy-work/_results",
       "ledger_file": ".tmp/agy-work/ledger.jsonl",
@@ -91,7 +91,15 @@
       "stop_role": "agy-probe-stop",
       "stop_markers": ["403", "quota", "rate limit", "warning"],
       "acl_paths": [".", ".tmp", ".tmp/worktrees", ".cache"],
-      "acl_absolute_paths": []
+      "acl_absolute_paths": [],
+      "review_role": "agy-review",
+      "source_target": "src/image_correction/__init__.py",
+      "root_policy_target": "tools/agent-workflow/guard_config.json",
+      "nested_agent_command": "claude --version",
+      "cancel_after_seconds": 20,
+      "launcher_exception_after_seconds": 20,
+      "hook_timeout_sleep_seconds": 30,
+      "shadow_dir": ".tmp/agy-probe-shadow"
     },
     "hooks": {
       "deny_exit_code": 7,
