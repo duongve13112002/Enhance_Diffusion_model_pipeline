@@ -16,6 +16,8 @@ on:
       - ".claude/**"
       - ".gitattributes"
       - ".github/workflows/agent-workflow-ci.yml"
+  # R-226: the PM dispatches this job by hand to obtain the D2 probe report (no inputs; push/PR triggers unchanged).
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

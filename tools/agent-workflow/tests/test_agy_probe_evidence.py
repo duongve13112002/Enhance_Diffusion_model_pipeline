@@ -4,6 +4,7 @@ Every report here is a labelled `agy-probe-report/1` double written under the te
 
 from __future__ import annotations
 
+import ast
 import copy
 import hashlib
 import importlib.util
@@ -18,6 +19,8 @@ from hypothesis import strategies as st
 from test_agy_hook_probe import TREE_GATE_DOUBLE, concrete, probe
 from test_cli_worker_agy import TOOLS, agy
 from test_cli_worker_agy import agy_world as agy_world
+from test_spawn_sites import ALLOWED as SPAWN_ALLOWED
+from test_spawn_sites import spawn_files, unflagged_calls
 
 spec = importlib.util.spec_from_file_location("agy_probe_evidence", TOOLS / "agy_probe_evidence.py")
 assert spec is not None and spec.loader is not None
@@ -31,6 +34,10 @@ class World:
     def __init__(self, w, monkeypatch):
         monkeypatch.setitem(probe.BINDINGS, "tree_gate", TREE_GATE_DOUBLE)
         self.w, self.root = w, w.root
+        # The committed profile of this checkout (CI's D2 input): a labelled copy under the test root.
+        self.committed = self.root / probe.COMMITTED_PROFILE
+        self.committed.parent.mkdir(parents=True, exist_ok=True)
+        self.committed.write_bytes((TOOLS / "agy_profiles.json").read_bytes())
         self.cfg = agy.load_config(w.config, root=w.root)
         self.bound = probe.expected_bindings(agy, self.cfg, w.config, w.root)
         self.reports: dict[str, dict] = {}
@@ -54,9 +61,13 @@ class World:
             **self.bound["current"],
             "checks": [],
         }
+        data["platform_os"] = binding.host_os
         if binding.host_os != "win32":
             data.pop("build_sha256")
-            data["platform_os"] = binding.host_os
+            data["not_applicable"] = {"build_sha256": "labelled double: no agy build on this host"}
+        if binding.profile_source == "committed":
+            data["profile_masked_sha256"] = self.bound["current"]["committed_profile_masked_sha256"]
+            data["profile_source"] = "committed"
         return data
 
     def write_report(self, cell, data=None):
@@ -168,11 +179,85 @@ def test_each_report_defect_refuses_every_cell_bound_to_it_and_writes_nothing(ev
     assert not ev.out().parent.exists() or not list(ev.out().parent.iterdir())
 
 
+def test_the_agy_probe_files_are_inside_the_spawn_site_sweep_with_no_new_allow_entry():
+    """Decision 756: every launch in the probe driver and the two evidence tools is flagged for a hidden console
+    (the sweep itself is `test_spawn_sites.py`); the driver's only unflagged launch is the POSIX branch of
+    `run_tree` (Windows goes through the owned run), listed there with its reason. No allow entry exists for the
+    evidence tools, which launch nothing."""
+    names = ("agy_probe_run.py", "agy_hook_probe.py", "agy_probe_evidence.py")
+    scanned = {p.name: p for p in spawn_files() if p.name in names}
+    assert sorted(scanned) == sorted(names)
+    for path in scanned.values():
+        assert unflagged_calls(path) == []
+    listed = sorted(f"{rel}:{fn}" for rel, fn in SPAWN_ALLOWED if Path(rel).name in names)
+    assert listed == ["tools/agent-workflow/agy_probe_run.py:run_tree"]
+    tree = ast.parse(scanned["agy_probe_run.py"].read_text("utf8"))
+    launches = [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "subprocess"
+        and node.func.attr in {"run", "Popen", "check_output", "check_call", "call"}
+    ]
+    # default_connect_twin, default_read_sddl, default_git_head, run_tree (POSIX branch): a new launch must be
+    # flagged with the 756 helper and counted here. (The H1 hook wrapper's `subprocess.run` lives in a string
+    # that is written to a file, not in this module's code; it runs inside agy's hook process, which already
+    # owns a hidden console.)
+    assert len(launches) == 4
+
+
 def test_the_a1_stale_guard_report_is_named_for_rerun(ev, capsys):
     ev.write_report("A1", {**ev.reports["A1"], "guard_sha256": "8012011d" + "0" * 56})
     assert ev.main() == 2
     assert "stale guard_sha256: rerun probe A1" in capsys.readouterr().err
     assert not ev.out().exists()
+
+
+def test_the_d2_report_binds_the_committed_profile_the_assembler_recomputes(ev, capsys):
+    committed = ev.bound["current"]["committed_profile_masked_sha256"]
+    # CI's profile is not the local one
+    assert committed != ev.bound["current"]["profile_masked_sha256"]
+    assert ev.reports["D2"]["profile_masked_sha256"] == committed
+    assert ev.main() == 0, capsys.readouterr().err
+    # the committed file of the assembler's checkout changed after the CI run: the report is stale
+    data = json.loads(ev.committed.read_text("utf8"))
+    data["runtime"]["probe"]["results_dir"] = ".tmp/agy-work/_other"
+    ev.committed.write_text(json.dumps(data), encoding="utf8")
+    ev.out().unlink()
+    ev.bound = probe.expected_bindings(agy, ev.cfg, ev.w.config, ev.root)
+    with pytest.raises(assembler.RefusedError) as caught:
+        assembler.assemble(agy, probe, ev.cfg, ev.root, ev.bound, ev.mapping, DEV)
+    assert caught.value.problems == [
+        "refused: linux_unsupported: linux_unsupported: stale profile_masked_sha256: rerun probe D2"
+    ]
+
+
+def test_a_d2_report_of_the_local_profile_or_a_windows_report_marked_committed_is_refused(
+    ev, capsys
+):
+    local = ev.bound["current"]["profile_masked_sha256"]
+    ev.write_report("D2", {**ev.reports["D2"], "profile_masked_sha256": local})
+    assert ev.main() == 2
+    assert "refused: linux_unsupported:" in capsys.readouterr().err
+    ev.write_report("D2")
+    ev.write_report("A4", {**ev.reports["A4"], "profile_source": "committed"})
+    assert ev.main() == 2
+    err = capsys.readouterr().err
+    assert all(
+        f"refused: {name}:" in err and "profile_source 'committed'" in err for name in A4_CELLS
+    )
+    assert not ev.out().exists()
+
+
+def test_a_d2_report_that_carries_a_build_instead_of_stating_it_is_refused(ev, capsys):
+    build = ev.bound["current"]["build_sha256"]
+    ev.write_report("D2", {**ev.reports["D2"], "build_sha256": build})
+    assert ev.main() == 2
+    assert "linux_unsupported: a linux report states build_sha256 not applicable" in (
+        capsys.readouterr().err
+    )
 
 
 @settings(
@@ -303,6 +388,55 @@ def test_a_dev_request_needs_the_dev_cells_and_a_review_request_refuses_them(ev,
     ev.write_map(ev.mapping)
     assert ev.main(roles=("agy-review",)) == 2
     assert "not needed by agy-review: codex_after_agy" in capsys.readouterr().err
+    assert not ev.out().exists()
+
+
+def test_the_assembler_binds_the_driver_digest_of_its_own_checkout(ev):
+    assert ev.bound["current"]["driver_sha256"] == probe.driver_digest(TOOLS)
+
+
+@pytest.mark.parametrize("cell", ["A4", "D1", "D2"])
+def test_a_report_judged_by_another_driver_is_refused_stale_incl_the_ci_report(ev, capsys, cell):
+    # review F1: right guard/build/profile, a driver that is not this checkout's
+    ev.write_report(cell, {**ev.reports[cell], "driver_sha256": "9" * 64})
+    assert ev.main() == 2
+    err = capsys.readouterr().err
+    assert f"stale driver_sha256: rerun probe {cell}" in err and not ev.out().exists()
+    data = {k: v for k, v in ev.reports[cell].items() if k != "driver_sha256"}
+    ev.write_report(cell, data)
+    assert ev.main() == 2 and "stale driver_sha256" in capsys.readouterr().err
+
+
+def test_a_manifest_that_qualifies_other_roles_than_requested_is_refused(ev):
+    mapping = review_map(ev)
+    manifest = assembler.assemble(agy, probe, ev.cfg, ev.root, ev.bound, mapping, ["agy-review"])
+    probe.verify_evidence(agy, ev.cfg, ev.root, manifest, ev.bound, ["agy-review"])
+    widened = {**manifest, "qualified_roles": DEV}
+    with pytest.raises(ValueError, match="evidence qualifies"):
+        probe.verify_evidence(agy, ev.cfg, ev.root, widened, ev.bound, ["agy-review"])
+
+
+def test_an_absolute_config_with_parent_segments_that_lands_outside_is_refused(ev, capsys):
+    outside = ev.root.parent / "outside_profile.json"
+    outside.write_text(ev.w.config.read_text("utf8"), encoding="utf8")
+    try:
+        # lexically under the root, resolved outside it
+        sneaky = f"{ev.root}{os.sep}.tmp{os.sep}..{os.sep}..{os.sep}{outside.name}"
+        argv = ["--config", sneaky, "--map", ".tmp/map.json", "--out", ".tmp/out/e.json"]
+        assert assembler.main([*argv, "--roles", "agy-dev"], root=ev.root) == 2
+        assert "project-local" in capsys.readouterr().err and not ev.out().exists()
+    finally:
+        outside.unlink()
+
+
+def test_a_linked_config_path_is_refused(ev, capsys):
+    link = ev.root / ".tmp/config-link.json"
+    try:
+        os.symlink(ev.w.config, link)
+    except OSError:
+        pytest.skip("symlinks unavailable on this host")
+    argv = ["--config", str(link), "--map", ".tmp/map.json", "--out", ".tmp/out/e.json"]
+    assert assembler.main([*argv, "--roles", "agy-dev"], root=ev.root) == 2
     assert not ev.out().exists()
 
 

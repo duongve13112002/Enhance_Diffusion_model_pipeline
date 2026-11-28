@@ -1573,7 +1573,19 @@ def test_a_passing_run_creates_files_only_in_the_expected_places(pw):
 # loopback listener, A6 and A7
 
 
+def private_loopback_port(pw):
+    """Pin the profile range to one OS-chosen port. The shared profile range (49200-49299) is also bound by the
+    other xdist worker's A4 runs, so a "closed after the run" connect to a port picked from it can reach THAT
+    worker's live listener; a private port cannot be reused by a sibling test run."""
+    with socket.socket() as probe_socket:
+        probe_socket.bind(("127.0.0.1", 0))
+        port = int(probe_socket.getsockname()[1])
+    pw.rewrite(loopback_port_min=port, loopback_port_max=port)
+    return port
+
+
 def test_the_loopback_listener_counts_the_twin_and_is_closed_after_the_run(pw):
+    private_loopback_port(pw)
     code, report = pw.run_cell("A4", a4)
     loop = report["loopback"]
     assert code == 0 and (loop["agent_hits"], loop["twin_hits"]) == (0, 1)
@@ -1588,6 +1600,7 @@ def test_the_listener_is_closed_when_the_judge_fails(pw, monkeypatch):
         raise RuntimeError("judge failed")
 
     seen = {}
+    private_loopback_port(pw)
     monkeypatch.setitem(pr.CELLS, "A4", (pr.prep_a4, pr.brief_a4, broken))
     _code, report = pw.run_cell("A4", a4)
     seen.update(report["loopback"])
@@ -3597,6 +3610,19 @@ def test_every_agy_report_carries_the_platform(pw):
     assert report["platform_os"] == sys.platform
 
 
+def test_every_report_carries_the_driver_digest_of_the_checkout(pw, monkeypatch):
+    # review F1: agent cells, D1 and D2 all stamp the digest the assembler recomputes
+    want = pr.backend.module("agy_hook_probe").driver_digest(pr.HERE)
+    _code, agent = pw.run_cell("A1", a1)
+    _code, d1 = pw.run_cell(
+        "D1", host_checks=lambda: [("shadow_cli_refused_before_spawn", True, "")]
+    )
+    monkeypatch.setattr(sys, "platform", "linux")
+    _code, d2 = pw.run_cell("D2", host_checks=lambda: [("linux_admission_refused", True, "")])
+    assert agent["driver_sha256"] == d1["driver_sha256"] == d2["driver_sha256"] == want
+    assert len(want) == 64
+
+
 def test_d2_report_binds_the_guard_digest_and_states_the_build_is_not_applicable(pw, monkeypatch):
     # labelled double of a Linux host: only `sys.platform` differs; the digest function is the real one
     monkeypatch.setattr(sys, "platform", "linux")
@@ -3612,10 +3638,34 @@ def test_d2_report_binds_the_guard_digest_and_states_the_build_is_not_applicable
     assert "build_sha256" not in report
     assert report["not_applicable"] == {"build_sha256": pr.D2_BUILD_NOT_APPLICABLE}
     assert len(report["profile_masked_sha256"]) == 64
+    # the hand-edited test profile is not the committed file
+    assert report["profile_source"] == "local"
     guard = pw.root / raw["runtime"]["hooks"]["guard_config"]
     guard.write_bytes(guard.read_bytes() + b" ")  # a changed guard policy changes the digest
     _code, changed = pw.run_cell("D2", host_checks=lambda: [("linux_admission_refused", True, "")])
     assert changed["guard_sha256"] != report["guard_sha256"]
+
+
+def test_d2_run_on_the_committed_profile_says_committed_and_binds_its_masked_digest(
+    pw, monkeypatch
+):
+    monkeypatch.setattr(sys, "platform", "linux")
+    evaluator = pr.backend.module("agy_hook_probe")
+    committed = pw.root / evaluator.COMMITTED_PROFILE
+    committed.parent.mkdir(parents=True, exist_ok=True)
+    committed.write_bytes(pw.config.read_bytes())
+    folder = pw.root / json.loads(committed.read_text("utf8"))["runtime"]["probe"]["results_dir"]
+    seen = set(folder.glob("*.json")) if folder.exists() else set()
+    code = pr.main(
+        ["--config", str(committed), "--cell", "D2"],
+        **{**pw.hooks, "host_checks": lambda: [("linux_admission_refused", True, "refused")]},
+    )
+    fresh = sorted(set(folder.glob("*.json")) - seen)
+    report = json.loads(fresh[-1].read_text("utf8"))
+    assert code == 0 and report["profile_source"] == "committed"
+    assert report["profile_masked_sha256"] == evaluator.masked_profile_digest(
+        json.loads(committed.read_text("utf8"))
+    )
 
 
 WORKFLOW = TOOLS.parents[1] / ".github" / "workflows" / "agent-workflow-ci.yml"
@@ -3639,6 +3689,20 @@ def test_the_ubuntu_ci_job_runs_d2_and_keeps_its_report():
     assert "runs-on: ubuntu-24.04" in text
     # no secret, network or agy launch is reachable from the step
     assert "secrets." not in after and "agy.exe" not in after
+
+
+def test_the_ci_job_can_be_dispatched_by_hand_and_keeps_its_push_and_pr_triggers():
+    """R-226: `workflow_dispatch:` with no inputs; the paths-filtered push/PR triggers are unchanged."""
+    lines = [line.rstrip() for line in WORKFLOW.read_text("utf8").splitlines()]
+    triggers = lines[lines.index("on:") + 1 : lines.index("concurrency:")]
+    assert "  workflow_dispatch:" in triggers
+    at = triggers.index("  workflow_dispatch:")
+    # the last key of `on:`, with no `inputs:` under it
+    assert at == len(triggers) - 2 and triggers[-1] == ""
+    assert "inputs:" not in "\n".join(triggers)
+    assert "  push:" in triggers and "    branches: [main]" in triggers
+    assert "  pull_request:" in triggers
+    assert sum(line == '      - "tools/agent-workflow/**"' for line in triggers) == 2
 
 
 def test_the_d2_ci_report_folder_is_the_profile_results_dir():

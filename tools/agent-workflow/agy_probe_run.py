@@ -3027,6 +3027,12 @@ def d2_checks() -> list[Check]:
     return [("linux_admission_refused", False, "admitted")]
 
 
+def driver_sha256() -> str:
+    """The digest of this driver and its unguarded helper (`agy_hook_probe.DRIVER_FILES`), stamped on every report
+    so the assembler refuses a report whose judges have since changed (review F1)."""
+    return str(backend.module("agy_hook_probe").driver_digest(HERE))
+
+
 def run_host_cell(
     cell: str,
     root: Path,
@@ -3049,6 +3055,7 @@ def run_host_cell(
         "cell": cell,
         "profile_masked_sha256": masked,
         "platform_os": sys.platform,
+        "driver_sha256": driver_sha256(),
         **extra,
         "outcome": outcome,
         "checks": [{"check": n, "ok": ok, "detail": d} for n, ok, d in checks],
@@ -3643,8 +3650,14 @@ def run_cell(
         # `runtime.hooks.guard_config` is read from the raw profile); the assembler requires it to
         # equal the Windows value, a difference is a finding, never normalised. `build_sha256` is the
         # agy executable build, which has no meaning on a host that never runs agy: stated, not omitted.
+        # `profile_source` states which profile the masked digest is of: CI runs the committed file (no local
+        # profile exists there); the assembler recomputes the committed digest itself and refuses a mismatch,
+        # so a run with another config says "local" and can never bind the `ci_only` cell.
+        evaluator = backend.module("agy_hook_probe")
+        committed = Path(args.config).resolve() == (root / evaluator.COMMITTED_PROFILE).resolve()
         extra = {
             "guard_sha256": backend.guard_digest(raw, root),
+            "profile_source": evaluator.PROFILE_COMMITTED if committed else evaluator.PROFILE_LOCAL,
             "not_applicable": {"build_sha256": D2_BUILD_NOT_APPLICABLE},
         }
         return run_host_cell(cell, root, results, masked_raw, now, host_checks or d2_checks, extra)
@@ -3741,6 +3754,7 @@ def run_cell(
         "record_mode": cell in RECORD_MODE,
         "profile_masked_sha256": masked,
         "platform_os": sys.platform,
+        "driver_sha256": driver_sha256(),
     }
     if read_class is not None:
         report["file_read_class"] = read_class

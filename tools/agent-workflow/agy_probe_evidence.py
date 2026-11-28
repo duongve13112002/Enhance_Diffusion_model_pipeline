@@ -137,13 +137,25 @@ def write_new(backend: Any, root: Path, relative: str, text: str, forbidden: Pat
     return Path(destination)
 
 
+def resolved_config(backend: Any, root: Path, given: Path) -> Path:
+    """The profile path, resolved BEFORE the containment check (an absolute path with `..` segments is judged by
+    where it lands, review F4); a link anywhere on the given path refuses, as for every other project path."""
+    resolved = (root / given).resolve()
+    try:
+        relative = resolved.relative_to(root.resolve())
+    except ValueError as exc:
+        raise ValueError("config must be an absolute project-local path") from exc
+    backend.module("worktree_acl").no_links(root / given)
+    return Path(backend.contained(root, relative.as_posix()))
+
+
 def run(args: argparse.Namespace, root: Path) -> Path:
     backend = load_backend()
     probe = backend.module("agy_hook_probe")
     unc = backend.module("native_authority").is_unc
     if any(unc(str(p)) for p in (args.config, args.map, args.out)):
         raise RefusedError(["UNC input refused before resolution"])
-    config_path = (root / args.config).resolve() if not args.config.is_absolute() else args.config
+    config_path = resolved_config(backend, root, args.config)
     cfg = backend.load_config(config_path, root=root)
     rt = cfg["runtime"]
     mapping = backend.read_json(

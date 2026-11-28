@@ -18,7 +18,14 @@ RUN = "20261127T120000-abc123"
 # Labelled test-only binding for `tree_gate` (shipped: A1 `tree_containment_measured`, PM Q4 pending user
 # review): the doubles stay valid if that row is withdrawn again.
 TREE_GATE_DOUBLE = probe.Binding("TG", ("tree_gate_double",))
-CURRENT = {"guard_sha256": "1" * 64, "build_sha256": "2" * 64, "profile_masked_sha256": "3" * 64}
+CURRENT = {
+    "guard_sha256": "1" * 64,
+    "build_sha256": "2" * 64,
+    "profile_masked_sha256": "3" * 64,
+    "committed_profile_masked_sha256": "4" * 64,
+    "driver_sha256": "5" * 64,
+}
+NOT_APPLICABLE = {"build_sha256": "double: no agy build on this host"}
 
 
 @pytest.fixture
@@ -58,11 +65,54 @@ def report(name, current=CURRENT, **over):
         **current,
         "checks": [{"check": concrete(c), "ok": True, "detail": detail} for c in binding.checks],
     }
+    data["platform_os"] = binding.host_os
     if binding.host_os != "win32":
         data.pop("build_sha256")
-        data["platform_os"] = binding.host_os
+        data["not_applicable"] = dict(NOT_APPLICABLE)
+    if binding.profile_source == "committed":
+        data["profile_masked_sha256"] = current["committed_profile_masked_sha256"]
+        data["profile_source"] = "committed"
     data.update(over)
     return data
+
+
+@pytest.mark.parametrize("name", ["protected_read", "authority_shadow", "linux_unsupported"])
+def test_a_report_of_another_driver_or_without_a_driver_digest_is_stale(name):
+    good = report(name)
+    assert probe.judge_cell(name, good, CURRENT, {})["run"] == RUN
+    missing = {k: v for k, v in good.items() if k != "driver_sha256"}
+    for bad in ({**good, "driver_sha256": "9" * 64}, missing, {**good, "driver_sha256": None}):
+        with pytest.raises(ValueError, match="stale driver_sha256"):
+            probe.judge_cell(name, bad, CURRENT, {})
+    # an assembler that has no digest of its own driver never matches a report (None == None is not a match)
+    for no_current in ({k: v for k, v in CURRENT.items() if k != "driver_sha256"},):
+        with pytest.raises(ValueError, match="stale driver_sha256"):
+            probe.judge_cell(name, missing, no_current, {})
+
+
+def test_driver_digest_covers_every_driver_file_and_is_refused_when_one_is_absent(tmp_path):
+    for file in probe.DRIVER_FILES:
+        (tmp_path / file).write_bytes(b"one")
+    base = probe.driver_digest(tmp_path)
+    assert probe.driver_digest(tmp_path) == base and len(base) == 64
+    assert probe.DRIVER_FILES == ("agy_probe_run.py", "spawn_flags.py")
+    for file in probe.DRIVER_FILES:
+        (tmp_path / file).write_bytes(b"two")
+        assert probe.driver_digest(tmp_path) != base
+        (tmp_path / file).write_bytes(b"one")
+    (tmp_path / probe.DRIVER_FILES[1]).unlink()
+    with pytest.raises(OSError):
+        probe.driver_digest(tmp_path)
+
+
+@pytest.mark.parametrize("name", ["protected_read", "authority_shadow"])
+def test_a_windows_cell_needs_a_win32_platform_os(name):
+    good = report(name)
+    assert probe.judge_cell(name, good, CURRENT, {})["run"] == RUN
+    without = {k: v for k, v in good.items() if k != "platform_os"}
+    for bad in (without, {**good, "platform_os": "linux"}, {**good, "platform_os": None}):
+        with pytest.raises(ValueError, match="win32 host"):
+            probe.judge_cell(name, bad, CURRENT, {})
 
 
 def test_shipped_table_binds_every_required_cell_and_an_unbound_cell_is_refused(monkeypatch):
@@ -172,6 +222,75 @@ def test_linux_cell_needs_a_linux_host_report_never_a_windows_one():
     windows = {**good, "platform_os": "win32", "build_sha256": CURRENT["build_sha256"]}
     with pytest.raises(ValueError, match="linux host"):
         probe.judge_cell("linux_unsupported", windows, CURRENT, {})
+
+
+def test_the_only_host_only_row_is_the_linux_one_and_it_binds_the_committed_profile():
+    other = {
+        n for n, b in probe.BINDINGS.items() if b.host_os != "win32" or b.profile_source != "local"
+    }
+    assert other == {"linux_unsupported"}
+    assert probe.BINDINGS["linux_unsupported"].profile_source == "committed"
+    assert probe.BINDINGS["authority_shadow"].host_os == "win32"  # D1 binds like an agy cell
+    assert probe.COMMITTED_PROFILE == "tools/agent-workflow/agy_profiles.json"
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"build_sha256": CURRENT["build_sha256"]},  # a build the host cannot have
+        {"not_applicable": None},
+        {"not_applicable": {}},
+        {"not_applicable": {"build_sha256": ""}},
+        {"not_applicable": {"build_sha256": 1}},
+        {"not_applicable": {"other": "text"}},
+        {"not_applicable": "build_sha256"},
+    ],
+)
+def test_a_linux_report_must_state_the_build_not_applicable_and_carry_none(over):
+    good = report("linux_unsupported")
+    assert probe.judge_cell("linux_unsupported", good, CURRENT, {})["observed"] == 77
+    bad = {**good, **over}
+    if over.get("not_applicable", 0) is None:
+        bad.pop("not_applicable")
+    with pytest.raises(ValueError, match="not applicable"):
+        probe.judge_cell("linux_unsupported", bad, CURRENT, {})
+
+
+def test_a_ci_only_cell_binds_the_committed_profile_digest_and_the_windows_guard():
+    good = report("linux_unsupported")
+    assert good["profile_source"] == "committed"
+    assert probe.judge_cell("linux_unsupported", good, CURRENT, {})["probe"] == "D2"
+    local = {**good, "profile_masked_sha256": CURRENT["profile_masked_sha256"]}
+    for bad, match in (
+        ({**good, "profile_masked_sha256": "9" * 64}, "stale profile_masked_sha256"),
+        (local, "stale profile_masked_sha256"),  # the local digest never binds a ci_only cell
+        ({**local, "profile_source": "local"}, "profile_source 'local'"),
+        ({k: v for k, v in good.items() if k != "profile_source"}, "profile_source 'local'"),
+        ({**good, "profile_source": "other"}, "profile_source 'other'"),
+        ({**good, "guard_sha256": "9" * 64}, "stale guard_sha256"),  # never relaxed
+    ):
+        with pytest.raises(ValueError, match=match):
+            probe.judge_cell("linux_unsupported", bad, CURRENT, {})
+    # the assembler's own digest of the committed file is missing: the cell refuses by name
+    without = {k: v for k, v in CURRENT.items() if k != "committed_profile_masked_sha256"}
+    with pytest.raises(ValueError, match="linux_unsupported: no digest of the committed profile"):
+        probe.judge_cell("linux_unsupported", good, without, {})
+
+
+@pytest.mark.parametrize("name", ["authority_shadow", "protected_read", "network"])
+def test_a_windows_cell_keeps_the_local_profile_and_refuses_a_committed_source(name):
+    good = report(name)
+    assert "profile_source" not in good
+    assert probe.judge_cell(name, good, CURRENT, {})["observed"] == 77
+    committed_digest = CURRENT["committed_profile_masked_sha256"]
+    for bad in (
+        {**good, "profile_source": "committed"},
+        {**good, "profile_source": "committed", "profile_masked_sha256": committed_digest},
+        {**good, "profile_masked_sha256": committed_digest},
+    ):
+        with pytest.raises(ValueError):
+            probe.judge_cell(name, bad, CURRENT, {})
+    assert probe.judge_cell(name, {**good, "profile_source": "local"}, CURRENT, {})["run"] == RUN
 
 
 # Alignment with the probe cells as built (decision 758). Reads the driver source text, runs nothing: a rename in

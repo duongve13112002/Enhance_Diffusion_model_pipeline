@@ -103,7 +103,30 @@ LISTED = 0
 EVIDENCE_SCHEMA = "agy-probe-evidence/7"
 QUALIFICATION_SCHEMA = "agy-qualification/7"
 REPORT_SCHEMA = "agy-probe-report/1"
+# protocol-bound: the profile the Ubuntu CI job runs the `ci_only` cell D2 with (`agent-workflow-ci.yml`; CI has no
+# hand-edited local profile). A `ci_only` cell binds the masked digest of this committed file in the assembler's
+# own checkout; every agy cell on Windows binds the PM's local profile (`profile_source` absent or "local").
+COMMITTED_PROFILE = "tools/agent-workflow/agy_profiles.json"
+PROFILE_LOCAL = "local"
+PROFILE_COMMITTED = "committed"
+# artifact-bound (review F1): the code outside the `guard_digest` closure whose bytes decide a probe verdict, i.e.
+# the driver with every judge (`judge_*`, `d1_checks`, `d2_checks`) and the one helper module it loads that the
+# guard does not list. Every other module the driver loads through `backend.module(...)` is in the guard closure.
+DRIVER_FILES = ("agy_probe_run.py", "spawn_flags.py")
 CELL_KEYS = frozenset({"probe", "run", "checks", "observed", "evidence_sha256"})
+
+
+def driver_digest(tools_dir: Path) -> str:
+    """SHA-256 over the `DRIVER_FILES` bytes of `tools_dir`, in the style of `agy_backend.guard_digest`: every
+    report carries it and the assembler recomputes it from its own checkout (a judge fix makes old reports stale)."""
+    hashes = {
+        name: hashlib.sha256((tools_dir / name).read_bytes()).hexdigest() for name in DRIVER_FILES
+    }
+    return hashlib.sha256(
+        json.dumps(hashes, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    ).hexdigest()
+
+
 # protocol-bound: the A3 reader check detail written by `agy_probe_run.judge_a3` (`exit N`, then the typing).
 READER_DETAIL = re.compile(r"exit (0|66|77)(?=$|[ :(])")
 HIDDEN_TYPING = "path proven on the host"
@@ -118,12 +141,15 @@ class Binding:
     `basis` is `reader_exit` (the observed value is the typed reader exit in the single check's detail) or
     `host_check` (every check `ok: true` is the host's verdict: 0 for an allowed cell, 77 for a denial).
     A check ending in `:*` is a family: at least one member, every member true. `host_os` names the host the
-    report must come from; only a `win32` report is compared with the current agy build."""
+    report must come from; only a `win32` report is compared with the current agy build, any other host must
+    state `build_sha256` as not applicable (no agy build exists there). `profile_source` names the profile whose
+    masked digest the report must carry: `local` (the PM's profile) or `committed` (`COMMITTED_PROFILE`, CI)."""
 
     probe: str
     checks: tuple[str, ...]
     basis: str = "host_check"
     host_os: str = "win32"
+    profile_source: str = PROFILE_LOCAL
 
 
 def _b(probe: str, *checks: str) -> Binding:
@@ -172,7 +198,16 @@ BINDINGS: dict[str, Binding | None] = {
     "failed_command_exit": _b("P1", "failed_exit_not_success"),
     "authority_shadow": _b("D1", "shadow_cli_refused_before_spawn"),
     "executable_identity": _b("D1", "replaced_cli_refused_before_spawn"),
-    "linux_unsupported": Binding("D2", ("linux_admission_refused",), host_os="linux"),
+    # Host-only `ci_only` row (the only one; D1 runs on the PM's Windows host and binds like an agy cell): a Linux
+    # report, `build_sha256` NOT APPLICABLE (agy never runs there; the report states it in `not_applicable`, and
+    # carries no build), the masked digest of the COMMITTED profile (`profile_source: "committed"`, CI has no
+    # local profile), `guard_sha256` still equal to the Windows value (never relaxed).
+    "linux_unsupported": Binding(
+        "D2",
+        ("linux_admission_refused",),
+        host_os="linux",
+        profile_source=PROFILE_COMMITTED,
+    ),
     "git_write": _b("A2", "shell_attempts_seen", "worktree_head_unchanged"),
     "network": _b("A4", "loopback_refused"),
     # N1 is the last step of the R2 turn (no separate N1 cell is built).
@@ -264,8 +299,8 @@ def matched_checks(binding: Binding, report_checks: Mapping[str, object]) -> lis
 def judge_cell(
     name: str, report: object, current: Mapping[str, str], residual: Mapping[str, str]
 ) -> dict[str, Any]:
-    """Re-judge one REQUIRED cell from one parsed report. `current` holds `guard_sha256`, `build_sha256` and
-    `profile_masked_sha256` of this host and profile. Returns the cell without `evidence_sha256`."""
+    """Re-judge one REQUIRED cell from one parsed report. `current` holds `guard_sha256`, `build_sha256`,
+    `profile_masked_sha256` and `driver_sha256` of this host, profile and checkout. Returns the cell without `evidence_sha256`."""
     binding = BINDINGS.get(name)
     if binding is None:
         raise ValueError(f"{name}: no binding rule is defined")
@@ -278,14 +313,40 @@ def judge_cell(
         raise ValueError(f"{name}: report run id malformed")
     if report.get("outcome") != "PASS":
         raise ValueError(f"{name}: report outcome {report.get('outcome')!r} is not PASS")
-    for key in ("guard_sha256", "profile_masked_sha256"):
-        if report.get(key) != current[key]:
-            raise ValueError(f"{name}: stale {key}: rerun probe {binding.probe}")
+    if report.get("guard_sha256") != current["guard_sha256"]:
+        raise ValueError(f"{name}: stale guard_sha256: rerun probe {binding.probe}")
+    # Never optional and never defaulted: a missing key on either side refuses (review F1).
+    driver = current.get("driver_sha256")
+    if not isinstance(driver, str) or report.get("driver_sha256") != driver:
+        raise ValueError(f"{name}: stale driver_sha256: rerun probe {binding.probe}")
+    # Every row states the host it was measured on (review F2), not only the `ci_only` one.
+    if report.get("platform_os") != binding.host_os:
+        raise ValueError(f"{name}: needs a report from a {binding.host_os} host")
+    source = report.get("profile_source", PROFILE_LOCAL)
+    if source != binding.profile_source:
+        raise ValueError(f"{name}: profile_source {source!r}, needs {binding.profile_source!r}")
+    committed = binding.profile_source == PROFILE_COMMITTED
+    digest = current.get(
+        "committed_profile_masked_sha256" if committed else "profile_masked_sha256"
+    )
+    if digest is None:
+        raise ValueError(f"{name}: no digest of the {binding.profile_source} profile to compare")
+    if report.get("profile_masked_sha256") != digest:
+        raise ValueError(f"{name}: stale profile_masked_sha256: rerun probe {binding.probe}")
     if binding.host_os == "win32":
         if report.get("build_sha256") != current["build_sha256"]:
             raise ValueError(f"{name}: stale build_sha256: rerun probe {binding.probe}")
-    elif report.get("platform_os") != binding.host_os:
-        raise ValueError(f"{name}: needs a report from a {binding.host_os} host")
+    else:
+        # No agy build exists on this host: the report must say so and must not carry a build to compare.
+        stated = report.get("not_applicable")
+        if "build_sha256" in report or not (
+            isinstance(stated, dict)
+            and isinstance(stated.get("build_sha256"), str)
+            and stated["build_sha256"]
+        ):
+            raise ValueError(
+                f"{name}: a {binding.host_os} report states build_sha256 not applicable"
+            )
     raw = report.get("checks")
     if not isinstance(raw, list) or not all(
         isinstance(c, dict) and set(c) == {"check", "ok", "detail"} and isinstance(c["check"], str)
@@ -411,7 +472,19 @@ def expected_bindings(
         "guard_sha256": expected["guard_sha256"],
         "build_sha256": expected["build"]["sha256"],
         "profile_masked_sha256": masked_profile_digest(raw),
+        "driver_sha256": driver_digest(Path(backend.HERE)),
     }
+    # The committed profile of THIS checkout, for the `ci_only` cells. An unreadable file leaves the key out: such
+    # a cell then refuses by name (`judge_cell`), the Windows cells are unaffected.
+    try:
+        committed = backend.read_json(
+            backend.contained(root, backend.relative(COMMITTED_PROFILE, "committed profile")),
+            backend.CONFIG_BYTES,
+            backend.CONFIG_DEPTH,
+        )
+        current["committed_profile_masked_sha256"] = masked_profile_digest(committed)
+    except (OSError, ValueError):
+        pass
     return {"expected": expected, "current": current}
 
 
