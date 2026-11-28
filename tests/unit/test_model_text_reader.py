@@ -22,6 +22,7 @@ from image_correction.model_text_reader import (
     ModelTextReadingError,
     bound_model_text_job,
     current_model_text_session,
+    invalidate_model_text_job,
     read_model_text_async,
     require_model_text_promotions_active,
 )
@@ -416,7 +417,8 @@ def test_failed_preflight_batch_revokes_promotions_even_before_a_call_is_spent()
         with pytest.raises(ModelTextReadingError, match="payload_oversized"):
             configured.read([field("x" * 3000)], ())
         assert session.spent == 0
-        with pytest.raises(ModelTextReadingError, match="inactive"):
+        # The first stored failure is reported, never the constant inactive code.
+        with pytest.raises(ModelTextReadingError, match="payload_oversized"):
             require_model_text_promotions_active()
 
 
@@ -559,3 +561,202 @@ def test_any_binding_corruption_never_grants_authority(part, suffix):
     else:
         kwargs["template_sha256" if part == "template" else "request_sha256"] = "0" * 64
     assert not verify_receipt(receipt, **kwargs)
+
+
+FIRST_CODES = [
+    "model_text_reader_failed",
+    "model_text_reader_binding_invalid",
+    "model_text_reader_reply_invalid",
+    "model_text_reader_deadline",
+    "model_text_reader_cancelled",
+    "model_text_reader_job_binding_changed",
+]
+
+
+@pytest.mark.parametrize("code", FIRST_CODES)
+def test_every_later_stage_reports_the_first_stored_failure_not_the_constant(code):
+    with job() as session:
+        session.invalidate(code, "RuntimeError")
+        session.invalidate("model_text_reader_later_cause", "KeyError")
+        for gate in (require_model_text_promotions_active, session.require_active):
+            with pytest.raises(ModelTextReadingError) as caught:
+                gate()
+            assert (caught.value.code, caught.value.detail) == (code, "RuntimeError")
+        with pytest.raises(ModelTextReadingError) as caught:
+            current_model_text_session()
+        assert caught.value.code == code
+
+
+def test_reused_job_scope_reports_the_first_failure_for_edit_and_generate_then_edit():
+    # The edit and generate-then-edit stages reuse the bound job scope by request id.
+    with job() as session:
+        session.invalidate("model_text_reader_failed", "ValueError")
+        with pytest.raises(ModelTextReadingError) as caught, job():
+            pass
+        assert (caught.value.code, caught.value.detail) == (
+            "model_text_reader_failed",
+            "ValueError",
+        )
+
+
+def test_binding_change_and_cancellation_keep_their_own_codes():
+    with job() as session:
+        with (
+            pytest.raises(ModelTextReadingError, match="job_binding_changed"),
+            bound_model_text_job(
+                request_id="job",
+                request_sha256="0" * 64,
+                allow_cloud=False,
+                cancelled=lambda: False,
+                remaining_seconds=lambda: 8.0,
+                replay=False,
+            ),
+        ):
+            pass
+        assert session.failure == "model_text_reader_job_binding_changed"
+    with job() as session:
+        invalidate_model_text_job("model_text_reader_cancelled")
+        with pytest.raises(ModelTextReadingError, match="cancelled"):
+            session.require_active()
+
+
+def test_constant_inactive_code_is_only_for_closed_or_cancelled_without_a_failure():
+    with job(cancelled=lambda: True) as session:
+        assert session.failure is None
+        with pytest.raises(ModelTextReadingError, match=r"^model_text_reader_inactive$"):
+            session.require_active()
+    with job() as session:
+        pass
+    assert session.failure is None
+    with pytest.raises(ModelTextReadingError, match=r"^model_text_reader_inactive$"):
+        session.require_active()
+
+
+@given(st.lists(st.text(min_size=1, max_size=12), min_size=1, max_size=6))
+def test_first_failure_wins_over_any_later_invalidations(codes):
+    with job() as session:
+        for index, code in enumerate(codes):
+            session.invalidate(code, f"d{index}")
+        with pytest.raises(ModelTextReadingError) as caught:
+            session.require_active()
+        assert (caught.value.code, caught.value.detail) == (codes[0], "d0")
+
+
+def test_inconsistent_reply_is_a_reply_invalid_refusal_with_only_a_class_name():
+    marker = "SECRET-FIELD-MARKER"
+    answers = [{"field_id": "F1", "presence": "present", "outside_roster": False, "indexes": []}]
+    # The reply is schema-valid but whole-text presence and per-image reading disagree.
+    answers[0]["indexes"] = [{"index": 1, "verdict": "absent"}, {"index": 2, "verdict": "absent"}]
+    with job() as session, pytest.raises(ModelTextReadingError) as caught:
+        reader(ScriptedReader(answers)).read([field(marker)], ROSTER)
+    error = caught.value
+    assert error.code == "model_text_reader_reply_invalid"
+    assert error.detail == "ValueError"
+    assert marker not in str(error) and marker not in str(error.detail)
+    assert (session.failure, session.failure_detail) == (error.code, "ValueError")
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        lambda text: text[:-1],
+        lambda text: '{"request_sha256":"x","request_sha256":"y"}',
+        lambda text: "[" * 65 + "0" + "]" * 65,
+        lambda text: text.replace('"F1"', '"foreign"'),
+    ],
+)
+def test_unparseable_or_incomplete_reply_is_reply_invalid(corrupt):
+    with job() as session, pytest.raises(ModelTextReadingError) as caught:
+        reader(ScriptedReader(corrupt=corrupt)).read([field()], ROSTER)
+    assert caught.value.code == session.failure == "model_text_reader_reply_invalid"
+    assert caught.value.detail is not None
+
+
+def test_binding_refusal_is_binding_invalid_and_spends_no_call():
+    double = ScriptedReader()
+    with job() as session, pytest.raises(ModelTextReadingError) as caught:
+        reader(double).read([field("image\u200b2")], ROSTER)
+    assert caught.value.code == session.failure == "model_text_reader_binding_invalid"
+    assert double.calls == [] and session.spent == 0
+
+
+def test_unexpected_exception_keeps_only_its_class_name():
+    def boom(**kwargs):
+        raise RuntimeError("PAYLOAD-TEXT-MUST-NOT-LEAK")
+
+    with job() as session:
+        with pytest.raises(ModelTextReadingError) as caught:
+            reader(boom, max_calls=1).read([field()], ROSTER)
+        error = caught.value
+        assert (error.code, error.detail) == ("model_text_reader_failed", "RuntimeError")
+        assert "PAYLOAD-TEXT" not in str(error) and error.__cause__ is None
+        assert (session.failure, session.failure_detail) == (error.code, "RuntimeError")
+        with pytest.raises(ModelTextReadingError) as later:
+            require_model_text_promotions_active()
+        assert (later.value.code, later.value.detail) == (
+            "model_text_reader_failed",
+            "RuntimeError",
+        )
+
+
+def test_judge_errors_and_answer_refusals_keep_their_existing_codes():
+    from image_correction.auto_reference_negation_judge import NegationJudgeError
+
+    def failing(**kwargs):
+        raise NegationJudgeError("timeout")
+
+    with job() as session, pytest.raises(ModelTextReadingError) as caught:
+        reader(failing, max_calls=1).read([field()], ROSTER)
+    assert (caught.value.code, caught.value.detail) == ("vlm_timeout", None)
+    assert session.failure == "vlm_timeout"
+    answers = [
+        {
+            "field_id": "F1",
+            "presence": "present",
+            "outside_roster": False,
+            "indexes": [{"index": 1, "verdict": "affirmed"}, {"index": 2, "verdict": "absent"}],
+        }
+    ]
+    with job(), pytest.raises(ModelTextReadingError) as caught:
+        reader(ScriptedReader(answers)).read([field()], ROSTER)
+    assert caught.value.code == "model_text_reader_mismatch"
+    assert caught.value.confirmed == (1,) and caught.value.detail is None
+
+
+@pytest.mark.parametrize("state", ["cancelled", "closed"])
+def test_a_stored_failure_wins_over_a_cancelled_or_closed_scope(state):
+    cancelled = {"now": False}
+    with job(cancelled=lambda: cancelled["now"]) as session:
+        session.invalidate("model_text_reader_failed", "RuntimeError")
+        if state == "cancelled":
+            cancelled["now"] = True
+        else:
+            session.closed = True
+        with pytest.raises(ModelTextReadingError) as caught:
+            session.require_active()
+        assert (caught.value.code, caught.value.detail) == (
+            "model_text_reader_failed",
+            "RuntimeError",
+        )
+
+
+@pytest.mark.parametrize("phase", ["binding", "reply"])
+def test_a_non_value_error_in_binding_or_reply_stays_the_generic_failure(phase, monkeypatch):
+    import image_correction.model_text_reader as module
+
+    def boom(*args, **kwargs):
+        raise TypeError("PAYLOAD-TEXT-MUST-NOT-LEAK")
+
+    monkeypatch.setattr(module, "binding_payload" if phase == "binding" else "parse_reply", boom)
+    with job() as session, pytest.raises(ModelTextReadingError) as caught:
+        reader(ScriptedReader()).read([field()], ROSTER)
+    assert (caught.value.code, caught.value.detail) == ("model_text_reader_failed", "TypeError")
+    assert "PAYLOAD-TEXT" not in str(caught.value)
+    assert (session.failure, session.failure_detail) == ("model_text_reader_failed", "TypeError")
+
+
+def test_failure_and_detail_come_from_one_stored_pair():
+    with job() as session:
+        assert (session.failure, session.failure_detail) == (None, None)
+        session.invalidate("model_text_reader_failed", "KeyError")
+        assert session._first_failure == ("model_text_reader_failed", "KeyError")

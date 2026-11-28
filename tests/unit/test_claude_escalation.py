@@ -1606,6 +1606,7 @@ async def enhance(
     local: LocalEnhancerDouble,
     *,
     job: str | None = "job-enh",
+    reader: Any = None,
 ) -> Any:
     enhancer = PromptEnhancer(
         enhancement_settings(),
@@ -1621,7 +1622,7 @@ async def enhance(
         limits=LIMITS,
         cleanup_timeout_seconds=1.0,
         escalation=controller,
-        model_text_reader=clear_reader(),
+        model_text_reader=reader or clear_reader(),
     )
     with reading_job(ORIGINAL):
         return await enhancer.enhance(
@@ -1707,6 +1708,59 @@ async def test_wrong_claude_rewrites_fail_the_same_checks(
         assert claude_attempt["reason"].startswith("candidate_")
     else:
         assert claude_attempt["reason"] == reason
+
+
+@pytest.mark.asyncio
+async def test_a_claude_reader_failure_detail_never_follows_the_local_attempt_reason(
+    tmp_path: Path,
+) -> None:
+    """The reader's class-name detail is attempt-scoped: it describes only its own reason."""
+    import hashlib as _hashlib
+
+    from image_correction.auto_reference_negation_judge import NegationJudgeReply
+    from image_correction.model_text_reader import ModelTextReader
+    from tests.support.model_text import FIXTURE_READER
+
+    def inconsistent(**kwargs: Any) -> NegationJudgeReply:
+        request = json.loads(kwargs["user_text"])
+        content = json.dumps(
+            {
+                "request_sha256": request["request_sha256"],
+                "binding_sha256": request["binding_sha256"],
+                # Whole-text presence says present while no per-image answer mentions one.
+                "fields": [
+                    {
+                        "field_id": item["field_id"],
+                        "presence": "present",
+                        "outside_roster": False,
+                        "indexes": [],
+                    }
+                    for item in request["fields"]
+                ],
+            }
+        )
+        return NegationJudgeReply(
+            content,
+            _hashlib.sha256(content.encode()).hexdigest(),
+            FIXTURE_READER.model_id,
+            FIXTURE_READER.model_id,
+        )
+
+    base = clear_reader()
+    reader = ModelTextReader(base.settings, FIXTURE_READER, inconsistent, base.max_envelope_bytes)
+    controller, store, _ = controller_for(tmp_path, message(rewrite(EQUIVALENT)))
+    record_window(store, failed=5)
+    # Claude goes first (window route) and fails at the reader; the local attempt then ends on a
+    # model failure that happens before any reader call.
+    local = LocalEnhancerDouble({REWRITE_STAGE: [QwenClientError("service_unavailable", "down")]})
+    result = await enhance(controller, local, reader=reader)
+    assert result.enhanced_prompt is None
+    lineage = result.lineage
+    assert lineage["reason"] == "refused_service_unavailable"
+    assert "reason_detail" not in lineage
+    claude_attempt = lineage["escalation"]["claude_attempt"]
+    assert claude_attempt["reason"] == "model_text_reader_reply_invalid"
+    assert claude_attempt["reason_detail"] == "ValueError"
 
 
 @pytest.mark.asyncio

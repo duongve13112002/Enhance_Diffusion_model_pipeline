@@ -88,6 +88,7 @@ LMF691_OVERLAYS = (
 )
 C11_LAPTOP_OVERLAY = ROOT / "configs/overlays/c11-haiku-laptop-gen.example.yaml"
 C11_EDIT_OVERLAY = ROOT / "configs/overlays/c11-haiku-laptop-edit.example.yaml"
+C11_LAPTOP2_OVERLAY = ROOT / "configs/overlays/c11-haiku-laptop-2-gen.example.yaml"
 CONCEPTS_OVERLAY = ROOT / "configs/overlays/merged-concepts.example.yaml"
 MANIFEST = ROOT / "configs/evaluation/haiku-arm-jobs.example.json"
 ARM_ROLE = "merged_vlm_primary"
@@ -344,6 +345,15 @@ def test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off() -> N
                 "roles": {"planner": {"enabled": False}},
                 "triggers": {"per_request": {"enabled": False, "repair_attempts": 0}},
             }
+            continue
+        if path == C11_LAPTOP2_OVERLAY:
+            # Decision 755 (6a3907dc): the named primary window of the C11 laptop run. It names
+            # its own roles through ``named_primary_roles``; the Haiku primary arm role is
+            # neither switched on nor named, and no arm window is declared.
+            roles = block["escalation"]["roles"]
+            assert roles.get(ARM_ROLE, {"enabled": False}) == {"enabled": False}
+            assert "primary_vlm_arm" not in block["escalation"]
+            assert block["escalation"]["named_primary_roles"]["authorizing_decision"] == "755"
             continue
         assert block["escalation"]["roles"][ARM_ROLE] == {"enabled": False}, path.name
         assert block["escalation"]["primary_vlm_arm"] == NULL_ARM, path.name

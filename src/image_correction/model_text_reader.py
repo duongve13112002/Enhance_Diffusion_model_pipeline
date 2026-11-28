@@ -54,13 +54,27 @@ Copy request_sha256 and binding_sha256 exactly and return only the complete requ
 """
 MODEL_TEXT_TEMPLATE_SHA256 = hashlib.sha256(_SYSTEM.encode("utf-8")).hexdigest()
 
+# Protocol-bound failure classes of one read: where an unexpected ValueError was raised.
+_PHASE_BINDING, _PHASE_JUDGE, _PHASE_REPLY, _PHASE_RECEIPT = "binding", "judge", "reply", "receipt"
+_VALUE_ERROR_CODES = {
+    _PHASE_BINDING: "model_text_reader_binding_invalid",
+    _PHASE_REPLY: "model_text_reader_reply_invalid",
+}
+
 
 class ModelTextReadingError(ValueError):
+    """``detail`` is only the class name of an unexpected exception (never its message)."""
+
     def __init__(
-        self, code: str, confirmed: tuple[int, ...] = (), unknown: tuple[int, ...] = ()
+        self,
+        code: str,
+        confirmed: tuple[int, ...] = (),
+        unknown: tuple[int, ...] = (),
+        detail: str | None = None,
     ) -> None:
         self.code = code
         self.confirmed, self.unknown = confirmed, unknown
+        self.detail = detail
         super().__init__(code)
 
 
@@ -73,18 +87,35 @@ class ModelTextSession:
     remaining_seconds: Callable[[], float]
     replay: bool
     spent: int = 0
-    failure: str | None = None
+    # One (code, detail) pair assigned in a single store, so a lock-free reader never sees the
+    # code without its detail.
+    _first_failure: tuple[str, str | None] | None = field(default=None, repr=False)
     closed: bool = False
     policy_sha256: str | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
-    def invalidate(self, code: str) -> None:
+    @property
+    def failure(self) -> str | None:
+        first = self._first_failure
+        return None if first is None else first[0]
+
+    @property
+    def failure_detail(self) -> str | None:
+        first = self._first_failure
+        return None if first is None else first[1]
+
+    def invalidate(self, code: str, detail: str | None = None) -> None:
         with self._lock:
-            if self.failure is None:
-                self.failure = code
+            if self._first_failure is None:
+                self._first_failure = (code, detail)
 
     def require_active(self) -> float:
-        if self.closed or self.failure is not None or self.cancelled():
+        # The first stored failure is the cause every later stage must report; the constant
+        # code is only for a scope that closed or was cancelled with no recorded failure.
+        first = self._first_failure
+        if first is not None:
+            raise ModelTextReadingError(first[0], detail=first[1])
+        if self.closed or self.cancelled():
             raise ModelTextReadingError("model_text_reader_inactive")
         remaining = self.remaining_seconds()
         if not math.isfinite(remaining) or remaining <= 0:
@@ -348,6 +379,7 @@ class ModelTextReader:
         self, fields: Sequence[ModelTextField | UserTextField], roster: Sequence[str]
     ) -> ReadingReceipt:
         session = current_model_text_session()
+        phase = _PHASE_BINDING
         try:
             if self.settings.mode != "judge" or self.judge is None:
                 raise ModelTextReadingError("model_text_reader_unavailable")
@@ -401,6 +433,7 @@ class ModelTextReader:
             )
             timeout = session.reserve(self.settings, policy_sha)
             deadline = time.monotonic() + timeout
+            phase = _PHASE_JUDGE
             while True:
                 try:
                     with bound_reader_request_policy(session.allow_cloud):
@@ -427,6 +460,7 @@ class ModelTextReader:
             session.require_active()
             if time.monotonic() >= deadline:
                 raise ModelTextReadingError("model_text_reader_deadline")
+            phase = _PHASE_REPLY
             if (
                 reply.model_identity != self.reader.model_id
                 or not isinstance(reply.content, str)
@@ -445,6 +479,7 @@ class ModelTextReader:
             session.require_active()
             if time.monotonic() >= deadline:
                 raise ModelTextReadingError("model_text_reader_deadline")
+            phase = _PHASE_RECEIPT
             return ReadingReceipt(
                 schema_version="model-text-reading/1",
                 request_sha256=session.request_sha256,
@@ -467,14 +502,15 @@ class ModelTextReader:
                 code = "model_text_reader_" + error.code
                 session.invalidate(code)
                 raise ModelTextReadingError(code, error.confirmed, error.unknown) from None
-            code = (
-                error.code
-                if isinstance(error, ModelTextReadingError)
-                else f"vlm_{error.code}"
-                if isinstance(error, NegationJudgeError)
-                else "model_text_reader_failed"
-            )
-            session.invalidate(code)
             if isinstance(error, ModelTextReadingError):
+                session.invalidate(error.code, error.detail)
                 raise error from None
-            raise ModelTextReadingError(code) from None
+            if isinstance(error, NegationJudgeError):
+                code, detail = f"vlm_{error.code}", None
+            elif isinstance(error, ValueError) and phase in _VALUE_ERROR_CODES:
+                # A contract refusal (binding or reply validation), not a transport failure.
+                code, detail = _VALUE_ERROR_CODES[phase], type(error).__name__
+            else:
+                code, detail = "model_text_reader_failed", type(error).__name__
+            session.invalidate(code, detail)
+            raise ModelTextReadingError(code, detail=detail) from None
