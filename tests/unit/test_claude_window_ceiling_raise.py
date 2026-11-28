@@ -704,7 +704,9 @@ def test_h1_any_raise_sequence_keeps_the_window_invariants(tmp_path, attempts, p
     event(f"chain rows: {len(rows)}")
     # The stored ceilings are the hashed form: decision 755's unused added fields are stripped.
     floor = flat(
-        claude_ledger_ceilings(ClaudeLedgerSettings.model_validate(target["ledger"]))  # type: ignore[arg-type]
+        claude_ledger_ceilings(  # type: ignore[arg-type]
+            ClaudeLedgerSettings.model_validate(target["ledger"]),
+        )
     )
     assert len(floor) == 6
     with closing(sqlite3.connect(ledger_file(root))) as connection:

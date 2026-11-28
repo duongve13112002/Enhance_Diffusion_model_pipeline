@@ -299,7 +299,12 @@ class FakeEnhancer:
 def attempt(enhancer: FakeEnhancer) -> tuple[tuple[str | None, str], dict[str, Any]]:
     lineage: dict[str, Any] = {"original_prompt_sha256": ORIGINAL_SHA}
     outcome = asyncio.run(
-        PromptEnhancer._claude_primary_attempt(enhancer, {}, lineage, "job-1")  # type: ignore[arg-type]
+        PromptEnhancer._claude_primary_attempt(
+            enhancer,  # type: ignore[arg-type]
+            {},
+            lineage,
+            "job-1",
+        )
     )
     return outcome, lineage
 

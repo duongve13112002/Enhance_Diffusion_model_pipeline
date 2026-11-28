@@ -298,7 +298,14 @@ def _complete(settings: ClaudeSettings, manifest_sha: str, role: str = REWRITE) 
         role_cap=1,
         named_sam=ClaudeNamedSamAdmission("job-1", "a" * 64, manifest_sha),
     )
-    asyncio.run(ClaudeStageClient.complete(owner, request, dict, escalation=ticket))  # type: ignore[arg-type]
+    asyncio.run(
+        ClaudeStageClient.complete(
+            owner,  # type: ignore[arg-type]
+            request,
+            dict,
+            escalation=ticket,
+        )
+    )
 
 
 def test_client_refuses_a_named_primary_call_with_another_manifest():

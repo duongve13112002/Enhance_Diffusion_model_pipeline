@@ -13213,10 +13213,10 @@ class RuntimeSettings(FrozenConfigModel):
         """Decision 555 (1A): the prompt enhancer runs on exactly the provider the profile names.
 
         ``vlm.enhancement.provider_id`` is the one key; the Gemini ``prompt_enhancement`` stage is
-        listed exactly when it names ``gemini``. The Gemini enhancer is text only, never beside the
-        Claude rewrite escalation or the Claude ledger recheck (one author per enhancement), needs
-        the cloud policy, a mode that actually calls the model, and limits that hold one rewrite
-        and one ledger-extraction call.
+        listed exactly when it names ``gemini``. The Gemini rewrite can carry reference images
+        within the window's limits. Ledger extraction uses text only. Gemini enhancement needs
+        cloud permission, a mode that calls the model, and capacity for both calls. It is mutually
+        exclusive with Claude rewrite escalation and Claude ledger recheck.
         """
 
         selection = self.vlm

@@ -774,7 +774,9 @@ def test_a_window_covering_none_of_the_entry_flows_issues_no_token() -> None:
         make_gate(Window(_reading(0, 285, frozenset({"generation"})))).issue(edit_only)
     assert caught.value.code == "paid_flow_not_granted"
     with pytest.raises(PaidGateRefusedError) as malformed:
-        make_gate(Window(WindowReading(0, 285, {"generation"}))).issue(edit_only)  # type: ignore[arg-type]
+        make_gate(
+            Window(WindowReading(0, 285, {"generation"}))  # type: ignore[arg-type]
+        ).issue(edit_only)
     assert malformed.value.code == "paid_ledger_unreadable"
 
 

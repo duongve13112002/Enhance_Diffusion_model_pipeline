@@ -161,7 +161,11 @@ def test_the_named_grant_alone_is_a_paid_surface() -> None:
     assert runtime_paid_providers(quiet, cloud_requested=False) == frozenset({"claude"})
     escalation = claude.escalation.model_copy(update={"named_primary_roles": None})
     none = quiet.model_copy(
-        update={"claude": quiet.claude.model_copy(update={"escalation": escalation})}  # type: ignore[union-attr]
+        update={
+            "claude": quiet.claude.model_copy(  # type: ignore[union-attr]
+                update={"escalation": escalation},
+            ),
+        }
     )
     assert "claude" not in runtime_paid_providers(none, cloud_requested=False)
 
@@ -172,7 +176,12 @@ def test_ui_mid_run_budget_exhausted_ends_on_the_plain_prompt() -> None:
     enhancer = FakeEnhancer(ClaudeBudgetExhaustedError())
     lineage: dict[str, Any] = {"original_prompt_sha256": ORIGINAL_SHA}
     outcome = asyncio.run(
-        PromptEnhancer._claude_primary_attempt(enhancer, {}, lineage, "job-1")  # type: ignore[arg-type]
+        PromptEnhancer._claude_primary_attempt(
+            enhancer,  # type: ignore[arg-type]
+            {},
+            lineage,
+            "job-1",
+        )
     )
     assert outcome == (None, "claude_ledger_refused")
     assert lineage["enhancer_provider_id"] == "claude"

@@ -82,7 +82,12 @@ def restore_pre_755(payload: dict[str, Any]) -> dict[str, Any]:
     claude = payload.get("claude")
     if isinstance(claude, dict):
         rows = claude["role_inference"]
-        assert "prompt_enhancement_primary" in rows
+        assert rows["prompt_enhancement_primary"] == {
+            "thinking_mode": "adaptive",
+            "thinking_budget_tokens": None,
+            "thinking_display": "omitted",
+            "effort": None,
+        }
         del rows["prompt_enhancement_primary"]
         named = claude["ledger"].get("named_escalation_role_limits")
         assert named is None, "a pinned payload with a named window needs its own witness"
