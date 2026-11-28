@@ -462,6 +462,7 @@ def test_external_connections_join_the_loopback_destination_inventory() -> None:
 
 def generation_root(tmp_path: Path, fields: list[str]) -> tuple[Path, dict[str, Any]]:
     raw = loaded_payload("configs/qwen-image-2-1.example.yaml")
+    raw["vlm"]["enhancement"]["rewrite_max_output_tokens"] = 1024
     evidence = json.dumps({"supported_fields": fields}).encode()
     target = tmp_path / "runs" / "generation-evidence.json"
     target.parent.mkdir(parents=True)
@@ -510,7 +511,7 @@ def test_generation_gate_refuses_changed_unreadable_or_unqualified_evidence(
         resolve_runtime_settings(RuntimeSettings.model_validate(raw), root)
     # A committed profile keeps generation disabled, so an enabled mode has no listener to gate.
     disabled = loaded_payload("configs/qwen-image-2-1.example.yaml")
-    disabled["vlm"]["enhancement"]["mode"] = "vlm"
+    disabled["vlm"]["enhancement"].update(mode="vlm", rewrite_max_output_tokens=1024)
     resolve_runtime_settings(RuntimeSettings.model_validate(disabled), ROOT)
 
 

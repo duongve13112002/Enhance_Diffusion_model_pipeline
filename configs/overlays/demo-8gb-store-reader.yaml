@@ -44,6 +44,10 @@ claude:
     named_escalation_role_limits:
       merged_vlm: 48
       sam_concept: 4
+      # Decision 755 (C2): required; 0/false stay out of the window hash and the 687 digest.
+      prompt_enhancement_primary: 0
+      reference_verify_primary: 0
+      role_ceilings_partition: false
     role_ceiling_raise:
       authorizing_decision: "687"
       window_budget_sha256: 8f67411d94d680c3b3df168f1c2a7b92e5987910455a4d48b7413ca2de903e4b
@@ -57,6 +61,9 @@ claude:
         named_escalation_role_limits:
           merged_vlm: 6
           sam_concept: 4
+          prompt_enhancement_primary: 0
+          reference_verify_primary: 0
+          role_ceilings_partition: false
     path: ./runs/claude-provider/store-transfer-649.sqlite3
     max_successful_calls: 5000
     # Decision 658: every ceiling is finite in a named window and every profile that shares this

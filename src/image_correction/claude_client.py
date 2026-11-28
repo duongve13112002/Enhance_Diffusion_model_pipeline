@@ -41,6 +41,7 @@ from image_correction.claude_capabilities import (
 from image_correction.claude_schema import project_claude_response_schema
 from image_correction.claude_settings import (
     CLAUDE_ESCALATION_TRIGGERS,
+    CLAUDE_NAMED_PRIMARY_TRIGGER,
     CLAUDE_NAMED_SAM_CONCEPT_TRIGGER,
     CLAUDE_PRIMARY_VLM_TRIGGER,
     CLAUDE_PROVIDER_ID,
@@ -417,8 +418,15 @@ class ClaudeStageRequest:
     images: tuple[ClaudeImage, ...] = ()
     # Only labels a saved failing planner reply (decision 551); no effect on the call.
     attempt: CaptureAttempt = "first"
+    # Decision 755 (D4): this call's own completion bound (a profile value), or ``None`` for
+    # ``claude.max_output_tokens``. Inside ``max_tokens`` of the request hash.
+    max_output_tokens: int | None = None
 
     def __post_init__(self) -> None:
+        if self.max_output_tokens is not None and (
+            type(self.max_output_tokens) is not int or self.max_output_tokens < 1
+        ):
+            raise ClaudeSetupError("Claude stage max_output_tokens is invalid")
         object.__setattr__(self, "schema", deep_freeze(self.schema))
         object.__setattr__(self, "images", tuple(self.images))
 
@@ -741,7 +749,13 @@ class ClaudeStageClient:
             ]
         kwargs: dict[str, Any] = {
             "model": self.settings.model_id,
-            "max_tokens": self.settings.max_output_tokens,
+            # Decision 755 (D4): a stage may set a lower bound of its own (the profile's rewrite
+            # value); the USD and context checks keep the global, larger worst case.
+            "max_tokens": (
+                self.settings.max_output_tokens
+                if request.max_output_tokens is None
+                else request.max_output_tokens
+            ),
             "system": system,
             "messages": [{"role": "user", "content": blocks}],
         }
@@ -825,13 +839,34 @@ class ClaudeStageClient:
             request.role, escalation.trigger
         ):
             raise ClaudeSetupError("Claude escalation label does not admit the call role")
-        if escalation is not None and (
+        if request.max_output_tokens is not None and (
+            request.max_output_tokens > self.settings.max_output_tokens
+        ):
+            raise ClaudeSetupError(
+                "Claude stage max_output_tokens exceeds claude.max_output_tokens"
+            )
+        named_primary = (
+            escalation is not None and escalation.trigger == CLAUDE_NAMED_PRIMARY_TRIGGER
+        )
+        if named_primary:
+            # Decision 755: a named primary call carries the job admission of the profile's grant
+            # for a granted role; images are allowed (the reference images of the rewrite).
+            assert escalation is not None
+            primary_grant = self.settings.escalation.named_primary_roles
+            if (
+                escalation.named_sam is None
+                or primary_grant is None
+                or not primary_grant.grants(request.role)
+                or escalation.named_sam.manifest_sha256 != primary_grant.job_manifest_sha256
+            ):
+                raise ClaudeSetupError("a named primary call requires the profile's manifest grant")
+        elif escalation is not None and (
             (escalation.trigger == CLAUDE_NAMED_SAM_CONCEPT_TRIGGER)
             != (escalation.named_sam is not None)
             or (escalation.named_sam is not None and request.images)
         ):
             raise ClaudeSetupError("named SAM concept requires its job grant and text-only input")
-        if escalation is not None and escalation.named_sam is not None:
+        if not named_primary and escalation is not None and escalation.named_sam is not None:
             grant = self.settings.escalation.named_sam_concept
             if grant is None or escalation.named_sam.manifest_sha256 != grant.job_manifest_sha256:
                 raise ClaudeSetupError("named SAM concept requires the profile's manifest grant")

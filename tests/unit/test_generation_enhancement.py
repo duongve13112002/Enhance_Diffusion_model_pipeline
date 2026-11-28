@@ -122,6 +122,8 @@ def generation_settings(**updates: Any) -> GenerationEnhancementSettings:
         "claude_ledger_recheck": False,
         "prompt_ids": dict(IDS),
         "max_reference_images": 2,
+        "reference_text_check": False,
+        "reference_text_min_span_bytes": None,
     }
     return GenerationEnhancementSettings.model_validate(raw | updates)
 

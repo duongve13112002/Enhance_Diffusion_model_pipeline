@@ -28,7 +28,12 @@ from .model_artifacts import (
     APPROVED_QWEN_MODEL_ID,
     APPROVED_VLM_GGUF_IDENTITIES,
 )
-from .vlm_provider_ids import PROVIDER_GEMINI, PROVIDER_LOCAL, profile_provider_id
+from .vlm_provider_ids import (
+    PROVIDER_CLAUDE,
+    PROVIDER_GEMINI,
+    PROVIDER_LOCAL,
+    profile_provider_id,
+)
 from .vlm_served_identity import RUNTIME_SERVED_PROOFS, served_text_matches
 
 VlmRole = Literal["planner", "prompt_enhancer", "concept_cards"]
@@ -305,16 +310,26 @@ class PromptEnhancementSettings(SelectionModel):
     )
     # Completion budget of every call of the enhancer role, ledger extraction included.
     max_output_tokens: StrictInt = Field(ge=1)
+    # Decision 755 (D4): the completion bound of the rewrite call alone on the local or Gemini
+    # route (a looping small VLM ends at it as ``rewrite_output_truncated``). RuntimeSettings
+    # requires it when a generation profile rewrites with one of them; the Claude route's bound is
+    # ``claude.escalation.named_primary_roles.rewrite_max_output_tokens`` (one key per provider).
+    # Absent in profiles that never rewrite, so their digests do not change.
+    rewrite_max_output_tokens: StrictInt | None = Field(
+        default=None, ge=1, exclude_if=lambda value: value is None
+    )
 
     @field_validator("provider_id", mode="before")
     @classmethod
     def require_a_current_primary_provider(cls, value: object) -> str:
         # Exact spelling of a current id only (a retired alias is named and refused, never mapped).
         provider = profile_provider_id(value, field="vlm.enhancement.provider_id")
-        if provider not in (PROVIDER_LOCAL, PROVIDER_GEMINI):
+        # Decision 755: ``claude`` is the named-window primary rewrite; RuntimeSettings admits it
+        # only with ``claude.escalation.named_primary_roles`` granting the rewrite role.
+        if provider not in (PROVIDER_LOCAL, PROVIDER_GEMINI, PROVIDER_CLAUDE):
             raise ValueError(
-                f"vlm.enhancement.provider_id must be {PROVIDER_LOCAL} or {PROVIDER_GEMINI} "
-                "(Claude is the escalation of the local enhancer, never a primary)"
+                f"vlm.enhancement.provider_id must be {PROVIDER_LOCAL}, {PROVIDER_GEMINI} or "
+                f"{PROVIDER_CLAUDE}"
             )
         return provider
 
@@ -341,6 +356,14 @@ class PromptEnhancementSettings(SelectionModel):
             raise ValueError(
                 "vlm.enhancement.timeout_seconds must cover the rewrite and verification "
                 "calls (calls * call_timeout_seconds)"
+            )
+        bound = self.rewrite_max_output_tokens
+        if bound is not None and (
+            self.provider_id == PROVIDER_CLAUDE or bound > self.max_output_tokens
+        ):
+            raise ValueError(
+                "vlm.enhancement.rewrite_max_output_tokens must be null on the claude route and "
+                "at most vlm.enhancement.max_output_tokens otherwise"
             )
         if self.verify_caller_supplied and self.mode != "caller_supplied":
             raise ValueError("vlm.enhancement.verify_caller_supplied requires mode caller_supplied")

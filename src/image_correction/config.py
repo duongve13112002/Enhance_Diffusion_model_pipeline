@@ -54,6 +54,7 @@ from .claude_capabilities import load_capabilities, resolve_claude_storage
 from .claude_settings import (
     CLAUDE_CONCEPT_SELECT_ROLE,
     CLAUDE_MODEL_MEMORY_ROLE,
+    CLAUDE_PRIMARY_REWRITE_ROLE,
     CLAUDE_PROVIDER_ID,
     CLAUDE_REFERENCE_VERIFY_ROLE,
     CLAUDE_SAM_CONCEPT_ROLE,
@@ -10112,6 +10113,13 @@ class GenerationEnhancementSettings(FrozenConfigModel):
     # How many allocated references the enhancer role sees; 0 shows it none. The upper
     # bound is a parser sanity bound; the context fit is checked against the role.
     max_reference_images: StrictInt = Field(ge=0)
+    # Decision 760 (optional, ``false`` in every committed profile; the VLM and its rewrite prompt
+    # are the main defence): read the text of each reference the rewrite sees with the configured
+    # ``text_verification`` readers and refuse a rewrite that copies a span of it. The span length
+    # is the profile's own density bound (UTF-8 bytes of the letters/digits/marks form), ``null``
+    # exactly when the check is off.
+    reference_text_check: StrictBool
+    reference_text_min_span_bytes: StrictInt | None = Field(ge=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -10140,6 +10148,19 @@ class GenerationEnhancementSettings(FrozenConfigModel):
             raise ValueError(
                 "generation enhancement verify_caller_supplied needs a mode that admits a "
                 "caller prompt"
+            )
+        if self.reference_text_check != (self.reference_text_min_span_bytes is not None):
+            raise ValueError(
+                "generation enhancement reference_text_min_span_bytes must be set when "
+                "reference_text_check is true and null when it is false"
+            )
+        if self.reference_text_check and (
+            self.mode not in {"vlm", "caller_or_vlm"} or self.max_reference_images < 1
+        ):
+            # Refused rather than silently ignored: no reference could reach a rewrite.
+            raise ValueError(
+                "generation enhancement reference_text_check needs a rewrite mode and "
+                "max_reference_images of at least 1"
             )
         return self
 
@@ -11998,7 +12019,8 @@ class RuntimeSettings(FrozenConfigModel):
         A provider without a verifier adapter in this build is refused by name. ``gemini``
         (decision 555, 1B) books the ``gemini_vlm`` stage ``reference_verify``: the window must
         list it (exactly when used), allow images and hold the role's per-job limit. ``claude``
-        books every call in the primary Haiku arm window under ``reference_verify_primary``, so it
+        books every call in the primary Haiku arm window, or in the decision-755 named window with
+        a finite per-job limit, under ``reference_verify_primary``, so it
         needs the Claude profile, the cloud policy, the arm window granting that role and an SDK
         without retries (the window counts calls, not attempts). ``local`` needs none of that and
         reads no Claude block. Every provider's verdict is an attestation (decision 537), so it
@@ -12042,7 +12064,20 @@ class RuntimeSettings(FrozenConfigModel):
         ):
             raise ValueError(
                 "reference_verification.provider_id claude needs claude.enabled and the primary "
-                "Haiku VLM arm window granting reference_verify_primary"
+                "Haiku VLM arm window or claude.escalation.named_primary_roles granting "
+                "reference_verify_primary"
+            )
+        named = claude.escalation.named_primary_roles
+        if (
+            named is not None
+            and named.grants(CLAUDE_REFERENCE_VERIFY_ROLE)
+            and block.max_calls_per_job is None
+        ):
+            # Decision 755 (scenario 24): the named route books against a per-job cap of the
+            # profile; the arm's unlimited reference limit has no meaning there.
+            raise ValueError(
+                "reference_verification.provider_id claude in a named window needs a finite "
+                "reference_verification.max_calls_per_job"
             )
         if self.policy.allow_cloud is not True:
             raise ValueError(
@@ -13197,6 +13232,23 @@ class RuntimeSettings(FrozenConfigModel):
                 "gemini_vlm.stages lists prompt_enhancement exactly when "
                 "vlm.enhancement.provider_id is gemini"
             )
+        pipeline = self.generation_pipeline
+        rewrites = selection.enhancement.mode == "vlm" or (
+            pipeline is not None and pipeline.enhancement.mode in {"vlm", "caller_or_vlm"}
+        )
+        if (
+            provider != PROVIDER_CLAUDE
+            and rewrites
+            and selection.enhancement.rewrite_max_output_tokens is None
+        ):
+            # Decision 755 (D4): the rewrite bound is a required profile value on every route.
+            raise ValueError(
+                "vlm.enhancement.rewrite_max_output_tokens is required when the "
+                f"{provider} enhancer rewrites a prompt"
+            )
+        if provider == PROVIDER_CLAUDE:
+            self._validate_claude_primary_rewrite()
+            return self
         if provider != PROVIDER_GEMINI:
             return self
         assert block is not None
@@ -13204,7 +13256,6 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "a gemini prompt enhancement requires an enabled gemini_vlm and policy.allow_cloud"
             )
-        pipeline = self.generation_pipeline
         role = selection.enhancement
         modes = [role.mode == "vlm" or role.verify_caller_supplied]
         if pipeline is not None:
@@ -13213,9 +13264,13 @@ class RuntimeSettings(FrozenConfigModel):
                 enhancement.mode in {"vlm", "caller_or_vlm"} or enhancement.verify_caller_supplied
             )
             if enhancement.max_reference_images != 0:
-                raise ValueError(
-                    "a gemini prompt enhancement is text only: "
-                    "generation_pipeline.enhancement.max_reference_images must be 0"
+                # Decision 755 (C7): the rewrite carries the references; the window must send
+                # images and have room for every one a call can carry (no silent text-only call).
+                self._require_gemini_window(
+                    GEMINI_ENHANCEMENT_STAGE,
+                    subject="a gemini prompt enhancement with reference images",
+                    images=enhancement.max_reference_images,
+                    job_cap=ENHANCER_REWRITE_CALLS + ENHANCER_LEDGER_CALLS,
                 )
             if enhancement.claude_ledger_recheck:
                 raise ValueError(
@@ -13231,6 +13286,11 @@ class RuntimeSettings(FrozenConfigModel):
                 "a gemini prompt enhancement is refused beside the claude.escalation "
                 "prompt_enhancement role (Claude would be a second author of the same rewrite)"
             )
+        bound = role.rewrite_max_output_tokens
+        if bound is not None and bound > block.max_output_tokens:
+            raise ValueError(
+                "vlm.enhancement.rewrite_max_output_tokens exceeds gemini_vlm.max_output_tokens"
+            )
         # Protocol-bound: one rewrite call and one candidate-ledger call (contracts).
         needed = ENHANCER_REWRITE_CALLS + ENHANCER_LEDGER_CALLS
         if (
@@ -13243,6 +13303,48 @@ class RuntimeSettings(FrozenConfigModel):
                 f"({needed} calls: one rewrite and one ledger extraction)"
             )
         return self
+
+    def _validate_claude_primary_rewrite(self) -> None:
+        """Decision 755 (C3): the named-window Claude rewrite is the enhancer's one author.
+
+        It needs the cloud policy, an enabled Claude profile whose named grant lists the rewrite
+        role, and a generation enhancement that calls the model; the decision-236 rewrite
+        escalation and the Claude ledger recheck are refused beside it (no second author, no
+        recheck, no local fallback).
+        """
+
+        claude = self.claude
+        grant = None if claude is None else claude.escalation.named_primary_roles
+        if (
+            claude is None
+            or not claude.enabled
+            or self.policy.allow_cloud is not True
+            or grant is None
+            or not grant.grants(CLAUDE_PRIMARY_REWRITE_ROLE)
+        ):
+            raise ValueError(
+                "vlm.enhancement.provider_id claude requires policy.allow_cloud, an enabled "
+                "claude profile and claude.escalation.named_primary_roles granting "
+                "prompt_enhancement_primary"
+            )
+        if claude.escalation.roles.prompt_enhancement.enabled:
+            raise ValueError(
+                "a claude primary rewrite is refused beside the decision-236 prompt_enhancement "
+                "escalation role"
+            )
+        pipeline = self.generation_pipeline
+        if pipeline is None or not (
+            pipeline.enhancement.mode in {"vlm", "caller_or_vlm"}
+            or pipeline.enhancement.verify_caller_supplied
+        ):
+            raise ValueError(
+                "a claude primary rewrite needs a generation enhancement mode that calls the model"
+            )
+        if pipeline.enhancement.claude_ledger_recheck:
+            raise ValueError(
+                "a claude primary rewrite is refused beside "
+                "generation_pipeline.enhancement.claude_ledger_recheck"
+            )
 
     @model_validator(mode="after")
     def validate_judge_provider(self) -> RuntimeSettings:
@@ -14062,6 +14164,14 @@ class RuntimeSettings(FrozenConfigModel):
         if pipeline is None:
             return
         enhancement = pipeline.enhancement
+        if enhancement.reference_text_check and (
+            self.text_verification is None or not self.text_verification.readers
+        ):
+            # Decision 760: the check reads reference text with the configured OCR readers only.
+            raise ValueError(
+                "generation_pipeline.enhancement.reference_text_check needs "
+                "text_verification readers"
+            )
         if enhancement.claude_ledger_recheck:
             # Decision 547: refused rather than silently ignored when no check or no Claude
             # route could ever run it.

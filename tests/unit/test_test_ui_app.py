@@ -43,6 +43,7 @@ from image_correction.test_ui.settings import ProfileSettings, UiSettings
 
 ROOT = Path(__file__).resolve().parents[2]
 TOKEN = "test-csrf-token"
+ALL_FLOWS = frozenset({"generation", "edit", "generate_edit"})
 ORIGIN = "http://127.0.0.1:8765"
 GOOD = {"Origin": ORIGIN, CSRF_HEADER: TOKEN, "Content-Type": "application/json"}
 
@@ -832,9 +833,11 @@ async def test_the_backend_is_closed_even_when_cancelling_remote_jobs_fails(
 async def test_the_shipped_haiku_profile_is_refused_at_the_gate_and_at_the_run(
     tmp_path: Path,
 ) -> None:
-    async with served(tmp_path, window=WindowReading(0, 100)) as ui:
+    # Decision 755: the shipped entry offers generation only; a window covering no offered flow
+    # issues no token, and a run without one is refused.
+    async with served(tmp_path, window=WindowReading(0, 100, frozenset({"edit"}))) as ui:
         gate = await ui.post("/api/paid-gate", {"profile_id": "haiku-primary-arm"})
-        assert (gate.status_code, gate.json()["error"]) == (403, "paid_window_not_granted")
+        assert (gate.status_code, gate.json()["error"]) == (403, "paid_flow_not_granted")
         run = await ui.start(profile_id="haiku-primary-arm")
         assert (run.status_code, run.json()["error"]) == (403, "paid_token_invalid")
         free = await ui.post("/api/paid-gate", {"profile_id": "local-8gb"})
@@ -847,7 +850,7 @@ async def test_a_granted_paid_profile_runs_once_per_token_and_releases_its_allow
     tmp_path: Path,
 ) -> None:
     ui_settings = granted(settings_with())
-    async with served(tmp_path, ui_settings, WindowReading(0, 60)) as ui:
+    async with served(tmp_path, ui_settings, WindowReading(0, 60, ALL_FLOWS)) as ui:
         token = (await ui.post("/api/paid-gate", {"profile_id": "haiku-primary-arm"})).json()[
             "confirm_token"
         ]
@@ -866,7 +869,7 @@ async def test_a_granted_paid_profile_runs_once_per_token_and_releases_its_allow
 @pytest.mark.asyncio
 async def test_a_failed_paid_admission_keeps_no_reservation(tmp_path: Path) -> None:
     ui_settings = granted(settings_with())
-    async with served(tmp_path, ui_settings, WindowReading(0, 60)) as ui:
+    async with served(tmp_path, ui_settings, WindowReading(0, 60, ALL_FLOWS)) as ui:
         token = (await ui.post("/api/paid-gate", {"profile_id": "haiku-primary-arm"})).json()[
             "confirm_token"
         ]
@@ -1091,7 +1094,9 @@ async def test_a_run_whose_runtime_profile_can_spend_is_refused_unless_the_entry
         refused = await ui.start()  # the free entry: its ``paid`` block is null
         assert (refused.status_code, refused.json()["error"]) == (403, "paid_surface_undeclared")
         assert ui.backend.calls == [] and list((ui.manager.root / "flows").iterdir()) == []
-    async with served(tmp_path / "g", granted(settings_with()), WindowReading(0, 60)) as ui:
+    async with served(
+        tmp_path / "g", granted(settings_with()), WindowReading(0, 60, ALL_FLOWS)
+    ) as ui:
         ui.backend.status = ProfileStatus(None, frozenset({"claude", "gemini"}))
         gate = (await ui.post("/api/paid-gate", {"profile_id": "haiku-primary-arm"})).json()
         both = await ui.start(profile_id="haiku-primary-arm", confirm_token=gate["confirm_token"])

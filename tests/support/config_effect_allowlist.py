@@ -432,6 +432,7 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("test_ui.documents", _TEST_UI + " (lossless ASCII JSON for service text)"),
     ("test_ui.ids", _TEST_UI),
     ("test_ui.labels", _TEST_UI),
+    ("test_ui.outcome", _TEST_UI + " (server-side outcome and summary from the stage result)"),
     ("test_ui.paid_gate", _TEST_UI),
     ("test_ui.paid_surfaces", _TEST_UI + " (paid providers derived from a loaded profile)"),
     ("test_ui.prompt_texts", _TEST_UI),
@@ -443,11 +444,6 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
         "planner_failure_replay",
         "T-SCHEMA-DIAG offline replay of a saved failing planner reply (decision 551), driven by "
         "scripts/replay_planner_schema_failure.py; no served path imports it",
-    ),
-    (
-        "ocr_client",
-        "R3 text-check OCR reader client (decisions 347, 348), built from text_verification; "
-        "the coordinator stage that calls it lands in E2e, so no served module imports it yet",
     ),
     (
         "text_expectations",
@@ -814,6 +810,8 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
                 "model_memory_confirm",
                 "sam_concept",
                 "reader",
+                # Decision 755: read by ClaudeStageClient.prepare for the primary rewrite request.
+                "prompt_enhancement_primary",
             )
         ),
     ),
@@ -1278,13 +1276,10 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ),
         "",
         (
-            "config.RuntimeSettings.text_verification",
-            "config.TextReaderSettings.reader_id",
             "config.TextVerificationSettings.default_mode",
             "config.TextVerificationSettings.min_agreeing_readers",
             "config.TextVerificationSettings.max_expected_texts",
             "config.TextVerificationSettings.max_expected_text_characters",
-            "config.TextVerificationSettings.readers",
         ),
     ),
     *_exempt(

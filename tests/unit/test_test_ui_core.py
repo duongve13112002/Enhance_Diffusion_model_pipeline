@@ -146,7 +146,7 @@ def profile_with(index: int = 0, **updates: Any) -> dict[str, Any]:
 # --- settings ----------------------------------------------------------------------------
 
 
-def test_the_committed_example_loads_with_the_8gb_profile_and_an_ungranted_haiku_entry() -> None:
+def test_the_committed_example_loads_with_the_8gb_profile_and_the_755_haiku_entry() -> None:
     loaded = load_ui_settings(ProjectPaths(ROOT), EXAMPLE)
     assert [item.profile_id for item in loaded.profiles] == [
         "local-8gb",
@@ -155,7 +155,8 @@ def test_the_committed_example_loads_with_the_8gb_profile_and_an_ungranted_haiku
     ]
     free, paid, edit_only = loaded.profiles
     assert free.paid is None and set(free.flows) == {"generation", "edit", "generate_edit"}
-    assert paid.paid is not None and paid.paid.window_decision is None
+    assert paid.paid is not None and paid.paid.window_decision == "755"
+    assert paid.flows == ("generation",)
     assert edit_only.paid is None and edit_only.flows == ("edit",)
     assert loaded.profile("nope") is None
 
@@ -515,7 +516,10 @@ def fake_runtime(**changes: Any) -> SimpleNamespace:
         }
     )
     escalation = SimpleNamespace(
-        enabled=False, primary_vlm_arm=SimpleNamespace(declared=False), roles=escalation_roles
+        enabled=False,
+        primary_vlm_arm=SimpleNamespace(declared=False),
+        named_primary_roles=None,
+        roles=escalation_roles,
     )
     base: dict[str, Any] = {
         "claude": SimpleNamespace(enabled=True, roles=roles, escalation=escalation),
@@ -648,7 +652,14 @@ def test_a_job_without_a_result_has_no_verdict_and_an_oversized_slot_is_replaced
 # --- paid gate ---------------------------------------------------------------------------
 
 
-_GRANTED_READING = WindowReading(0, 60)
+_ALL_FLOWS = frozenset({"generation", "edit", "generate_edit"})
+
+
+def _reading(used: int, ceiling: int | None, flows: frozenset[str] = _ALL_FLOWS) -> WindowReading:
+    return WindowReading(used, ceiling, flows)
+
+
+_GRANTED_READING = _reading(0, 60)
 
 
 class Window:
@@ -683,10 +694,10 @@ def test_a_token_is_single_use_and_spends_the_allowance_until_released() -> None
     gate = make_gate(window)
     token, calls, lifetime = gate.issue(profile)
     assert (calls, lifetime) == (60, 120.0)
-    gate.reserve(profile, token, "ui-1")
+    gate.reserve(profile, token, "ui-1", "generation")
     assert gate.reserved_runs == 1
     with pytest.raises(PaidGateRefusedError) as replay:
-        gate.reserve(profile, token, "ui-2")
+        gate.reserve(profile, token, "ui-2", "generation")
     assert replay.value.code == "paid_token_invalid"
     # The reserved calls are held: nothing is left for a second run of the same window.
     with pytest.raises(PaidGateRefusedError) as low:
@@ -702,10 +713,10 @@ def test_a_token_is_single_use_and_spends_the_allowance_until_released() -> None
     [
         (None, "paid_window_not_granted"),
         (WindowUnreadableError(), "paid_ledger_unreadable"),
-        (WindowReading(0, None), "paid_window_unbounded"),
-        (WindowReading(10, 60), "paid_allowance_too_low"),
-        (WindowReading(61, 60), "paid_allowance_too_low"),
-        (WindowReading(-1, 60), "paid_ledger_unreadable"),
+        (_reading(0, None), "paid_window_unbounded"),
+        (_reading(10, 60), "paid_allowance_too_low"),
+        (_reading(61, 60), "paid_allowance_too_low"),
+        (_reading(-1, 60), "paid_ledger_unreadable"),
     ],
 )
 def test_an_unusable_window_refuses_with_one_fixed_code(reading: Any, code: str) -> None:
@@ -714,18 +725,57 @@ def test_an_unusable_window_refuses_with_one_fixed_code(reading: Any, code: str)
     assert caught.value.code == code
 
 
-def test_the_shipped_haiku_entry_has_no_window_and_is_always_refused() -> None:
+def test_the_shipped_haiku_entry_is_the_755_generation_window() -> None:
     shipped = load_ui_settings(ProjectPaths(ROOT), EXAMPLE).profiles[1]
-    calls: list[Any] = []
+    assert shipped.profile_id == "haiku-primary-arm"
+    assert shipped.paid is not None and shipped.paid.window_decision == "755"
+    assert (shipped.flows, shipped.allow_cloud, shipped.paid.calls_per_run) == (
+        ("generation",),
+        True,
+        60,
+    )
 
-    def reader(paid: Any) -> WindowReading:
-        calls.append(paid)
-        return WindowReading(0, 100)
 
+def test_ui_haiku_arm_755_generation_only() -> None:
+    # Scenario 31 (C10): a named window covers generation only; edit and generate_edit are
+    # refused with room left, and generation is admitted up to the window's remaining room.
+    named = _reading(0, 285, frozenset({"generation"}))
+    profile = ProfileSettings.model_validate(
+        profile_with(1, paid={"provider": "claude", "window_decision": "755", "calls_per_run": 60})
+    )
+    gate = make_gate(Window(named))
+    for flow in ("edit", "generate_edit"):
+        token, _, _ = gate.issue(profile)
+        with pytest.raises(PaidGateRefusedError) as caught:
+            gate.reserve(profile, token, f"ui-{flow.replace('_', '-')}", flow)
+        assert caught.value.code == "paid_flow_not_granted"
+    assert gate.reserved_runs == 0
+    token, _, _ = gate.issue(profile)
+    gate.reserve(profile, token, "ui-gen", "generation")
+    assert gate.reserved_runs == 1
+    # 285 - 225 used = 60 left, held by the running run: a second run gets nothing.
+    near = make_gate(Window(_reading(225, 285, frozenset({"generation"}))))
+    token, _, _ = near.issue(profile)
+    near.reserve(profile, token, "ui-a", "generation")
+    with pytest.raises(PaidGateRefusedError) as low:
+        near.issue(profile)
+    assert low.value.code == "paid_allowance_too_low"
+    with pytest.raises(PaidGateRefusedError) as short:
+        make_gate(Window(_reading(226, 285, frozenset({"generation"})))).issue(profile)
+    assert short.value.code == "paid_allowance_too_low"
+
+
+def test_a_window_covering_none_of_the_entry_flows_issues_no_token() -> None:
+    edit_only = ProfileSettings.model_validate(
+        profile_with(1, paid={"provider": "claude", "window_decision": "755", "calls_per_run": 1})
+        | {"flows": ["edit"]}
+    )
     with pytest.raises(PaidGateRefusedError) as caught:
-        PaidGate(reader, lifetime_seconds=5.0).issue(shipped)
-    assert caught.value.code == "paid_window_not_granted"
-    assert calls == []  # no decision, so the ledger is not even asked
+        make_gate(Window(_reading(0, 285, frozenset({"generation"})))).issue(edit_only)
+    assert caught.value.code == "paid_flow_not_granted"
+    with pytest.raises(PaidGateRefusedError) as malformed:
+        make_gate(Window(WindowReading(0, 285, {"generation"}))).issue(edit_only)  # type: ignore[arg-type]
+    assert malformed.value.code == "paid_ledger_unreadable"
 
 
 def test_a_free_profile_never_gets_a_token() -> None:
@@ -741,23 +791,24 @@ def test_an_expired_foreign_or_unknown_token_is_refused() -> None:
     token, _, _ = gate.issue(profile)
     clock.now += 10.0
     with pytest.raises(PaidGateRefusedError):
-        gate.reserve(profile, token, "ui-1")
+        gate.reserve(profile, token, "ui-1", "generation")
     token, _, _ = gate.issue(profile)
     other = granted_profile(calls_per_run=30)
     with pytest.raises(PaidGateRefusedError):
-        gate.reserve(other, token, "ui-1")  # bound to the calls the token was issued for
+        # Bound to the calls the token was issued for.
+        gate.reserve(other, token, "ui-1", "generation")
     for bad in (None, "", 5, "not-a-token", b"x"):
         with pytest.raises(PaidGateRefusedError):
-            gate.reserve(profile, bad, "ui-1")
+            gate.reserve(profile, bad, "ui-1", "generation")
 
 
 def test_the_window_is_read_again_when_the_token_is_spent() -> None:
     window, profile = Window(), granted_profile()
     gate = make_gate(window)
     token, _, _ = gate.issue(profile)
-    window.reading = WindowReading(55, 60)  # another consumer used the allowance meanwhile
+    window.reading = _reading(55, 60)  # another consumer used the allowance meanwhile
     with pytest.raises(PaidGateRefusedError) as caught:
-        gate.reserve(profile, token, "ui-1")
+        gate.reserve(profile, token, "ui-1", "generation")
     assert caught.value.code == "paid_allowance_too_low"
     assert gate.reserved_runs == 0
 

@@ -27,6 +27,7 @@ from image_correction.call_limits import valid_limit
 from image_correction.claude_call_ledger import claude_window_budget_hash
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_settings import (
+    CLAUDE_PRIMARY_REWRITE_ROLE,
     LEGACY_ARM_GRANTS,
     ArmLimits,
     ClaudePrimaryVlmArm,
@@ -207,6 +208,117 @@ def load_named_sam_manifest(
         fail=ClaudeSetupError,
     )
     return ArmJobManifest(grant.authorizing_decision, parsed.sha256, parsed.jobs)
+
+
+# Decision 755: the pre-registered generation jobs of the named primary rewrite and reference
+# verification (protocol-bound schema id; generation only, PM answer C10).
+NAMED_PRIMARY_MANIFEST_RULES: Final = ManifestRules(
+    schema="claude-named-primary-manifest-v1",
+    legacy_schema=None,
+    legacy_decisions=frozenset(),
+    modes=("generate",),
+)
+
+
+def named_primary_manifest_limits(claude: ClaudeSettings) -> dict[str, object]:
+    """Snapshot the window, role ceilings and job policy a named primary manifest authorizes.
+
+    Any change to these values (a ceiling, a cap, the window file or its budget hash, the
+    granted roles) needs a new manifest and a new pinned digest, never a profile edit alone.
+    """
+
+    grant = claude.escalation.named_primary_roles
+    ceilings = claude.ledger.named_escalation_role_limits
+    if grant is None or ceilings is None:
+        raise ClaudeSetupError("the named primary grant is missing")
+    budget = claude.escalation.budget
+    return {
+        "reader_window": claude.ledger.reader_window,
+        "ledger_path": normalized_ledger_path(claude.ledger.path),
+        "ledger_budget_sha256": claude_window_budget_hash(claude.ledger),
+        "granted_roles": sorted(grant.granted_roles),
+        "role_ceilings": {role: ceilings.ceiling(role) for role in sorted(grant.granted_roles)},
+        "calls_per_job": budget.max_calls_per_job,
+        "calls_per_day": budget.max_calls_per_day,
+        "calls_per_key_per_day": budget.max_calls_per_key_per_day,
+        "max_api_errors": budget.max_api_errors,
+        "day_window_seconds": claude.ledger.escalation_window_seconds,
+        "attempts_per_call": claude.attempts_per_call,
+        "role_ceilings_partition": ceilings.role_ceilings_partition,
+        "rewrite_max_calls_per_job": grant.rewrite_max_calls_per_job,
+        "rewrite_max_output_tokens": grant.rewrite_max_output_tokens,
+        # The rewrite's thinking and effort (decision 540 row) are part of what was authorized.
+        "rewrite_inference": (
+            claude.role_inference.for_role(CLAUDE_PRIMARY_REWRITE_ROLE).model_dump()
+            if grant.grants(CLAUDE_PRIMARY_REWRITE_ROLE)
+            else None
+        ),
+    }
+
+
+def parse_named_primary_manifest(data: bytes, claude: ClaudeSettings) -> ArmJobManifest:
+    """Bind manifest bytes to the grant's pinned digest, decision and the limit snapshot."""
+
+    grant = claude.escalation.named_primary_roles
+    ceilings = claude.ledger.named_escalation_role_limits
+    if grant is None or ceilings is None:
+        raise ClaudeSetupError("the named primary grant is missing")
+    expected = named_primary_manifest_limits(claude)
+    parsed = parse_job_manifest(
+        data,
+        rules=NAMED_PRIMARY_MANIFEST_RULES,
+        pinned_sha256=grant.job_manifest_sha256,
+        decision=grant.authorizing_decision,
+        # Each registered job needs at least one call of a granted role.
+        window_calls=max(ceilings.ceiling(role) or 0 for role in grant.granted_roles)
+        // claude.attempts_per_call,
+        # Canonical JSON comparison distinguishes booleans from integers in the limit table.
+        parse_limits=lambda raw: json.dumps(raw, sort_keys=True),
+        expected_limits=json.dumps(expected, sort_keys=True),
+        fail=ClaudeSetupError,
+    )
+    return ArmJobManifest(grant.authorizing_decision, parsed.sha256, parsed.jobs)
+
+
+def load_named_primary_manifest(paths: ProjectPaths, claude: ClaudeSettings) -> ArmJobManifest:
+    """Read the grant's manifest from ``configs/`` (project-contained, bounded) and parse it."""
+
+    grant = claude.escalation.named_primary_roles
+    if grant is None:
+        raise ClaudeSetupError("the named primary grant is missing")
+    path = paths.resolve(
+        normalized_ledger_path(grant.job_manifest_path),
+        approved_directories={"configs"},
+        require_exists=True,
+    )
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(MAX_MANIFEST_BYTES + 1)
+    except OSError:
+        raise ClaudeSetupError("the named primary job manifest cannot be read") from None
+    return parse_named_primary_manifest(data, claude)
+
+
+def named_primary_manifest_document(
+    authorizing_decision: str, jobs: list[tuple[str, str]], claude: ClaudeSettings
+) -> bytes:
+    """Canonical named primary manifest bytes for the PM's registration step."""
+
+    return (
+        json.dumps(
+            {
+                "schema": NAMED_PRIMARY_MANIFEST_RULES.schema,
+                "authorizing_decision": authorizing_decision,
+                "limits": named_primary_manifest_limits(claude),
+                "jobs": [
+                    {"mode": mode, "original_sha256": digest} for mode, digest in sorted(jobs)
+                ],
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n"
+    ).encode("utf-8")
 
 
 def manifest_document(

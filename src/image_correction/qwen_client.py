@@ -1228,8 +1228,14 @@ class AsyncQwenClient:
         stage: str,
         response_schema: Mapping[str, Any],
         timeout_seconds: float,
+        max_output_tokens: int | None = None,
     ) -> OwnedRawResponse:
-        """Run one cancellable no-retry completion with an explicit remaining budget."""
+        """Run one cancellable no-retry completion with an explicit remaining budget.
+
+        ``max_output_tokens`` (decision 755, D4) lowers this call's completion bound below the
+        stage budget (the rewrite bound); ``None`` keeps the stage budget. The evidence record
+        carries the bound actually sent.
+        """
 
         # One admission covers the completion; cancellation or close() revokes it.
         with self._operations.operation():
@@ -1241,6 +1247,7 @@ class AsyncQwenClient:
                 stage=stage,
                 response_schema=response_schema,
                 timeout_seconds=timeout_seconds,
+                max_output_tokens=max_output_tokens,
             )
 
     async def _admitted_inline_completion(
@@ -1253,7 +1260,18 @@ class AsyncQwenClient:
         stage: str,
         response_schema: Mapping[str, Any],
         timeout_seconds: float,
+        max_output_tokens: int | None = None,
     ) -> OwnedRawResponse:
+        config = self._config
+        if max_output_tokens is not None:
+            if (
+                type(max_output_tokens) is not int
+                or not 1 <= max_output_tokens <= config.max_output_tokens
+            ):
+                raise ValueError("a call bound must be a positive integer within the stage budget")
+            config = replace(
+                config, request=replace(config.request, max_output_tokens=max_output_tokens)
+            )
         if not isinstance(owner_run_id, str) or not _OWNER_ID_PATTERN.fullmatch(owner_run_id):
             raise ValueError("owner_run_id must be a bounded non-empty identifier")
         if (
@@ -1280,7 +1298,7 @@ class AsyncQwenClient:
             )
         transfers: list[Mapping[str, Any]] = []
         messages = _build_inline_messages(
-            self._config,
+            config,
             system_text,
             user_text,
             attachments,
@@ -1291,9 +1309,9 @@ class AsyncQwenClient:
                 messages,
                 lambda wire_messages: self._async_transport.create_completion(
                     messages=wire_messages,
-                    model=self._config.expected_model,
-                    timeout_seconds=min(float(timeout_seconds), self._config.timeout_seconds),
-                    max_output_tokens=self._config.max_output_tokens,
+                    model=config.expected_model,
+                    timeout_seconds=min(float(timeout_seconds), config.timeout_seconds),
+                    max_output_tokens=config.max_output_tokens,
                     response_schema=deep_thaw(response_schema),
                 ),
             )
@@ -1311,7 +1329,7 @@ class AsyncQwenClient:
             raise QwenClientError("service_unavailable", "Qwen endpoint is unavailable.") from error
         if self._evidence_sink is None:
             normalized = _normalize_completion_response(
-                self._config,
+                config,
                 response,
                 owner_run_id=owner_run_id,
                 stage=stage,
@@ -1322,7 +1340,7 @@ class AsyncQwenClient:
             # event loop and let cancellation wait for the write instead of abandoning it.
             normalized = await run_non_abandonable_thread(
                 _normalize_completion_response,
-                self._config,
+                config,
                 response,
                 owner_run_id=owner_run_id,
                 stage=stage,

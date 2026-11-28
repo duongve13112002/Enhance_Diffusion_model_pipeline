@@ -48,6 +48,12 @@ WINDOW = "test-demo-664"
 LEGACY = "store-transfer-649"
 SOURCE = "budget_binding_migration_from_sha256"
 ESCALATION_LIMITS = "named_escalation_role_limits"
+# Decision 755 (C2): the required added named fields at their unused, hash-neutral values.
+NAMED_755_ZERO: dict[str, object] = {
+    "prompt_enhancement_primary": 0,
+    "reference_verify_primary": 0,
+    "role_ceilings_partition": False,
+}
 Role = Literal["reader", "merged_vlm", "sam_concept"]
 
 
@@ -67,7 +73,7 @@ def expanded_raw(
     raw["ledger"].update(
         reader_window=WINDOW,
         path=f"runs/{WINDOW}.sqlite3",
-        named_escalation_role_limits={"merged_vlm": planner, "sam_concept": sam},
+        named_escalation_role_limits={"merged_vlm": planner, "sam_concept": sam, **NAMED_755_ZERO},
     )
     escalation = raw["escalation"]
     escalation["enabled"] = bool(enabled)
@@ -355,7 +361,7 @@ def synthetic_649_profiles() -> tuple[dict[str, Any], dict[str, Any]]:
     target = expanded_raw(total=5000, reader=5000)
     target["ledger"] = dict(
         legacy["ledger"],
-        named_escalation_role_limits={"merged_vlm": 6, "sam_concept": 4},
+        named_escalation_role_limits={"merged_vlm": 6, "sam_concept": 4, **NAMED_755_ZERO},
         budget_binding_migration_from_sha256=legacy_budget_sha(legacy["ledger"]),
     )
     return legacy, target
@@ -827,7 +833,16 @@ async def test_named_window_planner_repair_is_reserved_through_the_real_route(tm
     assert ledger.escalation_counts()["successful_24h"] == 2
 
 
-@pytest.mark.parametrize("bad", (None, {}, {"merged_vlm": 6, "sam_concept": 4, "audit": 1}))
+@pytest.mark.parametrize(
+    "bad",
+    (
+        None,
+        {},
+        {"merged_vlm": 6, "sam_concept": 4, **NAMED_755_ZERO, "audit": 1},
+        # Decision 755 (C2): an added field is required, never defaulted.
+        {"merged_vlm": 6, "sam_concept": 4},
+    ),
+)
 def test_named_window_refuses_malformed_ceiling_mapping(bad):
     raw = expanded_raw()
     raw["ledger"]["named_escalation_role_limits"] = bad

@@ -6,7 +6,8 @@ a provider the catalog entry's ``paid`` block does not name. Anything this modul
 error (unclassifiable counts as paid), never an empty set.
 
 Two kinds of surface. Always-on: an enabled Claude role, a declared primary VLM arm, the primary
-merged-VLM escalation role, an enabled ``gemini_vlm`` block, an enabled Gemini generator, a
+merged-VLM escalation role, a declared decision-755 named primary grant, an enabled
+``gemini_vlm`` block, an enabled Gemini generator, a
 Gemini planner fallback, a cloud planner chain member, the VLM diagnostic. Request-gated: the
 Claude escalation roles and the Gemini editor block, which spend only when the run's plan asks for
 cloud (``allow_cloud``). The provider ids are the project's own (``vlm_provider_ids``).
@@ -44,6 +45,27 @@ def runtime_paid_providers(settings: Any, *, cloud_requested: bool) -> frozenset
         raise PaidSurfaceUnreadableError from error
 
 
+def cloud_permitted(providers: frozenset[str], entry_allows_cloud: object, settings: Any) -> bool:
+    """Fail-closed cloud precedence (decision 755, C10) for one leg of a catalog entry.
+
+    A leg that can reach a paid provider runs only when BOTH the catalog entry and the runtime
+    profile (``policy.allow_cloud``) say cloud; either one saying no refuses the leg. A leg with no
+    paid provider is unaffected. An unreadable flag raises (never classified as allowed).
+    """
+
+    if type(entry_allows_cloud) is not bool:
+        raise PaidSurfaceUnreadableError
+    if not providers:
+        return True
+    try:
+        runtime_allows_cloud = settings.policy.allow_cloud
+    except AttributeError as error:
+        raise PaidSurfaceUnreadableError from error
+    if type(runtime_allows_cloud) is not bool:
+        raise PaidSurfaceUnreadableError
+    return entry_allows_cloud and runtime_allows_cloud
+
+
 def _providers(settings: Any, cloud_requested: bool) -> frozenset[str]:
     found: set[str] = set()
     claude = settings.claude
@@ -61,6 +83,9 @@ def _providers(settings: Any, cloud_requested: bool) -> frozenset[str]:
         if any(item.enabled is True for item in switches):
             found.add(PROVIDER_CLAUDE)
         if escalation.primary_vlm_arm.declared is True:
+            found.add(PROVIDER_CLAUDE)
+        # Decision 755: the named primary rewrite / reference-verify grant spends on every run.
+        if escalation.named_primary_roles is not None:
             found.add(PROVIDER_CLAUDE)
         if escalation.enabled is True:
             if escalation.roles.merged_vlm_primary.enabled is True:

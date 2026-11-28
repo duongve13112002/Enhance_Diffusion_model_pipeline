@@ -85,9 +85,14 @@ def test_property_a_label_is_admitted_exactly_by_the_closed_pairing_table(
         expected = False
     elif role == CLAUDE_COUNT_ROLE:
         expected = trigger == CLAUDE_COUNT_TRIGGER
+    elif role == "prompt_enhancement_primary":
+        # Decision 755: the primary rewrite takes only the named primary label.
+        expected = trigger == "named_primary_route"
     elif role in ARM_ROLES:
-        expected = trigger == CLAUDE_PRIMARY_VLM_TRIGGER or (
-            role == "sam_concept" and trigger == "named_sam_concept"
+        expected = (
+            trigger == CLAUDE_PRIMARY_VLM_TRIGGER
+            or (role == "sam_concept" and trigger == "named_sam_concept")
+            or (role == "reference_verify_primary" and trigger == "named_primary_route")
         )
     else:
         expected = trigger in FALLBACKS

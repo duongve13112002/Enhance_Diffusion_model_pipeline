@@ -138,4 +138,38 @@ def carries_reference_text(
     return False
 
 
-__all__ = ["REFERENCE_TEXT_LEAK", "carries_reference_text", "letters_only", "minimal_spans"]
+def carries_image_text(
+    prompt: str, *, original: str, image_texts: Iterable[str], min_span_bytes: int
+) -> bool:
+    """Whether ``prompt`` repeats text an OCR reader found in a reference image (decision 760).
+
+    Same span rule as ``carries_reference_text`` (letters, digits and marks of the NFKC casefolded
+    form, plus the accent-folded form; spans of at least ``min_span_bytes`` UTF-8 bytes; spans the
+    user's own ``original`` holds are exempt) applied to the read text instead of a concept
+    description. A read text shorter than ``min_span_bytes`` is below the profile's density bound
+    and never matches. No word model: meaning comes from the reader, structure from Unicode.
+    """
+
+    if type(min_span_bytes) is not int or min_span_bytes < 1:
+        raise ValueError("min_span_bytes must be a positive integer")
+    prompt_letters = letters_only(prompt)
+    original_letters = letters_only(original)
+    folded_prompt = _accentless_letters(prompt)
+    folded_original = _accentless_letters(original)
+    for text in image_texts:
+        for span in minimal_spans(letters_only(text), min_span_bytes):
+            if span in prompt_letters and span not in original_letters:
+                return True
+        for span in minimal_spans(_accentless_letters(text), min_span_bytes):
+            if span in folded_prompt and span not in folded_original:
+                return True
+    return False
+
+
+__all__ = [
+    "REFERENCE_TEXT_LEAK",
+    "carries_image_text",
+    "carries_reference_text",
+    "letters_only",
+    "minimal_spans",
+]

@@ -2,7 +2,8 @@
 single-use confirmation token, and only while its provider window can still cover the run.
 
 Fail closed: no window granted, an unreadable or unbounded window, a stale or replayed token, a
-token for another profile, or too little remaining allowance each refuse with one fixed code.
+token for another profile, a flow the window's grant does not cover, or too little remaining
+allowance each refuse with one fixed code.
 The window is read on the host that owns the ledger (the reader is injected); this module holds
 no ledger, credential or provider client. Allowance of runs that are still going is reserved, so
 two overlapping paid runs cannot both spend the same remainder.
@@ -35,10 +36,14 @@ class WindowUnreadableError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class WindowReading:
-    """One provider window as the ledger reports it; ``ceiling`` None is an unbounded window."""
+    """One provider window as the ledger reports it; ``ceiling`` None is an unbounded window.
+
+    ``flows`` are the flows the window's grant covers (required, no default): a run of any other
+    flow is refused even when the window has room (decision 755 opens generation only, C10)."""
 
     used: int
     ceiling: int | None
+    flows: frozenset[str]
 
 
 WindowReader = Callable[[ProfileSettings], "WindowReading | None"]
@@ -72,7 +77,11 @@ class PaidGate:
         self._tokens: dict[str, _Issued] = {}
         self._reserved: dict[str, int] = {}
 
-    def _remaining(self, profile: ProfileSettings, paid: PaidSettings) -> int:
+    def _remaining(
+        self, profile: ProfileSettings, paid: PaidSettings, flow: str | None = None
+    ) -> int:
+        # ``flow`` None (token issue only): the window must cover at least one offered flow; the
+        # reservation names the run's flow and is the authoritative check.
         profile_id = profile.profile_id
         if paid.window_decision is None:
             raise PaidGateRefusedError("paid_window_not_granted")
@@ -82,6 +91,11 @@ class PaidGate:
             raise PaidGateRefusedError("paid_ledger_unreadable") from None
         if reading is None:
             raise PaidGateRefusedError("paid_window_not_granted")
+        if not isinstance(reading.flows, frozenset):
+            raise PaidGateRefusedError("paid_ledger_unreadable")
+        covered = set(profile.flows) & reading.flows if flow is None else {flow} & reading.flows
+        if not covered:
+            raise PaidGateRefusedError("paid_flow_not_granted")
         if reading.ceiling is None:
             raise PaidGateRefusedError("paid_window_unbounded")
         if reading.used < 0 or reading.ceiling < 0:
@@ -110,8 +124,8 @@ class PaidGate:
             )
             return token, paid.calls_per_run, self._lifetime
 
-    def reserve(self, profile: ProfileSettings, token: object, run_id: str) -> None:
-        """Spend the token for ``run_id`` and hold its calls until :meth:`release`."""
+    def reserve(self, profile: ProfileSettings, token: object, run_id: str, flow: str) -> None:
+        """Spend the token for ``run_id`` of ``flow`` and hold its calls until :meth:`release`."""
 
         paid = profile.paid
         if paid is None:
@@ -126,7 +140,7 @@ class PaidGate:
                 or issued.calls != paid.calls_per_run
             ):
                 raise PaidGateRefusedError("paid_token_invalid")
-            if self._remaining(profile, paid) < paid.calls_per_run:
+            if self._remaining(profile, paid, flow) < paid.calls_per_run:
                 raise PaidGateRefusedError("paid_allowance_too_low")
             self._reserved[f"{profile.profile_id}/{run_id}"] = paid.calls_per_run
 

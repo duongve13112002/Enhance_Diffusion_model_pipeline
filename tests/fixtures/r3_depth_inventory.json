@@ -402,6 +402,17 @@
   },
   {
     "file": "claude_call_ledger.py",
+    "function": "_closure_record",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(value, max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=reject_duplicate_keys, parse_constant=reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Decision-755 window closure record (decision, budget hash, spend, time) uses the shared bounded JSON guard with duplicate-key and non-finite refusal; a closed key set and typed values; any refusal refuses the ledger (ClaudeLedgerError).",
+    "upstream": "Project json_depth guard; the record is written only by close_claude_window() in this module."
+  },
+  {
+    "file": "claude_call_ledger.py",
     "function": "_receipt_record",
     "parser": "loads_bounded",
     "ordinal": 1,

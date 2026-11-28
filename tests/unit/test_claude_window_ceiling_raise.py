@@ -56,6 +56,7 @@ from tests.unit.test_claude_window_escalation import (
     DIGEST,
     ESCALATION_LIMITS,
     LEGACY,
+    NAMED_755_ZERO,
     SOURCE,
     expanded_raw,
     finish,
@@ -79,7 +80,7 @@ def window_profiles(total: int = 5000, reader: int = 5000) -> tuple[dict[str, An
     target = expanded_raw(total=total, reader=reader)
     target["ledger"] = dict(
         legacy["ledger"],
-        named_escalation_role_limits={"merged_vlm": 6, "sam_concept": 4},
+        named_escalation_role_limits={"merged_vlm": 6, "sam_concept": 4, **NAMED_755_ZERO},
         budget_binding_migration_from_sha256=legacy_budget_sha(legacy["ledger"]),
     )
     return legacy, target
@@ -118,6 +119,7 @@ def raised(
     ledger[ESCALATION_LIMITS] = {
         "merged_vlm": merged,
         "sam_concept": base[ESCALATION_LIMITS]["sam_concept"] if sam is None else sam,
+        **NAMED_755_ZERO,
     }
     if verification is not None:
         ledger["role_limits"] = dict(ledger["role_limits"], verification=verification)
@@ -700,11 +702,9 @@ def test_h1_any_raise_sequence_keeps_the_window_invariants(tmp_path, attempts, p
             raise_role_ceilings(project, config.ledger, apply=True)
     rows = chain(root)
     event(f"chain rows: {len(rows)}")
+    # The stored ceilings are the hashed form: decision 755's unused added fields are stripped.
     floor = flat(
-        {
-            "role_limits": target["ledger"]["role_limits"],
-            ESCALATION_LIMITS: target["ledger"][ESCALATION_LIMITS],
-        }
+        claude_ledger_ceilings(ClaudeLedgerSettings.model_validate(target["ledger"]))  # type: ignore[arg-type]
     )
     assert len(floor) == 6
     with closing(sqlite3.connect(ledger_file(root))) as connection:

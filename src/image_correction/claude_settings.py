@@ -97,6 +97,7 @@ ClaudeCallRole = Literal[
     "model_memory_confirm",
     "sam_concept",
     "reader",
+    "prompt_enhancement_primary",
 ]
 # Every role a Claude call can carry; ``claude.role_inference`` has exactly one row per entry
 # (decision 540), so a role added here is refused in every profile until its row is written.
@@ -114,6 +115,7 @@ CLAUDE_ESCALATION_CALL_ROLES: tuple[ClaudeCallRole, ...] = (
     "reference_verify_primary",
     "model_memory_confirm",
     "sam_concept",
+    "prompt_enhancement_primary",
 )
 ClaudeEscalationTrigger = Literal[
     "per_request",
@@ -121,6 +123,7 @@ ClaudeEscalationTrigger = Literal[
     "primary_count_route",
     "primary_vlm_route",
     "named_sam_concept",
+    "named_primary_route",
 ]
 # The decision-236 fallback triggers: every escalation label except the count route's.
 ClaudeFallbackTrigger = Literal["per_request", "failure_rate_window"]
@@ -130,6 +133,7 @@ CLAUDE_ESCALATION_TRIGGERS: tuple[ClaudeEscalationTrigger, ...] = (
     "primary_count_route",
     "primary_vlm_route",
     "named_sam_concept",
+    "named_primary_route",
 )
 # Safety-bound pairing (decision 316(3), CR6): the count role is admitted only under the
 # primary-count-route label, and that label only for the count role, so a count reading can
@@ -161,6 +165,15 @@ CLAUDE_MODEL_MEMORY_ROLE: Final = "model_memory_confirm"
 # ledger count; a window grants it by name and the legacy windows never did.
 CLAUDE_SAM_CONCEPT_ROLE: Final = "sam_concept"
 CLAUDE_NAMED_SAM_CONCEPT_TRIGGER: Final = "named_sam_concept"
+# Decision 755: the primary Claude rewrite. Its own role (never the decision-236 fallback role
+# ``prompt_enhancement``), booked only in a named window through ``named_primary_roles``, with no
+# trigger, no local fallback and no recheck; a failure is the plain prompt (decision 186).
+CLAUDE_PRIMARY_REWRITE_ROLE: Final = "prompt_enhancement_primary"
+CLAUDE_NAMED_PRIMARY_TRIGGER: Final = "named_primary_route"
+# Safety-bound (decisions 755, C5): the only roles a named primary grant may list. The model-memory
+# role is never among them (its verdict lifts a cap).
+ClaudeNamedPrimaryRole = Literal["prompt_enhancement_primary", "reference_verify_primary"]
+CLAUDE_NAMED_PRIMARY_ROLES: tuple[ClaudeNamedPrimaryRole, ...] = get_args(ClaudeNamedPrimaryRole)
 CLAUDE_ARM_ROLES: Final = (
     CLAUDE_PRIMARY_VLM_ROLE,
     CLAUDE_PRIMARY_VERIFY_ROLE,
@@ -285,6 +298,12 @@ def escalation_label_admitted(role: str, trigger: str) -> bool:
         return trigger == CLAUDE_COUNT_TRIGGER
     if trigger == CLAUDE_NAMED_SAM_CONCEPT_TRIGGER:
         return role == CLAUDE_SAM_CONCEPT_ROLE
+    # Decision 755: the named primary label only for the two named primary roles; the rewrite
+    # role never takes another label (the reference verifier keeps its arm label too).
+    if trigger == CLAUDE_NAMED_PRIMARY_TRIGGER:
+        return role in CLAUDE_NAMED_PRIMARY_ROLES
+    if role == CLAUDE_PRIMARY_REWRITE_ROLE:
+        return False
     if role in CLAUDE_ARM_ROLES:
         return trigger == CLAUDE_PRIMARY_VLM_TRIGGER
     return trigger in {"per_request", "failure_rate_window"}
@@ -369,17 +388,87 @@ class ClaudeRoleLimits(ClaudeConfigModel):
 
 
 class ClaudeNamedEscalationRoleLimits(ClaudeConfigModel):
-    """Weighted lifetime grants for the escalation roles of a shared named window."""
+    """Weighted lifetime grants for the escalation roles of a shared named window.
+
+    Decision 755 (C2, C6): the two named primary ceilings and ``role_ceilings_partition`` are
+    required in every profile (``0``/``false`` where unused); a ``0`` ceiling and a ``false``
+    partition stay out of every hashed dump (``named_limits_dump``), so each window declared before
+    them keeps its budget hash and its decision-687 raise digests. With ``role_ceilings_partition``
+    the sum of all role ceilings must fit the window total; without it each ceiling must fit alone.
+    """
 
     merged_vlm: StrictInt = Field(ge=0)
     sam_concept: StrictInt = Field(ge=0)
+    prompt_enhancement_primary: StrictInt = Field(ge=0)
+    reference_verify_primary: StrictInt = Field(ge=0)
+    role_ceilings_partition: StrictBool
 
     def ceiling(self, role: str) -> int | None:
+        # A closed table: any role not named here has no ceiling, so a named window refuses it.
         if role == "merged_vlm":
             return self.merged_vlm
         if role == CLAUDE_SAM_CONCEPT_ROLE:
             return self.sam_concept
+        if role == CLAUDE_PRIMARY_REWRITE_ROLE:
+            return self.prompt_enhancement_primary
+        if role == CLAUDE_REFERENCE_VERIFY_ROLE:
+            return self.reference_verify_primary
         return None
+
+    def ceilings(self) -> dict[str, int]:
+        return {
+            "merged_vlm": self.merged_vlm,
+            CLAUDE_SAM_CONCEPT_ROLE: self.sam_concept,
+            CLAUDE_PRIMARY_REWRITE_ROLE: self.prompt_enhancement_primary,
+            CLAUDE_REFERENCE_VERIFY_ROLE: self.reference_verify_primary,
+        }
+
+
+# Decision 755 (C2): fields added after windows were hashed; their unused value is stripped.
+_NAMED_LIMITS_ADDED_CEILINGS: Final = (CLAUDE_PRIMARY_REWRITE_ROLE, CLAUDE_REFERENCE_VERIFY_ROLE)
+
+
+def named_limits_dump(
+    limits: ClaudeNamedEscalationRoleLimits, *, ceilings_only: bool = False
+) -> dict[str, object]:
+    """The hashed form of named limits: unused added fields stripped (decision 755, C2).
+
+    ``ceilings_only`` drops the partition flag whatever its value (a raise record maps roles to
+    integer ceilings only); otherwise a ``true`` partition is part of the window identity.
+    """
+
+    value: dict[str, object] = limits.model_dump()
+    for role in _NAMED_LIMITS_ADDED_CEILINGS:
+        if value[role] == 0:
+            del value[role]
+    if ceilings_only or value["role_ceilings_partition"] is False:
+        del value["role_ceilings_partition"]
+    return value
+
+
+class ClaudePredecessorWindow(ClaudeConfigModel):
+    """Decision 755 (C1): the closed window a new named window continues.
+
+    The new window loads only when the predecessor ledger carries a ``closed`` record with this
+    budget hash and spend (checked when the ledger opens), and ``spent_at_close`` plus the new
+    window's total fits ``combined_ceiling``, so old and new windows together never exceed it.
+    """
+
+    window: StrictStr
+    ledger_path: StrictStr = Field(min_length=1)
+    budget_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    spent_at_close: StrictInt = Field(ge=0)
+    combined_ceiling: StrictInt = Field(ge=1)
+
+    @model_validator(mode="after")
+    def shapes(self) -> Self:
+        _under(self.ledger_path, "runs")
+        if (
+            not CLAUDE_ARM_ID.fullmatch(self.window)
+            or PurePosixPath(normalized_ledger_path(self.ledger_path)).stem != self.window
+        ):
+            raise ValueError("claude.ledger.predecessor_window.window must name its ledger file")
+        return self
 
 
 class ClaudeRoleCeilingBase(ClaudeConfigModel):
@@ -438,11 +527,15 @@ def claude_window_identity_sha256(settings: ClaudeLedgerSettings) -> str:
 
     value = settings.model_dump(exclude=set(_WINDOW_HASH_EXCLUDED))
     ceiling_raise = settings.role_ceiling_raise
+    named = (
+        settings.named_escalation_role_limits
+        if ceiling_raise is None
+        else ceiling_raise.base.named_escalation_role_limits
+    )
     if ceiling_raise is not None:
         value["role_limits"] = ceiling_raise.base.role_limits.model_dump()
-        value["named_escalation_role_limits"] = (
-            ceiling_raise.base.named_escalation_role_limits.model_dump()
-        )
+    if named is not None:
+        value["named_escalation_role_limits"] = named_limits_dump(named)
     if value["role_limits"]["reader"] == 0:
         del value["role_limits"]["reader"]
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
@@ -454,7 +547,9 @@ def claude_ledger_ceilings(settings: ClaudeLedgerSettings) -> dict[str, dict[str
     named = settings.named_escalation_role_limits
     return {
         "role_limits": settings.role_limits.model_dump(),
-        "named_escalation_role_limits": {} if named is None else named.model_dump(),
+        "named_escalation_role_limits": (
+            {} if named is None else named_limits_dump(named, ceilings_only=True)
+        ),
     }
 
 
@@ -515,6 +610,10 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
     role_ceiling_raise: ClaudeRoleCeilingRaise | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Decision 755 (C1): the closed window this named window continues (inside the budget hash).
+    predecessor_window: ClaudePredecessorWindow | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # Length of the rolling "per day" escalation window (seconds); operational, so it is not
     # part of the ledger budget hash and an existing ledger keeps opening. The cutoff is the float
     # ``now - window`` compared with the REAL ``reserved_at`` column; the protocol-bound upper
@@ -530,11 +629,14 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
                 "named_escalation_role_limits",
                 "budget_binding_migration_from_sha256",
                 "role_ceiling_raise",
+                "predecessor_window",
             }
             if (set(cls.model_fields) - optional) - set(value):
                 raise ValueError("Claude profile must declare every setting explicitly")
             if "role_ceiling_raise" in value and value["role_ceiling_raise"] is None:
                 raise ValueError("claude.ledger.role_ceiling_raise must be a mapping")
+            if "predecessor_window" in value and value["predecessor_window"] is None:
+                raise ValueError("claude.ledger.predecessor_window must be a mapping")
             if (
                 "named_escalation_role_limits" in value
                 and value["named_escalation_role_limits"] is None
@@ -568,13 +670,27 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
         if limits is not None and (
             self.reader_window is None
             or self.max_successful_calls is None
-            or not fits_within(limits.merged_vlm, self.max_successful_calls)
-            or not fits_within(limits.sam_concept, self.max_successful_calls)
+            or any(
+                not fits_within(ceiling, self.max_successful_calls)
+                for ceiling in limits.ceilings().values()
+            )
         ):
             raise ValueError(
                 "claude.ledger.named_escalation_role_limits need a finite named window total "
                 "that holds each role ceiling"
             )
+        if limits is not None and limits.role_ceilings_partition:
+            # Decision 755 (C6): the ceilings partition the total; ``None`` cannot be summed.
+            evaluation = [getattr(self.role_limits, role) for role in CLAUDE_ROLES]
+            if any(value is None for value in evaluation) or self.max_successful_calls is None:
+                raise ValueError("a partitioned Claude window needs finite role ceilings")
+            total = sum(value for value in evaluation if value is not None)
+            if total + sum(limits.ceilings().values()) > self.max_successful_calls:
+                raise ValueError(
+                    "claude.ledger role ceilings must sum to at most max_successful_calls when "
+                    "role_ceilings_partition is true"
+                )
+        self._check_predecessor()
         if self.budget_binding_migration_from_sha256 is not None and limits is None:
             raise ValueError(
                 "claude.ledger.budget_binding_migration_from_sha256 requires "
@@ -582,6 +698,30 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
             )
         self._check_ceiling_raise()
         return self
+
+    def _check_predecessor(self) -> None:
+        """Decision 755 (C1): old plus new window never exceed the combined ceiling."""
+
+        predecessor = self.predecessor_window
+        if predecessor is None:
+            return
+        if (
+            self.reader_window is None
+            or self.named_escalation_role_limits is None
+            or self.max_successful_calls is None
+            or self.role_ceiling_raise is not None
+            or predecessor.window == self.reader_window
+            or normalized_ledger_path(predecessor.ledger_path) == normalized_ledger_path(self.path)
+        ):
+            raise ValueError(
+                "claude.ledger.predecessor_window needs a new named window with finite named "
+                "limits in another ledger file"
+            )
+        if predecessor.spent_at_close + self.max_successful_calls > predecessor.combined_ceiling:
+            raise ValueError(
+                "claude.ledger.predecessor_window.spent_at_close plus max_successful_calls "
+                "exceeds combined_ceiling"
+            )
 
     def _check_ceiling_raise(self) -> None:
         """Decision 687: a raise keeps the window's identity and only lifts finite ceilings."""
@@ -598,17 +738,18 @@ class ClaudeLedgerSettings(ClaudeConfigModel):
                 "claude.ledger.role_ceiling_raise needs a named window with its escalation role "
                 "limits and budget binding migration source"
             )
-        base = {
+        base: dict[str, dict[str, object]] = {
             "role_limits": ceiling_raise.base.role_limits.model_dump(),
-            "named_escalation_role_limits": (
-                ceiling_raise.base.named_escalation_role_limits.model_dump()
+            "named_escalation_role_limits": named_limits_dump(
+                ceiling_raise.base.named_escalation_role_limits, ceilings_only=True
             ),
         }
         pairs: list[tuple[int, int]] = []
         finite = True
         for group, ceilings in claude_ledger_ceilings(self).items():
             for role, new in ceilings.items():
-                old = base[group][role]
+                # A stripped added ceiling (decision 755) was ``0`` in the base.
+                old = base[group].get(role, 0)
                 # ``StrictInt`` fields already refuse a bool; ``None`` (no limit) is refused here.
                 if not isinstance(new, int) or not isinstance(old, int):
                     finite = False
@@ -938,6 +1079,43 @@ class ClaudeNamedSamConcept(ClaudeConfigModel):
         return value
 
 
+class ClaudeNamedPrimaryRoles(ClaudeConfigModel):
+    """Decision 755: the named-window grant of the primary rewrite and reference verification.
+
+    Booked in the named window (``claude.ledger.reader_window``) under the named primary label,
+    beside the Claude planner and without ``merged_vlm_primary``; each granted role needs its own
+    non-zero ceiling in ``named_escalation_role_limits`` and a job of the pinned manifest.
+    """
+
+    authorizing_decision: StrictStr = Field(pattern=r"^[1-9][0-9]{0,5}$")
+    granted_roles: tuple[ClaudeNamedPrimaryRole, ...] = Field(min_length=1)
+    job_manifest_path: StrictStr = Field(min_length=1)
+    job_manifest_sha256: StrictStr = Field(pattern=r"^[0-9a-f]{64}$")
+    # Decision 755 (PM answers 1, 2): the rewrite's calls per job and its completion bound. Both
+    # are required and non-null exactly when the rewrite role is granted (explicit null otherwise);
+    # the bound may not exceed ``claude.max_output_tokens`` (checked by ``ClaudeSettings``).
+    rewrite_max_calls_per_job: StrictInt | None = Field(ge=1)
+    rewrite_max_output_tokens: StrictInt | None = Field(ge=1)
+
+    @model_validator(mode="after")
+    def distinct_roles(self) -> Self:
+        _under(self.job_manifest_path, "configs")
+        if len(set(self.granted_roles)) != len(self.granted_roles):
+            raise ValueError("claude.escalation.named_primary_roles lists each role once")
+        rewrite = self.grants(CLAUDE_PRIMARY_REWRITE_ROLE)
+        if rewrite != (self.rewrite_max_calls_per_job is not None) or rewrite != (
+            self.rewrite_max_output_tokens is not None
+        ):
+            raise ValueError(
+                "claude.escalation.named_primary_roles.rewrite_max_calls_per_job and "
+                "rewrite_max_output_tokens are set exactly when the rewrite role is granted"
+            )
+        return self
+
+    def grants(self, role: str) -> bool:
+        return role in self.granted_roles
+
+
 class ClaudeEscalationSettings(ClaudeConfigModel):
     """Explicit, labelled Claude calls: escalation when the local VLM fails (decision 236), the
     primary count route (R-256) and the primary Haiku VLM arm (decision 412), under one ledger
@@ -954,6 +1132,10 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
     named_sam_concept: ClaudeNamedSamConcept | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Decision 755: the named-window primary rewrite and reference verification grant.
+    named_primary_roles: ClaudeNamedPrimaryRoles | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # Decision 242: one review record per local/Claude verification disagreement.
     disagreement_directory: str = Field(min_length=1)
 
@@ -961,10 +1143,12 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
     @classmethod
     def explicit_profile(cls, value: object) -> object:
         if isinstance(value, Mapping):
-            if (set(cls.model_fields) - {"named_sam_concept"}) - set(value):
+            optional = {"named_sam_concept", "named_primary_roles"}
+            if (set(cls.model_fields) - optional) - set(value):
                 raise ValueError("Claude profile must declare every setting explicitly")
-            if "named_sam_concept" in value and value["named_sam_concept"] is None:
-                raise ValueError("claude.escalation.named_sam_concept must be a mapping")
+            for key in optional:
+                if key in value and value[key] is None:
+                    raise ValueError(f"claude.escalation.{key} must be a mapping")
         return value
 
     @model_validator(mode="after")
@@ -973,6 +1157,11 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
         primary = self.roles.merged_vlm_primary.enabled
         if self.named_sam_concept is not None and (primary or not self.enabled):
             raise ValueError("named SAM concept needs enabled escalation outside the primary arm")
+        if self.named_primary_roles is not None and (primary or not self.enabled):
+            raise ValueError(
+                "claude.escalation.named_primary_roles needs enabled escalation outside the "
+                "primary arm"
+            )
         if primary != self.primary_vlm_arm.declared:
             raise ValueError(
                 "claude.escalation.roles.merged_vlm_primary is on exactly when "
@@ -993,10 +1182,14 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
                     "prompt_enhancement escalation roles must be off"
                 )
         if self.enabled:
-            if self.named_sam_concept is None and not any(
-                getattr(self.roles, role).enabled
-                for role in CLAUDE_ESCALATION_ROLES
-                if role != "audit"
+            if (
+                self.named_sam_concept is None
+                and self.named_primary_roles is None
+                and not any(
+                    getattr(self.roles, role).enabled
+                    for role in CLAUDE_ESCALATION_ROLES
+                    if role != "audit"
+                )
             ):
                 raise ValueError("enabled Claude escalation requires an explicit role")
             # The count role carries its own label (primary_count_route); every other role
@@ -1019,6 +1212,13 @@ class ClaudeEscalationSettings(ClaudeConfigModel):
             return False
         if role == CLAUDE_SAM_CONCEPT_ROLE and self.named_sam_concept is not None:
             return self.enabled
+        # Decision 755: the named grant, never the arm, admits these roles when it is declared;
+        # the rewrite role has no other route.
+        named = self.named_primary_roles
+        if named is not None and role in CLAUDE_NAMED_PRIMARY_ROLES:
+            return self.enabled and named.grants(role)
+        if role == CLAUDE_PRIMARY_REWRITE_ROLE:
+            return False
         # The arm's verification and concept-pick roles have no switch of their own: it is the
         # arm switch.
         # The window's profile grants each arm role by name (``primary_vlm_arm.granted_roles``).
@@ -1139,6 +1339,8 @@ class ClaudeRoleInferenceTable(ClaudeConfigModel):
     model_memory_confirm: ClaudeRoleInference
     sam_concept: ClaudeRoleInference
     reader: ClaudeRoleInference
+    # Decision 755: the named primary rewrite.
+    prompt_enhancement_primary: ClaudeRoleInference
 
     def for_role(self, role: ClaudeCallRole) -> ClaudeRoleInference:
         if role not in CLAUDE_CALL_ROLES:
@@ -1350,6 +1552,37 @@ class ClaudeSettings(ClaudeConfigModel):
         if escalation.named_sam_concept is not None and named_limits is None:
             raise ValueError(
                 "named SAM concept requires claude.ledger.named_escalation_role_limits"
+            )
+        named_primary = escalation.named_primary_roles
+        if named_primary is not None and named_limits is None:
+            raise ValueError(
+                "claude.escalation.named_primary_roles requires "
+                "claude.ledger.named_escalation_role_limits"
+            )
+        if named_limits is not None:
+            # Decision 755: a named primary ceiling is non-zero exactly when its role is granted.
+            for role in CLAUDE_NAMED_PRIMARY_ROLES:
+                granted = named_primary is not None and named_primary.grants(role)
+                if granted != (named_limits.ceiling(role) != 0):
+                    raise ValueError(
+                        f"claude.ledger.named_escalation_role_limits.{role} is non-zero exactly "
+                        "when claude.escalation.named_primary_roles grants it"
+                    )
+        if (
+            named_primary is not None
+            and named_primary.grants(CLAUDE_PRIMARY_REWRITE_ROLE)
+            and self.sdk_max_retries != 0
+        ):
+            # Decisions 482, 755 (C8): an SDK retry would weigh as a call; the rewrite has none.
+            raise ValueError("the named primary rewrite requires claude.sdk_max_retries 0")
+        if (
+            named_primary is not None
+            and named_primary.rewrite_max_output_tokens is not None
+            and named_primary.rewrite_max_output_tokens > self.max_output_tokens
+        ):
+            raise ValueError(
+                "claude.escalation.named_primary_roles.rewrite_max_output_tokens exceeds "
+                "claude.max_output_tokens"
             )
         for role in CLAUDE_ROLES:
             ceiling = getattr(self.ledger.role_limits, role)

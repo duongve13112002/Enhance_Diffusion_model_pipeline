@@ -2247,6 +2247,8 @@ generation_pipeline:
       qwen_image: PROMPT_ENHANCER_GEN_QWEN_IMAGE_V02
       gemini: PROMPT_ENHANCER_GEN_GEMINI_V02
     max_reference_images: 4  # references the enhancer role sees; must fit the role's per-slot context
+    reference_text_check: false  # decision 760: true = read each reference's text with the text_verification readers and refuse a rewrite that copies it
+    reference_text_min_span_bytes: null  # span length of the copy check (UTF-8 bytes of letters/digits); null exactly when the check is false
   # GEN-SELECT-ACCEPT (R-221, R-222): candidate selection and acceptance. The DINO identity
   # metric is report-only and never changes a verdict; dino: null records not_configured.
   acceptance:
@@ -2696,6 +2698,7 @@ claude:
     verification_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     concept_select_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     reference_verify_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
+    prompt_enhancement_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     model_memory_confirm: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     sam_concept: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     reader: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
@@ -2869,6 +2872,7 @@ vlm:
     timeout_seconds: 300.0
     deadline_margin_seconds: 30.0
     max_output_tokens: 8192
+    rewrite_max_output_tokens: 1024  # decision 755: rewrite-call loop guard, required once a flow rewrites
 gemini:
   approved_models:
     - gemini-3.1-flash-lite-image

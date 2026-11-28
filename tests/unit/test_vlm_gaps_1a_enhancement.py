@@ -142,6 +142,10 @@ SPELLINGS: tuple[object, ...] = (
 def test_enhancement_provider_id_refusals(spelling: object) -> None:
     raw = enh_raw()
     raw["vlm"]["enhancement"]["provider_id"] = spelling
+    # Decision 755: the claude route's rewrite bound is a named-grant key, so the local bound is
+    # withdrawn there and the provider rule is the one that answers.
+    if spelling == "claude":
+        raw["vlm"]["enhancement"].pop("rewrite_max_output_tokens", None)
     with pytest.raises(ValidationError, match=r"provider_id|vlm_provider"):
         load(raw)
 
@@ -151,7 +155,13 @@ def test_a_retired_spelling_is_named_and_a_claude_primary_is_named() -> None:
     raw["vlm"]["enhancement"]["provider_id"] = "claude-api"
     refused(raw, "vlm_provider_legacy_id")
     raw["vlm"]["enhancement"]["provider_id"] = "claude"
-    refused(raw, "Claude is the escalation of the local enhancer, never a primary")
+    raw["vlm"]["enhancement"].pop("rewrite_max_output_tokens", None)
+    # Decision 755: a claude primary rewrite exists only under the named primary grant (the
+    # Gemini stage of this fixture is withdrawn so the claude rule is the one that answers).
+    window = raw["gemini_vlm"]
+    window["stages"] = [stage for stage in window["stages"] if stage != GEMINI_ENHANCEMENT_STAGE]
+    del window["stage_limits"][GEMINI_ENHANCEMENT_STAGE]
+    refused(raw, "vlm.enhancement.provider_id claude requires policy.allow_cloud")
 
 
 def test_a_missing_provider_id_is_refused() -> None:
@@ -188,17 +198,18 @@ def test_the_stage_is_listed_exactly_when_the_provider_is_gemini() -> None:
         # The overlay's Gemini verifier is refused first in these two rows (also a refusal).
         ("gemini_vlm__enabled", False, "enabled gemini_vlm"),
         ("policy__allow_cloud", False, "policy.allow_cloud"),
-        (
-            "generation_pipeline__enhancement__max_reference_images",
-            2,
-            "text only",
-        ),
     ],
 )
 def test_the_gemini_enhancer_refuses_each_inconsistent_choice(
     path: str, value: Any, text: str
 ) -> None:
     refused(enh_raw(**{path: value}), text)
+
+
+def test_decision_755_lets_the_gemini_rewrite_carry_references_the_window_holds() -> None:
+    # C7 replaced the text-only refusal: this fixture's window sends images with room for 2.
+    settings = load(enh_raw(generation_pipeline__enhancement__max_reference_images=2))
+    assert settings.generation_pipeline.enhancement.max_reference_images == 2
 
 
 def test_a_mode_that_never_calls_the_model_is_refused_beside_a_granted_stage() -> None:
@@ -404,7 +415,8 @@ def enhancer_for(
         project_root=ROOT,
         limits=LIMITS,
         cleanup_timeout_seconds=1.0,
-        gemini=GeminiEnhancerRoute(provider, allow_cloud),
+        # Test-only check bound (a profile's verification.max_prompt_bytes; decision 755, C7).
+        gemini=GeminiEnhancerRoute(provider, allow_cloud, 65536),
         model_text_reader=clear_reader(),
     )
 
@@ -566,9 +578,10 @@ async def test_gemini_enhancement_refusal_falls_to_plain_prompt_only(
     if case in {"unregistered", "cloud_off"}:
         assert rig.rows() == [] and rig.calls() == []
     if case == "budget":
-        # The first call spends the stage cap; the ledger call is refused and nothing more is sent.
-        assert len(rig.calls()) == 1
-        assert lineage["reason"] != "ledger_equivalence_verified"
+        # Decision 755 (C7, rules 672/673): the rewrite and its ledger check cannot both fit the
+        # stage cap of 1, so the rewrite is refused before it spends; nothing is sent.
+        assert rig.rows() == [] and rig.calls() == []
+        assert "rewrite_check_capacity_short" in str(lineage["reason"])
     assert len(rig.calls()) <= 2
 
 
@@ -709,7 +722,11 @@ async def test_the_profile_limit_reaches_the_ledger_as_the_stage_role_cap(
 
 
 @pytest.mark.asyncio
-async def test_gemini_enhancement_never_sends_images(project_tmp: Path) -> None:
+async def test_gemini_rewrite_images_on_a_text_only_window_are_refused_unsent(
+    project_tmp: Path,
+) -> None:
+    # Decision 755 (C7, scenario 12): the rewrite may carry references, but this fixture's window
+    # sends no images, so the call is refused by name before any row; never a text-only retry.
     rig = make_rig(project_tmp)
     provider = enhancer_for(rig, [response()])._gemini
     assert provider is not None
@@ -727,14 +744,16 @@ async def test_gemini_enhancement_never_sends_images(project_tmp: Path) -> None:
             response_schema={"type": "object"},
         )
 
-    assert raised.value.code == "images_unsupported"
+    assert raised.value.code == "provider_images_unsupported"
     assert rig.rows() == [] and rig.calls() == [] and client.call_ids == []
 
 
 @pytest.mark.asyncio
-async def test_gemini_enhancement_with_references_is_skipped_by_a_named_reason(
+async def test_gemini_enhancement_with_references_on_a_text_only_window_is_the_plain_prompt(
     project_tmp: Path,
 ) -> None:
+    # Decision 755 (C7, scenario 12): the references are no longer dropped by the caller; the
+    # rewrite refuses them by name before any call, and generation keeps the plain prompt (186).
     from image_correction.config import GenerationEnhancementSettings
     from image_correction.vlm_prompts import GENERATION_ENHANCER_PROMPT_IDS
 
@@ -749,6 +768,8 @@ async def test_gemini_enhancement_with_references_is_skipped_by_a_named_reason(
             family: sorted(ids)[0] for family, ids in GENERATION_ENHANCER_PROMPT_IDS.items()
         },
         max_reference_images=2,
+        reference_text_check=False,
+        reference_text_min_span_bytes=None,
     )
     gen_enhancer = PromptEnhancer(
         enhancement_settings(provider_id="gemini"),
@@ -776,7 +797,7 @@ async def test_gemini_enhancement_with_references_is_skipped_by_a_named_reason(
     )
 
     assert result.enhanced_prompt is None
-    assert result.lineage["reason"] == "gemini_references_unsupported"
+    assert result.lineage["reason"] == "gemini_provider_images_unsupported"
     assert rig.rows() == [] and rig.calls() == []
 
 
@@ -800,9 +821,11 @@ async def test_a_failed_call_is_still_counted_and_the_stage_cap_is_held(project_
 
     second = enhancer_for(rig, [response(rewrite(EQUIVALENT)), response(reply(FOX_ITEMS))])
     result = await run(second, job_id="job-h")
-    # One row left in the stage: the rewrite takes it, the ledger call is refused by the cap.
+    # One row left in the stage: decision 755 (C7, rules 672/673) refuses the rewrite before it
+    # spends, because its ledger check would not fit; the failed first call stays counted.
     assert result.enhanced_prompt is None
-    assert len(rig.rows()) == 2
+    assert "rewrite_check_capacity_short" in str(result.lineage["reason"])
+    assert len(rig.rows()) == 1
 
 
 @pytest.mark.asyncio

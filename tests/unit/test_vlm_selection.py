@@ -166,12 +166,13 @@ def test_atk10_each_descriptor_key_is_required(field: str) -> None:
         VlmProviderDescriptor.model_validate(raw)
 
 
-# deadline_margin_seconds is optional while enhancement is off and required by the runtime
-# validator when it is on (GEN-ENHANCE-DEADLINE, tests/unit/test_r3_gen_enhance_deadline.py).
+# Conditional keys are required by RuntimeSettings when their enhancement path is enabled.
 @pytest.mark.parametrize(
     "field",
     tuple(
-        name for name in PromptEnhancementSettings.model_fields if name != "deadline_margin_seconds"
+        name
+        for name in PromptEnhancementSettings.model_fields
+        if name not in {"deadline_margin_seconds", "rewrite_max_output_tokens"}
     ),
 )
 def test_atk10_each_enhancement_key_is_required(field: str) -> None:
@@ -501,7 +502,11 @@ def test_enhancement_property_any_changed_raw_evidence_is_unproven(text: str) ->
 def test_enhancement_nondefault_transport_budgets_and_missing_or_untrusted_ledger() -> None:
     raw = payload()
     raw["vlm"]["enhancement"].update(
-        mode="vlm", max_output_tokens=256, call_timeout_seconds=17.0, timeout_seconds=40.0
+        mode="vlm",
+        max_output_tokens=256,
+        rewrite_max_output_tokens=256,
+        call_timeout_seconds=17.0,
+        timeout_seconds=40.0,
     )
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(raw), ROOT)
     config = qwen_client_config_from_settings(resolved, stage="prompt_enhancer")

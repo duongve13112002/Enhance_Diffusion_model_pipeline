@@ -263,6 +263,13 @@ def require_sdk_version() -> None:
         raise ProviderSetupError(f"{SDK_UNAVAILABLE}: google-genai is not {GEMINI_VLM_SDK_VERSION}")
 
 
+def _call_bound(request: ProviderRequest, settings: Any) -> int:
+    """The call's completion bound: the request's (checked <= the profile's) or the profile's."""
+
+    bound = request.max_output_tokens
+    return settings.max_output_tokens if bound is None else bound
+
+
 def gemini_http_options(timeout_seconds: float) -> types.HttpOptions:
     """The single-attempt, no-redirect transport policy pinned to the Gemini API origin."""
 
@@ -404,6 +411,15 @@ class GeminiVlmProvider:
 
         return self._settings.timeout_seconds
 
+    @property
+    def images_per_call(self) -> int:
+        """Images one call may carry under this profile (0 when the profile sends none)."""
+
+        block = self._settings.images
+        if not self._settings.send_images or block is None:
+            return 0
+        return block.max_images_per_call
+
     def admission_refusal(
         self, *, allow_cloud: bool, original_prompt_sha256: str, mode: str | None = None
     ) -> str | None:
@@ -536,6 +552,41 @@ class GeminiVlmProvider:
             )
         )
         return capacity.refusal is None
+
+    async def rewrite_with_checks_refusal(
+        self,
+        job_id: str,
+        rewrite: ProviderRequest,
+        check_calls: int,
+        max_check_input_bytes: int,
+    ) -> str | None:
+        """Decision 755 (C7; the 672/673 rule for a rewrite that carries references): the
+        read-only preview of the rewrite, priced with the images it really sends and its own
+        bound, plus ``check_calls`` text-only checks priced at ``max_check_input_bytes``.
+
+        Returns the ledger's refusal code, or ``None`` when all of them fit now. Nothing is
+        reserved; each reservation stays authoritative.
+        """
+
+        binding = _JOB_BINDING.get()
+        if binding is None:
+            return JOB_NOT_ADMITTED
+        settings = self._settings
+        check = GeminiUsdCall(
+            settings.model,
+            input_tokens_bound(settings, text_bytes=max_check_input_bytes, images=0),
+            settings.max_output_tokens,
+            settings.thinking_tokens_upper,
+        )
+        capacity = await run_non_abandonable_thread(
+            partial(
+                self._ledger.batch_capacity,
+                self._stage,
+                (self.usd_call(rewrite), *((check,) * check_calls)),
+                job=(job_id, *binding),
+            )
+        )
+        return capacity.refusal
 
     # -- one call -------------------------------------------------------------------------------
 
@@ -743,6 +794,13 @@ class GeminiVlmProvider:
             or type(request.user_text) is not str
             or not isinstance(request.schema, Mapping)
             or type(request.images) is not tuple
+            or not (
+                request.max_output_tokens is None
+                or (
+                    type(request.max_output_tokens) is int
+                    and 1 <= request.max_output_tokens <= settings.max_output_tokens
+                )
+            )
         ):
             raise ProviderSetupError(f"{REQUEST_INVALID}: the request has the wrong shape")
         images = request.images
@@ -790,12 +848,13 @@ class GeminiVlmProvider:
         text_bytes = (
             len(request.system_text.encode()) + len(request.user_text.encode()) + len(schema_bytes)
         )
+        bound = _call_bound(request, settings)
         try:
             input_upper = input_tokens_bound(settings, text_bytes=text_bytes, images=len(fitted))
             usd_call = GeminiUsdCall(
                 settings.model,
                 input_upper,
-                settings.max_output_tokens,
+                bound,
                 settings.thinking_tokens_upper,
                 attempts=1,
             )
@@ -812,7 +871,7 @@ class GeminiVlmProvider:
                     "prompt": prompt_sha256,
                     "schema": schema_sha256,
                     "images": [[image.mime_type, image.sha256] for image in fitted],
-                    "max_output_tokens": settings.max_output_tokens,
+                    "max_output_tokens": bound,
                     "thinking_level": settings.thinking_level,
                     "temperature": settings.sampling_temperature,
                 }
@@ -875,7 +934,7 @@ class GeminiVlmProvider:
             response_mime_type="application/json",
             response_json_schema=prepared.schema,
             temperature=settings.sampling_temperature,
-            max_output_tokens=settings.max_output_tokens,
+            max_output_tokens=_call_bound(request, settings),
             candidate_count=1,
             thinking_config=(
                 None

@@ -1224,11 +1224,16 @@ def profile_payload(name: str) -> dict[str, Any]:
     return raw
 
 
+def enable_profile_rewrite(raw: dict[str, Any]) -> None:
+    raw["generation_pipeline"]["enhancement"]["mode"] = "vlm"
+    raw["vlm"]["enhancement"].setdefault("rewrite_max_output_tokens", 1024)
+
+
 @pytest.mark.parametrize("name", PROFILES)
 def test_every_committed_profile_fits_the_budget_with_the_vlm_enhancement_on(name: str) -> None:
     raw = profile_payload(name)
     assert raw["generation_pipeline"]["enhancement"]["mode"] == "off"
-    raw["generation_pipeline"]["enhancement"]["mode"] = "vlm"
+    enable_profile_rewrite(raw)
     resolved = RuntimeSettings.model_validate(raw)
     assert resolved.generation_pipeline is not None
     assert resolved.generation_pipeline.enhancement.mode == "vlm"
@@ -1237,13 +1242,13 @@ def test_every_committed_profile_fits_the_budget_with_the_vlm_enhancement_on(nam
 @pytest.mark.parametrize("name", PROFILES)
 def test_a_committed_profile_with_the_vlm_enhancement_on_refuses_a_short_window(name: str) -> None:
     raw = profile_payload(name)
-    raw["generation_pipeline"]["enhancement"]["mode"] = "vlm"
+    enable_profile_rewrite(raw)
     required = raw["vision"]["startup_timeout_seconds"] + 2 * 30.0 + 30.0
     raw["vlm"]["enhancement"]["timeout_seconds"] = required - 1.0
     with pytest.raises(ValueError, match="needs at least"):
         RuntimeSettings.model_validate(raw)
     raw = profile_payload(name)
-    raw["generation_pipeline"]["enhancement"]["mode"] = "vlm"
+    enable_profile_rewrite(raw)
     cleanup = raw["requirement_planner"]["cleanup_timeout_seconds"]
     window = raw["vlm"]["enhancement"]["timeout_seconds"]
     raw["generation_pipeline"]["deadlines"]["enhancement_seconds"] = int(window + cleanup - 1)

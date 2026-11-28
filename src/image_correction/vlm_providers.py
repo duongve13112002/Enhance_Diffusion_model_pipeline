@@ -142,6 +142,9 @@ class ProviderRequest:
     user_text: str
     schema: Mapping[str, Any]
     images: tuple[ProviderImage, ...] = field(default=(), repr=False)
+    # Decision 755 (D4): a completion bound below the provider's own for this call (the rewrite
+    # bound); ``None`` keeps the provider's. A provider that cannot honour it refuses the call.
+    max_output_tokens: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -445,7 +445,9 @@ def _fake_resolved(*, pipeline: bool, service: bool = True, review: str = "autom
         service=SimpleNamespace(enabled=service), review=SimpleNamespace(mode=review)
     )
     settings = SimpleNamespace(
-        correction=correction, generation_pipeline=SimpleNamespace(enabled=pipeline)
+        correction=correction,
+        generation_pipeline=SimpleNamespace(enabled=pipeline),
+        policy=SimpleNamespace(allow_cloud=True),
     )
     return SimpleNamespace(settings=settings), Path("fake.yaml")
 
