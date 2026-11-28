@@ -107,7 +107,10 @@ from image_correction.reference_multipass import (
 )
 from image_correction.reference_prompt_compiler import ROUTE_PROMPT_IDS, ReferencePromptError
 from image_correction.region_scope import validated_drop, withheld_requirement_ids
-from image_correction.requirement_reconciliation import plan_replaced_entity_ids
+from image_correction.requirement_reconciliation import (
+    plan_negative_carrier_ids,
+    plan_replaced_entity_ids,
+)
 from image_correction.result_gate import (
     BLOCK_OPTIONAL_CHECKS,
     EDITOR_PLACED_EXTERIOR_MISSING_REASON,
@@ -325,6 +328,7 @@ class CorrectionPipelineInput(PipelineModel):
         # automatic boxes placement job; any other job freezes applicability exactly as planned.
         # Decision 562: the entity a violated negative replaces is frozen inapplicable too.
         replaced_ids = plan_replaced_entity_ids(self.reviewed_plan.plan)
+        carrier_ids = plan_negative_carrier_ids(self.reviewed_plan.plan)
         if any(
             item.applicable
             != (
@@ -332,6 +336,7 @@ class CorrectionPipelineInput(PipelineModel):
                     plan_requirement_by_id[item.requirement_id].status
                     is not RequirementStatus.NOT_APPLICABLE
                     and item.requirement_id not in replaced_ids
+                    and item.requirement_id not in carrier_ids
                 )
                 or item.placer_not_applicable
             )
@@ -339,6 +344,7 @@ class CorrectionPipelineInput(PipelineModel):
                 item.placer_not_applicable
                 and (
                     not self.automatic_placement
+                    or item.requirement_id in carrier_ids
                     or plan_requirement_by_id[item.requirement_id].status
                     is not RequirementStatus.NOT_APPLICABLE
                 )

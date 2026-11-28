@@ -1674,12 +1674,14 @@ def audit_stage(
 def verification_requirements(ledger: RequirementLedger) -> tuple[tuple[str, str], ...]:
     """Return ``(requirement_id, text)`` pairs, phrasing negatives as the audit does."""
 
+    carriers = ledger.negative_carrier_ids()
     return tuple(
         (
             item.id,
             f"must NOT appear: {item.text}" if item.kind is RequirementKind.NEGATIVE else item.text,
         )
         for item in ledger.requirements
+        if item.id not in carriers
     )
 
 

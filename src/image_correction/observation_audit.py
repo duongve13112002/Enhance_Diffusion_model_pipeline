@@ -63,6 +63,8 @@ from image_correction.immutables import deep_freeze
 from image_correction.region_replan import RegionHint
 from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
 from image_correction.requirement_reconciliation import (
+    NEGATIVE_CARRIER_EVIDENCE,
+    NEGATIVE_EDIT_CARRIER_PREFIX,
     pending_recheck_ids,
     replaced_entity_ids,
 )
@@ -262,11 +264,14 @@ def _require_complete(ledger: RequirementLedger) -> None:
 
 
 def observation_schema(ledger: RequirementLedger) -> dict[str, Any]:
-    """Grammar-ready schema with one required verdict object per requirement."""
+    """Grammar-ready schema with one required verdict object per judged requirement."""
 
     _require_complete(ledger)
     properties: dict[str, Any] = {}
+    carriers = ledger.negative_carrier_ids(include_edit_targets=False)
     for index, requirement in enumerate(ledger.requirements):
+        if requirement.id in carriers:
+            continue
         properties[_key(index)] = {
             "type": "object",
             "additionalProperties": False,
@@ -447,7 +452,14 @@ def render_observation_prompt(
     payload = {
         "protocol_revision": OBSERVATION_AUDIT_OBSERVE_REVISION,
         "original_prompt": original_prompt,
-        "requirements": _requirement_rows(ledger, tuple(range(len(ledger.requirements)))),
+        "requirements": _requirement_rows(
+            ledger,
+            tuple(
+                index
+                for index in range(len(ledger.requirements))
+                if _key(index) in schema["required"]
+            ),
+        ),
         "image": source.as_json_value(1),
         "output_schema": schema,
     }
@@ -524,14 +536,28 @@ def parse_observations(
     ledger: RequirementLedger,
     payload: Mapping[str, Any],
 ) -> tuple[ObservationVerdict, ...]:
-    """Validate one verdict per requirement against its kind-specific enumeration."""
+    """Validate judgments and supply inapplicable verdicts for graph-only carriers."""
 
     _require_complete(ledger)
-    expected = {_key(index) for index in range(len(ledger.requirements))}
+    carriers = ledger.negative_carrier_ids(include_edit_targets=False)
+    expected = {
+        _key(index)
+        for index, requirement in enumerate(ledger.requirements)
+        if requirement.id not in carriers
+    }
     if set(payload) != expected:
         raise ObservationAuditError("observation keys do not match the ledger")
     verdicts: list[ObservationVerdict] = []
     for index, requirement in enumerate(ledger.requirements):
+        if requirement.id in carriers:
+            verdicts.append(
+                ObservationVerdict(
+                    RequirementStatus.NOT_APPLICABLE,
+                    ObservationType.NOT_APPLICABLE,
+                    NEGATIVE_CARRIER_EVIDENCE,
+                )
+            )
+            continue
         item = payload[_key(index)]
         if not isinstance(item, Mapping) or set(item) != {"requirement", "evidence", "answer"}:
             raise ObservationAuditError("observation item shape is invalid")
@@ -658,6 +684,7 @@ def preservation_goals(
 
     # The edit that takes the object away is the planner-flagged order (``requested_edit``): an
     # ordinary negative is never bound to an edit, so it exempts nothing.
+    exclude_ids = exclude_ids | ledger.negative_carrier_ids()
     edit_ids = {item.id for item in ledger.requirements if item.requested_edit}
     exclude_ids = exclude_ids | replaced_entity_ids(
         (
@@ -685,6 +712,9 @@ def _requirement_payload(
     status_override: Mapping[int, RequirementStatus] | None = None,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    edit_carriers = ledger.negative_carrier_ids() - ledger.negative_carrier_ids(
+        include_edit_targets=False
+    )
     for index, (requirement, verdict) in enumerate(zip(ledger.requirements, verdicts, strict=True)):
         status = verdict.status
         observation = verdict.observation_type
@@ -694,6 +724,8 @@ def _requirement_payload(
             status = status_override[index]
             observation = ObservationType.VISIBLE
             evidence = f"Re-checked while planning the edit: {evidence}"[:MAX_SHORT_TEXT]
+        if requirement.id in edit_carriers:
+            evidence = (NEGATIVE_EDIT_CARRIER_PREFIX + evidence)[:MAX_SHORT_TEXT]
         rows.append(
             {
                 "id": requirement.id,
@@ -773,8 +805,12 @@ def assemble_audit_plan(
         exclude_ids=pending,
     )
     open_questions: list[str] = []
+    carriers = ledger.negative_carrier_ids(include_edit_targets=False)
     for index, status in enumerate(statuses):
-        if status is RequirementStatus.NOT_APPLICABLE:
+        if (
+            status is RequirementStatus.NOT_APPLICABLE
+            and ledger.requirements[index].id not in carriers
+        ):
             open_questions.append(
                 f"Requirement {ledger.requirements[index].id} was judged not applicable."
             )
@@ -800,7 +836,8 @@ def assemble_audit_plan(
         base["edit_job"] = ledger.edit_job
     unresolved = any(
         status in {RequirementStatus.UNVERIFIABLE, RequirementStatus.NOT_APPLICABLE}
-        for status in statuses
+        for index, status in enumerate(statuses)
+        if ledger.requirements[index].id not in carriers
     )
     if not violated:
         base["recommendation"] = (
@@ -1735,7 +1772,10 @@ def _routes_to_review(
 ) -> bool:
     """Whether the plan is REVIEW regardless of placement, so a call would be wasted."""
 
+    carriers = ledger.negative_carrier_ids(include_edit_targets=False)
     for index, verdict in enumerate(verdicts):
+        if ledger.requirements[index].id in carriers:
+            continue
         if verdict.status in {RequirementStatus.UNVERIFIABLE, RequirementStatus.NOT_APPLICABLE}:
             return True
         if verdict.status is not RequirementStatus.VIOLATED:
@@ -1809,10 +1849,13 @@ def _placement_negative_indices(ledger: RequirementLedger) -> tuple[int, ...]:
 def _placement_keep_indices(
     ledger: RequirementLedger, target_indices: Sequence[int]
 ) -> tuple[int, ...]:
+    carriers = ledger.negative_carrier_ids()
     return tuple(
         index
         for index, requirement in enumerate(ledger.requirements)
-        if index not in target_indices and requirement.kind not in _UNPLACEABLE_KINDS
+        if index not in target_indices
+        and requirement.kind not in _UNPLACEABLE_KINDS
+        and requirement.id not in carriers
     )
 
 

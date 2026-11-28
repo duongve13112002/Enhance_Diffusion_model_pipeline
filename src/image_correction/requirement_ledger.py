@@ -977,6 +977,97 @@ class LanguageFieldsRecord(LedgerModel):
     shapes: tuple[LanguageShapeRecord, ...] = Field(max_length=MAX_LEDGER_REQUIREMENTS)
 
 
+class CarrierRow(NamedTuple):
+    """The typed structure of one ledger row that the negative-carrier rule reads."""
+
+    id: str
+    kind: RequirementKind
+    start: int | None
+    end: int | None
+    depends_on: tuple[str, ...]
+    requested_edit: bool
+
+
+def _inside(row: CarrierRow, negative: CarrierRow) -> bool:
+    # Half-open containment, never mere overlap: a row that straddles or abuts the span stays out.
+    return (
+        row.kind is not RequirementKind.NEGATIVE
+        and row.start is not None
+        and row.end is not None
+        and negative.start is not None
+        and negative.end is not None
+        and negative.start <= row.start
+        and row.end <= negative.end
+    )
+
+
+def negative_carrier_rows(
+    rows: Iterable[CarrierRow], *, include_edit_targets: bool
+) -> frozenset[str]:
+    """IDs of rows that only describe what a typed negative forbids (structure only).
+
+    Fail-closed allowlist. A row folds into a negative ``N`` only when its span lies wholly
+    inside ``N``'s span and either it is one of ``N``'s typed dependencies (the negated
+    target) or it depends on a row already folded into ``N`` (an attribute, count, relation
+    or event about that target). Any other row keeps its positive obligation even when its
+    text lies inside the negative span ("a red boat on the sea, no people"). The negated
+    target must be clear: a negative whose contained dependencies name more than one entity
+    (a subject and its object, or two objects) folds nothing, and a flagged edit negative must
+    single out exactly one entity (decision 562's rule). A folded row that any unfolded
+    positive row depends on is ambiguous: it is unfolded again and the rule is recomputed,
+    so nothing a positive row needs is dropped.
+    Negative rows never fold. The result does not depend on row order.
+    """
+
+    items = tuple(rows)
+    by_id = {row.id: row for row in items}
+    negatives = [
+        row
+        for row in items
+        if row.kind is RequirementKind.NEGATIVE
+        and (include_edit_targets or not row.requested_edit)
+        and row.start is not None
+        and row.end is not None
+    ]
+    blocked: set[str] = set()
+    while True:
+        folded: set[str] = set()
+        for negative in negatives:
+            owned = {
+                dependency
+                for dependency in negative.depends_on
+                if dependency not in blocked
+                and (target := by_id.get(dependency)) is not None
+                and _inside(target, negative)
+            }
+            entities = sum(by_id[target].kind is RequirementKind.ENTITY for target in owned)
+            if entities > 1 or (negative.requested_edit and entities != 1):
+                continue
+            grew = bool(owned)
+            while grew:
+                grew = False
+                for row in items:
+                    if (
+                        row.id not in owned
+                        and row.id not in blocked
+                        and _inside(row, negative)
+                        and not owned.isdisjoint(row.depends_on)
+                    ):
+                        owned.add(row.id)
+                        grew = True
+            folded |= owned
+        ambiguous = {
+            dependency
+            for row in items
+            if row.kind is not RequirementKind.NEGATIVE and row.id not in folded
+            for dependency in row.depends_on
+            if dependency in folded
+        }
+        if not ambiguous:
+            return frozenset(folded)
+        blocked |= ambiguous
+
+
 class RequirementLedger(LedgerModel):
     """Canonical mandatory obligations whose IDs are application-owned and stable."""
 
@@ -1039,6 +1130,28 @@ class RequirementLedger(LedgerModel):
     language_fields: LanguageFieldsRecord | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+
+    def negative_carrier_ids(self, *, include_edit_targets: bool = True) -> frozenset[str]:
+        """Rows folded into a typed negative instead of being judged as positive obligations.
+
+        See ``negative_carrier_rows``. SOURCE audits pass ``include_edit_targets=False`` so
+        they can still locate the target of an explicitly declared edit command.
+        """
+
+        return negative_carrier_rows(
+            (
+                CarrierRow(
+                    item.id,
+                    item.kind,
+                    item.source.start,
+                    item.source.end,
+                    item.depends_on,
+                    item.requested_edit,
+                )
+                for item in self.requirements
+            ),
+            include_edit_targets=include_edit_targets,
+        )
 
     @model_validator(mode="before")
     @classmethod

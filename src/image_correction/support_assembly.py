@@ -94,7 +94,7 @@ from .region_scope import (
     validated_drop,
     withheld_requirement_ids,
 )
-from .requirement_reconciliation import plan_replaced_entity_ids
+from .requirement_reconciliation import plan_negative_carrier_ids, plan_replaced_entity_ids
 from .sam3_contracts import (
     SAM_REQUEST_MAX_QUERIES,
     NormalizedBox,
@@ -569,13 +569,16 @@ def frozen_requirements(plan: AuditPlan, *, automatic_boxes: bool) -> tuple[Froz
     """
 
     replaced = plan_replaced_entity_ids(plan)
+    carriers = plan_negative_carrier_ids(plan)
     return tuple(
         FrozenRequirement(
             requirement_id=item.id,
             mandatory=True,
             applicable=item.id not in replaced
+            and item.id not in carriers
             and (automatic_boxes or item.status is not RequirementStatus.NOT_APPLICABLE),
             placer_not_applicable=automatic_boxes
+            and item.id not in carriers
             and item.status is RequirementStatus.NOT_APPLICABLE,
         )
         for item in plan.requirements

@@ -100,6 +100,9 @@ PARTIAL_OVERLAYS = {
         if is_partial_overlay(name)
     },
     "configs/overlays/gemini-generator.example.yaml": "overlay merged onto a base profile",
+    "configs/overlays/c11-haiku-laptop-2-gen.example.yaml": (
+        "C11 retry overlay inherits reference_send and listener from the base profile"
+    ),
     "configs/overlays/route-a-generation.example.yaml": "overlay merged onto a base profile",
     "configs/overlays/route-a-generation-context.example.yaml": (
         "overlay applied after route-a-generation; changes only concept_selection values"
@@ -209,7 +212,7 @@ def test_an_extreme_aspect_ratio_that_fits_is_kept_and_one_that_cannot_be_rounde
     wide = encode(gradient(8192, 64))  # 524,288 px, both sides multiples of 16: unchanged
     plan, _ = plan_of([wide])
     assert plan.payloads == (wide,) and not plan.dropped
-    thin = encode(gradient(4000, 100))  # 100 rounds to 96/112: 4%/12% aspect error > 2%
+    thin = encode(gradient(120, 31))  # No width on grid 16 fits when height can only be 16.
     plan, _ = plan_of([thin])
     assert plan.records == () and plan.payloads == ()
     assert [item["reason"] for item in plan.dropped] == [REFERENCE_ASPECT_DISTORTED]
@@ -263,7 +266,7 @@ def test_references_of_different_sizes_keep_the_first_size_and_drop_the_rest_in_
 
 
 def test_the_first_sent_reference_is_the_anchor_even_when_an_earlier_one_was_dropped() -> None:
-    thin = encode(gradient(4000, 100))
+    thin = encode(gradient(120, 31))
     a, b = encode(gradient(1000, 1000)), encode(gradient(1600, 1200))
     plan, _ = plan_of([thin, a, b])
     assert [item["source_roster_index"] for item in plan.sent] == [2]
@@ -290,6 +293,30 @@ def test_per_reference_downscales_each_reference_on_its_own_and_drops_none_for_s
     plan, _ = plan_of([a, b, c], settings=send_settings(size_policy="keep_first_size"))
     assert {item["reason"] for item in plan.dropped} == {REFERENCE_SIZE_MISMATCH}
     assert len(plan.sent) == 1
+
+
+def test_gap_in_adjacent_grid_keeps_reference_order_bytes_and_size_policy() -> None:
+    originals = (encode(gradient(510, 720)), encode(gradient(720, 510)))
+    plan, _ = plan_of([*originals], settings=send_settings(size_policy="per_reference"))
+    assert not plan.dropped
+    for index, (row, original, sent, target) in enumerate(
+        zip(plan.sent, originals, plan.payloads, [(496, 704), (704, 496)], strict=True),
+        1,
+    ):
+        assert row["source_roster_index"] == index
+        assert (row["sent_width"], row["sent_height"]) == target
+        assert row["original_sha256"] == hashlib.sha256(original).hexdigest()
+        assert row["sent_sha256"] == hashlib.sha256(sent).hexdigest()
+        assert sent == downscale_reference_png(
+            original, target, max_decode_pixels=SEND.max_decode_pixels
+        )
+    first, _ = plan_of([*originals], settings=KEEP_FIRST)
+    assert first.payloads == plan.payloads[:1]
+    assert [item["reason"] for item in first.dropped] == [REFERENCE_SIZE_MISMATCH]
+    qwen, _ = plan_of(
+        [*originals], family="qwen_image", settings=send_settings(size_policy="per_reference")
+    )
+    assert qwen.payloads == originals and not qwen.dropped
 
 
 def test_a_reference_above_the_decode_ceiling_is_dropped_before_any_decode() -> None:
