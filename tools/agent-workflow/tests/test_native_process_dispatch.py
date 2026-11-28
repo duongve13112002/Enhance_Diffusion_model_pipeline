@@ -188,4 +188,4 @@ def test_pm_process_inventory_uses_native_query_and_creation_flag(
     assert pi.process_command_lines(17) == ["inert-worker"]
     assert run.call_args.args[0][0] == "inert-powershell"
     assert "Get-CimInstance Win32_Process" in run.call_args.args[0][-1]
-    assert run.call_args.kwargs["creationflags"] == pi.WINDOWS_NO_WINDOW
+    assert run.call_args.kwargs["creationflags"] == pi.spawn_flags().CREATE_NO_WINDOW

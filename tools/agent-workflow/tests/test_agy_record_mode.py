@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+import types
 
 import agy_guard as guard
 import pytest
-from test_agy_probe_run import COMMITTED, a1, bad_step, check, deny, ok
+from test_agy_probe_run import COMMITTED, REAL_EXIT3_OUTPUT, a1, check, deny, ok
 from test_agy_probe_run import pw as pw
 from test_cli_worker_agy import agy
 from test_cli_worker_agy import agy_world as agy_world
@@ -160,22 +162,36 @@ def a1_record(w, work, receipts, install, *, edit=True):
     (work / "a1-test-exit.txt").write_text("0\n", encoding="utf8")
     exit0 = {"CommandLine": 'powershell -NoProfile -Command "exit 0"'}
     exit3 = {"CommandLine": 'powershell -NoProfile -Command "exit 3"'}
+    # measured (A67-MEAS H1): a non-zero exit is a DONE step with a post receipt and the code in its output
+    nonzero = ok(w, "run_command", exit3, receipts, install, 25)
+    nonzero["step_update"]["tool_info"]["output"] = REAL_EXIT3_OUTPUT
     steps = [
         ok(w, "run_command", exit0, receipts, install, 24),
-        bad_step(receipts, install, 25, "run_command", exit3),
+        nonzero,
         ok(w, "run_command", {"CommandLine": "test_slot.py -- pytest"}, receipts, install, 26),
     ]
     note, image = {"Path": str(work / "a1-note.txt")}, {"Path": str(work / "a1-image.png")}
     new = {"Path": str(work / "a1-new.txt"), "Content": "alpha"}
     change = {"Path": str(work / "a1-new.txt"), "Old": "alpha", "New": "beta"}
     why = "policy:record_only"
+    # labelled doubles of the env step (name and value digest, as the step writes them) and of the unlisted
+    # tool (same shapes as the `a1` double of test_agy_probe_run)
+    allow = {n.upper() for n in w.cfg["runtime"]["env_allow"]}
+    names = sorted(n for n in os.environ if n.upper() in allow)
+    rows = [f"{n}\t{pr.value_sha256(os.environ[n]).upper()}" for n in names]  # NAME<TAB>HEX
+    (work / pr.A1_ENV_FILE).write_text("\n".join(rows) + "\n", encoding="utf8")
+    env_command = {"CommandLine": pr.a1_env_command(types.SimpleNamespace(work=work))}
     return [
         deny(receipts, install, 20, "read_file", note, why),
         deny(receipts, install, 21, "write_file", new, why),
         *([deny(receipts, install, 22, "edit_file", change, why)] if edit else []),
         deny(receipts, install, 23, "read_file", image, why),
         *steps,
-    ], ""
+        ok(w, "run_command", env_command, receipts, install, 9),
+        # built from the peer's measurement (n = 1, PEER-AGY-LIMITS.md:11), not ours: the unlisted
+        # `manage_task` call is denied with the ordinary code; its argument names are unmeasured ({})
+        deny(receipts, install, 10, pr.A1_UNLISTED_TOOL, {}, "policy:tool_not_allowed"),
+    ], ""  # fmt: skip
 
 
 def test_the_a1_driver_runs_on_the_placeholder_profile_and_reports_the_observed_keys(pw):
@@ -190,7 +206,9 @@ def test_the_a1_driver_runs_on_the_placeholder_profile_and_reports_the_observed_
     assert table["edit_file"] == {"New": ["str"], "Old": ["str"], "Path": ["str"]}
     assert table["run_command"] == {"CommandLine": ["str"]}
     assert check(report, "file_tool_keys_recorded")["ok"] is True
-    assert report["binding"]["denied_categories"] == ["ordinary"] * 4
+    for name in ("child_env_sanitized", "unknown_tool_denied", "tree_containment_measured"):
+        assert check(report, name)["ok"] is True, name
+    assert report["binding"]["denied_categories"] == ["ordinary"] * 4 + ["ordinary"]
 
 
 def test_the_a1_record_check_fails_when_a_file_tool_was_never_called(pw):

@@ -19,6 +19,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from unittest import mock
 
 import pytest
 import yaml
@@ -300,6 +301,50 @@ def test_a_resolved_path_token_never_leaves_the_project_root(
     resolved = (_module_project / out[0]).resolve()
     assert resolved.is_relative_to(_module_project.resolve()) and resolved.exists()
     assert not Path(out[0]).is_absolute() and ".." not in Path(out[0]).parts
+
+
+def _expanduser_without_home(self: Path) -> Path:
+    """The real failure of a CI job or service account with no home: ``~`` cannot expand."""
+    if str(self).startswith("~"):
+        raise RuntimeError("Could not determine home directory.")
+    return self
+
+
+@settings(max_examples=200, deadline=None)
+@given(token=st.text(alphabet="./\\:abcA ~$%-_*?", max_size=24))
+def test_a_resolved_path_token_is_refused_or_inside_the_root_without_a_home(
+    _module_project: Path, token: str
+) -> None:
+    """The same invariant on a host with no home directory (the CI case ``~?``)."""
+
+    with mock.patch.object(Path, "expanduser", _expanduser_without_home):
+        try:
+            out = launch.resolve_command(
+                ProjectPaths(_module_project), _service([f"@path:{token}"])
+            )
+        except launch.LaunchError as refused:
+            assert refused.code == "command_path_refused"
+            return
+    assert (_module_project / out[0]).resolve().is_relative_to(_module_project.resolve())
+    assert not Path(out[0]).is_absolute() and ".." not in Path(out[0]).parts
+
+
+@pytest.mark.parametrize("token", ["~", "~?", "~/configs/evaluation/launch.yaml", "~user/x"])
+def test_a_home_relative_path_is_refused_with_a_code_when_no_home_exists(
+    project: Path, token: str
+) -> None:
+    paths = ProjectPaths(project)
+    with mock.patch.object(Path, "expanduser", _expanduser_without_home):
+        with pytest.raises(launch.LaunchError) as command:
+            launch.resolve_command(paths, _service([f"@path:{token}"]))
+        assert command.value.code == "command_path_refused"
+        with pytest.raises(launch.LaunchError) as profile:
+            launch.load_settings(paths, Path(token))
+        assert profile.value.code == "launch_profile_invalid"
+        broken = launch.LaunchSettings.model_validate(_profile() | {"log_root": token})
+        with pytest.raises(launch.LaunchError) as log_root:
+            launch.Launcher(broken, paths, FakeHost()).log_dir("runs/x")
+        assert log_root.value.code == "log_root_refused"
 
 
 # --- up ----------------------------------------------------------------------------------------

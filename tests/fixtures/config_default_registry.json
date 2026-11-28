@@ -941,6 +941,24 @@
       "class": "protocol-bound",
       "reason": "process-exit-status",
       "default": "(0,)"
+    },
+    {
+      "key": "field-default::tools/agent-workflow/agy_hook_probe.py::Binding::basis",
+      "class": "protocol-bound",
+      "reason": "wire-constant",
+      "default": "'host_check'"
+    },
+    {
+      "key": "field-default::tools/agent-workflow/agy_hook_probe.py::Binding::host_os",
+      "class": "artifact-bound",
+      "reason": "artifact-identity",
+      "default": "'win32'"
+    },
+    {
+      "key": "field-default::tools/agent-workflow/agy_probe_run.py::Run::turn_stem",
+      "class": "protocol-bound",
+      "reason": "wire-constant",
+      "default": "'001'"
     }
   ]
 }

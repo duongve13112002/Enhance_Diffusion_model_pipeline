@@ -162,7 +162,12 @@ def test_metric_weights_are_required_and_forwarded(
     registry.write_text('{"worker": {}}', encoding="utf-8")
     seen = []
 
-    def analyse(name: str, entry: dict[str, Any], weights: tuple[float, float, float]) -> None:
+    def analyse(
+        name: str,
+        entry: dict[str, Any],
+        weights: tuple[float, float, float],
+        threshold: int | None = None,
+    ) -> None:
         seen.append(weights)
 
     monkeypatch.setattr(tool, "REGISTRY", registry)

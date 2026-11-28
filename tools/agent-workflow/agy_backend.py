@@ -36,12 +36,15 @@ RUNTIME_KEYS = {
     "check_timeout_seconds",
     "shutdown_timeout_seconds",
     "tree_poll_milliseconds",
+    "owned_exit_settle_milliseconds",
     "max_output_bytes",
     "stream_value_limit",
     "stream_truncation_marker",
     "protected_read_allow",
+    "nested_agent_programs",
     "env_allow",
     "extra_deny_paths",
+    "read_only_paths",
     "shared_write_paths",
     "external_deny_paths",
     "profile_shell_residual",
@@ -180,6 +183,44 @@ def relative(value: object, owner: str) -> str:
 def normal_part(part: str) -> str:
     """The comparison form of one path part (NFKC + casefold), shared by the profile check and the hook."""
     return unicodedata.normalize("NFKC", part).casefold()
+
+
+# safety-bound: characters that end a program-name token (whitespace, path separators, quotes, shell operators,
+# assignment, call and package punctuation), so `x=claude`, `run(['claude'])`, `C:\bin\claude.exe` and `@openai/codex@1`
+# each yield the bare name.
+NAME_SPLIT = re.compile(r"[\s\\/'\"`=,;:|&<>(){}\[\]^$%+*?!#~@]+")
+# safety-bound: escape characters a shell drops inside a word (PowerShell backtick, cmd caret, POSIX backslash) and the
+# quotes it joins across (`cl''aude`); a second reading without them rejoins a name split by one.
+NAME_ESCAPES = re.compile(r"[`^\\'\"]")
+# protocol-bound: launch suffixes a program file may carry (Windows PATHEXT, PowerShell, WSH, Node and POSIX scripts).
+PROGRAM_SUFFIX = re.compile(r"(?:\.(?:exe|com|bat|cmd|ps1|psm1|vbs|js|mjs|cjs|sh))+$")
+
+
+def program_names(text: str) -> set[str]:
+    """Every program-name token of `text` in comparison form (NFKC + casefold, launch suffix and trailing dots
+    dropped), read once as written and once without shell escape and quote characters. Shared by the profile check
+    (`nested_agent_programs`) and the guard's nested-agent deny, so a listed name and a command token compare alike."""
+    folded = normal_part(text)
+    found: set[str] = set()
+    for reading in (folded, NAME_ESCAPES.sub("", folded)):
+        for piece in NAME_SPLIT.split(reading):
+            name = PROGRAM_SUFFIX.sub("", piece.rstrip(". ")).rstrip(". ")
+            if name:
+                found.add(name)
+    return found
+
+
+def agent_programs(value: object) -> list[str]:
+    """`runtime.nested_agent_programs`: the agent CLI names a worker's run_command may never start or name. Nonempty
+    (an empty list would silently allow every nested agent); each entry is one bare name already in comparison form
+    (`program_names(entry) == {entry}`: no separator, launch suffix, case or compatibility form); no duplicate."""
+    names = strings(value, "nested_agent_programs")  # list, nonblank text, no duplicate
+    if not names:
+        raise ValueError("nested_agent_programs: nonempty list required")
+    for name in names:
+        if program_names(name) != {name}:
+            raise ValueError("nested_agent_programs: bare lower-case program name required")
+    return names
 
 
 def read_prefixes(value: object) -> list[str]:
@@ -430,12 +471,14 @@ def validate_runtime(value: object) -> dict[str, Any]:
         "check_timeout_seconds",
         "shutdown_timeout_seconds",
         "tree_poll_milliseconds",
+        "owned_exit_settle_milliseconds",
         "max_output_bytes",
     ):
         positive(rt[field], field)
     # Measured per agy build: the stream cuts a long string value to `stream_value_limit` characters and appends
     # `stream_truncation_marker`; the receipt keeps the full value (see `agy_review_guard.stream_value_matches`).
     rt["protected_read_allow"] = read_prefixes(rt["protected_read_allow"])
+    rt["nested_agent_programs"] = agent_programs(rt["nested_agent_programs"])
     positive(rt["stream_value_limit"], "stream_value_limit")
     plain(rt["stream_truncation_marker"], "stream_truncation_marker")
     rt["env_allow"] = strings(rt["env_allow"], "env_allow")
@@ -447,8 +490,19 @@ def validate_runtime(value: object) -> dict[str, Any]:
         for n in rt["env_allow"]
     ):
         raise ValueError("env_allow: credential-like or invalid name refused")
-    for field in ("extra_deny_paths", "shared_write_paths"):
+    # `extra_deny_paths`: no read and no write; `read_only_paths`: a file a tool the worker runs must read (the
+    # test-slot cap `test_slot.py` reads) but the worker must never write.
+    for field in ("extra_deny_paths", "read_only_paths", "shared_write_paths"):
         rt[field] = [relative(p, field) for p in strings(rt[field], field)]
+    kept = [p.casefold() for p in rt["read_only_paths"]]
+    if len(set(kept)) != len(kept):
+        raise ValueError("read_only_paths: duplicate entries")
+    # A read-only entry equal to or above a shared write grant would silently void that grant.
+    for grant in (g.casefold() for g in rt["shared_write_paths"]):
+        if any(grant == k or grant.startswith(k + "/") for k in kept):
+            raise ValueError(
+                "read_only_paths: an entry equals or contains a shared_write_paths grant"
+            )
     rt["external_deny_paths"] = strings(rt["external_deny_paths"], "external_deny_paths")
     if not rt["external_deny_paths"] or any(
         not Path(p).is_absolute() for p in rt["external_deny_paths"]
@@ -674,6 +728,10 @@ def guard_digest(config: Mapping[str, Any], root: Path) -> str:
         "hooks/agy_guard.py",
         "hooks/agy_review_guard.py",
         "hooks/guard_config.py",
+        # The nested-agent deny reads run_command through the shared shell parser and its imports.
+        "hooks/shell_targets.py",
+        "hooks/process_guard.py",
+        "shared_file.py",
     )
     hashes = {p: hashlib.sha256((HERE / p).read_bytes()).hexdigest() for p in files}
     guard_config = contained(root, config["runtime"]["hooks"]["guard_config"])
@@ -719,15 +777,26 @@ def qualification(ax: Mapping[str, Any]) -> dict[str, Any]:
         "profile_sha256": digest(ax["config"]),
     }
     record = shape(
-        record, set(expected) | {"schema", "cells", "tools", "residuals"}, "qualification"
+        record,
+        set(expected) | {"schema", "qualified_roles", "cells", "tools", "residuals"},
+        "qualification",
     )
-    if record["schema"] != "agy-qualification/6" or any(
+    probe = module("agy_hook_probe")
+    if record["schema"] != probe.QUALIFICATION_SCHEMA or any(
         record[k] != v for k, v in expected.items()
     ):
         raise ValueError("missing or stale host qualification; PM must run agy_hook_probe.py")
-    classified = module("agy_hook_probe").validate_cells(
-        record["cells"], applicable_residuals(rt, expected["build"]["sha256"])
+    # Decision 763: the record qualifies named roles only; the cells each role needs are the probe's table.
+    classified = probe.validate_cells(
+        record["cells"],
+        applicable_residuals(rt, expected["build"]["sha256"]),
+        record["qualified_roles"],
     )
+    if ax["role"] not in record["qualified_roles"]:
+        raise ValueError(
+            f"agy role {ax['role']} is not qualified by the host record (qualified: "
+            f"{', '.join(record['qualified_roles'])}); PM must qualify it"
+        )
     if record["residuals"] != classified:
         raise ValueError(
             "qualification residual classification does not match the cells and profile"
@@ -917,10 +986,25 @@ def require_worker(worker: Mapping[str, Any], *, launch: bool = False) -> dict[s
         raise ValueError(f"incompatible Agy registry row; retire and restart: {exc}") from exc
 
 
-def child_env(worker: Mapping[str, Any], base: Mapping[str, str]) -> dict[str, str]:
+def launcher_env(worker: Mapping[str, Any], path: str = "") -> dict[str, str]:
+    """The variables the launcher assigns itself, never copied from the host. `child_env` adds them
+    to the allowed host names; the A1 probe judge reads their names from here (one source)."""
     ax = require_worker(worker, launch=True)
     rt = ax["config"]["runtime"]
-    allowed = {n.upper() for n in rt["env_allow"]}
+    scripts, _ = module("codex_backend").venv_layout(contained(Path(ax["root"]), rt["venv_dir"]))
+    scratch = Path(ax["scratch"])
+    return {
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": (Path(ax["cwd"]) / "src").as_posix(),
+        "PATH": str(scripts) + os.pathsep + path,
+        **module("codex_backend").child_storage(scratch, scratch),
+    }
+
+
+def child_env(worker: Mapping[str, Any], base: Mapping[str, str]) -> dict[str, str]:
+    ax = require_worker(worker, launch=True)
+    allowed = {n.upper() for n in ax["config"]["runtime"]["env_allow"]}
     env = {
         k: v
         for k, v in base.items()
@@ -928,15 +1012,7 @@ def child_env(worker: Mapping[str, Any], base: Mapping[str, str]) -> dict[str, s
         and k.upper() != "PSMODULEPATH"
         and not module("codex_backend").CREDENTIAL_NAME.search(k)
     }
-    env.update(
-        PYTHONNOUSERSITE="1",
-        PYTHONDONTWRITEBYTECODE="1",
-        PYTHONPATH=(Path(ax["cwd"]) / "src").as_posix(),
-    )
-    scripts, _ = module("codex_backend").venv_layout(contained(Path(ax["root"]), rt["venv_dir"]))
-    env["PATH"] = str(scripts) + os.pathsep + env.get("PATH", "")
-    scratch = Path(ax["scratch"])
-    env.update(module("codex_backend").child_storage(scratch, scratch))
+    env.update(launcher_env(worker, env.get("PATH", "")))
     return env
 
 

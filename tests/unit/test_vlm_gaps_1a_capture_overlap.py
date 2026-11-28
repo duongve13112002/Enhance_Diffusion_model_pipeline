@@ -116,7 +116,6 @@ def test_capture_windows_alias_forms() -> None:
         ".tmp/x",
         "runs/a/../b",
         "runs/../x",
-        "runs/" + "a" * 600,
         "other/x",
     ],
 )

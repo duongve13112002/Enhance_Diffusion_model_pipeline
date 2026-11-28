@@ -382,6 +382,7 @@ def _kill_tree(process: subprocess.Popen[bytes]) -> None:
                     stderr=subprocess.DEVNULL,
                     timeout=KILL_TIMEOUT_SECONDS,
                     check=False,
+                    creationflags=subprocess.CREATE_NO_WINDOW,  # decision 756 (Windows branch)
                 )
         else:
             os.killpg(process.pid, signal.SIGKILL)
@@ -444,6 +445,9 @@ class Git:
                 cwd=str(self._root),
                 # POSIX: own process group, so the whole tree can be stopped (Windows: taskkill /T).
                 start_new_session=sys.platform != "win32",
+                creationflags=getattr(
+                    subprocess, "CREATE_NO_WINDOW", 0
+                ),  # decision 756; 0 off Windows
             )
         except OSError as error:
             raise ResolutionRefusal(CODE_GIT_UNAVAILABLE, error=type(error).__name__) from error

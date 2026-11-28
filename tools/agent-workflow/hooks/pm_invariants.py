@@ -59,7 +59,6 @@ CI_WATCH_GLOB = (
 )
 STATE_FILE = "pm-invariants.json"
 READS_DIR = "pm-invariants-reads"
-WINDOWS_NO_WINDOW = 0x08000000  # CREATE_NO_WINDOW (protocol-bound)
 
 Processes = Callable[[int], "list[str] | None"]
 
@@ -246,8 +245,22 @@ def names_project(line: str, identity: Identity) -> bool:
     return any(p.search(line) for p in identity.patterns)
 
 
+def spawn_flags() -> Any:
+    """spawn_flags.py (decision 756: the one home of CREATE_NO_WINDOW), loaded by file path: hooks run `-I`."""
+    module = sys.modules.get("spawn_flags")
+    if module is None:
+        path = HERE.parent / "spawn_flags.py"
+        spec = importlib.util.spec_from_file_location("spawn_flags", path)
+        if spec is None or spec.loader is None:
+            raise ImportError(path.name)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["spawn_flags"] = module
+        spec.loader.exec_module(module)
+    return module
+
+
 def _run_lines(argv: list[str], timeout: int) -> list[str] | None:
-    flags = WINDOWS_NO_WINDOW if NATIVE_WINDOWS else 0
+    flags = spawn_flags().windows_no_window(0, windows=NATIVE_WINDOWS)
     try:
         proc = subprocess.run(
             argv, capture_output=True, timeout=timeout, check=False, creationflags=flags

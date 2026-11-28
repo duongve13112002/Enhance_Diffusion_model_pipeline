@@ -31,6 +31,12 @@ def load(path: Path, name: str) -> ModuleType:
     return module
 
 
+def inbox_files(inbox: Path) -> list[Path]:
+    """Inbox entries except the lock sidecar that the shared-file mutex leaves beside a file."""
+    suffix = load(TOOLS / "shared_file.py", "shared_file_suffix").MUTEX_SUFFIX
+    return [entry for entry in inbox.iterdir() if not entry.name.endswith(suffix)]
+
+
 def write_config(path: Path, remove: tuple[str, ...] = (), **changes: object) -> Path:
     data = json.loads(COMMITTED_CONFIG.read_text(encoding="utf-8"))
     data.update(changes)
@@ -678,7 +684,7 @@ def test_pm_role_delivers_the_events_once_and_workers_do_not_consume_them(tmp_pa
     out = run_nudge(tmp_path, "--role", "pm", *base)
     text = json.dumps(out)
     assert "[supervisor-event]" in text and "Step 0 ready / turn done: w1 T1" in text
-    assert not list(inbox.iterdir())
+    assert not inbox_files(inbox)
     assert run_nudge(tmp_path, "--role", "pm", *base) is None
 
 
@@ -701,7 +707,7 @@ def test_pm_events_are_truncated_at_the_inbox_limit(tmp_path) -> None:
     hook_output = out["hookSpecificOutput"] if out else {}  # type: ignore[index]
     context = str(hook_output.get("additionalContext", "")) if out else ""
     assert context.endswith("[truncated by the hook]") and len(context) < 9200
-    assert not list(inbox.iterdir())
+    assert not inbox_files(inbox)
 
 
 def test_producer_and_receiver_use_independent_configured_budgets(

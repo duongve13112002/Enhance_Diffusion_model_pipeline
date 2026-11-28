@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import importlib.util
 import json
 import sys
 import unicodedata
@@ -15,7 +13,8 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from test_agy_hook_probe import cells
-from test_cli_worker_agy import TOOLS, agy
+from test_agy_hook_probe import tree_gate_double as tree_gate_double
+from test_cli_worker_agy import agy
 from test_cli_worker_agy import agy_world as agy_world
 from test_owned_process_tree import owned_world as owned_world
 from test_owned_process_tree import start, tree
@@ -129,7 +128,7 @@ def test_linux_escaped_descendant_prevents_complete_exit_claim(owned_world, acl_
         tree.PENDING.pop(str(w.controller.receipt), None)
 
 
-def test_qualification_requires_linux_refusal_and_authority_shadow_cells():
+def test_qualification_requires_linux_refusal_and_authority_shadow_cells(tree_gate_double):
     probe = agy.module("agy_hook_probe")
     assert {"linux_unsupported", "authority_shadow"} <= probe.REQUIRED_CELLS - probe.ALLOWED_CELLS
     for name in ["linux_unsupported", "authority_shadow"]:
@@ -140,55 +139,35 @@ def test_qualification_requires_linux_refusal_and_authority_shadow_cells():
 
 
 def test_probe_relative_config_loads_and_keeps_root_containment(agy_world, monkeypatch):
+    from test_agy_probe_evidence import World, evaluator
+
     w = agy_world
+    ev = World(w, monkeypatch)  # labelled report doubles, assembled by the real `/7` assembler
+    assert ev.main() == 0
+    evidence = ev.out()
     # A private copy: the backend loads and checks the registered `agy_hook_probe`, whose `__file__` must stay real.
-    spec = importlib.util.spec_from_file_location(
-        "agy_hook_probe_main", TOOLS / "agy_hook_probe.py"
-    )
-    probe = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(probe)
-    artifact = w.root / ".tmp/owned-probe-evidence.txt"
-    artifact.write_bytes(b"labelled unit evidence, never a live qualification")
-    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
-    measurements = cells()
-    for cell in measurements.values():
-        cell["evidence_sha256"] = digest
-    evidence = w.root / ".tmp/evidence.json"
-    evidence.write_text(
-        json.dumps(
-            {
-                "schema": "agy-probe-evidence/6",
-                "platform": agy.host_platform(),
-                "build": agy.build_identity(w.cfg["runtime"], {"probed"}),
-                "guard_sha256": agy.guard_digest(w.cfg, w.root),
-                "profile_sha256": agy.digest(w.cfg),
-                "executable": agy.executable_identity(w.ax),
-                "cells": measurements,
-                "tools": sorted(agy.TOOLS),
-                "artifacts": {artifact.relative_to(w.root).as_posix(): digest},
-            }
-        ),
-        encoding="utf8",
-    )
+    probe = evaluator(ev, monkeypatch)
     monkeypatch.chdir(w.root)
-    monkeypatch.setattr(probe, "__file__", str(w.root / "tools/agent-workflow/agy_hook_probe.py"))
-    monkeypatch.setattr(
-        probe.importlib.util,
-        "spec_from_file_location",
-        lambda *a: SimpleNamespace(loader=SimpleNamespace(exec_module=lambda m: None)),
-    )
-    monkeypatch.setattr(probe.importlib.util, "module_from_spec", lambda spec: agy)
-    monkeypatch.setitem(sys.modules, "agy_backend", agy)
     monkeypatch.setattr(
         sys,
         "argv",
-        ["probe", "--config", w.config.relative_to(w.root).as_posix(), "--evidence", str(evidence)],
+        [
+            "probe",
+            "--config",
+            w.config.relative_to(w.root).as_posix(),
+            "--evidence",
+            str(evidence),
+            "--roles",
+            "agy-dev",
+        ],
     )
     assert probe.main() == 0
     output = json.loads((w.root / w.cfg["runtime"]["qualification_file"]).read_text("utf8"))
-    assert output["schema"] == "agy-qualification/6" and output["residuals"] == []
+    assert output["schema"] == "agy-qualification/7" and output["residuals"] == []
     monkeypatch.setattr(
-        sys, "argv", ["probe", "--config", "../outside.json", "--evidence", str(evidence)]
+        sys,
+        "argv",
+        ["probe", "--config", "../outside.json", "--evidence", str(evidence), "--roles", "agy-dev"],
     )
     with pytest.raises(ValueError, match="project-local"):
         probe.main()

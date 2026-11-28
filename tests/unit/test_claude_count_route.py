@@ -96,7 +96,12 @@ from tests.unit.test_claude_escalation import Clock, escalation_raw, ledger_at
 CLAUDE_PROFILE = "configs/evaluation/r3-gen-8gb.example.yaml"
 REPORT = "runs/count/claude-report.json"
 # Test-only thresholds of the tiny sets here (the profiles use decision 308b: 60 and 1).
-LENIENT = {"min_cases": 1, "max_false_attestations": 0, "confidence": 0.95}
+LENIENT = {
+    "min_cases": 1,
+    "max_false_attestations": 0,
+    "confidence": 0.95,
+    "report_path": None,
+}
 CLAUDE_COUNTER = {"model_id": "claude-haiku-5-5", "max_calls_per_job": 1, "timeout_seconds": 60.0}
 
 

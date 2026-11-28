@@ -122,7 +122,10 @@ def test_all_native_closes_are_attempted_and_first_error_kept(raises):
 @pytest.mark.parametrize("backend", ["codex", "claude", "agy"])
 def test_launch_registry_retains_failed_cleanup_after_verified_exit(tmp_path, monkeypatch, backend):
     w = model(tmp_path)
-    w.worker.update(backend=backend, codex={"check_timeout_seconds": 17})
+    settle = {"owned_exit_settle_milliseconds": 5}
+    w.worker.update(
+        backend=backend, codex={"check_timeout_seconds": 17, **settle}, cli=dict(settle)
+    )
     registry = dict(w.worker)
 
     def update(name, session, fields, drop=()):
@@ -144,12 +147,15 @@ def test_launch_registry_retains_failed_cleanup_after_verified_exit(tmp_path, mo
             "agy_command": "inert",
             "shutdown_timeout_seconds": 17,
             "tree_poll_milliseconds": 5,
+            **settle,
         }
         ax = {"root": str(tmp_path), "config": {"runtime": runtime}}
         fake = SimpleNamespace(
             require_worker=lambda worker: ax,
             contained=lambda root, value: root / value,
             qualification=lambda value: None,
+            # launch_agy_process preflights the command line before any spawn
+            check_launch_limits=lambda *args: None,
         )
         original = cw.sibling
         monkeypatch.setattr(

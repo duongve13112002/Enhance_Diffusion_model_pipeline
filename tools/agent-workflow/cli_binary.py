@@ -17,6 +17,7 @@ from __future__ import annotations
 import ctypes
 import datetime
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -28,6 +29,21 @@ import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
+
+
+def _spawn_flags() -> Any:
+    """spawn_flags.py next to this module (decision 756): the `--version` child gets no console window."""
+    module = sys.modules.get("spawn_flags")
+    if module is None:
+        path = Path(__file__).resolve().with_name("spawn_flags.py")
+        spec = importlib.util.spec_from_file_location("spawn_flags", path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"cannot load {path}")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["spawn_flags"] = module
+        spec.loader.exec_module(module)
+    return module
+
 
 # Platform mechanics, not deployment choices (protocol-bound): shims break the `-c` quoting of the command line and
 # run a second program that this module would not have identified.
@@ -60,6 +76,7 @@ RUNTIME_BLOCKS: dict[str, tuple[str, ...]] = {
         "home",
         "binary_change",
         "check_timeout_seconds",
+        "owned_exit_settle_milliseconds",
     ),
     "antigravity": (
         "command",
@@ -351,6 +368,7 @@ def identify(
             text=True,
             timeout=timeout,
             check=False,
+            **_spawn_flags().with_no_window(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise BinaryError(f"`{VERSION_ARGUMENT}` failed: {type(exc).__name__}") from exc
@@ -635,6 +653,9 @@ def validate_block(name: str, entry: object) -> dict[str, Any]:
         out["home"] = _plain_text(owner, "home", home, spaces=True)
         out["check_timeout_seconds"] = _positive_int(
             owner, "check_timeout_seconds", entry["check_timeout_seconds"]
+        )
+        out["owned_exit_settle_milliseconds"] = _positive_int(
+            owner, "owned_exit_settle_milliseconds", entry["owned_exit_settle_milliseconds"]
         )
     return out
 

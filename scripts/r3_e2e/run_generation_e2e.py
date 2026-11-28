@@ -1664,6 +1664,7 @@ def probe_gpu(timeout_seconds: float) -> list[str] | None:
             text=True,
             timeout=timeout_seconds,
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # decision 756; 0 off Windows
         )
     except (OSError, subprocess.SubprocessError):
         return None

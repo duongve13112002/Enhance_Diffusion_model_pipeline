@@ -325,7 +325,12 @@ def smi_memory(timeout: float) -> dict[int, int] | None:
         raise ValueError("smi timeout must be finite and positive")
     try:
         done = subprocess.run(
-            SMI_QUERY, capture_output=True, text=True, timeout=timeout, check=True
+            SMI_QUERY,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # decision 756; 0 off Windows
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -431,12 +436,20 @@ def wait_for_lease(directory: Path, gpu_ids: Sequence[int], wait_seconds: float)
     return {"waited_seconds": round(time.monotonic() - started, 3), "gpu_ids": list(gpu_ids)}
 
 
+def ctrl_break_flags() -> int:
+    """Creation flags of every child that `stop_process` signals.
+
+    No CREATE_NO_WINDOW (decision 756 exception): `stop_process` sends CTRL_BREAK_EVENT, which only
+    reaches a process group on the caller's console. A hidden console of its own, or a child that is
+    not a group leader, turns every stop into taskkill and records `graceful: False`.
+    """
+
+    return subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0
+
+
 def start_front(
     plan: FrontPlan, log: Any, environment: Mapping[str, str]
 ) -> subprocess.Popen[bytes]:
-    flags = 0
-    if sys.platform == "win32":
-        flags = subprocess.CREATE_NEW_PROCESS_GROUP
     return subprocess.Popen(
         [
             sys.executable,
@@ -453,7 +466,7 @@ def start_front(
         stdin=subprocess.DEVNULL,
         stdout=log,
         stderr=subprocess.STDOUT,
-        creationflags=flags,
+        creationflags=ctrl_break_flags(),
     )
 
 
@@ -476,6 +489,7 @@ def stop_process(process: subprocess.Popen[bytes], timeout: float) -> dict[str, 
                     ["taskkill", "/PID", str(process.pid), "/T", "/F"],
                     capture_output=True,
                     check=False,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # decision 756
                 )
             else:
                 process.kill()
@@ -864,6 +878,7 @@ def score_rows(
         capture_output=True,
         text=True,
         check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # decision 756; 0 off Windows
     )
     return {
         "returncode": done.returncode,
@@ -1027,6 +1042,7 @@ def run_probe(
                 stdin=subprocess.DEVNULL,
                 stdout=(output / "probe.log").open("wb"),
                 stderr=subprocess.STDOUT,
+                creationflags=ctrl_break_flags(),
             )
             holder["pid"] = child.pid
             try:

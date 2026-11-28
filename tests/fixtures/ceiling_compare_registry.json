@@ -768,7 +768,7 @@
           "_SAM_TEXT_MAX=512"
         ],
         "image_correction/deliverable_label.py": [
-          "MAX_REASON_CODES=32"
+          "MAX_REASON_CODES=16|32"
         ],
         "image_correction/edit_source_approval.py": [
           "MAX_TEXT_CHARACTERS=256"

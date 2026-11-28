@@ -16,6 +16,21 @@ import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path
+from types import ModuleType
+
+
+def _spawn_flags() -> ModuleType:
+    """spawn_flags.py next to this script (decision 756): the git child gets no console window."""
+    module = sys.modules.get("spawn_flags")
+    if module is None:
+        path = Path(__file__).resolve().with_name("spawn_flags.py")
+        spec = importlib.util.spec_from_file_location("spawn_flags", path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["spawn_flags"] = module
+        spec.loader.exec_module(module)
+    return module
+
 
 NOTE_NAME = re.compile(r"^N(\d+)([a-z]?)-.*\.md$")
 DECISION_ROW = re.compile(r"^\|\s*(\d+[a-z]?)\s*\|")
@@ -77,7 +92,12 @@ def duplicate_decisions_all(root: Path, index_text: str) -> dict[str, list[str]]
 def _git_lines(root: Path, *args: str) -> set[str] | None:
     try:
         done = subprocess.run(
-            ["git", "-C", str(root), *args], capture_output=True, text=True, check=True, timeout=60
+            ["git", "-C", str(root), *args],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
+            **_spawn_flags().with_no_window(),
         )
     except (OSError, subprocess.SubprocessError):
         return None

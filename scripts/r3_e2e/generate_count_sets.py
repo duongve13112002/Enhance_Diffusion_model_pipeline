@@ -862,6 +862,9 @@ def nvidia_temperature(gpu_index: int) -> Callable[[], int]:
                 text=True,
                 timeout=30,
                 check=True,
+                creationflags=getattr(
+                    subprocess, "CREATE_NO_WINDOW", 0
+                ),  # decision 756; 0 off Windows
             )
             return int(done.stdout.strip().splitlines()[0])
         except (OSError, subprocess.SubprocessError, ValueError, IndexError) as error:
@@ -1030,7 +1033,10 @@ class ManagedListener:
         self._handles = [path.open("wb") for path in self._logs]
         options: dict[str, Any] = {}
         if sys.platform == "win32":
-            options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            # decision 756: OR into the existing flag, the listener gets no console window
+            options["creationflags"] = (
+                subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+            )
         else:
             options["start_new_session"] = True
         # The child runs this process's source tree and refuses another one (process_origin).
@@ -1075,6 +1081,7 @@ class ManagedListener:
                             capture_output=True,
                             timeout=self._stop_timeout,
                             check=False,
+                            creationflags=subprocess.CREATE_NO_WINDOW,  # decision 756 (Windows)
                         )
                     except subprocess.TimeoutExpired:
                         process.kill()

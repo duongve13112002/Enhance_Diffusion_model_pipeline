@@ -6,6 +6,25 @@ from typing import Any
 
 from image_correction.config import RuntimeSettings, runtime_settings_identity_payload
 
+# Required profile keys added after the historical digest pins were taken (identity-payload paths).
+# Every historical restore drops exactly these; a new required key goes here once, never into a
+# single test, and a pin is never re-recorded for it.
+POST_PIN_ADDED_KEY_PATHS: tuple[tuple[str, ...], ...] = (
+    ("requirement_planner", "max_stated_items"),
+    ("correction", "service", "max_prompt_characters"),
+)
+
+
+def drop_post_pin_keys(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove the keys of ``POST_PIN_ADDED_KEY_PATHS`` that a historical dump never carried."""
+    for path in POST_PIN_ADDED_KEY_PATHS:
+        node: Any = payload
+        for part in path[:-1]:
+            node = node.get(part) if isinstance(node, dict) else None
+        if isinstance(node, dict):
+            node.pop(path[-1], None)
+    return payload
+
 
 def restore_pre_672_candidate_check(
     payload: dict[str, Any], *, previous_claude_cap: int | None = None
@@ -19,6 +38,7 @@ def restore_pre_672_candidate_check(
     ):
         # C4a made the former implicit null explicit; historical dumps omitted it.
         qualification.pop("report_path", None)
+    drop_post_pin_keys(payload)
     merged = payload["merged_vlm"]
     assert merged["candidate_check"] == "structured_then_vlm"
     merged["candidate_check"] = "structured_only"
@@ -110,6 +130,16 @@ def pre_735_base_profile_bytes(data: bytes) -> bytes:
     The line must occur exactly once, so any other byte change still moves the pin.
     """
     return _replace_overlay_bytes(data, b"  max_stated_items: 64\n", b"")
+
+
+def pre_731_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse decision 731's one added line: ``correction.service.max_prompt_characters``."""
+    return _replace_overlay_bytes(data, b"    max_prompt_characters: 65536\n", b"")
+
+
+def pre_744_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse decision 744's one added line: the explicit null ``report_path`` (C4a)."""
+    return _replace_overlay_bytes(data, b"    report_path: null\n", b"")
 
 
 PRIMARY_REWRITE_ROLE_INFERENCE_LINE = (

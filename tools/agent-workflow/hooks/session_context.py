@@ -184,6 +184,10 @@ def run_git(args: list[str], deadline: float) -> tuple[str | None, str]:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return None, "timed out"
+    spawn_flags = sys.modules.get("spawn_flags") or load_module(
+        TOOLS / "spawn_flags.py", "spawn_flags"
+    )
+    sys.modules["spawn_flags"] = spawn_flags  # decision 756: no console window for the git child
     try:
         done = subprocess.run(
             ["git", "-C", str(ROOT), *args],
@@ -195,6 +199,7 @@ def run_git(args: list[str], deadline: float) -> tuple[str | None, str]:
             check=False,
             stdin=subprocess.DEVNULL,
             env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"},
+            **spawn_flags.with_no_window(),
         )
     except subprocess.TimeoutExpired:
         return None, "timed out"

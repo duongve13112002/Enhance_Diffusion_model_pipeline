@@ -36,6 +36,7 @@ def resolved(w, mutate):
         ("venv_dir", "environments/worker"),
         ("env_allow", ["PROFILE_FLAG"]),
         ("extra_deny_paths", ["private-canary"]),
+        ("read_only_paths", ["private-readonly"]),
         ("shared_write_paths", [".tmp/alternate-slots"]),
         ("external_deny_paths", ["external-canary"]),
     ],
@@ -68,6 +69,14 @@ def test_runtime_path_and_environment_overrides_have_effect(agy_world, field, va
     elif field == "extra_deny_paths":
         with pytest.raises(ValueError, match="denies"):
             guard.path_target(str(w.cwd / "private-canary/x"), ax, False)
+    elif field == "read_only_paths":
+        target = w.cwd / "private-readonly/x"
+        assert guard.path_target(str(target), ax, False) == target.resolve()
+        with pytest.raises(ValueError, match="read-only"):
+            guard.path_target(str(target), ax, True)
+        deny = agy.module("agy_hooks").settings(ax)["permissions"]["deny"]
+        assert f"write_file({(w.cwd / value[0]).as_posix()})" in deny
+        assert f"read_file({(w.cwd / value[0]).as_posix()})" not in deny
     elif field == "shared_write_paths":
         assert guard.path_target(str(w.root / ".tmp/alternate-slots/x"), ax, True)
         with pytest.raises(ValueError):
@@ -75,6 +84,61 @@ def test_runtime_path_and_environment_overrides_have_effect(agy_world, field, va
     else:
         settings = agy.module("agy_hooks").settings(ax)
         assert f"read_file({Path(actual[-1]).as_posix()})" in settings["permissions"]["deny"]
+
+
+@pytest.mark.parametrize(
+    "value", ["missing", None, ".tmp/x", [".."], ["a/../b"], ["C:/outside"], ["a\\b"], [7], [""]]
+)
+def test_read_only_paths_missing_or_invalid_is_refused_at_load(agy_world, value):
+    w = agy_world
+    cfg = copy.deepcopy(w.cfg)
+    if value == "missing":
+        del cfg["runtime"]["read_only_paths"]
+    else:
+        cfg["runtime"]["read_only_paths"] = value
+    w.config.write_text(json.dumps(cfg), encoding="utf8")
+    with pytest.raises(ValueError):
+        agy.load_config(w.config, root=w.root)
+
+
+@pytest.mark.parametrize(
+    "read_only,match",
+    [
+        ([".tmp/x/max", ".tmp/x/max"], "duplicate"),
+        ([".tmp/x/max", ".TMP/x/MAX"], "duplicate"),
+        ([".tmp/pm-state/test-slots"], "shared_write_paths"),  # equal to the grant
+        ([".tmp/pm-state"], "shared_write_paths"),  # above the grant
+        ([".TMP/PM-State"], "shared_write_paths"),
+    ],
+)
+def test_read_only_paths_duplicate_or_covering_a_shared_grant_is_refused(
+    agy_world, read_only, match
+):
+    w = agy_world
+    cfg = copy.deepcopy(w.cfg)
+    cfg["runtime"]["read_only_paths"] = read_only
+    cfg["runtime"]["shared_write_paths"] = [".tmp/pm-state/test-slots"]
+    w.config.write_text(json.dumps(cfg), encoding="utf8")
+    with pytest.raises(ValueError, match=match):
+        agy.load_config(w.config, root=w.root)
+
+
+def test_committed_slot_cap_is_readable_but_a_write_is_a_protected_deny(agy_world):
+    """Live A7/A8 (2026-11-28): `test_slot.py` run by agy must read the cap; no worker may write it."""
+    w = agy_world
+    rel = ".tmp/pm-state/test-slots/max"
+    rt = w.ax["config"]["runtime"]
+    assert rt["read_only_paths"] == [rel] and rel not in rt["extra_deny_paths"]
+    for base in (w.root, w.cwd):
+        limit = base / rel
+        assert guard.path_target(str(limit), w.ax, False) == limit.resolve()
+        with pytest.raises(ValueError) as caught:
+            guard.path_target(str(limit), w.ax, True)
+        assert guard.tc.classify(caught.value) == ("protected", "profile_read_only")
+    deny = agy.module("agy_hooks").settings(w.ax)["permissions"]["deny"]
+    for base in (w.root, w.cwd):
+        assert f"write_file({(base / rel).as_posix()})" in deny
+        assert f"read_file({(base / rel).as_posix()})" not in deny
 
 
 def test_check_deadline_override_and_build_gate_reach_preflight(agy_world, monkeypatch):
@@ -272,12 +336,22 @@ def test_nested_required_fields_are_never_defaulted(agy_world, section):
             agy.validate_runtime(rt)
 
 
+def test_a_missing_owned_exit_settle_is_refused(agy_world):
+    rt = copy.deepcopy(agy_world.cfg["runtime"])
+    del rt["owned_exit_settle_milliseconds"]
+    with pytest.raises(ValueError):
+        agy.validate_runtime(rt)
+
+
 @pytest.mark.parametrize(
     "field,value",
     [
         ("env_allow", ["ANTHROPIC_BASE_URL"]),
         ("max_output_bytes", True),
         ("check_timeout_seconds", 0),
+        ("owned_exit_settle_milliseconds", 0),
+        ("owned_exit_settle_milliseconds", True),
+        ("owned_exit_settle_milliseconds", "1000"),
         ("external_deny_paths", []),
         ("scratch_dir", "src/temp"),
         ("venv_dir", "../env"),

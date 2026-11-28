@@ -179,9 +179,25 @@ class RunState(_Strict):
     services: list[StateEntry]
 
 
+def _resolve_in_project(paths: ProjectPaths, candidate: str | Path, **options: Any) -> Path:
+    """``ProjectPaths.resolve`` where a ``~`` that cannot expand is a refusal, not a crash.
+
+    ``Path.expanduser`` raises ``RuntimeError`` when no home directory is known (a service
+    account or CI job without HOME); every launcher path that comes from a profile, an argument
+    or a command token goes through here so it fails with the project-path error instead.
+    """
+
+    try:
+        return paths.resolve(candidate, **options)
+    except RuntimeError as error:
+        raise ProjectPathError("A home-relative path cannot be resolved here.") from error
+
+
 def load_settings(paths: ProjectPaths, config: Path) -> LaunchSettings:
     try:
-        resolved = paths.resolve(config, approved_directories={"configs"}, require_exists=True)
+        resolved = _resolve_in_project(
+            paths, config, approved_directories={"configs"}, require_exists=True
+        )
         raw = yaml.safe_load(resolved.read_text(encoding="utf-8"))
         return LaunchSettings.model_validate(raw)
     except (ProjectPathError, OSError, yaml.YAMLError, ValidationError, ValueError):
@@ -196,8 +212,11 @@ def resolve_command(paths: ProjectPaths, service: ServiceSpec) -> list[str]:
         if token.startswith(PATH_PREFIX):
             try:
                 # Containment only (configs and scripts are outside the artifact directories).
-                target = paths.resolve(
-                    token[len(PATH_PREFIX) :], approved_directories=None, require_exists=True
+                target = _resolve_in_project(
+                    paths,
+                    token[len(PATH_PREFIX) :],
+                    approved_directories=None,
+                    require_exists=True,
                 )
                 relative = target.relative_to(paths.root)
             except (ProjectPathError, ValueError):
@@ -331,6 +350,7 @@ class RealOps:
             capture_output=True,
             check=False,
             timeout=command_timeout_seconds,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # decision 756; 0 off Windows
         )
         # The exit code alone is not trusted: the stop counts when the process is gone.
         deadline = self.now() + command_timeout_seconds
@@ -383,7 +403,14 @@ class RealOps:
     def gpu_used_mib(self, command: Sequence[str], timeout_seconds: float) -> int | None:
         try:
             done = subprocess.run(
-                list(command), capture_output=True, text=True, timeout=timeout_seconds, check=False
+                list(command),
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                check=False,
+                creationflags=getattr(
+                    subprocess, "CREATE_NO_WINDOW", 0
+                ),  # decision 756; 0 off Windows
             )
         except (OSError, subprocess.SubprocessError):
             return None
@@ -518,7 +545,7 @@ class Launcher:
 
     def _log_root(self) -> Path:
         try:
-            return self._paths.resolve(self._settings.log_root)
+            return _resolve_in_project(self._paths, self._settings.log_root)
         except ProjectPathError:
             raise LaunchError("log_root_refused") from None
 

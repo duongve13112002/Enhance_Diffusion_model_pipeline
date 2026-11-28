@@ -124,6 +124,9 @@ def main() -> int:
                 capture_output=True,
                 timeout=120,
                 check=False,
+                creationflags=getattr(
+                    subprocess, "CREATE_NO_WINDOW", 0
+                ),  # decision 756; 0 off Windows
             )
             output = completed.stdout.decode("utf-8", errors="replace")
             killed = (

@@ -88,6 +88,7 @@ QUALIFICATION = {
     "min_cases": 60,
     "max_false_attestations": 1,
     "confidence": 0.95,
+    "report_path": None,
 }
 ENFORCEMENT = {"generation": "qualified_route", "editor_placed_add": "qualified_route"}
 SAM = {"max_count": SAM_COUNT_MAX, "timeout_seconds": 300.0, "verbatim_languages": ["en"]}

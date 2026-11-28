@@ -2,6 +2,8 @@
 
 Decision 722: the parsed shell-command check is gone from this path. The sandbox is the command boundary and the host
 tree diff (agy_turn_check.py) is the detector; this hook decides file-tool targets, value rules and the closed key set.
+One command rule remains (R-226, live R2): a run_command that starts or names a profile-listed agent CLI
+(`runtime.nested_agent_programs`) is a protected deny, read through the shared shell parser (`shell_targets.walk`).
 Every refusal is a typed `Denial`: the code goes into the receipt and (only the code) back to the model.
 """
 
@@ -19,6 +21,7 @@ HOST = Path(__file__).resolve().parents[1]
 # Imports resolve only against the host-owned tools directory, never cwd/stdin.
 sys.path.insert(0, str(HOST))
 sys.path.insert(0, str(HOST / "hooks"))
+import shell_targets as st  # noqa: E402 - the hardened shared shell parser (guard_digest pins it)
 from guard_config import is_unc  # noqa: E402 - explicit host-only bootstrap
 
 import agy_backend as backend  # noqa: E402 - host-only import path established above
@@ -36,6 +39,82 @@ TOOL_CLASS = {
 }
 # safety-bound: whitespace a multi-line command may keep; every other control or format character is refused.
 COMMAND_WHITESPACE = "\t\n\r"
+# protocol-bound: agy runs CommandLine in PowerShell (measured, A67-MEAS H2; agy_probe_run.a1_env_command). Nested
+# `bash -c`, `cmd /c` and `pwsh -c` texts are read in their own shell by the walker.
+COMMAND_SHELL = "PowerShell"
+# safety-bound: the parser's cost grows quadratically with pipe segments (review F1: 5000 segments took 125 s against
+# a 20 s hook timeout), so size is refused BEFORE `walk` runs. 8191 is the Windows command-line limit
+# (agy_probe_run.COMMAND_LINE_LIMIT); at 8191 characters and 256 operators the measured worst shape took 0.162 s.
+MAX_COMMAND_CHARS = 8191
+MAX_COMMAND_OPERATORS = 256
+COMMAND_OPERATORS = re.compile(r"[|;&\n(){}`]")
+# protocol-bound: PowerShell's program lookups that take a name pattern (`& (gcm cla*)`).
+LOOKUP_HEADS = frozenset(("get-command", "gcm"))
+
+
+def pattern_regex(text: str) -> re.Pattern[str] | None:
+    """A shell name pattern (`?`, `*`, `[...]`, `{a,b}`) as a regex over comparison-form names, or None for a plain
+    word. An unbalanced class or brace reads literally; it can only make the pattern narrower than the shell's."""
+    out, depth, k = [], 0, 0
+    while k < len(text):
+        c = text[k]
+        end = text.find("]", k + 2) if c == "[" else -1
+        if c == "*":
+            out.append(".*")
+        elif c == "?":
+            out.append(".")
+        elif end > 0:
+            body = text[k + 1 : end]
+            negate = body[:1] in ("!", "^")
+            out.append("[" + ("^" if negate else "") + re.escape(body[negate:]) + "]")
+            k = end
+        elif c == "{" and "}" in text[k:]:
+            depth += 1
+            out.append("(?:")
+        elif c == "," and depth:
+            out.append("|")
+        elif c == "}" and depth:
+            depth -= 1
+            out.append(")")
+        else:
+            out.append(re.escape(c))
+        k += 1
+    if out == [re.escape(c) for c in text] or depth:
+        return None
+    return re.compile("".join(out))
+
+
+def pattern_hit(word: str, names: set[str]) -> bool:
+    """A command head (or a `Get-Command` argument) whose wildcard or brace pattern matches a listed name."""
+    last = re.split(r"[\\/]", backend.normal_part(word))[-1]
+    regex = pattern_regex(backend.PROGRAM_SUFFIX.sub("", last))
+    return regex is not None and any(regex.fullmatch(n) for n in names)
+
+
+def nested_agent_check(command: str, names: set[str]) -> None:
+    """Fail-closed invariant: a command passes only if it is within the size bound, nests no deeper than the parser
+    reads, no token of any text the shared parser reads (the command, every nested `-Command`/`-c`/`/c`/encoded/`iex`/
+    substitution text) or of any word of any command it finds (heads after wrappers, launchers, `Start-Process`
+    rebuilds, assignments, arguments) is a listed agent CLI name in `backend.program_names` form, and no command head
+    or `Get-Command` argument is a wildcard or brace pattern matching a listed name."""
+    if (
+        len(command) > MAX_COMMAND_CHARS
+        or len(COMMAND_OPERATORS.findall(command)) > MAX_COMMAND_OPERATORS
+    ):
+        raise Denial("command_too_large", "command is larger than the guard reads")
+    walked = st.walk(command, COMMAND_SHELL, [])
+    if walked.too_deep:
+        raise Denial("command_too_deep", "command nesting is deeper than the parser reads")
+    texts = [raw for raw, _masked, _kind in walked.texts]
+    words = [str(w) for cmd in walked.cmds for w in (*cmd.words, *cmd.extra_writes)]
+    if any(backend.program_names(t) & names for t in (*texts, *words)):
+        raise Denial("nested_agent", "command starts or names an agent CLI")
+    for cmd in walked.cmds:
+        if cmd.head is None:
+            continue
+        looked_up = [str(a) for a in cmd.args] if cmd.name in LOOKUP_HEADS else []
+        if any(pattern_hit(w, names) for w in (str(cmd.words[cmd.head]), *looked_up)):
+            raise Denial("nested_agent", "command head pattern matches an agent CLI")
 
 
 def spoofed(text: str, allowed: str = "") -> bool:
@@ -169,6 +248,13 @@ def path_target(
     for denied in ax["config"]["runtime"]["extra_deny_paths"]:
         if any(target.is_relative_to(base / denied) for base in (root, cwd)):
             raise Denial("profile_deny", "profile denies target")
+    # A read-only path is read like any other target; a write is a protected deny (not an ordinary slip).
+    if write and any(
+        target.is_relative_to(base / kept)
+        for kept in ax["config"]["runtime"]["read_only_paths"]
+        for base in (root, cwd)
+    ):
+        raise Denial("profile_read_only", "profile denies writes to a read-only target")
     if not write:
         if not (target.is_relative_to(root) or target.is_relative_to(cwd)):
             raise Denial("read_outside", "read outside project")
@@ -252,6 +338,7 @@ def decide(payload: object, ax: dict[str, Any]) -> dict[str, str]:
             raise Denial("malformed_call", "command must be nonempty text")
         if spoofed(command, COMMAND_WHITESPACE):
             raise Denial("text_spoof", "command carries control or format characters")
+        nested_agent_check(command, set(ax["config"]["runtime"]["nested_agent_programs"]))
     else:
         path_target(
             args[schema["path_key"]],

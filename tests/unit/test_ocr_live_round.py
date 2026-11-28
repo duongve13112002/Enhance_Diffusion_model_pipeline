@@ -7,6 +7,7 @@ replaced by labelled recorders and the gate's refusals are asserted before they 
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import importlib.util
 import json
@@ -555,6 +556,63 @@ def test_stop_process_ends_a_child_it_started_and_reports_the_return_code(
             done.kill()
             done.wait(timeout=10)
     assert tool.stop_process(done, 1.0)["graceful"] is True
+
+
+def test_the_front_launch_keeps_the_console_ctrl_break_needs(
+    tool: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """stop_process sends CTRL_BREAK_EVENT: the front keeps its own process group but shares the
+    caller's console, so the no-window flag (a console of its own, decision 756) must be absent."""
+    seen: dict[str, Any] = {}
+
+    def fake_popen(*args: Any, **kwargs: Any) -> object:
+        seen.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(tool.subprocess, "Popen", fake_popen)
+    plan = SimpleNamespace(root=tmp_path, config_rel="c.json", scratch=tmp_path)
+    monkeypatch.setattr(tool.sys, "platform", "win32")
+    monkeypatch.setattr(tool.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
+    monkeypatch.setattr(tool.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    tool.start_front(plan, None, {})
+    assert seen["creationflags"] == 0x200
+    assert not seen["creationflags"] & 0x08000000
+    monkeypatch.setattr(tool.sys, "platform", "linux")
+    tool.start_front(plan, None, {})
+    assert seen["creationflags"] == 0
+
+
+def test_every_child_that_stop_process_signals_is_launched_with_the_ctrl_break_flags(
+    tool: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The front and the reader probe are both stopped by `stop_process` (CTRL_BREAK_EVENT): every
+    `subprocess.Popen` in the script must take its flags from `ctrl_break_flags()` (own process
+    group, shared console, no no-window bit); a new Popen with other flags fails here."""
+    monkeypatch.setattr(tool.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
+    monkeypatch.setattr(tool.sys, "platform", "win32")
+    assert tool.ctrl_break_flags() == 0x200
+    monkeypatch.setattr(tool.sys, "platform", "linux")
+    assert tool.ctrl_break_flags() == 0
+    tree = ast.parse((SCRIPTS / "ocr_live_round.py").read_text(encoding="utf-8"))
+    popens = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "Popen"
+        and isinstance(node.func.value, ast.Name)
+        and node.func.value.id == "subprocess"
+    ]
+    assert len(popens) == 2
+    for call in popens:
+        flags = [k.value for k in call.keywords if k.arg == "creationflags"]
+        assert len(flags) == 1
+        value = flags[0]
+        assert (
+            isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Name)
+            and value.func.id == "ctrl_break_flags"
+        ), ast.unparse(call)
 
 
 def test_the_front_environment_stays_in_the_project(tool: ModuleType) -> None:

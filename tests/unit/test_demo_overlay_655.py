@@ -29,7 +29,9 @@ from tests.support.generation_polarity import (
 from tests.support.profile_identity_history import (
     pre_672_base_profile_bytes,
     pre_683_base_profile_bytes,
+    pre_731_base_profile_bytes,
     pre_735_base_profile_bytes,
+    pre_744_base_profile_bytes,
     pre_755_base_profile_bytes,
     pre_760_base_profile_bytes,
 )
@@ -89,12 +91,16 @@ def _with_auto_references(settings: RuntimeSettings) -> RuntimeSettings:
 def test_the_committed_8gb_profile_bytes_are_unchanged(name: str) -> None:
     path = ROOT / f"configs/evaluation/{name}.example.yaml"
 
-    # Decision 683 (fa868a3e) added two lines to each profile after this pin; the inverse witness
-    # reproduces the old digest, so the pinned identity is unchanged.
+    # Decisions 683 (fa868a3e), 731, 735 and 744 added lines to each profile after this pin; the
+    # inverse witnesses reproduce the old digest, so the pinned identity is unchanged.
     historical = pre_672_base_profile_bytes(
         pre_683_base_profile_bytes(
             pre_735_base_profile_bytes(
-                pre_755_base_profile_bytes(pre_760_base_profile_bytes(path.read_bytes()))
+                pre_731_base_profile_bytes(
+                    pre_744_base_profile_bytes(
+                        pre_755_base_profile_bytes(pre_760_base_profile_bytes(path.read_bytes()))
+                    )
+                )
             )
         )
     )

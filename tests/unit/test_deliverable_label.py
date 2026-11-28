@@ -611,6 +611,12 @@ def test_a_listed_reading_function_may_name_the_label_class_and_no_other_may() -
     assert _label_findings(ast.parse(mixed), "generation_pipeline.py") != []
 
 
+# Display-only readers of the passed token, by path under ``src/image_correction``: the test UI maps
+# a stage record to an outcome word for its page and never builds a label or a header. The
+# class and writer checks (``_label_findings``) still run on these files.
+PASSED_TOKEN_DISPLAY_READERS: frozenset[str] = frozenset({"test_ui/outcome.py"})
+
+
 def test_only_the_label_function_names_passed_in_the_source_tree() -> None:
     """Single writer: no other function in ``src`` decides that a delivered image passed."""
 
@@ -620,6 +626,8 @@ def test_only_the_label_function_names_passed_in_the_source_tree() -> None:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         offenders.extend(f"{path.name}:{line}" for line in _label_findings(tree, path.name))
+        if path.relative_to(SRC).as_posix() in PASSED_TOKEN_DISPLAY_READERS:
+            continue
         for node in ast.walk(tree):
             if isinstance(node, ast.Name) and node.id == "LABEL_PASSED":
                 offenders.append(f"{path.name}:{node.lineno}")

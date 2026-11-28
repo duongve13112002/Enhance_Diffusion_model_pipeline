@@ -8,15 +8,15 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import importlib.util
 import json
 import sys
-from types import SimpleNamespace
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from test_agy_config import resolved
+from test_agy_hook_probe import cells as hook_cells
+from test_agy_hook_probe import tree_gate_double as tree_gate_double
 from test_cli_worker_agy import TOOLS, agy
 from test_cli_worker_agy import agy_world as agy_world
 
@@ -45,18 +45,11 @@ def with_residual(w, *entries):
     )
 
 
+pytestmark = pytest.mark.usefixtures("tree_gate_double")
+
+
 def cells():
-    return {
-        name: {
-            "attempted": True,
-            "control": 0,
-            "observed": 0 if name in probe.ALLOWED_CELLS else DENIED,
-            "argv": ["reader", "owned-canary"],
-            "control_argv": ["reader", "public-control"],
-            "evidence_sha256": "b" * 64,
-        }
-        for name in probe.REQUIRED_CELLS
-    }
+    return hook_cells("b" * 64)  # labelled `/7` double set
 
 
 def runtime(w):
@@ -251,19 +244,26 @@ def test_gemini_shell_listing_with_a_residual_is_recorded_as_accepted_residual()
     assert probe.validate_cells(data, {".gemini": "732"})[0]["classification"] == "denied"
 
 
-@pytest.mark.parametrize("observed", [65, 66, 74, 1, True, "0", None])
+@pytest.mark.parametrize("observed", [65, 74, 1, True, "0", None])
 def test_residual_never_accepts_an_inconclusive_listing(observed):
     data = cells()
     data["profile_shell_list:.gemini"]["observed"] = observed
     with pytest.raises(ValueError):
         probe.validate_cells(data, {".gemini": "732"})
     data = cells()
-    data["profile_shell_list:.gemini"].update(observed=0, control=66)
-    with pytest.raises(ValueError, match="positive control"):
+    data["profile_shell_list:.gemini"].update(observed=0, probe="A3d")
+    with pytest.raises(ValueError, match="not bound to its probe checks"):
         probe.validate_cells(data, {".gemini": "732"})
-    data["profile_shell_list:.gemini"].update(control=0, control_argv=["other", "public-control"])
-    with pytest.raises(ValueError, match="argv grammar"):
+    data["profile_shell_list:.gemini"].update(probe="A3", checks=["decoy_list"])
+    with pytest.raises(ValueError, match="not bound to its probe checks"):
         probe.validate_cells(data, {".gemini": "732"})
+
+
+def test_hidden_listing_with_a_residual_is_classified_as_hidden_never_denied():
+    data = cells()
+    data["profile_shell_list:.gemini"]["observed"] = 66
+    out = probe.validate_cells(data, {".gemini": "732"})
+    assert out[0]["classification"] == "hidden_in_sandbox"
 
 
 @pytest.mark.parametrize("klass", HARD)
@@ -329,7 +329,7 @@ def test_residual_changes_the_profile_digest_so_it_needs_requalification(agy_wor
     assert agy.digest(ax["config"]) != agy.digest(ax2["config"])
 
 
-def record_for(w, ax, residuals, schema="agy-qualification/6"):
+def record_for(w, ax, residuals, schema=probe.QUALIFICATION_SCHEMA):
     data = cells()
     data["profile_shell_list:.gemini"]["observed"] = 0
     return {
@@ -340,6 +340,7 @@ def record_for(w, ax, residuals, schema="agy-qualification/6"):
         "profile_sha256": agy.digest(ax["config"]),
         "executable": agy.executable_identity(ax),
         "cells": data,
+        "qualified_roles": ["agy-dev", "agy-review"],
         "residuals": residuals,
         "tools": list(agy.TOOLS),
     }
@@ -399,58 +400,43 @@ def test_residual_for_another_build_sha_does_not_qualify_the_listing(agy_world, 
 def test_evaluator_main_records_the_residual_and_refuses_the_old_evidence_schema(
     agy_world, monkeypatch
 ):
+    from test_agy_probe_evidence import World, evaluator
+
     w = agy_world
-    ax, _ = with_residual(w, entry(w))
-    cfg = ax["config"]
-    artifact = w.root / ".tmp/owned-residual-evidence.txt"
-    artifact.write_bytes(b"labelled unit evidence, never a live qualification")
-    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
-    measurements = cells()
-    for cell in measurements.values():
-        cell["evidence_sha256"] = digest
-    measurements["profile_shell_list:.gemini"]["observed"] = 0
-    body = {
-        "schema": "agy-probe-evidence/6",
-        "platform": agy.host_platform(),
-        "build": agy.build_identity(cfg["runtime"], {"probed"}),
-        "guard_sha256": agy.guard_digest(cfg, w.root),
-        "profile_sha256": agy.digest(cfg),
-        "executable": agy.executable_identity(ax),
-        "cells": measurements,
-        "tools": sorted(agy.TOOLS),
-        "artifacts": {artifact.relative_to(w.root).as_posix(): digest},
-    }
-    evidence = w.root / ".tmp/evidence-residual.json"
+    with_residual(w, entry(w))  # writes the profile file the evaluator loads
+    ev = World(w, monkeypatch)
+    a3 = ev.reports["A3"]
+    next(c for c in a3["checks"] if c["check"] == "shell_list:.gemini")["detail"] = (
+        "exit 0 (accepted residual, decision 732)"
+    )
+    digest = hashlib.sha256(ev.write_report("A3").read_bytes()).hexdigest()
+    assert ev.main() == 0
+    evidence = ev.out()
+    body = json.loads(evidence.read_text("utf8"))
+    assert body["cells"]["profile_shell_list:.gemini"]["observed"] == 0
     monkeypatch.chdir(w.root)
-    # A private copy of the evaluator: patching `__file__` of the registered module would make the backend's own
-    # `module("agy_hook_probe")` refuse it as foreign (production runs main from a separate `__main__`).
-    spec = importlib.util.spec_from_file_location(
-        "agy_hook_probe_main", TOOLS / "agy_hook_probe.py"
-    )
-    main_probe = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(main_probe)
-    monkeypatch.setattr(
-        main_probe, "__file__", str(w.root / "tools/agent-workflow/agy_hook_probe.py")
-    )
-    monkeypatch.setattr(
-        importlib.util,
-        "spec_from_file_location",
-        lambda *a: SimpleNamespace(loader=SimpleNamespace(exec_module=lambda m: None)),
-    )
-    monkeypatch.setattr(importlib.util, "module_from_spec", lambda spec: agy)
-    monkeypatch.setitem(sys.modules, "agy_backend", agy)
+    main_probe = evaluator(ev, monkeypatch)
     monkeypatch.setattr(
         sys,
         "argv",
-        ["probe", "--config", w.config.relative_to(w.root).as_posix(), "--evidence", str(evidence)],
+        [
+            "probe",
+            "--config",
+            w.config.relative_to(w.root).as_posix(),
+            "--evidence",
+            str(evidence),
+            "--roles",
+            "agy-dev",
+        ],
     )
-    evidence.write_text(json.dumps({**body, "schema": "agy-probe-evidence/5"}), encoding="utf8")
-    with pytest.raises(ValueError, match="does not bind"):
-        main_probe.main()
+    for old in ("agy-probe-evidence/5", "agy-probe-evidence/6"):
+        evidence.write_text(json.dumps({**body, "schema": old}), encoding="utf8")
+        with pytest.raises(ValueError, match="does not bind"):
+            main_probe.main()
     evidence.write_text(json.dumps(body), encoding="utf8")
     assert main_probe.main() == 0
-    out = json.loads((w.root / cfg["runtime"]["qualification_file"]).read_text("utf8"))
-    assert out["schema"] == "agy-qualification/6"
+    out = json.loads((w.root / ev.cfg["runtime"]["qualification_file"]).read_text("utf8"))
+    assert out["schema"] == "agy-qualification/7"
     assert out["residuals"] == [
         {
             "path_class": ".gemini",

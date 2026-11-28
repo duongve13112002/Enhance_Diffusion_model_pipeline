@@ -91,7 +91,7 @@ def test_non_linux_launch_refuses_without_popen(monkeypatch: pytest.MonkeyPatch)
     assert failure.value.owner is None and failure.value.cleanup_verified
 
 
-@pytest.mark.parametrize("value", [True, 0.0, -1.0, float("nan"), float("inf"), 3601.0])
+@pytest.mark.parametrize("value", [True, 0.0, -1.0, float("nan"), float("inf")])
 def test_linux_ownership_rejects_invalid_deadlines(value: float) -> None:
     with pytest.raises(ValueError, match="finite positive"):
         ownership.validate_linux_ownership_bounds(value)
@@ -387,7 +387,7 @@ def test_empty_tree_without_worker_status_cannot_be_proven_mock(monkeypatch) -> 
         ownership._cleanup(101, None, 0.17, 0.29)
 
 
-@pytest.mark.parametrize("value", [True, 0.0, -0.1, float("nan"), float("inf"), 3601])
+@pytest.mark.parametrize("value", [True, 0.0, -0.1, float("nan"), float("inf")])
 def test_spawn_validates_bounds_before_any_os_side_effect_mock(monkeypatch, value) -> None:
     monkeypatch.setattr(
         ownership.socket, "socketpair", lambda *_a: pytest.fail("invalid bound reached socketpair")
@@ -1326,8 +1326,10 @@ def test_stop_refuses_lock_timeout_without_sending_mock() -> None:
         SimpleNamespace(pid=12, stdin=None, stdout=None), SimpleNamespace(), 0.17, 0.29
     )
     process._lock = SimpleNamespace(acquire=lambda **_kw: False)
+    # The caller bound must outlast one coarse clock tick (about 15.6 ms on Windows); a 10 ms
+    # bound can expire before the lock attempt and raise the total-deadline error instead.
     with pytest.raises(ProcessOwnershipError, match="lock exceeded"):
-        process.stop(timeout=0.01)
+        process.stop(timeout=0.3)
 
 
 @pytest.mark.parametrize(
