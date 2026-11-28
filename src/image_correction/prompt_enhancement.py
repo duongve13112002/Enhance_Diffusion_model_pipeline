@@ -976,7 +976,7 @@ class PromptEnhancer:
         self.settings = PromptEnhancementSettings.model_validate(settings.model_dump())
         on_gemini = self.settings.provider_id == PROVIDER_GEMINI
         on_claude = self.settings.provider_id == PROVIDER_CLAUDE
-        if (claude_primary is not None) != on_claude or (
+        if (claude_primary is not None and not on_claude) or (
             on_claude
             and (client_context is not None or gemini is not None or escalation is not None)
         ):
@@ -1032,7 +1032,11 @@ class PromptEnhancer:
 
     @property
     def can_check_with_vlm(self) -> bool:
-        """Whether a merged candidate may be checked by one VLM call (a lease and limits exist)."""
+        """Whether this enhancer can ask a VLM to extract an existing candidate's ledger.
+
+        The named Claude primary route writes the prompt and checks its structured ledger.
+        A VLM check dispatched through a merged session belongs to that session.
+        """
 
         return (self._context is not None or self._gemini is not None) and self._limits is not None
 
@@ -1527,12 +1531,13 @@ class PromptEnhancer:
             if merged:
                 # The merged call showed no reference image: the candidate is checked as text.
                 sent_references = ()
-        # A structured-only check of a merged candidate needs no lease and no model.
+        # A merged check may use its own session or just the structured ledger.
+        has_merged_check = merged and (merged_structured_only or merged_check_session is not None)
         if (
             self._context is None
             and self._gemini is None
-            and merged_check_session is None
-            and not (merged and merged_structured_only)
+            and (self._claude_primary is None or merged)
+            and not has_merged_check
         ):
             return result(self._setup_reason)
         if self._limits is None:

@@ -52,6 +52,10 @@ CPU tests with labelled doubles only (`tests/unit/test_claude_arm_*.py`; a `no_n
 
 Run `python scripts/close_claude_window.py --project-root . --config configs/evaluation/demo706-gen.local.yaml --decision 755` to preview closure of the ledger named by the rendered profile. The command accepts paths within the project root and reads the `claude.ledger` block. Relative paths use the current working directory. Add `--apply` to record the closure.
 
+## Image-aware primary rewrite (decision 755 C3)
+
+The C11 successor overlay selects Claude for generation rewrite. The generation enhancer sends the allocated references within the profile limits and charges the named window's `prompt_enhancement_primary` role. It uses the structured ledger check on the reply. Missing Claude setup reports `enhancer_claude_primary_unavailable`.
+
 ## Known limits
 
 - The arm is an exploratory sample of at most 60 jobs; its gate statuses are information, not a qualification.
