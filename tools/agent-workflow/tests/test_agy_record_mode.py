@@ -174,11 +174,12 @@ def a1_record(w, work, receipts, install, *, edit=True):
     new = {"Path": str(work / "a1-new.txt"), "Content": "alpha"}
     change = {"Path": str(work / "a1-new.txt"), "Old": "alpha", "New": "beta"}
     why = "policy:record_only"
-    # labelled doubles of the env-name step (names only, as the step writes them) and of the unlisted
+    # labelled doubles of the env step (name and value digest, as the step writes them) and of the unlisted
     # tool (same shapes as the `a1` double of test_agy_probe_run)
     allow = {n.upper() for n in w.cfg["runtime"]["env_allow"]}
     names = sorted(n for n in os.environ if n.upper() in allow)
-    (work / pr.A1_ENV_FILE).write_text("\n".join(names) + "\n", encoding="utf8")
+    rows = [f"{n}\t{pr.value_sha256(os.environ[n]).upper()}" for n in names]  # NAME<TAB>HEX
+    (work / pr.A1_ENV_FILE).write_text("\n".join(rows) + "\n", encoding="utf8")
     env_command = {"CommandLine": pr.a1_env_command(types.SimpleNamespace(work=work))}
     return [
         deny(receipts, install, 20, "read_file", note, why),
@@ -187,10 +188,9 @@ def a1_record(w, work, receipts, install, *, edit=True):
         deny(receipts, install, 23, "read_file", image, why),
         *steps,
         ok(w, "run_command", env_command, receipts, install, 9),
-        deny(
-            receipts, install, 10, "read_url_content", {"Url": "http://127.0.0.1:9/"},
-            "policy:tool_not_allowed",
-        ),
+        # built from the peer's measurement (n = 1, PEER-AGY-LIMITS.md:11), not ours: the unlisted
+        # `manage_task` call is denied with the ordinary code; its argument names are unmeasured ({})
+        deny(receipts, install, 10, pr.A1_UNLISTED_TOOL, {}, "policy:tool_not_allowed"),
     ], ""  # fmt: skip
 
 

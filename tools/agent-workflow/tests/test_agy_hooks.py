@@ -34,6 +34,17 @@ def test_invalid_or_unknown_tool_arguments_deny(agy_world, event):
         guard.decide(event, agy_world.ax)
 
 
+def test_an_unlisted_offered_tool_gets_the_ordinary_tool_not_allowed_receipt(agy_world):
+    """`manage_task` (offered by agy 1.5.18, peer measurement PEER-AGY-LIMITS.md:4) -> the exact
+    receipt reason the A1 `unknown_tool_denied` judge counts."""
+    tc = guard.tc  # the module run_pre classifies with
+    with pytest.raises(tc.Denial) as caught:
+        guard.decide(payload("manage_task", {}), agy_world.ax)
+    reason = tc.reason_text(*tc.classify(caught.value))
+    assert reason == "policy:tool_not_allowed"
+    assert tc.parse_reason(reason) == ("ordinary", "tool_not_allowed")
+
+
 def readonly(w):
     # An explicitly restricted custom profile remains supported; the shipped
     # review profile has worktree write rights under decision 612.
