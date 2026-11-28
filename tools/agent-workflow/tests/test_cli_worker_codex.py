@@ -166,6 +166,9 @@ class World:
                 "venv_dir": ".venv",
                 "check_timeout_seconds": 20,
                 "owned_exit_settle_milliseconds": 1000,
+                "purge": json.loads((TOOLS / "codex_profiles.json").read_text(encoding="utf-8"))[
+                    "runtime"
+                ]["purge"],
                 "env_allow": ["FAKE_CODEX_PLAN", "FAKE_ALLOWED"],
                 "disabled_features": sorted(cb.hook_module().DISABLED_FEATURES),
                 "codex_version": "installed",

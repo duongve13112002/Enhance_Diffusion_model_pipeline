@@ -76,6 +76,13 @@ Codex enforces a read deny with a deny ACE on the folder. A folder whose DACL la
 
 `windows.sandbox=mxc` starts on this machine (Windows build 26300), runs as the real user, runs `.venv`, commits in a scratch repository and holds the same denies (measured here). Not adopted: a loopback connect failed with the default profile, psutil saw 4 processes, and TEMP sits under `AppData\Local\Packages`. Retest after Codex updates.
 
+## Unreadable sandbox scratch and the owner purge (r3-cxpurge)
+
+- Cause (MEASURED): CPython 3.12.10 `os.mkdir(p, 0o700)` on Windows sets the protected DACL `D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)`. pytest basetemp, cache and `tempfile.mkdtemp` directories that a Codex turn creates are owned by `CodexSandboxOffline`, and the host cannot read them. `worktree_acl.registered` then refuses every later start. Analysis: `.tmp/cxscratch/TASK.md` in worktree r3-agy-apply.
+- Owner delete (MEASURED 2026-11-29): the same `codex sandbox -C <wt> <job overrides> -P <profile>` that runs `os.mkdir(p, 0o700)` plus one child can delete both, with no ACL change. The host's `os.lstat` still returns the directory's `st_ino`, so the entry identity can be bound.
+- Fix: `tools/agent-workflow/codex_purge.py` via `codex_backend.purge_unreadable`, Windows only. The host finds the top-most unreadable entries below `<cwd>/.tmp/`. The sandbox then deletes only those entries, using an inline host program (`-I -S -c`). Inventory comes first; identities are re-checked at delete time. Links, reparse points, hard links, tracked paths and launcher scratch markers are refused. The purge runs only while the lease names the expected pid. Success means the host re-scan finds nothing. Every failure becomes one `PurgeRefusedError`. Fix round 1 also checks the launcher root on resolved paths, refuses COM0/LPT0 and refuses links or hard links at the `check/` leaves. It runs before the first `acl_check` in `startup_check`, at Codex turn end (a refusal only warns), at retire and in `recover-tree --worktree-only` (with the recorded launcher pid). Agy rows never purge. Rows stored before the change skip the purge, and `acl_check` keeps refusing them. Settings: `runtime.purge` in `codex_profiles.json`.
+- Live (MEASURED 2026-11-29, r3-agy-apply): 10 entries, 8009 files and 4942 directories deleted. A whole-worktree `os.walk` then found 0 unreadable entries.
+
 ## Verification status
 
 Sandbox rows come from `codex sandbox` probes and one live `gpt-6-luna` turn on 2026-11-08. No review. The Python copy removal, feature list and hook port are in progress: see `tasks/R3_CODEX_WORKER_TASK.md`.
