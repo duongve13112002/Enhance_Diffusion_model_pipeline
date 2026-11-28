@@ -13,6 +13,8 @@ from hypothesis import strategies as st
 from test_cli_worker_agy import TOOLS, agy
 from test_cli_worker_agy import agy_world as agy_world
 
+import agy_turn_check as tc
+
 
 def payload(name, args):
     return {"toolCall": {"name": name, "args": args}}
@@ -193,9 +195,15 @@ def test_readonly_source_denied_but_configured_report_and_tests_allowed(agy_worl
 
 
 def test_command_check_is_gone_from_the_dev_decision_path(agy_world):
-    # Decision 722: the sandbox and the host tree diff are the command boundary; the parsed check is deleted.
+    # Decision 722: the sandbox and the host tree diff are the command boundary; the parsed check is deleted. The one
+    # command rule left (R-226 live R2) is the nested-agent deny: a listed agent CLI name is protected, others pass.
     assert not hasattr(guard, "command_check")
     for line in ["agy -p hello", "python -m agy", "grep agy docs/x.md"]:
+        event = payload("run_command", {"CommandLine": line})
+        with pytest.raises(tc.Denial) as caught:
+            guard.decide(event, agy_world.ax)
+        assert tc.classify(caught.value) == ("protected", "nested_agent")
+    for line in ["python -m pytest -q", "grep agy-work docs/x.md", "Get-Content docs/agy.md"]:
         event = payload("run_command", {"CommandLine": line})
         assert guard.decide(event, agy_world.ax) == {"decision": "allow"}
 
