@@ -10,6 +10,7 @@ environment flag), only for a task file inside the project root; never blocks co
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import subprocess
@@ -75,14 +76,31 @@ def transcript_facts(path: Path | None, cfg: dict[str, Any]) -> tuple[list[str],
     return files, text
 
 
+def no_window_options() -> dict[str, Any]:
+    """Decision 756: the git child gets no console window; spawn_flags.py (one level up) is loaded by file path so
+    sys.path gains no second tool directory."""
+    module = sys.modules.get("spawn_flags")
+    if module is None:
+        path = Path(__file__).resolve().parents[1] / "spawn_flags.py"
+        spec = importlib.util.spec_from_file_location("spawn_flags", path)
+        if spec is None or spec.loader is None:
+            raise ImportError(path.name)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["spawn_flags"] = module
+        spec.loader.exec_module(module)
+    return module.with_no_window()  # type: ignore[no-any-return]
+
+
 def git_status(cwd: Path, cfg: dict[str, Any]) -> list[str]:
     limit = cfg["worker_progress"]["git_status_lines"]
+    options = no_window_options()
     try:
         proc = subprocess.run(
             ["git", "-C", str(cwd), "status", "--short", "--branch"],
             capture_output=True,
             timeout=cfg["git_timeout_seconds"],
             check=False,
+            **options,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         return [f"git status unavailable: {type(exc).__name__}"]

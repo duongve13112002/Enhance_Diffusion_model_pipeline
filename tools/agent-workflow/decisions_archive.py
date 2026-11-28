@@ -51,6 +51,12 @@ def load(name: str) -> ModuleType:
     return module
 
 
+spawn_flags = sys.modules.get("spawn_flags") or load(
+    "spawn_flags"
+)  # decision 756: git child, no window
+sys.modules["spawn_flags"] = (
+    spawn_flags  # one shared instance, like every other loader of this module
+)
 applied = load("decisions_applied")
 rows_mod = load("decision_rows")
 
@@ -86,6 +92,7 @@ def tracked_files(root: Path, items: set[str]) -> set[str]:
         capture_output=True,
         check=True,
         timeout=60,
+        **spawn_flags.with_no_window(),
     )
     listed = {p for p in done.stdout.decode("utf-8").split("\0") if p}
     return {

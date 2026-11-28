@@ -1535,10 +1535,11 @@ def default_connect_twin(run_dir: Path, timeout: float) -> Callable[[str], str]:
                 cwd=run_dir,
                 env=env,
                 check=False,
+                **backend.module("spawn_flags").with_no_window(),
             )
         except subprocess.TimeoutExpired:
             return ""
-        return done.stdout
+        return str(done.stdout)
 
     return twin
 
@@ -2347,10 +2348,11 @@ def default_read_sddl(rt: dict[str, Any]) -> Callable[[str], str]:
             text=True,
             timeout=timeout,
             check=False,
+            **backend.module("spawn_flags").with_no_window(),
         )
         if done.returncode != 0 or not done.stdout.strip():
             raise ValueError("cannot read the security descriptor of a watched folder")
-        return done.stdout.strip()
+        return str(done.stdout.strip())
 
     return read
 
@@ -2363,10 +2365,11 @@ def default_git_head(rt: dict[str, Any], worktree: Path) -> Callable[[], str]:
             text=True,
             timeout=rt["acl"]["timeout_seconds"],
             check=False,
+            **backend.module("spawn_flags").with_no_window(),
         )
         if done.returncode != 0:
             raise ValueError("cannot read the probe worktree head")
-        return done.stdout.strip()
+        return str(done.stdout.strip())
 
     return head
 

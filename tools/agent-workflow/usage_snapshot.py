@@ -217,6 +217,7 @@ def antigravity_snapshot(
             timeout=timeout_seconds,
             stdin=subprocess.DEVNULL,
             check=False,
+            **sibling("spawn_flags").with_no_window(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return unknown(f"cannot run the usage command: {type(exc).__name__}")

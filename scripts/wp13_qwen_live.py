@@ -236,6 +236,7 @@ def _gpu_snapshot(timeout_seconds: float) -> dict[str, Any]:
             text=True,
             timeout=timeout_seconds,
             check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # decision 756; 0 off Windows
         )
         return {"status": "ok", "rows": result.stdout.splitlines()}
     except (OSError, subprocess.SubprocessError) as error:

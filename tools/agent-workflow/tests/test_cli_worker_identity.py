@@ -58,6 +58,7 @@ CLAUDE_ROW: dict[str, Any] = {
         "home": "default",
         "binary_change": "reverify",
         "check_timeout_seconds": 30,
+        "owned_exit_settle_milliseconds": 1000,
     },
     "binary": {
         "path": str(Path(sys.executable).resolve()),

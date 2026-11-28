@@ -86,6 +86,7 @@ def test_launcher_two_level_children_are_owned_before_first_instruction(tmp_path
         )
         assert before_resume == [[]], "native interpreter already existed before assignment"
         assert w.proc.options["creationflags"] & 4
+        assert w.proc.options["creationflags"] & 0x08000000  # decision 756: no console window
         assert w.events.index("assign") < w.events.index("resume")
         assert len(w.group.children) == 2 and all(c["owned"] for c in w.group.children)
         w.controller.finish(2, 5, False)
@@ -100,7 +101,12 @@ def test_codex_stop_never_falls_back_to_parent_when_taskkill_refuses(
 ):
     w = model(tmp_path)
     w.worker.update(
-        backend="codex", codex={"command": ["inert-worker"], "check_timeout_seconds": 17}
+        backend="codex",
+        codex={
+            "command": ["inert-worker"],
+            "check_timeout_seconds": 17,
+            "owned_exit_settle_milliseconds": 5,
+        },
     )
     calls = []
     monkeypatch.setattr(cb, "executable_identity", lambda *a: None)  # Identity-only labelled seam.
@@ -169,13 +175,46 @@ def test_windows_unowned_stop_is_an_error_without_leader_kill(monkeypatch):
 
 @given(st.integers(min_value=0, max_value=2**32 - 1))
 def test_property_suspend_preserves_flags_and_never_allows_breakaway(flags):
-    if flags & (0x01000000 | 0x00000008):
+    refused = 0x01000000 | 0x00000008 | 0x00000010  # breakaway, detach, own console (decision 756)
+    if flags & refused:
         with pytest.raises(tree.TreeError):
             tree.suspended_options({"creationflags": flags})
     else:
         result = tree.suspended_options({"creationflags": flags})
-        assert result["creationflags"] == flags | 4
+        assert result["creationflags"] == flags | 4 | 0x08000000
         assert result["start_new_session"] is False
+
+
+def test_worker_launch_options_carry_the_no_window_flag():
+    """Decision 756: the worker CLI's console window is hidden; `finish()` settles the console host's brief
+    job membership instead (settle tests in test_owned_process_tree.py). Unflagged launch options must fail here."""
+    assert tree.suspended_options({})["creationflags"] & 0x08000000
+    assert tree.suspended_options({"creationflags": 0x200})["creationflags"] == (
+        0x200 | 0x08000000 | 4
+    )
+
+
+@pytest.mark.parametrize("flag", [0x10, 0x8])
+def test_worker_launch_refuses_its_own_console_or_detach(flag):
+    with pytest.raises(tree.TreeError):
+        tree.suspended_options({"creationflags": flag})
+
+
+@given(st.integers(min_value=0, max_value=2**32 - 1))
+def test_property_windowless_options_or_the_flag_and_refuse_own_consoles(flags):
+    if flags & (0x10 | 0x8):
+        with pytest.raises(tree.TreeError):
+            tree.windowless_options({"creationflags": flags})
+    else:
+        result = tree.windowless_options({"creationflags": flags, "cwd": "x"})
+        assert result == {"creationflags": flags | 0x08000000, "cwd": "x"}
+
+
+def test_windowless_options_do_not_depend_on_the_platform_probe(monkeypatch):
+    monkeypatch.setattr(
+        tree.spawn_flags(), "NATIVE_WINDOWS", False
+    )  # run() only ever reaches this on Windows
+    assert tree.windowless_options({})["creationflags"] == 0x08000000
 
 
 class KernelFunction:
@@ -306,6 +345,9 @@ def test_native_helper_owns_before_communicate_and_keeps_failed_ownership(
 
     def popen(command, **options):
         assert options["creationflags"] & 4
+        assert (
+            options["creationflags"] & 0x08000000
+        )  # decision 756: native helper children have no window
         events.append("spawn-suspended")
         return process
 

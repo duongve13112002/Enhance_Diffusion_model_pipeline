@@ -205,6 +205,7 @@ def flux_stage(
             env={**os.environ, **child_origin_environment()},
             stdout=handle,
             stderr=subprocess.STDOUT,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # decision 756; 0 off Windows
         )
         print("flux child pid", child.pid, flush=True)
         try:

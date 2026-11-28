@@ -330,6 +330,7 @@ def claude_cli(tmp: Path, **over: Any) -> dict[str, Any]:
         "home": str(tmp / "claude-home"),
         "binary_change": "reverify",
         "check_timeout_seconds": 5,
+        "owned_exit_settle_milliseconds": 1000,
     }
     cli.update(over)
     return cli
@@ -469,6 +470,8 @@ def test_a_current_claude_row_has_no_problem(tmp_path: Path) -> None:
         lambda r: r["cli"].update(home=""),
         lambda r: r["cli"].update(check_timeout_seconds=0),
         lambda r: r["cli"].update(check_timeout_seconds=True),
+        lambda r: r["cli"].pop("owned_exit_settle_milliseconds"),
+        lambda r: r["cli"].update(owned_exit_settle_milliseconds=0),
         lambda r: r["cli"].update(command=["claude"]),
         lambda r: r["binary"].pop("sha256"),
         lambda r: r["binary"].update(sha256="ABC"),
@@ -739,7 +742,7 @@ def runtime_doc(
     return {
         "claude": {
             "command": "claude", "install_dirs": [str(tmp / "installed")], "version": "installed",
-            "home": "default", "binary_change": "reverify", "check_timeout_seconds": 7, **(claude or {}),
+            "home": "default", "binary_change": "reverify", "check_timeout_seconds": 7, "owned_exit_settle_milliseconds": 1000, **(claude or {}),
         },
         "antigravity": {
             "command": "agy", "install_dirs": [str(tmp / "agy")], "account": "agy-runner",
@@ -775,7 +778,7 @@ def test_the_committed_cli_runtime_loads_both_blocks_with_todays_values() -> Non
 def test_claude_block_override_values_are_accepted_and_returned(tmp_path: Path) -> None:
     over = {
         "command": str(tmp_path / "bin" / "claude"), "install_dirs": [str(tmp_path / "bin"), "~/x"],
-        "version": "2.1.296", "home": "~/custom-claude", "binary_change": "refuse", "check_timeout_seconds": 3,
+        "version": "2.1.296", "home": "~/custom-claude", "binary_change": "refuse", "check_timeout_seconds": 3, "owned_exit_settle_milliseconds": 250,
     }  # fmt: skip
     got = load_block(tmp_path, "claude", runtime_doc(tmp_path, claude=over))
     assert got == over
@@ -806,10 +809,18 @@ COMMON_BAD = [
 
 @pytest.mark.parametrize(("key", "bad"), [*COMMON_BAD, ("home", None), ("home", ""), ("home", "<home>"),
     ("check_timeout_seconds", None), ("check_timeout_seconds", 0), ("check_timeout_seconds", "5"),
-    ("check_timeout_seconds", True)])  # fmt: skip
+    ("check_timeout_seconds", True), ("owned_exit_settle_milliseconds", None), ("owned_exit_settle_milliseconds", 0), ("owned_exit_settle_milliseconds", -1),
+    ("owned_exit_settle_milliseconds", "1000"), ("owned_exit_settle_milliseconds", True), ("owned_exit_settle_milliseconds", 1.5)])  # fmt: skip
 def test_claude_block_refusal(tmp_path: Path, key: str, bad: object) -> None:
     with pytest.raises(BareError):
         load_block(tmp_path, "claude", runtime_doc(tmp_path, claude={key: bad}))
+
+
+def test_claude_block_refuses_a_missing_owned_exit_settle(tmp_path: Path) -> None:
+    doc = runtime_doc(tmp_path)
+    del doc["claude"]["owned_exit_settle_milliseconds"]
+    with pytest.raises(BareError):
+        load_block(tmp_path, "claude", doc)
 
 
 @pytest.mark.parametrize(("key", "bad"), [*COMMON_BAD, ("home", None), ("home", "~/.agy"), ("home", "C:/agy-home"),

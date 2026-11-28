@@ -14,14 +14,32 @@ Standard library only (also imported by hooks/tool_monitor.py, which runs with `
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
 from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _spawn_flags() -> ModuleType:
+    """spawn_flags.py next to this script (decision 756); loaded by path because hooks import this under `-I`."""
+    module = sys.modules.get("spawn_flags")
+    if module is None:
+        path = Path(__file__).resolve().with_name("spawn_flags.py")
+        spec = importlib.util.spec_from_file_location("spawn_flags", path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"cannot load {path}")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["spawn_flags"] = module
+        spec.loader.exec_module(module)
+    return module
+
+
 BAD_ENDINGS = ("crlf", "mixed")  # git ls-files --eol states (protocol-bound)
 
 
@@ -62,7 +80,13 @@ def ls_eol(
         command.append("-m")
     if paths is not None:
         command += ["--", *(f":(literal){p}" for p in paths)]
-    proc = subprocess.run(command, capture_output=True, timeout=timeout, check=False)
+    proc = subprocess.run(
+        command,
+        capture_output=True,
+        timeout=timeout,
+        check=False,
+        **_spawn_flags().with_no_window(),
+    )
     if proc.returncode != 0:
         raise subprocess.SubprocessError(
             proc.stderr.decode("utf-8", "replace").strip()[:200] or "git failed"

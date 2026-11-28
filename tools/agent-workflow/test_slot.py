@@ -20,11 +20,12 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import memory_hooks_config
 import shared_file as shared
+import spawn_flags
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW_CONFIG = Path(__file__).resolve().with_name("memory_hooks.json")
@@ -296,6 +297,23 @@ def _acquire(timing: shared.LockTiming, grace: int) -> Claim:
         time.sleep(POLL_SECONDS)
 
 
+def _child_options() -> dict[str, Any]:
+    """Options of the limited command (decision 756): no console window on Windows. A child created that way and
+    given no redirection receives no standard handles of its parent (CPython sets STARTF_USESTDHANDLES only when one
+    is passed), so its output would vanish when this process runs with pipes; the host's own handles are therefore
+    passed explicitly. Off Windows nothing changes: the child inherits them."""
+    options: dict[str, Any] = spawn_flags.with_no_window()
+    if "creationflags" in options:
+        # A missing stream (no console, closed handle) has nothing to inherit: DEVNULL, never a hidden console.
+        for name, stream in (
+            ("stdin", sys.__stdin__),
+            ("stdout", sys.__stdout__),
+            ("stderr", sys.__stderr__),
+        ):
+            options[name] = subprocess.DEVNULL if stream is None else stream
+    return options
+
+
 def main(argv: list[str]) -> int:
     if "--" not in argv or argv.index("--") == len(argv) - 1:
         print("usage: test_slot.py -- <command> [args...]", file=sys.stderr)
@@ -311,7 +329,7 @@ def main(argv: list[str]) -> int:
         return 2
     release_failed = False
     try:
-        code = subprocess.call(command)
+        code = subprocess.call(command, **_child_options())
     finally:
         try:
             _release(claim, timing)

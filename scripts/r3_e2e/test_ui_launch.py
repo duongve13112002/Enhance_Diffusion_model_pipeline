@@ -331,6 +331,7 @@ class RealOps:
             capture_output=True,
             check=False,
             timeout=command_timeout_seconds,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # decision 756; 0 off Windows
         )
         # The exit code alone is not trusted: the stop counts when the process is gone.
         deadline = self.now() + command_timeout_seconds
@@ -383,7 +384,14 @@ class RealOps:
     def gpu_used_mib(self, command: Sequence[str], timeout_seconds: float) -> int | None:
         try:
             done = subprocess.run(
-                list(command), capture_output=True, text=True, timeout=timeout_seconds, check=False
+                list(command),
+                capture_output=True,
+                text=True,
+                timeout=timeout_seconds,
+                check=False,
+                creationflags=getattr(
+                    subprocess, "CREATE_NO_WINDOW", 0
+                ),  # decision 756; 0 off Windows
             )
         except (OSError, subprocess.SubprocessError):
             return None

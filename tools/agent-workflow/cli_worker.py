@@ -1171,6 +1171,9 @@ def stored_claude_problem(entry: object) -> str | None:
             return "its stored `cli.home` is empty"
         if type(cli["check_timeout_seconds"]) is not int or cli["check_timeout_seconds"] <= 0:
             return "its stored `cli.check_timeout_seconds` is not a positive integer"
+        settle = cli["owned_exit_settle_milliseconds"]
+        if type(settle) is not int or settle <= 0:
+            return "its stored `cli.owned_exit_settle_milliseconds` is not a positive integer"
     except module.BinaryError as exc:
         return f"its stored `cli` block is invalid ({exc})"
     problem = module.recorded_binary_problem(binary)
@@ -2033,6 +2036,11 @@ def launch_windows_process(
 ) -> int:
     """Own native startup as well as all descendants; no parent-only exit attestation."""
     owner = sibling("owned_process_tree")
+    # Backend profile value (no default; refused before any spawn when absent): how long a natural exit waits for
+    # the hidden console host to leave the job before a member counts as an outliving descendant.
+    settle_milliseconds = (worker["codex"] if worker.get("backend") == "codex" else worker["cli"])[
+        "owned_exit_settle_milliseconds"
+    ]
     cleanup_seconds = (
         shutdown_timeout_seconds
         if shutdown_timeout_seconds is not None
@@ -2092,7 +2100,11 @@ def launch_windows_process(
                 rc = -9
                 stop_worker(tree.proc, tree.created)
             finally:
-                leaked = False if tree.empty else tree.finish(cleanup_seconds, None, natural)
+                leaked = (
+                    False
+                    if tree.empty
+                    else tree.finish(cleanup_seconds, None, natural, settle_milliseconds)
+                )
                 if leaked:
                     raise owner.TreeError(
                         "owned descendants outlived the worker; turn is incomplete"
@@ -2229,6 +2241,7 @@ def launch_agy_process(
                     runtime["shutdown_timeout_seconds"],
                     runtime["tree_poll_milliseconds"],
                     natural_exit,
+                    runtime["owned_exit_settle_milliseconds"],
                 )
                 if leaked:
                     raise ValueError("owned descendants outlived the worker; turn is incomplete")

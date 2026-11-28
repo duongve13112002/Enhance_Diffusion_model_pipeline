@@ -272,12 +272,22 @@ def test_nested_required_fields_are_never_defaulted(agy_world, section):
             agy.validate_runtime(rt)
 
 
+def test_a_missing_owned_exit_settle_is_refused(agy_world):
+    rt = copy.deepcopy(agy_world.cfg["runtime"])
+    del rt["owned_exit_settle_milliseconds"]
+    with pytest.raises(ValueError):
+        agy.validate_runtime(rt)
+
+
 @pytest.mark.parametrize(
     "field,value",
     [
         ("env_allow", ["ANTHROPIC_BASE_URL"]),
         ("max_output_bytes", True),
         ("check_timeout_seconds", 0),
+        ("owned_exit_settle_milliseconds", 0),
+        ("owned_exit_settle_milliseconds", True),
+        ("owned_exit_settle_milliseconds", "1000"),
         ("external_deny_paths", []),
         ("scratch_dir", "src/temp"),
         ("venv_dir", "../env"),
