@@ -3854,6 +3854,51 @@ def test_the_ci_job_can_be_dispatched_by_hand_and_keeps_its_push_and_pr_triggers
     assert sum(line == '      - "tools/agent-workflow/**"' for line in triggers) == 2
 
 
+CPU_WORKFLOW = TOOLS.parents[1] / ".github" / "workflows" / "cpu-ci.yml"
+
+
+def _d2_job_lines() -> list[str]:
+    lines = CPU_WORKFLOW.read_text("utf8").splitlines()
+    start = lines.index("  agy-probe-d2:")
+    rest = lines[start + 1 :]
+    # the job ends at the next two-space job key or at the end of the file
+    ends = [
+        i for i, line in enumerate(rest) if line.startswith("  ") and not line.startswith("   ")
+    ]
+    return rest[: ends[0]] if ends else rest
+
+
+def test_the_default_branch_workflow_dispatches_d2_and_uploads_its_report():
+    """R-226: GitHub dispatches only workflows on the default branch, and cpu-ci.yml is one of them."""
+    job = _d2_job_lines()
+    stripped = [line.strip() for line in job]
+    text = "\n".join(stripped)
+    assert "if: github.event_name == 'workflow_dispatch'" in stripped
+    assert "runs-on: ubuntu-24.04" in stripped and "timeout-minutes: 10" in stripped
+    assert "permissions:" in stripped and "contents: read" in stripped
+    assert stripped.count(D2_COMMAND) == 1 and text.count("--cell D2") == 1
+    after = "\n".join(stripped[stripped.index(D2_COMMAND) :])
+    # same meaning as agent-workflow-ci.yml: the verdict never fails the job, a missing report does
+    assert "if ($reports.Count -ne 1) { throw" in after and "exit 0" in after
+    assert "-Filter '*-D2.json'" in after and "name: agy-probe-d2-report" in after
+    assert "path: .tmp/agy-work/_results/*-D2.json" in after
+    assert "if-no-files-found: error" in after and "include-hidden-files: true" in after
+    # a bare venv: no installs, no secret, no agy launch
+    assert "pip install" not in text and "secrets." not in text and "agy.exe" not in text
+    # the same pinned actions as the existing jobs
+    for action in ("actions/checkout@3d3c42e5", "actions/setup-python@5fda3b95"):
+        assert action in text
+    assert "actions/upload-artifact@043fb46d" in text
+    # no other job of cpu-ci.yml carries the probe, and the push/PR triggers do not start it
+    whole = CPU_WORKFLOW.read_text("utf8")
+    assert whole.count("--cell D2") == 1 and whole.count("agy-probe-d2-report") == 1
+    assert "  workflow_dispatch:" in whole.split("concurrency:")[0]
+
+
+def test_the_ci_pull_request_workflow_keeps_its_d2_steps():
+    assert "agy-probe-d2-report" in WORKFLOW.read_text("utf8")
+
+
 def test_the_d2_ci_report_folder_is_the_profile_results_dir():
     assert COMMITTED["runtime"]["probe"]["results_dir"] == ".tmp/agy-work/_results"
 
