@@ -154,6 +154,8 @@ def test_launch_registry_retains_failed_cleanup_after_verified_exit(tmp_path, mo
             require_worker=lambda worker: ax,
             contained=lambda root, value: root / value,
             qualification=lambda value: None,
+            # launch_agy_process preflights the command line before any spawn
+            check_launch_limits=lambda *args: None,
         )
         original = cw.sibling
         monkeypatch.setattr(

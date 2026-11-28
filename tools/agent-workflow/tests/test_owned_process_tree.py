@@ -568,7 +568,7 @@ def test_poll_override_reaches_actual_containment_barrier(launcher, monkeypatch)
     ],
 )
 def test_completed_tree_barrier_precedes_reset_on_every_path(launcher, monkeypatch, outcome):
-    from test_cli_worker_agy import result
+    from agy_stream_double import stream_text  # the stream-json shape the host parser requires
 
     w = launcher
     proc, group = Process(w.events), Group(w.events)
@@ -595,7 +595,7 @@ def test_completed_tree_barrier_precedes_reset_on_every_path(launcher, monkeypat
     def popen(command, **options):
         if outcome == "popen_exception":
             fail()
-        options["stdout"].write(result().decode())
+        options["stdout"].write(stream_text([]))
         return proc
 
     original_wait = proc.wait

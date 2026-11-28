@@ -432,6 +432,7 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ("test_ui.documents", _TEST_UI + " (lossless ASCII JSON for service text)"),
     ("test_ui.ids", _TEST_UI),
     ("test_ui.labels", _TEST_UI),
+    ("test_ui.outcome", _TEST_UI + " (server-side outcome and summary from the stage result)"),
     ("test_ui.paid_gate", _TEST_UI),
     ("test_ui.paid_surfaces", _TEST_UI + " (paid providers derived from a loaded profile)"),
     ("test_ui.prompt_texts", _TEST_UI),

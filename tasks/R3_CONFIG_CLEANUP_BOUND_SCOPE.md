@@ -2,7 +2,7 @@
 
 Generated from `tests/support/bound_scope_inventory.json` (the reviewed source of truth) by `tests/support/bound_scope_inventory.py`; `tests/unit/test_bound_scope_ratchet.py` fails when this table, the JSON and the scan (`tests/support/bound_scan.py`) disagree. Edit the JSON, then regenerate this file; never edit the table by hand. The `le=` caps of `src/image_correction` are in `R3_CONFIG_CLEANUP_LE_INVENTORY.md`.
 
-Total: **115** rows. Kinds: src-lt 29, scripts-cap 69, default-number 17. Classes: protocol-bound 60, safety-bound 7, test-only 48.
+Total: **117** rows. Kinds: src-lt 29, scripts-cap 71, default-number 17. Classes: protocol-bound 62, safety-bound 7, test-only 48.
 
 Kinds: `src-lt` is an `lt=` in `src/image_correction`; `scripts-cap` an `le=`/`lt=` in `scripts/`; `default-number` a numeric `Field(default=N)` (a hidden default of a validated model). Every other bound or default of these kinds was dropped or moved to the profile in A4.
 
@@ -125,6 +125,8 @@ Kinds: `src-lt` is an `lt=` in `src/image_correction`; `scripts-cap` an `le=`/`l
 | 113 | scripts-cap | `scripts/lmf691_negation.py` | `Thresholds` | `min_entity_accuracy` | `le=1` | protocol-bound | Mathematical unit-rate/probability domain: the validated profile supplies its actual acceptance value; one is the full probability, never a deployment ceiling or a clamped configured value. |
 | 114 | scripts-cap | `tools/agent-workflow/tests/test_agy_review_guard.py` | `test_l7_install_refuses_a_snapshot_over_the_profile_file_count_or_size_and_admits_it_with_a_larger_one` | `-` | `max_bytes=10` | test-only | Keyword argument of a test helper, test-local model or Hypothesis strategy defined under tests/ or tools/agent-workflow/tests/; it never reaches runtime source and carries no deployment meaning. |
 | 115 | scripts-cap | `tools/agent-workflow/tests/test_agy_review_guard.py` | `test_l7_install_refuses_a_snapshot_over_the_profile_file_count_or_size_and_admits_it_with_a_larger_one` | `-` | `max_bytes=1000` | test-only | Keyword argument of a test helper, test-local model or Hypothesis strategy defined under tests/ or tools/agent-workflow/tests/; it never reaches runtime source and carries no deployment meaning. |
+| 116 | scripts-cap | `scripts/r3_e2e/test_ui_launch.py` | `ServiceSpec` | `port` | `le=65535` | protocol-bound | A TCP port is a 16-bit wire field: 65535 is the protocol maximum, not a deployment ceiling; the port itself stays a required validated profile value (lower bound 1 excludes the unassigned port 0). |
+| 117 | scripts-cap | `scripts/r3_e2e/test_ui_launch.py` | `StateEntry` | `port` | `le=65535` | protocol-bound | A TCP port is a 16-bit wire field: 65535 is the protocol maximum, not a deployment ceiling; the port itself stays a required validated profile value (lower bound 1 excludes the unassigned port 0). |
 
 ## Sample opened in full (class-by-class verification)
 
