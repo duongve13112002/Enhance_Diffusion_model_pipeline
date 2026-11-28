@@ -11,8 +11,8 @@
 #
 # Profiles: one per target service pair. paid: null means the profile never spends. A profile with
 # paid set may run only after the paid gate confirmed its window; window_decision null means no
-# window is granted and every paid run of the profile is refused (the Haiku entry ships that way:
-# the user grants the window and enters the decision id and the local runtime profile before use).
+# window is granted and every paid run of the profile is refused. The gate also refuses a flow the
+# window's grant does not cover (paid_flow_not_granted).
 #
 # generation_runtime_profile / edit_runtime_profile: the runtime profile of the service each leg
 # targets; the client files name that service's endpoint. The generation one must have
@@ -75,9 +75,15 @@ profiles:
     max_reference_images: null
     max_extra_vlm_calls: 1
   paid: null
+# haiku-primary-arm (decision 755): the Haiku 5.5 rewrite and reference verification in the named
+# window c11-haiku-laptop-2 (generation only: edit and generate_edit stay refused, decision 753).
+# Its generation runtime profile must be the r6e composition (base + c11-haiku-laptop-2-gen
+# overlay); the gate reads that profile's window and admits a run only while the window holds
+# calls_per_run. Cloud is fail-closed: the entry's allow_cloud AND the runtime policy.allow_cloud
+# must both be true, else the entry is refused (cloud_not_allowed).
 - profile_id: haiku-primary-arm
-  label: Haiku 5.5 primary VLM arm (paid; no window granted)
-  flows: [generation, edit, generate_edit]
+  label: Haiku 5.5 rewrite + reference verification (paid; decision-755 window, generation only)
+  flows: [generation]
   generation_runtime_profile: configs/evaluation/r3-test-ui-haiku-gen.local.yaml
   edit_runtime_profile: configs/evaluation/r3-test-ui-haiku-edit.local.yaml
   generation_client_config: configs/evaluation/r3-gen-8gb-correction-client.example.yaml
@@ -91,7 +97,7 @@ profiles:
   images: 1
   generator_id: null
   seed: null
-  allow_cloud: false
+  allow_cloud: true
   aspect_ratio: null
   size: null
   edit_provider_profile_id: flux2-klein-images-edit
@@ -108,7 +114,7 @@ profiles:
     max_extra_vlm_calls: 1
   paid:
     provider: claude
-    window_decision: null
+    window_decision: '755'
     calls_per_run: 60
 - profile_id: local-8gb-edit
   label: Local 8 GB edit only (tracked profile as it is; FLUX.2 Klein images-edit, local VLM)

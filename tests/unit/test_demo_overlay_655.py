@@ -32,10 +32,12 @@ from tests.support.profile_identity_history import (
     pre_731_base_profile_bytes,
     pre_735_base_profile_bytes,
     pre_744_base_profile_bytes,
+    pre_755_base_profile_bytes,
+    pre_760_base_profile_bytes,
 )
 from tests.support.tracked_profiles import is_partial_overlay
 from tests.unit.claude_fixtures import legacy_budget_sha
-from tests.unit.test_claude_window_escalation import ESCALATION_LIMITS, SOURCE
+from tests.unit.test_claude_window_escalation import ESCALATION_LIMITS, NAMED_755_ZERO, SOURCE
 
 ROOT = Path(__file__).resolve().parents[2]
 OVERLAY = ROOT / "configs/overlays/demo-8gb-store-reader.yaml"
@@ -94,7 +96,11 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(name: str) -> None:
     historical = pre_672_base_profile_bytes(
         pre_683_base_profile_bytes(
             pre_735_base_profile_bytes(
-                pre_731_base_profile_bytes(pre_744_base_profile_bytes(path.read_bytes()))
+                pre_731_base_profile_bytes(
+                    pre_744_base_profile_bytes(
+                        pre_755_base_profile_bytes(pre_760_base_profile_bytes(path.read_bytes()))
+                    )
+                )
             )
         )
     )
@@ -165,8 +171,13 @@ def test_every_named_window_overlay_declares_the_649_target_and_source() -> None
             }
         )
         # Decision 687: merged_vlm rises 6 -> 48 inside the window; the base keeps its identity.
-        assert raw_ledger[ESCALATION_LIMITS] == {"merged_vlm": 48, "sam_concept": 4}
-        assert base[ESCALATION_LIMITS] == {"merged_vlm": 6, "sam_concept": 4}
+        # Decision 755 (C2): the added fields are explicit and hash-neutral (0/false).
+        assert raw_ledger[ESCALATION_LIMITS] == {
+            "merged_vlm": 48,
+            "sam_concept": 4,
+            **NAMED_755_ZERO,
+        }
+        assert base[ESCALATION_LIMITS] == {"merged_vlm": 6, "sam_concept": 4, **NAMED_755_ZERO}
         assert raw_ledger[SOURCE] == legacy_budget_sha(dict(raw_ledger, **base))
         assert raw_ledger["role_ceiling_raise"]["window_budget_sha256"] == STORED_649
         effective_digests.add(claude_window_budget_hash(ledger))

@@ -446,11 +446,6 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
         "scripts/replay_planner_schema_failure.py; no served path imports it",
     ),
     (
-        "ocr_client",
-        "R3 text-check OCR reader client (decisions 347, 348), built from text_verification; "
-        "the coordinator stage that calls it lands in E2e, so no served module imports it yet",
-    ),
-    (
         "text_expectations",
         "R3 expected-text plan (T-E2d, decision 524), a pure function of the ledger, the prompt "
         "and the two text_verification limits; the coordinator stage that calls it lands in E2e "
@@ -815,6 +810,8 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
                 "model_memory_confirm",
                 "sam_concept",
                 "reader",
+                # Decision 755: read by ClaudeStageClient.prepare for the primary rewrite request.
+                "prompt_enhancement_primary",
             )
         ),
     ),
@@ -1279,13 +1276,10 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         ),
         "",
         (
-            "config.RuntimeSettings.text_verification",
-            "config.TextReaderSettings.reader_id",
             "config.TextVerificationSettings.default_mode",
             "config.TextVerificationSettings.min_agreeing_readers",
             "config.TextVerificationSettings.max_expected_texts",
             "config.TextVerificationSettings.max_expected_text_characters",
-            "config.TextVerificationSettings.readers",
         ),
     ),
     *_exempt(

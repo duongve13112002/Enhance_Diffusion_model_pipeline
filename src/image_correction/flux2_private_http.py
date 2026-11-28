@@ -308,6 +308,7 @@ IMPLEMENTATION_FILES = (
     "count_source_counter.py",
     "process_origin.py",
     # R3-OCR-READERS: config.py validates the OCR reader and resource settings it imports.
+    "ocr_client.py",
     "ocr_identity.py",
     "ocr_settings.py",
     "ocr_worker_wire.py",
@@ -328,6 +329,7 @@ IMPLEMENTATION_FILES = (
     "merged_concept_evidence.py",
     "edit_rewrite_execution.py",
     "merged_reference_leak.py",
+    "reference_image_text.py",
     "merged_vlm_contract.py",
     "merged_vlm_edit.py",
     "merged_vlm_equivalence.py",

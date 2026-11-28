@@ -307,6 +307,20 @@ CASES = (
     ("claude_settings", "ClaudeNamedEscalationRoleLimits", "sam_concept", "named_roles", 2**63),
     (
         "claude_settings",
+        "ClaudeNamedEscalationRoleLimits",
+        "prompt_enhancement_primary",
+        "named_roles",
+        2**63,
+    ),
+    (
+        "claude_settings",
+        "ClaudeNamedEscalationRoleLimits",
+        "reference_verify_primary",
+        "named_roles",
+        2**63,
+    ),
+    (
+        "claude_settings",
         "ClaudeLedgerSettings",
         "path",
         "claude.ledger",
@@ -370,7 +384,14 @@ def profiles() -> dict[str, Any]:
         **dev,
         "gemini_vlm": overlay["gemini_vlm"],
         "sharing": {"mode": "host_lease", **dev["vision"]["gpu_lease"]},
-        "named_roles": {"merged_vlm": 0, "sam_concept": 0},
+        "named_roles": {
+            "merged_vlm": 0,
+            "sam_concept": 0,
+            # Decision 755: the added named primary ceilings and the partition flag are required.
+            "prompt_enhancement_primary": 0,
+            "reference_verify_primary": 0,
+            "role_ceilings_partition": False,
+        },
         "named_sam": {
             "authorizing_decision": "589",
             "job_manifest_path": "configs/evaluation/jobs.json",

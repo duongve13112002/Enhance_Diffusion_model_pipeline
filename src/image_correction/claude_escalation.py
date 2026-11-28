@@ -27,6 +27,7 @@ from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_client import (
     ClaudeClientFactory,
     ClaudeEscalationTicket,
+    ClaudeImage,
     ClaudeStageClient,
     ClaudeStageCompletion,
     ClaudeStageRequest,
@@ -35,6 +36,8 @@ from image_correction.claude_settings import (
     CLAUDE_ARM_ROLES,
     CLAUDE_COUNT_ROLE,
     CLAUDE_ESCALATION_CALL_ROLES,
+    CLAUDE_NAMED_PRIMARY_TRIGGER,
+    CLAUDE_PRIMARY_REWRITE_ROLE,
     CLAUDE_PRIMARY_VLM_ROLE,
     CLAUDE_PRIMARY_VLM_TRIGGER,
     CLAUDE_PROVIDER_ID,
@@ -323,4 +326,162 @@ class ClaudeEnhancementClient:
             request, dict, job_id=self._job_id, trigger=self._trigger, deadline=deadline
         )
         # ClaudeClient refuses a response whose canonical model differs from this identity.
+        return EscalatedRawResponse(completed.content, completed.sha256, self._controller.model_id)
+
+
+# Protocol-bound call-id prefix of the decision-755 primary rewrite.
+PRIMARY_REWRITE_CALL_PREFIX = "claude-primary-rewrite"
+
+
+def claude_reference_images(images: Sequence[Any]) -> tuple[ClaudeImage, ...]:
+    """Map the enhancer's reference attachments to Claude image parts (decision 755, D1).
+
+    The label is ``REFERENCE:<n>`` with ``n`` the 1-based send order, the number the rewrite's
+    ``image_references`` use; it never carries a caption or a user label (closed grammar).
+    """
+
+    return tuple(
+        ClaudeImage(
+            f"REFERENCE:{order}",
+            item.image_id,
+            item.media_type,
+            item.width,
+            item.height,
+            item.sha256,
+            item.data,
+        )
+        for order, item in enumerate(images, start=1)
+    )
+
+
+class ClaudePrimaryRewriteClient:
+    """Decision 755: the image-aware primary Claude rewrite in a named window.
+
+    One call per job of the ``prompt_enhancement_primary`` role under the named primary label,
+    bound to a job of the grant's manifest. No trigger, no repair, no local fallback and no
+    recheck: the enhancer's own checks run on the reply, and any failure is the plain prompt
+    (decision 186). It serves only the rewrite stage; the candidate ledger of this route is the
+    structured one (no second call), so a ledger stage request is refused before anything is sent.
+    """
+
+    def __init__(
+        self,
+        controller: ClaudeEscalationController,
+        manifest: Any,
+        *,
+        job_id: str,
+        original_prompt_sha256: str,
+        allow_cloud: bool,
+        rewrite_stage: str,
+        deadline: float | None = None,
+    ) -> None:
+        from image_correction.claude_call_ledger import claude_window_budget_hash
+
+        grant = controller.client.settings.escalation.named_primary_roles
+        if (
+            grant is None
+            or not grant.grants(CLAUDE_PRIMARY_REWRITE_ROLE)
+            or grant.rewrite_max_calls_per_job is None
+            or grant.rewrite_max_output_tokens is None
+            or manifest.authorizing_decision != grant.authorizing_decision
+            or manifest.sha256 != grant.job_manifest_sha256
+        ):
+            raise ClaudeSetupError("the named primary rewrite is not granted by the profile")
+        self._controller = controller
+        self._job_id = job_id
+        self._original_sha256 = original_prompt_sha256
+        self._allow_cloud = allow_cloud
+        self._rewrite_stage = rewrite_stage
+        self._deadline = deadline
+        attempts = controller.client.settings.attempts_per_call
+        self._role_cap = grant.rewrite_max_calls_per_job * attempts
+        self._max_output_tokens = grant.rewrite_max_output_tokens
+        self._admission = ClaudeNamedSamAdmission(
+            job_id,
+            claude_window_budget_hash(controller.client.settings.ledger),
+            manifest.sha256,
+        )
+        self._manifest = manifest
+        # Original and sent lineage of the images of the one call (no bytes).
+        self.image_transfers: tuple[Mapping[str, object], ...] = ()
+
+    @property
+    def planner_identity(self) -> tuple[str, str, str]:
+        return (
+            self._controller.provider_id,
+            self._controller.model_id,
+            self._controller.runtime_revision,
+        )
+
+    def admission_refusal(self) -> str | None:
+        """The closed code of a job this route may not serve, checked before any call."""
+
+        if self._allow_cloud is not True:
+            return "cloud_not_allowed"
+        if not self._manifest.admits(mode="generate", original_sha256=self._original_sha256):
+            return "job_not_registered"
+        return None
+
+    async def request_inline_completion(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[Any],
+        owner_run_id: str,
+        stage: str,
+        response_schema: Mapping[str, Any],
+        timeout_seconds: float | None = None,
+    ) -> EscalatedRawResponse:
+        from image_correction.claude_client import transfer_entries
+
+        if stage != self._rewrite_stage:
+            raise ClaudeSetupError("the named primary rewrite serves only the rewrite stage")
+        refusal = self.admission_refusal()
+        if refusal is not None:
+            raise ClaudeSetupError(refusal)
+        if len(images) > self._controller.client.settings.max_images:
+            # Decision 755 (scenario 11): named, before any call id or row; never truncated and
+            # never a text-only retry (``claude.max_images`` is ge 1, so Claude always sends some).
+            raise ClaudeSetupError("images_over_provider_cap")
+        parts = claude_reference_images(images)
+        # The call id binds the texts and the image bytes, so a resumed call with other bytes
+        # never reuses another call's reservation.
+        call_id = await self._controller.resumed_call_id(
+            escalation_call_id(
+                PRIMARY_REWRITE_CALL_PREFIX,
+                self._job_id,
+                owner_run_id,
+                stage,
+                system_text,
+                user_text,
+                *(f"{part.label}\x01{part.image_id}\x01{part.sha256}" for part in parts),
+            )
+        )
+        request = ClaudeStageRequest(
+            role=CLAUDE_PRIMARY_REWRITE_ROLE,
+            call_id=call_id,
+            prompt_revision=stage,
+            system_text=system_text,
+            user_text=user_text,
+            schema=response_schema,
+            images=parts,
+            max_output_tokens=self._max_output_tokens,
+        )
+        deadline = self._deadline
+        if timeout_seconds is not None:
+            local_deadline = asyncio.get_running_loop().time() + timeout_seconds
+            deadline = local_deadline if deadline is None else min(deadline, local_deadline)
+        completed = await self._controller.complete(
+            request,
+            dict,
+            job_id=self._job_id,
+            trigger=CLAUDE_NAMED_PRIMARY_TRIGGER,
+            deadline=deadline,
+            role_cap=self._role_cap,
+            named_sam=self._admission,
+        )
+        manifests = completed.receipt.get("images")
+        if isinstance(manifests, list):
+            self.image_transfers = tuple(transfer_entries(manifests))
         return EscalatedRawResponse(completed.content, completed.sha256, self._controller.model_id)

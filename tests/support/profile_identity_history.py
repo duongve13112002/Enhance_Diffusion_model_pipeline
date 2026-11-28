@@ -1,4 +1,4 @@
-"""Replay the approved candidate-check and Haiku attester edits for historical pins."""
+"""Replay approved profile edits for historical identity pins."""
 
 from __future__ import annotations
 
@@ -58,7 +58,41 @@ def restore_pre_676_attesters(payload: dict[str, Any]) -> None:
 
 def pre_candidate_check_profile_payload(settings: RuntimeSettings) -> dict[str, Any]:
     """Project a standalone profile onto the identity before the candidate-check edit."""
-    return restore_pre_672_candidate_check(runtime_settings_identity_payload(settings))
+    return restore_pre_672_candidate_check(
+        restore_pre_755(restore_pre_760(runtime_settings_identity_payload(settings)))
+    )
+
+
+def restore_pre_760(payload: dict[str, Any]) -> dict[str, Any]:
+    """Remove the two declared-off OCR leaves from a historical identity payload."""
+    generation = payload.get("generation_pipeline")
+    if generation is not None:
+        enhancement = generation["enhancement"]
+        assert enhancement["reference_text_check"] is False
+        assert enhancement["reference_text_min_span_bytes"] is None
+        del enhancement["reference_text_check"], enhancement["reference_text_min_span_bytes"]
+    return payload
+
+
+def restore_pre_755(payload: dict[str, Any]) -> dict[str, Any]:
+    """Reverse decision 755's role-inference row and local rewrite bound in place.
+
+    Named-limit fields remain bound because these historical profiles carry no named window.
+    """
+    claude = payload.get("claude")
+    if isinstance(claude, dict):
+        rows = claude["role_inference"]
+        assert "prompt_enhancement_primary" in rows
+        del rows["prompt_enhancement_primary"]
+        named = claude["ledger"].get("named_escalation_role_limits")
+        assert named is None, "a pinned payload with a named window needs its own witness"
+    vlm = payload.get("vlm")
+    if vlm is not None:
+        enhancement = vlm["enhancement"]
+        if "rewrite_max_output_tokens" in enhancement:
+            assert enhancement["rewrite_max_output_tokens"] == 1024
+            del enhancement["rewrite_max_output_tokens"]
+    return payload
 
 
 def _replace_overlay_bytes(data: bytes, current: bytes, historical: bytes) -> bytes:
@@ -106,6 +140,42 @@ def pre_731_base_profile_bytes(data: bytes) -> bytes:
 def pre_744_base_profile_bytes(data: bytes) -> bytes:
     """Reverse decision 744's one added line: the explicit null ``report_path`` (C4a)."""
     return _replace_overlay_bytes(data, b"    report_path: null\n", b"")
+
+
+PRIMARY_REWRITE_ROLE_INFERENCE_LINE = (
+    b"    prompt_enhancement_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, "
+    b"thinking_display: omitted, effort: null}\n"
+)
+REWRITE_OUTPUT_BOUND_LINE = (
+    b"    rewrite_max_output_tokens: 1024  "
+    b"# decision 755: rewrite-call loop guard, required once a flow rewrites\n"
+)
+
+
+def pre_755_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse decision 755's two added lines: the ``prompt_enhancement_primary`` inference row
+    and ``vlm.enhancement.rewrite_max_output_tokens``.
+
+    Each line must occur exactly once, so any other byte change still moves the pin.
+    """
+    without_row = _replace_overlay_bytes(data, PRIMARY_REWRITE_ROLE_INFERENCE_LINE, b"")
+    return _replace_overlay_bytes(without_row, REWRITE_OUTPUT_BOUND_LINE, b"")
+
+
+def pre_760_base_profile_bytes(data: bytes) -> bytes:
+    """Remove the two decision-760 lines from the frozen 8 GB profile witness."""
+    without_check = _replace_overlay_bytes(
+        data,
+        b"    reference_text_check: false  # decision 760: true = read each reference's text "
+        b"with the text_verification readers and refuse a rewrite that copies it\n",
+        b"",
+    )
+    return _replace_overlay_bytes(
+        without_check,
+        b"    reference_text_min_span_bytes: null  # span length of the copy check "
+        b"(UTF-8 bytes of letters/digits); null exactly when the check is false\n",
+        b"",
+    )
 
 
 def pre_672_verifier_overlay_bytes(data: bytes) -> bytes:

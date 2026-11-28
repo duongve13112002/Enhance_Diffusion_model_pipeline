@@ -364,7 +364,7 @@ class RunManager:
         reserved = 0
         if profile.paid is not None:
             try:
-                self._gate.reserve(profile, token, run_id)
+                self._gate.reserve(profile, token, run_id, str(flow))
             except PaidGateRefusedError as refusal:
                 raise RunRefusedError(refusal.code, 403) from None
             reserved = profile.paid.calls_per_run

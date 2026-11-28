@@ -36,7 +36,9 @@ from image_correction.claude_settings import (
     CLAUDE_ESCALATION_CALL_ROLES,
     CLAUDE_ESCALATION_STORAGE_BOUND,
     CLAUDE_ESCALATION_TRIGGERS,
+    CLAUDE_NAMED_PRIMARY_ROLES,
     CLAUDE_NAMED_SAM_CONCEPT_TRIGGER,
+    CLAUDE_PRIMARY_REWRITE_ROLE,
     CLAUDE_ROLES,
     CLAUDE_SAM_CONCEPT_ROLE,
     ClaudeCallRole,
@@ -49,6 +51,7 @@ from image_correction.claude_settings import (
     claude_ledger_ceilings,
     claude_window_identity_sha256,
     escalation_label_admitted,
+    named_limits_dump,
     normalized_ledger_path,
 )
 from image_correction.claude_usd_budget import ClaudeUsdCall, UsdRefusal, UsdSpend, UsdStatus
@@ -58,6 +61,11 @@ from image_correction.paths import ProjectPaths
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.sqlite_driver import SqliteConnection, SqliteDriver, SqliteSetupError
 from image_correction.wait_limits import bounded_wait, milliseconds_to_seconds
+
+# Decision 755 (C1): the protocol-bound meta key of a window's append-only closure record.
+_WINDOW_CLOSED = "window_closed"
+# Roles a named window books only with a job-bound named admission (decisions 664, 755).
+_NAMED_ADMISSION_ROLES = frozenset({CLAUDE_SAM_CONCEPT_ROLE, *CLAUDE_NAMED_PRIMARY_ROLES})
 
 if TYPE_CHECKING:
     from image_correction.config import ResolvedRuntimeSettings
@@ -307,6 +315,9 @@ class ClaudeCallLedger:
         if self._settings.role_ceiling_raise is not None and not self._path.is_file():
             # Decision 687: a raise extends an existing window; it never creates a ledger.
             raise ClaudeLedgerError()
+        if self._settings.predecessor_window is not None:
+            # Decision 755 (C1): the new window opens only after its predecessor is closed.
+            _check_predecessor_closed(paths, self._settings)
         source = self._settings.budget_binding_migration_from_sha256
         if source is not None and not self._claim_budget_binding_path():
             self._open_budget_binding(source)
@@ -658,6 +669,7 @@ class ClaudeCallLedger:
                 # No duplicate caller can reacquire an existing transport authorization.
                 raise ClaudeLedgerError()
             self._check_rows(connection, self._settings)
+            _refuse_closed(connection)
             # Decision 321(2): each row weighs the attempts it was admitted for.
             total_limit = self._settings.max_successful_calls
             role_limit = getattr(self._settings.role_limits, role)
@@ -718,7 +730,9 @@ class ClaudeCallLedger:
             or not isinstance(usd_call, ClaudeUsdCall)
             or not valid_limit(role_cap)
             or (not named and role in CLAUDE_ARM_ROLES) != (arm is not None)
-            or (named and role == CLAUDE_SAM_CONCEPT_ROLE) != (named_sam is not None)
+            or (named and role in _NAMED_ADMISSION_ROLES) != (named_sam is not None)
+            # Decision 755: the primary rewrite exists only inside a named window.
+            or (not named and role == CLAUDE_PRIMARY_REWRITE_ROLE)
             or (
                 named_sam is not None
                 and (
@@ -751,6 +765,7 @@ class ClaudeCallLedger:
             if existing is not None:
                 raise ClaudeLedgerError()
             self._check_rows(connection, self._settings)
+            _refuse_closed(connection)
             weight = usd_call.attempts
             named_ceiling = None
             if named:
@@ -1249,14 +1264,43 @@ class ClaudeCallLedger:
     def named_sam_remaining(self) -> int:
         """Read the combined weighted window and SAM role room without reserving it."""
 
+        return self.named_role_remaining(CLAUDE_SAM_CONCEPT_ROLE)
+
+    def named_role_remaining(self, role: ClaudeCallRole) -> int:
+        """Read the combined weighted window and one named role's room without reserving it.
+
+        Only a role with a named admission (the SAM concept role, the decision-755 primary roles)
+        has a named ceiling; any other role is refused.
+        """
+
+        if role not in _NAMED_ADMISSION_ROLES:
+            raise ClaudeLedgerError()
         with self._transaction() as connection:
             self._check_rows(connection, self._settings)
-            capacity = _window_capacity(
-                connection, self._settings, "escalation", CLAUDE_SAM_CONCEPT_ROLE
-            )
+            capacity = _window_capacity(connection, self._settings, "escalation", role)
         if capacity is None:
             raise ClaudeLedgerError()
         return capacity
+
+    def named_window_status(self) -> tuple[int, int]:
+        """Read-only ``(used, ceiling)`` of a named window (decision 755, the test UI's gate).
+
+        Only a named window with a finite total has one; a closed window (C1) is refused like a
+        reservation on it, so a caller still naming the predecessor never sees room there.
+        """
+
+        settings = self._settings
+        if (
+            settings.reader_window is None
+            or settings.named_escalation_role_limits is None
+            or settings.max_successful_calls is None
+        ):
+            raise ClaudeLedgerError()
+        with self._transaction() as connection:
+            self._check_rows(connection, settings)
+            _refuse_closed(connection)
+            spent, _by_role, _errors = _window_spent(connection, settings)
+        return spent, settings.max_successful_calls
 
     def dispatch(self, reservation: ClaudeReservation) -> None:
         with self._transaction() as connection:
@@ -1672,11 +1716,15 @@ def _base_ceilings(settings: ClaudeLedgerSettings) -> Ceilings | None:
         return None
     base = {
         "role_limits": ceiling_raise.base.role_limits.model_dump(),
-        "named_escalation_role_limits": (
-            ceiling_raise.base.named_escalation_role_limits.model_dump()
+        # Decision 755 (C2): the same stripped form as every other hashed dump.
+        "named_escalation_role_limits": named_limits_dump(
+            ceiling_raise.base.named_escalation_role_limits, ceilings_only=True
         ),
     }
-    return _finite_ceilings(base, {group: dict.fromkeys(roles, 0) for group, roles in base.items()})
+    return _finite_ceilings(
+        base,
+        {group: dict.fromkeys(roles, 0) for group, roles in base.items()},
+    )
 
 
 def _ceiling_chain(
@@ -1818,6 +1866,177 @@ def _check_named_pin(
 def _named_role_limit(settings: ClaudeLedgerSettings, role: str) -> int | None:
     limits = settings.named_escalation_role_limits
     return None if limits is None else limits.ceiling(role)
+
+
+def _refuse_closed(connection: SqliteConnection) -> None:
+    """Decision 755 (C1): a window with a closure record admits no reservation."""
+
+    row = connection.execute(
+        "SELECT 1 FROM claude_ledger_meta WHERE key=?", (_WINDOW_CLOSED,)
+    ).fetchone()
+    if row is not None:
+        raise ClaudeBudgetExhaustedError()
+
+
+def _closure_record(value: object) -> dict[str, object]:
+    if not isinstance(value, str):
+        raise ClaudeLedgerError()
+    try:
+        record = loads_bounded(
+            value,
+            max_depth=MAX_STORED_JSON_DEPTH,
+            object_pairs_hook=reject_duplicate_keys,
+            parse_constant=reject_constant,
+        )
+    except (ValueError, RecursionError):
+        raise ClaudeLedgerError() from None
+    if (
+        not isinstance(record, dict)
+        or set(record) != {"authorizing_decision", "budget_sha256", "spent", "closed_at"}
+        or type(record["spent"]) is not int
+        or record["spent"] < 0
+        or not isinstance(record["budget_sha256"], str)
+        or not _DIGEST.fullmatch(record["budget_sha256"])
+        or not isinstance(record["authorizing_decision"], str)
+        or not CLAUDE_ARM_DECISION.fullmatch(record["authorizing_decision"])
+    ):
+        raise ClaudeLedgerError()
+    return record
+
+
+def _check_predecessor_closed(paths: ProjectPaths, settings: ClaudeLedgerSettings) -> None:
+    """The predecessor ledger is closed with the declared budget hash and spend (read-only)."""
+
+    predecessor = settings.predecessor_window
+    if predecessor is None:
+        raise ClaudeLedgerError()
+    try:
+        path = paths.resolve(
+            normalized_ledger_path(predecessor.ledger_path), approved_directories={"runs"}
+        )
+        if not path.is_file():
+            raise ClaudeLedgerError()
+        driver = SqliteDriver(settings.sqlite_policy())
+        with closing(
+            driver.connect(
+                f"{path.as_uri()}?mode=ro",
+                uri=True,
+                timeout=bounded_wait(milliseconds_to_seconds(settings.busy_timeout_ms)),
+            )
+        ) as connection:
+            meta = dict(connection.execute("SELECT key, value FROM claude_ledger_meta").fetchall())
+    except ClaudeLedgerError:
+        raise
+    except Exception:
+        # Fail closed: a missing table, driver error or bad path refuses the new window.
+        raise ClaudeLedgerError() from None
+    record = _closure_record(meta.get(_WINDOW_CLOSED))
+    if (
+        meta.get("budget_sha256") != predecessor.budget_sha256
+        or record["budget_sha256"] != predecessor.budget_sha256
+        or record["spent"] != predecessor.spent_at_close
+        or meta.get("ledger_path") != normalized_ledger_path(predecessor.ledger_path)
+    ):
+        raise ClaudeLedgerError()
+
+
+@dataclass(frozen=True, slots=True)
+class ClaudeWindowCloseResult:
+    outcome: Literal["closed", "would_close", "already_closed"]
+    budget_sha256: str
+    spent: int
+
+
+def close_claude_window(
+    paths: ProjectPaths,
+    settings: ClaudeLedgerSettings,
+    *,
+    authorizing_decision: str,
+    apply: bool,
+    clock: Callable[[], float] = time.time,
+) -> ClaudeWindowCloseResult:
+    """Decision 755 (C1): append one closure record to an existing ledger, or dry-run it.
+
+    One transaction (``mode=ro`` without ``apply``). The ledger's identity is checked as on every
+    open (its stored budget hash must equal the profile's); a window with any in-flight row
+    (``reserved`` or ``dispatch_started``) is refused, so no admitted call is stranded. The spend
+    recorded is the weighted window spend the ledger itself counts. Only one meta row is
+    inserted; no existing row changes and no ledger is ever created.
+    """
+
+    if (
+        type(apply) is not bool
+        or not isinstance(authorizing_decision, str)
+        or not CLAUDE_ARM_DECISION.fullmatch(authorizing_decision)
+    ):
+        raise ClaudeLedgerError()
+    try:
+        path = paths.resolve(normalized_ledger_path(settings.path), approved_directories={"runs"})
+        if not path.is_file():
+            raise ClaudeLedgerError()
+        driver = SqliteDriver(settings.sqlite_policy())
+    except ClaudeLedgerError:
+        raise
+    except (OSError, ValueError, SqliteSetupError):
+        raise ClaudeLedgerError() from None
+    expected = claude_window_budget_hash(settings)
+    try:
+        with closing(
+            driver.connect(
+                f"{path.as_uri()}?mode={'rw' if apply else 'ro'}",
+                uri=True,
+                timeout=bounded_wait(milliseconds_to_seconds(settings.busy_timeout_ms)),
+                isolation_level=None,
+            )
+        ) as connection:
+            connection.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
+            try:
+                meta = dict(connection.execute("SELECT key, value FROM claude_ledger_meta"))
+                if meta.get("budget_sha256") != expected or meta.get(
+                    "ledger_path"
+                ) != normalized_ledger_path(settings.path):
+                    raise ClaudeLedgerError()
+                ClaudeCallLedger._check_rows(connection, settings)
+                spent, _, _ = _window_spent(connection, settings)
+                if _WINDOW_CLOSED in meta:
+                    record = _closure_record(meta[_WINDOW_CLOSED])
+                    if record["budget_sha256"] != expected:
+                        raise ClaudeLedgerError()
+                    connection.commit()
+                    return ClaudeWindowCloseResult("already_closed", expected, int(spent))
+                in_flight = connection.execute(
+                    "SELECT 1 FROM claude_call_reservations "
+                    "WHERE state IN ('reserved', 'dispatch_started') LIMIT 1"
+                ).fetchone()
+                if in_flight is not None:
+                    raise ClaudeLedgerError()
+                if apply:
+                    now = clock()
+                    if type(now) not in (int, float) or not math.isfinite(now):
+                        raise ClaudeLedgerError()
+                    record_json = json.dumps(
+                        {
+                            "authorizing_decision": authorizing_decision,
+                            "budget_sha256": expected,
+                            "spent": int(spent),
+                            "closed_at": float(now),
+                        },
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    )
+                    connection.execute(
+                        "INSERT INTO claude_ledger_meta VALUES (?, ?)",
+                        (_WINDOW_CLOSED, record_json),
+                    )
+                connection.commit()
+            except BaseException:
+                connection.rollback()
+                raise
+    except ClaudeLedgerError:
+        raise
+    except (OSError, driver.Error, SqliteSetupError, ValueError, TypeError):
+        raise ClaudeLedgerError() from None
+    return ClaudeWindowCloseResult("closed" if apply else "would_close", expected, int(spent))
 
 
 def _evaluation_admits(

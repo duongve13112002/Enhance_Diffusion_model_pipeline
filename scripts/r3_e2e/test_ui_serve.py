@@ -277,6 +277,7 @@ class DriverBackend:
         from image_correction.generation_http_client import load_generation_http_client_settings
         from image_correction.test_ui.paid_surfaces import (
             PaidSurfaceUnreadableError,
+            cloud_permitted,
             runtime_paid_providers,
         )
         from image_correction.test_ui.runs import ProfileStatus
@@ -289,9 +290,10 @@ class DriverBackend:
                 if pipeline is None or not pipeline.enabled:
                     return ProfileStatus("generation_pipeline_disabled", frozenset())
                 load_generation_http_client_settings(self._paths, profile.generation_client_config)
-                providers |= runtime_paid_providers(
-                    resolved.settings, cloud_requested=profile.allow_cloud
-                )
+                leg = runtime_paid_providers(resolved.settings, cloud_requested=profile.allow_cloud)
+                if not cloud_permitted(leg, profile.allow_cloud, resolved.settings):
+                    return ProfileStatus("cloud_not_allowed", frozenset())
+                providers |= leg
             if "edit" in profile.flows or "generate_edit" in profile.flows:
                 resolved, _config = self._resolved(profile, profile.edit_runtime_profile)
                 correction = resolved.settings.correction
@@ -303,10 +305,11 @@ class DriverBackend:
                 if correction.review.mode != "automatic":
                     return ProfileStatus("edit_review_mode_not_automatic", frozenset())
                 load_correction_http_client_settings(self._paths, profile.edit_client_config)
-                providers |= runtime_paid_providers(
-                    resolved.settings,
-                    cloud_requested=profile.edit_policy.get("allow_cloud") is True,
-                )
+                edit_cloud = profile.edit_policy.get("allow_cloud") is True
+                leg = runtime_paid_providers(resolved.settings, cloud_requested=edit_cloud)
+                if not cloud_permitted(leg, edit_cloud, resolved.settings):
+                    return ProfileStatus("cloud_not_allowed", frozenset())
+                providers |= leg
         except UiBackendError as error:
             return ProfileStatus(error.code, frozenset())
         except PaidSurfaceUnreadableError as error:
@@ -550,6 +553,9 @@ def make_window_reader(ui: Any, paths: Any) -> Any:
             )
             if not (loopback_endpoint(edit.url) and loopback_endpoint(generation.base_url)):
                 raise WindowUnreadableError
+            named = _named_window_reading(profile, paths, paid.window_decision)
+            if named is not None:
+                return named
             resolved = load_runtime_settings(
                 paths.resolve(
                     profile.edit_runtime_profile,
@@ -570,12 +576,50 @@ def make_window_reader(ui: Any, paths: Any) -> Any:
             raise WindowUnreadableError from None
         if status is None:
             return None
+        # A decision-keyed primary-arm window covers every flow (its rules predate decision 755).
         return WindowReading(
-            int(status.used), None if status.ceiling is None else int(status.ceiling)
+            int(status.used), None if status.ceiling is None else int(status.ceiling), _ALL_FLOWS
         )
 
     del ui
     return read
+
+
+# Protocol-bound: the flow names of the test UI (decision 542) and the one flow a decision-755
+# named primary window covers (its manifest admits mode "generate" only, C10).
+_ALL_FLOWS = frozenset({"generation", "edit", "generate_edit"})
+_NAMED_PRIMARY_FLOWS = frozenset({"generation"})
+
+
+def _named_window_reading(profile: Any, paths: Any, decision: str) -> Any:
+    """The decision-755 named window of the GENERATION runtime profile, or ``None`` when that
+    profile grants no named primary role under ``decision`` (the arm path then reads its window).
+
+    The window is the profile's own ledger file (``reader_window``); a closed window, or a new
+    window whose predecessor is not closed, raises (the caller refuses the run, C1)."""
+
+    from image_correction.claude_call_ledger import ClaudeCallLedger
+    from image_correction.config import load_runtime_settings
+    from image_correction.test_ui.paid_gate import WindowReading
+
+    if "generation" not in profile.flows and "generate_edit" not in profile.flows:
+        return None
+    resolved = load_runtime_settings(
+        paths.resolve(
+            profile.generation_runtime_profile,
+            approved_directories={"configs"},
+            require_exists=True,
+        ),
+        paths.root,
+    )
+    claude = resolved.settings.claude
+    if claude is None or not claude.enabled:
+        return None
+    grant = claude.escalation.named_primary_roles
+    if grant is None or grant.authorizing_decision != decision:
+        return None
+    used, ceiling = ClaudeCallLedger(resolved.project_paths, claude.ledger).named_window_status()
+    return WindowReading(int(used), int(ceiling), _NAMED_PRIMARY_FLOWS)
 
 
 def _build(args: argparse.Namespace) -> tuple[Any, Any, Any, Any, Any, Any]:

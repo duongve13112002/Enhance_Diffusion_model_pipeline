@@ -77,6 +77,8 @@ from tests.support.profile_identity_history import (
     pre_672_verifier_overlay_bytes,
     restore_pre_672_candidate_check,
     restore_pre_676_attesters,
+    restore_pre_755,
+    restore_pre_760,
 )
 from tests.support.repin_638 import pre_638_stack, stack_row
 from tests.support.tracked_configs import tracked_configs
@@ -1382,7 +1384,9 @@ def test_active_haiku_stack_differs_from_historical_replay_only_by_attesters(
 def restore_pre_672_values(payload: dict[str, Any], name: str) -> dict[str, Any]:
     """Project a fresh dump onto the candidate-check values used by the saved digests."""
     previous_cap = {"412": 3, "429": 3, "439": 4, "439-attest": 4}.get(name)
-    return restore_pre_672_candidate_check(payload, previous_claude_cap=previous_cap)
+    return restore_pre_672_candidate_check(
+        restore_pre_755(restore_pre_760(payload)), previous_claude_cap=previous_cap
+    )
 
 
 # model_dump_json sha256 of each resolved stack, minus the new ``granted_roles`` leaf. Before the

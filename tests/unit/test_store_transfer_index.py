@@ -14,7 +14,7 @@ from image_correction.knowledge_production import ConcreteKnowledgeProductionSer
 from image_correction.knowledge_runtime import KnowledgeRuntimeConfigurationError
 from image_correction.model_text_contract import verify_store_transfer
 from tests.support.store_transfer import fixture_store_policy, labelled_store_reader
-from tests.unit.test_claude_window_escalation import ESCALATION_LIMITS, SOURCE
+from tests.unit.test_claude_window_escalation import ESCALATION_LIMITS, NAMED_755_ZERO, SOURCE
 from tests.unit.test_knowledge_index import (
     NOW,
     _corpus,
@@ -114,7 +114,7 @@ def test_migrated_649_reader_can_use_store_stamped_before_cutover(project_root, 
         remaining_seconds=lambda: 30.0,
         cancelled=lambda: False,
     )
-    ledger_raw[ESCALATION_LIMITS] = {"merged_vlm": 6, "sam_concept": 4}
+    ledger_raw[ESCALATION_LIMITS] = {"merged_vlm": 6, "sam_concept": 4, **NAMED_755_ZERO}
     ledger_raw[SOURCE] = legacy_budget_sha(ledger_raw)
     consumer = RuntimeSettings.model_validate(raw)
     assert consumer.claude is not None

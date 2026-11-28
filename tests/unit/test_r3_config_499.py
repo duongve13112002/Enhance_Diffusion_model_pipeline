@@ -77,6 +77,8 @@ CLOUD_OPT_IN_FILES = frozenset(
     {
         "configs/evaluation/r3-gen-8gb-correction.example.yaml",
         "configs/evaluation/r3-gen-8gb.example.yaml",
+        # Decision 755: the labelled generation-only Haiku window in the test UI example.
+        "configs/evaluation/r3-test-ui.example.yaml",
         "configs/evaluation/sprint4-cases.yaml",
         "configs/external-openai-images.example.yaml",
         "configs/overlays/claude-escalation.example.yaml",
@@ -687,7 +689,9 @@ def test_cf3_a_narrowed_class_map_changes_the_runtime_config_digest() -> None:
     from image_correction.reviewed_authorizations import runtime_config_sha256
 
     resolved = load_runtime_settings("configs/dev.yaml", ROOT)
-    index = resolved.settings.knowledge.index
+    knowledge = resolved.settings.knowledge
+    assert knowledge is not None
+    index = knowledge.index
     digests = {runtime_config_sha256(resolved)}
     for uses in (
         {PERMISSIVE_CLASS: [u for u in EVERY_USE if u != "cloud_editor_reference"]},
@@ -697,9 +701,7 @@ def test_cf3_a_narrowed_class_map_changes_the_runtime_config_digest() -> None:
         narrowed_index = index.model_copy(
             update={"rights_class_uses": parse_rights_class_uses(uses)}
         )
-        narrowed_knowledge = resolved.settings.knowledge.model_copy(
-            update={"index": narrowed_index}
-        )
+        narrowed_knowledge = knowledge.model_copy(update={"index": narrowed_index})
         narrowed = resolved.settings.model_copy(update={"knowledge": narrowed_knowledge})
         digests.add(runtime_config_sha256(SimpleNamespace(settings=narrowed)))
     # The resume path refuses a job stored under another digest (config_changed).

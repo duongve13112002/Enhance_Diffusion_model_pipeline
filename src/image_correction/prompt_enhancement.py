@@ -60,6 +60,7 @@ from .image_references import (
     image_references_problem,
 )
 from .language_fields import attach_language_record, refuse_ignored_fields
+from .merged_reference_leak import carries_image_text
 from .model_text_contract import ModelTextField, ReadingReceipt, verify_receipt
 from .model_text_reader import (
     ModelTextReader,
@@ -70,6 +71,11 @@ from .model_text_reader import (
 from .prompts import PromptEnvelope, PromptFormat, PromptRole, build_prompt_envelope
 from .qwen_service import SHARED_STARTUP_BUDGET, STARTUP_TIMING
 from .reader_judges import ReaderIdentity
+from .reference_image_text import (
+    REFERENCE_TEXT_UNREADABLE,
+    ReferenceImageTextReader,
+    ReferenceTextUnreadableError,
+)
 from .reference_prompt_compiler import prompt_image_indexes
 from .requirement_ledger import (
     LOCAL_PLANNER_PROVIDER_ID,
@@ -86,7 +92,7 @@ from .requirement_ledger import (
     ledger_from_planner_payload,
 )
 from .vlm_prompts import PromptTemplateProvenance, VlmPromptRenderer
-from .vlm_provider_ids import PROVIDER_GEMINI
+from .vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI
 from .vlm_selection import PromptEnhancementSettings, identity_digest
 
 if TYPE_CHECKING:
@@ -94,6 +100,7 @@ if TYPE_CHECKING:
     from .config import GenerationEnhancementSettings
     from .merged_vlm_service import MergedTextSession
     from .qwen_client import InlineImageAttachment
+    from .text_check import TextReader
 
     MergedCheckSession = Callable[[float], AbstractAsyncContextManager[MergedTextSession]]
 
@@ -126,6 +133,8 @@ LEDGER_STAGE = "prompt_enhancement_ledger"
 LEDGER_RECHECK_STAGE = "prompt_enhancement_ledger_recheck"
 # The closed refusal a local candidate ledger that is incomplete or untrusted ends with.
 LEDGER_UNTRUSTED: Final = "candidate_ledger_untrusted"
+# Protocol-bound closed reason (decision 760): a rewrite carries text read in a kept reference.
+REFERENCE_TEXT_COPIED: Final = "reference_text_copied"
 # The redacted client failure codes that may enter lineage are the one closed export of the client
 # that raises them (``qwen_client.QWEN_CLIENT_FAILURE_CODES``); this module keeps no copy. A code
 # outside it is recorded as ``refused_unknown``. Recognising a code only names the reason: whether
@@ -706,6 +715,7 @@ _ATTEMPT_KEYS: Final = (
     "model_text_reading",
     "model_text_writer",
     "model_text_roster",
+    "reference_text_check",
 )
 
 
@@ -754,11 +764,14 @@ class GeminiEnhancerRoute:
     """The Gemini ``prompt_enhancement`` stage an enhancer runs on (decision 555, 1A).
 
     ``provider`` is the stage's ``GeminiVlmProvider`` (the window ledger and pinned job list are
-    its own); ``allow_cloud`` is the profile's cloud policy at composition.
+    its own); ``allow_cloud`` is the profile's cloud policy at composition;
+    ``max_check_input_bytes`` (``verification.max_prompt_bytes``, as the decision-672 rewrite
+    check) prices each candidate-ledger check before the rewrite spends and bounds its text.
     """
 
     provider: Any
     allow_cloud: bool
+    max_check_input_bytes: int
 
 
 class GeminiEnhancementClient:
@@ -788,6 +801,7 @@ class GeminiEnhancementClient:
         # The ledger call id of every call that reached the provider reservation step; the
         # lineage stores only their SHA-256 digests.
         self.call_ids: list[str] = []
+        self.image_transfers: list[Any] = []
 
     @property
     def planner_identity(self) -> tuple[str, str, str]:
@@ -805,14 +819,24 @@ class GeminiEnhancementClient:
         stage: str,
         response_schema: Mapping[str, Any],
         timeout_seconds: float | None = None,
+        max_output_tokens: int | None = None,
     ) -> Any:
         from .claude_escalation import EscalatedRawResponse
         from .route_a_reply_capture import ReplyCapture
-        from .vlm_providers import ProviderRequest
+        from .vlm_providers import ProviderImage, ProviderRequest
 
-        if images:
+        if images and stage != REWRITE_STAGE:
+            # Decision 755 (C7): only the rewrite reads the references; a ledger call never does.
             raise GeminiEnhancementRefusedError("images_unsupported")
         provider = self._route.provider
+        if images:
+            # Decision 755 (scenarios 11, 12): refused before any call id or ledger row, never
+            # truncated and never retried text-only; the code names the cause.
+            capacity = provider.images_per_call
+            if capacity == 0:
+                raise GeminiEnhancementRefusedError("provider_images_unsupported")
+            if len(images) > capacity:
+                raise GeminiEnhancementRefusedError("images_over_provider_cap")
         refusal = provider.admission_refusal(
             allow_cloud=self._route.allow_cloud,
             original_prompt_sha256=self._original_sha256,
@@ -828,26 +852,106 @@ class GeminiEnhancementClient:
         if self._deadline is not None:
             deadline = min(deadline, self._deadline)
         call_id = await provider.call_id(self._job_id, f"{owner_run_id}:{stage}")
-        self.call_ids.append(call_id)
         request = ProviderRequest(
             call_id=call_id,
             prompt_revision=stage[:128],
             system_text=system_text,
             user_text=user_text,
             schema=response_schema,
+            # Closed labels ``REFERENCE:<send order>`` as on the Claude route (decision 755, D1);
+            # the provider fits each image to its own transfer bound and refuses an excess count.
+            images=tuple(
+                ProviderImage(f"REFERENCE:{order}", item.media_type, item.data)
+                for order, item in enumerate(images, start=1)
+            ),
+            max_output_tokens=max_output_tokens,
         )
-        reply = await provider.complete(
-            request,
-            dict,
-            job_id=self._job_id,
-            deadline=deadline,
-            role_cap=self._role_cap,
-            seen=ReplyCapture(),
-        )
+        check_bytes = self._route.max_check_input_bytes
+        if stage == REWRITE_STAGE:
+            # Decision 755 (C7, rules 672/673): the rewrite spends only when it and its ledger
+            # check fit together, the rewrite priced with the images it really sends.
+            shortfall = await provider.rewrite_with_checks_refusal(
+                self._job_id, request, ENHANCER_LEDGER_CALLS, check_bytes
+            )
+            if shortfall is not None:
+                raise GeminiEnhancementRefusedError(f"rewrite_check_capacity_short:{shortfall}")
+        elif provider.usd_call(request).input_tokens_upper > check_bytes:
+            # The check was priced at this bound before the rewrite spent; a longer one is refused.
+            raise GeminiEnhancementRefusedError("ledger_check_over_projection")
+        self.call_ids.append(call_id)
+        seen = ReplyCapture()
+        try:
+            reply = await provider.complete(
+                request,
+                dict,
+                job_id=self._job_id,
+                deadline=deadline,
+                role_cap=self._role_cap,
+                seen=seen,
+            )
+        finally:
+            # Original and sent hashes of each image (no bytes), recorded once a request went out.
+            self.image_transfers.extend(seen.image_transfers or ())
         if not reply.identity_verified:
             # Billed, but a reply that does not prove the profile's model is no evidence.
             raise GeminiEnhancementRefusedError("model_mismatch")
         return EscalatedRawResponse(reply.content, reply.sha256, provider.model_id)
+
+
+@dataclass(frozen=True, slots=True)
+class ClaudePrimaryRewriteRoute:
+    """Decision 755: the named-window Claude rewrite an enhancer runs on (``provider_id`` claude).
+
+    ``controller`` admits the ``prompt_enhancement_primary`` role, ``manifest`` is the grant's
+    pinned job list and ``allow_cloud`` is the profile's cloud policy at composition.
+    """
+
+    controller: Any
+    manifest: Any
+    allow_cloud: bool
+
+
+# Closed lineage codes of the decision-755 rewrite's output bound (D4): the reply was cut by the
+# profile's ``max_output_tokens``; generation then uses the plain prompt (decision 186).
+REWRITE_OUTPUT_TRUNCATED: Final = "rewrite_output_truncated"
+
+
+def _rewrite_cut_record(error: Exception, bound: int | None) -> dict[str, Any] | None:
+    """The record of a rewrite reply cut at its profile bound, or ``None`` for another failure.
+
+    Local: the client's closed ``truncated_response`` (finish ``length``) with the usage of the
+    reply when one arrived; Gemini: the provider's ``OUTPUT_TRUNCATED`` (finish ``MAX_TOKENS``).
+    Only a bounded rewrite call maps here; any other cut keeps its own failure code.
+    """
+
+    from .qwen_client import QwenClientError
+    from .requirement_ledger import PlannerEscalationFailureCode
+    from .requirement_planner import PlannerProviderError
+
+    if bound is None:
+        return None
+    if isinstance(error, QwenClientError) and error.code == "truncated_response":
+        replies = getattr(error, "raw_responses", ()) or ()
+        usage = getattr(replies[0], "usage", None) if replies else None
+        return {
+            "provider_id": "local",
+            "finish_reason": "length",
+            "max_output_tokens": bound,
+            "completion_tokens": getattr(usage, "completion_tokens", None),
+            "prompt_tokens": getattr(usage, "prompt_tokens", None),
+        }
+    if (
+        isinstance(error, PlannerProviderError)
+        and error.escalation_failure_code is PlannerEscalationFailureCode.OUTPUT_TRUNCATED
+    ):
+        return {
+            "provider_id": PROVIDER_GEMINI,
+            "finish_reason": "MAX_TOKENS",
+            "max_output_tokens": bound,
+            "completion_tokens": None,
+            "prompt_tokens": None,
+        }
+    return None
 
 
 class PromptEnhancer:
@@ -866,9 +970,19 @@ class PromptEnhancer:
         escalation: ClaudeEscalationController | None = None,
         gemini: GeminiEnhancerRoute | None = None,
         model_text_reader: ModelTextReader | None = None,
+        claude_primary: ClaudePrimaryRewriteRoute | None = None,
+        reference_text_reader: ReferenceImageTextReader | None = None,
     ) -> None:
         self.settings = PromptEnhancementSettings.model_validate(settings.model_dump())
         on_gemini = self.settings.provider_id == PROVIDER_GEMINI
+        on_claude = self.settings.provider_id == PROVIDER_CLAUDE
+        if (claude_primary is not None) != on_claude or (
+            on_claude
+            and (client_context is not None or gemini is not None or escalation is not None)
+        ):
+            # Decision 755 (C3): the Claude primary rewrite is the one author; no local lease, no
+            # Gemini route and no decision-236 escalation beside it.
+            raise ValueError("the enhancer route must be the provider vlm.enhancement names")
         if (gemini is not None and not on_gemini) or (on_gemini and client_context is not None):
             # A route beside a local profile, or a local lease beside a Gemini profile, would run
             # the enhancer on a provider the profile does not name.
@@ -879,7 +993,9 @@ class PromptEnhancer:
         ):
             raise ValueError("a Gemini enhancer has no Claude author")
         self._gemini = gemini
+        self._claude_primary = claude_primary
         self._model_text_reader = model_text_reader
+        self._reference_text_reader = reference_text_reader
         # Decision 236: admitted only when the controller's role switch is on.
         self._escalation = (
             escalation
@@ -941,6 +1057,7 @@ class PromptEnhancer:
         gemini_client_factory: Any = None,
         gemini_secret_loader: Any = None,
         model_text_reader: ModelTextReader | None = None,
+        text_readers: Sequence[TextReader] | None = None,
     ) -> PromptEnhancer:
         from contextlib import asynccontextmanager
 
@@ -1010,6 +1127,18 @@ class PromptEnhancer:
             return unavailable("enhancer_instance_unavailable", configured)
         if limits is None:
             return unavailable("enhancer_planner_not_configured", configured)
+        reference_text_reader: ReferenceImageTextReader | None = None
+        if generation is not None and generation.reference_text_check:
+            # Decision 760: only the configured text_verification readers read reference text.
+            from .ocr_client import OcrClientError, text_readers_from_settings
+
+            try:
+                readers = (
+                    text_readers_from_settings(resolved) if text_readers is None else text_readers
+                )
+                reference_text_reader = ReferenceImageTextReader(readers)
+            except (OcrClientError, ValueError):
+                return unavailable("reference_text_reader_unavailable", configured)
         if enhancement.provider_id == PROVIDER_GEMINI:
             block = resolved.settings.gemini_vlm
             identity = {
@@ -1046,8 +1175,54 @@ class PromptEnhancer:
                 limits=limits,
                 cleanup_timeout_seconds=cleanup,
                 generation=generation,
-                gemini=GeminiEnhancerRoute(provider, resolved.settings.policy.allow_cloud is True),
+                gemini=GeminiEnhancerRoute(
+                    provider,
+                    resolved.settings.policy.allow_cloud is True,
+                    resolved.settings.verification.max_prompt_bytes,
+                ),
                 model_text_reader=model_text_reader,
+                reference_text_reader=reference_text_reader,
+            )
+        if enhancement.provider_id == PROVIDER_CLAUDE:
+            # Decision 755: the named-window Claude rewrite; no local lease is composed.
+            from .claude_arm_manifest import load_named_primary_manifest
+            from .claude_capabilities import ClaudeSetupError
+            from .claude_escalation import escalation_controller_from_settings
+            from .claude_settings import CLAUDE_PRIMARY_REWRITE_ROLE
+
+            claude = resolved.settings.claude
+            descriptor: dict[str, Any] = {
+                "provider_id": PROVIDER_CLAUDE,
+                "model_id": None if claude is None else claude.model_id,
+                "runtime_revision": None,
+            }
+            claude_identity: dict[str, Any] = {
+                "identity_source": "configured_claude_primary_rewrite",
+                "descriptor": descriptor,
+            }
+            try:
+                controller = escalation_controller_from_settings(
+                    resolved, CLAUDE_PRIMARY_REWRITE_ROLE
+                )
+                if controller is None or claude is None:
+                    return unavailable("enhancer_claude_primary_unavailable", claude_identity)
+                manifest = load_named_primary_manifest(resolved.project_paths, claude)
+            except (ClaudeSetupError, ConfigurationError, OSError, ValueError):
+                return unavailable("enhancer_claude_primary_unavailable", claude_identity)
+            descriptor["runtime_revision"] = controller.runtime_revision
+            return cls(
+                enhancement,
+                client_context=None,
+                call_identity=claude_identity,
+                project_root=root,
+                limits=limits,
+                cleanup_timeout_seconds=cleanup,
+                generation=generation,
+                model_text_reader=model_text_reader,
+                reference_text_reader=reference_text_reader,
+                claude_primary=ClaudePrimaryRewriteRoute(
+                    controller, manifest, resolved.settings.policy.allow_cloud is True
+                ),
             )
         try:
             selected = role_settings(resolved, "prompt_enhancer")
@@ -1093,6 +1268,7 @@ class PromptEnhancer:
             generation=generation,
             escalation=escalation_controller_from_settings(resolved, "prompt_enhancement"),
             model_text_reader=model_text_reader,
+            reference_text_reader=reference_text_reader,
         )
         instance._managed_clients = clients
         return instance
@@ -1131,6 +1307,8 @@ class PromptEnhancer:
                     allowed.add((self._escalation.provider_id, self._escalation.model_id))
                 if self._gemini is not None:
                     allowed.add((PROVIDER_GEMINI, self._gemini.provider.model_id))
+                if self._claude_primary is not None:
+                    allowed.add((PROVIDER_CLAUDE, self._claude_primary.controller.model_id))
                 if (writer.provider_id, writer.model_id) not in allowed:
                     return False
             else:
@@ -1375,6 +1553,8 @@ class PromptEnhancer:
             "image_references": merged_image_references or (),
             "reference_roster": tuple(item.sha256 for item in supplied_references),
             "model_writer": merged_writer_identity,
+            # Decision 760: one read per reference image for the whole job (every attempt).
+            "reference_text_cache": {},
         }
         # Decision 236. Lineage top level always describes the attempt whose result is
         # returned (the local one when every attempt failed); ``escalation`` keeps the other.
@@ -1416,10 +1596,15 @@ class PromptEnhancer:
             return result(reason, prompt)
         if self._gemini is not None:
             # Decision 555 (1A): the profile's one author. No local lease, no Claude, no fallback
-            # to another provider; a failure is the recorded plain-prompt fallback.
-            if sent_references:
-                return result("gemini_references_unsupported")
+            # to another provider; a failure is the recorded plain-prompt fallback. Decision 755
+            # (C7): the references go with the rewrite; the window's image budget is checked at
+            # load and by the provider, which refuses an excess (never a text-only resend).
             prompt, reason = await self._gemini_attempt(call_kwargs, lineage, job_id)
+            return result(reason, prompt)
+        if self._claude_primary is not None:
+            # Decision 755 (C3): the one author, images included; no local lease, no recheck and
+            # no other provider after a failure: a failure is the recorded plain prompt (186).
+            prompt, reason = await self._claude_primary_attempt(call_kwargs, lineage, job_id)
             return result(reason, prompt)
         if escalation is not None and sent_references:
             lineage["escalation_unavailable"] = "claude_references_unsupported"
@@ -1498,6 +1683,9 @@ class PromptEnhancer:
                                     work_deadline=work_deadline,
                                     lineage=lineage,
                                     timing=timing,
+                                    rewrite_max_output_tokens=(
+                                        self.settings.rewrite_max_output_tokens
+                                    ),
                                 )
                             except Exception:
                                 calls_failed = True
@@ -1622,6 +1810,73 @@ class PromptEnhancer:
         except Exception as error:
             return None, self._failure_reason(error)
 
+    async def _claude_primary_attempt(
+        self, call_kwargs: dict[str, Any], lineage: dict[str, Any], job_id: str
+    ) -> tuple[str | None, str]:
+        """Decision 755: one image-aware Claude rewrite; every failure is a closed reason.
+
+        The candidate ledger is the structured one (no second call), so the job spends at most
+        the grant's per-job rewrite cap. A cut reply is ``rewrite_output_truncated``.
+        """
+
+        from .claude_call_ledger import ClaudeLedgerError
+        from .claude_capabilities import ClaudeSetupError
+        from .claude_escalation import ClaudePrimaryRewriteClient
+        from .requirement_ledger import PlannerEscalationFailureCode
+        from .requirement_planner import PlannerProviderError
+
+        route = self._claude_primary
+        assert route is not None
+        lineage["enhancer_provider_id"] = PROVIDER_CLAUDE
+        lineage["enhancer_model_id"] = route.controller.model_id
+        lineage["runtime_revision"] = route.controller.runtime_revision
+        work_deadline = asyncio.get_running_loop().time() + self.settings.timeout_seconds
+        try:
+            client = ClaudePrimaryRewriteClient(
+                route.controller,
+                route.manifest,
+                job_id=job_id,
+                original_prompt_sha256=lineage["original_prompt_sha256"],
+                allow_cloud=route.allow_cloud,
+                rewrite_stage=REWRITE_STAGE,
+                deadline=work_deadline,
+            )
+        except ClaudeSetupError:
+            return None, "claude_setup_refused"
+        refusal = client.admission_refusal()
+        if refusal is not None:
+            return None, f"claude_{refusal}"
+        try:
+            try:
+                async with asyncio.timeout_at(work_deadline):
+                    return await self._calls(
+                        client,
+                        **(call_kwargs | {"structured_only": True}),
+                        work_deadline=work_deadline,
+                        lineage=lineage,
+                    )
+            finally:
+                # Original and sent hashes, sizes and media types of each image (no bytes).
+                lineage["reference_image_transfers"] = [
+                    dict(item) for item in client.image_transfers
+                ]
+        except TimeoutError:
+            return None, "timeout"
+        except PlannerProviderError as error:
+            code = error.escalation_failure_code
+            if code is PlannerEscalationFailureCode.OUTPUT_TRUNCATED:
+                lineage["rewrite_output_bound"] = {"finish_reason": "max_tokens"}
+                return None, REWRITE_OUTPUT_TRUNCATED
+            return None, f"claude_{(code or error.outcome).value}"
+        except ClaudeSetupError:
+            return None, "claude_setup_refused"
+        except ClaudeLedgerError:
+            return None, "claude_ledger_refused"
+        except ValidationError:
+            return None, "invalid_output"
+        except Exception as error:
+            return None, self._failure_reason(error)
+
     async def _gemini_attempt(
         self, call_kwargs: dict[str, Any], lineage: dict[str, Any], job_id: str
     ) -> tuple[str | None, str]:
@@ -1651,7 +1906,11 @@ class PromptEnhancer:
             try:
                 async with asyncio.timeout_at(work_deadline):
                     return await self._calls(
-                        client, **call_kwargs, work_deadline=work_deadline, lineage=lineage
+                        client,
+                        **call_kwargs,
+                        work_deadline=work_deadline,
+                        lineage=lineage,
+                        rewrite_max_output_tokens=self.settings.rewrite_max_output_tokens,
                     )
             finally:
                 lineage["gemini_call_ids"] = [
@@ -1766,6 +2025,8 @@ class PromptEnhancer:
         structured_only: bool = False,
         recheck: dict[str, Any] | None = None,
         merged_check_session: MergedCheckSession | None = None,
+        rewrite_max_output_tokens: int | None = None,
+        reference_text_cache: dict[str, tuple[str, ...]] | None = None,
     ) -> tuple[str | None, str]:
         generation = self._generation
         candidate = supplied
@@ -1785,19 +2046,34 @@ class PromptEnhancer:
                     for order, item in enumerate(references, start=1)
                 ]
                 lineage["references_omitted"] = reference_count - len(references)
-            raw = await _timed(
-                timing,
-                "rewrite_call_seconds",
-                client.request_inline_completion(
-                    system_text=system_text,
-                    user_text=original,
-                    images=tuple(references),
-                    owner_run_id=request_id,
-                    stage=REWRITE_STAGE,
-                    response_schema=EnhancementOutput.model_json_schema(),
-                    timeout_seconds=self._remaining(work_deadline),
-                ),
+            bound = (
+                {}
+                if rewrite_max_output_tokens is None
+                else {"max_output_tokens": rewrite_max_output_tokens}
             )
+            try:
+                raw = await _timed(
+                    timing,
+                    "rewrite_call_seconds",
+                    client.request_inline_completion(
+                        system_text=system_text,
+                        user_text=original,
+                        images=tuple(references),
+                        owner_run_id=request_id,
+                        stage=REWRITE_STAGE,
+                        response_schema=EnhancementOutput.model_json_schema(),
+                        timeout_seconds=self._remaining(work_deadline),
+                        **bound,
+                    ),
+                )
+            except Exception as error:
+                cut = _rewrite_cut_record(error, rewrite_max_output_tokens)
+                if cut is None:
+                    raise
+                # Decision 755 (D4): a reply cut at the bound is refused even when its prefix
+                # parses; no retry of any kind, generation uses the plain prompt (186).
+                lineage["rewrite_output_bound"] = cut
+                return None, REWRITE_OUTPUT_TRUNCATED
             output = validate_json_bounded(
                 EnhancementOutput, raw.content, max_depth=MAX_STORED_JSON_DEPTH
             )
@@ -1865,6 +2141,12 @@ class PromptEnhancer:
             )
             lineage["verified"] = True
             return candidate, "preservation_proven"
+        if generation is not None and generation.reference_text_check:
+            text_refusal = await self._reference_text_refusal(
+                candidate, original, references, reference_text_cache, lineage
+            )
+            if text_refusal is not None:
+                return None, text_refusal
         extracted, reason = await self._candidate_ledger(
             client,
             candidate=candidate,
@@ -1892,6 +2174,60 @@ class PromptEnhancer:
             # Decision 547: the caller may ask Claude for this ledger once the lease is released.
             recheck["candidate"] = candidate
         return verdict
+
+    async def _reference_text_refusal(
+        self,
+        candidate: str,
+        original: str,
+        references: Sequence[InlineImageAttachment],
+        cache: dict[str, tuple[str, ...]] | None,
+        lineage: dict[str, Any],
+    ) -> str | None:
+        """Decision 760: refuse a rewrite that copies text read in a reference the rewrite saw.
+
+        Only runs when the profile's ``reference_text_check`` is true. The record row holds
+        hashes, reader ids and counts, never the read text; the row stays when the rewrite is
+        refused, so the plain-prompt fallback names the cause.
+        """
+
+        generation = self._generation
+        assert generation is not None and generation.reference_text_min_span_bytes is not None
+        min_span = generation.reference_text_min_span_bytes
+        row: dict[str, Any] = {
+            "status": "no_reference",
+            "min_span_bytes": min_span,
+            "readers": [],
+            "images": [],
+        }
+        lineage["reference_text_check"] = row
+        if not references:
+            return None
+        reader = self._reference_text_reader
+        if reader is None:
+            # The loader refuses this profile without readers; a hand-built enhancer fails closed.
+            row["status"] = "reader_unavailable"
+            return REFERENCE_TEXT_UNREADABLE
+        row["readers"] = list(reader.reader_ids)
+        read_texts: list[str] = []
+        shared = {} if cache is None else cache
+        try:
+            for item in references:
+                texts = await reader.texts(item.sha256, item.data, shared)
+                row["images"].append(
+                    {"sha256": item.sha256, "characters": [len(text) for text in texts]}
+                )
+                read_texts.extend(texts)
+        except ReferenceTextUnreadableError as error:
+            row["status"] = "unreadable"
+            row["failed_reader"] = str(error)
+            return REFERENCE_TEXT_UNREADABLE
+        if carries_image_text(
+            candidate, original=original, image_texts=read_texts, min_span_bytes=min_span
+        ):
+            row["status"] = "copied"
+            return REFERENCE_TEXT_COPIED
+        row["status"] = "passed"
+        return None
 
     def _judge_candidate(
         self,

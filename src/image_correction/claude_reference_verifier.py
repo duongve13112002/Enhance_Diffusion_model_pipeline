@@ -40,6 +40,7 @@ from image_correction.claude_client import (
 from image_correction.claude_escalation import ClaudeEscalationController, escalation_call_id
 from image_correction.claude_settings import (
     CLAUDE_MODEL_MEMORY_ROLE,
+    CLAUDE_NAMED_PRIMARY_TRIGGER,
     CLAUDE_NAMED_SAM_CONCEPT_TRIGGER,
     CLAUDE_PRIMARY_VLM_TRIGGER,
     CLAUDE_REFERENCE_VERIFY_ROLE,
@@ -114,7 +115,11 @@ class ClaudeReferenceVerifier:
         job_mode: str = _ARM_GENERATION_MODE,
         prompt_revision: str = _PROMPT_REVISION,
         named_sam_role_cap: int | None = None,
+        named_primary_role_cap: int | None = None,
     ) -> None:
+        # ``named_primary_role_cap`` (decision 755): the reference verifier booked in a named
+        # window under the named primary grant, beside the planner and without the arm; only the
+        # reference role of a generation job, with reference images, may take this branch (C5).
         # ``role``, ``call_prefix`` and ``candidate_image`` let the model-memory confirmation
         # (T-E2f) reuse this one image-capable choke point under its own ledger role; the defaults
         # are the reference verifier's, unchanged. ``candidate_image`` labels the one attached
@@ -131,7 +136,21 @@ class ClaudeReferenceVerifier:
             raise ClaudeSetupError("the arm job mode is unknown")
         if not controller.allows(role):
             raise ClaudeSetupError(f"the Claude {role} role is not enabled")
-        if named_sam_role_cap is None:
+        if named_primary_role_cap is not None:
+            primary = controller.client.settings.escalation.named_primary_roles
+            if (
+                named_sam_role_cap is not None
+                or role != CLAUDE_REFERENCE_VERIFY_ROLE
+                or job_mode != _ARM_GENERATION_MODE
+                or candidate_image
+                or named_primary_role_cap < 1
+                or primary is None
+                or not primary.grants(role)
+                or manifest.authorizing_decision != primary.authorizing_decision
+                or manifest.sha256 != primary.job_manifest_sha256
+            ):
+                raise ClaudeSetupError("the named primary job manifest does not grant this route")
+        elif named_sam_role_cap is None:
             arm = controller.arm_admission()
             if role not in arm.granted_roles:
                 raise ClaudeSetupError(f"the arm window does not grant the {role} role")
@@ -155,6 +174,7 @@ class ClaudeReferenceVerifier:
         self._job_mode = job_mode
         self._prompt_revision = prompt_revision
         self._named_sam_role_cap = named_sam_role_cap
+        self._named_primary_role_cap = named_primary_role_cap
         self.model_id = controller.model_id
 
     def admission_refusal(self, *, allow_cloud: bool, original_prompt_sha256: str) -> str | None:
@@ -180,6 +200,11 @@ class ClaudeReferenceVerifier:
         if self._named_sam_role_cap is not None:
             return (
                 self._controller.ledger.named_sam_remaining()
+                // self._controller.client.settings.attempts_per_call
+            )
+        if self._named_primary_role_cap is not None:
+            return (
+                self._controller.ledger.named_role_remaining(self._role)
                 // self._controller.client.settings.attempts_per_call
             )
         arm = self._controller.arm_admission()
@@ -211,6 +236,14 @@ class ClaudeReferenceVerifier:
                 is not None
             ):
                 raise ReferenceVerifierError(CODE_SETUP_REFUSED)
+            named_sam = ClaudeNamedSamAdmission(
+                owner_run_id,
+                claude_window_budget_hash(self._controller.client.settings.ledger),
+                self._manifest.sha256,
+            )
+        elif self._named_primary_role_cap is not None:
+            # Decision 755: the job admission was checked before the stage ran (the returned
+            # ``admission_refusal``, as on the arm); the ledger and client bind the grant again.
             named_sam = ClaudeNamedSamAdmission(
                 owner_run_id,
                 claude_window_budget_hash(self._controller.client.settings.ledger),
@@ -295,10 +328,16 @@ class ClaudeReferenceVerifier:
                 trigger=(
                     CLAUDE_PRIMARY_VLM_TRIGGER
                     if named_sam is None
+                    else CLAUDE_NAMED_PRIMARY_TRIGGER
+                    if self._named_primary_role_cap is not None
                     else CLAUDE_NAMED_SAM_CONCEPT_TRIGGER
                 ),
                 deadline=asyncio.get_running_loop().time() + timeout_seconds,
-                role_cap=self._named_sam_role_cap,
+                role_cap=(
+                    self._named_primary_role_cap
+                    if self._named_primary_role_cap is not None
+                    else self._named_sam_role_cap
+                ),
                 named_sam=named_sam,
             )
         except PlannerProviderError as error:
@@ -362,7 +401,11 @@ def claude_reference_verifier_from_settings(
     and ``secret_loader`` are the seams of the Claude transport (tests inject labelled doubles).
     """
 
-    from image_correction.claude_arm_manifest import load_arm_job_manifest, load_named_sam_manifest
+    from image_correction.claude_arm_manifest import (
+        load_arm_job_manifest,
+        load_named_primary_manifest,
+        load_named_sam_manifest,
+    )
     from image_correction.claude_escalation import escalation_controller_from_settings
 
     if role != CLAUDE_SAM_CONCEPT_ROLE and not verifier_may_attest(
@@ -387,7 +430,19 @@ def claude_reference_verifier_from_settings(
     if controller is None:
         raise ClaudeSetupError(f"the Claude {role} role is not enabled")
     named_cap = None
-    if role == CLAUDE_SAM_CONCEPT_ROLE and claude.escalation.named_sam_concept is not None:
+    primary_cap = None
+    primary_grant = claude.escalation.named_primary_roles
+    if role == CLAUDE_REFERENCE_VERIFY_ROLE and primary_grant is not None:
+        # Decision 755: the named grant, never the arm, serves this role when it is declared
+        # (``allows`` routes it there); the per-job cap is the profile's finite reference limit.
+        pipeline = resolved.settings.generation_pipeline
+        block = None if pipeline is None else pipeline.retrieval.reference_verification
+        job_cap = None if block is None else block.max_calls_per_job
+        if job_cap is None:
+            raise ClaudeSetupError("the named reference verification job limit is missing")
+        primary_cap = job_cap * claude.attempts_per_call
+        manifest = load_named_primary_manifest(resolved.project_paths, claude)
+    elif role == CLAUDE_SAM_CONCEPT_ROLE and claude.escalation.named_sam_concept is not None:
         count = resolved.settings.count_verification
         cap = None if count is None or count.sam is None else count.sam.concept_max_calls_per_job
         if cap is None:
@@ -407,6 +462,7 @@ def claude_reference_verifier_from_settings(
         job_mode=job_mode,
         prompt_revision=prompt_revision,
         named_sam_role_cap=named_cap,
+        named_primary_role_cap=primary_cap,
     )
 
 

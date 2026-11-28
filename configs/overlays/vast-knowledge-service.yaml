@@ -44,6 +44,7 @@ claude:
     verification_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     concept_select_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     reference_verify_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
+    prompt_enhancement_primary: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     model_memory_confirm: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     sam_concept: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
     reader: {thinking_mode: adaptive, thinking_budget_tokens: null, thinking_display: omitted, effort: null}
@@ -73,6 +74,10 @@ claude:
     named_escalation_role_limits:
       merged_vlm: 48
       sam_concept: 4
+      # Decision 755 (C2): required; 0/false stay out of the window hash and the 687 digest.
+      prompt_enhancement_primary: 0
+      reference_verify_primary: 0
+      role_ceilings_partition: false
     role_ceiling_raise:
       authorizing_decision: "687"
       window_budget_sha256: 8f67411d94d680c3b3df168f1c2a7b92e5987910455a4d48b7413ca2de903e4b
@@ -86,6 +91,9 @@ claude:
         named_escalation_role_limits:
           merged_vlm: 6
           sam_concept: 4
+          prompt_enhancement_primary: 0
+          reference_verify_primary: 0
+          role_ceilings_partition: false
     path: ./runs/claude-provider/store-transfer-649.sqlite3
     sqlite_driver: pysqlite3
     sqlite_minimum_version: 3.51.3
