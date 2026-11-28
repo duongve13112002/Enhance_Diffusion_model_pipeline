@@ -2,7 +2,8 @@
 
 The window is the ``claude.ledger`` block of ``--config`` (a rendered runtime profile). Only that
 block is validated, because a closed window's profile may no longer load as a whole (decision 755,
-C9: the r6d profiles are evidence only). Without ``--apply`` the ledger is opened read-only and
+C9: the r6d profiles are evidence only). The profile must be inside ``--project-root``. Relative
+paths use the current working directory. Without ``--apply`` the ledger is opened read-only and
 the script reports the spend it would record. With ``--apply`` one closure row is appended to the
 ledger's meta table in one ``BEGIN IMMEDIATE`` transaction; no existing row changes and no ledger
 is ever created. Every later reservation on that ledger is refused, and a successor window names
@@ -58,7 +59,9 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         paths = ProjectPaths(args.project_root.resolve())
-        config = paths.resolve(Path(args.config).resolve(), require_exists=True)
+        # Preserve the CLI's working directory and let the resolver reject raw traversal.
+        candidate = Path.cwd() / args.config
+        config = paths.resolve(candidate, approved_directories=None, require_exists=True)
         settings = ClaudeLedgerSettings.model_validate(_ledger_block(config))
     except (OSError, ValueError, ValidationError):
         print(json.dumps({"outcome": "refused", "reason": "profile"}))

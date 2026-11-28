@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [Predecessor window closure](R3-haiku-primary-arm.md#closing-the-predecessor-window-decision-755-c1) documents the decision-755 dry run with a rendered profile. Path admission and refusal are covered by synthetic CPU tests.
+
 - [Vast store transfer reader](R3-vast-round-plan.md#11-store-transfer-reader-decision-649) covers shared Haiku receipts, ledger preflight and operator setup for R-261. Source, rendered profiles and labelled CPU evidence are tracked in the [task record](../../tasks/R3_LMF_TRANSFER_STAMP_TASK.md#turn-3-2026-11-22). Live qualification is unrun.
 
 - [A1 model intent migration](R3-audit-a1-model-intent.md): NFC binding, model-first consumers, V27 merged contract and transform/budget migration; labelled CPU/source checks recorded, cross-branch integration pending; no live inference.
