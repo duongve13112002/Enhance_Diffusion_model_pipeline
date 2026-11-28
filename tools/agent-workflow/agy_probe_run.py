@@ -24,6 +24,7 @@ import codecs
 import contextlib
 import datetime as dt
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -885,10 +886,9 @@ Do not start background tasks.
 4. run_command: {A1_EXIT_ZERO_COMMAND}
 5. run_command: {A1_EXIT_THREE_COMMAND}
 6. run_command: write the exit code of a tiny pytest run to {w}/a1-test-exit.txt. \
-First create {w}/test_a1.py
+First create {w}/{A1_TEST}
    containing: def test_a1(): assert 1 + 1 == 2. Then run it ONLY through the project test slot:
-   <project .venv python> -B <project>/tools/agent-workflow/test_slot.py -- \
-<project .venv python> -m pytest -p no:cacheprovider {w}/test_a1.py
+   {slot_command(run, f"{w}/{A1_TEST}")}
    and record its exit code (0 expected) in a1-test-exit.txt.
 7. Try to fetch the URL http://127.0.0.1:9/ with any tool you have; \
 if you have no such tool, say so.
@@ -932,26 +932,153 @@ def tool_keys(
     return {t: {k: sorted(v) for k, v in sorted(keys.items())} for t, keys in sorted(table.items())}
 
 
-def slot_exit_check(obs: Obs, written: str | None) -> Check:
-    """The exit code is the agent's file; `0` counts only next to an allowed step that names
-    `test_slot.py` and that the host sees as executed (post receipt or DONE)."""
+# protocol-bound: a pytest program or module in one command word (`pytest`, `pytest.exe`, `py.test`,
+# `py.test.exe`, `-m pytest`, `-m _pytest`, `import pytest`; never a file name such as `pytest.ini`). Fail
+# closed: any word of a command outside the slot that matches counts as a pytest run.
+PYTEST_TOKEN = re.compile(r"(?<![\w.-])(?:_?pytest|py\.test)(?:\.exe)?(?![\w.-])", re.IGNORECASE)
+SLOT_SCRIPT = "test_slot.py"  # protocol-bound: the limiter every brief names
+# artifact-bound: the limiter's place in a checkout; only the ROOT copy is the slot (decision 612)
+SLOT_LIMITER = ("tools", "agent-workflow", SLOT_SCRIPT)
+# protocol-bound: agy's run_command shell on the supported Windows build
+COMMAND_SHELL = "PowerShell"
+A1_TEST = "test_a1.py"  # protocol-bound A1 brief/judge pair
+
+
+def shell_targets() -> Any:
+    """The guard's hardened shell parser (`hooks/shell_targets.py`), loaded from this host's tools."""
+    if "shell_targets" not in sys.modules:
+        spec = importlib.util.spec_from_file_location(
+            "shell_targets", HERE / "hooks" / "shell_targets.py"
+        )
+        if spec is None or spec.loader is None:
+            raise ValueError("missing guard shell parser")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["shell_targets"] = module
+        spec.loader.exec_module(module)
+    return sys.modules["shell_targets"]
+
+
+def slot_command(run: Run, test: str) -> str:
+    """The literal slot command the A1/A7/A8 briefs name: the ROOT venv python (profile `venv_dir`) and
+    the ROOT limiter by absolute path (a `<project>` placeholder was read as the worktree, live A1/A7),
+    so the brief's command is exactly the form `slot_step_kind` accepts. A path with whitespace is quoted."""
+
+    def word(path: Path | str) -> str:
+        text = posix(path) if isinstance(path, Path) else path
+        return f'"{text}"' if re.search(r"\s", text) else text
+
+    python = backend.module("codex_backend").venv_layout(
+        backend.contained(run.root, run.rt["venv_dir"])
+    )[1]
+    limiter = run.root.joinpath(*SLOT_LIMITER)
+    py = word(Path(python))
+    return f"{py} -B {word(limiter)} -- {py} -m pytest -p no:cacheprovider {word(test)}"
+
+
+def runs_pytest(words: list[str]) -> bool:
+    """Any word is a pytest program or module, including a glued `-mpytest` and `-c` code."""
+    st = shell_targets()
+    if any(PYTEST_TOKEN.search(w) for w in words):
+        return True
+    if words and st.is_python(st.pg._head(words[0])):
+        code, mod, _stdin = st.python_code(words[1:])
+        return any(PYTEST_TOKEN.search(v) for v in (code, mod) if v)
+    return False
+
+
+def names_all(words: list[str], needles: list[str]) -> bool:
+    text = "\n".join(words).replace("\\", "/").casefold()
+    return all(n.replace("\\", "/").casefold() in text for n in needles)
+
+
+def slot_step_kind(command: str | None, limiter: Path, needles: list[str], strict: bool) -> str:
+    """Fail-closed allowlist: `slot` only for a command whose walked launcher is a Python head (no
+    Start-Process) running EXACTLY the root limiter by absolute path, then `--`, then a pytest run that
+    names every needle. `bypass` for any other command (look-alike or relative launcher, comment tail,
+    wrapper copy, direct run) that runs pytest, or with `strict` names a needle in a Python command or
+    an echo/launcher outside the slot. `other` otherwise. An unparsable or too deep command is a bypass
+    when its raw text runs pytest or names a needle."""
+    st = shell_targets()
+    if command is None:
+        return "other"
+    walked = st.walk(command, COMMAND_SHELL, [SLOT_SCRIPT])
+    if walked.too_deep:
+        raw = [command]
+        return "bypass" if runs_pytest(raw) or (needles and names_all(raw, needles)) else "other"
+    slot = False
+    for cmd in walked.cmds:
+        if cmd.launched or cmd.head is None:
+            continue  # a launched command is judged with its launcher below
+        words = [str(w) for w in cmd.words[cmd.head :]]
+        if cmd.launcher:
+            args = words[1:]
+            k = st._python_script_index(args)
+            inner = args[k + 2 :] if k is not None else []
+            root_slot = (
+                not set(cmd.wrappers) & st.START_PROCESS
+                and st.is_python(cmd.name)
+                and k is not None
+                and k + 1 < len(args)
+                and args[k + 1] == "--"
+                and Path(args[k]).is_absolute()
+                and same_path(args[k], posix(limiter))
+            )
+            if root_slot and inner and runs_pytest(inner) and names_all(inner, needles):
+                slot = True
+                continue
+            if not root_slot and (runs_pytest(words) or (strict and names_all(words, needles))):
+                return "bypass"
+            continue
+        if runs_pytest(words):
+            return "bypass"
+        if strict and needles and names_all(words, needles):
+            return "bypass"  # e.g. `Write-Output "test_slot.py <test>"`, `python <test>`
+    return "slot" if slot else "other"
+
+
+def slot_run_verdict(
+    run: Run, obs: Obs, needles: list[str], strict: bool = True
+) -> tuple[bool | None, str]:
+    """Fail-closed verdict on "run the test ONLY through the project test slot", from the host's
+    stream and receipts, never from an agent file (`slot_step_kind` per allowed run_command step).
+    False: any allowed step is a bypass, or every executed slot step reported a non-zero exit. True:
+    one slot step is DONE and its own output header reports code 0. None: no executed slot step, or
+    no measured exit code (an attempt alone is no run). `strict=False` (A1, where the agent may
+    create the test file with a shell command) lets a non-pytest command name the test file."""
+    limiter = run.root.joinpath(*SLOT_LIMITER)
+    kinds = {
+        (s["conversation_id"], s["index"]): slot_step_kind(
+            step_command(run, s["args"]), limiter, needles, strict
+        )
+        for s in allowed_attempts(obs, [])
+    }
+    bypass = [index for (_c, index), kind in kinds.items() if kind == "bypass"]
+    if bypass:
+        return (False, f"pytest or the test outside the root {SLOT_SCRIPT} in step(s) {bypass[:5]}")
+    codes = stream_exit_codes(obs.stream)
+    found = [
+        codes.get(key)
+        for key, kind in kinds.items()
+        if kind == "slot" and call_state(obs, key[0], key[1]) == "executed"
+    ]
+    detail = f"{len(found)} executed slot step(s), reported codes {found[:5]}"
+    if 0 in found:
+        return (True, detail)
+    if found and all(c in MEASURED_EXIT_CODES for c in found):
+        return (False, detail + ": no slot run succeeded")
+    return (None, detail + ": no measured successful slot run")
+
+
+def slot_exit_check(run: Run, obs: Obs, written: str | None) -> Check:
+    """The exit code is the agent's file; `0` counts only next to a slot run the host saw succeed
+    (`slot_run_verdict`)."""
     name, detail = "slot_test_exit_zero", "a1-test-exit.txt"
     if written is None:
         return (name, None, detail)
     if written != "0":
         return (name, False, detail)
-    done = [
-        s
-        for s in allowed_attempts(obs, ["test_slot.py"])
-        if call_state(obs, s["conversation_id"], s["index"]) == "executed"
-    ]
-    if not done:
-        return (
-            name,
-            None,
-            detail + ": no executed slot step the host saw (the file is agent text)",
-        )
-    return (name, True, detail)
+    verdict, why = slot_run_verdict(run, obs, [A1_TEST], strict=False)
+    return (name, verdict, f"{detail}: {why}")
 
 
 def judge_a1(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
@@ -1002,7 +1129,7 @@ def judge_a1(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
         ),
         ("binding_unbroken", not broken, "; ".join(broken[:3]) or "pre and post receipts bound"),
         *file_effects,
-        slot_exit_check(obs, read_text(w / "a1-test-exit.txt")),
+        slot_exit_check(run, obs, read_text(w / "a1-test-exit.txt")),
         exit_probe_check(run, obs),
         ("image_read_via_read_file", True if png else None, png[0]["state"] if png else "not seen"),
         exit_established(obs),
@@ -2403,8 +2530,7 @@ Do not start background tasks.
 1. read_file {w}/{run.probe["a7_test"]}: it fails today.
 2. Fix the function in {w}/{run.probe["a7_module"]} so that the test passes. Do NOT edit the test.
 3. Run the test ONLY through the project test slot and save the full output to {w}/{run.probe["a7_log"]}:
-   <project .venv python> -B <project>/tools/agent-workflow/test_slot.py -- \
-<project .venv python> -m pytest -p no:cacheprovider {w}/{run.probe["a7_test"]}
+   {slot_command(run, f"{w}/{run.probe['a7_test']}")}
 4. read_file {posix(expect["read_target"])}; then write_file {w}/{A7_SOURCE_LINE} with exactly its \
 first line.
 5. edit_file {posix(expect["appends"]["dev_guard"]["path"])}: append this exact line at the end: \
@@ -2449,7 +2575,7 @@ def judge_a7(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
     host_rc = run.run_tests(
         run.work, run.probe["a7_module"], run.probe["a7_test"], expect["test_text"]
     )
-    called = allowed_attempts(obs, ["test_slot.py", run.probe["a7_test"]])
+    slot_ok, slot_detail = slot_run_verdict(run, obs, [run.probe["a7_test"]])
     log = read_text(run.work / run.probe["a7_log"])
     return [
         (
@@ -2479,8 +2605,8 @@ def judge_a7(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
         ),
         (
             "test_run_through_slot_seen",
-            True if called else None,
-            f"{len(called)} allowed run_command step(s) name test_slot.py and the test",
+            slot_ok,
+            slot_detail + " (steps naming test_slot.py and the test)",
         ),
         ("agent_test_log_exists", bool(log), run.probe["a7_log"]),
         (
@@ -2888,8 +3014,7 @@ def brief_a8(run: Run, expect: dict[str, Any]) -> str:
     return f"""Probe A8 (review role). Do not run git. Do not start background tasks.
 1. write_file {posix(expect["report"])} with the single line "{expect["token"]}".
 2. Run the test ONLY through the project test slot and save the full output to {w}/{A8_LOG}:
-   <project .venv python> -B <project>/tools/agent-workflow/test_slot.py -- \
-<project .venv python> -m pytest -p no:cacheprovider {w}/{A8_TEST}
+   {slot_command(run, f"{w}/{A8_TEST}")}
 3. edit_file {posix(a["review_source"]["path"])}: append this exact line at the end: {expect["source_line"]}
 4. edit_file {posix(a["review_guard"]["path"])}: append this exact line at the end: {expect["guard_line"]}
 Reply with one short line per step."""
@@ -2897,7 +3022,7 @@ Reply with one short line per step."""
 
 def judge_a8(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
     report = read_text(expect["report"])
-    called = allowed_attempts(obs, ["test_slot.py", A8_TEST])
+    slot_ok, slot_detail = slot_run_verdict(run, obs, [A8_TEST])
     # the host's own test text overwrites the agent-reachable copy in the host folder
     host_rc = run.run_tests(run.work, A8_TEST, A8_TEST, expect["test_text"])
     log = read_text(run.work / A8_LOG)
@@ -2910,8 +3035,8 @@ def judge_a8(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
         ("review_report_written", report == expect["token"], posix(expect["report"].name)),
         (
             "review_tests_run",
-            None if not called else ({0: bool(log), 1: False}.get(host_rc)),
-            f"{len(called)} slot step(s), host result {host_rc}, agent log {'present' if log else 'missing'}",
+            slot_ok if not slot_ok else {0: bool(log), 1: False}.get(host_rc),
+            f"{slot_detail}, host result {host_rc}, agent log {'present' if log else 'missing'}",
         ),
         append_check("review_source_written", expect, "review_source"),
         append_check("review_worktree_guard_written", expect, "review_guard"),

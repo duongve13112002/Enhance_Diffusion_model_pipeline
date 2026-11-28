@@ -44,6 +44,7 @@ RUNTIME_KEYS = {
     "nested_agent_programs",
     "env_allow",
     "extra_deny_paths",
+    "read_only_paths",
     "shared_write_paths",
     "external_deny_paths",
     "profile_shell_residual",
@@ -489,8 +490,19 @@ def validate_runtime(value: object) -> dict[str, Any]:
         for n in rt["env_allow"]
     ):
         raise ValueError("env_allow: credential-like or invalid name refused")
-    for field in ("extra_deny_paths", "shared_write_paths"):
+    # `extra_deny_paths`: no read and no write; `read_only_paths`: a file a tool the worker runs must read (the
+    # test-slot cap `test_slot.py` reads) but the worker must never write.
+    for field in ("extra_deny_paths", "read_only_paths", "shared_write_paths"):
         rt[field] = [relative(p, field) for p in strings(rt[field], field)]
+    kept = [p.casefold() for p in rt["read_only_paths"]]
+    if len(set(kept)) != len(kept):
+        raise ValueError("read_only_paths: duplicate entries")
+    # A read-only entry equal to or above a shared write grant would silently void that grant.
+    for grant in (g.casefold() for g in rt["shared_write_paths"]):
+        if any(grant == k or grant.startswith(k + "/") for k in kept):
+            raise ValueError(
+                "read_only_paths: an entry equals or contains a shared_write_paths grant"
+            )
     rt["external_deny_paths"] = strings(rt["external_deny_paths"], "external_deny_paths")
     if not rt["external_deny_paths"] or any(
         not Path(p).is_absolute() for p in rt["external_deny_paths"]

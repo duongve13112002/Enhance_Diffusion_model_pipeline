@@ -47,6 +47,9 @@ def settings(ax: dict[str, Any]) -> dict[str, Any]:
         for rel in sorted(read_denies | set(rt["extra_deny_paths"])):
             for action in ("read_file", "write_file"):
                 deny.append(f"{action}({(base / rel).as_posix()})")
+        # A read-only path stays readable (a tool the worker runs reads it); only writes are denied.
+        for rel in rt["read_only_paths"]:
+            deny.append(f"write_file({(base / rel).as_posix()})")
         for rel in (".git", ".agents"):
             deny.append(f"write_file({(base / rel).as_posix()})")
     for p in (

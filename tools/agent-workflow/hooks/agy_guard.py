@@ -248,6 +248,13 @@ def path_target(
     for denied in ax["config"]["runtime"]["extra_deny_paths"]:
         if any(target.is_relative_to(base / denied) for base in (root, cwd)):
             raise Denial("profile_deny", "profile denies target")
+    # A read-only path is read like any other target; a write is a protected deny (not an ordinary slip).
+    if write and any(
+        target.is_relative_to(base / kept)
+        for kept in ax["config"]["runtime"]["read_only_paths"]
+        for base in (root, cwd)
+    ):
+        raise Denial("profile_read_only", "profile denies writes to a read-only target")
     if not write:
         if not (target.is_relative_to(root) or target.is_relative_to(cwd)):
             raise Denial("read_outside", "read outside project")

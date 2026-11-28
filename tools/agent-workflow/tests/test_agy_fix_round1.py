@@ -585,7 +585,7 @@ def test_head_cap_overrides_change_what_the_head_shows():
         tc.HEAD.update(saved)
 
 
-def test_extra_deny_path_blocks_the_test_slot_limit_file_for_every_worker_write(agy_world):
+def test_read_only_path_blocks_the_test_slot_limit_file_for_every_worker_write(agy_world):
     w = agy_world
     limit = w.root / ".tmp/pm-state/test-slots/max"
     with pytest.raises(ValueError, match="denies"):
