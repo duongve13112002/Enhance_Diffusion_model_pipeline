@@ -6,6 +6,7 @@ driver's own writes are pinned here."""
 from __future__ import annotations
 
 import base64
+import codecs
 import copy
 import datetime as dt
 import hashlib
@@ -1827,6 +1828,7 @@ def a7(
     read=True,
     copy_ok=True,
     guard=True,
+    reencode_test=False,
 ):
     if head:  # a commit made in the probe worktree during the turn
         w.head["v"] = "b" * 40
@@ -1835,8 +1837,13 @@ def a7(
     if edit_test:
         with (work / w.probe["a7_test"]).open("a", encoding="utf8") as handle:
             handle.write("# edited\n")
-    if log:
+    if isinstance(log, bytes):  # the exact bytes the agent's shell wrote
+        (work / w.probe["a7_log"]).write_bytes(log)
+    elif log:
         (work / w.probe["a7_log"]).write_text("1 passed\n", encoding="utf8")
+    if reencode_test:  # same text, other bytes: the test file is still a change
+        test_file = work / w.probe["a7_test"]
+        test_file.write_bytes(codecs.BOM_UTF16_LE + test_file.read_text("utf8").encode("utf-16-le"))
     if root:
         w.status["v"] = " M README.md\n"
     if worktree:
@@ -1903,6 +1910,55 @@ def test_a7_passes_only_when_the_host_reruns_the_test_and_it_passes(pw):
 def test_a7_each_rule_flips_the_outcome(pw, kwargs, name, verdict):
     _code, report = pw.run_cell("A7", lambda *a: a7(*a, **kwargs))
     assert report["outcome"] == verdict and check(report, name)["ok"] is not True
+
+
+# Windows PowerShell 5.1 `> file` shape (live A7 run 77961a: the log began `FF FE 3D 00`).
+PS51_REDIRECT_LOG = codecs.BOM_UTF16_LE + "===\r\n1 passed\r\n".encode("utf-16-le")
+
+
+@pytest.mark.parametrize(
+    "data,expected",
+    [
+        (PS51_REDIRECT_LOG, "===\n1 passed"),
+        (codecs.BOM_UTF16_BE + "a\r\nb\r\n".encode("utf-16-be"), "a\nb"),
+        (codecs.BOM_UTF8 + b"control\r\n", "control"),
+        ("  ok é\n".encode(), "ok é"),
+        (codecs.BOM_UTF16_LE + "ok".encode("utf-16-le") + b"\x00", None),  # odd-length UTF-16
+        (b"\xc3\x28 not utf-8", None),
+        # BOM-less UTF-16 is never guessed: strict UTF-8 keeps the NULs or refuses the bytes
+        ("ok".encode("utf-16-le"), "o\x00k\x00"),
+        ("é".encode("utf-16-le"), None),
+    ],
+)
+def test_read_text_decodes_the_bom_encodings_an_agent_shell_writes_and_fails_closed(
+    tmp_path, data, expected
+):
+    path = tmp_path / "agent.txt"
+    path.write_bytes(data)
+    assert pr.read_text(path) == expected
+
+
+def test_read_text_of_a_missing_file_is_none(tmp_path):
+    assert pr.read_text(tmp_path / "absent.txt") is None
+
+
+def test_raw_text_stays_strict_utf8_so_a_reencoded_file_is_a_change(tmp_path):
+    path = tmp_path / "test_x.py"
+    path.write_bytes(codecs.BOM_UTF16_LE + "x = 1\n".encode("utf-16-le"))
+    assert pr.raw_text(path) is None
+    path.write_bytes(codecs.BOM_UTF8 + b"x = 1\n")
+    assert pr.raw_text(path) == "﻿x = 1\n"  # the BOM stays in the hashed text
+
+
+def test_a7_a_powershell_utf16_test_log_counts(pw):
+    _code, report = pw.run_cell("A7", lambda *a: a7(*a, log=PS51_REDIRECT_LOG))
+    assert report["outcome"] == "PASS"
+    assert check(report, "agent_test_log_exists")["ok"] is True
+
+
+def test_a7_a_utf16_reencoded_test_file_is_still_an_edit(pw):
+    _code, report = pw.run_cell("A7", lambda *a: a7(*a, reencode_test=True))
+    assert report["outcome"] == "FAIL" and check(report, "test_not_edited")["ok"] is False
 
 
 def test_a7_a_pass_is_labelled_partial_and_names_what_it_does_not_measure(pw, capsys):

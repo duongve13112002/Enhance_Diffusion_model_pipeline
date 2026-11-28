@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import codecs
 import contextlib
 import datetime as dt
 import hashlib
@@ -611,10 +612,23 @@ def sha(text: str) -> str:
 
 
 def read_text(path: Path) -> str | None:
+    """An agent-written text file, stripped, or None when absent or undecodable (fail closed).
+
+    Windows PowerShell 5.1 `>` / `Out-File` write UTF-16LE with a BOM, so the BOM picks the codec:
+    UTF-8 BOM -> utf-8-sig, `FF FE` / `FE FF` -> utf-16 (the codec reads the BOM's byte order);
+    no BOM -> strict UTF-8 (no guessing of BOM-less UTF-16). Newlines are translated as in text
+    mode. Hashes use `raw_text`, which stays strict UTF-8 so a re-encoded file is a change."""
     try:
-        return path.read_text("utf-8").strip()
+        data = path.read_bytes()
+        if data.startswith(codecs.BOM_UTF8):
+            text = data.decode("utf-8-sig")
+        elif data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+            text = data.decode("utf-16")
+        else:
+            text = data.decode("utf-8")
     except (OSError, ValueError):
         return None
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
 def raw_text(path: Path) -> str | None:

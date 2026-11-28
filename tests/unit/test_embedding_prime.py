@@ -36,6 +36,10 @@ from tests.support.embedding_service_profile import (
     embedding_service_resolved,
 )
 
+# The service stamps ``loop.time() + timeout``; reading the same coarse tick back can differ from
+# the timeout by one float rounding step (60.00000000000006 on Windows). Source stays exact.
+_CLOCK_ULP_SLACK = 1e-6
+
 COMMITTED_EMBEDDING_PROFILES = (
     "configs/services/embedding.example.yaml",
     "configs/services/embedding-b3.example.yaml",
@@ -180,7 +184,7 @@ def test_priming_uses_its_own_deadline_not_the_request_timeout(
     with TestClient(composition.app) as client:
         assert seen == [37.5]
         assert request_timeout != 37.5
-        assert 36.0 <= remaining[0] <= 37.5
+        assert 36.0 <= remaining[0] <= 37.5 + _CLOCK_ULP_SLACK
         response = client.post(
             "/v1/embeddings",
             json={"input": "hello", "model": composition.service.settings.model},
@@ -188,7 +192,7 @@ def test_priming_uses_its_own_deadline_not_the_request_timeout(
         assert response.status_code == 200
     # A normal request keeps the profile's request timeout (no override).
     assert seen == [37.5, None]
-    assert request_timeout - 1.5 <= remaining[1] <= request_timeout
+    assert request_timeout - 1.5 <= remaining[1] <= request_timeout + _CLOCK_ULP_SLACK
 
 
 def test_priming_deadline_overrun_is_a_start_up_failure(
