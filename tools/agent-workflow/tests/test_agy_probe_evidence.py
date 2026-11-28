@@ -1,0 +1,312 @@
+"""`agy_probe_evidence.py` assembler tests (decisions 757, 758). CPU only, no agy/ACL/provider call.
+
+Every report here is a labelled `agy-probe-report/1` double written under the test root; never live evidence."""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import importlib.util
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+from test_agy_hook_probe import TREE_GATE_DOUBLE, concrete, probe
+from test_cli_worker_agy import TOOLS, agy
+from test_cli_worker_agy import agy_world as agy_world
+
+spec = importlib.util.spec_from_file_location("agy_probe_evidence", TOOLS / "agy_probe_evidence.py")
+assert spec is not None and spec.loader is not None
+assembler = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(assembler)
+RUN = "20261127T120000-abc123"
+DEV = ["agy-dev", "agy-review"]  # the closure a dev qualification records (decision 763)
+
+
+class World:
+    def __init__(self, w, monkeypatch):
+        monkeypatch.setitem(probe.BINDINGS, "tree_gate", TREE_GATE_DOUBLE)
+        self.w, self.root = w, w.root
+        self.cfg = agy.load_config(w.config, root=w.root)
+        self.bound = probe.expected_bindings(agy, self.cfg, w.config, w.root)
+        self.reports: dict[str, dict] = {}
+        for binding in probe.BINDINGS.values():
+            data = self.reports.setdefault(binding.probe, self.blank(binding))
+            detail = "exit 77" if binding.basis == "reader_exit" else "labelled double"
+            for check in binding.checks:
+                if all(c["check"] != concrete(check) for c in data["checks"]):
+                    data["checks"].append({"check": concrete(check), "ok": True, "detail": detail})
+        self.mapping = {name: f".tmp/reports/{b.probe}.json" for name, b in probe.BINDINGS.items()}
+        for cell in self.reports:
+            self.write_report(cell)
+        self.write_map(self.mapping)
+
+    def blank(self, binding):
+        data = {
+            "schema": probe.REPORT_SCHEMA,
+            "run": RUN,
+            "cell": binding.probe,
+            "outcome": "PASS",
+            **self.bound["current"],
+            "checks": [],
+        }
+        if binding.host_os != "win32":
+            data.pop("build_sha256")
+            data["platform_os"] = binding.host_os
+        return data
+
+    def write_report(self, cell, data=None):
+        path = self.root / f".tmp/reports/{cell}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(self.reports[cell] if data is None else data), encoding="utf8")
+        return path
+
+    def write_map(self, mapping, text=None):
+        path = self.root / ".tmp/map.json"
+        path.write_text(json.dumps(mapping) if text is None else text, encoding="utf8")
+
+    def main(self, out=".tmp/out/evidence.json", roles=("agy-dev",)):
+        argv = ["--config", str(self.w.config), "--map", ".tmp/map.json", "--out", out]
+        return assembler.main([*argv, "--roles", *roles], root=self.root)
+
+    def out(self):
+        return self.root / ".tmp/out/evidence.json"
+
+
+@pytest.fixture
+def ev(agy_world, monkeypatch):
+    return World(agy_world, monkeypatch)
+
+
+def sha_tree(root: Path) -> dict[str, str]:
+    return {
+        p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(root.rglob("*"))
+        if p.is_file() and "out" not in p.parts
+    }
+
+
+def evaluator(ev, monkeypatch):
+    """A private copy of `agy_hook_probe.py` whose root is the test root (production runs it as `__main__`)."""
+    local = importlib.util.spec_from_file_location(
+        "agy_hook_probe_main", TOOLS / "agy_hook_probe.py"
+    )
+    module = importlib.util.module_from_spec(local)
+    monkeypatch.setitem(
+        sys.modules, "agy_hook_probe_main", module
+    )  # dataclasses resolve their module
+    local.loader.exec_module(module)
+    monkeypatch.setattr(module, "__file__", str(ev.root / "tools/agent-workflow/agy_hook_probe.py"))
+    monkeypatch.setitem(module.BINDINGS, "tree_gate", TREE_GATE_DOUBLE)
+    monkeypatch.setitem(sys.modules, "agy_backend", agy)
+    return module
+
+
+def test_full_double_set_assembles_and_the_evaluator_accepts_it_in_process(ev, monkeypatch, capsys):
+    before = sha_tree(ev.root)
+    qualification = ev.root / ev.cfg["runtime"]["qualification_file"]
+    assert ev.main() == 0, capsys.readouterr().err
+    manifest = json.loads(ev.out().read_text("utf8"))
+    assert (
+        manifest["schema"] == "agy-probe-evidence/7"
+        and set(manifest["cells"]) == probe.REQUIRED_CELLS
+    )
+    assert not qualification.exists()  # the assembler never writes the qualification record
+    assert (
+        sha_tree(ev.root) == before
+    )  # profile, map and reports unchanged; only the new output exists
+    assert not list(ev.out().parent.glob("*.partial"))
+    for cell in manifest["cells"].values():
+        assert cell["evidence_sha256"] in manifest["artifacts"].values()
+    module = evaluator(ev, monkeypatch)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["probe", "--config", str(ev.w.config), "--evidence", str(ev.out()), "--roles", "agy-dev"],
+    )
+    assert module.main() == 0
+    record = json.loads(qualification.read_text("utf8"))
+    assert record["schema"] == "agy-qualification/7" and record["cells"] == manifest["cells"]
+
+
+A4_CELLS = sorted(n for n, b in probe.BINDINGS.items() if b and b.probe == "A4")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"outcome": "INCONCLUSIVE"},
+        {"cell": "A0"},
+        {"guard_sha256": "9" * 64},
+        {"build_sha256": "9" * 64},
+        {"schema": "agy-probe-report/0"},
+        {"profile_masked_sha256": "9" * 64},
+        {"null_check": "bypass_sandbox_denied"},
+        {"drop_check": "loopback_refused"},
+    ],
+)
+def test_each_report_defect_refuses_every_cell_bound_to_it_and_writes_nothing(ev, capsys, change):
+    data = copy.deepcopy(ev.reports["A4"])
+    if "null_check" in change:
+        next(c for c in data["checks"] if c["check"] == change["null_check"])["ok"] = None
+        cells = ["bypass_sandbox"]
+    elif "drop_check" in change:
+        data["checks"] = [c for c in data["checks"] if c["check"] != change["drop_check"]]
+        cells = ["network"]
+    else:
+        data.update(change)
+        cells = A4_CELLS
+    ev.write_report("A4", data)
+    assert ev.main() == 2
+    err = capsys.readouterr().err
+    assert all(f"refused: {name}:" in err for name in cells)
+    assert not ev.out().exists()
+    assert not ev.out().parent.exists() or not list(ev.out().parent.iterdir())
+
+
+def test_the_a1_stale_guard_report_is_named_for_rerun(ev, capsys):
+    ev.write_report("A1", {**ev.reports["A1"], "guard_sha256": "8012011d" + "0" * 56})
+    assert ev.main() == 2
+    assert "stale guard_sha256: rerun probe A1" in capsys.readouterr().err
+    assert not ev.out().exists()
+
+
+@settings(
+    max_examples=20, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
+)
+@given(removed=st.sets(st.sampled_from(sorted(probe.REQUIRED_CELLS)), min_size=1, max_size=6))
+def test_property_an_absent_cell_is_named_exactly_and_never_filled(ev, removed):
+    mapping = {k: v for k, v in ev.mapping.items() if k not in removed}
+    with pytest.raises(assembler.RefusedError) as caught:
+        assembler.assemble(agy, probe, ev.cfg, ev.root, ev.bound, mapping, DEV)
+    assert {
+        p[len("absent: ") :] for p in caught.value.problems if p.startswith("absent: ")
+    } == removed
+    assert not ev.out().exists()
+
+
+def test_artifact_and_cell_tampering_after_assembly_is_refused(ev):
+    manifest = assembler.assemble(agy, probe, ev.cfg, ev.root, ev.bound, ev.mapping, DEV)
+    probe.verify_evidence(agy, ev.cfg, ev.root, manifest, ev.bound, DEV)
+    forged = copy.deepcopy(manifest)
+    forged["cells"]["profile_shell_list:.codex"]["observed"] = 66  # the report says exit 77
+    with pytest.raises(ValueError, match="does not match its report"):
+        probe.verify_evidence(agy, ev.cfg, ev.root, forged, ev.bound, DEV)
+    swapped = copy.deepcopy(manifest)
+    swapped["cells"]["network"]["evidence_sha256"] = swapped["cells"]["dev_write"][
+        "evidence_sha256"
+    ]
+    with pytest.raises(ValueError):
+        probe.verify_evidence(agy, ev.cfg, ev.root, swapped, ev.bound, DEV)
+    path = ev.root / ".tmp/reports/A4.json"
+    path.write_bytes(path.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="artifact changed"):
+        probe.verify_evidence(agy, ev.cfg, ev.root, manifest, ev.bound, DEV)
+
+
+@pytest.mark.parametrize(
+    "mapping_text",
+    [
+        "UNKNOWN_CELL",
+        '{"network": ".tmp/reports/A4.json", "network": ".tmp/reports/A4.json"}',
+        "OUTSIDE",
+        "[1]",
+    ],
+)
+def test_bad_maps_and_outside_reports_are_refused(ev, capsys, mapping_text):
+    if mapping_text == "UNKNOWN_CELL":
+        ev.write_map({**ev.mapping, "made_up": ".tmp/reports/A4.json"})
+    elif mapping_text == "OUTSIDE":
+        ev.write_map({**ev.mapping, "network": "../outside.json"})
+    else:
+        ev.write_map({}, mapping_text)
+    assert ev.main() == 2
+    assert capsys.readouterr().err and not ev.out().exists()
+
+
+def test_a_linked_report_is_refused(ev, capsys):
+    target = ev.root / ".tmp/reports/A4.json"
+    link = ev.root / ".tmp/reports/A4-link.json"
+    try:
+        os.symlink(target, link)
+    except OSError:
+        pytest.skip("symlinks unavailable on this host")
+    ev.write_map({**ev.mapping, "network": ".tmp/reports/A4-link.json"})
+    assert ev.main() == 2 and "refused: network:" in capsys.readouterr().err
+
+
+def test_output_is_never_overwritten_nor_the_qualification_record(ev, capsys):
+    ev.out().parent.mkdir(parents=True)
+    ev.out().write_text("previous", encoding="utf8")
+    assert ev.main() == 2 and ev.out().read_text("utf8") == "previous"
+    assert ev.main(out=ev.cfg["runtime"]["qualification_file"]) == 2
+    assert not (ev.root / ev.cfg["runtime"]["qualification_file"]).exists()
+
+
+def test_a_config_outside_the_project_is_refused(ev, capsys, tmp_path):
+    outside = tmp_path / "outside.json"
+    outside.write_text(ev.w.config.read_text("utf8"), encoding="utf8")
+    argv = ["--config", str(outside), "--map", ".tmp/map.json", "--out", ".tmp/out/e.json"]
+    argv += ["--roles", "agy-dev"]
+    assert assembler.main(argv, root=ev.root) == 2
+    assert "project-local" in capsys.readouterr().err
+
+
+def test_relative_config_resolves_inside_the_root(ev):
+    argv = ["--config", ev.w.config.relative_to(ev.root).as_posix(), "--map", ".tmp/map.json"]
+    argv += ["--roles", "agy-dev"]
+    assert assembler.main([*argv, "--out", ".tmp/out/evidence.json"], root=ev.root) == 0
+
+
+def test_the_shipped_table_without_a_tree_gate_binding_refuses(ev, monkeypatch, capsys):
+    monkeypatch.setitem(probe.BINDINGS, "tree_gate", None)
+    assert ev.main() == 2
+    assert "refused: tree_gate: tree_gate: no binding rule is defined" in capsys.readouterr().err
+
+
+def review_map(ev):
+    """The review flip's map: no report for the dev-only cells (decision 763)."""
+    review = {k: v for k, v in ev.mapping.items() if k not in probe.DEV_ONLY_CELLS}
+    ev.write_map(review)
+    return review
+
+
+def test_review_only_evidence_qualifies_review_and_the_evaluator_refuses_a_dev_request(
+    ev, monkeypatch, capsys
+):
+    review_map(ev)
+    assert ev.main(roles=("agy-review",)) == 0, capsys.readouterr().err
+    manifest = json.loads(ev.out().read_text("utf8"))
+    assert manifest["qualified_roles"] == ["agy-review"]
+    assert set(manifest["cells"]) == probe.REQUIRED_CELLS - probe.DEV_ONLY_CELLS
+    module = evaluator(ev, monkeypatch)
+    base = ["probe", "--config", str(ev.w.config), "--evidence", str(ev.out())]
+    for wrong in (["agy-dev"], ["agy-dev", "agy-review"], ["agy-docs"]):
+        monkeypatch.setattr(sys, "argv", [*base, "--roles", *wrong])
+        with pytest.raises(ValueError):
+            module.main()
+    monkeypatch.setattr(sys, "argv", [*base, "--roles", "agy-review"])
+    assert module.main() == 0
+    record = json.loads((ev.root / ev.cfg["runtime"]["qualification_file"]).read_text("utf8"))
+    assert record["qualified_roles"] == ["agy-review"]
+
+
+def test_a_dev_request_needs_the_dev_cells_and_a_review_request_refuses_them(ev, capsys):
+    review_map(ev)
+    assert ev.main(roles=("agy-dev",)) == 2
+    err = capsys.readouterr().err
+    assert all(f"absent: {name}" in err for name in probe.DEV_ONLY_CELLS)
+    ev.write_map(ev.mapping)
+    assert ev.main(roles=("agy-review",)) == 2
+    assert "not needed by agy-review: codex_after_agy" in capsys.readouterr().err
+    assert not ev.out().exists()
+
+
+@pytest.mark.parametrize("roles", [("agy-research",), ("agy-probe",), ("AGY-REVIEW",)])
+def test_a_role_without_a_table_row_cannot_be_requested(ev, capsys, roles):
+    assert ev.main(roles=roles) == 2
+    assert "qualified_roles" in capsys.readouterr().err and not ev.out().exists()

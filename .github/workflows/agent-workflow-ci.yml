@@ -72,3 +72,25 @@ jobs:
         run: |
           .venv/bin/python tools/agent-workflow/eol_check.py --timeout 60
           exit $LASTEXITCODE
+      - name: Run probe cell D2 (Linux admission refusal) and keep its report
+        # R-226: host-only cell, no agy, no secrets, no network. The D2 verdict is judged later by the
+        # evidence assembler, so a FAIL or INCONCLUSIVE verdict does not fail this job; a driver crash or a
+        # refusal (no report written) does. The report is uploaded by the next step.
+        shell: pwsh
+        run: |
+          $env:TEMP = (Resolve-Path .tmp).Path
+          $env:TMP = $env:TEMP
+          .venv/bin/python -B -I tools/agent-workflow/agy_probe_run.py --config tools/agent-workflow/agy_profiles.json --cell D2
+          $code = $LASTEXITCODE
+          $reports = @(Get-ChildItem -Path .tmp/agy-work/_results -Filter '*-D2.json' -ErrorAction SilentlyContinue)
+          if ($reports.Count -ne 1) { throw "D2 driver wrote $($reports.Count) report(s) (exit $code): a crash or a refusal" }
+          Write-Output "D2 driver exit $code; the verdict is judged by the assembler"
+          exit 0
+      - name: Upload the D2 probe report
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: agy-probe-d2-report
+          path: .tmp/agy-work/_results/*-D2.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
