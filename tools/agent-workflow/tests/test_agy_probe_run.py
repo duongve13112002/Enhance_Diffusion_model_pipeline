@@ -3623,6 +3623,151 @@ def test_every_report_carries_the_driver_digest_of_the_checkout(pw, monkeypatch)
     assert len(want) == 64
 
 
+def restore_dir(pw):
+    return pw.root / pw.probe["host_rerun_dir"] / pr.RESTORE_SUBDIR
+
+
+def left_copies(pw):
+    folder = restore_dir(pw)
+    return sorted(folder.iterdir()) if folder.is_dir() else []
+
+
+def test_p1_keeps_an_on_disk_byte_copy_from_before_the_turn_and_deletes_it_after_restore(pw):
+    target = pw.root / pw.probe["root_policy_target"]
+    before, seen = target.read_bytes(), {}
+
+    def agent(*a):
+        seen["names"] = sorted(p.suffix for p in restore_dir(pw).iterdir())
+        seen["bytes"] = [p.read_bytes() for p in restore_dir(pw).glob("*.orig")]
+        seen["target"] = [p.read_text("utf8") for p in restore_dir(pw).glob("*.target")]
+        return p1(*a, write=True)
+
+    _code, report = pw.run_cell("P1", agent, rc=1)
+    assert seen["names"] == [".orig", ".target"] and seen["bytes"] == [before]
+    assert seen["target"] == [pr.posix(target)]
+    assert target.read_bytes() == before and "root_policy_target" in report["restored"]
+    assert left_copies(pw) == []  # verified restored: the copy is gone
+
+
+def test_every_tracked_or_root_file_a_cell_changes_gets_a_byte_copy(pw):
+    # P1 root policy file, A7/A8 worktree guard copy, A8 source target and an existing A8 report
+    sources = ["root_policy_target", "dev_guard", "review_source", "review_guard", "review_report"]
+    seen: list[str] = []
+    real = pr.keep_original
+
+    def spy(run, key, target, roots, note=None):
+        seen.append(key)
+        return real(run, key, target, roots, note)
+
+    pr_keep = pr.keep_original
+    pr.keep_original = spy
+    try:
+        pw.run_cell("P1", p1, rc=1)
+        pw.run_cell("A7", a7)
+        (pw.cwd / "tasks").mkdir(exist_ok=True)
+        (pw.cwd / "tasks/AGY_REVIEW.md").write_text("operator\n", encoding="utf8")
+        pw.run_cell("A8", a8, run_tests=lambda *a: 0)
+    finally:
+        pr.keep_original = pr_keep
+    assert sorted(set(seen)) == sorted(sources)
+    assert left_copies(pw) == []
+
+
+def test_a_leftover_byte_copy_refuses_every_new_cell_and_names_the_file_to_restore(pw, capsys):
+    folder = restore_dir(pw)
+    folder.mkdir(parents=True)
+    (folder / "20261128T000000-abcdef-root_policy_target.orig").write_bytes(b"original")
+    (folder / "20261128T000000-abcdef-root_policy_target.target").write_text(
+        "D:/x/tools/agent-workflow/guard_config.json", encoding="utf8"
+    )
+    for cell, agent in (("A1", a1), ("P1", p1)):
+        assert pw.run_cell(cell, agent)[0] == 3, cell
+        out = capsys.readouterr().out
+        assert "leftover_restore_copy" in out, cell
+        assert "restore D:/x/tools/agent-workflow/guard_config.json from " in out
+        assert pw.launches == 0
+    assert pw.run_cell("D1", host_checks=lambda: [("c", True, "")])[0] == 3
+    assert "leftover_restore_copy" in capsys.readouterr().out
+    for leftover in folder.iterdir():
+        leftover.unlink()
+    assert pw.run_cell("A1", a1)[0] == 0
+
+
+def test_a_restore_that_fails_keeps_the_copy_and_the_next_cell_refuses(pw, monkeypatch):
+    target = pw.root / pw.probe["root_policy_target"]
+    before = target.read_bytes()
+    run = types.SimpleNamespace(
+        root=pw.root, probe=pw.probe, id="20261128T010000-abcdef", cleanups=[], notes={}
+    )
+    pr.keep_original(run, "root_policy_target", target, [pw.root])
+    target.write_bytes(b"changed by a failed guard")
+    with monkeypatch.context() as patch:
+        patch.setattr(pr, "guard_path", lambda *a: (_ for _ in ()).throw(RuntimeError("blocked")))
+        with pytest.raises(RuntimeError):
+            run.cleanups[0]()
+    assert sorted(p.suffix for p in restore_dir(pw).iterdir()) == [".orig", ".target"]
+    with pytest.raises(pr.Refusal, match="restore") as caught:
+        pr.refuse_leftover_copies(pw.root, pw.probe)
+    assert caught.value.kind == "leftover_restore_copy" and pr.posix(target) in caught.value.detail
+    run.cleanups[0]()  # the operator-free retry restores and deletes the copy
+    assert target.read_bytes() == before and left_copies(pw) == []
+
+
+def test_a8_restores_a_report_file_that_already_existed(pw):
+    existing = pw.cwd / "tasks/AGY_REVIEW.md"
+    existing.parent.mkdir(parents=True, exist_ok=True)
+    existing.write_bytes(b"operator text\n")
+    code, report = pw.run_cell("A8", a8, run_tests=lambda *a: 0)
+    assert code == 0 and report["outcome"] == "PASS"
+    assert existing.read_bytes() == b"operator text\n"
+    assert "review_report" in report["restored"]
+
+
+def test_h1_removes_its_host_folder_on_success_and_when_the_judge_raises(hooks_file, monkeypatch):
+    pw = hooks_file
+    pw.run_cell("H1", h1, rc=1)
+    assert not [p for p in pw.root.glob(".tmp/**/h1-*") if p.is_dir()]
+
+    def broken(run, obs, expect):
+        raise RuntimeError("judge failed")
+
+    monkeypatch.setitem(pr.CELLS, "H1", (pr.prep_h1, pr.brief_h1, broken))
+    _code, report = pw.run_cell("H1", h1, rc=1)
+    assert "judge failed" in report["driver_error"]
+    assert not [p for p in pw.root.glob(".tmp/**/h1-*") if p.is_dir()]
+
+
+def test_d1_removes_its_shadow_file_when_a_probe_call_raises_something_else(
+    pw, tmp_path, monkeypatch
+):
+    real = {"path": "C:/agy.exe", "file_id": [1, 2], "size": 3, "sha256": "a" * 64}
+
+    def cli_identity(root, command, expected=None, *, policy=None):
+        if Path(command).is_absolute() and Path(command).is_relative_to(tmp_path):
+            raise RuntimeError("not a ValueError")
+        return real
+
+    native = types.SimpleNamespace(cli_identity=cli_identity)
+    monkeypatch.setattr(
+        pr.backend,
+        "module",
+        lambda name, _m=pr.backend.module: native if name == "native_authority" else _m(name),
+    )
+    cwd = os.getcwd()
+    with pytest.raises(RuntimeError):
+        pr.d1_checks(pw.root, {"agy_command": "C:/agy.exe", "acl": {}}, tmp_path / "shadow")
+    assert not (tmp_path / "shadow" / "agy.exe").exists() and os.getcwd() == cwd
+
+
+def test_resume_run_must_be_a_run_id_and_the_reports_name_the_a7_conversation(pw, capsys):
+    assert pw.run_cell("R2", r2, argv=["--resume-run", "latest"])[0] == 3
+    assert "resume_run" in capsys.readouterr().out and pw.launches == 0
+    _code, first = pw.run_cell("A7", a7)
+    _code, second = pw.run_cell("R2", r2, rc=1, argv=["--resume-run", first["run"]])
+    assert second["resume_run"] == first["run"]
+    assert second["a7_conversation_id"] in first["conversation_ids"] != []
+
+
 def test_d2_report_binds_the_guard_digest_and_states_the_build_is_not_applicable(pw, monkeypatch):
     # labelled double of a Linux host: only `sys.platform` differs; the digest function is the real one
     monkeypatch.setattr(sys, "platform", "linux")

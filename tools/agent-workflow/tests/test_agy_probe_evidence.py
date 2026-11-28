@@ -27,6 +27,7 @@ assert spec is not None and spec.loader is not None
 assembler = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(assembler)
 RUN = "20261127T120000-abc123"
+CONVERSATION = "conv-a7-double"
 DEV = ["agy-dev", "agy-review"]  # the closure a dev qualification records (decision 763)
 
 
@@ -61,6 +62,14 @@ class World:
             **self.bound["current"],
             "checks": [],
         }
+        data.pop("roles", None)
+        role = probe.expected_role(binding, self.bound["current"])
+        if role is not None:
+            data["role"] = role
+        if binding.probe == "A7":
+            data["conversation_ids"] = [CONVERSATION]
+        if binding.probe == "R2":
+            data.update(resume_run=RUN, a7_conversation_id=CONVERSATION)
         data["platform_os"] = binding.host_os
         if binding.host_os != "win32":
             data.pop("build_sha256")
@@ -405,6 +414,35 @@ def test_a_report_judged_by_another_driver_is_refused_stale_incl_the_ci_report(e
     data = {k: v for k, v in ev.reports[cell].items() if k != "driver_sha256"}
     ev.write_report(cell, data)
     assert ev.main() == 2 and "stale driver_sha256" in capsys.readouterr().err
+
+
+def test_the_assembler_resolves_the_probe_roles_of_the_local_profile(ev):
+    roles = ev.bound["current"]["roles"]
+    probe_cfg = ev.cfg["runtime"]["probe"]
+    assert roles == {probe.ROLE_PROBE: probe_cfg["role"], probe.ROLE_STOP: probe_cfg["stop_role"]}
+
+
+@pytest.mark.parametrize("cell", ["A8", "A5", "A4"])
+def test_a_report_run_as_another_role_is_refused_by_the_assembler(ev, capsys, cell):
+    ev.write_report(cell, {**ev.reports[cell], "role": "agy-scout"})
+    assert ev.main() == 2
+    assert "report role 'agy-scout'" in capsys.readouterr().err and not ev.out().exists()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"R2": {"resume_run": "20261127T130000-def456"}},
+        {"R2": {"a7_conversation_id": "conv-other"}},
+        {"A7": {"run": "20261127T130000-def456"}},
+        {"A7": {"conversation_ids": ["conv-other"]}},
+    ],
+)
+def test_r2_that_resumed_another_a7_than_the_one_assembled_is_refused(ev, capsys, change):
+    ((cell, patch),) = change.items()
+    ev.write_report(cell, {**ev.reports[cell], **patch})
+    assert ev.main() == 2
+    assert "resume:" in capsys.readouterr().err and not ev.out().exists()
 
 
 def test_a_manifest_that_qualifies_other_roles_than_requested_is_refused(ev):

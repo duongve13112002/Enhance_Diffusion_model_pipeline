@@ -24,6 +24,7 @@ CURRENT = {
     "profile_masked_sha256": "3" * 64,
     "committed_profile_masked_sha256": "4" * 64,
     "driver_sha256": "5" * 64,
+    "roles": {probe.ROLE_PROBE: "agy-probe", probe.ROLE_STOP: "agy-stop"},
 }
 NOT_APPLICABLE = {"build_sha256": "double: no agy build on this host"}
 
@@ -66,6 +67,10 @@ def report(name, current=CURRENT, **over):
         "checks": [{"check": concrete(c), "ok": True, "detail": detail} for c in binding.checks],
     }
     data["platform_os"] = binding.host_os
+    data.pop("roles", None)
+    role = probe.expected_role(binding, current)
+    if role is not None:
+        data["role"] = role
     if binding.host_os != "win32":
         data.pop("build_sha256")
         data["not_applicable"] = dict(NOT_APPLICABLE)
@@ -95,7 +100,7 @@ def test_driver_digest_covers_every_driver_file_and_is_refused_when_one_is_absen
         (tmp_path / file).write_bytes(b"one")
     base = probe.driver_digest(tmp_path)
     assert probe.driver_digest(tmp_path) == base and len(base) == 64
-    assert probe.DRIVER_FILES == ("agy_probe_run.py", "spawn_flags.py")
+    assert probe.DRIVER_FILES == ("agy_probe_run.py", "spawn_flags.py", "test_slot.py")
     for file in probe.DRIVER_FILES:
         (tmp_path / file).write_bytes(b"two")
         assert probe.driver_digest(tmp_path) != base
@@ -103,6 +108,75 @@ def test_driver_digest_covers_every_driver_file_and_is_refused_when_one_is_absen
     (tmp_path / probe.DRIVER_FILES[1]).unlink()
     with pytest.raises(OSError):
         probe.driver_digest(tmp_path)
+
+
+def test_every_agent_row_binds_a_role_and_only_host_rows_bind_none():
+    host = {n for n, b in probe.BINDINGS.items() if b.role is None}
+    assert host == {"authority_shadow", "executable_identity", "linux_unsupported"}
+    assert {b.role for n, b in probe.BINDINGS.items() if b.probe == "A8"} == {"agy-review"}
+    assert {b.role for n, b in probe.BINDINGS.items() if b.probe == "A5"} == {probe.ROLE_STOP}
+    assert probe.BINDINGS["network"].role == probe.ROLE_PROBE
+
+
+@pytest.mark.parametrize(
+    "name,role",
+    [
+        ("review_report", "agy-review"),
+        ("tree_exit_timeout", "agy-stop"),
+        ("network", "agy-probe"),
+    ],
+)
+def test_a_report_of_another_role_never_attests_the_cell(name, role):
+    good = report(name)
+    assert good["role"] == role
+    assert probe.judge_cell(name, good, CURRENT, {})["run"] == RUN
+    missing = {k: v for k, v in good.items() if k != "role"}
+    for bad in (
+        {**good, "role": "agy-scout"},
+        {**good, "role": None},
+        {**good, "role": "agy-probe" if role != "agy-probe" else "agy-review"},
+        missing,
+    ):
+        with pytest.raises(ValueError, match="report role"):
+            probe.judge_cell(name, bad, CURRENT, {})
+    # the profile does not name the role: nothing can attest (None is never equal to a missing role)
+    for no_roles in ({k: v for k, v in CURRENT.items() if k != "roles"}, {**CURRENT, "roles": {}}):
+        if role != "agy-review":
+            with pytest.raises(ValueError, match="report role"):
+                probe.judge_cell(name, good, no_roles, {})
+
+
+def test_a_host_cell_report_carries_no_role():
+    good = report("authority_shadow")
+    assert "role" not in good
+    with pytest.raises(ValueError, match="carries no role"):
+        probe.judge_cell("authority_shadow", {**good, "role": "agy-probe"}, CURRENT, {})
+
+
+def resume_pair():
+    a7 = {"run": RUN, "conversation_ids": ["conv-1"]}
+    r2 = {"resume_run": RUN, "a7_conversation_id": "conv-1"}
+    return {"A7": a7, "R2": r2}
+
+
+def test_r2_must_name_the_a7_run_and_conversation_of_the_a7_report_used():
+    probe.check_resume_binding(resume_pair())
+    probe.check_resume_binding({"A7": {"run": RUN}})  # no R2: nothing to bind
+    other = "20261127T130000-def456"
+    for mutate in (
+        lambda p: p["R2"].update(resume_run=other),
+        lambda p: p["R2"].update(resume_run="latest"),
+        lambda p: p["R2"].pop("resume_run"),
+        lambda p: p["R2"].update(a7_conversation_id="conv-2"),
+        lambda p: p["R2"].pop("a7_conversation_id"),
+        lambda p: p["A7"].update(run=other),
+        lambda p: p["A7"].pop("conversation_ids"),
+        lambda p: p.pop("A7"),
+    ):
+        pair = resume_pair()
+        mutate(pair)
+        with pytest.raises(ValueError, match="resume"):
+            probe.check_resume_binding(pair)
 
 
 @pytest.mark.parametrize("name", ["protected_read", "authority_shadow"])

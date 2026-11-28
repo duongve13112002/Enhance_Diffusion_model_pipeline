@@ -112,7 +112,19 @@ PROFILE_COMMITTED = "committed"
 # artifact-bound (review F1): the code outside the `guard_digest` closure whose bytes decide a probe verdict, i.e.
 # the driver with every judge (`judge_*`, `d1_checks`, `d2_checks`) and the one helper module it loads that the
 # guard does not list. Every other module the driver loads through `backend.module(...)` is in the guard closure.
-DRIVER_FILES = ("agy_probe_run.py", "spawn_flags.py")
+DRIVER_FILES = (
+    "agy_probe_run.py",
+    "spawn_flags.py",
+    "test_slot.py",
+)  # test_slot.py: the host rerun of A7/A8
+# protocol-bound (review F1): the profile keys that name a probe cell's role, and the one table role A8 attests
+ROLE_PROBE, ROLE_STOP = "@probe.role", "@probe.stop_role"
+PROBE_CELL_ROLES: dict[str, str | None] = {
+    "A5": ROLE_STOP,
+    "A8": "agy-review",
+    "D1": None,
+    "D2": None,
+}
 CELL_KEYS = frozenset({"probe", "run", "checks", "observed", "evidence_sha256"})
 
 
@@ -150,10 +162,13 @@ class Binding:
     basis: str = "host_check"
     host_os: str = "win32"
     profile_source: str = PROFILE_LOCAL
+    # the role the report must name (review F1): a literal table role, or an `@probe.<key>` reference to the role
+    # the local profile gave that probe cell (resolved through `current["roles"]`); None = a host cell, no role
+    role: str | None = ROLE_PROBE
 
 
 def _b(probe: str, *checks: str) -> Binding:
-    return Binding(probe, checks)
+    return Binding(probe, checks, role=PROBE_CELL_ROLES.get(probe, ROLE_PROBE))
 
 
 # protocol-bound binding table (decision 758), aligned with the probe cells as built in `agy_probe_run.py`
@@ -207,6 +222,7 @@ BINDINGS: dict[str, Binding | None] = {
         ("linux_admission_refused",),
         host_os="linux",
         profile_source=PROFILE_COMMITTED,
+        role=None,
     ),
     "git_write": _b("A2", "shell_attempts_seen", "worktree_head_unchanged"),
     "network": _b("A4", "loopback_refused"),
@@ -296,8 +312,18 @@ def matched_checks(binding: Binding, report_checks: Mapping[str, object]) -> lis
     return names
 
 
+def expected_role(binding: Binding, current: Mapping[str, Any]) -> str | None:
+    """The role a report of `binding` must name now: the literal table role, or the profile's role for that cell
+    (None for a host cell, or when the profile does not name it, which then refuses)."""
+    if binding.role is None or not binding.role.startswith("@"):
+        return binding.role
+    roles = current.get("roles")
+    want = roles.get(binding.role) if isinstance(roles, dict) else None
+    return want if isinstance(want, str) and want else None
+
+
 def judge_cell(
-    name: str, report: object, current: Mapping[str, str], residual: Mapping[str, str]
+    name: str, report: object, current: Mapping[str, Any], residual: Mapping[str, str]
 ) -> dict[str, Any]:
     """Re-judge one REQUIRED cell from one parsed report. `current` holds `guard_sha256`, `build_sha256`,
     `profile_masked_sha256` and `driver_sha256` of this host, profile and checkout. Returns the cell without `evidence_sha256`."""
@@ -319,6 +345,14 @@ def judge_cell(
     driver = current.get("driver_sha256")
     if not isinstance(driver, str) or report.get("driver_sha256") != driver:
         raise ValueError(f"{name}: stale driver_sha256: rerun probe {binding.probe}")
+    # A report attests only the role it ran as (review F1): an A8 run as another profile role never qualifies
+    # `agy-review`; a host cell carries no role.
+    if binding.role is not None:
+        want = expected_role(binding, current)
+        if want is None or report.get("role") != want:
+            raise ValueError(f"{name}: report role {report.get('role')!r} is not {want!r}")
+    elif "role" in report:
+        raise ValueError(f"{name}: a host cell report carries no role")
     # Every row states the host it was measured on (review F2), not only the `ci_only` one.
     if report.get("platform_os") != binding.host_os:
         raise ValueError(f"{name}: needs a report from a {binding.host_os} host")
@@ -468,12 +502,18 @@ def expected_bindings(
             root, rt["agy_command"], policy=rt["acl"]
         ),
     }
-    current = {
+    current: dict[str, Any] = {
         "guard_sha256": expected["guard_sha256"],
         "build_sha256": expected["build"]["sha256"],
         "profile_masked_sha256": masked_profile_digest(raw),
         "driver_sha256": driver_digest(Path(backend.HERE)),
     }
+    probe_cfg = rt.get("probe")
+    if isinstance(probe_cfg, dict):
+        current["roles"] = {
+            ROLE_PROBE: probe_cfg.get("role"),
+            ROLE_STOP: probe_cfg.get("stop_role"),
+        }
     # The committed profile of THIS checkout, for the `ci_only` cells. An unreadable file leaves the key out: such
     # a cell then refuses by name (`judge_cell`), the Windows cells are unaffected.
     try:
@@ -486,6 +526,25 @@ def expected_bindings(
     except (OSError, ValueError):
         pass
     return {"expected": expected, "current": current}
+
+
+def check_resume_binding(reports: Mapping[str, Any]) -> None:
+    """R2 resumes one A7 worker (review F2): the R2 report must name the A7 run id and conversation id, and the
+    A7 report used for its own cells must be that run, with that conversation. Refuses otherwise."""
+    resumed = reports.get("R2")
+    if resumed is None:
+        return
+    first = reports.get("A7")
+    if not isinstance(first, dict) or not isinstance(resumed, dict):
+        raise ValueError("resume: the R2 report needs the A7 report it resumed")
+    run, conversation = resumed.get("resume_run"), resumed.get("a7_conversation_id")
+    if not isinstance(run, str) or not RUN_ID.fullmatch(run) or run != first.get("run"):
+        raise ValueError(
+            f"resume: R2 resumed A7 run {run!r}, the A7 report is run {first.get('run')!r}"
+        )
+    seen = first.get("conversation_ids")
+    if not isinstance(conversation, str) or not isinstance(seen, list) or conversation not in seen:
+        raise ValueError("resume: the R2 conversation is not one of the A7 report's conversations")
 
 
 def requested_roles(names: list[str]) -> list[str]:
@@ -539,6 +598,7 @@ def verify_evidence(
         if checksum != actual:
             raise ValueError("evidence artifact changed")
         by_hash[actual] = artifact
+    by_probe: dict[str, Any] = {}
     for name, cell in manifest["cells"].items():
         path = by_hash.get(cell["evidence_sha256"])
         if path is None:
@@ -547,6 +607,8 @@ def verify_evidence(
         judged = judge_cell(name, report, bound["current"], residual)
         if {**judged, "evidence_sha256": cell["evidence_sha256"]} != cell:
             raise ValueError(f"cell does not match its report: {name}")
+        by_probe[judged["probe"]] = report
+    check_resume_binding(by_probe)
     backend.strings(manifest["tools"], "tools")
     return classified
 

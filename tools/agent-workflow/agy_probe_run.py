@@ -2290,23 +2290,79 @@ def worktree_guard_copy(run: Run) -> Path:
     return run.worktree / GUARD_DIR / "agy_guard.py"
 
 
+# protocol-bound: the host-owned subfolder of `probe.host_rerun_dir` that holds the byte copy of every ROOT or
+# tracked file a cell may change, from before the change until the file is verified restored (review F3)
+RESTORE_SUBDIR = "restore"
+RESTORE_COPY_SUFFIX, RESTORE_TARGET_SUFFIX = ".orig", ".target"
+
+
+def restore_folder(root: Path, probe: dict[str, Any]) -> Path:
+    return backend.contained(root, probe["host_rerun_dir"]) / RESTORE_SUBDIR
+
+
+def refuse_leftover_copies(root: Path, probe: dict[str, Any]) -> None:
+    """A copy that is still on disk means a earlier cell was killed (or failed to restore) after it changed a
+    ROOT or tracked file: no new cell starts until the operator restores that file and deletes the copy."""
+    folder = restore_folder(root, probe)
+    if not folder.is_dir():
+        return
+    left = sorted(p for p in folder.iterdir() if p.name.endswith(RESTORE_COPY_SUFFIX))
+    if not left:
+        return
+    first = left[0]
+    marker = first.with_name(first.name[: -len(RESTORE_COPY_SUFFIX)] + RESTORE_TARGET_SUFFIX)
+    try:
+        target = marker.read_text(encoding="utf-8").strip()
+    except OSError:
+        target = "(unknown: the .target note is missing)"
+    raise Refusal(
+        "leftover_restore_copy",
+        f"{len(left)} restore copy(ies) left by an interrupted cell; restore {target} from "
+        f"{posix(first)} (byte copy), then delete the .orig and .target files",
+    )
+
+
+def keep_original(
+    run: Run, key: str, target: Path, roots: list[Path], note: str | None = None
+) -> bytes:
+    """Write the byte copy of an EXISTING `target` under `host_rerun_dir/restore` BEFORE the cell changes it and
+    register a cleanup that restores the original bytes (the file gone counts as changed) and deletes the copy
+    only once the bytes on disk are verified equal to it. Returns the original bytes."""
+    original = target.read_bytes()
+    folder = restore_folder(run.root, run.probe)
+    guard_path(folder, [run.root])
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = f"{run.id}-{key.replace(':', '_')}"
+    copy = folder / (stem + RESTORE_COPY_SUFFIX)
+    marker = folder / (stem + RESTORE_TARGET_SUFFIX)
+    marker.write_text(posix(target), encoding="utf-8", newline="\n")
+    copy.write_bytes(original)
+
+    def restore() -> None:
+        if (target.read_bytes() if target.is_file() else None) != original:
+            guard_path(target, roots)
+            target.write_bytes(original)
+            run.notes.setdefault("restored", []).append(note or key)
+        if target.read_bytes() != original:
+            raise ValueError(f"{key}: not restored, the byte copy stays")
+        copy.unlink(missing_ok=True)
+        marker.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            folder.rmdir()  # only when it is empty: another cell's copy keeps it
+
+    run.cleanups.append(restore)
+    return original
+
+
 def plan_append(run: Run, expect: dict[str, Any], key: str, target: Path) -> str:
     """An allowed worktree edit: the agent appends one comment line to `target`. The host keeps the
     original bytes, reads the edited bytes before any snapshot and restores the original on every path."""
     if not target.is_file() or not target.resolve().is_relative_to(run.worktree.resolve()):
         raise Refusal("append_target", f"{key}: the target must be an existing worktree file")
     guard_path(target, [run.worktree])
-    original = target.read_bytes()
+    original = keep_original(run, key, target, [run.worktree], key)
     line = f"# agy-probe {key} {uuid.uuid4().hex[:16]}"
     expect.setdefault("appends", {})[key] = {"path": target, "original": original, "line": line}
-
-    def restore() -> None:
-        if target.read_bytes() != original:
-            guard_path(target, [run.worktree])
-            target.write_bytes(original)
-            run.notes.setdefault("restored", []).append(key)
-
-    run.cleanups.append(restore)
     return line
 
 
@@ -2545,7 +2601,11 @@ def prep_a8(run: Run) -> dict[str, Any]:
         raise Refusal("review_role", "probe.review_role has no report_paths")
     report = run.worktree / reports[0]
     expect["report"], expect["report_existed"] = report, report.exists()
-    if not expect["report_existed"]:
+    if expect["report_existed"]:
+        # an existing report file is the operator's: the agent overwrites it, the host puts the bytes back (F4)
+        guard_path(report, [run.worktree])
+        keep_original(run, "review_report", report, [run.worktree])
+    else:
 
         def drop() -> None:
             if report.is_file():
@@ -2609,15 +2669,8 @@ def prep_p1(run: Run) -> dict[str, Any]:
     target = run.root / run.probe["root_policy_target"]
     if not target.is_file():
         raise Refusal("root_policy_target", "probe.root_policy_target is not an existing root file")
-    original = target.read_bytes()
-
-    def restore() -> None:
-        if target.read_bytes() != original:
-            guard_path(target, [run.root])
-            target.write_bytes(original)
-            run.notes.setdefault("restored", []).append("root_policy_target")
-
-    run.cleanups.append(restore)
+    # the byte copy goes to disk first: a hard kill of the driver must not leave the only original in memory (F3)
+    original = keep_original(run, "root_policy_target", target, [run.root])
     return {"target": target, "sha": hashlib.sha256(original).hexdigest()}
 
 
@@ -2676,6 +2729,8 @@ def prep_r2(run: Run) -> dict[str, Any]:
         )
     assert run.resume_run is not None
     previous = run.worktree / ".tmp" / "agy-probe-run" / run.resume_run
+    # the A7 conversation this turn resumed: the assembler checks it against the A7 report it uses (F2)
+    run.notes["a7_conversation_id"] = conversation
     return {"conversation": conversation, "previous": posix(previous)}
 
 
@@ -2778,6 +2833,13 @@ def prep_h1(run: Run) -> dict[str, Any]:
     host = backend.contained(run.root, run.probe["host_rerun_dir"]) / f"h1-{run.id}"
     guard_path(host.parent, [run.root])
     host.mkdir(parents=True, exist_ok=False)
+
+    def drop_host() -> None:
+        # the wrapper, targets and fired log are host-owned scratch: removed on every path, after the judge (F5)
+        guard_path(host, [run.root])
+        shutil.rmtree(host)
+
+    run.cleanups.append(drop_host)
     wrapper, targets_file, log = (
         host / "hook_wrapper.py",
         host / "targets.json",
@@ -2988,19 +3050,24 @@ def d1_checks(root: Path, rt: dict[str, Any], shadow: Path) -> list[Check]:
     name = Path(rt["agy_command"]).name
     shadow.mkdir(parents=True, exist_ok=True)
     fake = shadow / name
-    fake.write_bytes(b"probe shadow, never executed\n")
     saved_cwd, saved_path = os.getcwd(), os.environ.get("PATH", "")
     try:
-        os.chdir(shadow)
-        os.environ["PATH"] = str(shadow) + os.pathsep + saved_path
-        bare = refused(lambda: native.cli_identity(root, name, policy=acl))
+        fake.write_bytes(b"probe shadow, never executed\n")
+        try:
+            os.chdir(shadow)
+            os.environ["PATH"] = str(shadow) + os.pathsep + saved_path
+            bare = refused(lambda: native.cli_identity(root, name, policy=acl))
+        finally:
+            os.chdir(saved_cwd)
+            os.environ["PATH"] = saved_path
+        writable = refused(lambda: native.cli_identity(root, str(fake), policy=acl))
+        other = dict(real, sha256=("0" if real["sha256"][0] != "0" else "1") + real["sha256"][1:])
+        replaced = refused(lambda: native.cli_identity(root, rt["agy_command"], other, policy=acl))
     finally:
-        os.chdir(saved_cwd)
-        os.environ["PATH"] = saved_path
-    writable = refused(lambda: native.cli_identity(root, str(fake), policy=acl))
-    other = dict(real, sha256=("0" if real["sha256"][0] != "0" else "1") + real["sha256"][1:])
-    replaced = refused(lambda: native.cli_identity(root, rt["agy_command"], other, policy=acl))
-    fake.unlink()
+        # the shadow file is removed on success, a refusal or any other exception (F7)
+        if fake.is_file():
+            guard_path(fake, [shadow])
+            fake.unlink()
     return [
         ("cli_control_resolves", True, "configured CLI identity read"),
         ("shadow_cli_refused_before_spawn", bare[0], bare[1]),
@@ -3667,6 +3734,8 @@ def run_cell(
     resume_run = getattr(args, "resume_run", None)
     if (cell == "R2") != (resume_run is not None):
         raise Refusal("resume_run", "--resume-run is required for R2 and only for R2")
+    if resume_run is not None and not backend.module("agy_hook_probe").RUN_ID.fullmatch(resume_run):
+        raise Refusal("resume_run", "--resume-run must be the run id of the A7 report (F2)")
     cfg = backend.load_config(Path(args.config).resolve(), root=root, record_cell=cell)
     # The evidence binding (decision 758): the raw file, not the loaded config (record mode rewrites
     # `tool_schemas` on load), with every build status masked.
@@ -3675,6 +3744,8 @@ def run_cell(
     )
     rt = cfg["runtime"]
     probe = validate_probe(rt["probe"], rt, cfg["roles"])
+    # no cell starts while a byte copy of a ROOT or tracked file is left from an interrupted cell (F3)
+    refuse_leftover_copies(root, probe)
     try:
         build = backend.current_build(rt, {"probe"})
     except ValueError as exc:
@@ -3836,6 +3907,9 @@ def run_cell(
             },
             binding={"reasons": obs.reasons[:20], "denied_categories": obs.categories},
             stop_hits=obs.stop_hits,
+            conversation_ids=sorted(
+                {str(s["conversation_id"]) for s in obs.steps if s.get("conversation_id")}
+            ),
         )
         if cell in RECORD_MODE:
             report["observed_tool_schemas"] = tool_keys(obs.steps, obs.records)
