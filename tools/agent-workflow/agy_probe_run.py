@@ -2817,8 +2817,60 @@ TH32CS_SNAPPROCESS = 0x2  # protocol-bound: Win32 constants
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 
+def descendants_of(
+    parents: dict[int, int], root_pid: int, created: Callable[[int], int | None]
+) -> list[int]:
+    """Pids whose parent chain reaches `root_pid`, root included, without PID-reuse ghosts.
+
+    A parent link alone is not ancestry: Windows reuses the pid of a dead parent, so an unrelated
+    older process can name an agy descendant as its parent. Invariant: a pid (other than the root)
+    is a descendant only if its parent is a descendant AND its creation time is not earlier than
+    the root's (every real descendant is created after the root). An unreadable creation time
+    (`None`) keeps the pid a candidate, so nothing is excluded silently; an unreadable root time
+    disables the filter for this sample. The root's time is read once per call."""
+    if root_pid not in parents:
+        return []
+    root_created = created(root_pid)
+
+    def eligible(pid: int) -> bool:
+        if root_created is None:
+            return True
+        stamp = created(pid)
+        return stamp is None or stamp >= root_created
+
+    found, rejected = {root_pid}, set()
+    grew = True
+    while grew:
+        grew = False
+        for pid, parent in parents.items():
+            if parent in found and pid not in found and pid not in rejected and pid != parent:
+                if eligible(pid):
+                    found.add(pid)
+                    grew = True
+                else:
+                    rejected.add(pid)
+    return sorted(found)
+
+
+def windows_created(kernel: Any, pid: int) -> int | None:
+    """Creation FILETIME of `pid` (GetProcessTimes), None when it cannot be read."""
+    import ctypes
+    from ctypes import wintypes
+
+    handle = kernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+    if not handle:
+        return None
+    try:
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not kernel.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+            return None
+        return (int(times[0].dwHighDateTime) << 32) | int(times[0].dwLowDateTime)
+    finally:
+        kernel.CloseHandle(handle)
+
+
 def windows_descendants(root_pid: int) -> list[int]:
-    """Process ids whose parent chain reaches `root_pid` (Toolhelp32 snapshot), root included."""
+    """Descendants of `root_pid` from a Toolhelp32 snapshot, root included (`descendants_of`)."""
     import ctypes
     from ctypes import wintypes
 
@@ -2853,15 +2905,15 @@ def windows_descendants(root_pid: int) -> list[int]:
             ok = kernel.Process32NextW(snap, ctypes.byref(entry))
     finally:
         kernel.CloseHandle(snap)
-    found = {root_pid} if root_pid in parents else set()
-    grew = True
-    while grew:
-        grew = False
-        for pid, parent in parents.items():
-            if parent in found and pid not in found and pid != parent:
-                found.add(pid)
-                grew = True
-    return sorted(found)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.GetProcessTimes.restype = wintypes.BOOL
+    kernel.GetProcessTimes.argtypes = [
+        wintypes.HANDLE,
+        *[ctypes.POINTER(wintypes.FILETIME)] * 4,
+    ]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    return descendants_of(parents, root_pid, lambda pid: windows_created(kernel, pid))
 
 
 def windows_in_job(job: Any, pid: int) -> bool | None:

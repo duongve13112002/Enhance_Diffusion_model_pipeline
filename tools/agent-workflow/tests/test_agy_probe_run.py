@@ -4748,3 +4748,108 @@ def test_flip_probe_values_are_profile_values(pw):
     assert "codex --version" in last_brief(pw)
     _code, report = pw.run_cell("A8", a8, run_tests=lambda *a: 0)
     assert report["role"] == "agy-scout" and "tasks/AGY_SCOUT.md" in last_brief(pw)
+
+
+# PID-reuse ancestry (live A1 2026-11-28): injected process tables and creation times, no OS calls.
+ROOT_PID, ROOT_TIME = 100, 5_000
+
+
+def times(table: dict[int, int | None]):
+    return lambda pid: table.get(pid)
+
+
+def test_descendants_exclude_an_older_process_whose_parent_pid_was_reused():
+    # 11092 is a real agy child; 15688 is an older unrelated process whose dead parent was 11092.
+    parents = {ROOT_PID: 1, 11092: ROOT_PID, 15688: 11092, 7: 1}
+    created = times({ROOT_PID: ROOT_TIME, 11092: ROOT_TIME + 1, 15688: ROOT_TIME - 900, 7: 0})
+    assert pr.descendants_of(parents, ROOT_PID, created) == [ROOT_PID, 11092]
+
+
+def test_descendants_include_real_children_and_grandchildren():
+    parents = {ROOT_PID: 1, 200: ROOT_PID, 300: 200}
+    created = times({ROOT_PID: ROOT_TIME, 200: ROOT_TIME, 300: ROOT_TIME + 7})
+    assert pr.descendants_of(parents, ROOT_PID, created) == [ROOT_PID, 200, 300]
+
+
+def test_descendants_keep_a_pid_whose_creation_time_is_unreadable():
+    parents = {ROOT_PID: 1, 200: ROOT_PID, 300: 200}
+    created = times({ROOT_PID: ROOT_TIME, 200: None, 300: ROOT_TIME + 1})
+    assert pr.descendants_of(parents, ROOT_PID, created) == [ROOT_PID, 200, 300]
+
+
+def test_descendants_exclude_a_grandchild_reached_only_through_a_reused_parent():
+    # 400 is old (reused-parent ghost); 500 is its newer child, still not an agy descendant.
+    parents = {ROOT_PID: 1, 200: ROOT_PID, 400: 200, 500: 400}
+    created = times({ROOT_PID: ROOT_TIME, 200: ROOT_TIME + 1, 400: 10, 500: ROOT_TIME + 2})
+    assert pr.descendants_of(parents, ROOT_PID, created) == [ROOT_PID, 200]
+
+
+def test_descendants_root_alone_absent_root_and_unreadable_root_time():
+    assert pr.descendants_of({ROOT_PID: 1}, ROOT_PID, times({ROOT_PID: ROOT_TIME})) == [ROOT_PID]
+    assert pr.descendants_of({2: 1}, ROOT_PID, times({})) == []
+    # Unreadable root time: no filter, the walk stays the plain parent walk (nothing hidden).
+    parents = {ROOT_PID: 1, 200: ROOT_PID}
+    assert pr.descendants_of(parents, ROOT_PID, times({200: 1})) == [ROOT_PID, 200]
+
+
+def test_descendants_read_the_root_creation_time_once():
+    calls: list[int] = []
+
+    def created(pid: int) -> int:
+        calls.append(pid)
+        return ROOT_TIME
+
+    pr.descendants_of({ROOT_PID: 1, 200: ROOT_PID, 300: 200}, ROOT_PID, created)
+    assert calls.count(ROOT_PID) == 1
+
+
+class TimesKernel:
+    """Labelled double of the three kernel32 calls `windows_created` makes."""
+
+    def __init__(self, handle: int, ok: bool, stamp: int) -> None:
+        self.handle, self.ok, self.stamp, self.closed = handle, ok, stamp, []
+
+    def OpenProcess(self, access, inherit, pid):  # noqa: N802 - Win32 name
+        assert access == pr.PROCESS_QUERY_LIMITED_INFORMATION
+        return self.handle
+
+    def GetProcessTimes(self, handle, creation, *rest):  # noqa: N802 - Win32 name
+        creation._obj.dwHighDateTime = self.stamp >> 32
+        creation._obj.dwLowDateTime = self.stamp & 0xFFFFFFFF
+        return int(self.ok)
+
+    def CloseHandle(self, handle):  # noqa: N802 - Win32 name
+        self.closed.append(handle)
+        return 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="ctypes.wintypes.FILETIME needs Windows")
+def test_windows_created_reads_filetime_and_closes_the_handle():
+    stamp = (3 << 32) | 9
+    good = TimesKernel(handle=42, ok=True, stamp=stamp)
+    assert pr.windows_created(good, 7) == stamp and good.closed == [42]
+    failed = TimesKernel(handle=43, ok=False, stamp=stamp)
+    assert pr.windows_created(failed, 7) is None and failed.closed == [43]
+    gone = TimesKernel(handle=0, ok=True, stamp=stamp)
+    assert pr.windows_created(gone, 7) is None and gone.closed == []
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    links=st.dictionaries(st.integers(1, 30), st.integers(0, 30), max_size=25),
+    stamps=st.dictionaries(
+        st.integers(1, 30), st.one_of(st.none(), st.integers(0, 20)), max_size=30
+    ),
+    root=st.integers(1, 30),
+)
+def test_descendants_property_every_member_is_linked_and_not_older_than_root(links, stamps, root):
+    parents = {**links, root: links.get(root, 0)}
+    got = pr.descendants_of(parents, root, times(stamps))
+    members, root_time = set(got), stamps.get(root)
+    assert root in members
+    for pid, parent in parents.items():
+        eligible = root_time is None or stamps.get(pid) is None or stamps[pid] >= root_time
+        if pid in members and pid != root:
+            assert parent in members and eligible  # sound: no ghost, no unlinked pid
+        if parent in members and pid != parent and eligible:
+            assert pid in members  # complete: no real (or unreadable) descendant is hidden
