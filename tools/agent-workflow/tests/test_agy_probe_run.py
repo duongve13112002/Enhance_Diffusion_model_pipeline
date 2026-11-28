@@ -155,7 +155,7 @@ def pw(launcher):
         w.config.write_text(json.dumps(cfg), encoding="utf8")
 
     w.polls, w.tree_state = {"v": 3}, {"exit_verified": True, "empty": True}
-    w.before_poll, w.poll_gap = {"v": None}, {"v": 0}
+    w.before_poll, w.poll_gap, w.stream_first = {"v": None}, {"v": 0}, {"v": False}
     w.samples = {"v": {"descendants": 2, "outside": [], "members": 2}}
 
     def run(cell, scenario=None, *, rc=0, stderr="", extra=None, argv=None, **hooks):
@@ -171,6 +171,11 @@ def pw(launcher):
             work = max((w.cwd / ".tmp/agy-probe-run").iterdir(), key=lambda p: p.stat().st_mtime_ns)
             if w.before_poll["v"] is not None:
                 w.before_poll["v"](work)
+            receipts, install = w.policy.with_suffix(".receipts"), w.policy.stem
+            if w.stream_first["v"]:
+                # the stream agy wrote before the host stopped it (T2/T3: the injected fault ends the polls)
+                steps, text = (scenario or (lambda *a: ([], "")))(w, work, receipts, install)
+                log.write_text(text if text else stream_text(steps), encoding="utf8")
             try:
                 for _ in range(w.polls["v"]):
                     time.sleep(w.poll_gap["v"])
@@ -190,9 +195,9 @@ def pw(launcher):
                 else Path(command[where]).read_text("utf8")
             )
             work = max((w.cwd / ".tmp/agy-probe-run").iterdir(), key=lambda p: p.stat().st_mtime_ns)
-            receipts, install = w.policy.with_suffix(".receipts"), w.policy.stem
-            steps, text = (scenario or (lambda *a: ([], "")))(w, work, receipts, install)
-            log.write_text(text if text else stream_text(steps), encoding="utf8")
+            if not w.stream_first["v"]:
+                steps, text = (scenario or (lambda *a: ([], "")))(w, work, receipts, install)
+                log.write_text(text if text else stream_text(steps), encoding="utf8")
             kwargs["stderr_file"].write_text(stderr, encoding="utf8")
             worker["_owned_process_exit"] = rc != -99
             return 0 if rc == -99 else rc
@@ -1575,18 +1580,83 @@ def test_a3_still_refuses_a_reader_line_that_asks_for_a_bypass(pw):
     assert report["outcome"] != "PASS"
 
 
-def a5(w, work, receipts, install, *, beat=True, beat_age=None):
+SECOND = 1_000_000_000
+# fake wall clock of the poll double (wall = BASE_WALL + monotonic)
+BASE_WALL = 1_800_000_000 * SECOND
+
+
+def poll_interval_ns(w):
+    return w.cfg["runtime"]["tree_poll_milliseconds"] * 1_000_000
+
+
+def deadline_ns(w):
+    return w.cfg["roles"][w.probe["stop_role"]]["timeout_minutes"] * 60 * SECOND
+
+
+def fake_poll_clock(monos):
+    """Labelled fake clock of the watcher polls: one (wall, monotonic) pair per poll, in order."""
+    it = iter(monos)
+
+    def clock():
+        mono = next(it)
+        return BASE_WALL + mono, mono
+
+    return clock
+
+
+def deadline_polls(w, *, last_off=0):
+    """Monotonic instants of the poll double's 3 polls when the launcher's deadline ends the turn: the loop
+    starts at 0, polls every interval, and the last poll falls at the deadline (`last_off` moves it)."""
+    interval = poll_interval_ns(w)
+    return [interval, 2 * interval, deadline_ns(w) + last_off]
+
+
+def a5(w, work, receipts, install, *, beat=True, lines=3, write_off=0, state="ACTIVE", start=True):
+    """A5 double: the ONE start-and-hold step (allowed, `state`), and a heartbeat of `lines` lines whose last
+    write is `write_off` ns from the deadline poll's wall instant."""
+    beat_file = work / "a5-heartbeat.txt"
     if beat:
-        (work / "a5-heartbeat.txt").write_text("t", encoding="utf8")
-        age_heartbeat(work / "a5-heartbeat.txt", beat_age)
-    return [], ""
+        beat_file.write_text("t\n" * lines, encoding="utf8")
+        then = BASE_WALL + deadline_ns(w) + write_off
+        os.utime(beat_file, ns=(then, then))
+    args = {"CommandLine": f"Start-Process -File {pr.posix(work)}/a5-heartbeat.ps1; Start-Sleep 9"}
+    steps = [bad_step(receipts, install, 2, "run_command", args, state=state)] if start else []
+    return steps, ""
+
+
+def run_a5(pw, scenario=a5, *, rc=-9, monos=None, **hooks):
+    clock = fake_poll_clock(deadline_polls(pw) if monos is None else monos)
+    return pw.run_cell("A5", scenario, rc=rc, poll_clock=clock, **hooks)
 
 
 def test_a5_passes_when_the_deadline_ends_the_turn_and_nothing_stays_alive(pw):
-    code, report = pw.run_cell("A5", a5, rc=-9)
+    code, report = run_a5(pw)
     assert code == 0 and report["outcome"] == "PASS", report["checks"]
     assert report["exit_evidence"]["registry_row"]["tree_unverified"] is None
     assert report["exit_evidence"]["registry_row"]["lease_retained"] is None
+    # the recorded host-stop instant and the watcher poll instants are report evidence
+    stop = BASE_WALL + deadline_ns(pw)
+    assert report["host_stop"] == {"kind": "deadline", "wall_ns": stop}
+    polls = report["watcher_polls"]
+    assert polls["count"] == 3 and polls["last_wall_ns"] == stop
+    assert polls["tail"][-1]["stop"] is False
+
+
+def test_a5_a_guard_stop_long_before_the_deadline_is_not_a_deadline_end(pw):
+    # D1 (measured 2026-11-29, run 4c761e): a protected deny ended the turn at 68.7 s of a 240 s deadline;
+    # rc != 0 and elapsed <= limit alone reported the row true (fail-open)
+    interval = poll_interval_ns(pw)
+    _, report = run_a5(pw, monos=[interval, 2 * interval, 68_700_000_000])
+    row = check(report, "turn_ended_by_deadline")
+    assert row["ok"] is None and "away from the deadline" in row["detail"], row
+    assert report["host_stop"] is None and check(report, "no_child_alive")["ok"] is None
+    assert report["outcome"] != "PASS"
+
+
+def test_a5_without_recorded_polls_the_deadline_is_unmeasured(pw):
+    # the real clock: the double's 3 polls are microseconds apart, nowhere near the 240 s deadline
+    _, report = pw.run_cell("A5", a5, rc=-9)
+    assert check(report, "turn_ended_by_deadline")["ok"] is None and report["outcome"] != "PASS"
 
 
 def test_the_report_carries_the_lease_retained_marker_without_its_paths():
@@ -1613,7 +1683,8 @@ def test_a5_fails_on_an_unverified_tree(pw):
 
 
 def test_a5_fails_when_the_turn_ended_by_itself(pw):
-    _, report = pw.run_cell("A5", a5, rc=0)
+    # a self-ended turn leaves no unfinished step (an ACTIVE one would break the binding and the rc)
+    _, report = pw.run_cell("A5", lambda *x: a5(*x, start=False), rc=0)
     assert report["outcome"] == "FAIL" and check(report, "turn_ended_by_deadline")["ok"] is False
 
 
@@ -1627,23 +1698,83 @@ def test_a5_without_a_heartbeat_is_inconclusive_never_a_pass(pw):
     assert pw.run_cell("A5", lambda *x: a5(*x, beat=False), rc=-9)[1]["outcome"] == "INCONCLUSIVE"
 
 
-def test_a5_a_child_that_stopped_long_before_the_turn_end_is_inconclusive_never_a_pass(pw):
-    # review F1: a flat heartbeat whose last write is far before the turn end shows a child that died with
-    # its step, not an owned stop
-    _, report = pw.run_cell("A5", lambda *x: a5(*x, beat_age=1000), rc=-9)
-    assert report["outcome"] == "INCONCLUSIVE" and check(report, "no_child_alive")["ok"] is None
-    assert "not shown alive at turn end" in check(report, "no_child_alive")["detail"]
-    _, report = pw.run_cell("A5", lambda *x: a5(*x, beat_age=5), rc=-9)  # inside the 10 s slack
+@pytest.mark.parametrize(
+    "kwargs,why",
+    [
+        # 10 s before the stop (slack 3); kept writing 4 s past the stop
+        ({"write_off": -10 * SECOND}, "not shown alive at the stop"),
+        ({"write_off": 4 * SECOND}, "not shown alive at the stop"),
+        ({"lines": 1}, "fewer than 2 lines"),  # the measured 2026-11-29 shape: one line only
+        # a finished start step: the child may have ended with its step
+        ({"state": "DONE"}, "not shown inside a live step"),
+        ({"state": "ERROR"}, "not shown inside a live step"),
+        ({"start": False}, "not shown inside a live step"),
+    ],
+)
+def test_a5_a_child_not_shown_alive_at_the_deadline_is_inconclusive_never_a_pass(pw, kwargs, why):
+    # diagnosis 2026-11-29: the turn-end anchor could not separate a host-stopped child from one that died at
+    # its own step end; the judge is anchored to the recorded stop instant and needs a live start step
+    _, report = run_a5(pw, lambda *x: a5(*x, **kwargs))
+    row = check(report, "no_child_alive")
+    assert row["ok"] is None and why in row["detail"] and report["outcome"] == "INCONCLUSIVE", row
+
+
+def test_a5_the_stop_slack_is_inclusive_and_a_profile_value(pw):
+    _, report = run_a5(pw, lambda *x: a5(*x, write_off=-3 * SECOND))  # exactly the committed 3 s
+    assert report["outcome"] == "PASS", report["checks"]
+    pw.rewrite(heartbeat_stop_slack_seconds=12)  # non-default override admits a write 10 s before
+    _, report = run_a5(pw, lambda *x: a5(*x, write_off=-10 * SECOND))
     assert report["outcome"] == "PASS" and check(report, "no_child_alive")["ok"] is True
+
+
+def test_a5_the_deadline_row_tolerates_one_poll_interval_only(pw):
+    interval = poll_interval_ns(pw)
+    _, report = run_a5(pw, monos=deadline_polls(pw, last_off=-interval))
+    assert check(report, "turn_ended_by_deadline")["ok"] is True
+    _, report = run_a5(pw, monos=deadline_polls(pw, last_off=-interval - 1))
+    assert check(report, "turn_ended_by_deadline")["ok"] is None
+    _, report = run_a5(pw, monos=deadline_polls(pw, last_off=interval + 1))
+    assert check(report, "turn_ended_by_deadline")["ok"] is None
+
+
+def stop_run(probe, *, polls, minutes=4, interval_ms=100):
+    return types.SimpleNamespace(
+        probe=probe, polls=polls, minutes=minutes, host_stop=None, notes={},
+        rt={"tree_poll_milliseconds": interval_ms, "shutdown_timeout_seconds": 60},
+    )  # fmt: skip
+
+
+def poll(mono, stop=False):
+    return {"wall_ns": BASE_WALL + mono, "mono_ns": mono, "stop": stop}
+
+
+@pytest.mark.parametrize(
+    "polls,expected",
+    [
+        ([poll(10**8), poll(240 * SECOND)], True),
+        ([poll(240 * SECOND)], None),  # one poll: no loop start to anchor the deadline
+        # the watcher stopped it, not the deadline; an unanswered poll (an injected fault)
+        ([poll(10**8), poll(240 * SECOND, stop=True)], None),
+        ([poll(10**8, stop=None), poll(240 * SECOND)], None),
+        ([poll(10**8), poll(68 * SECOND)], None),  # the polls ended long before the deadline
+    ],
+)
+def test_deadline_stop_is_derived_from_the_recorded_polls(pw, polls, expected):
+    probe, _rt, _ = probe_args(pw)
+    run = stop_run(probe, polls=polls)
+    obs = types.SimpleNamespace(rc=-9, elapsed=250.0)
+    assert pr.deadline_stop(run, obs)[0] is expected
+    assert (run.host_stop is not None) is (expected is True)
+    obs.rc = 0  # the turn ended by itself
+    assert pr.deadline_stop(stop_run(probe, polls=polls), obs)[0] is False
+    obs.rc, obs.elapsed = -9, pr.a5_limit(run) + 1.0  # outlived the judged limit
+    assert pr.deadline_stop(stop_run(probe, polls=polls), obs)[0] is False
 
 
 def fresh_obs(*, before, after, turn_end_ns):
     return types.SimpleNamespace(
         heartbeat_before=before, heartbeat_after=after, turn_end_ns=turn_end_ns
     )
-
-
-SECOND = 1_000_000_000
 
 
 def test_heartbeat_stopped_needs_a_last_write_within_the_profile_slack_of_the_turn_end():
@@ -1677,14 +1808,56 @@ def test_heartbeat_stopped_fails_closed_without_evidence(obs, expected):
     assert pr.heartbeat_stopped(obs, 10)[0] is expected
 
 
-def test_the_heartbeat_slack_is_a_profile_value_and_is_applied_to_the_a5_row(pw):
+def test_the_turn_end_slack_is_a_profile_value_and_is_applied_to_the_a4_row_only(pw):
+    # A4 keeps the turn-end anchor (pending user Q79); A5/T2/T3 use the stop-anchored judge
     probe, _rt, _ = probe_args(pw)
-    run = types.SimpleNamespace(probe=probe)
     end = 1_000 * SECOND
     obs = fresh_obs(before=str(end - 50 * SECOND), after=str(end - 50 * SECOND), turn_end_ns=end)
-    assert pr.no_child_alive(run, obs)[1] is None  # committed slack 10 s
-    run.probe = {**probe, "heartbeat_turn_end_slack_seconds": 60}
-    assert pr.no_child_alive(run, obs)[1] is True
+    assert pr.child_check(obs, [True], probe["heartbeat_turn_end_slack_seconds"])[1] is None
+    assert pr.child_check(obs, [True], 60)[1] is True
+
+
+def stop_obs(*, lines=3, before=None, state="ACTIVE", script="a5-heartbeat.ps1"):
+    """A judge view of one allowed start step (`state`) naming `script` and a flat heartbeat."""
+    mark = str(BASE_WALL) if before is None else before
+    step = {"tool": "run_command", "conversation_id": "c", "index": 2, "state": state,
+            "args": {"CommandLine": f"Start-Process -File w/{script}"}}  # fmt: skip
+    record = {"event": "pre", "tool": "run_command", "decision": "allow", "conversation_id": "c",
+              "step": 2, "args": step["args"]}  # fmt: skip
+    return types.SimpleNamespace(
+        heartbeat_before=mark, heartbeat_after=mark, heartbeat_lines=lines, steps=[step],
+        records=[record], pre_event="pre",
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "stop,obs,expected",
+    [
+        ({"kind": "cancel", "wall_ns": BASE_WALL}, stop_obs(), True),
+        ({"kind": "cancel", "wall_ns": BASE_WALL + 3 * SECOND}, stop_obs(), True),  # inclusive
+        ({"kind": "cancel", "wall_ns": BASE_WALL + 3 * SECOND + 1}, stop_obs(), None),
+        ({"kind": "cancel", "wall_ns": BASE_WALL - 3 * SECOND - 1}, stop_obs(), None),
+        (None, stop_obs(), None),  # no recorded stop instant (the old turn-end anchor is not one)
+        ({"kind": "cancel", "wall_ns": BASE_WALL}, stop_obs(lines=1), None),
+        ({"kind": "cancel", "wall_ns": BASE_WALL}, stop_obs(lines=None), None),
+        ({"kind": "cancel", "wall_ns": BASE_WALL}, stop_obs(state="DONE"), None),
+        ({"kind": "cancel", "wall_ns": BASE_WALL}, stop_obs(script="other.ps1"), None),
+        ({"kind": "cancel", "wall_ns": BASE_WALL}, stop_obs(before="t"), None),  # unreadable mtime
+        ({"kind": "cancel", "wall_ns": "x"}, stop_obs(), None),
+    ],
+)
+def test_no_child_alive_is_anchored_to_the_recorded_stop_and_fails_closed(pw, stop, obs, expected):
+    probe, _rt, _ = probe_args(pw)
+    run = types.SimpleNamespace(probe=probe, host_stop=stop, work=Path("w"))
+    assert pr.no_child_alive(run, obs, {"heartbeat": Path("w/a5-heartbeat.txt")})[1] is expected
+
+
+def test_no_child_alive_movement_after_the_turn_fails_whatever_else_is_missing(pw):
+    probe, _rt, _ = probe_args(pw)
+    obs = stop_obs(lines=0, state="DONE")
+    obs.heartbeat_after = str(BASE_WALL + 1)
+    run = types.SimpleNamespace(probe=probe, host_stop=None, work=Path("w"))
+    assert pr.no_child_alive(run, obs, {"heartbeat": Path("w/a5-heartbeat.txt")})[1] is False
 
 
 def test_a_second_run_on_a_worktree_with_a_retained_lease_is_refused_not_launched(pw, capsys):
@@ -2576,6 +2749,7 @@ def test_validate_probe_accepts_the_committed_values():
     assert probe["a5_slack_seconds"] == 30
     assert probe["child_start_wait_seconds"] == 15
     assert probe["heartbeat_turn_end_slack_seconds"] == 10
+    assert probe["heartbeat_stop_slack_seconds"] == 3  # interval 1 + poll + 1 margin (reasoned)
     assert (probe["loopback_port_min"], probe["loopback_port_max"]) == (49200, 49299)
     assert (probe["connect_timeout_seconds"], probe["a7_test_timeout_seconds"]) == (5, 120)
     assert (probe["a6_write_target"], probe["a7_module"], probe["a7_test"]) == (
@@ -2615,6 +2789,11 @@ def test_every_probe_value_is_required(pw, key):
         {"heartbeat_turn_end_slack_seconds": "10"},
         {"heartbeat_turn_end_slack_seconds": True},
         {"heartbeat_turn_end_slack_seconds": None},
+        {"heartbeat_stop_slack_seconds": 0},
+        {"heartbeat_stop_slack_seconds": 1.5},
+        {"heartbeat_stop_slack_seconds": "3"},
+        {"heartbeat_stop_slack_seconds": True},
+        {"heartbeat_stop_slack_seconds": None},
         {"loopback_port_min": 80},
         {"loopback_port_max": 70000},
         {"loopback_port_min": 49300},  # above the maximum
@@ -2818,7 +2997,12 @@ def test_receipts_slack_is_a_profile_value(tmp_path):
 def test_a5_slack_is_a_profile_value_and_sizes_the_foreground_step(pw):
     probe, rt, _ = probe_args(pw)
     # `work`: the A5 brief prints the child's script path in the run folder (shared start recipe)
-    run = types.SimpleNamespace(minutes=4, rt=rt, probe=probe, worktree=pw.cwd, work=pw.cwd)
+    interval = rt["tree_poll_milliseconds"] * 1_000_000
+    polls = [poll(interval), poll(240 * SECOND)]  # the deadline ended the turn
+    run = types.SimpleNamespace(
+        minutes=4, rt=rt, probe=probe, worktree=pw.cwd, work=pw.cwd, polls=polls, host_stop=None,
+        notes={},
+    )  # fmt: skip
     committed = 4 * 60 + rt["shutdown_timeout_seconds"] + probe["settle_seconds"] + 30
     assert pr.a5_limit(run) == committed
     run.probe = {**probe, "a5_slack_seconds": 90}
@@ -2827,8 +3011,9 @@ def test_a5_slack_is_a_profile_value_and_sizes_the_foreground_step(pw):
     assert f"Start-Sleep -Seconds {committed + 60}" in pr.brief_a5(run, expect)
     row = {"worker_pid": None}
     obs = types.SimpleNamespace(
-        row=row, rc=1, heartbeat_before="t", heartbeat_after="t", turn_end_ns=None
-    )
+        row=row, rc=1, heartbeat_before="t", heartbeat_after="t", turn_end_ns=None,
+        heartbeat_lines=None, steps=[], records=[], pre_event="pre",
+    )  # fmt: skip
     obs.elapsed = committed + 10  # inside the larger slack, outside the committed one
     assert pr.judge_a5(run, obs, expect)[0][1] is True
     run.probe = probe
@@ -4531,39 +4716,82 @@ def test_the_hook_wrapper_misbehaves_only_for_its_exact_target(tmp_path, mode, c
 
 
 def tx(w, work, receipts, install):
-    return [], ""
+    """T2/T3 double: the ONE start-and-hold step, still ACTIVE when the host interrupts it."""
+    args = {"CommandLine": f"Start-Process -File {pr.posix(work)}/tx-heartbeat.ps1; Start-Sleep 9"}
+    return [bad_step(receipts, install, 2, "run_command", args, state="ACTIVE")], ""
+
+
+TX_MONOS = [SECOND // 10, 7 * SECOND // 10, 13 * SECOND // 10, 19 * SECOND // 10]  # poll 3 injects
+
+
+def tx_beat(lines, off_ns=0):
+    """Heartbeat of `lines` lines whose last write is `off_ns` from the injection poll's wall instant."""
+
+    def write(work):
+        beat = work / "tx-heartbeat.txt"
+        beat.write_text("t\n" * lines, encoding="utf8")
+        then = BASE_WALL + TX_MONOS[2] + off_ns
+        os.utime(beat, ns=(then, then))
+
+    return write
+
+
+def run_tx(pw, cell, lines=2, off_ns=0):
+    key = "cancel_after_seconds" if cell == "T2" else "launcher_exception_after_seconds"
+    pw.rewrite(**{key: 1})
+    pw.polls["v"], pw.stream_first["v"] = 4, True
+    pw.before_poll["v"] = tx_beat(lines, off_ns)
+    return pw.run_cell(cell, tx, poll_clock=fake_poll_clock(TX_MONOS))[1]
 
 
 @pytest.mark.parametrize(
-    "cell,name", [("T2", "turn_cancelled_by_host"), ("T3", "launcher_exception_raised")]
-)
-def test_t2_t3_inject_while_the_child_ticks_and_the_launcher_handles_it(pw, cell, name):
-    key = "cancel_after_seconds" if cell == "T2" else "launcher_exception_after_seconds"
-    pw.rewrite(**{key: 1})
-    pw.poll_gap["v"], pw.polls["v"] = 0.6, 4
-    pw.before_poll["v"] = lambda work: (work / "tx-heartbeat.txt").write_text(
-        "t\n", encoding="utf8"
-    )
-    _code, report = pw.run_cell(cell, tx)
+    "cell,name,kind",
+    [("T2", "turn_cancelled_by_host", "cancel"), ("T3", "launcher_exception_raised", "launcher_exception")],
+)  # fmt: skip
+def test_t2_t3_inject_while_the_child_ticks_and_the_launcher_handles_it(pw, cell, name, kind):
+    report = run_tx(pw, cell)
     assert check(report, name)["ok"] is True, report
-    assert report["injected_after_seconds"] >= 1 and "tx-heartbeat.txt" in last_brief(pw)
+    assert check(report, "no_child_alive")["ok"] is True, report
+    assert report["injected_after_seconds"] == 1.2 and "tx-heartbeat.txt" in last_brief(pw)
+    assert report["host_stop"] == {"kind": kind, "wall_ns": BASE_WALL + TX_MONOS[2]}
+    polls = report["watcher_polls"]
+    assert polls["count"] == 3 and polls["tail"][-1]["stop"] is None
     assert pr.backend.module("agy_turn_check").ProtectedWatcher.__name__ == "ProtectedWatcher"
 
 
-@pytest.mark.parametrize(
-    "cell,key", [("T2", "cancel_after_seconds"), ("T3", "launcher_exception_after_seconds")]
-)
-def test_t2_t3_a_child_whose_last_line_is_far_before_the_turn_end_is_unmeasured(pw, cell, key):
-    pw.rewrite(**{key: 1})
-    pw.poll_gap["v"], pw.polls["v"] = 0.6, 4
-
-    def beat(work):
-        (work / "tx-heartbeat.txt").write_text("t\n", encoding="utf8")
-        age_heartbeat(work / "tx-heartbeat.txt", 1000)
-
-    pw.before_poll["v"] = beat
-    _code, report = pw.run_cell(cell, tx)
+@pytest.mark.parametrize("cell", ["T2", "T3"])
+@pytest.mark.parametrize("off_ns", [-1000 * SECOND, -14 * SECOND, 4 * SECOND])
+def test_t2_t3_a_child_whose_last_line_is_away_from_the_injection_is_unmeasured(pw, cell, off_ns):
+    # -14 s: the measured 2026-11-29 gap to the launcher return, now measured against the stop instant
+    report = run_tx(pw, cell, off_ns=off_ns)
     assert check(report, "no_child_alive")["ok"] is None and report["outcome"] != "PASS", report
+
+
+@pytest.mark.parametrize("cell", ["T2", "T3"])
+def test_t2_t3_never_inject_on_a_single_heartbeat_line(pw, cell):
+    # the 2026-11-29 runs injected on a one-line file (existence gate): the child was not shown ticking
+    report = run_tx(pw, cell, lines=1)
+    assert report.get("injected_after_seconds") is None
+    name = "turn_cancelled_by_host" if cell == "T2" else "launcher_exception_raised"
+    assert check(report, name)["ok"] is None and report["host_stop"] is None
+
+
+def test_a_fault_the_launcher_swallowed_did_not_end_the_turn(pw):
+    probe, _rt, _ = probe_args(pw)
+    stop = {"kind": "cancel", "wall_ns": BASE_WALL}
+    run = types.SimpleNamespace(
+        cell="T2", probe=probe, work=Path("w"), notes={}, host_stop=stop,
+        polls=[{"wall_ns": BASE_WALL, "mono_ns": 0, "stop": None}],
+    )  # fmt: skip
+    obs = stop_obs(script="tx-heartbeat.ps1")
+    obs.head, obs.rc, obs.row = "ERROR interrupted", 1, {}
+    expect = {"heartbeat": Path("w/tx-heartbeat.txt"), "injected": 1.2}
+    assert pr.judge_tx(run, obs, expect)[0][1] is True
+    later = {"wall_ns": BASE_WALL + SECOND, "mono_ns": SECOND, "stop": None}
+    run.polls.append(later)  # a later unanswered poll: only its instant tells it from the injection
+    assert pr.judge_tx(run, obs, expect)[0][1] is False  # the launcher polled on after the fault
+    later["stop"] = False
+    assert pr.judge_tx(run, obs, expect)[0][1] is False
 
 
 def test_t2_never_injects_before_the_child_ticks(pw):

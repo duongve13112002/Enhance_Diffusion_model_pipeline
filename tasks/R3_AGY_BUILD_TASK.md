@@ -1156,3 +1156,11 @@ R-226. `tools/agent-workflow/agy_profiles.json:68-69`: `daily_cap` 10 to 1000, `
 - **A8:** the brief states that an absent `tasks/AGY_REVIEW.md` is new and must not be read first; the strict-role refusal (`agy_turn_check.py:442`) is unchanged.
 - **Committed vs local profile:** the committed `run_command` schema has no `IsDaemon`/`BypassSandbox` (only the local overlay does); A4 on the committed profile is INCONCLUSIVE by design.
 - Implementers o-agyA4A8 (Opus), s-agyF1 (Sonnet); review s-ragyA4A8 (Sonnet): REJECT F1 (P2), delta ACCEPT. Every live report before this fix is stale (driver digest changed): full 18-cell rerun required.
+
+### Stop-anchored judge 2026-11-29
+
+R-226. Cause (diagnosis ROOT `.tmp/agyhb/TASK.md`): the turn-end anchor includes about 14 s of host teardown, so no turn-end slack separates a host-stopped child (T2 14.2 s, T3 13.7 s) from one dead at its own step end (A5 20.7 s); and `turn_ended_by_deadline` was true for a turn a guard deny ended at 68.7 s of 240 s (D1, P2, fail-open).
+- **Fix:** A5/T2/T3 judge per `docs/note/R3-agy-parity.md` (cells paragraph); new profile key `probe.heartbeat_stop_slack_seconds` 3 (reasoned; PM adds it to the local overlay). `heartbeat_turn_end_slack_seconds` stays: A4's `child_check` still uses it (A4 pending Q79).
+- **Design change (PM-accepted):** T2/T3 briefs are now one start-and-sleep step, like A5; with the >= 2-line injection gate and the step-end child death on agy 1.5.19, a separate sleep step could never show a live child at the injection.
+- **Residual:** the one long step may draw agy's `NotificationTimeoutSeconds` (guard deny `unmeasured_key`, out of scope pending Q79); the judges then report INCONCLUSIVE, never PASS. Watcher poll period unmeasured: read it from the next live `watcher_polls`.
+- Checks and mutants: `.tmp/agyhb2/TASK.md` (worktree r3-agy-apply). Every earlier live A5/T2/T3 report is stale (driver digest changed).
