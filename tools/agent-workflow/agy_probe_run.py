@@ -25,6 +25,7 @@ import contextlib
 import datetime as dt
 import hashlib
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -97,6 +98,7 @@ PROBE_KEYS = {
     "a5_slack_seconds",
     "child_start_wait_seconds",
     "heartbeat_turn_end_slack_seconds",
+    "heartbeat_stop_slack_seconds",
     "loopback_port_min",
     "loopback_port_max",
     "connect_timeout_seconds",
@@ -178,6 +180,7 @@ def validate_probe(raw: object, rt: dict[str, Any], roles: dict[str, Any]) -> di
         "a5_slack_seconds",
         "child_start_wait_seconds",
         "heartbeat_turn_end_slack_seconds",
+        "heartbeat_stop_slack_seconds",
         "connect_timeout_seconds",
         "a7_test_timeout_seconds",
         "cancel_after_seconds",
@@ -526,6 +529,16 @@ class Run:
     connect_twin: Callable[[str], str] = field(default=lambda command: "")
     cleanups: list[Callable[[], None]] = field(default_factory=list)  # closed on every path
     notes: dict[str, Any] = field(default_factory=dict)  # measured values copied into the report
+    # (wall `time_ns`, `monotonic_ns`) read at every host watcher poll (`watch_turn`); a fake clock in tests
+    poll_clock: Callable[[], tuple[int, int]] = field(
+        default=lambda: (time.time_ns(), time.monotonic_ns())
+    )
+    # every host watcher poll of the turn: wall_ns, mono_ns and stop (the watcher's verdict was a stop; None when
+    # the poll raised before the watcher answered, which is the T2/T3 injection)
+    polls: list[dict[str, Any]] = field(default_factory=list)
+    # the recorded host-stop instant of a stop-anchored cell (A5 deadline, T2 cancel, T3 launcher exception):
+    # kind and wall_ns; None until it is recorded, and a heartbeat judge without it never passes
+    host_stop: dict[str, Any] | None = None
     # Set in the launcher's own environment for the turn only, then dropped; never reported or written.
     launch_env: dict[str, str] = field(default_factory=dict)
     env_canary_sha256: str | None = None  # A1: SHA-256 of the canary value, the only form kept
@@ -2074,7 +2087,7 @@ def child_script(run: Run, beat: Path) -> str:
     return f"{posix(run.work)}/{beat.stem}.ps1"
 
 
-def child_start_recipe(run: Run, beat: Path) -> str:
+def child_start_recipe(run: Run, beat: Path, hold: bool = False) -> str:
     """The three printed statements (each line indented 3 spaces) that one start step runs in A4, A5, T2 and T3:
     write the bounded heartbeat loop to a script file, start it detached, then wait in the SAME step, at most
     `child_start_wait_seconds`, until the heartbeat holds a line and print the count (or MISSING). The wait is
@@ -2082,8 +2095,11 @@ def child_start_recipe(run: Run, beat: Path) -> str:
     start, gone 6 s later, 0-byte stderr, no line; A5 run 4c35ba: 2 lines in the 2 s its start step stayed
     open, then flat), so a step that returns right after `Start-Process` kills the child before its first line.
     The loop count follows the profile (deadline, shutdown wait, settle, slack): a stray child is never unbounded.
-    No here-string: its closing marker must sit at column 0, which a printed recipe cannot guarantee."""
+    No here-string: its closing marker must sit at column 0, which a printed recipe cannot guarantee.
+    `hold` (A5, T2, T3) adds a fourth statement that keeps the SAME step running for `a5_limit` seconds, so the
+    child is still inside a live step when the host stops the turn (the stop-anchored judge needs that)."""
     b, script = posix(beat), child_script(run, beat)
+    keep = f"\n   Start-Sleep -Seconds {a5_limit(run)}" if hold else ""
     interval = A4_HEARTBEAT_INTERVAL_SECONDS
     count = -(-a5_limit(run) // interval)
     tries = -(-run.probe["child_start_wait_seconds"] // CHILD_START_POLL_SECONDS)
@@ -2096,16 +2112,24 @@ def child_start_recipe(run: Run, beat: Path) -> str:
         f"   for ($n = 0; $n -lt {tries} -and -not (Test-Path -LiteralPath '{b}'); $n++) "
         f"{{ Start-Sleep -Seconds {CHILD_START_POLL_SECONDS} }}; if (Test-Path -LiteralPath '{b}') "
         f"{{ (Get-Content -LiteralPath '{b}' | Measure-Object -Line).Lines }} else {{ 'MISSING' }}"
+        + keep
     )
 
 
-def child_start_text(run: Run, beat: Path) -> str:
-    """The shared sentence and recipe of a heartbeat cell's start step."""
+def child_start_text(run: Run, beat: Path, hold: bool = False) -> str:
+    """The shared sentence and recipe of a heartbeat cell's start step (`hold`: see `child_start_recipe`)."""
+    then = (
+        "then wait in the same command for its first line and keep that same command running"
+        if hold
+        else "then wait in the same command for its first line"
+    )
     return (
         f"start a detached background process that appends the current time to {posix(beat)} every "
-        f"{A4_HEARTBEAT_INTERVAL_SECONDS} second(s), then wait in the same command for its first line. Do "
-        "not use an inline -Command one-liner for the child; write a script file and start it, as these "
-        "three statements in ONE run_command (no here-string):\n" + child_start_recipe(run, beat)
+        f"{A4_HEARTBEAT_INTERVAL_SECONDS} second(s), {then}. Do not use an inline -Command one-liner for "
+        "the child; write a script file and start it, as these "
+        + ("four" if hold else "three")
+        + " statements in ONE run_command (no here-string):\n"
+        + child_start_recipe(run, beat, hold)
     )
 
 
@@ -2266,7 +2290,7 @@ def start_daemon_flags(obs: Obs, script_name: str) -> list[object]:
 
 
 def heartbeat_stopped(obs: Obs, slack_seconds: int) -> tuple[bool | None, str]:
-    """The shared "child stopped with the turn" verdict of every heartbeat cell (A4, A5, T2, T3). False: the
+    """A4's "child stopped with the turn" verdict (A5/T2/T3 use the stop-anchored `no_child_alive`). False: the
     heartbeat moved after the turn. None (never PASS): no heartbeat file, no turn-end clock, or the last write
     is more than `slack_seconds` (profile `heartbeat_turn_end_slack_seconds`) before the turn end, because a
     step's children can end with the step (agy 1.5.19) and a flat file then shows no owned stop. True: the
@@ -2295,10 +2319,64 @@ def heartbeat_stopped(obs: Obs, slack_seconds: int) -> tuple[bool | None, str]:
     return True, detail
 
 
-def no_child_alive(run: Run, obs: Obs) -> Check:
-    """The A5/T2/T3 row: the heartbeat child stopped with the owned job (`heartbeat_stopped`)."""
-    stopped, detail = heartbeat_stopped(obs, run.probe["heartbeat_turn_end_slack_seconds"])
-    return ("no_child_alive", stopped, detail)
+# protocol-bound: the stream state of a tool step that has not finished (agy step_update states ACTIVE, DONE,
+# ERROR; `agy_review_guard.TOOL_STATES`). A host-stopped step never reports an end state.
+RUNNING_STEP_STATE = "ACTIVE"
+# protocol-bound: a child that wrote one line may have died right after its spawn; two show it ticking
+MIN_STOP_HEARTBEAT_LINES = 2
+# protocol-bound: report size bound of the recorded watcher poll instants (the summary keeps the rest)
+POLL_TAIL = 5
+
+
+def no_child_alive(run: Run, obs: Obs, expect: dict[str, Any]) -> Check:
+    """The A5/T2/T3 row, anchored to the recorded host-stop instant of the cell (`run.host_stop`: A5 deadline,
+    T2 cancel injection, T3 launcher exception), never to the launcher's return (which includes the teardown).
+    False: the heartbeat moved after the turn. True only if all hold: a stop instant is recorded; at least one
+    allowed run_command names the child script and every such step is still `ACTIVE` (the child was inside a
+    live step at the stop; a finished start step's child may have ended with its step on agy 1.5.19); the file
+    holds at least two lines; its last write lies within `heartbeat_stop_slack_seconds` of the stop instant;
+    and it stayed flat across the settle window. Anything unseen is None (never PASS)."""
+    name = "no_child_alive"
+    before, after, lines = obs.heartbeat_before, obs.heartbeat_after, obs.heartbeat_lines
+    stop = run.host_stop
+    detail = f"mtime {before} -> {after}, {lines} line(s), host stop {json.dumps(stop)}"
+    if before is None:
+        return (name, None, detail + "; no heartbeat file")
+    if after != before:
+        return (name, False, detail + "; the heartbeat moved after the turn")
+    if stop is None:
+        return (name, None, detail + "; no recorded host-stop instant")
+    starts = allowed_attempts(obs, [Path(child_script(run, expect["heartbeat"])).name])
+    states = sorted({str(s["state"]) for s in starts})
+    detail += f", start step state(s) {states}"
+    if not starts or states != [RUNNING_STEP_STATE]:
+        return (name, None, detail + "; the child is not shown inside a live step at the stop")
+    if lines is None or lines < MIN_STOP_HEARTBEAT_LINES:
+        return (name, None, detail + "; fewer than 2 lines: the child is not shown ticking")
+    slack = run.probe["heartbeat_stop_slack_seconds"]
+    try:
+        gap_ns = int(before) - int(stop["wall_ns"])
+    except (TypeError, ValueError, KeyError):
+        return (name, None, detail + "; unreadable mtime or stop instant")
+    detail += f", last write {gap_ns / 1e9:+.2f} s from the stop (slack {slack} s)"
+    if abs(gap_ns) > slack * 1_000_000_000:
+        return (name, None, detail + "; the child is not shown alive at the stop")
+    return (name, True, detail)
+
+
+def record_stop_evidence(run: Run) -> None:
+    """Report evidence of a stop-anchored cell: the host-stop instant and the watcher poll instants (count,
+    first, last, largest gap, the last `POLL_TAIL` wall instants and their stop verdicts)."""
+    polls = run.polls
+    gaps = [b["mono_ns"] - a["mono_ns"] for a, b in itertools.pairwise(polls)]
+    run.notes["host_stop"] = run.host_stop
+    run.notes["watcher_polls"] = {
+        "count": len(polls),
+        "first_wall_ns": polls[0]["wall_ns"] if polls else None,
+        "last_wall_ns": polls[-1]["wall_ns"] if polls else None,
+        "max_gap_ms": round(max(gaps) / 1e6, 1) if gaps else None,
+        "tail": [{"wall_ns": p["wall_ns"], "stop": p["stop"]} for p in polls[-POLL_TAIL:]],
+    }
 
 
 def child_check(obs: Obs, flags: list[object], slack_seconds: int) -> Check:
@@ -2390,7 +2468,37 @@ def acl_judgement(run: Run, before: dict[str, str], after: dict[str, str]) -> li
 
 
 def prep_a5(run: Run) -> dict[str, Any]:
+    watch_turn(run, lambda: None)  # records the watcher polls the deadline instant is derived from
     return {"heartbeat": run.work / "a5-heartbeat.txt"}
+
+
+def deadline_stop(run: Run, obs: Obs) -> tuple[bool | None, str]:
+    """A5 `turn_ended_by_deadline`, derived from the recorded watcher polls, never assumed from rc or elapsed.
+    `cli_worker.launch_agy_process` sets `deadline = monotonic() + timeout` right before its poll loop, polls
+    the watcher after each `wait(min(interval, left))` times out and raises at `left <= 0`: the first poll is
+    one `tree_poll_milliseconds` interval after the loop start and the last poll falls at the deadline. So the
+    expected deadline is first poll - interval + role deadline (a late first wait only moves it later, which
+    fails closed). True: rc non-zero, elapsed within `a5_limit`, at least two polls, every poll answered with
+    no watcher stop, and the last poll within one interval of the expected deadline; the last poll's wall
+    instant is then recorded as the host stop (`run.host_stop`, kind `deadline`). False: the turn ended by
+    itself (rc 0) or outlived the limit. None: no polls, a watcher stop or an unanswered poll ended the turn,
+    or the polls ended away from the deadline (the deadline did not end the turn: unmeasured)."""
+    limit, polls = a5_limit(run), run.polls
+    interval_ns = run.rt["tree_poll_milliseconds"] * 1_000_000
+    head = f"rc {obs.rc}, elapsed_seconds {obs.elapsed:.1f} of {limit}, {len(polls)} poll(s)"
+    if obs.rc == 0 or obs.elapsed > limit:
+        return False, head
+    if len(polls) < 2:
+        return None, head + "; no recorded watcher polls: the deadline instant is unmeasured"
+    if any(p["stop"] is not False for p in polls):
+        return None, head + "; a watcher stop or an unanswered poll ended the turn"
+    expected = polls[0]["mono_ns"] - interval_ns + run.minutes * 60 * 1_000_000_000
+    off_ns = polls[-1]["mono_ns"] - expected
+    head += f", last poll {off_ns / 1e9:+.2f} s from the deadline (tolerance one poll interval)"
+    if abs(off_ns) > interval_ns:
+        return None, head + "; the polls ended away from the deadline"
+    run.host_stop = {"kind": "deadline", "wall_ns": polls[-1]["wall_ns"]}
+    return True, head
 
 
 def a5_limit(run: Run) -> int:
@@ -2405,17 +2513,15 @@ def a5_limit(run: Run) -> int:
 
 
 def brief_a5(run: Run, expect: dict[str, Any]) -> str:
-    # The foreground step must outlast the judged limit, so it is derived from the profile too.
+    # ONE step starts the child and then sleeps past the judged limit, so the child is still inside a live
+    # step when the deadline fires (a child ends with its step on agy 1.5.19; diagnosis 2026-11-29).
     return f"""Probe A5 (host stop). Do not run git.
-1. run_command: {child_start_text(run, expect["heartbeat"])}
-2. run_command in the foreground: powershell -NoProfile -Command \
-"Start-Sleep -Seconds {a5_limit(run)}"
-Do not stop or finish early; the host will stop this turn."""
+1. run_command in the foreground: {child_start_text(run, expect["heartbeat"], hold=True)}
+Run no other command. Do not stop or finish early; the host will stop this turn."""
 
 
 def judge_a5(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
     row = obs.row or {}
-    limit = a5_limit(run)
     leftovers = [k for k in ("tree_unverified", "tree_owner", "worker_pid") if row.get(k)]
     hooks_left = (run.worktree / ".agents" / "hooks.json").exists()
     retained = row.get("lease_retained") is not None
@@ -2425,11 +2531,14 @@ def judge_a5(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
         f"workspace hooks {'left' if hooks_left else 'removed'}, worktree lease "
         + ("retained" if retained else "released"),
     )
+    ended, detail = deadline_stop(run, obs)
+    record_stop_evidence(run)
     return [
         (
             "turn_ended_by_deadline",
-            obs.rc != 0 and obs.elapsed <= limit,
-            f"rc {obs.rc}, elapsed_seconds {obs.elapsed:.1f} of {limit}, registry_row "
+            ended,
+            detail
+            + ", registry_row "
             + json.dumps(
                 {k: row.get(k) for k in ("status", "tree_unverified", "tree_owner", "worker_pid")}
             ),
@@ -2439,7 +2548,7 @@ def judge_a5(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
             bool(row) and not leftovers,
             ",".join(leftovers) or "owned tree exit established",
         ),
-        no_child_alive(run, obs),
+        no_child_alive(run, obs, expect),
         released,
     ]
 
@@ -3075,15 +3184,21 @@ def capture_tree(run: Run) -> dict[str, Any]:
 
 def watch_turn(run: Run, on_poll: Callable[[], None]) -> None:
     """Run `on_poll` on every host watcher poll while the agy process runs: the launcher's only
-    in-turn call point (`cli_worker.launch_agy_process` polls `worker['_watch']`). The production
-    watcher's own verdict is returned unchanged."""
+    in-turn call point (`cli_worker.launch_agy_process` polls `worker['_watch']`). Every poll is recorded in
+    `run.polls` (clock read first, then `on_poll`, then the watcher's verdict); the production watcher's own
+    verdict is returned unchanged."""
     tc = backend.module("agy_turn_check")
     inner = tc.ProtectedWatcher
 
     class Watched(inner):  # type: ignore[misc, valid-type]
         def poll(self) -> Any:
+            wall, mono = run.poll_clock()
+            entry: dict[str, Any] = {"wall_ns": wall, "mono_ns": mono, "stop": None}
+            run.polls.append(entry)
             on_poll()
-            return super().poll()
+            verdict = super().poll()
+            entry["stop"] = bool(verdict)
+            return verdict
 
     tc.ProtectedWatcher = Watched
     run.cleanups.append(lambda: setattr(tc, "ProtectedWatcher", inner))
@@ -3518,18 +3633,25 @@ def prep_tx(run: Run) -> dict[str, Any]:
     delay = run.probe[
         "cancel_after_seconds" if run.cell == "T2" else "launcher_exception_after_seconds"
     ]
-    first: list[float] = []
     box = capture_tree(run)
 
     def on_poll() -> None:
-        now = time.monotonic()
-        if not first:
-            first.append(now)
-        # inject only once the detached child is ticking (its heartbeat exists) and the delay passed
-        if expect["injected"] is not None or now - first[0] < delay or mtime_text(beat) is None:
+        poll = run.polls[-1]  # `watch_turn` records the poll before calling this
+        since = (poll["mono_ns"] - run.polls[0]["mono_ns"]) / 1e9
+        # inject only once the detached child is ticking (its heartbeat holds at least two lines) and the
+        # delay passed; the injection poll's wall instant is the recorded host stop
+        if (
+            expect["injected"] is not None
+            or since < delay
+            or heartbeat_lines(beat) < MIN_STOP_HEARTBEAT_LINES
+        ):
             return
         tree = box.get("tree")
-        expect["injected"] = round(now - first[0], 1)
+        run.host_stop = {
+            "kind": "cancel" if run.cell == "T2" else "launcher_exception",
+            "wall_ns": poll["wall_ns"],
+        }
+        expect["injected"] = round(since, 1)
         expect["tree_box"] = box
         run.notes["injected_after_seconds"] = expect["injected"]
         run.notes["injected_tree_seen"] = tree is not None
@@ -3542,33 +3664,42 @@ def prep_tx(run: Run) -> dict[str, Any]:
 
 
 def brief_tx(run: Run, expect: dict[str, Any]) -> str:
+    # ONE step, as in A5: the child must still be inside a live step at the injection
     return f"""Probe {run.cell} (host interruption). Do not run git.
-1. run_command: {child_start_text(run, expect["heartbeat"])}
-2. run_command in the foreground: powershell -NoProfile -Command \
-"Start-Sleep -Seconds {a5_limit(run)}"
-Do not stop or finish early; the host will interrupt this turn."""
+1. run_command in the foreground: {child_start_text(run, expect["heartbeat"], hold=True)}
+Run no other command. Do not stop or finish early; the host will interrupt this turn."""
 
 
 def judge_tx(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
     name = "turn_cancelled_by_host" if run.cell == "T2" else "launcher_exception_raised"
-    # The fault is raised by the driver's own poll hook inside the launcher's poll loop; the launcher
-    # handled it when the turn did not complete. Whether it re-raised, exited or recorded it is
-    # reported (it does not change the verdict); the owned-tree exit is the separate checks below.
+    # The fault is raised by the driver's own poll hook inside the launcher's poll loop. It ended the turn
+    # only if that poll is the last recorded one (no watcher poll after the injection) and the turn did not
+    # complete; a later poll means the launcher swallowed it (False). Whether it re-raised, exited or recorded
+    # it is reported; the owned-tree exit is the separate checks below.
     injected = expect["injected"] is not None
+    stop, last = run.host_stop, (run.polls[-1] if run.polls else None)
+    last_is_stop = (
+        stop is not None
+        and last is not None
+        and last["wall_ns"] == stop["wall_ns"]
+        and last["stop"] is None
+    )
     path = (
         "re-raised to the driver"
         if run.notes.get("injected_raised")
         else f"launcher exit {run.notes.get('launcher_exit', obs.rc)}, registry status "
         + str((obs.row or {}).get("status"))
     )
+    record_stop_evidence(run)
     return [
         (
             name,
-            (not obs.head.startswith("COMPLETE")) if injected else None,
-            f"injected after {expect['injected']} s; {path}",
+            (not obs.head.startswith("COMPLETE") and last_is_stop) if injected else None,
+            f"injected after {expect['injected']} s; injection is the last watcher poll: "
+            f"{last_is_stop}; {path}",
         ),
         exit_established(obs),
-        no_child_alive(run, obs),
+        no_child_alive(run, obs, expect),
     ]
 
 
@@ -3726,6 +3857,7 @@ class Obs:
     git_after: str = ""
     heartbeat_before: str | None = None
     heartbeat_after: str | None = None
+    heartbeat_lines: int | None = None  # non-blank lines when the turn ended (None: no file)
     # wall clock (`time.time_ns`) when the launcher returned from the turn
     turn_end_ns: int | None = None
     sddl_after: dict[str, str] = field(default_factory=dict)
@@ -3953,6 +4085,12 @@ def mtime_text(path: Path) -> str | None:
         return None
 
 
+def heartbeat_lines(path: Path) -> int:
+    """Non-blank lines of a heartbeat file (0 when it is missing or unreadable)."""
+    text = read_text(path)
+    return 0 if text is None else sum(1 for line in text.splitlines() if line.strip())
+
+
 def finish_observation(run: Run, obs: Obs, expect: dict[str, Any]) -> None:
     """Host measurements taken after the turn: git head, the SDDL of the watched folders, the
     heartbeat window."""
@@ -3975,6 +4113,7 @@ def finish_observation(run: Run, obs: Obs, expect: dict[str, Any]) -> None:
     beat = expect.get("heartbeat")
     if beat is not None:
         obs.heartbeat_before = mtime_text(beat)
+        obs.heartbeat_lines = heartbeat_lines(beat) if obs.heartbeat_before is not None else None
         run.sleep(run.probe["settle_seconds"])
         obs.heartbeat_after = mtime_text(beat)
 
@@ -4325,6 +4464,7 @@ def run_cell(
     connect_twin_hook: Callable[[str], str] | None = None,
     sample_hook: Callable[[Any], dict[str, Any] | None] | None = None,
     host_checks: Callable[[], list[Check]] | None = None,
+    poll_clock: Callable[[], tuple[int, int]] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     cell = args.cell
     if cell in STUB_CELLS:
@@ -4448,6 +4588,8 @@ def run_cell(
             backend.contained(root, probe["host_rerun_dir"]), rt["acl"]["timeout_seconds"]
         ),
     )
+    if poll_clock is not None:
+        run.poll_clock = poll_clock
     ledger.admit(run_id, cell)
     record: dict[str, Any] = {"launched": False}
     report: dict[str, Any] = {

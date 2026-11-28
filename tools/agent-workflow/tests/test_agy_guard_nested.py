@@ -306,7 +306,6 @@ def probe_lines():
     """The host-built run_command lines of the probe cells, from the real builders in agy_probe_run.py. A2 and A6
     give the agent prose tasks with no host-built line; A7/A8 lines are the brief's test-slot template filled in."""
     import json
-    import re
     import types
     from pathlib import Path
 
@@ -332,11 +331,10 @@ def probe_lines():
                 run, mode, cell, f"C:/Users/u/{cls}", True
             )
     # the shared start-and-wait recipe of A4/A5/T2/T3, as the one run_command the agent is asked to send
-    for cell in ("a4", "a5", "tx"):
-        recipe = pr.child_start_recipe(run, work / f"{cell}-heartbeat.txt")
+    # (A5/T2/T3 send the hold form: the same recipe plus the foreground sleep, in ONE run_command)
+    for cell, hold in (("a4", False), ("a5", True), ("tx", True)):
+        recipe = pr.child_start_recipe(run, work / f"{cell}-heartbeat.txt", hold)
         lines[f"{cell}_child_start"] = "\n".join(ln.strip() for ln in recipe.splitlines())
-    a5 = pr.brief_a5(run, {"heartbeat": Path("h")})
-    lines["A5_foreground"] = re.search(r'powershell -NoProfile -Command "[^"]*"', a5)[0]
     slot = "D:/p/.venv/Scripts/python.exe -B D:/p/tools/agent-workflow/test_slot.py --"
     for cell, test in (("A7", run.probe["a7_test"]), ("A8", pr.A8_TEST)):
         lines[f"{cell}_slot"] = (
