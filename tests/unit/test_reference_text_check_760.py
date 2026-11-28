@@ -182,7 +182,8 @@ def test_the_reader_set_needs_a_reader_and_distinct_ids() -> None:
     [
         (f"a fox {WATERMARK}", WATERMARK, True),
         ("a fox acme-stock-photo", WATERMARK, True),  # punctuation and case are folded
-        ("a fox, ACME   STOCK PHOTO", WATERMARK, True),  # noqa: RUF001 (a no-break space is a spacing variant)
+        # A no-break space is a spacing variant.
+        ("a fox, ACME   STOCK PHOTO", WATERMARK, True),  # noqa: RUF001
         ("a fox in a meadow", WATERMARK, False),
         ("a fox ACME", WATERMARK, False),  # below the span bound
         ("a fox", "", False),
@@ -198,7 +199,12 @@ def test_the_span_rule_is_script_neutral(prompt: str, text: str, copied: bool) -
 def test_the_span_bound_must_be_a_positive_integer() -> None:
     for bad in (0, -1, True, 1.5):
         with pytest.raises(ValueError, match="positive integer"):
-            carries_image_text("a", original="b", image_texts=["c"], min_span_bytes=bad)  # type: ignore[arg-type]
+            carries_image_text(
+                "a",
+                original="b",
+                image_texts=["c"],
+                min_span_bytes=bad,  # type: ignore[arg-type]
+            )
 
 
 # Configuration: every key explicit, bool-typed, refused when contradictory or ignored.
