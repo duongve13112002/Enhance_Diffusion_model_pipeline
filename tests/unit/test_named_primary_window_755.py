@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -53,6 +54,7 @@ from image_correction.claude_settings import (
     claude_window_identity_sha256,
     escalation_label_admitted,
 )
+from scripts.close_claude_window import main as close_window_main
 from tests.support.profile_identity_history import restore_pre_755
 from tests.unit.claude_fixtures import USD_CALL, paths
 from tests.unit.test_claude_window_escalation import DIGEST, NAMED_755_ZERO, expanded_raw
@@ -542,6 +544,57 @@ def old_window_raw() -> dict[str, Any]:
     raw["ledger"].pop("named_escalation_role_limits")
     raw["roles"]["planner_primary"] = {"enabled": True, "repair_attempts": 1}
     return raw
+
+
+@pytest.fixture
+def close_window_project(tmp_path: Path) -> tuple[Path, str]:
+    root = tmp_path / "project"
+    root.mkdir()
+    raw = old_window_raw()
+    config = ClaudeSettings.model_validate(raw)
+    ledger = ClaudeCallLedger(paths(root), config.ledger)
+    settle(ledger, book(config, ledger, "before-close", "planner"), "planner")
+    return root, yaml.safe_dump({"claude": {"ledger": raw["ledger"]}})
+
+
+def test_close_cli_dry_run_reads_configs_profile(
+    close_window_project: tuple[Path, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root, profile = close_window_project
+    config = root / "configs" / "evaluation" / "rendered.local.yaml"
+    config.parent.mkdir(parents=True)
+    config.write_text(profile, encoding="utf-8")
+    monkeypatch.chdir(root.parent)
+
+    for candidate in (config.relative_to(root.parent), config):
+        arguments = ["--config", str(candidate), "--project-root", str(root), "--decision", "755"]
+        assert close_window_main(arguments) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert (result["outcome"], result["spent"]) == ("would_close", 1)
+
+
+@pytest.mark.parametrize("location", ("outside", "traversal", "missing"))
+def test_close_cli_refuses_invalid_profile_path(
+    close_window_project: tuple[Path, str],
+    location: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root, profile = close_window_project
+    config = root / "runs" / "rendered.yaml"
+    config.write_text(profile, encoding="utf-8")
+    if location == "outside":
+        candidate = root.parent / config.name
+        candidate.write_text(profile, encoding="utf-8")
+    elif location == "traversal":
+        candidate = config.parent / ".." / "runs" / config.name
+    else:
+        candidate = config.with_name("missing.yaml")
+
+    arguments = ["--config", str(candidate), "--project-root", str(root), "--decision", "755"]
+    assert close_window_main(arguments) == 1
+    assert json.loads(capsys.readouterr().out) == {"outcome": "refused", "reason": "profile"}
 
 
 def closed_old_window(root: Path) -> tuple[ClaudeSettings, str]:

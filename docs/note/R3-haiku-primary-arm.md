@@ -48,6 +48,10 @@ CPU tests with labelled doubles only (`tests/unit/test_claude_arm_*.py`; a `no_n
 
 `configs/overlays/c11-haiku-laptop-gen.example.yaml` is a second, unrelated Haiku route (planner plus C11 second reader, window `c11-haiku-laptop`, at most 300 calls, `merged_vlm` off). It is not this arm and shares no window with it; details: [configs/README.md](../../configs/README.md) (C11 Haiku laptop generation overlay).
 
+## Closing the predecessor window (decision 755 C1)
+
+Run `python scripts/close_claude_window.py --project-root . --config configs/evaluation/demo706-gen.local.yaml --decision 755` to preview closure of the ledger named by the rendered profile. The command accepts paths within the project root and reads the `claude.ledger` block. Relative paths use the current working directory. Add `--apply` to record the closure.
+
 ## Known limits
 
 - The arm is an exploratory sample of at most 60 jobs; its gate statuses are information, not a qualification.
