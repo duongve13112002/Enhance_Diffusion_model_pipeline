@@ -930,10 +930,25 @@ def require_worker(worker: Mapping[str, Any], *, launch: bool = False) -> dict[s
         raise ValueError(f"incompatible Agy registry row; retire and restart: {exc}") from exc
 
 
-def child_env(worker: Mapping[str, Any], base: Mapping[str, str]) -> dict[str, str]:
+def launcher_env(worker: Mapping[str, Any], path: str = "") -> dict[str, str]:
+    """The variables the launcher assigns itself, never copied from the host. `child_env` adds them
+    to the allowed host names; the A1 probe judge reads their names from here (one source)."""
     ax = require_worker(worker, launch=True)
     rt = ax["config"]["runtime"]
-    allowed = {n.upper() for n in rt["env_allow"]}
+    scripts, _ = module("codex_backend").venv_layout(contained(Path(ax["root"]), rt["venv_dir"]))
+    scratch = Path(ax["scratch"])
+    return {
+        "PYTHONNOUSERSITE": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPATH": (Path(ax["cwd"]) / "src").as_posix(),
+        "PATH": str(scripts) + os.pathsep + path,
+        **module("codex_backend").child_storage(scratch, scratch),
+    }
+
+
+def child_env(worker: Mapping[str, Any], base: Mapping[str, str]) -> dict[str, str]:
+    ax = require_worker(worker, launch=True)
+    allowed = {n.upper() for n in ax["config"]["runtime"]["env_allow"]}
     env = {
         k: v
         for k, v in base.items()
@@ -941,15 +956,7 @@ def child_env(worker: Mapping[str, Any], base: Mapping[str, str]) -> dict[str, s
         and k.upper() != "PSMODULEPATH"
         and not module("codex_backend").CREDENTIAL_NAME.search(k)
     }
-    env.update(
-        PYTHONNOUSERSITE="1",
-        PYTHONDONTWRITEBYTECODE="1",
-        PYTHONPATH=(Path(ax["cwd"]) / "src").as_posix(),
-    )
-    scripts, _ = module("codex_backend").venv_layout(contained(Path(ax["root"]), rt["venv_dir"]))
-    env["PATH"] = str(scripts) + os.pathsep + env.get("PATH", "")
-    scratch = Path(ax["scratch"])
-    env.update(module("codex_backend").child_storage(scratch, scratch))
+    env.update(launcher_env(worker, env.get("PATH", "")))
     return env
 
 

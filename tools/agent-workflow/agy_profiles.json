@@ -99,7 +99,8 @@
       "cancel_after_seconds": 20,
       "launcher_exception_after_seconds": 20,
       "hook_timeout_sleep_seconds": 30,
-      "shadow_dir": ".tmp/agy-probe-shadow"
+      "shadow_dir": ".tmp/agy-probe-shadow",
+      "machine_env_names": ["OS", "COMPUTERNAME", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "PROCESSOR_REVISION", "SYSTEMDRIVE", "PROGRAMDATA", "ALLUSERSPROFILE", "PUBLIC", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432", "DRIVERDATA"]
     },
     "hooks": {
       "deny_exit_code": 7,

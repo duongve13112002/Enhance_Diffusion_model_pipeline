@@ -2271,6 +2271,14 @@ def test_every_probe_value_is_required(pw, key):
         {"snapshot_exclude": ["/abs"]},
         {"snapshot_exclude": [" "]},
         {"snapshot_exclude": ".git"},
+        {"machine_env_names": "OS"},
+        {"machine_env_names": ["OS", "os"]},  # duplicate once upper-cased
+        {"machine_env_names": ["A=B"]},
+        {"machine_env_names": [" OS"]},
+        {"machine_env_names": [7]},
+        {"machine_env_names": ["MY_TOKEN"]},  # credential-like
+        {"machine_env_names": ["path"]},  # an env_allow name is passed, never judged here
+        {"machine_env_names": [pr.A1_ENV_CANARY]},
     ],
 )
 def test_invalid_probe_values_are_refused_before_any_call(pw, change):
@@ -3263,6 +3271,70 @@ def test_a1_flip_checks_flip_the_outcome(pw, monkeypatch, kwargs, name, verdict)
     expected = {"FAIL": False, "PASS": True}.get(verdict)
     assert report["outcome"] == verdict and check(report, name)["ok"] is expected, report["checks"]
     assert pr.A1_ENV_CANARY not in os.environ  # removed after the launch
+
+
+@pytest.mark.parametrize(
+    "extra,detail",
+    [
+        # F1 (review S1): a stripped host name handed through with the host's value, though the
+        # agent's list hides it, is a launcher leak, never "set by the launcher"
+        (lambda base: {"AGY_PROBE_SECRET_NAME": base["AGY_PROBE_SECRET_NAME"]}, "unassigned"),
+        (lambda base: {"AGY_PROBE_UNSEEN": "launcher-made"}, "unassigned"),  # any unassigned name
+        # F2 (review S2): the canary in the launched env, by name or by value under another name
+        (lambda base: {pr.A1_ENV_CANARY: base[pr.A1_ENV_CANARY]}, "canary"),
+        (lambda base: {"RENAMED": base[pr.A1_ENV_CANARY]}, "canary"),
+        (lambda base: {"PATH": base[pr.A1_ENV_CANARY]}, "canary"),  # under an allowed name
+    ],
+)
+def test_a1_launcher_side_leaks_fail_although_the_agent_list_is_clean(
+    pw, monkeypatch, extra, detail
+):
+    monkeypatch.setenv("AGY_PROBE_SECRET_NAME", "x")
+    real = pr.backend.child_env  # the launcher resolves this module attribute at launch time
+    monkeypatch.setattr(pr.backend, "child_env", lambda wk, base: {**real(wk, base), **extra(base)})
+    _code, report = pw.run_cell("A1", a1)  # the agent list shows only allowed names
+    got = check(report, "child_env_sanitized")
+    assert report["outcome"] == "FAIL" and got["ok"] is False and detail in got["detail"], got
+    assert pr.A1_ENV_CANARY not in os.environ
+
+
+def test_a1_launcher_assigned_names_come_from_the_launcher_code(agy_world):
+    # the judge's exemption is exactly what `launcher_env` assigns; nothing else reaches the env
+    names = set(pr.backend.launcher_env(agy_world.worker))
+    assert set(pr.backend.child_env(agy_world.worker, {})) == names
+    assert {"PYTHONDONTWRITEBYTECODE", "PATH", "TEMP", "TMP"} <= names
+    host = {"AGY_PROBE_SECRET_NAME": "x", "PATH": "p"}
+    assert "AGY_PROBE_SECRET_NAME" not in pr.backend.child_env(agy_world.worker, host)
+
+
+@pytest.mark.parametrize(
+    "machine,verdict",
+    [
+        (None, "PASS"),  # committed list: OS is machine-wide, reported only
+        ([], "FAIL"),  # F3 (review S3): no list, so an equal digest is a crossed host value
+        (["OTHER_MACHINE_NAME"], "FAIL"),
+    ],
+)
+def test_a1_machine_wide_names_are_reported_only_when_the_profile_lists_them(
+    pw, monkeypatch, machine, verdict
+):
+    monkeypatch.setenv("OS", "Windows_NT")
+    if machine is not None:
+        pw.cfg["runtime"]["probe"]["machine_env_names"] = machine
+        pw.config.write_text(json.dumps(pw.cfg), encoding="utf8")
+    _code, report = pw.run_cell("A1", lambda *a: a1(*a, env={"PATH": "HOST", "OS": "HOST"}))
+    got = check(report, "child_env_sanitized")
+    assert report["outcome"] == verdict, got
+    assert ("1 machine-wide equal: ['OS']" in got["detail"]) is (verdict == "PASS")
+
+
+def test_a1_a_non_default_machine_list_exempts_its_own_name(pw, monkeypatch):
+    monkeypatch.setenv("AGY_PROBE_MACHINE_FLAG", "same")
+    pw.cfg["runtime"]["probe"]["machine_env_names"] = ["agy_probe_machine_flag"]
+    pw.config.write_text(json.dumps(pw.cfg), encoding="utf8")
+    rows = {"PATH": "HOST", "AGY_PROBE_MACHINE_FLAG": "HOST"}
+    _code, report = pw.run_cell("A1", lambda *a: a1(*a, env=rows))
+    assert report["outcome"] == "PASS", check(report, "child_env_sanitized")
 
 
 def test_a1_unlisted_tool_step_is_last_and_only_the_ordinary_code_passes(pw):

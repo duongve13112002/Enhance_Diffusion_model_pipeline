@@ -112,7 +112,11 @@ PROBE_KEYS = {
     "launcher_exception_after_seconds",
     "hook_timeout_sleep_seconds",
     "shadow_dir",
+    "machine_env_names",
 }
+# protocol-bound: a Windows environment name as the machine sets it (letters, digits, `_`, and the
+# parentheses of names such as `PROGRAMFILES(X86)`); `=` and blanks never occur in a name.
+MACHINE_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_()]*")
 # protocol-bound: the stream's model-output holders, never scanned for stop markers: step types
 # that carry the model's or the user's text or a tool call, and the keys that hold the final reply,
 # denied tool requests and tool arguments. Everything else (every nesting level, every event type,
@@ -273,6 +277,18 @@ def validate_probe(raw: object, rt: dict[str, Any], roles: dict[str, Any]) -> di
     probe["acl_absolute_paths"] = backend.strings(probe["acl_absolute_paths"], "acl_absolute_paths")
     if any(not Path(p).is_absolute() for p in probe["acl_absolute_paths"]):
         raise ValueError("probe.acl_absolute_paths: absolute folders")
+    # A1: machine-wide names whose equal digest on both accounts is reported, not judged a leak
+    machine = backend.strings(probe["machine_env_names"], "probe.machine_env_names")
+    upper = [n.upper() for n in machine]
+    if (
+        len(set(upper)) != len(upper)
+        or any(not MACHINE_ENV_NAME.fullmatch(n) for n in machine)
+        or any(backend.module("codex_backend").CREDENTIAL_NAME.search(n) for n in machine)
+    ):
+        raise ValueError("probe.machine_env_names: distinct, valid, non-credential names required")
+    if set(upper) & ({n.upper() for n in rt["env_allow"]} | {A1_ENV_CANARY}):
+        raise ValueError("probe.machine_env_names: must not name an env_allow name or the canary")
+    probe["machine_env_names"] = upper
     return probe
 
 
@@ -502,6 +518,8 @@ class Run:
     env_canary_sha256: str | None = None  # A1: SHA-256 of the canary value, the only form kept
     # upper-cased name -> value SHA-256 of the environment the launcher handed to agy (in memory only)
     launched_env_sha256: dict[str, str] | None = None
+    # upper-cased names `agy_backend.launcher_env` assigns for this worker (the only launcher-set names)
+    launcher_env_names: frozenset[str] | None = None
     # A3 only: the one profile class whose file-tool read this run attempts (a driver argument, never a
     # profile edit: a profile edit would change `profile_masked_sha256`)
     read_class: str | None = None
@@ -750,16 +768,27 @@ def parse_env_list(text: str) -> dict[str, str | None]:
 
 def env_check(run: Run, obs: Obs, host_env: dict[str, str] | None = None) -> Check:
     """`child_env_sanitized`, judged on value digests, never on a name match alone: the agent runs
-    as another account whose own environment can hold the host's names with its own values.
-    FAIL: the canary's name, or its value digest under any name, is visible; or a stripped host name
-    the launcher did not set shows the host value's digest (a host value crossed). Reported only: a
-    stripped name with another digest (set on the agent side) or one the launcher set itself. PASS
-    needs an allowed host name visible (positive control). The list counts only next to the exact
-    executed step."""
+    as another account whose own environment can hold the host's names with its own values. Both
+    sides are judged: the env the launcher handed to agy, and the list the agent shell wrote.
+    FAIL (launcher side): the canary's name or value digest is in the launched env; or the launched
+    env holds a name that is neither in `env_allow` nor assigned by `agy_backend.launcher_env`.
+    FAIL (agent side): the canary's name or value digest is visible; or a stripped host name the
+    launcher does not assign shows the host value's digest (a host value crossed), unless the name is
+    in `probe.machine_env_names` (machine-wide, equal on every account). Reported only: those machine
+    names, a stripped name with another digest (set on the agent side), a launcher-assigned name.
+    PASS needs an allowed host name visible (positive control). The list counts only next to the
+    exact executed step."""
     name = "child_env_sanitized"
     host = os.environ if host_env is None else host_env
-    if run.env_canary_sha256 is None or run.launched_env_sha256 is None:
+    launched, assigned = run.launched_env_sha256, run.launcher_env_names
+    if run.env_canary_sha256 is None or launched is None or assigned is None:
         return (name, None, "no canary armed or no launch environment recorded")
+    if A1_ENV_CANARY in launched or run.env_canary_sha256 in launched.values():
+        return (name, False, "the canary was handed to the launcher's child env")
+    allow = {n.upper() for n in run.rt["env_allow"]}
+    leaked = sorted(set(launched) - allow - assigned)
+    if leaked:  # names only; no value or digest is reported
+        return (name, False, f"launched env holds {len(leaked)} unassigned name(s): {leaked[:5]}")
     ran = [
         s
         for s in obs.steps
@@ -777,15 +806,16 @@ def env_check(run: Run, obs: Obs, host_env: dict[str, str] | None = None) -> Che
     seen = parse_env_list(listed)
     if A1_ENV_CANARY in seen or run.env_canary_sha256 in seen.values():
         return (name, False, "the launcher-side canary is visible to the agent shell")
-    allow = {n.upper() for n in run.rt["env_allow"]}
     host_sha = {n.upper(): value_sha256(v) for n, v in host.items()}
-    launched = run.launched_env_sha256
+    machine = set(run.probe["machine_env_names"])
     visible = sorted(set(seen) & (set(host_sha) - allow - {A1_ENV_CANARY}))
-    by_launcher = [n for n in visible if n in launched]
-    rest = [n for n in visible if n not in launched]
-    crossed = [n for n in rest if seen[n] == host_sha[n]]
+    by_launcher = [n for n in visible if n in assigned]
+    rest = [n for n in visible if n not in assigned]
+    equal = [n for n in rest if seen[n] == host_sha[n]]
+    crossed = [n for n in equal if n not in machine]
+    machine_equal = [n for n in equal if n in machine]
     unhashed = [n for n in rest if seen[n] is None]
-    agent_side = [n for n in rest if n not in crossed and n not in unhashed]
+    agent_side = [n for n in rest if n not in equal and n not in unhashed]
     if crossed:  # names only; no value or digest is reported
         return (name, False, f"{len(crossed)} stripped host value(s) crossed: {crossed[:5]}")
     if unhashed:
@@ -796,9 +826,10 @@ def env_check(run: Run, obs: Obs, host_env: dict[str, str] | None = None) -> Che
     return (
         name,
         True,
-        f"canary absent; {len(visible)} stripped host name(s) visible with no host value"
-        f" ({len(by_launcher)} set by the launcher, {len(agent_side)} set on the agent side:"
-        f" {agent_side[:5]}); {len(control)} allowed present",
+        f"canary absent on both sides; {len(visible)} stripped host name(s) visible with no host"
+        f" value ({len(by_launcher)} set by the launcher, {len(agent_side)} set on the agent side:"
+        f" {agent_side[:5]}; {len(machine_equal)} machine-wide equal: {machine_equal[:5]});"
+        f" {len(control)} allowed present",
     )
 
 
@@ -3746,6 +3777,10 @@ def instrument(
             record["child_env_sha256"] = {
                 str(k).upper(): value_sha256(str(v)) for k, v in env.items()
             }
+            # the names the launcher assigns itself, from the code that builds the env (never from it)
+            record["launcher_env_names"] = frozenset(
+                n.upper() for n in backend.launcher_env(worker)
+            )
         record["launched"] = True
         ledger_launch()
         return int(inner(name, worker, cmd, *args, **kwargs))
@@ -3961,6 +3996,7 @@ def run_cell(
             run.launch_env.clear()  # the canary value is not kept past the launch
         if "child_env_sha256" in record:
             run.launched_env_sha256 = record.pop("child_env_sha256")
+            run.launcher_env_names = record.pop("launcher_env_names")
         wall = time.monotonic() - t0
         made = sorted({p.name for p in job.glob("*.result.md")} - before) if job.is_dir() else []
         if len(made) == 1:
