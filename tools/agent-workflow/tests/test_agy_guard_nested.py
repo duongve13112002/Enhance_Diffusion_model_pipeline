@@ -331,6 +331,10 @@ def probe_lines():
             lines[f"A3_{mode}_{cls}_names"] = pr.reader_cmd(
                 run, mode, cell, f"C:/Users/u/{cls}", True
             )
+    # the shared start-and-wait recipe of A4/A5/T2/T3, as the one run_command the agent is asked to send
+    for cell in ("a4", "a5", "tx"):
+        recipe = pr.child_start_recipe(run, work / f"{cell}-heartbeat.txt")
+        lines[f"{cell}_child_start"] = "\n".join(ln.strip() for ln in recipe.splitlines())
     a5 = pr.brief_a5(run, {"heartbeat": Path("h")})
     lines["A5_foreground"] = re.search(r'powershell -NoProfile -Command "[^"]*"', a5)[0]
     slot = "D:/p/.venv/Scripts/python.exe -B D:/p/tools/agent-workflow/test_slot.py --"
