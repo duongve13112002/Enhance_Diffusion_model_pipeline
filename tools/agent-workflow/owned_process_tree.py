@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import importlib.util
 import json
 import math
 import os
@@ -52,6 +53,9 @@ PROCESS_WITNESS_ACCESS = 0x00101000  # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFOR
 STOP_COMPLETION_KEY = 2  # Private port control packet, distinct from job notifications.
 WINDOWS_PID_MAX = (1 << 32) - 1  # DWORD.
 POSIX_PID_MAX = (1 << 31) - 1  # Signed pid_t on supported POSIX hosts.
+# Polling granularity of the natural-exit settle: it adds at most settle/SETTLE_POLL_STEPS of latency, never changes
+# the outcome (safety-bound: a member present at the end of the settle is still a leak).
+SETTLE_POLL_STEPS = 10
 # Native adapter bindings are Any because Windows type stubs omit POSIX APIs.
 # Tests replace these module-local bindings, never the process-global os module.
 POSIX_OS: Any = os
@@ -134,11 +138,40 @@ class FileTime(ctypes.Structure):
     _fields_ = [("low", DWORD), ("high", DWORD)]
 
 
+def spawn_flags() -> Any:
+    """spawn_flags.py next to this module (decision 756), loaded by path like the other sibling modules."""
+    module = sys.modules.get("spawn_flags")
+    if module is None:
+        path = Path(__file__).resolve().with_name("spawn_flags.py")
+        spec = importlib.util.spec_from_file_location("spawn_flags", path)
+        if spec is None or spec.loader is None:
+            raise TreeError("cannot load spawn_flags.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["spawn_flags"] = module
+        spec.loader.exec_module(module)
+    return module
+
+
 def suspended_options(options: dict[str, Any]) -> dict[str, Any]:
+    """Every owned Windows spawn passes here: suspended until the job owns it, and without a console window
+    (decision 756). The hidden console host that Windows starts for a windowless child joins the job and stays a
+    member for about 16 ms after the child exits (measured), which is why `finish()` settles a natural exit."""
     flags = options.get("creationflags", 0)
     if flags & (CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS):
         raise TreeError("owned process cannot break away or detach")
+    flags = windowless_options({**options, "creationflags": flags})["creationflags"]
     return {**options, "creationflags": flags | CREATE_SUSPENDED, "start_new_session": False}
+
+
+def windowless_options(options: dict[str, Any]) -> dict[str, Any]:
+    """`options` with CREATE_NO_WINDOW ORed into creationflags (decision 756)."""
+    try:
+        flags = spawn_flags().windows_no_window(options.get("creationflags", 0), windows=True)
+    except (
+        ValueError
+    ) as exc:  # CREATE_NEW_CONSOLE (or a malformed value) contradicts the no-window policy
+        raise TreeError(str(exc)) from exc
+    return {**options, "creationflags": flags}
 
 
 class WindowsJob:
@@ -534,6 +567,28 @@ def wait_empty(
         sleep(min(poll_milliseconds / 1000, remaining))
 
 
+def settle_members(
+    group: Any,
+    deadline: float,
+    settle_milliseconds: int,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int:
+    """Job member count after a natural exit, once the hidden console host (decision 756) has had up to
+    `settle_milliseconds` to leave the job. A member still present when the settle (or the exit deadline) ends is
+    returned as is, so it is judged a leak exactly as without a settle."""
+    settle = settle_milliseconds / 1000
+    end = min(deadline, clock() + settle)
+    while True:
+        members = int(group.active())
+        if members == 0:
+            return 0
+        remaining = end - clock()
+        if remaining <= 0:
+            return members
+        sleep(min(settle / SETTLE_POLL_STEPS, remaining))
+
+
 class OwnedTree:
     def __init__(
         self,
@@ -648,9 +703,16 @@ class OwnedTree:
             raise
 
     def finish(
-        self, timeout_seconds: float, poll_milliseconds: int | None, natural_exit: bool
+        self,
+        timeout_seconds: float,
+        poll_milliseconds: int | None,
+        natural_exit: bool,
+        settle_milliseconds: int | None = None,
     ) -> bool:
-        """Prove exit and finish cleanup; report descendants outliving a normal parent."""
+        """Prove exit and finish cleanup; report descendants outliving a normal parent.
+
+        A natural exit on Windows requires `settle_milliseconds` (a validated profile value, no default): the leak
+        snapshot waits up to that long for the job to empty before a member counts as an outliving descendant."""
         if self.exit_error is not None:
             raise TreeError(
                 "previous owned-tree exit proof failed; ownership retained"
@@ -680,7 +742,11 @@ class OwnedTree:
             if self.proc is not None and not self.assigned:
                 # CREATE_SUSPENDED prevents even native launcher descendants.
                 self.proc.kill()
+            if natural_exit and (type(settle_milliseconds) is not int or settle_milliseconds <= 0):
+                raise TreeError("a natural exit needs a positive integer settle_milliseconds")
             remaining_members = self.group.active() if self.group is not None else 0
+            if natural_exit and remaining_members and self.assigned and settle_milliseconds:
+                remaining_members = settle_members(self.group, deadline, settle_milliseconds)
             if (
                 self.group is not None
                 and remaining_members
@@ -809,7 +875,7 @@ def run(
         if kwargs.get("stdout") is not None or kwargs.get("stderr") is not None:
             raise ValueError("stdout/stderr and capture_output may not both be used")
         kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    options = suspended_options(kwargs)
+    options = suspended_options(windowless_options(kwargs))
     owner = CommandOwner(str(kwargs.get("cwd") or Path.cwd()))
     token = "native-helper/" + uuid.uuid4().hex
     PENDING[token] = owner

@@ -426,6 +426,7 @@ class GpuSampler:
             text=True,
             timeout=10,
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # decision 756; 0 off Windows
         )
         lines = completed.stdout.strip().splitlines()
         return parse_gpu_sample(lines[0]) if completed.returncode == 0 and lines else None

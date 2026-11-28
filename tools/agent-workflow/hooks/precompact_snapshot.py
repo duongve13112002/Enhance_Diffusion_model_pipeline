@@ -65,16 +65,31 @@ def int_setting(field: str) -> int:
     return module.load(CONFIG).int_(field)  # type: ignore[no-any-return]
 
 
+def no_window_options() -> dict[str, Any]:
+    """Decision 756: the git child gets no console window; spawn_flags.py is imported by file path (hooks run `-I`)."""
+    module = sys.modules.get("spawn_flags")
+    if module is None:
+        path = TOOLS / "spawn_flags.py"
+        spec = importlib.util.spec_from_file_location("spawn_flags", path)
+        if spec is None or spec.loader is None:
+            raise ImportError(path.name)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["spawn_flags"] = module
+        spec.loader.exec_module(module)
+    return module.with_no_window()  # type: ignore[no-any-return]
+
+
 def git_status() -> list[str]:
     try:
         timeout = int_setting("precompact_git_timeout_seconds")
         max_lines = int_setting("precompact_git_status_lines")
+        options = no_window_options()
     except (
         Exception
     ) as exc:  # NotConfigured or a broken loader: say so, keep the rest of the snapshot
         return [f"git status skipped: {exc}"]
     try:
-        out = subprocess.run(
+        out: list[str] = subprocess.run(
             ["git", "-C", str(ROOT), "status", "--short", "--branch"],
             capture_output=True,
             text=True,
@@ -82,6 +97,7 @@ def git_status() -> list[str]:
             errors="replace",
             timeout=timeout,
             check=False,
+            **options,
         ).stdout.splitlines()
     except (OSError, subprocess.TimeoutExpired) as exc:
         return [f"git status unavailable: {type(exc).__name__}"]

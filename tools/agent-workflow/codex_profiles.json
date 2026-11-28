@@ -11,6 +11,7 @@
     "scratch_dir": ".tmp/codex-run",
     "venv_dir": ".venv",
     "check_timeout_seconds": 60,
+    "owned_exit_settle_milliseconds": 1000,
     "env_allow": [],
     "disabled_features": ["apps", "computer_use", "multi_agent", "plugins", "remote_plugin", "skill_mcp_dependency_install", "memories"],
     "codex_version": "0.171.0",

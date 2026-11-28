@@ -153,7 +153,7 @@ def test_wrapper_is_assigned_and_recorded_before_go(owned_world):
     assert w.controller.released and w.proc.stdin.closed
     assert json.loads(w.controller.receipt.read_text("utf8"))["state"] == "running"
     w.proc.wait(2)
-    assert w.controller.finish(3, 17, True) is False
+    assert w.controller.finish(3, 17, True, 50) is False
     assert w.worker["_owned_process_exit"] is True and not w.controller.receipt.exists()
     assert w.events[-2:] == [("active", 0), "job-close"]
 
@@ -196,7 +196,7 @@ def test_zero_member_barrier_is_required_even_after_parent_wait(owned_world, mon
 
     monkeypatch.setattr(tree, "wait_empty", cannot_establish)
     with pytest.raises(tree.TreeError, match="descendant"):
-        w.controller.finish(3, 17, True)
+        w.controller.finish(3, 17, True, 50)
     assert not w.controller.empty and w.worker["_owned_process_exit"] is False
     assert w.worker["tree_unverified"] is True
     assert str(w.controller.receipt) in tree.PENDING
@@ -208,8 +208,75 @@ def test_parent_that_leaves_descendants_is_incomplete_after_safe_reap(owned_worl
     start(w)
     w.proc.wait(2)
     w.proc.returncode = None  # Synthetic descendant remains in the assigned set.
-    assert w.controller.finish(2, 1, True) is True
+    assert w.controller.finish(2, 1, True, 20) is True
     assert w.worker["_owned_process_exit"] is True and "terminate" in w.events
+
+
+def test_member_that_leaves_inside_the_settle_is_not_a_leak(owned_world):
+    """Labelled double of the hidden console host (decision 756): one member for a few polls after the
+    natural exit, then gone. The settle waits for it; nothing is terminated."""
+    w = owned_world
+    start(w)
+    w.proc.wait(2)
+    polls = iter([1, 1, 1])  # snapshot plus two settle polls; later polls report an empty job
+    w.group.active = lambda: next(polls, 0)
+    assert w.controller.finish(3, 17, True, 1000) is False
+    assert "terminate" not in w.events
+    assert w.worker["_owned_process_exit"] is True and w.controller.empty
+
+
+def test_member_that_outlasts_the_settle_is_a_leak_and_is_terminated(owned_world):
+    w = owned_world
+    start(w)
+    w.proc.wait(2)
+    w.proc.returncode = None  # one member stays until terminate() ends it
+    started = tree.time.monotonic()
+    assert w.controller.finish(3, 17, True, 30) is True  # reported as a leak, as without a settle
+    assert tree.time.monotonic() - started >= 0.03  # the settle really waited before judging
+    assert "terminate" in w.events and w.worker["_owned_process_exit"] is True
+
+
+def test_settle_never_runs_past_the_exit_deadline():
+    clock, sleeps = [0.0], []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        clock[0] += seconds
+
+    group = SimpleNamespace(active=lambda: 1)
+    left = tree.settle_members(group, 0.05, 10_000, clock=lambda: clock[0], sleep=sleep)
+    assert left == 1 and clock[0] == pytest.approx(0.05)
+
+
+def test_settle_returns_zero_as_soon_as_the_job_is_empty():
+    clock, sleeps = [0.0], []
+    counts = iter([1, 1, 0])
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        clock[0] += seconds
+
+    group = SimpleNamespace(active=lambda: next(counts))
+    assert tree.settle_members(group, 9.0, 1000, clock=lambda: clock[0], sleep=sleep) == 0
+    assert sleeps == pytest.approx([0.1, 0.1])  # settle / SETTLE_POLL_STEPS
+
+
+@pytest.mark.parametrize("bad", [None, 0, -5, True, 1.5, "100"])
+def test_a_natural_exit_refuses_a_missing_or_invalid_settle(owned_world, bad):
+    w = owned_world
+    start(w)
+    w.proc.wait(2)
+    with pytest.raises(tree.TreeError, match="settle_milliseconds"):
+        w.controller.finish(3, 17, True, bad)
+    assert not w.controller.empty and w.worker["_owned_process_exit"] is False
+    assert w.worker["tree_unverified"] is True  # fail closed: ownership retained, no success
+
+
+def test_a_non_natural_finish_needs_no_settle(owned_world):
+    w = owned_world
+    start(w)
+    assert w.controller.finish(3, 17, False) is False
+    assert "terminate" in w.events
 
 
 def test_poll_override_and_deadline_are_observable_without_sleeping():

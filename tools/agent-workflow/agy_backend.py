@@ -36,6 +36,7 @@ RUNTIME_KEYS = {
     "check_timeout_seconds",
     "shutdown_timeout_seconds",
     "tree_poll_milliseconds",
+    "owned_exit_settle_milliseconds",
     "max_output_bytes",
     "stream_value_limit",
     "stream_truncation_marker",
@@ -430,6 +431,7 @@ def validate_runtime(value: object) -> dict[str, Any]:
         "check_timeout_seconds",
         "shutdown_timeout_seconds",
         "tree_poll_milliseconds",
+        "owned_exit_settle_milliseconds",
         "max_output_bytes",
     ):
         positive(rt[field], field)

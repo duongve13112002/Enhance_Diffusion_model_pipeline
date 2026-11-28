@@ -42,6 +42,7 @@ RUNTIME_KEYS = (
     "scratch_dir",
     "venv_dir",
     "check_timeout_seconds",
+    "owned_exit_settle_milliseconds",
     "env_allow",
     "disabled_features",
     "codex_version",
@@ -432,6 +433,9 @@ def validate_runtime(entry: object) -> dict[str, Any]:
         "check_timeout_seconds": _positive_int(
             owner, "check_timeout_seconds", entry["check_timeout_seconds"]
         ),
+        "owned_exit_settle_milliseconds": _positive_int(
+            owner, "owned_exit_settle_milliseconds", entry["owned_exit_settle_milliseconds"]
+        ),
     }
 
 
@@ -751,6 +755,7 @@ def resolve_worker(
         "scratch_owner": name,
         "venv_dir": str(venv_dir),
         "check_timeout_seconds": runtime["check_timeout_seconds"],
+        "owned_exit_settle_milliseconds": runtime["owned_exit_settle_milliseconds"],
         "env_allow": list(runtime["env_allow"]),
         "timeout_minutes": settings["timeout_minutes"],
         "disabled_features": runtime["disabled_features"],
@@ -884,7 +889,7 @@ def stored_codex_problem(cx: object) -> str | None:
         return "codex.executable identity is missing or incompatible"
     elif executable["sha256"] != cx["binary"].get("sha256"):
         return "codex.executable and codex.binary name different files"
-    for key in ("check_timeout_seconds", "timeout_minutes"):
+    for key in ("check_timeout_seconds", "owned_exit_settle_milliseconds", "timeout_minutes"):
         if type(cx.get(key)) is not int or cx[key] <= 0:
             return f"codex.{key} must be a positive integer"
     return None

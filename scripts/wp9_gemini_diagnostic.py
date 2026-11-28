@@ -484,6 +484,7 @@ def board_memory_used_mib() -> int | None:
             text=True,
             timeout=_GPU_PROBE_TIMEOUT_SECONDS,
             check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # decision 756; 0 off Windows
         ).stdout
         return int(output.strip().splitlines()[0])
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):

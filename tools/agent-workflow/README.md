@@ -73,6 +73,8 @@ python -B tools/agent-workflow/cli_worker.py retire --name w1 [--force]
 
 `worker_runtime.claude_projects` selects the host transcript directory for periodic read-only audit and explicit retirement purge. The guard profile resolves Windows Git, Git Bash and taskkill against Windows installation directories. Local profiles may supply validated absolute executable paths.
 
+**No console windows (decision 756).** On Windows every process the tooling starts gets `CREATE_NO_WINDOW`, ORed into its existing `creationflags` through `spawn_flags.py` (the one home of the constant; off Windows nothing is passed). It covers git and version queries, hooks, `test_slot.py` (which also hands its own stdio to the child, or a piped caller would lose the output), native helpers run by `owned_process_tree.run` (taskkill, PowerShell) and the GPU-round scripts. The worker CLI launch (`suspended_options`) is flagged too. The hidden console host joins the job and stays a member about 16 ms after the worker exits (measured), so on a natural exit `finish()` first polls the job until it is empty or `owned_exit_settle_milliseconds` (a required positive integer in the `agy_profiles.json` / `codex_profiles.json` runtime blocks and the `claude` block of `cli_runtime.json`, committed value 1000) has passed; a member still present after the settle is a leak exactly as before. Stored Claude and Codex worker rows without the key are refused until the worker is restarted. A worker CLI's `cmd.exe -> node.exe` pop-ups stay `unmeasured` until a real worker turn after merge. `tests/test_spawn_sites.py` fails on any new unflagged spawn call.
+
 | Role | `autocompact_window` | `ctx_nudge` | `cache_ttl` |
 |---|---|---|---|
 | `dev-large` | 400000 | 300000,360000 | 1h |
