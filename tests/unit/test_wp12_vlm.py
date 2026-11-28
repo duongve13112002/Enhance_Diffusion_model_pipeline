@@ -1295,14 +1295,17 @@ def test_gateway_example_caps_admit_the_real_client_worst_case(project_root: Pat
     dev = yaml.safe_load((project_root / "configs" / "dev.yaml").read_text(encoding="utf-8"))
     assert service.max_images_per_request >= dev["verification"]["max_images"]
     requirements = [
-        SimpleNamespace(kind=RequirementKind.NEGATIVE, text="\U0001f600" * MAX_LEDGER_TEXT)
-        for _ in range(MAX_LEDGER_REQUIREMENTS)
+        SimpleNamespace(
+            id=f"req-{index}", kind=RequirementKind.NEGATIVE, text="\U0001f600" * MAX_LEDGER_TEXT
+        )
+        for index in range(MAX_LEDGER_REQUIREMENTS)
     ]
     ledger = SimpleNamespace(
         status=LedgerStatus.COMPLETE,
         coverage_verdict=CoverageVerdict.TRUSTED,
         upgraded_from_version=None,
         requirements=requirements,
+        negative_carrier_ids=lambda *, include_edit_targets=True: frozenset(),
     )
     largest = verification_schema(
         tuple((item.text, True, item.kind) for item in requirements), (requirements[0].text,) * 64

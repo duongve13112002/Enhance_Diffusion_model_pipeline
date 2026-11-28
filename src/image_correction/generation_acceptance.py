@@ -782,9 +782,11 @@ def _ledger_rows(ledger: RequirementLedger) -> tuple[tuple[str, RequirementKind,
     """The ``(id, kind, judged text)`` rows a verifier must judge for this ledger, in order."""
 
     texts = {item.id: item.text for item in ledger.requirements}
+    carriers = ledger.negative_carrier_ids()
     return tuple(
         (item.id, item.kind, _requirement_label(item.text, item.depends_on, texts))
         for item in ledger.requirements
+        if item.id not in carriers
     )
 
 
@@ -832,8 +834,9 @@ def build_generation_verification_request(
     """Build the verification request of one candidate from the ORIGINAL trusted ledger.
 
     Fail-closed allowlist: the ledger must be trusted, carry no enhanced-prompt identity
-    and name exactly ``original_prompt``; every requirement becomes a mandatory check and
-    no other text can add one. The prompt the verifier reads is that same original text.
+    and name exactly ``original_prompt``. Its standalone requirements become mandatory
+    checks. Rows folded into a typed negative (``negative_carrier_ids``) are judged only
+    through that negative and remain available to label it.
     """
 
     if not isinstance(ledger, RequirementLedger) or not isinstance(candidate, GenerationCandidate):
@@ -1189,7 +1192,10 @@ def judge_candidate(
     gate = CLOSED_COUNT_GATE if count_gate is None else count_gate
     if not isinstance(gate, GenerationCountGate):
         raise TypeError("count_gate must be a GenerationCountGate")
-    count_ids = {item.id for item in ledger.requirements if item.kind is RequirementKind.COUNT}
+    # Judged rows only: a count folded into a negative is no count obligation of its own.
+    count_ids = {
+        identifier for identifier, kind, _ in _ledger_rows(ledger) if kind is RequirementKind.COUNT
+    }
     count_basis: CountBasis = (
         "no_count_requirement"
         if not count_ids
@@ -1202,7 +1208,7 @@ def judge_candidate(
     digest = hashlib.sha256(candidate.image.data).hexdigest()
     if digest != candidate.image.descriptor.sha256 or digest != candidate.expected_sha256:
         raise GenerationAcceptanceError("candidate_bytes_changed")
-    requirement_ids = tuple(item.id for item in ledger.requirements)
+    requirement_ids = tuple(identifier for identifier, _, _ in _ledger_rows(ledger))
     total = len(requirement_ids)
     request_id = candidate_request_id(job_id, candidate.index)
     requirements_sha256 = ledger_requirements_sha256(ledger)

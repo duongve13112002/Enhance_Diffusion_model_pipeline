@@ -1857,7 +1857,7 @@ def reference_items(
     for that reason. Never reads a blob that is not in ``images``.
     """
 
-    known = {item.id for item in ledger.requirements}
+    known = {item.id for item in ledger.requirements} - ledger.negative_carrier_ids()
     keyword_by_id = {item.keyword_id: item for item in bundle.keywords}
     items: list[GenerationReferenceItem] = []
     unassignable = False

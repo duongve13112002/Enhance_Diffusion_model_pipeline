@@ -20,6 +20,10 @@ from image_correction.audit_plan import (
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
 
+# Application-owned evidence for an inapplicable carrier row in a frozen edit plan.
+NEGATIVE_CARRIER_EVIDENCE = "Row describes the target of a typed negative requirement."
+NEGATIVE_EDIT_CARRIER_PREFIX = "Source observation of a typed negative edit target: "
+
 
 class ReconciliationModel(BaseModel):
     model_config = ConfigDict(
@@ -212,10 +216,30 @@ def plan_inapplicable_requirement_ids(plan: Any) -> tuple[str, ...]:
     """
 
     replaced = plan_replaced_entity_ids(plan)
+    carriers = plan_negative_carrier_ids(plan)
     return tuple(
         item.id
         for item in plan.requirements
-        if item.status is RequirementStatus.NOT_APPLICABLE or item.id in replaced
+        if item.status is RequirementStatus.NOT_APPLICABLE
+        or item.id in replaced
+        or item.id in carriers
+    )
+
+
+def plan_negative_carrier_ids(plan: AuditPlan) -> frozenset[str]:
+    """Carrier rows stay closed even when an automatic placer can reassess other rows."""
+
+    return frozenset(
+        item.id
+        for item in plan.requirements
+        if item.kind is not RequirementKind.NEGATIVE
+        and (
+            (
+                item.status is RequirementStatus.NOT_APPLICABLE
+                and item.evidence == NEGATIVE_CARRIER_EVIDENCE
+            )
+            or item.evidence.startswith(NEGATIVE_EDIT_CARRIER_PREFIX)
+        )
     )
 
 
@@ -296,6 +320,9 @@ def reconcile_qwen_observations(
 
     requirement_by_id = {item.id: item for item in ledger.requirements}
     binding_by_id = {item.requirement_id: item for item in report.observations}
+    carriers = ledger.negative_carrier_ids(include_edit_targets=False)
+    if carriers & set(report.edit_requirement_ids):
+        return _review(("observation_semantic_conflict",), covered=expected, report=report)
     pending = pending_recheck_ids(
         ledger,
         {identifier: binding.status for identifier, binding in binding_by_id.items()},
@@ -304,6 +331,13 @@ def reconcile_qwen_observations(
     for requirement_id in expected:
         requirement = requirement_by_id[requirement_id]
         binding = binding_by_id[requirement_id]
+        if requirement_id in carriers:
+            if (
+                binding.status is not RequirementStatus.NOT_APPLICABLE
+                or binding.evidence != NEGATIVE_CARRIER_EVIDENCE
+            ):
+                reasons.append("observation_semantic_conflict")
+            continue
         if not _kind_status_semantics_are_valid(requirement.kind, binding):
             reasons.append("observation_semantic_conflict")
         if binding.status in {
@@ -317,6 +351,7 @@ def reconcile_qwen_observations(
             and any(
                 binding_by_id[dependency].status is not RequirementStatus.SATISFIED
                 for dependency in requirement.depends_on
+                if requirement.kind is not RequirementKind.NEGATIVE or dependency not in carriers
             )
         ):
             reasons.append("observation_dependency_conflict")
@@ -363,6 +398,8 @@ def reconcile_audit_plan(
     """Project an AuditPlan into the restricted observation contract and reconcile it."""
 
     ledger_by_id = {item.id: item for item in ledger.requirements}
+    if not plan_negative_carrier_ids(plan) <= ledger.negative_carrier_ids():
+        return _review(("audit_requirement_semantics_changed",))
     plan_ids = [item.id for item in plan.requirements]
     if set(plan_ids) == set(ledger_by_id):
         for item in plan.requirements:

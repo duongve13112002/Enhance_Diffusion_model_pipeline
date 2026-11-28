@@ -474,7 +474,9 @@ def _plan(
     return SimpleNamespace(
         edit_job=edit_job,
         requirements=[
-            SimpleNamespace(id=i, kind=k, status=s, depends_on=d, text="x") for i, k, s, d in rows
+            # ``evidence`` as on every real AuditPlan row (read by the carrier projection).
+            SimpleNamespace(id=i, kind=k, status=s, depends_on=d, text="x", evidence="x")
+            for i, k, s, d in rows
         ],
         edits=[SimpleNamespace(requirement_ids=ids) for ids in edits],
     )
@@ -981,7 +983,9 @@ def _negative_shapes() -> list[Any]:
                 ("Remove", "event", "object_remove", True, (0,)),
             ),
             {"hat"},
-            "red",
+            # r6e fix round 1: "red" is about the removed hat, so it folds into the removal
+            # negative and is no fact to preserve (``negative_carrier_rows``).
+            "all image content that the change instruction does not name",
         ),
         case(
             "one_object_only",

@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
@@ -230,6 +231,45 @@ class SentReferenceRecord(BaseModel):
         return self.sent_sha256 != self.original_sha256
 
 
+def _largest_reference_grid_pair(
+    width: int,
+    height: int,
+    side_bound: int,
+    max_pixels: int,
+    grid: int,
+    tolerance: float,
+) -> tuple[int, int] | None:
+    """Scan the shorter grid axis and bisect for the largest valid other side."""
+
+    columns = min(width, side_bound) // grid
+    rows = min(height, side_bound) // grid
+    cell_budget = max_pixels // (grid * grid)
+    fix_width = columns <= rows
+    fixed_max, growing_max = sorted((columns, rows))
+    best: tuple[int, float] = (0, 0.0)
+    target = None
+    for fixed in range(1, min(fixed_max, cell_budget) + 1):
+        upper = min(growing_max, cell_budget // fixed)
+
+        def rising_error(growing: int, fixed: int = fixed) -> float:
+            # Signed relative error increases as the free axis grows, including at the
+            # floating-point boundary used by the adjacent-grid check.
+            if fix_width:
+                return 1.0 - fixed * height / (growing * width)
+            return growing * height / (fixed * width) - 1.0
+
+        growing = bisect_right(range(1, upper + 1), tolerance, key=rising_error)
+        if growing:
+            error = abs(rising_error(growing))
+            key = (fixed * growing, -error)
+            if error <= tolerance and key > best:
+                best = key
+                target = (
+                    (fixed * grid, growing * grid) if fix_width else (growing * grid, fixed * grid)
+                )
+    return target
+
+
 def planned_reference_size(
     width: int,
     height: int,
@@ -244,13 +284,13 @@ def planned_reference_size(
 
     Scale uniformly to the cap, then consider the adjacent size multiples around each
     ideal side. Choose the admissible pair with the least relative width/height error,
-    favouring more pixels on a tie. A fitting reference never gains pixels on either
-    side. Refuse an empty side or an error above ``max_aspect_error``.
+    favouring more pixels on a tie. If no adjacent pair fits, choose the largest
+    admissible grid pair under the same limits. Refuse if the grid cannot fit.
 
     ``long_side`` (decision 349) additionally brings the longest side down to that many
     pixels, ratio kept, and never up. ``shrink=False`` (decision 349(4), no long side
     chosen) does not shrink at all: a reference above ``max_pixels`` raises
-    :class:`ReferenceTooLargeError` and one that fits is only rounded to the size multiple.
+    :class:`ReferenceTooLargeError` and one that fits can be aligned to the grid.
     """
 
     values = (width, height, max_pixels, size_multiple)
@@ -290,24 +330,32 @@ def planned_reference_size(
         for candidate_height in adjacent(ideal_height, height)
         if candidate_width * candidate_height <= max_pixels
     ]
-    if not candidates:
-        raise ReferenceDownscaleError("reference would round to an empty canvas")
 
     def aspect_error(size: tuple[int, int]) -> float:
         return abs(size[0] * height / (size[1] * width) - 1.0)
 
-    sent_width, sent_height = min(
-        candidates, key=lambda size: (aspect_error(size), -(size[0] * size[1]))
+    adjacent_best = min(
+        candidates, key=lambda size: (aspect_error(size), -(size[0] * size[1])), default=None
     )
-    if aspect_error((sent_width, sent_height)) > max_aspect_error:
-        raise ReferenceAspectDistortedError(
-            "reference rounding exceeds the configured aspect error tolerance",
-            original=(width, height),
-            proposed=(sent_width, sent_height),
-            relative_error=aspect_error((sent_width, sent_height)),
-            tolerance=max_aspect_error,
-        )
-    return sent_width, sent_height
+    if adjacent_best is not None and aspect_error(adjacent_best) <= max_aspect_error:
+        return adjacent_best
+    target = _largest_reference_grid_pair(
+        width, height, side_bound, max_pixels, size_multiple, max_aspect_error
+    )
+    # The search predicate omits the grid factor, so recheck with the shared formula: at an
+    # exact-tolerance boundary the two can differ by one ulp and only ``aspect_error`` decides.
+    if target is not None and aspect_error(target) <= max_aspect_error:
+        return target
+    proposed = adjacent_best if adjacent_best is not None else target
+    if proposed is None:
+        raise ReferenceDownscaleError("reference would round to an empty canvas")
+    raise ReferenceAspectDistortedError(
+        "reference rounding exceeds the configured aspect error tolerance",
+        original=(width, height),
+        proposed=proposed,
+        relative_error=aspect_error(proposed),
+        tolerance=max_aspect_error,
+    )
 
 
 def downscale_reference_png(

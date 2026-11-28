@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from PIL import Image
 from test_correction_pipeline import (
     CONFIG_SHA256,
@@ -75,6 +77,7 @@ from image_correction.reference_downscale import (
     ReferenceDownscaleError,
     ReferenceGeometryMismatchError,
     SentReferenceRecord,
+    _largest_reference_grid_pair,
     cap_reference,
     cap_request_references,
     downscale_reference_png,
@@ -142,6 +145,48 @@ def test_planned_size_keeps_aspect_and_multiple_and_never_upscales(
     assert planned[0] <= size[0] and planned[1] <= size[1]
 
 
+@pytest.mark.parametrize(
+    ("size", "cap", "long_side", "expected"),
+    [
+        ((510, 720), 1_048_576, 1536, (496, 704)),
+        ((720, 510), 1_048_576, 1536, (704, 496)),
+        ((510, 720), 496 * 688, 1536, (480, 688)),
+        ((510, 720), 1_048_576, 688, (480, 688)),
+    ],
+)
+def test_grid_search_retains_the_largest_admissible_reference(
+    size: tuple[int, int], cap: int, long_side: int, expected: tuple[int, int]
+) -> None:
+    assert planned_reference_size(*size, cap, 16, 0.02, long_side=long_side) == expected
+
+
+@given(
+    width=st.integers(1, 50),
+    height=st.integers(1, 50),
+    side_bound=st.integers(1, 50),
+    cap=st.integers(1, 2500),
+    grid=st.integers(1, 12),
+    tolerance=st.sampled_from((0.01, 0.02, 0.125, 0.35)),
+)
+def test_grid_fallback_agrees_with_exhaustive_search(
+    width: int, height: int, side_bound: int, cap: int, grid: int, tolerance: float
+) -> None:
+    targets = [
+        (w * h, -abs(w * height / (h * width) - 1.0))
+        for w in range(grid, min(width, side_bound) + 1, grid)
+        for h in range(grid, min(height, side_bound) + 1, grid)
+        if w * h <= cap and abs(w * height / (h * width) - 1.0) <= tolerance
+    ]
+    actual = _largest_reference_grid_pair(width, height, side_bound, cap, grid, tolerance)
+    if actual is None:
+        assert not targets
+    else:
+        w, h = actual
+        assert grid <= w <= min(width, side_bound) and grid <= h <= min(height, side_bound)
+        assert w % grid == h % grid == 0
+        assert (w * h, -abs(w * height / (h * width) - 1.0)) == max(targets)
+
+
 def test_planned_size_never_exceeds_the_cap_and_refuses_an_empty_side() -> None:
     for width in range(17, 3_000, 97):
         for height in (16, 17, 250, 999, 2_048):
@@ -160,22 +205,45 @@ def test_planned_size_never_exceeds_the_cap_and_refuses_an_empty_side() -> None:
             planned_reference_size(*values, 0.02)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("size", [(31, 1_000), (4_000, 120)])
+@pytest.mark.parametrize("size", [(31, 33), (120, 31)])
 def test_thin_reference_is_refused_before_transport(size: tuple[int, int]) -> None:
     with pytest.raises(ReferenceAspectDistortedError) as caught:
         planned_reference_size(*size, 1_048_576, 16, 0.02)
     assert caught.value.code == REFERENCE_ASPECT_DISTORTED
 
 
+@pytest.mark.parametrize(
+    ("size", "cap", "proposed"),
+    [((31, 33), 1_048_576, (16, 32)), ((64, 16), 256, (16, 16))],
+    ids=["adjacent-proposal", "fallback-proposal"],
+)
+def test_fallback_result_is_rechecked_with_the_shared_aspect_formula(
+    monkeypatch: pytest.MonkeyPatch,
+    size: tuple[int, int],
+    cap: int,
+    proposed: tuple[int, int],
+) -> None:
+    # Labelled double: the search returns an out-of-tolerance pair, as a one-ulp disagreement
+    # with ``aspect_error`` at the exact boundary would; the planner must still refuse it.
+    monkeypatch.setattr(
+        "image_correction.reference_downscale._largest_reference_grid_pair",
+        lambda *_: (16, 16),
+    )
+    with pytest.raises(ReferenceAspectDistortedError) as caught:
+        planned_reference_size(*size, cap, 16, 0.02)
+    assert caught.value.code == REFERENCE_ASPECT_DISTORTED
+    assert caught.value.proposed == proposed
+
+
 def test_non_default_aspect_tolerance_is_honoured() -> None:
     with pytest.raises(ReferenceAspectDistortedError):
-        planned_reference_size(1_024, 992, 1_048_576, 64, 0.02)
+        planned_reference_size(1_024, 992, 1_048_576, 64, 0.01)
     assert planned_reference_size(1_024, 992, 1_048_576, 64, 0.04) == (1_024, 960)
 
 
 def test_aspect_refusal_retains_reviewed_reference_provenance() -> None:
-    source = _png((31, 1_000))
-    result, received = _run(source, (31, 1_000), _cap(1_048_576))
+    source = _png((31, 33))
+    result, received = _run(source, (31, 33), _cap(1_048_576))
     assert received == []
     assert result.status is PipelineStatus.UNSUPPORTED
     assert result.reason_codes == (REFERENCE_ASPECT_DISTORTED,)
@@ -183,8 +251,8 @@ def test_aspect_refusal_retains_reviewed_reference_provenance() -> None:
     assert record is not None
     assert record.reference_id == REFERENCE_ID
     assert record.original_sha256 == hashlib.sha256(source).hexdigest()
-    assert (record.original_width, record.original_height) == (31, 1_000)
-    assert (record.proposed_width, record.proposed_height) == (16, 992)
+    assert (record.original_width, record.original_height) == (31, 33)
+    assert (record.proposed_width, record.proposed_height) == (16, 32)
     assert record.relative_error > record.tolerance == 0.02
     assert _result_summary(result, composite_artifact_id=None)[
         "reference_aspect_refusal"
@@ -765,6 +833,15 @@ def test_per_reference_policy_caps_each_reference_on_its_own_and_keeps_shapes() 
     sent = _sent_sizes(((128, 256), (256, 128)), 8_192, "per_reference")
     assert sent == [(64, 128), (128, 64)]
     assert all(width * height <= 8_192 for width, height in sent)
+
+
+def test_edit_cap_sends_recovered_mixed_sizes_with_bound_bytes() -> None:
+    original = _many_reference_request(((510, 720), (720, 510)))
+    capped, records = cap_request_references(original, _cap(1_048_576, policy="per_reference"))
+    assert [(row.sent_width, row.sent_height) for row in records] == [(496, 704), (704, 496)]
+    for source, sent, row in zip(original.references, capped.references, records, strict=True):
+        assert row.original_sha256 == hashlib.sha256(source.image.data).hexdigest()
+        assert row.sent_sha256 == hashlib.sha256(sent.image.data).hexdigest()
 
 
 def test_one_size_policy_still_refuses_a_mixed_set_that_per_reference_admits() -> None:
