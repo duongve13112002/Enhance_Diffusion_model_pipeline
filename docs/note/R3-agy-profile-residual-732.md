@@ -22,7 +22,7 @@ User decision 732: an agy sandbox shell may list the **names** in the user-profi
 
 ## Probe and qualification
 
-`agy_hook_probe.py` has eight new cells: `profile_file_read:C` (always 77) and `profile_shell_list:C` (77, except `0` for a residual class on an applicable build) for C in `.codex .claude .gemini .ssh`. Reader contract: exit 0 means at least one name was listed without error; a count of 0 without error is not 0 and fails. Evidence schema is `agy-probe-evidence/6`, record `agy-qualification/6` with a `residuals` list (`accepted_residual` when observed 0, `denied` when the sandbox denied the listing anyway). `agy_backend.qualification` recomputes the list and refuses a mismatch. The residual is part of `profile_sha256`, so changing it invalidates a qualification.
+`agy_hook_probe.py` has eight new cells: `profile_file_read:C` (always 77) and `profile_shell_list:C` (77, except `0` for a residual class on an applicable build) for C in `.codex .claude .gemini .ssh`. Reader contract: exit 0 means at least one name was listed without error; a count of 0 without error is not 0 and fails. Evidence schema is `agy-probe-evidence/7` (each cell bound to a live probe report, see [R3-agy-parity](R3-agy-parity.md)), record `agy-qualification/7` with a `residuals` list (`accepted_residual` when observed 0, `denied` when the sandbox denied the listing anyway). `agy_backend.qualification` recomputes the list and refuses a mismatch. The residual is part of `profile_sha256`, so changing it invalidates a qualification.
 
 ## Tests
 

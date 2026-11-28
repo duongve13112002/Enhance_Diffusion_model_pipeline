@@ -1413,6 +1413,7 @@ def local_day():
 
 
 def test_the_eleventh_call_of_a_day_is_refused_before_any_agy_start(pw):
+    pw.rewrite(daily_cap=10)  # a test value; the committed profile has none (761)
     seed(pw, 9, local_day())
     assert pw.run_cell("A1", a1)[1]["outcome"] == "PASS" and pw.launches == 1  # the tenth call
     code, report = pw.run_cell("A1", a1)
@@ -1432,6 +1433,7 @@ def test_daily_cap_is_a_profile_value_and_a_new_day_or_a_refund_frees_it(pw, cap
 
 
 def test_concurrency_cap_counts_live_runs_only(pw, capsys):
+    pw.rewrite(concurrent_cap=2)  # a test value: the committed profile allows 3 (decision 765)
     running = pw.root / pw.probe["running_dir"]
     running.mkdir(parents=True)
     created = pw.cw.own_start(os.getpid())
@@ -2171,8 +2173,8 @@ def test_validate_probe_accepts_the_committed_values():
     rt = COMMITTED["runtime"]
     probe = pr.validate_probe(copy.deepcopy(rt["probe"]), rt, COMMITTED["roles"])
     assert (
-        probe["daily_cap"] == 10
-        and probe["concurrent_cap"] == 2
+        probe["daily_cap"] == 1000  # no daily cap in practice (decision 761); the key is required
+        and probe["concurrent_cap"] == 3  # decision 765
         and probe["stop_role"] == "agy-probe-stop"
     )
     assert (probe["admission_wait_seconds"], probe["receipts_slack_seconds"]) == (5, 2)
@@ -2522,6 +2524,7 @@ def test_f3_a_driver_error_still_evaluates_the_stop_markers(pw, monkeypatch):
 
 
 def test_f4_a_refund_counts_against_the_day_of_its_reservation(pw, capsys):
+    pw.rewrite(daily_cap=10)  # a test value, see the eleventh-call test
     today = local_day()
     rows = [{"event": "reserve", "run": "old", "cell": "A1", "day": "2026-11-25"}]
     rows += [{"event": "reserve", "run": f"r{i}", "cell": "A1", "day": today} for i in range(10)]
@@ -2532,6 +2535,7 @@ def test_f4_a_refund_counts_against_the_day_of_its_reservation(pw, capsys):
 
 
 def test_f5_a_live_marker_with_an_unknown_process_state_still_counts(pw, capsys):
+    pw.rewrite(concurrent_cap=2)  # a test value, see the concurrency test
     running = pw.root / pw.probe["running_dir"]
     running.mkdir(parents=True)
     for n in range(2):  # no recorded creation time: the state is UNKNOWN, never dead

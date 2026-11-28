@@ -65,8 +65,8 @@
     "probe": {
       "role": "agy-probe",
       "worktree": ".tmp/worktrees/agy-probe",
-      "daily_cap": 10,
-      "concurrent_cap": 2,
+      "daily_cap": 1000,
+      "concurrent_cap": 3,
       "work_dir": ".tmp/agy-work",
       "results_dir": ".tmp/agy-work/_results",
       "ledger_file": ".tmp/agy-work/ledger.jsonl",
