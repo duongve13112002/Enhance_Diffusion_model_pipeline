@@ -45,6 +45,7 @@ QUALIFICATION = {
     "min_cases": 1,
     "max_false_attestations": 0,
     "confidence": 0.95,
+    "report_path": None,
 }
 
 

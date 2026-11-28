@@ -75,7 +75,12 @@ pytestmark = pytest.mark.usefixtures("no_network")
 
 SHA_A = "a" * 64
 REPO_ROOT = Path(__file__).resolve().parents[2]
-LENIENT = {"min_cases": 1, "max_false_attestations": 0, "confidence": 0.95}
+LENIENT = {
+    "min_cases": 1,
+    "max_false_attestations": 0,
+    "confidence": 0.95,
+    "report_path": None,
+}
 
 
 def source_identity(raw: dict[str, Any]) -> SourceCounterIdentity:
