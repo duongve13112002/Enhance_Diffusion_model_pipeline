@@ -36,6 +36,8 @@ from scripts.r3_e2e.resolution_check import CODE_INELIGIBLE, ResolutionRefusal
 from scripts.r3_e2e.test_ui_serve import TrackedEdit
 from scripts.r3_e2e.tool_config import ToolError, strict_json
 from tests.unit.test_r3_e2e_edit_driver import SOURCE, SOURCE_PATH, _edit_case, _edit_plan
+from tests.unit.test_r3_e2e_preflight import run as preflight_run
+from tests.unit.test_r3_pm_resolution import FakeFix
 from tests.unit.test_r3_previous_job_gate import EXAMPLE, gate_config
 
 NOW = datetime(2026, 11, 30, tzinfo=UTC)
@@ -282,8 +284,6 @@ def test_a_project_local_absolute_source_still_binds(tmp_path: Path) -> None:
 
 
 def test_preflight_rejects_markers_that_disagree_with_the_plan(tmp_path: Path) -> None:
-    from tests.unit.test_r3_e2e_preflight import run as preflight_run
-
     job = fixture(tmp_path)
     modify(
         job / "job.json",
@@ -448,7 +448,6 @@ def test_edit_resolution_is_ineligible_and_zero_list_keeps_generation(tmp_path: 
     modify(edit / "job.json", lambda j: j.update(created_at=None))
     report = zero.summarize(tmp_path / OUT)
     assert [item["job_id"] for item in report["rerun_cases"]] == ["early-run-edit-a"]
-    from tests.unit.test_r3_pm_resolution import FakeFix
 
     git_double = FakeFix()
     with pytest.raises(ResolutionRefusal) as refused:
