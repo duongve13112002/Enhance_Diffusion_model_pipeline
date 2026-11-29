@@ -219,16 +219,22 @@ def test_a_stage_failure_code_outside_the_allowlist_is_normalised_and_evidence_i
 
 @pytest.mark.asyncio
 async def test_ft03_ft04_no_match_is_text_only_not_capped_and_can_complete(tmp_path: Path) -> None:
-    refs = {item: [Ref("weak", raw=0.1)] for item in ("req-1", "req-2")}
     keyword_set = _keyword_set(PAIR)
     refs = {
         item.requirement_id: [Ref(f"w-{item.keyword_id}", raw=0.1)] for item in keyword_set.keywords
     }
-    settings, stages, _ = retrieval_setup(refs)
+    settings, stages, knowledge = retrieval_setup(refs)
     service, _, _ = dated(tmp_path, settings, stages)
     job = await finished(service)
     assert job.state is State.COMPLETED
     assert job.record["retrieval"]["references"] == 0 and job.record["caps"] == []
+    assert job.record["retrieval"]["keyword_resolution"] == {
+        "record_version": "1",
+        "bundle_sha256": job.record["retrieval"]["bundle_sha256"],
+        "request_sha256": knowledge.built.bundle.request_sha256,
+        "service_bundle_sha256": knowledge.built.bundle.bundle_sha256,
+        "above_threshold_counts": [0, 0],
+    }
     assert stages.calls["generate_args"][0][2] == ()
     await service.aclose()
 

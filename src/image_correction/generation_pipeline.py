@@ -4727,6 +4727,14 @@ class GenerationPipelineService:
             # E12: what was sent, dropped and why, digest-bound to this bundle.
             "reference_trim": reference_trim_of(bundle),
         }
+        if not bundle.references and outcome.above_threshold_counts is not None:
+            run.record["retrieval"]["keyword_resolution"] = {
+                "record_version": "1",
+                "bundle_sha256": bundle.sha256,
+                "request_sha256": bundle.request_sha256,
+                "service_bundle_sha256": bundle.service_bundle_sha256,
+                "above_threshold_counts": list(outcome.above_threshold_counts),
+            }
         if bundle.retrieval_failure_detail is not None:
             # Decision 740: the byte integers of a size failure (bound, and the measured size
             # when the service measured it), digest-bound through the frozen bundle.

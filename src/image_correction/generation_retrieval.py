@@ -225,6 +225,8 @@ class GenerationRetrievalOutcome:
     admission: tuple[tuple[str, int], ...] = ()
     # C11 e3: the mixed-span split repair evidence of the plan (``None`` when nothing was split).
     mixed_span_record: Mapping[str, Any] | None = None
+    # Counts from the accepted service reply, in reply order. None means no validated reply.
+    above_threshold_counts: tuple[int, ...] | None = None
 
 
 def original_prompt_envelope(request_id: str, prompt: str) -> PromptEnvelope:
@@ -704,6 +706,7 @@ def retrieve_generation_references(
         route_a_refusal=route_a_refusal,
         reserve=allocation.reserve,
         variants=allocation.variants,
+        above_threshold_counts=tuple(keyword.above_threshold_count for keyword in service.keywords),
     )
 
 
