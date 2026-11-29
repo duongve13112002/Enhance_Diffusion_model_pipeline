@@ -293,8 +293,7 @@ def _called_names(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
 
 def test_every_claude_and_local_wire_image_goes_through_the_transfer_fit() -> None:
     src = ROOT / "src/image_correction"
-    # The one Anthropic image block is built next to ``fit_decoded``, and its builder is
-    # called only by ``prepare``.
+    # Ordinary Anthropic images are fit. Manifest-bound edit images preserve approved bytes.
     claude = _functions(src / "claude_client.py")
     builders = [
         function.name
@@ -304,13 +303,31 @@ def test_every_claude_and_local_wire_image_goes_through_the_transfer_fit() -> No
             for child in ast.walk(function)
         )
     ]
-    assert builders == ["_normalise_image"]
+    assert builders == ["_normalise_image", "_exact_edit_image"]
     callers = [
         function.name for function in claude if "_normalise_image" in _called_names(function)
     ]
     # ``refit`` is the joint-fit closure nested in ``prepare``.
     assert callers == ["prepare", "refit"]
     assert "fit_decoded" in _called_names(next(f for f in claude if f.name == "_normalise_image"))
+    exact = next(f for f in claude if f.name == "_exact_edit_image")
+    assert {"require_single_frame_image", "load", "b64encode"} <= _called_names(exact)
+    assert "fit_decoded" not in _called_names(exact)
+    assert [f.name for f in claude if "_exact_edit_image" in _called_names(f)] == ["prepare"]
+    prepare = next(f for f in claude if f.name == "prepare")
+    guards = [
+        ast.unparse(node.test)
+        for node in prepare.body
+        if isinstance(node, ast.If)
+        and any(
+            isinstance(child, ast.Call)
+            and isinstance(child.func, ast.Name)
+            and child.func.id == "_exact_edit_image"
+            for statement in node.body
+            for child in ast.walk(statement)
+        )
+    ]
+    assert guards == ["exact_images"]
     # Every local function that base64-encodes an image first fits the set.
     for function in _functions(src / "qwen_client.py"):
         names = _called_names(function)

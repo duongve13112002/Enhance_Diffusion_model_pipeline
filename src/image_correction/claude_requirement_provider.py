@@ -121,6 +121,7 @@ class ClaudeRequirementPlannerProvider:
             raise PlannerProviderError(
                 PlannerAttemptOutcome.PROVIDER_FAILURE,
                 provider_detail=provider_failure_detail(error),
+                request_sent=not isinstance(error, (ClaudeSetupError, SecretLoadError)),
             ) from None
         return PlannerProviderCompletion(
             provider_id=self.descriptor.provider_id,
@@ -170,6 +171,7 @@ class ClaudeRequirementPlannerProvider:
             raise PlannerProviderError(
                 PlannerAttemptOutcome.PROVIDER_FAILURE,
                 provider_detail=provider_failure_detail(error),
+                request_sent=not isinstance(error, (ClaudeSetupError, SecretLoadError)),
             ) from None
         return PlannerProviderCompletion(
             provider_id=self.descriptor.provider_id,

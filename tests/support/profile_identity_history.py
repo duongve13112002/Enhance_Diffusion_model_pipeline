@@ -203,6 +203,12 @@ def pre_787_base_profile_bytes(data: bytes) -> bytes:
     )
 
 
+def pre_vnfix804_base_profile_bytes(data: bytes) -> bytes:
+    """Reverse the explicit VN entity-span retrieval declaration."""
+
+    return _replace_overlay_bytes(data, b"    entity_span_rows: true\n", b"")
+
+
 def pre_672_verifier_overlay_bytes(data: bytes) -> bytes:
     return _replace_overlay_bytes(
         data,

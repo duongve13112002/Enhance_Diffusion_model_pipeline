@@ -704,7 +704,7 @@ class _PoisonedVision:
 
 
 def _selection_only(selection: Any, **sections: object) -> Any:
-    return SimpleNamespace(verification=selection, **sections)
+    return SimpleNamespace(verification=selection, named_edit_verification=None, **sections)
 
 
 def test_qwen_builder_reads_explicit_verification_budgets() -> None:

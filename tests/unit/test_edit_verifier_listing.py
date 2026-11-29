@@ -371,7 +371,8 @@ def test_the_local_factory_carries_the_profile_verdict(
     monkeypatch.setattr(module, "_not_applicable_kinds", lambda _resolved: frozenset())
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
-            verification=SimpleNamespace(provider_id="local", attesting_providers=attesting)
+            named_edit_verification=None,
+            verification=SimpleNamespace(provider_id="local", attesting_providers=attesting),
         )
     )
 

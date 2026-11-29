@@ -17,7 +17,7 @@ from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.config import RuntimeSettings
 from image_correction.generation_concept_selection import ConceptSelectionStage
 from tests.support.tracked_configs import tracked_configs
-from tests.support.tracked_profiles import C11_SECOND_WINDOW_OVERLAY
+from tests.support.tracked_profiles import C11_SECOND_WINDOW_OVERLAY, C11_THIRD_WINDOW_OVERLAY
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.test_route_a_config import stack
 
@@ -79,6 +79,7 @@ def test_only_the_measurement_overlay_raises_the_day_caps_above_the_run_cap() ->
     assert raised == {
         "route-a-measurement.example.yaml": (40, 40),
         C11_SECOND_WINDOW_OVERLAY: (160, 160),
+        C11_THIRD_WINDOW_OVERLAY: (160, 160),
     }
     text = (ROOT / "configs/overlays/route-a-measurement.example.yaml").read_text("utf-8")
     assert "decision 453" in text.lower()

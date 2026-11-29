@@ -285,7 +285,7 @@ def _complete(settings: ClaudeSettings, manifest_sha: str, role: str = REWRITE) 
     def prepare(*_: Any, **__: Any) -> Any:  # labelled double: reaching it is the failure
         raise AssertionError("prepare reached")
 
-    owner = SimpleNamespace(settings=settings, prepare=prepare)
+    owner = SimpleNamespace(settings=settings, prepare=prepare, _named_edit=False)
     request = ClaudeStageRequest(
         role=role,
         call_id=escalation_call_id(PRIMARY_REWRITE_CALL_PREFIX, "job-1"),

@@ -21,10 +21,15 @@ from PIL import Image
 
 from image_correction import claude_runtime
 from image_correction.claude_arm_manifest import named_primary_manifest_document
-from image_correction.claude_call_ledger import ClaudeLedgerError, read_named_edit_counts
+from image_correction.claude_call_ledger import (
+    ClaudeCallLedger,
+    ClaudeLedgerError,
+    read_named_edit_counts,
+)
 from image_correction.claude_capabilities import ClaudeSetupError
-from image_correction.claude_client import ClaudeImage
+from image_correction.claude_client import ClaudeImage, ClaudeStageClient
 from image_correction.claude_runtime import NamedEditStageClient
+from image_correction.claude_settings import CLAUDE_NAMED_EDIT_PROFILE_CONTEXT, ClaudeSettings
 from image_correction.config import (
     ConfigurationError,
     ResolvedRuntimeSettings,
@@ -39,6 +44,7 @@ from image_correction.named_edit_manifest import (
     create_edit_document,
     edit_document,
     load_edit_manifest,
+    read_edit_artifact,
     sha256,
     validate_edit_capacity,
     window_identity,
@@ -52,6 +58,7 @@ from image_correction.named_edit_verification import (
     bind_edit_source,
     named_edit_call_id,
 )
+from image_correction.paths import ProjectPaths
 from image_correction.secrets import SecretLoader
 from image_correction.visual_verifier import VisualVerifierError
 from tests.unit.claude_fixtures import DummySecretLoader, FakeClient, FakeFactory, paths, request
@@ -81,6 +88,17 @@ def write(root: Path, relative: str, data: bytes) -> ArtifactPin:
     return ArtifactPin(path=relative, sha256=sha256(data))
 
 
+def test_named_edit_artifact_read_does_not_allocate_the_configured_limit(tmp_path: Path) -> None:
+    data = png("blue")
+    write(tmp_path, SOURCE_PATH, data)
+    paths = ProjectPaths(tmp_path)
+
+    assert read_edit_artifact(paths, SOURCE_PATH, {"data"}, 2**100) == data
+    assert read_edit_artifact(paths, SOURCE_PATH, {"data"}, len(data)) == data
+    with pytest.raises(ValueError, match="named edit artifact exceeds its byte limit"):
+        read_edit_artifact(paths, SOURCE_PATH, {"data"}, len(data) - 1)
+
+
 def register(
     root: Path,
     block: NamedEditSettings,
@@ -97,8 +115,6 @@ def register(
             "jobs": jobs,
         }
     )
-    from image_correction.paths import ProjectPaths
-
     digest = create_edit_document(ProjectPaths(root), path, {"configs"}, manifest)
     return block.model_copy(update={"manifest": ArtifactPin(path=path, sha256=digest)})
 
@@ -186,12 +202,18 @@ def owned_edit(tmp_path: Path) -> tuple[ResolvedRuntimeSettings, bytes, bytes]:
             artifact_root="runs/correction-store", database_path="data/correction-store.sqlite3"
         ),
     )
+    edit_claude = copy.deepcopy(raw["claude"])
+    edit_claude["escalation"].pop("named_primary_roles")
+    edit_claude["escalation"]["enabled"] = False
     edit = generated.model_copy(
         update={
             "verification": generated.generation_verification,
             "generation_pipeline": None,
             "named_edit_verification": block,
             "correction": correction,
+            "claude": ClaudeSettings.model_validate(
+                edit_claude, context=CLAUDE_NAMED_EDIT_PROFILE_CONTEXT
+            ),
         }
     )
     resolved = ResolvedRuntimeSettings(edit, paths(tmp_path), {}, {}, {})
@@ -909,6 +931,38 @@ def test_edit_profile_refuses_generation_grant_and_preserves_shared_budget(
     claude = accepted_budget.claude
     assert claude is not None and claude.escalation.named_primary_roles is None
     assert window_identity(accepted_budget) == block.window
+
+
+@pytest.mark.asyncio
+async def test_shared_ledger_ceilings_do_not_authorize_an_unguarded_call(
+    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],
+) -> None:
+    resolved, _, _ = owned_edit
+    claude = resolved.settings.claude
+    assert claude is not None
+    ledger = ClaudeCallLedger(resolved.project_paths, claude.ledger)
+    loader = DummySecretLoader()
+    factory = FakeFactory(FakeClient())
+    with pytest.raises(ClaudeSetupError, match="settings failed validation"):
+        ClaudeStageClient(
+            resolved.project_paths,
+            claude,
+            ledger,
+            cast(SecretLoader, loader),
+            allow_cloud=True,
+            client_factory=factory,
+        )
+
+    guarded = claude_runtime._stage_client(
+        resolved, client_factory=factory, secret_loader=cast(SecretLoader, loader), ledger=ledger
+    )
+    with pytest.raises(ClaudeSetupError, match="named edit admission differ"):
+        await guarded.complete(request(), dict, deadline=time.monotonic() + 30)
+    assert loader.calls == 0 and not factory.calls
+    assert (
+        read_named_edit_counts(resolved.project_paths.root / claude.ledger.path, claude.ledger)
+        == {}
+    )
 
 
 def test_edit_only_ui_receives_no_named_generation_grant(

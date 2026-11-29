@@ -48,7 +48,7 @@ from tests.support.generation_polarity import with_generation_admission
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.partial_off import without_partial_results
 from tests.support.tracked_configs import tracked_configs
-from tests.support.tracked_profiles import DEMO_STORE_READER_OVERLAY
+from tests.support.tracked_profiles import C11_THIRD_WINDOW_OVERLAY, DEMO_STORE_READER_OVERLAY
 from tests.unit.claude_fixtures import (
     ROOT,
     DummySecretLoader,
@@ -354,6 +354,12 @@ def test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off() -> N
             assert roles.get(ARM_ROLE, {"enabled": False}) == {"enabled": False}
             assert "primary_vlm_arm" not in block["escalation"]
             assert block["escalation"]["named_primary_roles"]["authorizing_decision"] == "755"
+            continue
+        if path == OVERLAY.with_name(C11_THIRD_WINDOW_OVERLAY):
+            escalation = block["escalation"]
+            assert escalation["roles"][ARM_ROLE] == {"enabled": False}
+            assert "primary_vlm_arm" not in escalation
+            assert escalation["named_primary_roles"]["authorizing_decision"] == "798"
             continue
         assert block["escalation"]["roles"][ARM_ROLE] == {"enabled": False}, path.name
         assert block["escalation"]["primary_vlm_arm"] == NULL_ARM, path.name
@@ -1054,7 +1060,9 @@ def test_the_arm_table_reads_only_declared_settings_fields() -> None:
     read = settings_attributes_read_by_the_arm_table()
 
     assert "generation_pipeline" in read
-    assert read <= set(RuntimeSettings.model_fields)
+    derived = read - set(RuntimeSettings.model_fields)
+    assert derived == {"generation_verification"}
+    assert isinstance(RuntimeSettings.generation_verification, property)
 
 
 def test_a_namespace_with_every_attribute_the_table_reads_gives_the_same_arm() -> None:

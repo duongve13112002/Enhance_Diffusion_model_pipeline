@@ -228,7 +228,9 @@ def test_claude_composition_denies_job_cloud_before_factory(
         module, "claude_stage_client_from_settings", lambda *args: calls.append(args)
     )
     resolved = SimpleNamespace(
-        settings=SimpleNamespace(verification=SimpleNamespace(provider_id="claude"))
+        settings=SimpleNamespace(
+            named_edit_verification=None, verification=SimpleNamespace(provider_id="claude")
+        )
     )
     with pytest.raises(ValueError, match="cloud"):
         visual_pipeline_verifier_from_settings(

@@ -36,6 +36,7 @@ from tests.support.profile_identity_history import (
     pre_755_base_profile_bytes,
     pre_760_base_profile_bytes,
     pre_787_base_profile_bytes,
+    pre_vnfix804_base_profile_bytes,
 )
 from tests.support.tracked_profiles import is_partial_overlay
 from tests.unit.claude_fixtures import legacy_budget_sha
@@ -95,7 +96,9 @@ def test_the_committed_8gb_profile_bytes_are_unchanged(name: str) -> None:
 
     # Decisions 683 (fa868a3e), 731, 735 and 744 added lines to each profile after this pin; the
     # inverse witnesses reproduce the old digest, so the pinned identity is unchanged.
-    before_same_intent = pre_787_base_profile_bytes(path.read_bytes())
+    before_same_intent = pre_787_base_profile_bytes(
+        pre_vnfix804_base_profile_bytes(path.read_bytes())
+    )
     historical = pre_672_base_profile_bytes(
         pre_683_base_profile_bytes(
             pre_735_base_profile_bytes(

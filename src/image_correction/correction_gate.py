@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import logging
 import math
 import re
 import threading
@@ -117,6 +118,7 @@ from image_correction.requirement_ledger import (
 from image_correction.requirement_planner import (
     PlannerBusyError,
     PlannerServiceDecision,
+    PlannerSourceImageMissingError,
     RequirementPlannerService,
     RequirementPlanningInvocation,
 )
@@ -128,6 +130,9 @@ from image_correction.requirement_reconciliation import (
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
 from image_correction.reviewed_placement import PendingPlacementEvidence
 from image_correction.support_assembly import SupportAssemblyRequest, policy_sha256
+
+_LOG = logging.getLogger(__name__)
+_UNEXPECTED_PLANNER_ERROR = "planner_unexpected_error"
 
 # Same character set and bound as RegistryId, so a detail code can never invalidate
 # the outcome it explains.
@@ -652,6 +657,10 @@ class RequirementAuditCoordinator:
                     trace.seconds = merged_plan.outcome.seconds
                     planned = merged_plan.planning
             except Exception as error:
+                if self._merged is None and not isinstance(
+                    error, (PlannerBusyError, PlannerSourceImageMissingError)
+                ):
+                    _LOG.error(_UNEXPECTED_PLANNER_ERROR)
                 return _blocked(
                     invocation.request.request_id,
                     "planner_execution_failed",

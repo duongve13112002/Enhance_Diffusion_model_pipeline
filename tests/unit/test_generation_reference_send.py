@@ -48,10 +48,11 @@ from image_correction.reference_downscale import (
     REFERENCE_DOWNSCALE_UNSUPPORTED,
     downscale_reference_png,
 )
+from image_correction.vast_flow_profile import merge_overlay
 from tests.support.generation_polarity import stated_ledger
 from tests.support.generation_reference_send import SEND, encode, gradient, record
 from tests.support.tracked_configs import tracked_configs
-from tests.support.tracked_profiles import is_partial_overlay
+from tests.support.tracked_profiles import C11_THIRD_WINDOW_OVERLAY, is_partial_overlay
 from tests.unit.auto_reference_doubles import Ref
 from tests.unit.generation_acceptance_doubles import count_ledger
 from tests.unit.generation_pipeline_doubles import GENERATOR, pipeline_settings
@@ -118,6 +119,7 @@ PARTIAL_OVERLAYS = {
     ),
 }
 PROFILES = tuple(name for name in _profiles_with_a_pipeline() if name not in PARTIAL_OVERLAYS)
+LAPTOP_3_OVERLAY = f"configs/overlays/{C11_THIRD_WINDOW_OVERLAY}"
 CAP = 1_048_576
 
 
@@ -491,9 +493,14 @@ def _cap_violations(raw: Mapping[str, Any]) -> list[str]:
     return [name for name, limit in _listeners(raw) if cap > limit]
 
 
-@pytest.mark.parametrize("profile", PROFILES)
+@pytest.mark.parametrize("profile", (*PROFILES, LAPTOP_3_OVERLAY))
 def test_every_committed_profile_states_a_cap_its_generator_listeners_accept(profile: str) -> None:
     raw = yaml.safe_load((ROOT / profile).read_text(encoding="utf-8"))
+    if profile == LAPTOP_3_OVERLAY:
+        assert "reference_send" not in raw["generation_pipeline"]
+        base = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+        merge_overlay(base, raw)
+        raw = base
     block = GenerationReferenceSendSettings.model_validate(
         raw["generation_pipeline"]["reference_send"]
     )

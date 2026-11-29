@@ -952,16 +952,22 @@ def test_the_http_run_carries_the_arm_of_the_profile_the_server_was_checked_agai
         seen.update(kwargs)
         return 0, {}
 
+    def fake_vlm_arm(settings: object, *, generation: bool = False) -> VlmArm:
+        seen["arm_settings"] = settings
+        seen["arm_generation"] = generation
+        return HAIKU
+
     monkeypatch.setattr(drv, "_start_http_service", fake_start)
     monkeypatch.setattr(drv, "run_plan", fake_run_plan)
-    monkeypatch.setattr(drv, "vlm_arm_from_settings", lambda settings: HAIKU)
+    monkeypatch.setattr(drv, "vlm_arm_from_settings", fake_vlm_arm)
     monkeypatch.setattr(drv, "probe_gpu", lambda: None)
     monkeypatch.setattr(drv, "loopback_endpoint", lambda url: False)
     monkeypatch.setattr(drv, "environment_document", lambda *a, **k: {})
 
+    settings = object()
     asyncio.run(
         drv._run_http(
-            SimpleNamespace(settings=object()),
+            SimpleNamespace(settings=settings),
             ProjectPaths(tmp_path),
             drv.parse_plan(_plan_dict()),
             "c" * 64,
@@ -977,6 +983,8 @@ def test_the_http_run_carries_the_arm_of_the_profile_the_server_was_checked_agai
     )
 
     assert seen["vlm_arm"] is HAIKU
+    assert seen["arm_settings"] is settings
+    assert seen["arm_generation"] is True
 
 
 async def _noop() -> None:

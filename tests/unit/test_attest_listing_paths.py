@@ -161,7 +161,8 @@ def factory(
     monkeypatch.setattr(module, "_not_applicable_kinds", lambda _resolved: frozenset())
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
-            verification=SimpleNamespace(provider_id="local", attesting_providers=attesting)
+            named_edit_verification=None,
+            verification=SimpleNamespace(provider_id="local", attesting_providers=attesting),
         )
     )
     return visual_pipeline_verifier_from_settings(

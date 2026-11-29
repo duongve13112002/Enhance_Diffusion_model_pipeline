@@ -2,7 +2,7 @@
 
 Generated from `tests/support/le_cap_inventory.json` (the reviewed source of truth) by `tests/support/le_cap_inventory.py`; `tests/unit/test_le_cap_ratchet.py` fails when this table, the JSON and the scan of `src/image_correction` disagree. Edit the JSON, then regenerate this file; never edit the table by hand.
 
-Total caps: **347** in 67 files. Classes: protocol-bound 272, artifact-bound 66, safety-bound 9.
+Total caps: **350** in 69 files. Classes: protocol-bound 272, artifact-bound 66, safety-bound 12.
 
 ## Classes and actions (CLAUDE.md section 5, decision 457)
 
@@ -366,6 +366,9 @@ Total caps: **347** in 67 files. Classes: protocol-bound 272, artifact-bound 66,
 | 345 | `test_ui/settings.py` | `ProfileSettings` | `edit_provider_profile_id` | `max_length=128` | - | protocol-bound | keep | R92 |
 | 346 | `requirement_ledger.py` | `PlannerAttemptDetail` | `negative_target_from_repair` | `max_length=MAX_LEDGER_REQUIREMENTS` | - | protocol-bound | keep | R93 |
 | 347 | `vlm_selection.py` | `SameIntentSettings` | `max_calls_per_job` | `CALL_LIMIT_STORAGE_BOUND` | `ge=1` | artifact-bound | keep | R5 |
+| 348 | `named_edit_manifest.py` | `NamedEditSettings` | `approvals` | `max_length=MAX_ENTRIES` | - | safety-bound | keep | R94 |
+| 349 | `named_edit_manifest.py` | `NamedEditManifest` | `jobs` | `max_length=MAX_ENTRIES` | - | safety-bound | keep | R94 |
+| 350 | `codex_edit_verification.py` | `CodexIntakeIndex` | `rows` | `max_length=MAX_ENTRIES` | - | safety-bound | keep | R94 |
 
 ## Reasons
 
@@ -464,6 +467,7 @@ Total caps: **347** in 67 files. Classes: protocol-bound 272, artifact-bound 66,
 | R91 | protocol-bound | 1 | C4a QA F1/F2: protocol-bound plan constraint. generation_registry.py:128 size four-digit grammar; run_generation_e2e.py:391 fullmatch; shared SIZE_PATTERN at load |
 | R92 | protocol-bound | 1 | C4a QA F1/F2: protocol-bound plan constraint. contracts.py:82-88 RegistryId (128); run_generation_e2e.py:424-428 consumer TypeAdapter; shared RegistryId at load |
 | R93 | protocol-bound | 1 | The repair evidence records at most one index per entry of the bounded first planner reply (decision 795). |
+| R94 | safety-bound | 3 | The registered edit document reuses the source approval parser's 1000-entry intake limit. |
 
 ## Ceiling-free fields (PM rulings on the merge of the route-A line)
 

@@ -386,6 +386,8 @@ CONFIGURED_READERS = {
     # Fork children carry no mask (a masked parent is refused by name), so the configured
     # chain is theirs; every masked-job site passes ``chain=_job_route_chain(...)``.
     "correction_review_operator.py",
+    # Profile admission binds the configured chain to its single manifest-registered route.
+    "named_edit_verification.py",
     # The offline evaluation harness: no job, no stored mask.
     "wp8_evaluation.py",
 }

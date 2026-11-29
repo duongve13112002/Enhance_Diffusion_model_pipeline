@@ -961,16 +961,19 @@ async def test_absolute_deadline_starts_before_planner_queue_wait() -> None:
 
 
 @pytest.mark.asyncio
-async def test_queue_wait_expires_at_work_cutoff_without_provider_dispatch() -> None:
+async def test_queue_wait_expires_at_work_cutoff_without_provider_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     class BlockingProvider(ScriptedProvider):
         def __init__(self) -> None:
             super().__init__(PlannerProviderKind.LOCAL, [])
             self.entered = asyncio.Event()
+            self.release = asyncio.Event()
 
         async def complete(self, **kwargs: Any) -> PlannerProviderCompletion:
             self.calls.append(kwargs["attempt"])
             self.entered.set()
-            await asyncio.sleep(0.06)
+            await self.release.wait()
             output = valid_payload()
             return PlannerProviderCompletion(
                 provider_id=self.descriptor.provider_id,
@@ -985,22 +988,28 @@ async def test_queue_wait_expires_at_work_cutoff_without_provider_dispatch() -> 
         qwen=qwen,
         max_concurrency=1,
         max_queue_size=1,
-        timeout_seconds=0.1,
+        timeout_seconds=1.0,
         cleanup_timeout_seconds=0.04,
         primary_repair_attempts=0,
         max_attempts=4,
     )
     first = asyncio.create_task(service.plan(invocation("queue-owner")))
-    await asyncio.wait_for(qwen.entered.wait(), timeout=1.0)
-    started = asyncio.get_running_loop().time()
-
-    queued = await service.plan(invocation("queue-expired"))
-    await first
+    try:
+        await asyncio.wait_for(qwen.entered.wait(), timeout=1.0)
+        # The owner has captured its deadline, and remains in the slot past the queued cutoff.
+        monkeypatch.setattr(service, "_timeout_seconds", 0.1)
+        started = asyncio.get_running_loop().time()
+        queued = await service.plan(invocation("queue-expired"))
+        elapsed = asyncio.get_running_loop().time() - started
+        assert not first.done()
+    finally:
+        qwen.release.set()
+        await first
 
     assert queued.decision is PlannerServiceDecision.NEEDS_REVIEW
     assert qwen.calls == [PlannerAttemptKind.NORMAL]
     assert "planner_deadline_exceeded" in {item.code for item in queued.ledger.diagnostics}
-    assert asyncio.get_running_loop().time() - started < 0.1
+    assert elapsed < 0.1
 
 
 @pytest.mark.asyncio
