@@ -343,6 +343,30 @@ def test_bounded_int_schema_shape_is_validated_at_load(agy_world, bounds):
         agy.validate_runtime(runtime)
 
 
+@pytest.mark.parametrize("kind", ["positive_int", "text", "bool"])
+@pytest.mark.parametrize("with_bound", [False, True])
+def test_observed_named_timeout_accepts_unbounded_alternate_type(
+    agy_world, monkeypatch, kind, with_bound
+):
+    # RV6: the named key is admitted only as `bounded_int`; another type is refused at load (with or without a
+    # `bounds` entry), and a policy edited past load is denied at the hook (type drift), never opened to 901
+    runtime = copy.deepcopy(agy_world.ax["config"]["runtime"])
+    schema = runtime["tool_schemas"]["run_command"]
+    schema["optional"] = [*schema["optional"], NOTIFY]
+    schema["types"][NOTIFY] = kind
+    if with_bound:
+        schema["bounds"] = {NOTIFY: 900}
+    with pytest.raises(ValueError, match="bound"):
+        agy.validate_runtime(runtime)
+    live = local_notify(agy_world)
+    live["types"][NOTIFY] = kind
+    live.pop("bounds")
+    monkeypatch.setattr(guard.backend, "validate_binding", lambda ax: None)
+    with pytest.raises(Denial) as caught:
+        guard.decide(notify_call(901), agy_world.ax)
+    assert klass(caught) == ("protected", "value_rule")
+
+
 def test_bounds_without_a_bounded_int_key_and_a_valid_bound_load(agy_world):
     runtime = copy.deepcopy(agy_world.ax["config"]["runtime"])
     runtime["tool_schemas"]["run_command"]["bounds"] = {"WaitMsBeforeAsync": 5}  # an orphan bound

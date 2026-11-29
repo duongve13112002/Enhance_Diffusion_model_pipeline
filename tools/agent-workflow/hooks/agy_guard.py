@@ -340,7 +340,10 @@ def decide(payload: object, ax: dict[str, Any]) -> dict[str, str]:
     if not required <= set(args):
         raise Denial("malformed_call", "required tool argument missing")
     for field, value in args.items():
-        check_value(field, value, schema["types"][field], name, ax)
+        kind = schema["types"][field]
+        if field in backend.BOUNDED_ARGUMENTS.get(name, ()) and kind != "bounded_int":
+            raise Denial("value_rule", f"{field}: must be bounded_int (type drift refused)")
+        check_value(field, value, kind, name, ax)
     if name == "run_command":
         command = args[schema["command_key"]]
         if not isinstance(command, str) or not command.strip():

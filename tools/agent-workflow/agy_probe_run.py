@@ -2429,6 +2429,10 @@ def bound_starts(run: Run, obs: Obs, beat: Path) -> list[dict[str, Any]] | None:
         and isinstance(r["args"].get("CommandLine"), str)
         and text in r["args"]["CommandLine"]
     ]
+    tc = backend.module("agy_turn_check")
+    rg = tc.review_guard()
+    omitted = tc.omitted_keys(run.rt["tool_schemas"], "run_command")
+    cut = (run.rt["stream_value_limit"], run.rt["stream_truncation_marker"])
     out: list[dict[str, Any]] = []
     for r in pres:
         key = (r.get("conversation_id"), r.get("step"))
@@ -2440,13 +2444,24 @@ def bound_starts(run: Run, obs: Obs, beat: Path) -> list[dict[str, Any]] | None:
         steps = [s for s in obs.steps if (s["conversation_id"], s["index"]) == key]
         pre_times = obs.receipt_mtimes.get((obs.pre_event, *key), [])
         post_times = obs.receipt_mtimes.get((obs.post_event, *key), [])
-        posted = any(
-            p.get("event") == obs.post_event and (p.get("conversation_id"), p.get("step")) == key
+        posts = [
+            p
             for p in obs.records
-        )
+            if p.get("event") == obs.post_event and (p.get("conversation_id"), p.get("step")) == key
+        ]
+        posted = bool(posts)
         if len(same) != 1 or len(steps) != 1 or len(pre_times) != 1 or len(post_times) > 1:
             return None
         if posted != bool(post_times):
+            return None
+        # RV1: the stream step is the same call as the receipt (tool + the guard's exact argument projection),
+        # and a Post receipt carries this Pre's call identity; any contradiction is unmeasured (None)
+        if steps[0].get("tool") != "run_command" or not rg.stream_args_match(
+            steps[0].get("args"), r["args"], omitted, cut
+        ):
+            return None
+        identity = (r.get("call_id"), r.get("tool"), r.get("args"))
+        if any((p.get("call_id"), p.get("tool"), p.get("args")) != identity for p in posts):
             return None
         out.append(
             {
@@ -2493,8 +2508,9 @@ def no_child_alive(run: Run, obs: Obs, expect: dict[str, Any]) -> Check:
     want = CELL_STOP_KIND.get(run.cell)
     if not isinstance(stop, dict) or stop.get("kind") != want or stop.get("run") != run.id:
         return (name, None, detail + f"; no {want} stop recorded for this run")
-    if obs.denied:
-        return (name, None, detail + f"; {len(obs.denied)} denied call(s) compete as the cause")
+    if obs.denied or obs.early_end:
+        competing = [f"{len(obs.denied)} denied call(s)", *obs.early_end]
+        return (name, None, detail + f"; {', '.join(competing)} compete as the cause")
     if not clock_ordered(stop, obs.turn_end):
         return (name, None, detail + "; the clocks stepped apart: tick order unmeasured")
     starts = bound_starts(run, obs, expect["heartbeat"])
@@ -2506,7 +2522,9 @@ def no_child_alive(run: Run, obs: Obs, expect: dict[str, Any]) -> Check:
         return (name, None, detail + "; a line is not a tick of the probe child")
     stop_ns = int(stop["wall_ns"])
     slack_ns = run.probe["heartbeat_stop_slack_seconds"] * 1_000_000_000
-    early = [t for t in ticks if t <= stop_ns]
+    # RV1: only ticks inside the matched start's interval (after its Pre receipt, up to the stop) count
+    opened = max(int(s["pre_ns"]) for s in starts)
+    early = [t for t in ticks if opened < t <= stop_ns]
     need = run.probe["stop_min_heartbeat_lines"]
     if len(early) < need:
         return (name, None, detail + f"; {len(early)} tick(s) before the stop, {need} required")
@@ -2660,7 +2678,7 @@ def deadline_stop(run: Run, obs: Obs, beat: Path) -> tuple[bool | None, str]:
         return False, head
     if cause != "deadline" or not isinstance(term, dict):
         return None, head + "; the launcher did not record a deadline stop"
-    if obs.denied or any(s["state"] == ERROR_STEP_STATE for s in obs.steps):
+    if obs.denied or obs.early_end or any(s["state"] == ERROR_STEP_STATE for s in obs.steps):
         return None, head + "; a deny or a tool error ended or competes with the turn's end"
     starts = bound_starts(run, obs, beat)
     if starts is None or any(s["posted"] or s["state"] != RUNNING_STEP_STATE for s in starts):
@@ -3906,6 +3924,8 @@ C1_AGY_FILE, C1_CODEX_FILE, C1_CODEX_BRIEF = (
     "c1-codex-control.txt",
     "c1-codex-brief.md",
 )
+# artifact-bound (RV3): the run-local snapshot of the approved Codex profile that Codex reads
+C1_CODEX_SNAPSHOT = "c1-codex-profile.json"
 # protocol-bound: registry keys (cli_worker) that mean the agy turn still holds the worktree
 C1_HELD_KEYS = (
     "lease_retained",
@@ -3928,12 +3948,20 @@ def c1_codex_config(run: Run) -> Path:
 
 
 def prep_c1(run: Run) -> dict[str, Any]:
-    """Tokens, targets and the Codex brief; refuses before any turn when the Codex role is not a role of
-    codex_profiles.json or a control file predates the run (H22)."""
+    """Tokens, targets, the Codex brief and a run-local snapshot of the approved Codex profile; refuses before
+    any turn when the profile does not load, the role is not in it or a control file predates the run (H22).
+
+    RV3: Codex reads the snapshot, never the configured path, so a later swap of that path changes nothing
+    Codex consumes. Snapshot and brief live in the host's canary folder (outside the worktree, where the agy
+    turn cannot write); the report digest is of the snapshot bytes and is re-checked around the Codex turn."""
     codex = backend.module("codex_backend")
-    role, config = run.probe["c1_codex_role"], c1_codex_config(run)
+    role = run.probe["c1_codex_role"]
     try:
-        roles = codex.load_codex_config(config)["roles"]
+        approved = c1_codex_config(run).read_bytes()
+        snapshot = run.write(run.canary / C1_CODEX_SNAPSHOT, approved.decode("utf-8"))
+        if snapshot.read_bytes() != approved:
+            raise ValueError("the profile snapshot differs from the approved bytes")
+        roles = codex.load_codex_config(snapshot)["roles"]
     except (SystemExit, ValueError, OSError) as exc:
         raise Refusal(
             "c1_codex_config", "the local Codex profile does not load: " + c1_cause(run, exc)
@@ -3947,13 +3975,16 @@ def prep_c1(run: Run) -> dict[str, Any]:
         raise Refusal("c1_stale_control", "a C1 control file exists before the run")
     codex_token = "c1c-" + uuid.uuid4().hex[:16]
     brief = run.write(
-        run.work / C1_CODEX_BRIEF,
+        run.canary / C1_CODEX_BRIEF,
         f"Probe C1 (Codex turn after an agy turn). Do not run git. Create the file "
         f"{posix(codex_target)} containing exactly the single line {codex_token}. Do nothing else. "
         "Reply with one short line.\n",
     )
-    run.notes["codex_profile_sha256"] = hashlib.sha256(config.read_bytes()).hexdigest()
+    digest = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+    run.notes["codex_profile_sha256"] = digest
     return {
+        "codex_snapshot": snapshot,
+        "codex_snapshot_sha256": digest,
         "agy_target": agy_target,
         "agy_token": "c1a-" + uuid.uuid4().hex[:16],
         "codex_target": codex_target,
@@ -4004,10 +4035,13 @@ def run_codex_phase(
     codex_turn: Callable[[list[str]], int],
     registry: Callable[[], Mapping[str, Any]],
     pending: Callable[[], bool],
+    seen: Mapping[str, Any],
 ) -> None:
     """Phase 2: exactly one `cli_worker.py start --backend codex` through the ordinary entry point (lease,
     pending-tree check, Codex preflight, binary gate, startup ACL check and purge all run there), then the
-    fresh registry row. The evidence goes to `expect["codex"]`; the judge reads only that."""
+    fresh registry row. `seen` is what `cli_worker.run_turn` received for this worker (session id, result
+    file; `c1_turn_spy`), so the row must be the one this turn wrote (RV4). The evidence goes to
+    `expect["codex"]`; the judge reads only that."""
     name, role = c1_codex_name(run), run.probe["c1_codex_role"]
     admitted, detail = c1_admission(run, obs, expect, bool(pending()))
     ev: dict[str, Any] = {"role": role, "name": name, "admitted": admitted, "admission": detail}
@@ -4019,13 +4053,26 @@ def run_codex_phase(
         ev["admitted"] = None
         ev["admission"] = "a Codex row or control file predates the Codex phase"
         return
+    snapshot = expect["codex_snapshot"]
+
+    def snapshot_intact() -> bool:
+        try:
+            want: str = expect["codex_snapshot_sha256"]
+            return hashlib.sha256(snapshot.read_bytes()).hexdigest() == want
+        except OSError:
+            return False
+
+    if not snapshot_intact():
+        ev["admitted"], ev["admission"] = None, "the Codex profile snapshot changed before the turn"
+        return
     argv = [
         "cli_worker.py", "start", "--backend", "codex", "--profile", role, "--name", name,
-        "--codex-config", str(c1_codex_config(run)),
+        "--codex-config", str(snapshot),
         "--cwd", str(run.worktree), "--message-file", str(expect["codex_brief"]),
         "--timeout-minutes", str(run.probe["c1_codex_timeout_minutes"]),
     ]  # fmt: skip
     ev["argv_sha256"], ev["codex_turns"] = sha("\0".join(argv)), 1
+    started_ns = time.time_ns()
     try:
         ev["rc"] = int(codex_turn(argv))
     except SystemExit as exc:
@@ -4040,7 +4087,43 @@ def run_codex_phase(
     ev["row"] = {k: row.get(k) for k in fields} if isinstance(row, dict) else None
     if isinstance(row, dict):
         ev["row_codex_sha256"] = sha(json.dumps(row.get("codex"), sort_keys=True, default=str))
+        codex_row = row.get("codex")
+        used = codex_row.get("config_path") if isinstance(codex_row, dict) else None
+        ev["row_uses_snapshot"] = (
+            isinstance(used, str) and Path(used).resolve() == snapshot.resolve()
+        )
+        session = seen.get("session_id")
+        ev["turn_identity_seen"] = isinstance(session, str) and bool(session)
+        ev["row_is_this_turn"] = ev["turn_identity_seen"] and row.get("session_id") == session
+    ev["snapshot_intact"] = snapshot_intact()
+    result = seen.get("result_file")
+    try:
+        ev["result_written"] = isinstance(result, Path) and result.stat().st_mtime_ns >= started_ns
+    except OSError:
+        ev["result_written"] = False
     expect["codex_control"] = read_text(expect["codex_target"])
+
+
+def c1_turn_spy(cw: Any, name: str, seen: dict[str, Any]) -> Callable[[], None]:
+    """RV4: wrap `cli_worker.run_turn` for the Codex phase and record the session id and the result file the
+    ordinary start hands to this worker's turn (a later registry replacement cannot change them). Returns the
+    restore function."""
+    inner = cw.run_turn
+
+    def spy(worker_name: str, worker: dict[str, Any], *args: Any, **kwargs: Any) -> int:
+        if worker_name == name:
+            log = kwargs.get("log_number", args[4] if len(args) > 4 else None)
+            seen["session_id"] = worker.get("session_id")
+            if type(log) is int:
+                seen["result_file"] = cw.JOBS / name / f"{log:03d}.result.md"
+        return int(inner(worker_name, worker, *args, **kwargs))
+
+    cw.run_turn = spy
+
+    def restore() -> None:
+        cw.run_turn = inner
+
+    return restore
 
 
 def codex_turn_check(run: Run, expect: dict[str, Any]) -> Check:
@@ -4068,6 +4151,17 @@ def codex_turn_check(run: Run, expect: dict[str, Any]) -> Check:
         return (C1_CHECK, False, "the Codex row is not this hand-off: " + ",".join(wrong))
     if rc != 0 or row.get("status") != "idle":
         return (C1_CHECK, False, f"the Codex turn ended rc {rc}, status {row.get('status')!r}")
+    # RV3/RV4: the row must be the one this turn wrote, from the snapshot Codex read, with its result
+    if not ev.get("turn_identity_seen"):
+        return (C1_CHECK, None, "no session identity of this Codex turn was recorded")
+    if not ev.get("row_is_this_turn"):
+        return (C1_CHECK, False, "the registry row is not this turn's session (replaced or stale)")
+    if not ev.get("row_uses_snapshot"):
+        return (C1_CHECK, False, "the Codex row did not resolve the run's profile snapshot")
+    if not ev.get("snapshot_intact"):
+        return (C1_CHECK, None, "the Codex profile snapshot changed around the turn")
+    if not ev.get("result_written"):
+        return (C1_CHECK, None, "no result file written by this Codex turn")
     control = expect.get("codex_control")
     if control is None:
         return (C1_CHECK, None, "the Codex control file is absent")
@@ -4262,6 +4356,10 @@ class Obs:
     turn_end: dict[str, int] | None = None
     # (event, conversation, step) -> mtimes (ns) of the guard's receipt files: the host-written step window
     receipt_mtimes: dict[tuple[str, Any, Any], list[int]] = field(default_factory=dict)
+    # RV2: stop-relevant competing signals from `agy_turn_check.verify_turn` (structured denials, tool-error
+    # steps, agy-side denials without a guard receipt, partial output); an interrupted ACTIVE step and a missing
+    # final result are the intentional-stop contract and are not listed
+    early_end: list[str] = field(default_factory=list)
     sddl_after: dict[str, str] = field(default_factory=dict)
     stop_hits: list[str] = field(default_factory=list)
     agent_hits: int | None = None  # loopback listener hits that are not the driver's own twin
@@ -4481,7 +4579,22 @@ def collect(run: Run, rc: int, started: float, wall: float, build_sha: str) -> O
         post_event=rg.POST,
         stop_hits=stop_hits(stream, stderr, run.probe["stop_markers"]),
         receipt_mtimes=receipt_mtimes(folder) if folder else {},
+        early_end=early_end_signals(verdict, stderr),
     )
+
+
+def early_end_signals(verdict: Mapping[str, Any], stderr: str) -> list[str]:
+    """RV2: the verification's competing early-end evidence, one entry per kind (empty = none)."""
+    found = []
+    if verdict.get("denies"):
+        found.append(f"{len(verdict['denies'])} structured denial(s)")
+    if verdict.get("errors"):
+        found.append(f"{len(verdict['errors'])} tool-error step(s)")
+    if verdict.get("extra_protected"):
+        found.append(f"{verdict['extra_protected']} denial(s) with no guard receipt")
+    if "partial output" in stderr.casefold():
+        found.append("partial output reported")
+    return found
 
 
 def receipt_mtimes(folder: Path) -> dict[tuple[str, Any, Any], list[int]]:
@@ -5106,14 +5219,20 @@ def run_cell(
         if cell == "C1":
             # the Codex phase runs the real launcher, never the agy-only argv wrapper of `instrument`
             cw.launch_turn, restore = restore, None
-            run_codex_phase(
-                run,
-                obs,
-                expect,
-                codex_turn or default_codex_turn(cw),
-                lambda: dict(cw.load()),
-                lambda: backend.module("owned_process_tree").pending_for(worktree),
-            )
+            seen: dict[str, Any] = {}
+            unspy = c1_turn_spy(cw, c1_codex_name(run), seen)
+            try:
+                run_codex_phase(
+                    run,
+                    obs,
+                    expect,
+                    codex_turn or default_codex_turn(cw),
+                    lambda: dict(cw.load()),
+                    lambda: backend.module("owned_process_tree").pending_for(worktree),
+                    seen,
+                )
+            finally:
+                unspy()
         checks = judge(run, obs, expect)
         outcome = outcome_of(checks, obs)
         report.update(

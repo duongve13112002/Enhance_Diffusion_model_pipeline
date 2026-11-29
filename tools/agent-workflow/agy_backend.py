@@ -318,6 +318,13 @@ def validate_hooks(value: object) -> dict[str, Any]:
     return hooks
 
 
+# protocol-bound (decision 786, review RV6): tool arguments agy adds on its own whose value a profile may admit
+# only under `bounded_int` with a profile bound (never `positive_int` or another unbounded type)
+BOUNDED_ARGUMENTS: dict[str, frozenset[str]] = {
+    "run_command": frozenset({"NotificationTimeoutSeconds"}),
+}
+
+
 def tool_bounds(schema: dict[str, Any]) -> dict[str, int]:
     """The inclusive upper bound of every `bounded_int` argument (decision 786: agy 1.5.19 adds
     `NotificationTimeoutSeconds` to long commands). A profile value: `bounds` must name exactly the
@@ -576,6 +583,15 @@ def validate_runtime(value: object) -> dict[str, Any]:
         if any(not valid_kind(kind) for kind in schema["types"].values()):
             raise ValueError("unrecognized argument type")
         tool_bounds(schema)
+        # RV6: a named bounded argument keeps its bounded type whenever a profile admits it
+        types = schema["types"]
+        drift = [
+            k
+            for k in BOUNDED_ARGUMENTS.get(name, ())
+            if types.get(k, "bounded_int") != "bounded_int"
+        ]
+        if drift:
+            raise ValueError(f"{name}: {', '.join(drift)} must be typed bounded_int with a bound")
         selected = "command_key" if name == "run_command" else "path_key"
         unused = "path_key" if name == "run_command" else "command_key"
         # The command line is free text; a file path must carry the path rule so the hook resolves it.

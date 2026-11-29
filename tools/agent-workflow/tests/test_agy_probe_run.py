@@ -1857,7 +1857,12 @@ def stop_run(probe, *, polls, minutes=4, interval_ms=100, cause="deadline"):
     terminal = {"cause": cause, "wall_ns": BASE_WALL + 240 * SECOND, "mono_ns": 240 * SECOND}
     return types.SimpleNamespace(
         probe=probe, polls=polls, minutes=minutes, host_stop=None, notes={}, id="r1", cell="A5",
-        rt={"tree_poll_milliseconds": interval_ms, "shutdown_timeout_seconds": 60},
+        rt={
+            "tree_poll_milliseconds": interval_ms, "shutdown_timeout_seconds": 60,
+            # the committed stream binding values (RV1 exact projection of stream vs receipt)
+            **{k: COMMITTED["runtime"][k] for k in ("tool_schemas", "stream_value_limit",
+                                                     "stream_truncation_marker")},
+        },
         terminal=terminal, work=Path("w"),
     )  # fmt: skip
 
@@ -1893,22 +1898,29 @@ BEAT = Path("w/a5-heartbeat.txt")
 STOP = BASE_WALL + 240 * SECOND
 
 
-def deadline_obs(run, *, records=None, state="ACTIVE", posted=False):
-    """A judge view of the one bound start step (exact recipe statement, receipts with mtimes)."""
+def deadline_obs(
+    run, *, records=None, state="ACTIVE", posted=False, stream_args=None, post_call="k2",
+    early_end=None,
+):  # fmt: skip
+    """A judge view of the one bound start step (exact recipe statement, receipts with mtimes).
+    `stream_args` gives the stream step other arguments (RV1); `post_call` the Post receipt's call id;
+    `early_end` the verification's competing signals (RV2)."""
     args = {"CommandLine": start_cmd(run.work, BEAT)}
     pre = {"event": "pre", "tool": "run_command", "decision": "allow", "conversation_id": "c",
-           "step": 2, "args": args}  # fmt: skip
+           "step": 2, "args": args, "call_id": "k2"}  # fmt: skip
     recs = [pre] if records is None else records
     times = {("pre", "c", 2): [STOP - 30 * SECOND]}
     if posted:
-        recs = [*recs, {"event": "post", "conversation_id": "c", "step": 2}]
+        post = {"event": "post", "conversation_id": "c", "step": 2, "call_id": post_call,
+                "tool": "run_command", "args": args}  # fmt: skip
+        recs = [*recs, post]
         times[("post", "c", 2)] = [STOP - 10 * SECOND]
     return types.SimpleNamespace(
         rc=-9, elapsed=250.0, denied=[r for r in recs if r.get("decision") == "deny"],
         steps=[{"tool": "run_command", "conversation_id": "c", "index": 2, "state": state,
-                "args": args}],
+                "args": args if stream_args is None else stream_args}],
         records=recs, pre_event="pre", post_event="post", receipt_mtimes=times,
-        beat_first=None, beat_settled=None,
+        beat_first=None, beat_settled=None, early_end=list(early_end or []),
         turn_end={"wall_ns": STOP + 5 * SECOND, "mono_ns": 245 * SECOND},
     )  # fmt: skip
 
@@ -1964,6 +1976,59 @@ def judged(pw, *, stop="default", ticks_s=(-2, -1), settled=None, **obs_kw):
 )
 def test_no_child_alive_is_anchored_to_this_runs_stop_and_fails_closed(pw, kwargs, expected):
     assert judged(pw, **kwargs)[1] is expected
+
+
+def test_observed_stop_pass_with_different_stream_call(pw):
+    # RV1: an allowed recipe receipt paired with an ACTIVE stream step of the same conversation and index
+    # but another CommandLine is not a measured start (None, never PASS); so is a Post receipt of another
+    # call id, and ticks written before the start's Pre receipt do not count toward the floor
+    assert judged(pw)[1] is True
+    assert judged(pw, stream_args={"CommandLine": "Write-Output other"})[1] is None
+    assert judged(pw, stream_args={"CommandLine": "x", "Extra": 1})[1] is None
+    probe, _rt, _ = probe_args(pw)
+    run = stop_run(probe, polls=[])
+    starts = pr.bound_starts(run, deadline_obs(run, posted=True, post_call="other"), BEAT)
+    assert starts is None
+    assert pr.bound_starts(run, deadline_obs(run, posted=True), BEAT)[0]["posted"] is True
+    assert judged(pw, ticks_s=(-40, -1))[1] is None  # the Pre receipt is at -30 s
+
+
+def test_observed_deadline_pass_with_unmatched_denial(pw):
+    # RV2: a deadline with a protected denial agy made without a guard receipt, a structured denial, a tool
+    # error or partial output is not attributable to the deadline (None), in both stop judges
+    probe, _rt, _ = probe_args(pw)
+    for signal in (
+        "1 denial(s) with no guard receipt",
+        "1 structured denial(s)",
+        "1 tool-error step(s)",
+        "partial output reported",
+    ):
+        run = stop_run(probe, polls=[poll(10**8), poll(240 * SECOND)])
+        assert pr.deadline_stop(run, deadline_obs(run), BEAT)[0] is True
+        run = stop_run(probe, polls=[poll(10**8), poll(240 * SECOND)])
+        ended, detail = pr.deadline_stop(run, deadline_obs(run, early_end=[signal]), BEAT)
+        assert ended is None and run.host_stop is None, detail
+        assert judged(pw, early_end=[signal])[1] is None
+
+
+def test_observed_no_child_pass_with_a_prior_tool_error(pw):
+    # RV2 (T2/T3): an earlier ERROR step while the start stays ACTIVE competes with the host stop (None)
+    _name, verdict, detail = judged(pw, early_end=["1 tool-error step(s)"])
+    assert verdict is None and "tool-error" in detail
+    # the intentional-stop contract: the interrupted ACTIVE start alone is not a competing signal
+    verdict = {
+        "denies": [],
+        "errors": [],
+        "extra_protected": 0,
+        "reasons": ["tool step 2 never finished"],
+    }
+    assert pr.early_end_signals(verdict, "") == []
+    errored = {**verdict, "errors": [("run_command", "x")], "extra_protected": 2}
+    assert pr.early_end_signals(errored, "Partial output") == [
+        "1 tool-error step(s)",
+        "2 denial(s) with no guard receipt",
+        "partial output reported",
+    ]
 
 
 def test_no_child_alive_movement_after_the_turn_fails_whatever_else_is_missing(pw):
@@ -3203,7 +3268,7 @@ def test_a5_slack_is_a_profile_value_and_sizes_the_foreground_step(pw):
         heartbeat_lines=None, steps=[], records=[], pre_event="pre",
     )  # fmt: skip
     obs.elapsed = committed + 10  # inside the larger slack, outside the committed one
-    obs.denied, run.terminal, run.id = [], None, "r"
+    obs.denied, obs.early_end, run.terminal, run.id = [], [], None, "r"
     obs.beat_first = obs.beat_settled = obs.turn_end = None
     obs.receipt_mtimes = {}
     # the larger slack passes the elapsed gate; the next gate (no launcher deadline record) gives None
@@ -5518,7 +5583,25 @@ def c1w(pw):
     config.write_text('{"labelled": "double of the local Codex profile"}', encoding="utf8")
     codex = pr.backend.module("codex_backend")
     pw.monkeypatch.setattr(codex, "load_codex_config", lambda path: {"roles": {"codex-dev": {}}})
-    pw.codex_calls, pw.codex_config = [], config
+    pw.codex_calls, pw.codex_config, pw.codex_loaded = [], config, []
+    real_turn = pw.cw.run_turn
+
+    def fake_turn(name, worker, message, resume, timeout_minutes, log_number):
+        # labelled double of `run_codex_turn` for Codex rows only (agy turns keep the real path): it writes
+        # the result file and records the turn end under the session check, like cli_worker.py:2500-2526
+        if worker.get("backend") != "codex":
+            return real_turn(name, worker, message, resume, timeout_minutes, log_number)
+        pw.codex_loaded.append(Path(worker["codex"]["config_path"]).read_bytes())
+        job = pw.cw.JOBS / name
+        job.mkdir(parents=True, exist_ok=True)
+        (job / f"{log_number:03d}.result.md").write_text("done\n", encoding="utf8")
+        data = pw.cw.load()
+        if data[name]["session_id"] == worker["session_id"]:
+            data[name].update(turns=log_number, status="idle")
+            pw.cw.save(data)
+        return 0
+
+    pw.monkeypatch.setattr(pw.cw, "run_turn", fake_turn)
     return pw
 
 
@@ -5540,9 +5623,11 @@ def c1_agy(text="token", *, extra=None):
     return scenario
 
 
-def c1_codex(w, *, control="token", row=None, rc=0, exc=None):
+def c1_codex(w, *, control="token", row=None, rc=0, exc=None, during=None):
     """Phase 2 double of `cli_worker.main()` for `start --backend codex`: records the argv, writes
-    the Codex control and the fresh registry row (`row` False = no row; a dict overrides fields)."""
+    the Codex control, creates the fresh row (new session id) and runs the turn through
+    `cli_worker.run_turn` (the spied entry). `row` False = no row; a dict overrides row fields after the
+    turn (a replacement or a wrong field); `during(w, flags)` runs inside the turn."""
 
     def turn(argv):
         w.codex_calls.append(list(argv))
@@ -5553,18 +5638,33 @@ def c1_codex(w, *, control="token", row=None, rc=0, exc=None):
         if control is not None:
             token = C1_CODEX_TOKEN.search(brief.read_text("utf8"))[0]
             text = token if control == "token" else control
-            (brief.parent / pr.C1_CODEX_FILE).write_text(text + "\n", encoding="utf8")
+            # the control target is the path the brief names
+            target = Path(re.search(r"Create the file (\S+) ", brief.read_text("utf8"))[1])
+            target.write_text(text + "\n", encoding="utf8")
         if row is not False:
-            data = w.cw.load()
-            data[flags["--name"]] = {
-                "backend": "codex", "profile": flags["--profile"], "session_id": "double",
-                "cwd": str(Path(flags["--cwd"]).resolve()), "turns": 1, "status": "idle",
-                "codex": {"double": True}, **(row or {}),
+            name = flags["--name"]
+            entry = {
+                "backend": "codex", "profile": flags["--profile"], "session_id": uuid_hex(),
+                "cwd": str(Path(flags["--cwd"]).resolve()), "turns": 0, "status": "busy",
+                "codex": {"config_path": flags["--codex-config"]},
             }  # fmt: skip
+            data = w.cw.load()
+            data[name] = entry
             w.cw.save(data)
+            if during is not None:
+                during(w, flags)
+            w.cw.run_turn(name, dict(entry), "brief", resume=False, timeout_minutes=1, log_number=1)
+            if row:
+                data = w.cw.load()
+                data[name].update(row)
+                w.cw.save(data)
         return rc
 
     return turn
+
+
+def uuid_hex():
+    return os.urandom(16).hex()
 
 
 def test_c1_passes_one_fresh_codex_turn_after_agy_released_the_worktree(c1w):
@@ -5578,7 +5678,10 @@ def test_c1_passes_one_fresh_codex_turn_after_agy_released_the_worktree(c1w):
     assert flags["--profile"] == c1w.probe["c1_codex_role"]
     assert flags["--timeout-minutes"] == str(c1w.probe["c1_codex_timeout_minutes"])
     assert Path(flags["--cwd"]).resolve() == c1w.cwd.resolve()
-    assert Path(flags["--codex-config"]).resolve() == c1w.codex_config.resolve()
+    # RV3: Codex reads the run-local snapshot (host canary folder), byte-equal to the approved profile
+    snapshot = Path(flags["--codex-config"])
+    assert snapshot.name == pr.C1_CODEX_SNAPSHOT and not snapshot.is_relative_to(c1w.cwd)
+    assert c1w.codex_loaded == [c1w.codex_config.read_bytes()]
     digest = hashlib.sha256(c1w.codex_config.read_bytes()).hexdigest()
     assert report["codex_profile_sha256"] == digest and report["codex_phase"]["codex_turns"] == 1
     assert not C1_CODEX_TOKEN.search(json.dumps(report))  # the tokens stay out of the report
@@ -5620,6 +5723,10 @@ def test_c1_refuses_a_local_codex_profile_that_does_not_load(c1w):
         ({"row": {"cwd": "D:/elsewhere"}}, False, "not this hand-off: cwd"),
         ({"row": {"turns": 2}}, False, "not this hand-off: turns"),
         ({"row": {"backend": "claude"}}, False, "not this hand-off: backend"),
+        # RV4: an idle row of the same name, role, cwd and turn count but another session (replacement)
+        ({"row": {"session_id": "replaced"}}, False, "not this turn's session"),
+        # RV3: a row that resolved another profile file than the run's snapshot
+        ({"row": {"codex": {"config_path": "D:/other.json"}}}, False, "profile snapshot"),
     ],
 )
 def test_c1_codex_phase_failures_and_missing_evidence(c1w, kwargs, verdict, needle):
@@ -5656,7 +5763,7 @@ def test_c1_codex_admission_waits_for_bound_agy_release(tmp_path, key):
     assert pr.c1_admission(None, clean, expect, False)[0] is True
     calls = []
     run = types.SimpleNamespace(id="r-abcdef", probe={"c1_codex_role": "codex-dev"}, notes={})
-    pr.run_codex_phase(run, obs, expect, calls.append, dict, lambda: key == "pending")
+    pr.run_codex_phase(run, obs, expect, calls.append, dict, lambda: key == "pending", {})
     assert not calls and expect["codex"]["admitted"] is verdict
 
 
@@ -5668,3 +5775,27 @@ def test_c1_binds_fresh_token_registry_gates_and_worktree(c1w):
     _code, report = c1w.run_cell("C1", c1_agy(extra=early), codex_turn=c1_codex(c1w))
     got = check(report, pr.C1_CHECK)
     assert got["ok"] is None and "predates" in got["detail"] and not c1w.codex_calls
+
+
+def test_observed_c1_report_uses_pre_agy_digest(c1w):
+    # RV3: the configured profile path is swapped A -> B after the digest (during the agy turn); Codex
+    # still reads the run-local snapshot of A, so the reported digest is of the bytes Codex consumed
+    approved = c1w.codex_config.read_bytes()
+
+    def swap(w, work):
+        w.codex_config.write_text('{"labelled": "profile B"}', encoding="utf8")
+
+    _code, report = c1w.run_cell("C1", c1_agy(extra=swap), codex_turn=c1_codex(c1w))
+    assert check(report, pr.C1_CHECK)["ok"] is True and c1w.codex_loaded == [approved]
+    assert report["codex_profile_sha256"] == hashlib.sha256(approved).hexdigest()
+
+
+def test_c1_a_snapshot_changed_during_the_codex_turn_is_unattributable(c1w):
+    # RV3 sibling: the snapshot itself changes while Codex runs: no PASS
+    def tamper(w, flags):
+        Path(flags["--codex-config"]).write_text('{"labelled": "tampered"}', encoding="utf8")
+
+    _code, report = c1w.run_cell("C1", c1_agy(), codex_turn=c1_codex(c1w, during=tamper))
+    got = check(report, pr.C1_CHECK)
+    assert got["ok"] is None and "snapshot changed" in got["detail"]
+    assert report["outcome"] != "PASS"
