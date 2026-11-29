@@ -1587,7 +1587,7 @@ def test_p7_prompt_cli_prints_ascii_json_refuses_non_ascii_and_secrets(tmp_path:
 
 # --- gemini-review.ps1 against the fake agy (Windows PowerShell 5.1; every result is a test double) ----------------
 
-STUB_SOURCE = """using System; using System.Diagnostics; using System.Text;
+STUB_SOURCE = """using System; using System.ComponentModel; using System.Diagnostics; using System.Text;
 public static class FakeAgy {
   static string Q(string a) { return "\\"" + a.Replace("\\"", "\\\\\\"") + "\\""; }
   public static int Main(string[] args) {
@@ -1596,7 +1596,17 @@ public static class FakeAgy {
     var sb = new StringBuilder("-B " + Q(Environment.GetEnvironmentVariable("AGY_FAKE_SCRIPT")));
     foreach (var a in args) { sb.Append(' ').Append(Q(a)); }
     psi.Arguments = sb.ToString(); psi.UseShellExecute = false;
-    var p = Process.Start(psi); p.WaitForExit(); return p.ExitCode;
+    Process p;
+    try {
+      p = Process.Start(psi);
+    } catch (Win32Exception) {
+      Console.Error.WriteLine("FakeAgy could not start its Python helper.");
+      return 1;
+    }
+    using (p) {
+      p.WaitForExit();
+      return p.ExitCode;
+    }
   }
 }
 """
@@ -1994,6 +2004,10 @@ def test_l9_agy_that_cannot_start_leaves_an_incomplete_run_and_no_hooks_file(
     )
     assert done.returncode == 2 and "INCOMPLETE nostart" in done.stdout, done.stdout + done.stderr
     assert hooks_gone(review_root) and not (results / "nostart.json").exists()
+    assert (results / "nostart.done").read_text(encoding="utf-8").splitlines() == ["exit 1"]
+    assert (results / "nostart.stderr.txt").read_text(encoding="utf-8").splitlines() == [
+        "FakeAgy could not start its Python helper."
+    ]
 
 
 def pid_alive(pid: int) -> bool:
