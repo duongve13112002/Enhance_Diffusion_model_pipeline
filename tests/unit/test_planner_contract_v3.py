@@ -850,10 +850,12 @@ def test_rep_one_repair_cannot_replace_prior_obligations_without_a_model_mapping
     )
     assert len(fake.calls) == 2 and ledger.counts()["successful"] == 2
     assert not _trusted(result.ledger)
-    # The first reply declared no negative and the repair adds one with a scope; the v4 contract
-    # holds that as a changed negative scope (the dropped global item is its own prior code).
-    assert "planner_repair_changed_negative_scope" in {
-        item.code for item in result.ledger.diagnostics
+    assert result.ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+    # The repair can restore a bound negative because the first reply declared none.
+    # It still drops the first reply's global obligation.
+    assert {item.code for item in result.ledger.diagnostics} == {
+        "planner_repair_dropped_requirement",
+        "trusted_ledger_incomplete",
     }
     assert [a.attempt for a in result.ledger.planner_attempts] == [
         PlannerAttemptKind.NORMAL,

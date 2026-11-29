@@ -265,13 +265,14 @@ class _SlowRepairEscalation(ClaudePlannerEscalation):
             "planner_segment_not_atomic",
             "model",
         ),
-        # An explicit model refusal of atomicity stays the cause through the repair deadline.
+        # A non-atomic attribute stays the cause through the repair deadline. Keep the
+        # negative and its target atomic so the scope is safe to carry into that repair.
         (
             json.dumps(
                 {
                     **json.loads(MISSING_COUNT),
                     "requirements": [
-                        {**item, "atomic": False}
+                        {**item, "atomic": False} if item["kind"] == "attribute" else item
                         for item in json.loads(MISSING_COUNT)["requirements"]
                     ],
                 }
