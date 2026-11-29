@@ -705,22 +705,49 @@ def read_probe_records(path: Path) -> list[dict[str, str]]:
             or not isinstance(item.get("recorded_at"), str)
         ):
             raise BinaryError(f"hook-probe record {path} holds a malformed entry")
-        out.append({k: item[k] for k in ("version", "sha256", "recorded_at")})
+        fingerprint = item.get("hook_fingerprint")
+        if "hook_fingerprint" in item and (
+            not isinstance(fingerprint, str) or SHA256_TEXT.fullmatch(fingerprint) is None
+        ):
+            raise BinaryError(f"hook-probe record {path} holds an invalid hook fingerprint")
+        row = {k: item[k] for k in ("version", "sha256", "recorded_at")}
+        if fingerprint is not None:
+            row["hook_fingerprint"] = fingerprint
+        out.append(row)
     return out
 
 
-def probe_passed(path: Path, version: str, sha256: str) -> bool:
-    return any(r["version"] == version and r["sha256"] == sha256 for r in read_probe_records(path))
+def probe_passed(path: Path, version: str, sha256: str, fingerprint: str) -> bool:
+    return any(
+        r["version"] == version
+        and r["sha256"] == sha256
+        and r.get("hook_fingerprint") == fingerprint
+        for r in read_probe_records(path)
+    )
 
 
-def add_probe_record(path: Path, version: str, sha256: str) -> None:
-    """Record that (version, sha256) passed the host probe: atomic replace, one entry per pair."""
-    if VERSION_NUMBER.fullmatch(version) is None or SHA256_TEXT.fullmatch(sha256) is None:
+def add_probe_record(path: Path, version: str, sha256: str, fingerprint: str) -> None:
+    """Record the binary and the effective host hooks after a passing probe."""
+    if VERSION_NUMBER.fullmatch(version) is None or any(
+        SHA256_TEXT.fullmatch(value) is None for value in (sha256, fingerprint)
+    ):
         raise BinaryError("refusing to record a malformed version or hash")
     records = read_probe_records(path)
-    if not any(r["version"] == version and r["sha256"] == sha256 for r in records):
+    if not any(
+        r["version"] == version
+        and r["sha256"] == sha256
+        and r.get("hook_fingerprint") == fingerprint
+        for r in records
+    ):
         stamp = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        records.append({"version": version, "sha256": sha256, "recorded_at": stamp})
+        records.append(
+            {
+                "version": version,
+                "sha256": sha256,
+                "recorded_at": stamp,
+                "hook_fingerprint": fingerprint,
+            }
+        )
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, temp_name = tempfile.mkstemp(dir=path.parent, prefix=".probe-", suffix=".tmp")
     try:

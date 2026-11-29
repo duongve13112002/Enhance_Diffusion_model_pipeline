@@ -32,11 +32,28 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple
 
+
+def pm_invocation(argv: list[str]) -> bool:
+    """Recognize the trusted PM hook's mode before importing sibling hooks."""
+    modes = [
+        arg.partition("=")[2] if "=" in arg else next_arg
+        for arg, next_arg in zip(argv, [*argv[1:], ""], strict=True)
+        if arg == "--git-mode" or arg.startswith("--git-mode=")
+    ]
+    return modes == ["pm"]
+
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import guard_config as gc
-import process_guard as pg
-import shell_targets as st
-import tool_health as th
+try:
+    import guard_config as gc
+    import process_guard as pg
+    import shell_targets as st
+    import tool_health as th
+except BaseException:
+    if __name__ == "__main__" and not pm_invocation(sys.argv[1:]):
+        sys.stderr.write("BLOCKED by tool_guard: host hook import failed\n")
+        raise SystemExit(2) from None
+    raise
 
 SHELL_TOOLS = {
     "Bash",
@@ -51,6 +68,17 @@ NEVER_BLOCKED = {
     "Glob",
 }  # safety-bound: the repair path always stays open
 GIT_MODES = ("pm", "worker", "worker-merge")
+SHELL_TOOL_KEYS = {name.casefold() for name in SHELL_TOOLS}
+# Protocol metadata for worker shell tools. Only command carries shell text.
+SHELL_INPUT_KEYS = {
+    "command",
+    "description",
+    "timeout",
+    "timeout_ms",
+    "run_in_background",
+    "dangerouslyDisableSandbox",
+    "persistent",
+}
 LOG = pg.STATE_DIR / "tool-guard.log"
 CRASH_LOG = pg.STATE_DIR / "guard-crash.log"
 
@@ -1301,19 +1329,23 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("--git-mode", choices=GIT_MODES, required=True)
     parser.add_argument("--worktree", help="worker-merge: the merge job's worktree")
+    parser.add_argument("--nested-only", action="store_true")
     args = parser.parse_args(argv)
     if (args.git_mode == "worker-merge") != bool(args.worktree):
         raise ValueError("--worktree is required with --git-mode worker-merge and only there")
+    if args.nested_only and args.git_mode == "pm":
+        raise ValueError("--nested-only requires a worker mode")
     return args
 
 
 def main(argv: list[str] | None = None, root: Path = gc.ROOT) -> int:
     try:
         event = pg.read_tool_event()
-    except (OSError, ValueError, RecursionError) as exc:
-        sys.stderr.write(f"BLOCKED by tool_guard: invalid tool event ({exc})\n")
+    except BaseException:
+        sys.stderr.write("BLOCKED by tool_guard: invalid tool event\n")
         return 2
-    if event["tool_name"] not in SHELL_TOOLS:
+    tool = event["tool_name"]
+    if tool.casefold() not in SHELL_TOOL_KEYS:
         return 0  # never block Read, Edit, Write, Grep, Glob or any other tool
     if event.get("tool_name") in NEVER_BLOCKED:
         return 0
@@ -1326,6 +1358,23 @@ def main(argv: list[str] | None = None, root: Path = gc.ROOT) -> int:
             "is fixed; repair the config or the hook arguments with the Edit tool.\n"
         )
         return 2
+    if args.git_mode != "pm":
+        try:
+            import nested_agent
+
+            tool_input = event.get("tool_input")
+            if (
+                tool not in SHELL_TOOLS
+                or not isinstance(tool_input, dict)
+                or tool_input.keys() - SHELL_INPUT_KEYS
+            ):
+                raise ValueError("invalid shell tool shape")
+            nested_agent.check_worker_shell(tool_input.get("command"), cfg["worker_runtime"], cfg)
+        except BaseException:
+            sys.stderr.write("BLOCKED by tool_guard: worker nested-agent admission refused\n")
+            return 2
+        if args.nested_only:
+            return 0
     ctx = Context(event, cfg, args, root)
     if not ctx.command.strip():
         sys.stderr.write("BLOCKED by tool_guard: shell tool requires a command\n")
@@ -1351,4 +1400,11 @@ def main(argv: list[str] | None = None, root: Path = gc.ROOT) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        status = main(sys.argv[1:])
+    except BaseException:
+        if pm_invocation(sys.argv[1:]):
+            raise
+        sys.stderr.write("BLOCKED by tool_guard: host hook failed\n")
+        status = 2
+    sys.exit(status)

@@ -387,37 +387,28 @@ def _hook(py: str, script: str, *args: str) -> dict[str, Any]:
 
 
 def hook_settings(cfg: dict[str, Any]) -> dict[str, Any]:
-    """Optional hooks block for workers started with guards (absent for workers started before the guards existed).
-    Without the tool guard (older workers, `--tool-guard off`) the prefix git denies stay as the fallback."""
+    """Bind the shell admission hook on every turn and add the selected optional hooks."""
     wants_nudge = cfg.get("ctx_nudge", "off") != "off" or cfg.get("loop_window", 0) > 0
     tool_guard = bool(cfg.get("tool_guard"))
     settings = SETTINGS if tool_guard else LEGACY_SETTINGS
-    if (
-        not cfg.get("process_guard")
-        and not wants_nudge
-        and not tool_guard
-        and not cfg.get("task_file")
-    ):
-        return settings
     py = venv_python()
     hooks: dict[str, Any] = {}
     if cfg.get("process_guard"):
         hooks["PreToolUse"] = [
             {"matcher": "Bash|PowerShell", "hooks": [_hook(py, "process_guard.py")]}
         ]
+    merge = cfg.get("git_guard") == "merge"
+    guard_args = (
+        ["--git-mode", "worker-merge", "--worktree", str(cfg["cwd"])]
+        if merge
+        else ["--git-mode", "worker"]
+    )
+    if not tool_guard:
+        guard_args.append("--nested-only")
+    hooks.setdefault("PreToolUse", []).append(
+        {"matcher": "Bash|PowerShell|Monitor", "hooks": [_hook(py, "tool_guard.py", *guard_args)]}
+    )
     if tool_guard:
-        merge = cfg.get("git_guard") == "merge"
-        guard_args = (
-            ["--git-mode", "worker-merge", "--worktree", str(cfg["cwd"])]
-            if merge
-            else ["--git-mode", "worker"]
-        )
-        hooks.setdefault("PreToolUse", []).append(
-            {
-                "matcher": "Bash|PowerShell|Monitor",
-                "hooks": [_hook(py, "tool_guard.py", *guard_args)],
-            }
-        )
         hooks["PostToolUse"] = [{"matcher": "*", "hooks": [_hook(py, "tool_monitor.py")]}]
         hooks["PostToolUseFailure"] = [{"matcher": "*", "hooks": [_hook(py, "tool_monitor.py")]}]
         hooks["SessionStart"] = [{"hooks": [_hook(py, "tool_health.py", "session-start")]}]
@@ -1186,6 +1177,7 @@ def claude_send_gate(name: str, entry: dict[str, Any]) -> None:
     problem = stored_claude_problem(entry)
     if problem:
         raise SystemExit(f"worker {name}: {problem}; retire and restart it")
+    guard_config()
     module = sibling("cli_binary")
     recorded = entry["binary"]
     if entry["cli"]["binary_change"] == "refuse":
@@ -3760,6 +3752,7 @@ def worker_command(
 def claude_start_gate(a: argparse.Namespace) -> tuple[dict[str, Any], dict[str, str]]:
     """The `claude` block of cli_runtime.json and the identity of the installed Claude Code, before any registry
     change or process; a refusal exits (run before the registry lock: the version check spawns a process)."""
+    guard_config()
     cli = claude_runtime()
     return cli, claude_identify(cli, Path(a.cwd).resolve())
 

@@ -564,7 +564,9 @@ def test_prepush_mark_script_runs_standalone_in_a_copied_tree(proj: Path, tmp_pa
     tools = tree / "tools" / "agent-workflow"
     (tools / "hooks").mkdir(parents=True)
     shutil.copy(SCRIPT, tools / "prepush_mark.py")
+    shutil.copy(SCRIPT.with_name("spawn_flags.py"), tools / "spawn_flags.py")
     shutil.copy(Path(gc.__file__), tools / "hooks" / "guard_config.py")
+    shutil.copy(Path(gc.__file__).with_name("agent_names.py"), tools / "hooks" / "agent_names.py")
     shutil.copy(gc.DEFAULT_PATH, tools / "guard_config.json")
     proc = subprocess.run(
         [sys.executable, "-B", "-I", str(tools / "prepush_mark.py"), str(proj)],

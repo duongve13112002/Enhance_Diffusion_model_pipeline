@@ -153,8 +153,12 @@ class World:
         self.monkeypatch = monkeypatch
 
     def config_dict(self) -> dict[str, Any]:
+        committed = json.loads((TOOLS / "codex_profiles.json").read_text(encoding="utf-8"))[
+            "runtime"
+        ]
         return {
             "runtime": {
+                **cb.hook_module().nested_agent_policy(committed),
                 "codex_command": str(FAKE),
                 "install_dirs": [str(Path(FAKE_PREFIX[0]).parent)],
                 "codex_home": str(self.home),
@@ -207,7 +211,17 @@ class World:
     def probe_current(self, version: str = FAKE_VERSION) -> None:
         """The hook-probe record a passing host probe would have written for the fake CLI's interpreter binary."""
         module = cb.binary_module()
-        module.add_probe_record(self.probe_file, version, module.sha256_file(Path(FAKE_PREFIX[0])))
+        module.add_probe_record(
+            self.probe_file,
+            version,
+            module.sha256_file(Path(FAKE_PREFIX[0])),
+            self.hook_fingerprint(),
+        )
+
+    def hook_fingerprint(self) -> str:
+        runtime = json.loads(self.config.read_text(encoding="utf-8"))["runtime"]
+        fingerprint: str = cb.hook_module().fingerprint(self.root, runtime["hooks"], runtime)
+        return fingerprint
 
     def write_config(self, mutate: Any = None) -> dict[str, Any]:
         cfg = self.config_dict()
@@ -1247,10 +1261,24 @@ def test_a_record_for_another_version_or_hash_does_not_admit_the_binary(world: W
     with pytest.raises(SystemExit, match="hook_probe_required"):
         world.start()
     world.probe_file.unlink()
-    module.add_probe_record(world.probe_file, FAKE_VERSION, "b" * 64)  # right version, another hash
+    module.add_probe_record(world.probe_file, FAKE_VERSION, "b" * 64, world.hook_fingerprint())
     with pytest.raises(SystemExit, match="hook_probe_required"):
         world.start()
     assert not world.calls()
+
+
+def test_a_record_without_the_effective_hook_fingerprint_cannot_qualify(world: World) -> None:
+    initial = json.loads(world.probe_file.read_text(encoding="utf-8"))
+    initial["records"][0].pop("hook_fingerprint")
+    world.probe_file.write_text(json.dumps(initial), encoding="utf-8")
+    with pytest.raises(SystemExit, match="hook_probe_required"):
+        world.start()
+    world.probe_current()
+    world.write_config(put(RUNTIME + ["nested_agent_programs"], ["local-agent"]))
+    with pytest.raises(SystemExit, match="hook_probe_required"):
+        world.start()
+    world.probe_current()
+    assert world.start() == 0
 
 
 def test_a_damaged_probe_record_refuses_instead_of_reading_as_empty(world: World) -> None:

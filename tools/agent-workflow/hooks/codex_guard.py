@@ -295,10 +295,12 @@ def check_tool(event: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(command, str) or not command.strip() or "\0" in command:
             raise ValueError("invalid shell command")
         import guard_config as gc
+        import nested_agent
         import process_guard as pg
         import tool_guard as tg
 
         cfg = gc.load(root / opts["guard_config"])
+        nested_agent.check_worker_shell(command, policy["nested_agent"], cfg)
         if len(command) > cfg["max_command_chars"] or any(
             unicodedata.category(c) == "Cf" for c in command
         ):
@@ -488,10 +490,11 @@ def load_policy(
     if root != Path(policy["root"]).resolve():
         raise ValueError("policy is not from the canonical launcher root")
     opts = host.options(policy["options"])
+    nested = host.nested_agent_policy(policy["nested_agent"])
     if path.parent.resolve() != (root / opts["policy_dir"]).resolve():
         raise ValueError("policy outside root-owned state directory")
     if check_digest and (
-        policy["digest"] != args.digest or host.fingerprint(root, opts) != args.digest
+        policy["digest"] != args.digest or host.fingerprint(root, opts, nested) != args.digest
     ):
         raise ValueError("host definitions changed after launch")
     host.names(policy["allowed_tools"], host.TOOLS, "hook_allowed_tools")

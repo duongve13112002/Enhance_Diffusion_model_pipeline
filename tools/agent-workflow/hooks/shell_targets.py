@@ -92,9 +92,9 @@ def is_python(name: str) -> bool:
     return name in PYTHON_NAMES or bool(pg.DATA_HEAD_PATTERN.fullmatch(name))
 
 
-def walk(command: str, tool: str, launchers: list[str]) -> Walk:
+def walk(command: str, tool: str, launchers: list[str], *, strict_encoded: bool = False) -> Walk:
     state = Walk([], [], False)
-    deep = _Walker(state, {_norm_name(x) for x in launchers}).text(
+    deep = _Walker(state, {_norm_name(x) for x in launchers}, strict_encoded).text(
         command, shell_of(tool), 0, False
     )
     return state._replace(too_deep=deep)
@@ -105,8 +105,9 @@ def _norm_name(name: str) -> str:
 
 
 class _Walker:
-    def __init__(self, state: Walk, launchers: set[str]) -> None:
+    def __init__(self, state: Walk, launchers: set[str], strict_encoded: bool) -> None:
         self.state, self.launchers = state, launchers
+        self.strict_encoded = strict_encoded
         self.deep = False
         # Launcher texts already walked: the fail-closed scans overlap, and nested launchers would otherwise
         # rescan every suffix at every level.
@@ -218,7 +219,9 @@ class _Walker:
         args = [str(a) for a in cmd.args]
         if name in pg.SHELLS:
             inner_shell = pg.SHELLS[name]
-            encoded = pg._decode_encoded(args, inner_shell == "ps")
+            encoded = pg._decode_encoded(
+                args, inner_shell == "ps", strict=self.strict_encoded and inner_shell == "ps"
+            )
             if encoded:
                 self.text(encoded, "ps", depth + 1, True)
             # Every argument suffix and glued option value is read as inner text (fail closed, review N1); a

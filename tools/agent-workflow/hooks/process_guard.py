@@ -890,7 +890,7 @@ def _ps_opt(arg: str, names: tuple[str, ...], aliases: set[str]) -> tuple[bool, 
     return False, ""
 
 
-def _decode_encoded(args: list[str], ps: bool) -> str | None:
+def _decode_encoded(args: list[str], ps: bool, *, strict: bool = False) -> str | None:
     import base64
 
     for k, a in enumerate(args):
@@ -900,10 +900,15 @@ def _decode_encoded(args: list[str], ps: bool) -> str | None:
             else (a.lower() in ENCODED_OPTS, "")
         )
         value = glued or (args[k + 1] if k + 1 < len(args) else "")
-        if matched and value:
+        if matched and (value or strict):
             try:
-                return base64.b64decode(value).decode("utf-16-le")
+                decoded = base64.b64decode(value, validate=strict).decode("utf-16-le")
+                if strict and not decoded.strip():
+                    raise ValueError("empty encoded command")
+                return decoded
             except Exception:
+                if strict:
+                    raise
                 return None
     return None
 

@@ -96,7 +96,11 @@
   "worker_runtime": {
     "project_busy_cap": 5,
     "hook_timeout_seconds": 30,
-    "claude_projects": "~/.claude/projects"
+    "claude_projects": "~/.claude/projects",
+    "nested_agent_programs": ["claude", "claude-code", "codex", "agy", "antigravity", "gemini", "gemini-cli", "cli_worker.py", "claude_backend.py", "codex_backend.py", "agy_backend.py", "agy_probe_run.py", "agy_hook_probe.py"],
+    "match_scope": "launch",
+    "nested_agent_exemptions": ["search_pattern", "pytest_selection", "git_read", "git_message", "output"],
+    "nested_agent_max_operators": 256
   },
   "worker_progress": {
     "heading": "## AUTO PROGRESS",

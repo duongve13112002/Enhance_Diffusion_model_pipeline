@@ -37,20 +37,23 @@ WORKER = {
 }
 
 
-def test_default_command_has_no_mcp_flags() -> None:
+def test_default_command_has_no_mcp_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cw, "venv_python", lambda: "test-python")
     cmd = cw.build_command(WORKER, "hello", resume=False)
     assert "--strict-mcp-config" not in cmd and "--mcp-config" not in cmd
     assert cmd[-1] == "hello" and cmd[cmd.index("--session-id") + 1] == "sid-1"
 
 
-def test_minimal_mcp_uses_strict_empty_config() -> None:
+def test_minimal_mcp_uses_strict_empty_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cw, "venv_python", lambda: "test-python")
     cmd = cw.build_command({**WORKER, "mcp": "minimal"}, "hello", resume=True)
     assert "--strict-mcp-config" in cmd
     assert json.loads(cmd[cmd.index("--mcp-config") + 1]) == {"mcpServers": {}}
     assert cmd[cmd.index("--resume") + 1] == "sid-1" and "--session-id" not in cmd
 
 
-def test_advisor_flag_only_when_configured() -> None:
+def test_advisor_flag_only_when_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cw, "venv_python", lambda: "test-python")
     assert "--advisor" not in cw.build_command(WORKER, "m", resume=False)
     assert "--advisor" not in cw.build_command({**WORKER, "advisor": None}, "m", resume=False)
     cmd = cw.build_command({**WORKER, "advisor": "opus"}, "m", resume=True)
@@ -78,17 +81,20 @@ def test_model_usage_summary_splits_advisor_cost() -> None:
     assert cw.model_usage_summary({"modelUsage": {"m": "bad"}}) == {}
 
 
-def test_workers_without_hooks_need_no_venv(monkeypatch: pytest.MonkeyPatch) -> None:
-    def boom() -> str:
-        raise AssertionError("venv_python must not be called without hooks")
-
-    monkeypatch.setattr(cw, "venv_python", boom)
-    # Workers without the tool guard (registered before it existed) keep the prefix git denies.
-    assert cw.hook_settings({}) is cw.LEGACY_SETTINGS
-    assert (
-        cw.hook_settings({"process_guard": False, "ctx_nudge": "off", "loop_window": 0})
-        is cw.LEGACY_SETTINGS
-    )
+@pytest.mark.parametrize("hooks", [{}, {"tool_guard": False, "process_guard": False}])
+@pytest.mark.parametrize("resume", [False, True])
+def test_workers_with_optional_hooks_off_keep_nested_admission(
+    hooks: dict[str, Any], resume: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cw, "venv_python", lambda: "test-python")
+    command = cw.build_command({**WORKER, "hooks": hooks}, "m", resume)
+    settings = json.loads(command[command.index("--settings") + 1])
+    assert settings["permissions"] == cw.LEGACY_SETTINGS["permissions"]
+    (binding,) = settings["hooks"]["PreToolUse"]
+    assert binding["matcher"] == "Bash|PowerShell|Monitor"
+    (hook,) = binding["hooks"]
+    assert hook["args"][2].endswith("/hooks/tool_guard.py")
+    assert hook["args"][3:] == ["--git-mode", "worker", "--nested-only"]
 
 
 def test_hook_settings_wires_each_enabled_hook(monkeypatch: pytest.MonkeyPatch) -> None:
