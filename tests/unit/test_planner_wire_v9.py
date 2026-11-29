@@ -43,7 +43,7 @@ from image_correction.planner_schema_diagnostics import (
     planner_refusal_repairable,
 )
 from image_correction.planner_wire_schema import (
-    PLANNER_WIRE_SCHEMA_REVISION_V13,
+    PLANNER_WIRE_SCHEMA_REVISION,
     excerpt_character_pattern,
     planner_wire_schema_revision,
     project_requirement_planner_wire_schema,
@@ -187,7 +187,7 @@ def item_branches(schema: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 def base_reply() -> dict[str, Any]:
     return {
-        "contract_version": "3",
+        "contract_version": "4",
         "stage": "requirement_planning",
         "coverage_complete": True,
         "requirements": [
@@ -216,6 +216,7 @@ def base_reply() -> dict[str, Any]:
                 "polarity": "affirmative",
                 "requested_edit": False,
                 "depends_on": [1],
+                "negative_target": "none",
             },
         ],
         "non_visual": [],
@@ -294,6 +295,7 @@ def test_the_required_and_optional_split_of_the_flat_item() -> None:
         "change_kind",
         "atomic",
         "depends_on",
+        "negative_target",
         "requested_edit",
         "polarity",
     ]
@@ -341,7 +343,9 @@ def test_the_projected_wire_stays_within_the_providers_optional_parameter_limit(
     complexity = measure(projected())
     assert complexity.optional_per_occurrence == 24
     assert complexity.optional_per_occurrence <= DOCUMENTED_OPTIONAL_LIMIT
-    assert complexity.any_of_branches == 2
+    # v14 types every dependent item's negative scope: ``negative_target`` is one union (an entity
+    # index or the closed tag enum), so the projection holds two more anyOf branches (measured 4).
+    assert complexity.any_of_branches == 4
 
 
 def test_current_v13_schema_has_explicit_declarations_in_both_modes() -> None:
@@ -351,8 +355,10 @@ def test_current_v13_schema_has_explicit_declarations_in_both_modes() -> None:
         (0, 2, 5): "1d940617a1b6017caf2bbfa94414d459704c4b798f80d932cc6d734546989235",
     }
     golden = {
-        (0,): "59669a58d9248332d31e1a5ddd66687519b107e9dcdf636345aa2f22a16683ae",
-        (0, 2, 5): "55e77b5976c4337a95334f4d83fa19cc02569b8ec99464310c8f132ac211e91c",
+        # Re-pinned for wire v14 (typed ``negative_target`` on dependent items), measured from the
+        # current projection by ``requirement_planner_wire_schema_sha256``.
+        (0,): "348e87a188f19027c90e5d67280fb16b78764a00d2ac9d4e28525b4bb30e21af",
+        (0, 2, 5): "cfdd9e0cdc644ede487f413cfd68116797dcbe5ec7bc59e5d54a9c48ce84728f",
     }
     for indices, digest in golden.items():
         schema = project_requirement_planner_wire_schema(
@@ -362,8 +368,8 @@ def test_current_v13_schema_has_explicit_declarations_in_both_modes() -> None:
         assert digest != historical_v7[indices]
         assert len(item_branches(schema)) == 2
         assert "language" not in schema["properties"]
-    assert planner_wire_schema_revision(True) == PLANNER_WIRE_SCHEMA_REVISION_V13
-    assert planner_wire_schema_revision(False) == PLANNER_WIRE_SCHEMA_REVISION_V13
+    assert planner_wire_schema_revision(True) == PLANNER_WIRE_SCHEMA_REVISION
+    assert planner_wire_schema_revision(False) == PLANNER_WIRE_SCHEMA_REVISION
 
 
 def test_the_merged_plan_carries_the_same_items() -> None:
@@ -552,15 +558,23 @@ def wire_items(draw: st.DrawFn) -> dict[str, Any]:
             # Required on every dependent branch; false is what an omitted flag meant.
             item[name] = False
             continue
+        if name == "negative_target":
+            # Required on every dependent branch; "none" is the v4 declaration for a non-negative.
+            item[name] = "none"
+            continue
         if name in branch["required"] or draw(st.booleans()):
             item[name] = draw(_value(schema))
+    if item.get("kind") == "negative":
+        # A typed negative needs scope-bound participants that this field-presence property does
+        # not draw (the typed-scope rules have their own tests), so it is redrawn as a count.
+        item["kind"] = "count"
     return item
 
 
 @st.composite
 def wire_replies(draw: st.DrawFn) -> dict[str, Any]:
     reply: dict[str, Any] = {
-        "contract_version": "3",
+        "contract_version": "4",
         "stage": "requirement_planning",
         "coverage_complete": True,
         "requirements": draw(st.lists(wire_items(), min_size=1, max_size=4)),
@@ -927,7 +941,11 @@ async def test_other_response_failures_are_not_repaired() -> None:
 
 @pytest.mark.asyncio
 async def test_a_readable_but_invalid_first_reply_keeps_its_repair_prompt_unchanged() -> None:
-    provider = RecordingProvider(["{", valid_payload()])
+    # Planner v4 repairs only a readable first reply (an unreadable one skips the repair), so the
+    # first reply is parseable JSON that breaks one field rule (the required flag is missing).
+    unflagged = json.loads(valid_payload())
+    del unflagged["coverage_complete"]
+    provider = RecordingProvider([json.dumps(unflagged), valid_payload()])
     await service(provider).plan(invocation(allow_cloud=True))
     assert provider.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
     assert "schema_validation_problems" not in provider.prompts[1].user_text

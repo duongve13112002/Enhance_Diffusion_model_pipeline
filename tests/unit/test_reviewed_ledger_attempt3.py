@@ -170,7 +170,13 @@ def _cue_case(
     raw, fmt = _wrap(f"logo {cue_raw} shown", encoding)
     items: list[dict[str, Any]] = [
         {"segment": 0, "kind": "entity", "excerpt": "logo"},
-        {"segment": 0, "kind": "negative", "excerpt": f"{cue_raw} shown", "depends_on": [0]},
+        {
+            "segment": 0,
+            "kind": "negative",
+            "excerpt": f"{cue_raw} shown",
+            "depends_on": [0],
+            "negative_target": "predicate",
+        },
     ]
     edited = {"pre": "logo", "cue": cue_raw, "post": "shown"}[target]
     if target != "pre":
@@ -462,7 +468,13 @@ def test_trailing_sentence_punctuation_is_not_denied_content() -> None:
         original,
         [
             {"segment": 0, "kind": "entity", "excerpt": "cup"},
-            {"segment": 0, "kind": "negative", "excerpt": "not blue", "depends_on": [0]},
+            {
+                "segment": 0,
+                "kind": "negative",
+                "excerpt": "not blue",
+                "depends_on": [0],
+                "negative_target": "predicate",
+            },
         ],
         settings=_wide(),
     )
@@ -674,7 +686,22 @@ def _reproduction_items(name: str, *, affirmative: bool) -> list[dict[str, Any]]
     _, _, entity, clause, edited = REPRODUCTIONS[name]
     items: list[dict[str, Any]] = [{"segment": 0, "kind": "entity", "excerpt": entity}]
     kind = "attribute" if affirmative else "negative"
-    items.append({"segment": 0, "kind": kind, "excerpt": clause, "depends_on": [0]})
+    clause_item: dict[str, Any] = {
+        "segment": 0,
+        "kind": kind,
+        "excerpt": clause,
+        "depends_on": [0],
+    }
+    if not affirmative:
+        if 0 in REPRODUCTION_MODEL_NEGATION[name][0]:
+            # The model also denies the entity itself, so the whole sentence is one negative that
+            # excludes that entity (a predicate target needs an affirmative participant).
+            clause_item["excerpt"] = REPRODUCTIONS[name][0]
+            clause_item["negative_target"] = 0
+        else:
+            # The entity stays mandatory; the model declares the clause as a predicate denial.
+            clause_item["negative_target"] = "predicate"
+    items.append(clause_item)
     if edited != entity:
         # The edited text overlaps the clause or precedes the cue; either way it is a
         # separate attribute requirement that depends on the entity.
@@ -730,6 +757,7 @@ def _forbidden_plan(h: Any, target_id: str) -> dict[str, Any]:
             "text": item.text,
             "source": {"kind": "user_prompt", "ref": "original_prompt", "span": item.text},
             "depends_on": list(item.depends_on),
+            **({} if item.negative_target is None else {"negative_target": item.negative_target}),
             "status": "violated" if item.id == target_id else "satisfied",
             "observation_type": "not_observed"
             if item.kind is RequirementKind.NEGATIVE

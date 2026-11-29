@@ -51,6 +51,7 @@ from image_correction.reviewed_ledger import (
 )
 from image_correction.reviewed_plan_lineage import decode_lineage
 from tests.config_factories import make_requirement_planner_service
+from tests.support.planner_payload import current_planner_reply
 from tests.support.reviewed_fork_profile import HUMAN_REVIEWED_PACKET, required_language_fields
 from tests.unit.test_language_fields_runtime import Judge
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation
@@ -173,6 +174,7 @@ def _split_items(
             "polarity": "negative",
             "negation_quote": quote,
             "depends_on": [1],
+            "negative_target": "predicate",
         },
         {
             "segment": 1,
@@ -218,6 +220,7 @@ def test_full_negative_obligations_admit_trusted_and_stay_removal_only(
             "polarity": "negative",
             "negation_quote": quote,
             "depends_on": [0],
+            "negative_target": "predicate",
         },
     ]
     original, ledger = _fields_build(text, items)
@@ -261,6 +264,7 @@ def test_a_denial_typed_affirmative_is_only_as_free_as_the_second_reader_says(
             "excerpt": f"{marker} {tail}",
             "polarity": "affirmative",
             "depends_on": [1],
+            "negative_target": "predicate",
         },
     ]
     original, ledger = _fields_build(text, contradictory)
@@ -314,6 +318,7 @@ def test_structural_prompt_wrappers_do_not_hide_negation(
             "polarity": "negative",
             "negation_quote": quote,
             "depends_on": [0],
+            "negative_target": "predicate",
         },
         {
             "segment": 0,
@@ -375,6 +380,7 @@ def test_a_dependent_of_the_object_is_removal_only_and_an_overlap_refuses_the_le
                 "polarity": "negative",
                 "negation_quote": "not",
                 "depends_on": [0],
+                "negative_target": "predicate",
             },
             {
                 "segment": 0,
@@ -427,6 +433,7 @@ async def test_full_clause_overlap_cannot_authorize_forbidden_edit(
                 "polarity": "negative",
                 "negation_quote": quote,
                 "depends_on": [0],
+                "negative_target": "predicate",
             },
             {
                 "segment": 0,
@@ -608,15 +615,31 @@ async def test_terminal_coverage_survives_operator_registry_and_authority(
 @pytest.mark.parametrize("shape", ["single", "repair", "reevaluation"])
 async def test_real_planner_terminal_sequences_match_admission(shape: str) -> None:
     reply = json.dumps(
-        {
-            "contract_version": "3",
-            "coverage_complete": False,
-            "requirements": [{"segment": 0, "kind": "entity", "excerpt": "cup", "atomic": True}],
-        }
+        current_planner_reply(
+            {
+                "coverage_complete": False,
+                "requirements": [
+                    {"segment": 0, "kind": "entity", "excerpt": "cup", "atomic": True}
+                ],
+            }
+        )
     )
     outputs: list[str | PlannerProviderError] = [reply]
     if shape == "repair":
-        outputs.insert(0, "invalid JSON")
+        # A repair needs the failed reply's negative declarations to be readable, so the schema
+        # failure is a parseable v4 reply without the required coverage flag, not unparseable text.
+        outputs.insert(
+            0,
+            json.dumps(
+                current_planner_reply(
+                    {
+                        "requirements": [
+                            {"segment": 0, "kind": "entity", "excerpt": "cup", "atomic": True}
+                        ]
+                    }
+                )
+            ),
+        )
     elif shape == "reevaluation":
         outputs.insert(
             0,

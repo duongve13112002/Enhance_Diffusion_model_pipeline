@@ -53,7 +53,7 @@ from image_correction.requirement_ledger import (
     resolve_planner_payload_traced,
 )
 from image_correction.requirement_planner import REPAIR_CHANGED_TEXT_CODE
-from tests.support.planner_payload import require_stated_edges
+from tests.support.planner_payload import current_planner_reply, require_stated_edges
 from tests.unit.test_merged_vlm_repair_edit_flag import RUNNERS, Runner, route_for, run
 from tests.unit.test_merged_vlm_repair_edit_flag import item as merged_item
 from tests.unit.test_merged_vlm_repair_edit_flag import reply as merged_reply
@@ -94,12 +94,9 @@ def reply(*items: tuple[str, str] | tuple[str, str, dict[str, Any]]) -> Any:
         require_stated_edges(row)
         rows.append(row)
     return RequirementPlannerPayload.model_validate(
-        {
-            "contract_version": "3",
-            "stage": "requirement_planning",
-            "coverage_complete": True,
-            "requirements": rows,
-        }
+        current_planner_reply(
+            {"stage": "requirement_planning", "coverage_complete": True, "requirements": rows}
+        )
     )
 
 

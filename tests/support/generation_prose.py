@@ -26,11 +26,15 @@ def prose_ledger(
     prompt_id: str = "original-prompt",
     negation_quotes: dict[int, str] | None = None,
     negative_items: dict[int, str] | None = None,
-    negative_targets: dict[int, int] | None = None,
+    negative_targets: dict[int, int | str] | None = None,
+    require_trusted: bool = True,
 ) -> tuple[PromptEnvelope, RequirementLedger]:
-    """Labelled planner double: an explicit v3 payload bound by the real ledger code.
+    """Labelled planner double: an explicit payload bound by the real ledger code.
 
-    Each item is (kind, verbatim excerpt, reply-local dependency indexes or None).
+    Each item is (kind, verbatim excerpt, reply-local dependency indexes or None). Without
+    ``negative_targets`` the payload is the legacy v3 shape; with it the payload is projected to
+    v4 and each entry maps a negative item index to its declared scope: the excluded entity's
+    item index, ``"predicate"`` or ``"text"``.
     """
 
     envelope = build_prompt_envelope(
@@ -72,7 +76,10 @@ def prose_ledger(
         # Test-only: the model explicitly declares atomicity and coverage for these excerpts.
         order_verdicts=None,
     )
-    assert ledger.status is LedgerStatus.COMPLETE
-    assert ledger.coverage_verdict is CoverageVerdict.TRUSTED, ledger.diagnostics
+    if require_trusted:
+        # ``require_trusted=False`` lets a test inspect a legacy untyped-negative ledger, which the
+        # runtime sends to review.
+        assert ledger.status is LedgerStatus.COMPLETE
+        assert ledger.coverage_verdict is CoverageVerdict.TRUSTED, ledger.diagnostics
     # The double's reply also carries the model-stated polarity, checked into the ledger's record.
     return envelope, carry(ledger, payload, envelope)

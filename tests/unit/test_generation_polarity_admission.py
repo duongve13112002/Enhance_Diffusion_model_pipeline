@@ -108,8 +108,9 @@ def test_a_removal_segment_earns_nothing_and_its_sentence_stays_separate(
 ) -> None:
     original, ledger = _prose(
         prompt,
-        [("entity", entity, []), ("negative", negation, [])],
+        [("entity", entity, []), ("negative", negation, [0])],
         negation_quotes={1: negation},
+        negative_targets={1: "predicate"},
     )
     decisions = polarity_decisions(ledger, original, PLANNER)
     by_kind = {item.kind: decisions.get(item.id) for item in ledger.requirements}
@@ -125,8 +126,9 @@ def test_a_removal_in_the_same_sentence_withholds_only_the_denied_member() -> No
     # matrix is in ``test_generation_polarity_per_item``.
     original, ledger = _prose(
         "A cat, without a hat",
-        [("entity", "A cat", []), ("negative", "without a hat", [])],
+        [("entity", "A cat", []), ("negative", "without a hat", [0])],
         negation_quotes={1: "without a hat"},
+        negative_targets={1: "predicate"},
     )
     decisions = polarity_decisions(ledger, original, PLANNER)
     by_kind = {item.kind: decisions.get(item.id) for item in ledger.requirements}

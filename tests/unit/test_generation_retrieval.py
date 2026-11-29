@@ -90,6 +90,7 @@ from image_correction.requirement_ledger import (
     CoverageVerdict,
     LedgerStatus,
     PlannerAttemptOutcome,
+    RequirementKind,
     RequirementLedger,
 )
 from image_correction.requirement_planner import PlannerBusyError, PlannerProviderError
@@ -119,7 +120,14 @@ def _tags(
     # Labelled double: a caller-typed tags ledger earns no keyword, so it carries the checked
     # item record a served planner would state (decisions 576, 589).
     ledger = annotated_model_ledger(envelope)
-    return envelope, stated_ledger(ledger)
+    # The typed negative's excluded entity is the denied object, so the double states it negative.
+    known = {row.id for row in ledger.requirements}
+    denied = {
+        row.negative_target
+        for row in ledger.requirements
+        if row.kind is RequirementKind.NEGATIVE and row.negative_target in known
+    }
+    return envelope, stated_ledger(ledger, negative_ids=denied)
 
 
 KNOWLEDGE: dict[str, Any] = {

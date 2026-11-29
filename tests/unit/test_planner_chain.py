@@ -35,13 +35,20 @@ from image_correction.requirement_planner import (
 )
 from tests.config_factories import make_requirement_planner_service
 from tests.sqlite_support import TEST_SQLITE_POLICY
-from tests.unit.test_generation_planner_identity import incomplete_model_payload
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
 
 ROOT = Path(__file__).resolve().parents[2]
 GEMINI = PlannerProviderKind.GEMINI
 QWEN = PlannerProviderKind.LOCAL
 CLAUDE = PlannerProviderKind.CLAUDE
+
+
+def readable_refusal() -> str:
+    """A parseable v4 reply the schema refuses (the required coverage flag is missing)."""
+
+    payload = json.loads(valid_payload())
+    del payload["coverage_complete"]
+    return json.dumps(payload)
 
 
 def service(
@@ -132,7 +139,8 @@ async def test_a_refused_or_rate_limited_gemini_never_moves_the_job_to_the_local
 async def test_the_local_member_behind_gemini_honours_its_attempts() -> None:
     for local_attempts, expected in ((1, 1), (2, 2)):
         gemini = ScriptedProvider(GEMINI, ["not json"])
-        local = ScriptedProvider(QWEN, ["not json", "still not json"])
+        # Planner v4 retries only a readable refused reply; unreadable text skips the retry.
+        local = ScriptedProvider(QWEN, [readable_refusal(), readable_refusal()])
         result = await service(gemini, local, local_attempts=local_attempts).plan(
             invocation(allow_cloud=True)
         )
@@ -142,7 +150,9 @@ async def test_the_local_member_behind_gemini_honours_its_attempts() -> None:
 
 @pytest.mark.asyncio
 async def test_a_gemini_repair_is_a_distinct_attempt_under_the_cap() -> None:
-    incomplete = incomplete_model_payload()
+    incomplete = json.loads(valid_payload())
+    incomplete["coverage_complete"] = False
+    incomplete = json.dumps(incomplete)
     gemini = ScriptedProvider(GEMINI, [incomplete, valid_payload()])
     result = await service(gemini, repair=1).plan(invocation(allow_cloud=True))
     assert gemini.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
@@ -156,12 +166,12 @@ async def test_a_gemini_repair_is_a_distinct_attempt_under_the_cap() -> None:
 
 @pytest.mark.asyncio
 async def test_a_local_primary_with_one_attempt_makes_no_retry() -> None:
-    local = ScriptedProvider(QWEN, ["not json", valid_payload()])
+    local = ScriptedProvider(QWEN, [readable_refusal(), valid_payload()])
     result = await service(local, local_attempts=1).plan(invocation())
     assert local.calls == [PlannerAttemptKind.NORMAL]
     assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
 
-    retried = ScriptedProvider(QWEN, ["not json", valid_payload()])
+    retried = ScriptedProvider(QWEN, [readable_refusal(), valid_payload()])
     result = await service(retried, local_attempts=2).plan(invocation())
     assert len(retried.calls) == 2
     assert result.decision is PlannerServiceDecision.COMPLETE

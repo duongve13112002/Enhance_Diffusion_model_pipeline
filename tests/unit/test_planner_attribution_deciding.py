@@ -37,6 +37,7 @@ from image_correction.requirement_ledger import (
     analyse_planner_reply,
 )
 from image_correction.requirement_planner import PlannerProviderKind, merged_review_ledger
+from tests.support.planner_payload import current_planner_reply
 from tests.unit.claude_fixtures import message
 from tests.unit.test_claude_escalation import (
     PLAN_JOB,
@@ -61,13 +62,13 @@ _uncovered = json.loads(valid_payload())
 _uncovered["coverage_complete"] = False
 UNCOVERED = json.dumps(_uncovered)
 _retyped = json.loads(RETYPED_NEGATIVE)
-_retyped["contract_version"] = "3"
 _retyped["coverage_complete"] = True
 _retyped["requirements"][0]["atomic"] = True
 _retyped["requirements"][1].update(atomic=True, depends_on=[0])
 _retyped["requirements"][2].update(atomic=True, depends_on=[])
 _retyped["requirements"][3].update(atomic=True, depends_on=[])
-REPAIRED_RETYPE = json.dumps(_retyped)
+# Planner v4: the dependent rows declare "none" unless the fixture already types a negative.
+REPAIRED_RETYPE = json.dumps(current_planner_reply(_retyped))
 
 RECORD_KEYS = {
     "planner_provider",
