@@ -74,6 +74,7 @@ def _stage_client(
             resolved.settings.requirement_planner,
             resolved.settings.capture_neighbours(),
         ),
+        _named_edit=resolved.settings.named_edit_verification is not None,
     )
 
 

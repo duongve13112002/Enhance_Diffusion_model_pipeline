@@ -41,6 +41,7 @@ from image_correction.claude_capabilities import (
 from image_correction.claude_schema import project_claude_response_schema
 from image_correction.claude_settings import (
     CLAUDE_ESCALATION_TRIGGERS,
+    CLAUDE_NAMED_EDIT_PROFILE_CONTEXT,
     CLAUDE_NAMED_PRIMARY_TRIGGER,
     CLAUDE_NAMED_SAM_CONCEPT_TRIGGER,
     CLAUDE_PRIMARY_VLM_TRIGGER,
@@ -681,6 +682,7 @@ class ClaudeStageClient:
         allow_cloud: bool,
         client_factory: ClaudeClientFactory | None = None,
         failure_capture: PlannerFailureCapture | None = None,
+        _named_edit: bool = False,
     ) -> None:
         self._paths = paths
         try:
@@ -691,7 +693,15 @@ class ClaudeStageClient:
             ) from None
         # ``None`` is the switch off (``requirement_planner.schema_failure_capture.enabled``).
         self._failure_capture = failure_capture
-        self.settings = ClaudeSettings.model_validate(settings.model_dump())
+        # Only the guarded edit stage carries generation ceilings from the shared ledger.
+        context = CLAUDE_NAMED_EDIT_PROFILE_CONTEXT if _named_edit else None
+        try:
+            self.settings = ClaudeSettings.model_validate(settings.model_dump(), context=context)
+        except ValidationError:
+            raise ClaudeSetupError("Claude stage settings failed validation") from None
+        if _named_edit and self.settings.escalation.named_primary_roles is not None:
+            raise ClaudeSetupError("named edit client cannot grant generation primary roles")
+        self._named_edit = _named_edit
         if allow_cloud is not True or not self.settings.enabled:
             raise ClaudeSetupError("Claude requires enabled configuration and allow_cloud")
         refuse_sdk_environment()
@@ -926,6 +936,8 @@ class ClaudeStageClient:
 
         if escalation is not None and not isinstance(escalation, ClaudeEscalationTicket):
             raise ClaudeSetupError("Claude escalation ticket is invalid")
+        if self._named_edit != (named_edit_binding is not None):
+            raise ClaudeSetupError("Claude stage and named edit admission differ")
         if reserve_before_credentials and (
             escalation is not None
             or (

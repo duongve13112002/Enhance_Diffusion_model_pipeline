@@ -21,10 +21,15 @@ from PIL import Image
 
 from image_correction import claude_runtime
 from image_correction.claude_arm_manifest import named_primary_manifest_document
-from image_correction.claude_call_ledger import ClaudeLedgerError, read_named_edit_counts
+from image_correction.claude_call_ledger import (
+    ClaudeCallLedger,
+    ClaudeLedgerError,
+    read_named_edit_counts,
+)
 from image_correction.claude_capabilities import ClaudeSetupError
-from image_correction.claude_client import ClaudeImage
+from image_correction.claude_client import ClaudeImage, ClaudeStageClient
 from image_correction.claude_runtime import NamedEditStageClient
+from image_correction.claude_settings import CLAUDE_NAMED_EDIT_PROFILE_CONTEXT, ClaudeSettings
 from image_correction.config import (
     ConfigurationError,
     ResolvedRuntimeSettings,
@@ -186,12 +191,18 @@ def owned_edit(tmp_path: Path) -> tuple[ResolvedRuntimeSettings, bytes, bytes]:
             artifact_root="runs/correction-store", database_path="data/correction-store.sqlite3"
         ),
     )
+    edit_claude = copy.deepcopy(raw["claude"])
+    edit_claude["escalation"].pop("named_primary_roles")
+    edit_claude["escalation"]["enabled"] = False
     edit = generated.model_copy(
         update={
             "verification": generated.generation_verification,
             "generation_pipeline": None,
             "named_edit_verification": block,
             "correction": correction,
+            "claude": ClaudeSettings.model_validate(
+                edit_claude, context=CLAUDE_NAMED_EDIT_PROFILE_CONTEXT
+            ),
         }
     )
     resolved = ResolvedRuntimeSettings(edit, paths(tmp_path), {}, {}, {})
@@ -909,6 +920,38 @@ def test_edit_profile_refuses_generation_grant_and_preserves_shared_budget(
     claude = accepted_budget.claude
     assert claude is not None and claude.escalation.named_primary_roles is None
     assert window_identity(accepted_budget) == block.window
+
+
+@pytest.mark.asyncio
+async def test_shared_ledger_ceilings_do_not_authorize_an_unguarded_call(
+    owned_edit: tuple[ResolvedRuntimeSettings, bytes, bytes],
+) -> None:
+    resolved, _, _ = owned_edit
+    claude = resolved.settings.claude
+    assert claude is not None
+    ledger = ClaudeCallLedger(resolved.project_paths, claude.ledger)
+    loader = DummySecretLoader()
+    factory = FakeFactory(FakeClient())
+    with pytest.raises(ClaudeSetupError, match="settings failed validation"):
+        ClaudeStageClient(
+            resolved.project_paths,
+            claude,
+            ledger,
+            cast(SecretLoader, loader),
+            allow_cloud=True,
+            client_factory=factory,
+        )
+
+    guarded = claude_runtime._stage_client(
+        resolved, client_factory=factory, secret_loader=cast(SecretLoader, loader), ledger=ledger
+    )
+    with pytest.raises(ClaudeSetupError, match="named edit admission differ"):
+        await guarded.complete(request(), dict, deadline=time.monotonic() + 30)
+    assert loader.calls == 0 and not factory.calls
+    assert (
+        read_named_edit_counts(resolved.project_paths.root / claude.ledger.path, claude.ledger)
+        == {}
+    )
 
 
 def test_edit_only_ui_receives_no_named_generation_grant(

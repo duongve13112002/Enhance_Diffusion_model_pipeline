@@ -766,6 +766,7 @@ def test_gate_invocation_rejects_prompt_and_image_identity_mismatch(tmp_path: Pa
 @pytest.mark.asyncio
 async def test_gate_maps_unexpected_planner_and_auditor_failures_to_review(
     tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     class FailingPlanner(RequirementPlannerService):
         async def plan(
@@ -799,6 +800,7 @@ async def test_gate_maps_unexpected_planner_and_auditor_failures_to_review(
     )
 
     assert (await planner_failure.run(invocation)).reason_codes == ("planner_execution_failed",)
+    assert [record.getMessage() for record in caplog.records] == ["planner_unexpected_error"]
     assert (await audit_failure.run(invocation)).reason_codes == ("audit_execution_failed",)
 
 
