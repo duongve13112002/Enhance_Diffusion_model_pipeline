@@ -1524,10 +1524,30 @@ class RequirementPlannerService:
                 ),
             )
             return outcome, None, completion.content, ()
+        # Check the reply's evidence bounds before asking for a checker verdict. If a
+        # verdict is returned, record scope with the same command discharge as the ledger.
         analysis = analyse_planner_reply(
             invocation.original_prompt,
             payload,
+            edit_instruction=invocation.edit_instruction,
         )
+        order_run = None
+        if analysis.outcome is not PlannerAttemptOutcome.DOMAIN_FAILURE:
+            order_run = await self._order_check(
+                provider=provider,
+                invocation=invocation,
+                payload=payload,
+                attempt=attempt,
+                deadline=deadline,
+                work_deadline=work_deadline,
+            )
+            if order_run is not None:
+                analysis = analyse_planner_reply(
+                    invocation.original_prompt,
+                    payload,
+                    edit_instruction=invocation.edit_instruction,
+                    order_verdicts=order_run.verdicts,
+                )
         issues = analysis.issues
         outcome = analysis.outcome
         evidence = PlannerAttemptEvidence(
@@ -1540,20 +1560,12 @@ class RequirementPlannerService:
             escalation_trigger=escalation_trigger,
             **analysis.evidence_fields(),
         )
+        if order_run is not None and order_run.evidence is not None:
+            evidence = evidence.model_copy(update={"order_check": order_run.evidence})
         if outcome is PlannerAttemptOutcome.DOMAIN_FAILURE:
             # The detail overran a protocol bound: record it as cut and keep the plan untrusted.
             _record_attempt(attempts, evidence)
             return outcome, None, completion.content, issues
-        order_run = await self._order_check(
-            provider=provider,
-            invocation=invocation,
-            payload=payload,
-            attempt=attempt,
-            deadline=deadline,
-            work_deadline=work_deadline,
-        )
-        if order_run is not None and order_run.evidence is not None:
-            evidence = evidence.model_copy(update={"order_check": order_run.evidence})
         prospective_attempts = (*attempts, evidence)
         try:
             ledger = ledger_from_planner_payload(
@@ -2461,7 +2473,12 @@ def bind_merged_plan(
     its segment or missing model coverage evidence is never trusted.
     """
 
-    analysis = analyse_planner_reply(original, payload)
+    analysis = analyse_planner_reply(
+        original,
+        payload,
+        edit_instruction=edit_instruction,
+        order_verdicts=None if order_check is None else order_check.verdicts,
+    )
     outcome = analysis.outcome
     evidence = PlannerAttemptEvidence(
         provider_id=descriptor.provider_id,

@@ -26,6 +26,7 @@ from image_correction.requirement_ledger import (
     ledger_from_planner_payload,
 )
 from tests.support.model_ledger_fixtures import declare_all_visual_carriers
+from tests.support.planner_payload import current_planner_reply
 
 EDIT_PROMPT = "Đổi bát mì trên bàn thành một bát phở bò."
 
@@ -77,6 +78,15 @@ EDIT10_V22_VERB: tuple[Row, ...] = (
     ("event", 0, 3, "object_replace", True, (0,)),
 )
 
+# Current doubles attach the retained placement to the incoming bowl and the table.
+EDIT10_V4 = tuple(
+    (*row[:5], (2, 4)) if index == 3 else row for index, row in enumerate(EDIT10_V22_VERB)
+)
+EDIT9_V4 = tuple(
+    (*row[:5], (1, 5)) if index == 2 else (*row[:5], (0,)) if index == 4 else row
+    for index, row in enumerate(EDIT9_V22)
+)
+
 GENERATION_PROMPT = "A cat holding a red umbrella."
 
 
@@ -107,7 +117,12 @@ def envelope(prompt: str) -> PromptEnvelope:
     )
 
 
-def payload(prompt: str, rows: tuple[Row, ...]) -> RequirementPlannerPayload:
+def payload(
+    prompt: str,
+    rows: tuple[Row, ...],
+    *,
+    negative_targets: dict[int, int | str] | None = None,
+) -> RequirementPlannerPayload:
     items: list[dict[str, Any]] = []
     for kind, start, end, change_kind, flagged, depends_on in rows:
         item: dict[str, Any] = {
@@ -123,14 +138,17 @@ def payload(prompt: str, rows: tuple[Row, ...]) -> RequirementPlannerPayload:
             item["depends_on"] = list(depends_on)
         elif kind not in {"entity", "global"}:
             item["depends_on"] = []
+        if negative_targets is not None and len(items) in negative_targets:
+            item["negative_target"] = negative_targets[len(items)]
         items.append(item)
+    body = {
+        "contract_version": "3",
+        "stage": "requirement_planning",
+        "coverage_complete": True,
+        "requirements": declare_all_visual_carriers(items),
+    }
     return RequirementPlannerPayload.model_validate(
-        {
-            "contract_version": "3",
-            "stage": "requirement_planning",
-            "coverage_complete": True,
-            "requirements": declare_all_visual_carriers(items),
-        }
+        body if negative_targets is None else current_planner_reply(body)
     )
 
 
@@ -164,13 +182,18 @@ def attempts_for(order_verdicts: OrderCheckVerdicts | None) -> tuple[PlannerAtte
 
 
 def ledger(
-    prompt: str, rows: tuple[Row, ...], *, edit_instruction: bool, **overrides: Any
+    prompt: str,
+    rows: tuple[Row, ...],
+    *,
+    edit_instruction: bool,
+    negative_targets: dict[int, int | str] | None = None,
+    **overrides: Any,
 ) -> RequirementLedger:
     arguments: dict[str, Any] = {
         "edit_instruction": edit_instruction,
         "original": envelope(prompt),
         "enhanced": None,
-        "payload": payload(prompt, rows),
+        "payload": payload(prompt, rows, negative_targets=negative_targets),
         "extraction_method": ExtractionMethod.LOCAL,
         "provider_id": "qwen-requirement-planner",
         "order_verdicts": None,

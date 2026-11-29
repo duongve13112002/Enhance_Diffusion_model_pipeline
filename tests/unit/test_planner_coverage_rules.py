@@ -14,6 +14,7 @@ from image_correction.planner_schema_diagnostics import (
 from image_correction.requirement_ledger import (
     _BINDING_MESSAGES,
     _COVERAGE_ERRORS,
+    NEGATIVE_TARGET_ERRORS,
     PlannerRequirementItem,
     RequirementPlannerPayload,
     planner_binding_error,
@@ -76,6 +77,41 @@ CASES = [
     ),
 ]
 
+TYPED_CASES = [
+    ("missing", [_item("negative", depends_on=[])], 0),
+    ("kind", [_item("entity", negative_target="none")], 0),
+    ("self", [_item("negative", negative_target=0, depends_on=[])], 0),
+    ("range", [_item("negative", negative_target=2, depends_on=[])], 0),
+    ("entity", [_item("entity"), _item("negative", negative_target=0, depends_on=[0])], 1),
+    (
+        "dependency",
+        [_item("entity", atomic=True), _item("negative", negative_target=0, depends_on=[])],
+        1,
+    ),
+    ("participants", [_item("negative", negative_target="predicate", depends_on=[])], 0),
+    ("edit", [_item("negative", negative_target="text", depends_on=[])], 0),
+]
+
+
+@pytest.mark.parametrize(
+    ("rule", "items", "position"), TYPED_CASES, ids=[case[0] for case in TYPED_CASES]
+)
+def test_each_typed_negative_rule_has_a_code_a_position_and_a_repair_phrase(
+    rule: str, items: list[dict[str, Any]], position: int
+) -> None:
+    code = f"planner_negative_target_{rule}"
+    parsed = tuple(PlannerRequirementItem.model_validate(item) for item in items)
+    failures = planner_binding_failures(parsed, typed_negatives=True)
+    assert (code, position) in {(entry[0], entry[1]) for entry in failures}
+    with pytest.raises(ValidationError) as raised:
+        RequirementPlannerPayload.model_validate({**_payload(items), "contract_version": "4"})
+    error_type, _message = planner_binding_error(failures[0][0])
+    assert [str(error["type"]) for error in raised.value.errors()] == [error_type]
+    assert any(
+        text.startswith(f"requirements[{position}].negative_target: {NEGATIVE_TARGET_ERRORS[code]}")
+        for text in planner_binding_problems(parsed, typed_negatives=True)
+    )
+
 
 @pytest.mark.parametrize(("code", "items", "position"), CASES, ids=[case[0] for case in CASES])
 def test_each_rule_has_a_code_a_position_a_phrase_and_the_same_refusal(
@@ -106,8 +142,11 @@ def test_coverage_range_is_refused_exactly_at_both_edges(target: int) -> None:
 
 def test_every_reachable_failure_code_has_a_repair_phrase() -> None:
     codes = set(_BINDING_MESSAGES) | set(_COVERAGE_ERRORS)
-    assert codes <= set(_PROBLEM_PHRASES), sorted(codes - set(_PROBLEM_PHRASES))
-    assert {case[0] for case in CASES} == codes
+    phrases = set(_PROBLEM_PHRASES) | set(NEGATIVE_TARGET_ERRORS)
+    assert codes <= phrases, sorted(codes - phrases)
+    assert {case[0] for case in CASES} | {
+        f"planner_negative_target_{rule}" for rule, _, _ in TYPED_CASES
+    } == codes
 
 
 def test_a_command_with_valid_coverage_is_accepted_and_empty_coverage_on_a_plain_item_is_not() -> (
@@ -125,13 +164,13 @@ def test_a_command_with_valid_coverage_is_accepted_and_empty_coverage_on_a_plain
 @pytest.mark.parametrize(
     "fragment",
     [
-        "Entity/global items omit depends_on and covered_by",
-        "never its own index",
-        "never an index outside this reply",
-        "no cycles",
-        "Each command event (requested_edit true) supplies covered_by",
-        "never another command",
-        "Every other item omits covered_by (never [])",
+        "Entity/global omit depends_on, negative_target and covered_by.",
+        "No self, non-entity, out-of-range or cyclic binding.",
+        "distinct zero-based depends_on entity indexes from this reply",
+        "Only flagged command events give covered_by",
+        "distinct retained non-command indexes covering the command",
+        "Every dependent item sets negative_target: none except on a negative.",
+        "Use one negative per excluded entity",
     ],
 )
 def test_the_system_text_states_each_binding_rule(fragment: str) -> None:

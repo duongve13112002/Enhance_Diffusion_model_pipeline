@@ -45,7 +45,11 @@ WRONG = (RequirementStatus.VIOLATED, ObservationType.VISIBLE)
 ABSENT = (RequirementStatus.SATISFIED, ObservationType.NOT_OBSERVED)
 
 # (excerpt, kind, change_kind) plus, for a dependent kind, the reply positions of its entities.
-Item = tuple[str, str, str] | tuple[str, str, str, tuple[int, ...]]
+Item = (
+    tuple[str, str, str]
+    | tuple[str, str, str, tuple[int, ...]]
+    | tuple[str, str, str, tuple[int, ...], int | str]
+)
 
 
 def build(prompt: str, items: list[Item], flagged: tuple[str, ...] = ()) -> RequirementLedger:
@@ -62,11 +66,14 @@ def build(prompt: str, items: list[Item], flagged: tuple[str, ...] = ()) -> Requ
             row[1],
             change_kind=row[2],
             requested_edit=row[0] in flagged,
-            **({"depends_on": row[3]} if len(row) == 4 else {}),
+            **({"depends_on": row[3]} if len(row) >= 4 else {}),
+            **({"negative_target": row[4]} if len(row) == 5 else {}),
         )
         for row in items
     ]
-    result = model_ledger(prompt, rows)
+    result = model_ledger(
+        prompt, rows, edit_instruction=bool(flagged) and any(len(row) == 5 for row in items)
+    )
     assert result.status is LedgerStatus.COMPLETE
     return result
 
@@ -106,6 +113,17 @@ def plan(
 
 def remove(target: str, instruction: str) -> EditProposal:
     return EditProposal("existing_object", target, EditOperationKind.REMOVE, instruction)
+
+
+def exclusion_items(entity: str, clause: str, target: str, change: str) -> list[Item]:
+    """An explicitly named entity exclusion or a negative for a quoted display string."""
+    if change == "text":
+        return [(entity, "entity", "object_add"), (clause, "negative", change, (0,), "text")]
+    return [
+        (entity, "entity", "object_add"),
+        (target, "entity", "object_remove"),
+        (clause, "negative", change, (1, 0), 1),
+    ]
 
 
 # (prompt, entity excerpt, removal excerpt, removal target); one row per language and object.
@@ -159,22 +177,32 @@ def test_a_no_x_constraint_bound_to_an_edit_is_still_refused(
     prompt: str, entity: str, constraint: str, target: str, change: str
 ) -> None:
     # Decision 514: a negative item authorises nothing, whatever tag the planner gave it.
-    trusted = build(
-        prompt, [(entity, "entity", "object_add"), (constraint, "negative", change, (0,))]
-    )
+    if change == "text":
+        target, constraint = "OPEN", f'{constraint} reading "OPEN"'
+        prompt = f"{entity}, {constraint}"
+    trusted = build(prompt, exclusion_items(entity, constraint, target, change))
+    where = next(i for i, item in enumerate(trusted.requirements) if item.text == constraint)
+    states = tuple(WRONG if i == where else SAT for i in range(len(trusted.requirements)))
     with pytest.raises(ValidationError, match="change_kind_not_permitted"):
-        plan(trusted, prompt, {1: remove(target, "Remove it.")}, (SAT, WRONG), gate(trusted))
+        plan(trusted, prompt, {where: remove(target, "Remove it.")}, states, gate(trusted))
 
 
 @pytest.mark.parametrize(
-    ("prompt", "entity", "ask", "target", "constraint"),
+    ("prompt", "entity", "ask", "target", "constraint", "excluded"),
     [
-        ("A cat, remove the hat, no dog", "A cat", "remove the hat", "hat", "no dog"),
-        ("Một con mèo, xóa cái mũ, không chó", "Một con mèo", "xóa cái mũ", "mũ", "không chó"),
+        ("A cat, remove the hat, no dog", "A cat", "remove the hat", "hat", "no dog", "dog"),
+        (
+            "Một con mèo, xóa cái mũ, không chó",
+            "Một con mèo",
+            "xóa cái mũ",
+            "mũ",
+            "không chó",
+            "chó",
+        ),
     ],
 )
 def test_an_unrelated_no_x_beside_a_removal_does_not_block_it(
-    prompt: str, entity: str, ask: str, target: str, constraint: str
+    prompt: str, entity: str, ask: str, target: str, constraint: str, excluded: str
 ) -> None:
     # The obeyed "no dog" is in the ledger but bound to no edit: only the removal item is bound.
     trusted = build(
@@ -182,22 +210,27 @@ def test_an_unrelated_no_x_beside_a_removal_does_not_block_it(
         [
             (entity, "entity", "object_add"),
             (ask, "event", "object_remove", (0,)),
-            (constraint, "negative", "object_remove", (0,)),
+            (excluded, "entity", "object_remove"),
+            (constraint, "negative", "object_remove", (2, 0), 2),
         ],
     )
-    validated = plan(trusted, prompt, {1: remove(target, ask)}, (SAT, WRONG, ABSENT), gate(trusted))
+    where = next(i for i, item in enumerate(trusted.requirements) if item.text == ask)
+    answers = {ask: WRONG, constraint: ABSENT}
+    states = tuple(answers.get(item.text, SAT) for item in trusted.requirements)
+    validated = plan(trusted, prompt, {where: remove(target, ask)}, states, gate(trusted))
     assert [edit.change_kind for edit in validated.edits] == [ChangeKind.OBJECT_REMOVE]
 
 
 def test_a_removal_and_a_no_x_bound_to_one_edit_are_refused() -> None:
     # The gate's rule (514): one negative among the bound requirements refuses the whole edit.
-    prompt = "A cat, remove the hat, no hat"
+    prompt = "A cat, remove the hat, no dog"
     trusted = build(
         prompt,
         [
             ("A cat", "entity", "object_add"),
             ("remove the hat", "event", "object_remove", (0,)),
-            ("no hat", "negative", "object_remove", (0,)),
+            ("dog", "entity", "object_remove"),
+            ("no dog", "negative", "object_remove", (2, 0), 2),
         ],
     )
     pairs = [item.id for item in trusted.requirements[1:]]

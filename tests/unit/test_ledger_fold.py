@@ -37,6 +37,7 @@ from image_correction.change_kinds import (
 from image_correction.contracts import CorrectionPolicy
 from image_correction.observation_audit import (
     EditProposal,
+    ObservationAuditError,
     ObservationVerdict,
     assemble_audit_plan,
     parse_observations,
@@ -83,14 +84,19 @@ STORED_ANSWERS = {
 
 
 def edit10(*, fold: bool) -> RequirementLedger:
-    # Fold off: the saved reply plus flags (its digest is pinned). Fold on: the SIMULATED V22
-    # shape that also flags the verb "Đổi" (decision 562).
-    rows = shapes.EDIT10_V22_VERB if fold else shapes.EDIT10_V22
-    return shapes.ledger(shapes.EDIT_PROMPT, rows, edit_instruction=fold)
+    if not fold:
+        return shapes.ledger(shapes.EDIT_PROMPT, shapes.EDIT10_V22, edit_instruction=False)
+    return shapes.ledger(
+        shapes.EDIT_PROMPT, shapes.EDIT10_V4, edit_instruction=True, negative_targets={1: 0}
+    )
 
 
 def edit9(*, fold: bool) -> RequirementLedger:
-    return shapes.ledger(shapes.EDIT_PROMPT, shapes.EDIT9_V22, edit_instruction=fold)
+    if not fold:
+        return shapes.ledger(shapes.EDIT_PROMPT, shapes.EDIT9_V22, edit_instruction=False)
+    return shapes.ledger(
+        shapes.EDIT_PROMPT, shapes.EDIT9_V4, edit_instruction=True, negative_targets={4: 0}
+    )
 
 
 def texts(ledger: RequirementLedger) -> list[tuple[str, str]]:
@@ -207,7 +213,7 @@ def test_the_folded_negative_stays_audited_and_is_never_exempted() -> None:
 
 
 def test_without_the_fold_the_stored_edit10_audit_still_ends_in_review() -> None:
-    # The shipped behaviour this task fixes, kept as a regression on the unfolded path.
+    # Restoring the historical untyped reply refuses observation before using its answers.
     ledger = edit10(fold=False)
     payload = {
         f"r{index}": {
@@ -217,44 +223,10 @@ def test_without_the_fold_the_stored_edit10_audit_still_ends_in_review() -> None
         }
         for index, item in enumerate(ledger.requirements)
     }
-    verdicts = parse_observations(ledger, payload)
-    plan = assemble_audit_plan(
-        ledger=ledger,
-        verdicts=verdicts,
-        proposals={
-            index_of(ledger, "entity", "một bát phở bò"): EditProposal(
-                "existing_object", "noodle bowl", EditOperationKind.REPLACE, "Make it pho."
-            )
-        },
-    )
-    assert plan["recommendation"] == "review"
-    assert reconcile_qwen_observations(ledger, _report(ledger, plan)).reason_codes == (
-        "observation_unresolved",
-        "observation_dependency_conflict",
-    )
-
-
-def _report(ledger: RequirementLedger, plan: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "contract_version": "1",
-        "stage": "requirement_observation",
-        "ledger_sha256": ledger.sha256,
-        "observations": [
-            {
-                "requirement_id": row["id"],
-                "status": row["status"],
-                "observation_type": row["observation_type"],
-                "evidence": row["evidence"],
-                "boxes_xyxy_norm": [],
-            }
-            for row in plan["requirements"]
-        ],
-        "recommendation": plan["recommendation"],
-        "edit_requirement_ids": list(
-            dict.fromkeys(i for edit in plan["edits"] for i in edit["requirement_ids"])
-        ),
-        "coverage_notes": plan["coverage_notes"],
-    }
+    assert ledger.has_untyped_model_negative
+    assert ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+    with pytest.raises(ObservationAuditError, match="requires a complete ledger"):
+        parse_observations(ledger, payload)
 
 
 GRANTS = grants_from_pairs(
@@ -393,14 +365,13 @@ def test_an_unclear_dependency_still_conflicts(
 
 
 def test_one_blocking_dependency_among_several_keeps_the_conflict() -> None:
-    # "trên bàn" depends on the noodle bowl and the table: one slated-violated, one unclear.
-    answers = {("entity", "bát mì"): WRONG, ("entity", "bàn"): UNCLEAR}
-    outcome, codes = reasons(answers, (("entity", "bát mì"),))
+    # "trên bàn" depends on the incoming bowl and the table: one slated, one unclear.
+    answers = {PHO: WRONG, ("entity", "bàn"): UNCLEAR}
+    outcome, codes = reasons(answers, (PHO,))
     assert outcome is ReconciliationOutcome.NEEDS_REVIEW
     assert "observation_dependency_conflict" in codes
-    # The flagged negative relies on the bowl it names (decision 562), so it is violated with it.
-    both = {("entity", "bát mì"): WRONG, ("entity", "bàn"): WRONG, BOWL: WRONG}
-    slated = (("entity", "bát mì"), ("entity", "bàn"), BOWL)
+    both = {PHO: WRONG, ("entity", "bàn"): WRONG}
+    slated = (PHO, ("entity", "bàn"))
     assert reasons(both, slated)[0] is ReconciliationOutcome.EDIT
 
 
@@ -416,10 +387,11 @@ def test_pending_ids_are_a_pure_function_of_ledger_statuses_and_edit_ids() -> No
     pho = ledger.requirements[index_of(ledger, *PHO)]
     count = ledger.requirements[index_of(ledger, *COUNT)]
     statuses[pho.id] = RequirementStatus.VIOLATED
-    assert pending_recheck_ids(ledger, statuses, {pho.id}) == {count.id}
+    placement = ledger.requirements[index_of(ledger, "relation", "trên bàn")]
+    assert pending_recheck_ids(ledger, statuses, {pho.id}) == {count.id, placement.id}
     assert pending_recheck_ids(ledger, statuses, set()) == frozenset()
-    assert pending_recheck_ids(ledger, statuses, frozenset({pho.id})) == {count.id}
-    assert pending_recheck_ids(ledger, statuses, [pho.id]) == {count.id}
+    assert pending_recheck_ids(ledger, statuses, frozenset({pho.id})) == {count.id, placement.id}
+    assert pending_recheck_ids(ledger, statuses, [pho.id]) == {count.id, placement.id}
 
 
 @settings(deadline=None)
@@ -620,7 +592,11 @@ def test_no_profile_value_reaches_the_fold() -> None:
         {},
     ):
         other = shapes.ledger(
-            shapes.EDIT_PROMPT, shapes.EDIT10_V22_VERB, edit_instruction=True, **overrides
+            shapes.EDIT_PROMPT,
+            shapes.EDIT10_V4,
+            edit_instruction=True,
+            negative_targets={1: 0},
+            **overrides,
         )
         assert other.folded_fragments == base.folded_fragments
         assert texts(other) == texts(base)

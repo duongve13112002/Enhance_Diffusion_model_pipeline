@@ -2200,7 +2200,11 @@ def with_repaired_negative_targets(
 
 
 def _resolve_planner_reply(
-    original: PromptEnvelope, payload: RequirementPlannerPayload
+    original: PromptEnvelope,
+    payload: RequirementPlannerPayload,
+    *,
+    edit_instruction: bool = False,
+    order_verdicts: OrderCheckVerdicts | None = None,
 ) -> tuple[
     tuple[BoundRequirement, ...],
     tuple[PlannerIssue, ...],
@@ -2412,7 +2416,12 @@ def _resolve_planner_reply(
         ):
             issues.append(_text_unbound(item.segment, index))
     ordered = tuple(sorted(bound.values(), key=_bound_key))
-    issues.extend(_scope_issues(original, bound, first))
+    discharged = (
+        _discharged_commands(ordered, order_verdicts)
+        if edit_instruction and not any(issue.blocking for issue in issues)
+        else ()
+    )
+    issues.extend(_scope_issues(original, bound, first, discharged))
     trace = PlannerReplyTrace(
         item_spans=tuple(places.get(index) for index in range(len(payload.requirements))),
         duplicate_of=tuple(duplicate.get(index) for index in range(len(payload.requirements))),
@@ -2433,10 +2442,30 @@ def _scope_issues(
     original: PromptEnvelope,
     bound: Mapping[RequirementKey, BoundRequirement],
     first: Mapping[RequirementKey, int],
+    discharged: Sequence[BoundRequirement],
 ) -> tuple[PlannerIssue, ...]:
     ids = {key: _bound_requirement_id(original, item) for key, item in bound.items()}
+    # An order's covered removal establishes which participant is consumed. Leave all
+    # other edges visible to the scope check, including dependencies of retained rows.
+    covered_targets = {
+        _bound_key(command): {
+            ids[target]
+            for key in command.explicit_carriers or ()
+            if (carrier := bound[key]).requested_edit
+            and isinstance(target := carrier.negative_target, tuple)
+        }
+        for command in discharged
+    }
+    rows = []
+    for key, item in bound.items():
+        row = _bound_carrier_row(item, ids[key], ids)
+        if targets := covered_targets.get(key):
+            row = row._replace(
+                depends_on=tuple(dep for dep in row.depends_on if dep not in targets)
+            )
+        rows.append(row)
     _, conflicts = negative_scope_fold(
-        (_bound_carrier_row(item, ids[key], ids) for key, item in bound.items()),
+        rows,
         include_edit_targets=True,
     )
     return tuple(
@@ -2517,7 +2546,11 @@ class PlannerReplyAnalysis:
 
 
 def analyse_planner_reply(
-    original: PromptEnvelope, payload: RequirementPlannerPayload
+    original: PromptEnvelope,
+    payload: RequirementPlannerPayload,
+    *,
+    edit_instruction: bool = False,
+    order_verdicts: OrderCheckVerdicts | None = None,
 ) -> PlannerReplyAnalysis:
     """Resolve a planner reply once and record where each finding sits (offsets, no text).
 
@@ -2526,7 +2559,9 @@ def analyse_planner_reply(
     raises; a bound overrun is recorded as ``truncation`` and the outcome becomes a domain failure.
     """
 
-    bound, issues, trace = resolve_planner_payload_traced(original, payload)
+    bound, issues, _credited, trace = _resolve_planner_reply(
+        original, payload, edit_instruction=edit_instruction, order_verdicts=order_verdicts
+    )
     raw = original.raw_content
     segment_spans = {index: (start, end) for index, start, end in trace.segment_spans}
     items: list[PlannerDetailItem] = []
@@ -2957,7 +2992,9 @@ def ledger_from_planner_payload(
         raise ValueError("provider payloads require a provider extraction method")
     if type(edit_instruction) is not bool:
         raise ValueError("edit_instruction must be a boolean")
-    requirements, issues, credited = resolve_planner_credit(original, payload)
+    requirements, issues, credited, _trace = _resolve_planner_reply(
+        original, payload, edit_instruction=edit_instruction, order_verdicts=order_verdicts
+    )
     folded: tuple[FoldedFragment, ...] = ()
     if edit_instruction and not any(item.blocking for item in issues):
         requirements, credited, folded = fold_edit_fragments(
@@ -3040,17 +3077,12 @@ def _model_command_carried(
     return True
 
 
-def fold_edit_fragments(
-    original: PromptEnvelope,
+def _discharged_commands(
     requirements: tuple[BoundRequirement, ...],
-    credited: tuple[CreditedSpan, ...],
-    *,
     order_verdicts: OrderCheckVerdicts | None,
-) -> tuple[tuple[BoundRequirement, ...], tuple[CreditedSpan, ...], tuple[FoldedFragment, ...]]:
-    """Fold only explicit model edit-command events; never narrow negative obligations."""
-
+) -> tuple[BoundRequirement, ...]:
     declared = {_bound_key(item) for item in requirements}
-    dropped = [
+    return tuple(
         item
         for item in requirements
         if item.provider_authored
@@ -3065,7 +3097,19 @@ def fold_edit_fragments(
             for other in requirements
         )
         and _model_command_carried(item, requirements, order_verdicts)
-    ]
+    )
+
+
+def fold_edit_fragments(
+    original: PromptEnvelope,
+    requirements: tuple[BoundRequirement, ...],
+    credited: tuple[CreditedSpan, ...],
+    *,
+    order_verdicts: OrderCheckVerdicts | None,
+) -> tuple[tuple[BoundRequirement, ...], tuple[CreditedSpan, ...], tuple[FoldedFragment, ...]]:
+    """Fold only explicit model edit-command events; never narrow negative obligations."""
+
+    dropped = _discharged_commands(requirements, order_verdicts)
     if not dropped or len(dropped) == len(requirements):
         return requirements, credited, ()
     fragments: list[FoldedFragment] = []

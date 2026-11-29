@@ -262,10 +262,10 @@ def test_the_planner_hold_refuses_a_repair_that_flags_an_event_the_first_reply_d
     repaired = shapes.ledger(TRUSTED, (*TRUSTED_ROWS, row), edit_instruction=True)
     original = shapes.envelope(TRUSTED)
     assert _trusted(repaired) and len(repaired.folded_fragments) == 1
-    held = _hold_repair_to_first_reply(repaired, _bindings(frozenset()), (), original)
+    held = _hold_repair_to_first_reply(repaired, _bindings(frozenset()), (), original, {})
     assert held.coverage_verdict.value == "needs_review" and not _trusted(held)
     assert REPAIR_DROPPED_REQUIREMENT_CODE in {item.code for item in held.diagnostics}
-    kept = _hold_repair_to_first_reply(repaired, _bindings(frozenset({(4, 12)})), (), original)
+    kept = _hold_repair_to_first_reply(repaired, _bindings(frozenset({(4, 12)})), (), original, {})
     assert kept == repaired
 
 
@@ -273,14 +273,16 @@ def test_the_planner_hold_ignores_events_when_the_job_is_not_an_edit() -> None:
     row: shapes.Row = ("event", 4, 12, "object_add", True, (0, 1))
     repaired = shapes.ledger(TRUSTED, (*TRUSTED_ROWS, row), edit_instruction=False)
     held = _hold_repair_to_first_reply(
-        repaired, _bindings(frozenset()), (), shapes.envelope(TRUSTED)
+        repaired, _bindings(frozenset()), (), shapes.envelope(TRUSTED), {}
     )
     assert _trusted(repaired) and held == repaired
 
 
 def _plan_reply(flagged: bool) -> str:
     row: shapes.Row = ("event", 4, 12, "object_add", flagged, (0, 1))
-    return shapes.payload(TRUSTED, (*TRUSTED_ROWS, row)).model_dump_json(exclude_none=True)
+    return shapes.payload(TRUSTED, (*TRUSTED_ROWS, row), negative_targets={}).model_dump_json(
+        exclude_none=True
+    )
 
 
 def _planned(*, edit_instruction: bool, flagged: bool) -> Any:
@@ -330,7 +332,9 @@ def test_the_merged_repair_hold_refuses_a_raised_event_flag(
         if first_flagged is None
         else SimpleNamespace(
             plan=shapes.payload(
-                TRUSTED, (*TRUSTED_ROWS, ("event", 4, 12, "object_add", first_flagged, (0, 1)))
+                TRUSTED,
+                (*TRUSTED_ROWS, ("event", 4, 12, "object_add", first_flagged, (0, 1))),
+                negative_targets={},
             )
         )
     )
@@ -339,4 +343,7 @@ def test_the_merged_repair_hold_refuses_a_raised_event_flag(
         first,  # type: ignore[arg-type]
         repaired,
     )
-    assert verdict == (REPAIR_RAISED_EDIT_FLAG if refused else None)
+    if first_flagged is None:
+        assert verdict == "repair_changed_negative_scope"
+    else:
+        assert verdict == (REPAIR_RAISED_EDIT_FLAG if refused else None)
