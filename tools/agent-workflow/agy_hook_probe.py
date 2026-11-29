@@ -109,6 +109,8 @@ REPORT_SCHEMA = "agy-probe-report/1"
 COMMITTED_PROFILE = "tools/agent-workflow/agy_profiles.json"
 PROFILE_LOCAL = "local"
 PROFILE_COMMITTED = "committed"
+# protocol-bound: the probe cells whose report must carry the Codex profile digest of this checkout
+CODEX_BOUND_PROBES = frozenset({"C1"})
 # artifact-bound (review F1): the code outside the `guard_digest` closure whose bytes decide a probe verdict, i.e.
 # the driver with every judge (`judge_*`, `d1_checks`, `d2_checks`) and the one helper module it loads that the
 # guard does not list. Every other module the driver loads through `backend.module(...)` is in the guard closure.
@@ -172,9 +174,9 @@ def _b(probe: str, *checks: str) -> Binding:
 
 
 # protocol-bound binding table (decision 758), aligned with the probe cells as built in `agy_probe_run.py`
-# (`tasks/R3_AGY_BUILD_TASK.md` "Binding alignment"). Every check named here is one a live report carries; the
-# only name the probe side does not emit yet is `codex_turn_after_agy_complete` (C1, `blocked_quota`), so
-# `codex_after_agy` stays unprovable until then. `None` = no binding is defined: the cell is always refused.
+# (`tasks/R3_AGY_BUILD_TASK.md` "Binding alignment"). Every check named here is one a live report carries
+# (C1 emits `codex_turn_after_agy_complete` since decision 786). `None` = no binding is defined: the cell is
+# always refused.
 BINDINGS: dict[str, Binding | None] = {
     # PM answer Q4 to the probe worker (2026-11-27, pending user review): the A1 host containment check.
     "tree_gate": _b("A1", "tree_containment_measured"),
@@ -345,6 +347,11 @@ def judge_cell(
     driver = current.get("driver_sha256")
     if not isinstance(driver, str) or report.get("driver_sha256") != driver:
         raise ValueError(f"{name}: stale driver_sha256: rerun probe {binding.probe}")
+    if binding.probe in CODEX_BOUND_PROBES:
+        # Q01: the Codex evidence belongs to this checkout's Codex profile, never another one
+        codex = current.get("codex_profile_sha256")
+        if not isinstance(codex, str) or report.get("codex_profile_sha256") != codex:
+            raise ValueError(f"{name}: stale codex_profile_sha256: rerun probe {binding.probe}")
     # A report attests only the role it ran as (review F1): an A8 run as another profile role never qualifies
     # `agy-review`; a host cell carries no role.
     if binding.role is not None:
@@ -509,6 +516,15 @@ def expected_bindings(
         "driver_sha256": driver_digest(Path(backend.HERE)),
     }
     probe_cfg = rt.get("probe")
+    # Q01: the local Codex profile C1's Codex turn resolved its role from (`probe.c1_codex_config`). An absent
+    # or unreadable file leaves the key out: a C1 report then refuses by name (`judge_cell`).
+    try:
+        codex_config = backend.contained(
+            root, backend.relative(probe_cfg["c1_codex_config"], "probe.c1_codex_config")
+        )
+        current["codex_profile_sha256"] = hashlib.sha256(codex_config.read_bytes()).hexdigest()
+    except (TypeError, KeyError, OSError, ValueError):
+        pass
     if isinstance(probe_cfg, dict):
         current["roles"] = {
             ROLE_PROBE: probe_cfg.get("role"),

@@ -294,6 +294,15 @@ def check_value(field: str, value: object, kind: object, tool: str, ax: dict[str
     elif kind == "positive_int":
         if type(value) is not int or value <= 0:
             raise Denial("malformed_call", "positive integer required")
+    elif kind == "bounded_int":
+        # the bound is a profile value (`tool_schemas.<tool>.bounds`, validated by `agy_backend.tool_bounds`); an
+        # absent or non-integer bound denies, so a hand-edited policy can never open the value
+        bounds = ax["config"]["runtime"]["tool_schemas"][tool].get("bounds")
+        bound = bounds.get(field) if isinstance(bounds, dict) else None
+        if type(bound) is not int or bound <= 0:
+            raise Denial("value_rule", f"{field}: no bound")
+        if type(value) is not int or not 1 <= value <= bound:
+            raise Denial("malformed_call", f"{field}: integer in 1..{bound} required")
     elif kind == "bool":
         if type(value) is not bool:
             raise Denial("malformed_call", "boolean argument required")
