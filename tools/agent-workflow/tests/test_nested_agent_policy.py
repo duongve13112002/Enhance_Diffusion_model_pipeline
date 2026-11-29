@@ -27,6 +27,7 @@ from nested_agent_cases import (
     PS_PREFIXES,
     QUOTE_FAMILIES,
     encoded,
+    lint_module_cases,
     read_only_cases,
 )
 
@@ -252,6 +253,68 @@ def test_read_only_grammar_profile_override(grammar: str, command: str) -> None:
     profile["nested_agent_exemptions"] = [f"{grammar}_typo"]
     with pytest.raises(ValueError, match="nested_agent_exemptions"):
         agent_names.policy(profile)
+
+
+@pytest.mark.parametrize("grammar,tool,command", lint_module_cases())
+def test_lint_module_profile_override(grammar: str, tool: str, command: str) -> None:
+    profile = {**PROFILE, "nested_agent_programs": [MARKER]}
+    for enabled in ([tool], [grammar]):
+        profile["nested_agent_exemptions"] = enabled
+        assert denied(command, agent_names.policy(profile), project_python=sys.executable)
+    profile["nested_agent_exemptions"] = [grammar, tool]
+    assert not denied(command, agent_names.policy(profile), project_python=sys.executable)
+    if grammar == "venv_python_lint_paths":
+        assert denied(command, agent_names.policy(profile), project_python=None)
+    profile["nested_agent_exemptions"] = [f"{grammar}_typo", tool]
+    with pytest.raises(ValueError, match="nested_agent_exemptions"):
+        agent_names.policy(profile)
+
+
+@given(
+    st.sampled_from(("ruff check", "ruff format --check", "ruff format --diff", "mypy")),
+    st.lists(
+        st.sampled_from(("--strict", "--statistics", "--no-incremental", "--unknown", "--")),
+        max_size=4,
+    ),
+    st.booleans(),
+)
+def test_lint_module_reuses_direct_option_rules(
+    tool: str, options: list[str], no_bytecode: bool
+) -> None:
+    command = " ".join([tool, *options, MARKER])
+    profile = {**PROFILE, "nested_agent_programs": [MARKER]}
+    prefix = "python -B -m" if no_bytecode else "python -m"
+    assert denied(command, profile) == denied(f"{prefix} {command}", profile)
+
+
+@pytest.mark.parametrize(
+    "command,refused",
+    [
+        ("ruff format --check {file}", False),
+        ("ruff format --diff {file}", False),
+        ("ruff check {file}", False),
+        ("mypy --strict {file}", False),
+        ('"{venv}" -B -m ruff check {file}', False),
+        ('"{venv}" -B -m ruff format --check {file}', False),
+        ('"{venv}" -B -m mypy --strict {file}', False),
+        ("pytest {file}", False),
+        ("python -m pytest {file}", False),
+        ('"{venv}" -B tools/agent-workflow/test_slot.py -- "{venv}" -m pytest {file}', True),
+        ("git diff -- {file}", False),
+        ("git show HEAD:{file}", False),
+        ("git log -n 5 -- {file}", False),
+    ],
+)
+def test_footer_commands_on_dispatcher(command: str, refused: bool) -> None:
+    cfg = gc.load()
+    command = command.format(
+        file="tools/agent-workflow/cli_worker.py", venv=Path(sys.executable).as_posix()
+    )
+    if refused:
+        with pytest.raises(nested.DenialError, match="starts or names"):
+            nested.check_worker_shell(command, cfg["worker_runtime"], cfg)
+    else:
+        nested.check_worker_shell(command, cfg["worker_runtime"], cfg)
 
 
 @pytest.mark.parametrize("key", agent_names.POLICY_FIELDS)

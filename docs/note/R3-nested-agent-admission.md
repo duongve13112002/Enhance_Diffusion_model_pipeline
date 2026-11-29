@@ -10,6 +10,8 @@ its exact data position in a standalone literal command.
 | `select_string_paths` | Literal search patterns and paths, including named `-Pattern`, `-Path` and `-LiteralPath` values. |
 | `get_content_paths` | Positional paths and named `-Path` and `-LiteralPath` values. |
 | `ruff_check_paths`, `mypy_paths` | Positional inspection inputs to `ruff check` and `mypy`. Explicit configuration options stay visible. |
+| `ruff_format_paths` | Paths to `ruff format` when an effective `--check` or `--diff` appears before the end-of-options marker. |
+| `python_lint_paths`, `venv_python_lint_paths` | Module invocations reuse the selected Ruff or mypy grammar. The former selects the exact bare `python` spelling. The latter selects the absolute executable of the venv running the host hook. |
 | `sed_print_paths` | Path operands after `sed -n` and a literal print-only expression. |
 | `git_read` | Positional revisions and paths for approved read subcommands. Literal ancestry such as `HEAD~1` and numeric spellings such as `-U5`, `-n 5` and `--max-count=5` are accepted. |
 
@@ -20,6 +22,13 @@ in Claude's `guard_config.json`, and `runtime.nested_agent_exemptions` in
 an empty list. Unknown options, explicit helper launches, compound commands and
 expansions keep the full scan. The lexical boundary covers submitted command text and
 decoded children. Files and values constructed at execution time are outside it.
+
+Module inspection accepts an optional `-B` before `-m ruff` or `-m mypy`.
+The venv form accepts the PowerShell call operator with a literal interpreter path.
+On Windows the path can use forward slashes or single-quoted native separators.
+The existing pytest slot guard still applies to worker test commands.
+Ruff and mypy syntax was checked against the installed Ruff 0.16.7 and mypy 2.3.1
+module help under CPython 3.12.10.
 
 PowerShell uses quote families U+0027 and U+2018–U+201B, and U+0022 and U+201C–U+201E.
 The lexer and name scan share them. Data masking retains the whole command when it

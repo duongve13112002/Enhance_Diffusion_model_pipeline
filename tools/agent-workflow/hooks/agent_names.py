@@ -11,6 +11,9 @@ POLICY_FIELDS = ("nested_agent_programs", "match_scope", "nested_agent_exemption
 LAUNCH = "launch"
 MENTIONS = "launch_and_mentions"
 # Protocol-bound grammar identifiers. Profiles choose which grammars to enable.
+RUFF_FORMAT_PATHS = "ruff_format_paths"
+PYTHON_LINT_PATHS = "python_lint_paths"
+VENV_PYTHON_LINT_PATHS = "venv_python_lint_paths"
 SEARCH_PATH_GRAMMARS = {
     "rg": "rg_paths",
     "grep": "grep_paths",
@@ -26,6 +29,9 @@ EXEMPTIONS = frozenset(
         "get_content_paths",
         "ruff_check_paths",
         "mypy_paths",
+        RUFF_FORMAT_PATHS,
+        PYTHON_LINT_PATHS,
+        VENV_PYTHON_LINT_PATHS,
         "sed_print_paths",
         *SEARCH_PATH_GRAMMARS.values(),
     }

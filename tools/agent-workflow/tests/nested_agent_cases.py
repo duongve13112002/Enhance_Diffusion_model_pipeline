@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import sys
+from pathlib import Path
 
 import pytest
 from _pytest.mark.structures import ParameterSet
@@ -29,6 +31,8 @@ def read_only_cases() -> list[tuple[str, str]]:
         ("get_content_paths", f"Get-Content -Tail 5 -LiteralPath:{MARKER}"),
         ("get_content_paths", f"Get-Content \u2013LiteralPath {MARKER}"),
         ("ruff_check_paths", f"ruff check --output-format=concise {MARKER}"),
+        ("ruff_format_paths", f"ruff format --check {MARKER}"),
+        ("ruff_format_paths", f"ruff format {MARKER} --diff"),
         ("mypy_paths", f"mypy --strict --python-version 3.12 {MARKER}"),
         ("sed_print_paths", f"sed -n '1,20p' {MARKER}"),
         ("git_read", f"git diff -U5 HEAD~1 -- {MARKER}"),
@@ -37,6 +41,30 @@ def read_only_cases() -> list[tuple[str, str]]:
         ("git_read", f"git log -n5 -- {MARKER}"),
         ("git_read", f"git log --max-count=5 -- {MARKER}"),
         ("git_read", f"git log -5 -- {MARKER}"),
+    ]
+
+
+def lint_module_cases() -> list[tuple[str, str, str]]:
+    venv = Path(sys.executable).as_posix()
+    return [
+        ("python_lint_paths", "ruff_check_paths", f"python -m ruff check {MARKER}"),
+        ("python_lint_paths", "ruff_format_paths", f"python -B -m ruff format --diff {MARKER}"),
+        ("python_lint_paths", "mypy_paths", f"python -m mypy --strict {MARKER}"),
+        (
+            "venv_python_lint_paths",
+            "ruff_check_paths",
+            f'"{venv}" -B -m ruff check --output-format=concise {MARKER}',
+        ),
+        (
+            "venv_python_lint_paths",
+            "ruff_format_paths",
+            f'& "{venv}" -m ruff format --check {MARKER}',
+        ),
+        (
+            "venv_python_lint_paths",
+            "mypy_paths",
+            f"& '{sys.executable}' -B -m mypy --follow-imports=silent --no-incremental {MARKER}",
+        ),
     ]
 
 
@@ -102,6 +130,38 @@ def fix_catalogue() -> list[ParameterSet]:
         pytest.param(command, True, True, id=f"M4-unclassified-{i}")
         for i, command in enumerate(unsafe)
     )
+    cases.extend(
+        pytest.param(command, False, True, id=f"N1b-{grammar}-{tool}")
+        for grammar, tool, command in lint_module_cases()
+    )
+    still_denied = {
+        "format-write": f"ruff format {MARKER}",
+        "format-mode-is-data": f"ruff format -- --check {MARKER}",
+        "format-option": f"ruff format --check --config=config.toml {MARKER}",
+        "module-format-write": f"python -m ruff format {MARKER}",
+        "module-mode-is-data": f"python -m ruff format -- --diff {MARKER}",
+        "module-mypy-option": f"python -m mypy --unknown {MARKER}",
+        "module-ruff-option": f"python -m ruff check --fix {MARKER}",
+        "interpreter-option": f"python -I -m mypy {MARKER}",
+        "interpreter-alias": f"python3 -m mypy {MARKER}",
+        "interpreter-false-venv": f"elsewhere/.venv/Scripts/python.exe -m mypy {MARKER}",
+        "interpreter-arbitrary": f"runner -m mypy {MARKER}",
+        "module-compile": f"python -m py_compile {MARKER}",
+        "module-unknown": f"python -m othermodule {MARKER}",
+        "pipe": f"python -m mypy {MARKER} | head -50",
+        "cat": f"cat {MARKER}",
+        "head": f"head -50 {MARKER}",
+        "wc": f"wc -l {MARKER}",
+        "ls": f"ls -la {MARKER}",
+        "git-add": f"git add {MARKER}",
+        "call-other-tool": f"& ruff format --check {MARKER}",
+    }
+    cases.extend(
+        pytest.param(command, True, True, id=f"N1-deny-{shape}")
+        for shape, command in still_denied.items()
+    )
+    child = encoded(f"pwsh -/enc {encoded(MARKER)}")
+    cases.append(pytest.param(f"pwsh --EncodedCommand {child}", True, True, id="N1c-encoded"))
     return cases
 
 

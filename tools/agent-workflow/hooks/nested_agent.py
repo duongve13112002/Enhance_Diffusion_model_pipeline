@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
+import sys
 import unicodedata
 from collections.abc import Mapping, Sequence
 from typing import Any
@@ -13,7 +14,10 @@ from agent_names import (
     LAUNCH,
     PS_DASHES,
     PS_SMART_QUOTES,
+    PYTHON_LINT_PATHS,
+    RUFF_FORMAT_PATHS,
     SEARCH_PATH_GRAMMARS,
+    VENV_PYTHON_LINT_PATHS,
     normal_part,
     program_names,
     strip_program_suffixes,
@@ -24,6 +28,7 @@ from process_guard import ps_option
 # command, so only those words can ever be replaced with inert data.
 _SIMPLE_WORD = re.compile(r'''[^\s'"$`^\\|;&<>(){}\[\]*?!#%]+|'[^'\r\n]*'|"[^"$`\\\r\n]*"''')
 _LITERAL_TILDE = re.compile(r"[\w./-]+(?:~[0-9]*)+")
+_PS_CALL_PREFIX = re.compile(r"&[ \t]+")
 _SHELL_OPERATORS = re.compile(r"[|;&\n(){}`]")
 _ANSI_QUOTE = re.compile(r"\$'((?:\\.|[^'\\])*)'")
 _ANSI_NUMERIC = re.compile(
@@ -77,6 +82,7 @@ _GET_CONTENT_VALUES = {
 }
 _RUFF_CHECK_SWITCHES = {"-q", "-v", "--quiet", "--verbose", "--no-cache", "--statistics"}
 _RUFF_CHECK_VALUES = {"--output-format", "--select", "--ignore", "--target-version"}
+_RUFF_FORMAT_MODES = {"--check", "--diff"}
 _MYPY_SWITCHES = {
     "--strict",
     "--show-error-codes",
@@ -366,6 +372,45 @@ def search_positions(words: list[str], head: str, *, all_operands: bool) -> dict
     return data_positions(found, all_operands=all_operands)
 
 
+def lint_module_start(
+    words: list[str], enabled: Sequence[str], project_python: str | None
+) -> int | None:
+    head = words[0]
+    project_head = project_python is not None and head == project_python
+    if project_python is not None and sys.platform == "win32":
+        project_head = head.replace("\\", "/") == project_python.replace("\\", "/")
+    if not (
+        (PYTHON_LINT_PATHS in enabled and head == "python")
+        or (VENV_PYTHON_LINT_PATHS in enabled and project_head)
+    ):
+        return None
+    option = 2 if words[1:2] == ["-B"] else 1
+    return option + 1 if words[option : option + 2] in (["-m", "ruff"], ["-m", "mypy"]) else None
+
+
+def lint_positions(words: list[str], start: int, enabled: Sequence[str]) -> dict[int, int]:
+    tool = words[start : start + 2]
+    if "ruff_check_paths" in enabled and tool == ["ruff", "check"]:
+        found = arguments(words, start + 2, _RUFF_CHECK_SWITCHES, _RUFF_CHECK_VALUES, set())
+    elif "mypy_paths" in enabled and tool[:1] == ["mypy"]:
+        found = arguments(words, start + 1, _MYPY_SWITCHES, _MYPY_VALUES, set())
+    elif RUFF_FORMAT_PATHS in enabled and tool == ["ruff", "format"]:
+        first_arg = start + 2
+        found = arguments(words, first_arg, _RUFF_FORMAT_MODES, set(), set())
+        if found is None:
+            return {}
+        # A spelling after -- is a path, so it cannot turn formatting into a read.
+        operands = set(found[0])
+        if not any(
+            word in _RUFF_FORMAT_MODES and index not in operands
+            for index, word in enumerate(words[first_arg:], start=first_arg)
+        ):
+            return {}
+    else:
+        return {}
+    return data_positions(found, all_operands=True)
+
+
 def exempt_positions(words: list[str], enabled: Sequence[str]) -> dict[int, int]:
     head = words[0]
     ps_head = head.lower() if head.isascii() else ""
@@ -388,15 +433,8 @@ def exempt_positions(words: list[str], enabled: Sequence[str]) -> dict[int, int]
             ),
             all_operands=True,
         )
-    if "ruff_check_paths" in enabled and words[:2] == ["ruff", "check"]:
-        return data_positions(
-            arguments(words, 2, _RUFF_CHECK_SWITCHES, _RUFF_CHECK_VALUES, set()),
-            all_operands=True,
-        )
-    if "mypy_paths" in enabled and head == "mypy":
-        return data_positions(
-            arguments(words, 1, _MYPY_SWITCHES, _MYPY_VALUES, set()), all_operands=True
-        )
+    if head in {"ruff", "mypy"}:
+        return lint_positions(words, 0, enabled)
     if (
         "sed_print_paths" in enabled
         and words[:2] == ["sed", "-n"]
@@ -422,17 +460,28 @@ def exempt_positions(words: list[str], enabled: Sequence[str]) -> dict[int, int]
     return {}
 
 
-def mask_data(command: str, exemptions: Sequence[str]) -> str:
-    tokens = simple_words(command)
+def mask_data(command: str, exemptions: Sequence[str], project_python: str | None = None) -> str:
+    call = _PS_CALL_PREFIX.match(command)
+    offset = call.end() if call is not None else 0
+    tokens = simple_words(command[offset:])
     if not tokens or tokens[0][1] != 0:
         return command
-    positions = exempt_positions([value for value, _start, _end in tokens], exemptions)
+    words = [value for value, _start, _end in tokens]
+    module = lint_module_start(words, exemptions, project_python)
+    if module is not None:
+        positions = lint_positions(words, module, exemptions)
+    elif call is not None:
+        return command
+    else:
+        positions = exempt_positions(words, exemptions)
     # Replace whole proven data words with whitespace while retaining source
     # boundaries. All executable syntax and every unclassified input stays.
     parts: list[str] = []
     cursor = 0
     for index in sorted(positions):
         _value, start, end = tokens[index]
+        start += offset
+        end += offset
         prefix = positions[index]
         if prefix and command[start] in "'\"":
             start += 1
@@ -465,6 +514,7 @@ def check(
     launchers: list[str],
     max_chars: int,
     max_operators: int,
+    project_python: str | None = None,
 ) -> None:
     if not isinstance(command, str) or not command.strip():
         raise DenialError("malformed_call", "shell tool requires a command")
@@ -475,7 +525,7 @@ def check(
     try:
         names = set(profile["nested_agent_programs"])
         if profile["match_scope"] == LAUNCH:
-            command = mask_data(command, profile["nested_agent_exemptions"])
+            command = mask_data(command, profile["nested_agent_exemptions"], project_python)
         for shell in shells:
             walk = st.walk(command, shell, launchers, strict_encoded=True)
             if walk.too_deep:
@@ -508,4 +558,5 @@ def check_worker_shell(command: object, profile: Mapping[str, Any], cfg: Mapping
         launchers=cfg["pytest_slot"]["launchers"],
         max_chars=cfg["max_command_chars"],
         max_operators=cfg["worker_runtime"]["nested_agent_max_operators"],
+        project_python=sys.executable if sys.prefix != sys.base_prefix else None,
     )
