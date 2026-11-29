@@ -9,8 +9,179 @@ from pathlib import Path
 
 import agy_guard as guard
 import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 from test_cli_worker_agy import agy, result
 from test_cli_worker_agy import agy_world as agy_world
+
+
+@settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(
+    wait=st.one_of(
+        st.none(),
+        st.booleans(),
+        st.integers(),
+        st.floats(allow_nan=False, allow_infinity=False),
+        st.text(),
+        st.sampled_from(
+            [
+                -1,
+                0,
+                "14400000",
+                14_400_000.0,
+                14_399_999,
+                14_400_000,
+                14_400_001,
+                2**31 - 1,
+                2**31,
+                2**63,
+                10**30,
+            ]
+        ),
+    ),
+    omitted=st.booleans(),
+    reverse=st.booleans(),
+    nested=st.booleans(),
+)
+def test_foreground_wait_admission_invariant(agy_world, wait, omitted, reverse, nested):
+    w = agy_world
+    args = [("CommandLine", "claude --version" if nested else "echo 1")]
+    if not omitted:
+        args.append(("WaitMsBeforeAsync", wait))
+    raw = json.dumps(
+        {"toolCall": {"name": "run_command", "args": dict(args[::-1] if reverse else args)}}
+    )
+    payload = agy.strict_json(raw.encode(), 10000, 16)
+    floor, ceiling = 14_400_000, 2**31 - 1
+    assert w.ax["settings"]["command_min_wait_ms"] == floor
+    assert w.ax["settings"]["command_max_wait_ms"] == ceiling
+    if not nested and not omitted and type(wait) is int and floor <= wait <= ceiling:
+        assert guard.decide(payload, w.ax) == {"decision": "allow"}
+    else:
+        with pytest.raises(guard.Denial) as exc:
+            guard.decide(payload, w.ax)
+        expected = ("protected", "nested_agent") if nested else ("ordinary", "foreground_wait")
+        assert guard.tc.classify(exc.value) == expected
+        assert guard.tc.parse_reason(guard.tc.reason_text(*expected)) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"WaitMsBeforeAsync":1,"WaitMsBeforeAsync":14400000}',
+        '{"WaitMsBeforeAsync":' + "9" * 5000 + "}",
+    ],
+)
+def test_bad_wait_wire_never_reaches_guard(raw):
+    with pytest.raises(ValueError):
+        agy.strict_json(raw.encode(), 10000, 16)
+
+
+@pytest.mark.parametrize("field", ["command_min_wait_ms", "command_max_wait_ms"])
+@pytest.mark.parametrize("value", [None, True, -1, 0, "14400000", 1.0])
+def test_wait_bounds_missing_and_invalid_refuse_at_load(agy_world, field, value):
+    def modify(cfg):
+        role = cfg["roles"]["agy-dev"]
+        if value is None:
+            role.pop(field)
+        else:
+            role[field] = value
+
+    with pytest.raises(ValueError, match=r"required keys|positive integer"):
+        resolved(agy_world, modify)
+
+
+def test_wait_schema_cannot_drift_to_positive_int(agy_world):
+    with pytest.raises(ValueError, match="WaitMsBeforeAsync"):
+        resolved(
+            agy_world,
+            lambda cfg: cfg["runtime"]["tool_schemas"]["run_command"]["types"].update(
+                WaitMsBeforeAsync="positive_int"
+            ),
+        )
+
+
+def test_guard_refuses_wait_schema_drift_even_after_binding_validation(agy_world, monkeypatch):
+    ax = agy_world.ax
+    schema = ax["config"]["runtime"]["tool_schemas"]["run_command"]
+    schema["types"]["WaitMsBeforeAsync"] = "positive_int"
+    monkeypatch.setattr(guard.backend, "validate_binding", lambda _: None)
+    payload = {"toolCall": {"name": "run_command", "args": {"CommandLine": "echo x"}}}
+    with pytest.raises(ValueError, match="WaitMsBeforeAsync"):
+        guard.decide(payload, ax)
+
+
+def test_wait_override_and_ceiling_reach_the_bound_worker(agy_world):
+    w = agy_world
+    cfg = copy.deepcopy(w.cfg)
+    cfg["roles"]["agy-dev"].update(command_min_wait_ms=14_500_000, command_max_wait_ms=18_000_001)
+    w.config.write_text(json.dumps(cfg), encoding="utf8")
+    cfg = agy.load_config(w.config, root=w.root)
+    base = agy.resolve_worker(cfg, "agy-dev", w.root, w.cwd, "other", w.config, {})
+    ax = agy.resolve_worker(
+        cfg, "agy-dev", w.root, w.cwd, "other", w.config, {"timeout_minutes": 300}
+    )
+    assert agy.effective_wait_ms(base["settings"]) == 14_500_000
+    assert agy.effective_wait_ms(ax["settings"]) == 18_000_000
+    assert "18000000" in agy.build_command({**w.worker, "agy": ax}, w.root / "brief.md", False)[2]
+    for wait in (17_999_999, 18_000_000, 18_000_001, 18_000_002):
+        payload = {
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "echo 1", "WaitMsBeforeAsync": wait},
+            }
+        }
+        if wait in (18_000_000, 18_000_001):
+            assert guard.decide(payload, ax)["decision"] == "allow"
+        else:
+            with pytest.raises(guard.Denial, match="foreground"):
+                guard.decide(payload, ax)
+    with pytest.raises(ValueError, match="command_max_wait_ms"):
+        agy.resolve_worker(
+            cfg, "agy-dev", w.root, w.cwd, "other", w.config, {"timeout_minutes": 301}
+        )
+
+
+def test_stop_role_requires_both_probe_identity_and_role(agy_world, monkeypatch):
+    w = agy_world
+    stop = w.cfg["runtime"]["probe"]["stop_role"]
+    with pytest.raises(ValueError, match="A5"):
+        agy.resolve_worker(w.cfg, stop, w.root, w.cwd, "stop", w.config, {})
+    monkeypatch.setattr(agy, "PROBE_RUN", "A5")
+    ax = agy.resolve_worker(w.cfg, stop, w.root, w.cwd, "stop", w.config, {})
+    assert ax["settings"]["timeout_minutes"] == 4
+    assert ax["settings"]["print_timeout_minutes"] == 5
+    assert agy.effective_wait_ms(ax["settings"]) == 300_000
+    monkeypatch.setattr(agy, "PROBE_RUN", "R2")
+    with pytest.raises(ValueError, match="A5"):
+        agy.validate_binding(ax)
+
+
+@given(
+    host=st.integers(1, 9),
+    printed=st.integers(1, 9),
+    stop=st.booleans(),
+    minimum=st.integers(1, 550_000),
+    maximum=st.integers(1, 700_000),
+)
+def test_role_wait_bounds_and_deadline_order_property(host, printed, stop, minimum, maximum):
+    profile = json.loads(agy.CONFIG.read_text(encoding="utf8"))
+    role = dict(
+        profile["roles"]["agy-dev"],
+        model="model",
+        effort="high",
+        timeout_minutes=host,
+        print_timeout_minutes=printed,
+        command_min_wait_ms=minimum,
+        command_max_wait_ms=maximum,
+    )
+    ordered = (host < printed) if stop else (printed < host)
+    covered = max(host, printed) * 60_000 <= minimum <= maximum
+    if ordered and covered:
+        assert agy.validate_role(role, stop_role=stop)["command_min_wait_ms"] == minimum
+    else:
+        with pytest.raises(ValueError):
+            agy.validate_role(role, stop_role=stop)
 
 
 def resolved(w, mutate):

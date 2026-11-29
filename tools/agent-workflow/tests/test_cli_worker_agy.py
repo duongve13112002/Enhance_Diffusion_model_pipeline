@@ -86,9 +86,9 @@ def agy_world(tmp_path, monkeypatch):
             "path_key": None,
             "command_key": "CommandLine",
             "required": ["CommandLine"],
-            "optional": [],
-            "types": {"CommandLine": "text"},
-            "stream_omitted_keys": [],
+            "optional": ["WaitMsBeforeAsync"],
+            "types": {"CommandLine": "text", "WaitMsBeforeAsync": "foreground_wait"},
+            "stream_omitted_keys": ["WaitMsBeforeAsync"],
         },
         "read_file": {
             "path_key": "AbsolutePath",
@@ -466,7 +466,13 @@ def test_start_send_status_retire_and_notify_contract(launcher, capsys):
     assert w.invoke(*w.start) == 0
     entry = w.cw.load()["worker"]
     assert entry["status"] == "idle" and entry["conversation_id"] == SESSION
-    assert w.invoke("send", "--name", "worker", "--message-file", str(w.message)) == 0
+    send = ("send", "--name", "worker", "--message-file", str(w.message))
+    with pytest.raises(SystemExit) as refused:
+        w.invoke(*send, "--timeout-minutes", "999")
+    assert refused.value.code == 2
+    assert "retains the qualified stored role" in capsys.readouterr().err
+    assert w.cw.load()["worker"]["turns"] == 1
+    assert w.invoke(*send) == 0
     assert w.cw.load()["worker"]["turns"] == 2
     assert w.invoke("status", "--json") == 0
     capsys.readouterr()

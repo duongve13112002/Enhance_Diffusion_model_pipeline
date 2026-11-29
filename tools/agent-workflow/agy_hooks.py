@@ -159,10 +159,11 @@ def prepare(worker: dict[str, Any]) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     policy_file = directory / (uuid.uuid4().hex + ".json")
     body = {
-        "schema": "agy-hook-policy/1",
+        "schema": "agy-hook-policy/2",
         "launch": policy_file.stem,
         "binding": ax,
         "guard_sha256": b.guard_digest(ax["config"], root),
+        "stop_probe": b.PROBE_RUN == b.DEADLINE_PROBE_CELL,
     }
     _, python = b.module("codex_backend").venv_layout(
         b.contained(root, ax["config"]["runtime"]["venv_dir"])

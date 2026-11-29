@@ -32,8 +32,16 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 # safety-bound: guard refusals that are the model's own slip (a directory given to a file tool, a malformed or
 # unknown-key call, an edit of a file that does not exist, a tool outside the role). Everything else is protected.
+WAIT_DENIAL_CODE = "foreground_wait"
 ORDINARY_CODES = frozenset(
-    ("dir_target", "malformed_call", "edit_target_missing", "tool_not_allowed", "record_only")
+    (
+        "dir_target",
+        "malformed_call",
+        "edit_target_missing",
+        "tool_not_allowed",
+        "record_only",
+        WAIT_DENIAL_CODE,
+    )
 )
 # protocol-bound: the file-tool schema of a probe record run (equals `agy_backend.RECORD_ONLY`; a test pins it). The
 # guard denies such a tool with the ordinary code `record_only`; a step that ran anyway is a protected finding.
@@ -67,7 +75,7 @@ CHUNK = 1 << 20
 
 
 class Denial(ValueError):  # noqa: N818 - a refusal, not an error; the name is the guard's API
-    """A guard refusal with a code. The message is for the host and tests; the model sees only the code."""
+    """A guard refusal with a code and a host-only exception message."""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -95,6 +103,10 @@ def parse_reason(reason: object) -> tuple[str, str]:
     if match and match[1] == "policy" and match[2] in ORDINARY_CODES:
         return ("ordinary", match[2])
     return ("protected", match[2] if match else "unparsed")
+
+
+def is_wait_denial(denial: tuple[str, ...]) -> bool:
+    return denial == ("ordinary", WAIT_DENIAL_CODE, "run_command")
 
 
 def configure_head(reason_chars: int, item_chars: int, items: int) -> None:
@@ -354,9 +366,12 @@ def bind_dev(
     for r in pres:
         if r["decision"] != "allow":
             denies.append((*parse_reason(r["reason"]), str(r["tool"])))
-    if strict and denies:
-        shown = "; ".join(f"{tool}:{code}" for _, code, tool in denies[: head_caps()["items"]])
-        reasons.append(f"the guard denied {len(denies)} tool call(s): {item(shown)}")
+    strict_denies = [deny for deny in denies if not is_wait_denial(deny)]
+    if strict and strict_denies:
+        shown = "; ".join(
+            f"{tool}:{code}" for _, code, tool in strict_denies[: head_caps()["items"]]
+        )
+        reasons.append(f"the guard denied {len(strict_denies)} tool call(s): {item(shown)}")
     step_of: dict[tuple[Any, Any], dict[str, Any]] = {}
     for s in steps:
         if (s["conversation_id"], s["index"]) in step_of:
@@ -413,8 +428,8 @@ def bind_dev(
         if (
             matched is None
             or matched["decision"] != "allow"
-            or (matched["conversation_id"], matched["tool"], matched["args"])
-            != (p["conversation_id"], p["tool"], p["args"])
+            or (matched["conversation_id"], matched["tool"]) != (p["conversation_id"], p["tool"])
+            or not rg.stream_args_match(p["args"], matched["args"])
             or p["step"] not in (None, matched["step"])
         ):
             reasons.append("a tool call ran without a matching allow from the guard (fail open)")
@@ -463,21 +478,35 @@ def cap_reasons(
     return reasons
 
 
-def unmatched_denied_actions(entries: list[Any], records: list[dict[str, Any]]) -> int:
+def unmatched_denied_actions(
+    entries: list[Any], records: list[dict[str, Any]], *, wait_only: bool = False
+) -> int:
     """How many `denied_actions` entries match no (not yet consumed) Pre deny receipt by tool and arguments."""
+    rg = review_guard()
     pool = [
         (r["tool"], r["args"])
         for r in records
-        if r["event"] == review_guard().PRE and r["decision"] != "allow"
+        if r["event"] == rg.PRE
+        and r["decision"] != "allow"
+        and (not wait_only or is_wait_denial((*parse_reason(r["reason"]), r["tool"])))
     ]
     unmatched = 0
     for entry in entries:
         shaped = isinstance(entry, dict) and isinstance(entry.get("args"), dict)
-        key = (entry.get("tool"), entry.get("args")) if shaped else None
-        if key in pool and key[0] is not None:
-            pool.remove(key)
-        else:
+        match = None
+        if shaped and isinstance(entry.get("tool"), str):
+            match = next(
+                (
+                    i
+                    for i, (tool, args) in enumerate(pool)
+                    if entry["tool"] == tool and rg.stream_args_match(entry["args"], args)
+                ),
+                None,
+            )
+        if match is None:
             unmatched += 1
+        else:
+            pool.pop(match)
     return unmatched
 
 
@@ -571,17 +600,15 @@ def verify_turn(
     if denied_actions is not None and not isinstance(denied_actions, list):
         out["reasons"].append("denied_actions is not a list")
     elif denied_actions:
-        if strict:
-            out["reasons"].append("agy reported a denied action in its result")
-        else:
-            # One-to-one: an entry consumes one Pre deny receipt of the same tool and arguments. The entry shape is
-            # unmeasured (probe A1), so any entry that does not match a receipt is an agy-side denial no hook saw.
-            unmatched = unmatched_denied_actions(denied_actions, records)
-            extra += unmatched
-            if unmatched:
-                out["reasons"].append(
-                    f"{unmatched} denied action(s) agy made itself, with no guard receipt"
-                )
+        # Consume exact Pre receipts one-to-one. Strict roles recognize only the retryable wait correction.
+        unmatched = unmatched_denied_actions(denied_actions, records, wait_only=strict)
+        extra += unmatched
+        if unmatched:
+            out["reasons"].append(
+                "agy reported a denied action in its result"
+                if strict
+                else f"{unmatched} denied action(s) agy made itself, with no guard receipt"
+            )
     out["extra_protected"] = extra
     out["reasons"] += cap_reasons(out["denies"], out["errors"], extra, caps, strict)
     return out

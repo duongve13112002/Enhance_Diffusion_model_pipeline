@@ -274,11 +274,15 @@ def runtime_of(world):
 def test_profile_field_is_required_and_an_override_is_validated(agy_world):
     rt = runtime_of(agy_world)
     schema = rt["tool_schemas"]["run_command"]
-    assert schema["stream_omitted_keys"] == []
+    assert schema["stream_omitted_keys"] == ["WaitMsBeforeAsync"]
     # Non-default override: two optional keys, one of them dropped by the stream.
     schema.update(
         optional=["WaitMsBeforeAsync", "toolSummary"],
-        types={"CommandLine": "text", "WaitMsBeforeAsync": "positive_int", "toolSummary": "text"},
+        types={
+            "CommandLine": "text",
+            "WaitMsBeforeAsync": "foreground_wait",
+            "toolSummary": "text",
+        },
         stream_omitted_keys=["toolSummary"],
     )
     assert agy.validate_runtime(rt)["tool_schemas"]["run_command"]["stream_omitted_keys"] == [

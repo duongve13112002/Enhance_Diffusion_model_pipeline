@@ -216,7 +216,7 @@ def test_writes_and_edits_of_the_same_file_stay_protected(agy_world):
 def test_a_path_typed_command_argument_stays_strict(agy_world):
     w = agy_world
     schema = w.ax["config"]["runtime"]["tool_schemas"]["run_command"]
-    schema["optional"] = ["Cwd"]
+    schema["optional"].append("Cwd")
     schema["types"]["Cwd"] = "path"
     call = evt("run_command", {"CommandLine": "echo x", "Cwd": str(w.cwd / ".agents/skills/x")})
     assert denied_code(lambda: guard.decide(call, w.ax)) == "protected_name"

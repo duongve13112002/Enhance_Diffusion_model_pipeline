@@ -72,6 +72,8 @@ ROLE_KEYS = {
     "access",
     "timeout_minutes",
     "print_timeout_minutes",
+    "command_min_wait_ms",
+    "command_max_wait_ms",
     "allowed_tools",
     "report_paths",
     "deny_mode",
@@ -323,6 +325,10 @@ def validate_hooks(value: object) -> dict[str, Any]:
 BOUNDED_ARGUMENTS: dict[str, frozenset[str]] = {
     "run_command": frozenset({"NotificationTimeoutSeconds"}),
 }
+COMMAND_WAIT_KEY = "WaitMsBeforeAsync"  # Agy hook wire argument name.
+COMMAND_WAIT_KIND = "foreground_wait"  # Adapter schema kind, evaluated against the role.
+MILLISECONDS_PER_MINUTE = 60_000
+DEADLINE_PROBE_CELL = "A5"
 
 
 def tool_bounds(schema: dict[str, Any]) -> dict[str, int]:
@@ -344,7 +350,7 @@ def tool_bounds(schema: dict[str, Any]) -> dict[str, int]:
 def valid_kind(kind: object) -> bool:
     """A value rule: a scalar kind, or a nonempty list of exact allowed text values (an enum)."""
     if isinstance(kind, str):
-        return kind in {"text", "positive_int", "bounded_int", "bool", "path"}
+        return kind in {"text", "positive_int", "bounded_int", "bool", "path", COMMAND_WAIT_KIND}
     return (
         isinstance(kind, list)
         and bool(kind)
@@ -585,6 +591,7 @@ def validate_runtime(value: object) -> dict[str, Any]:
         tool_bounds(schema)
         # RV6: a named bounded argument keeps its bounded type whenever a profile admits it
         types = schema["types"]
+        check_command_wait_schema(name, schema)
         drift = [
             k
             for k in BOUNDED_ARGUMENTS.get(name, ())
@@ -608,7 +615,40 @@ def validate_runtime(value: object) -> dict[str, Any]:
     return rt
 
 
-def validate_role(value: object) -> dict[str, Any]:
+def check_command_wait_schema(tool: str, schema: Mapping[str, Any]) -> None:
+    typed_wait = {key for key, kind in schema["types"].items() if kind == COMMAND_WAIT_KIND}
+    if tool == "run_command":
+        if typed_wait != {COMMAND_WAIT_KEY} or COMMAND_WAIT_KEY not in schema["optional"]:
+            raise ValueError(
+                f"run_command: {COMMAND_WAIT_KEY} must be an optional {COMMAND_WAIT_KIND} wire argument"
+            )
+    elif typed_wait:
+        raise ValueError(f"{tool}: role foreground wait is only a run_command argument")
+
+
+def role_clock_wait_ms(settings: Mapping[str, Any]) -> int:
+    host = positive(settings["timeout_minutes"], "timeout_minutes")
+    printed = positive(settings["print_timeout_minutes"], "print_timeout_minutes")
+    return max(host, printed) * MILLISECONDS_PER_MINUTE
+
+
+def effective_wait_ms(settings: Mapping[str, Any]) -> int:
+    return max(
+        positive(settings["command_min_wait_ms"], "command_min_wait_ms"),
+        role_clock_wait_ms(settings),
+    )
+
+
+def command_wait_admitted(value: object, settings: Mapping[str, Any]) -> bool:
+    maximum = positive(settings["command_max_wait_ms"], "command_max_wait_ms")
+    return type(value) is int and effective_wait_ms(settings) <= value <= maximum
+
+
+def command_wait_instruction(settings: Mapping[str, Any]) -> str:
+    return f"Set {COMMAND_WAIT_KEY} to {effective_wait_ms(settings)} for every run_command."
+
+
+def validate_role(value: object, *, stop_role: bool = False, base: bool = True) -> dict[str, Any]:
     role = shape(value, ROLE_KEYS, "agy role")
     for field in ("model", "effort"):
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", plain(role[field], field)):
@@ -617,8 +657,15 @@ def validate_role(value: object) -> dict[str, Any]:
         raise ValueError("access must be write or readonly")
     for field in ("timeout_minutes", "print_timeout_minutes"):
         positive(role[field], field)
-    if role["print_timeout_minutes"] >= role["timeout_minutes"]:
+    if stop_role and role["timeout_minutes"] >= role["print_timeout_minutes"]:
+        raise ValueError("A5 stop role: owned process deadline must precede the print timeout")
+    if not stop_role and role["print_timeout_minutes"] >= role["timeout_minutes"]:
         raise ValueError("print timeout must be below the owned process deadline")
+    floor = positive(role["command_min_wait_ms"], "command_min_wait_ms")
+    if base and floor < role_clock_wait_ms(role):
+        raise ValueError("command_min_wait_ms must cover both base role clocks")
+    if positive(role["command_max_wait_ms"], "command_max_wait_ms") < effective_wait_ms(role):
+        raise ValueError("command_max_wait_ms must cover the effective command wait")
     if role["deny_mode"] not in DENY_MODES:
         raise ValueError(f"deny_mode must be one of {sorted(DENY_MODES)}")
     for field in ("max_denied_calls", "max_tool_errors"):
@@ -637,6 +684,14 @@ def validate_role(value: object) -> dict[str, Any]:
     ):
         raise ValueError("readonly report path overlaps source")
     return role
+
+
+def uses_stop_role(runtime: Mapping[str, Any], role: str, *, hook_stop_probe: bool = False) -> bool:
+    configured = plain(runtime["probe"].get("stop_role"), "probe.stop_role")
+    stop_role = role == configured
+    if stop_role != (PROBE_RUN == DEADLINE_PROBE_CELL or hook_stop_probe):
+        raise ValueError("the configured stop role is exclusive to the A5 probe")
+    return stop_role
 
 
 def validate_usage(value: object) -> dict[str, Any]:
@@ -705,8 +760,12 @@ def load_config(
     cfg["runtime"] = validate_runtime(record_schemas(cfg["runtime"], record))
     if not isinstance(cfg["roles"], dict) or not cfg["roles"]:
         raise ValueError("roles: nonempty object required")
+    stop_role = plain(cfg["runtime"]["probe"].get("stop_role"), "probe.stop_role")
+    if stop_role not in cfg["roles"]:
+        raise ValueError("probe.stop_role must name a configured role")
     cfg["roles"] = {
-        plain(name, "role name"): validate_role(role) for name, role in cfg["roles"].items()
+        plain(name, "role name"): validate_role(role, stop_role=name == stop_role)
+        for name, role in cfg["roles"].items()
     }
     cfg["usage"] = validate_usage(cfg["usage"])
     return cfg
@@ -869,8 +928,9 @@ def resolve_worker(
         raise ValueError(f"unknown agy role: {role}")
     if set(overrides) - {"model", "effort", "timeout_minutes"}:
         raise ValueError("unknown agy override")
-    settings = validate_role({**cfg["roles"][role], **overrides})
     rt = cfg["runtime"]
+    stop_role = uses_stop_role(rt, role)
+    settings = validate_role({**cfg["roles"][role], **overrides}, stop_role=stop_role, base=False)
     require_supported_platform()
     refuse_record_outside_probe(rt)
     if rt["platform"] != RUNTIME_PLATFORM:
@@ -917,7 +977,9 @@ def write_grants(ax: Mapping[str, Any]) -> list[Path]:
     return grants
 
 
-def validate_binding(value: object) -> dict[str, Any]:
+def validate_binding(
+    value: object, *, hook_stop_probe: bool = False, for_launch: bool = True
+) -> dict[str, Any]:
     ax = shape(
         value,
         {
@@ -942,10 +1004,13 @@ def validate_binding(value: object) -> dict[str, Any]:
     if Path(rt["agy_command"]).is_relative_to(Path(ax["root"])):
         raise ValueError("host CLI must be outside the entire project/worktrees/shared namespace")
     validate_usage(cfg["usage"])
-    settings = validate_role(ax["settings"])
     if not isinstance(cfg["roles"], dict) or ax["role"] not in cfg["roles"]:
         raise ValueError("stored role missing")
-    original = validate_role(cfg["roles"][ax["role"]])
+    stop_role = ax["role"] == rt["probe"].get("stop_role")
+    if for_launch:
+        uses_stop_role(rt, ax["role"], hook_stop_probe=hook_stop_probe)
+    settings = validate_role(ax["settings"], stop_role=stop_role, base=False)
+    original = validate_role(cfg["roles"][ax["role"]], stop_role=stop_role)
     if any(settings[k] != original[k] for k in ROLE_KEYS - {"model", "effort", "timeout_minutes"}):
         raise ValueError("stored role permissions changed")
     root, cwd = Path(plain(ax["root"], "root")), Path(plain(ax["cwd"], "cwd"))
@@ -1006,7 +1071,7 @@ def require_worker(worker: Mapping[str, Any], *, launch: bool = False) -> dict[s
     """Validate a registry row. `launch=True` is for paths that start a turn (they refuse the record-only marker
     outside a probe record run); status, retire and cleanup read a row and must keep working after such a run."""
     try:
-        ax = validate_binding(worker["agy"])
+        ax = validate_binding(worker["agy"], for_launch=launch)
         if launch:
             refuse_record_outside_probe(ax["config"]["runtime"])
         if (
@@ -1114,7 +1179,8 @@ def build_command(
         + message_file.as_posix()
         + ". Work in "
         + Path(ax["cwd"]).as_posix()
-        + ". Run commands in the foreground; do not start background or detached tasks."
+        + ". Keep run_command in the foreground for the entire tool step. "
+        + command_wait_instruction(settings)
         + " Use "
         + Path(ax["scratch"]).as_posix()
         + " for temporary files and test base directories."
