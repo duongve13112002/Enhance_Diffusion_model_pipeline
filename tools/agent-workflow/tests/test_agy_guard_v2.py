@@ -262,6 +262,154 @@ def test_every_optional_text_key_has_a_value_rule(agy_world):
         agy.validate_runtime(refused)
 
 
+# agy 1.5.19 adds it to long commands (receipts: 345, 350, 360)
+NOTIFY = "NotificationTimeoutSeconds"
+
+
+def local_notify(w, bound=900):
+    """The decision-786 LOCAL schema entry: an optional `bounded_int` key, stream-omitted, bounded by profile."""
+    schema = w.ax["config"]["runtime"]["tool_schemas"]["run_command"]
+    for key in ("optional", "stream_omitted_keys"):
+        if NOTIFY not in schema[key]:
+            schema[key] = [*schema[key], NOTIFY]
+    schema["types"][NOTIFY] = "bounded_int"
+    schema["bounds"] = {NOTIFY: bound}
+    return schema
+
+
+def notify_call(value):
+    return evt("run_command", {"CommandLine": "Start-Sleep -Seconds 335", NOTIFY: value})
+
+
+def test_notification_timeout_is_refused_by_the_committed_profile(agy_world):
+    # G04: the committed profile never carries the key, so the guard keeps the unmeasured-key deny
+    committed = json.loads((Path(agy.__file__).parent / "agy_profiles.json").read_text("utf8"))
+    assert NOTIFY not in json.dumps(committed["runtime"]["tool_schemas"])
+    with pytest.raises(Denial) as caught:
+        guard.decide(notify_call(360), agy_world.ax)
+    assert klass(caught) == ("protected", "unmeasured_key")
+
+
+@pytest.mark.parametrize("value", [True, False, 360.0, "360", None, [], {}, 0, -1, 901, 10**30])
+def test_notification_timeout_requires_an_exact_integer_within_the_bound(agy_world, value):
+    # G02/G03/G04: no numeric coercion; null, containers, bools, zero, negatives and bound + 1 deny
+    local_notify(agy_world)
+    with pytest.raises(Denial) as caught:
+        guard.decide(notify_call(value), agy_world.ax)
+    assert klass(caught) == ("ordinary", "malformed_call")
+
+
+@pytest.mark.parametrize("value", [1, 345, 360, 900])
+def test_notification_timeout_within_the_local_bound_is_allowed(agy_world, value):
+    local_notify(agy_world)
+    assert guard.decide(notify_call(value), agy_world.ax) == {"decision": "allow"}
+    # absent stays allowed (optional by presence); a case or nested lookalike is an unmeasured key
+    assert guard.decide(evt("run_command", {"CommandLine": "echo x"}), agy_world.ax)
+    for args in ({"notificationtimeoutseconds": 360}, {"Nested": {NOTIFY: 360}}):
+        with pytest.raises(Denial) as caught:
+            guard.decide(evt("run_command", {"CommandLine": "echo x", **args}), agy_world.ax)
+        assert klass(caught) == ("protected", "unmeasured_key")
+
+
+def test_notification_timeout_bound_is_the_profile_value(agy_world):
+    # G05 override: the same integer straddles two valid bounds
+    local_notify(agy_world, bound=400)
+    assert guard.decide(notify_call(360), agy_world.ax)
+    local_notify(agy_world, bound=300)
+    with pytest.raises(Denial):
+        guard.decide(notify_call(360), agy_world.ax)
+    # a policy edited past validation (bound removed or not an integer) never opens the value: `decide`
+    # re-runs `validate_binding` first, which refuses it (`run_pre` turns any exception into a deny)
+    schema = agy_world.ax["config"]["runtime"]["tool_schemas"]["run_command"]
+    for bad in ({}, {NOTIFY: True}, {NOTIFY: "900"}, None):
+        schema["bounds"] = bad
+        with pytest.raises(ValueError, match="bound"):
+            guard.decide(notify_call(360), agy_world.ax)
+
+
+@pytest.mark.parametrize(
+    "bounds",
+    ["absent", None, [], {}, {NOTIFY: 0}, {NOTIFY: True}, {NOTIFY: "900"}, {NOTIFY: 900, "X": 5}],
+)
+def test_bounded_int_schema_shape_is_validated_at_load(agy_world, bounds):
+    # G05 refusal: a bounded_int key needs exactly its positive integer bound; explicit null is not absent
+    runtime = copy.deepcopy(agy_world.ax["config"]["runtime"])
+    schema = runtime["tool_schemas"]["run_command"]
+    schema["optional"] = [*schema["optional"], NOTIFY]
+    schema["types"][NOTIFY] = "bounded_int"
+    if bounds != "absent":
+        schema["bounds"] = bounds
+    with pytest.raises(ValueError, match="bound"):
+        agy.validate_runtime(runtime)
+
+
+@pytest.mark.parametrize("kind", ["positive_int", "text", "bool"])
+@pytest.mark.parametrize("with_bound", [False, True])
+def test_observed_named_timeout_accepts_unbounded_alternate_type(
+    agy_world, monkeypatch, kind, with_bound
+):
+    # RV6: the named key is admitted only as `bounded_int`; another type is refused at load (with or without a
+    # `bounds` entry), and a policy edited past load is denied at the hook (type drift), never opened to 901
+    runtime = copy.deepcopy(agy_world.ax["config"]["runtime"])
+    schema = runtime["tool_schemas"]["run_command"]
+    schema["optional"] = [*schema["optional"], NOTIFY]
+    schema["types"][NOTIFY] = kind
+    if with_bound:
+        schema["bounds"] = {NOTIFY: 900}
+    with pytest.raises(ValueError, match="bound"):
+        agy.validate_runtime(runtime)
+    live = local_notify(agy_world)
+    live["types"][NOTIFY] = kind
+    live.pop("bounds")
+    monkeypatch.setattr(guard.backend, "validate_binding", lambda ax: None)
+    with pytest.raises(Denial) as caught:
+        guard.decide(notify_call(901), agy_world.ax)
+    assert klass(caught) == ("protected", "value_rule")
+
+
+def test_bounds_without_a_bounded_int_key_and_a_valid_bound_load(agy_world):
+    runtime = copy.deepcopy(agy_world.ax["config"]["runtime"])
+    runtime["tool_schemas"]["run_command"]["bounds"] = {"WaitMsBeforeAsync": 5}  # an orphan bound
+    with pytest.raises(ValueError, match="bounded_int"):
+        agy.validate_runtime(runtime)
+    valid = copy.deepcopy(agy_world.ax["config"]["runtime"])
+    schema = valid["tool_schemas"]["run_command"]
+    schema["optional"] = [*schema["optional"], NOTIFY]
+    schema["types"][NOTIFY] = "bounded_int"
+    schema["bounds"] = {NOTIFY: 900}
+    assert agy.validate_runtime(valid)["tool_schemas"]["run_command"]["bounds"] == {NOTIFY: 900}
+
+
+@settings(
+    max_examples=200, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
+)
+@given(
+    bound=st.integers(1, 5000),
+    value=st.one_of(st.integers(-10, 6000), st.booleans(), st.floats(allow_nan=False), st.text()),
+)
+def test_property_bounded_int_allows_exactly_integers_in_one_to_bound(agy_world, bound, value):
+    local_notify(agy_world, bound)
+    allowed = type(value) is int and 1 <= value <= bound
+    try:
+        got = guard.decide(notify_call(value), agy_world.ax) == {"decision": "allow"}
+    except Denial:
+        got = False
+    assert got is allowed
+
+
+def test_notification_timeout_binds_receipt_to_stream_only_when_omission_is_listed():
+    # G01: the stream omits the key (0 hits in recorded agy streams); a listed omission binds, an unlisted one,
+    # a streamed key with another value, type or null does not
+    rg = tc.review_guard()
+    receipt = {"CommandLine": "Start-Sleep -Seconds 335", NOTIFY: 360}
+    stream = {"CommandLine": "Start-Sleep -Seconds 335"}
+    assert rg.stream_args_match(stream, receipt, frozenset({NOTIFY}))
+    assert not rg.stream_args_match(stream, receipt, frozenset())
+    for shown in (361, "360", None):
+        assert not rg.stream_args_match({**stream, NOTIFY: shown}, receipt, frozenset({NOTIFY}))
+    assert not rg.stream_args_match({**stream, NOTIFY: 360}, stream, frozenset({NOTIFY}))  # reverse
+
+
 def run_hook(w, monkeypatch, event_name, name, args, step=1):
     policy = agy.module("agy_hooks").prepare(w.worker)
     monkeypatch.setattr(guard, "HOST", w.root / "tools/agent-workflow")

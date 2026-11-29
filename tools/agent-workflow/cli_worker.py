@@ -2142,6 +2142,17 @@ def launch_windows_process(
     return rc
 
 
+def terminal_cause(worker: dict[str, Any], cause: str) -> None:
+    """Record why the agy poll loop ended (`natural`, `watcher` or `deadline`) and the wall/monotonic instant,
+    before teardown: the deadline otherwise collapses into rc -9 and a near-deadline natural exit looks the same
+    (agy786 F06). In memory only; popped with `_watch` after the turn, so it is never written to the registry."""
+    worker["_terminal"] = {
+        "cause": cause,
+        "wall_ns": time.time_ns(),
+        "mono_ns": time.monotonic_ns(),
+    }
+
+
 def launch_agy_process(
     name: str,
     worker: dict[str, Any],
@@ -2229,15 +2240,18 @@ def launch_agy_process(
                 while True:
                     left = deadline - time.monotonic()
                     if left <= 0:
+                        terminal_cause(worker, "deadline")
                         raise subprocess.TimeoutExpired(cmd, timeout_minutes * 60)
                     try:
                         rc = tree.proc.wait(timeout=min(interval, left))
                         natural_exit = True
+                        terminal_cause(worker, "natural")
                         break
                     except subprocess.TimeoutExpired:
                         reason = watch() if watch is not None else None
                         if reason:
                             worker["_early_stop"] = reason
+                            terminal_cause(worker, "watcher")
                             rc = -9
                             break
         except subprocess.TimeoutExpired:
@@ -2768,6 +2782,7 @@ def run_agy_turn(
             interrupted = exc
     finally:
         worker.pop("_watch", None)
+        worker.pop("_terminal", None)
         exit_established = worker.get("_owned_process_exit") is True
         if not exit_established:
             problems.append(

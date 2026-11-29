@@ -294,6 +294,15 @@ def check_value(field: str, value: object, kind: object, tool: str, ax: dict[str
     elif kind == "positive_int":
         if type(value) is not int or value <= 0:
             raise Denial("malformed_call", "positive integer required")
+    elif kind == "bounded_int":
+        # the bound is a profile value (`tool_schemas.<tool>.bounds`, validated by `agy_backend.tool_bounds`); an
+        # absent or non-integer bound denies, so a hand-edited policy can never open the value
+        bounds = ax["config"]["runtime"]["tool_schemas"][tool].get("bounds")
+        bound = bounds.get(field) if isinstance(bounds, dict) else None
+        if type(bound) is not int or bound <= 0:
+            raise Denial("value_rule", f"{field}: no bound")
+        if type(value) is not int or not 1 <= value <= bound:
+            raise Denial("malformed_call", f"{field}: integer in 1..{bound} required")
     elif kind == "bool":
         if type(value) is not bool:
             raise Denial("malformed_call", "boolean argument required")
@@ -331,7 +340,10 @@ def decide(payload: object, ax: dict[str, Any]) -> dict[str, str]:
     if not required <= set(args):
         raise Denial("malformed_call", "required tool argument missing")
     for field, value in args.items():
-        check_value(field, value, schema["types"][field], name, ax)
+        kind = schema["types"][field]
+        if field in backend.BOUNDED_ARGUMENTS.get(name, ()) and kind != "bounded_int":
+            raise Denial("value_rule", f"{field}: must be bounded_int (type drift refused)")
+        check_value(field, value, kind, name, ax)
     if name == "run_command":
         command = args[schema["command_key"]]
         if not isinstance(command, str) or not command.strip():

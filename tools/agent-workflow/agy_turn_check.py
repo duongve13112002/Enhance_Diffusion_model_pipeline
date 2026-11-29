@@ -342,6 +342,7 @@ def bind_dev(
     reasons: list[str] = []
     denies: list[tuple[str, str, str]] = []
     errors: list[tuple[str, str]] = []
+    missing_guards = 0
     pres = [r for r in records if r["event"] == rg.PRE]
     posts = [r for r in records if r["event"] == rg.POST]
     if any(r["install_id"] != install_id for r in records):
@@ -391,6 +392,7 @@ def bind_dev(
     for key, s in step_of.items():
         receipt = pre_of.get(key)
         if receipt is None:
+            missing_guards += 1
             reasons.append(f"tool step {s['index']} has no guard receipt: the hook did not run")
         elif s["state"] == "ACTIVE":
             reasons.append(f"tool step {s['index']} never finished")
@@ -427,7 +429,12 @@ def bind_dev(
             and r["call_id"] not in posted
         ):
             reasons.append(f"tool step {done['index']} ran but has no PostToolUse receipt")
-    return {"reasons": reasons, "denies": denies, "errors": errors}
+    return {
+        "reasons": reasons,
+        "denies": denies,
+        "errors": errors,
+        "missing_guards": missing_guards,
+    }
 
 
 def cap_reasons(
@@ -489,13 +496,15 @@ def verify_turn(
     conversation: str | None,
 ) -> dict[str, Any]:
     """Every check runs in its own guarded step: one failure never hides the others. Returns reasons, the final
-    result object (or None), denies, errors and the protected count that came from outside the receipts."""
+    result object (or None), denies, errors, steps missing guard receipts and the protected count that
+    came from outside the receipts."""
     rg = review_guard()
     out: dict[str, Any] = {
         "reasons": [],
         "result": None,
         "denies": [],
         "errors": [],
+        "missing_guards": 0,
         "extra_protected": 0,
     }
 
@@ -557,6 +566,7 @@ def verify_turn(
     if bound is not None:
         out["reasons"] += bound["reasons"]
         out["denies"], out["errors"] = bound["denies"], bound["errors"]
+        out["missing_guards"] = bound["missing_guards"]
     denied_actions = None if result is None else result.get("denied_actions")
     if denied_actions is not None and not isinstance(denied_actions, list):
         out["reasons"].append("denied_actions is not a list")

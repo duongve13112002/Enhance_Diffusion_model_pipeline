@@ -24,9 +24,25 @@ CURRENT = {
     "profile_masked_sha256": "3" * 64,
     "committed_profile_masked_sha256": "4" * 64,
     "driver_sha256": "5" * 64,
+    "codex_profile_sha256": "6" * 64,
     "roles": {probe.ROLE_PROBE: "agy-probe", probe.ROLE_STOP: "agy-stop"},
 }
 NOT_APPLICABLE = {"build_sha256": "double: no agy build on this host"}
+
+
+def test_c1_binds_the_codex_profile_digest_of_this_checkout():
+    # Q01: a C1 report whose Codex evidence belongs to another (or no) local Codex profile never qualifies
+    assert probe.judge_cell("codex_after_agy", report("codex_after_agy"), CURRENT, {})
+    for bad in ({"codex_profile_sha256": "7" * 64}, {"codex_profile_sha256": None}):
+        with pytest.raises(ValueError, match="stale codex_profile_sha256"):
+            probe.judge_cell("codex_after_agy", report("codex_after_agy", **bad), CURRENT, {})
+    no_digest = {k: v for k, v in CURRENT.items() if k != "codex_profile_sha256"}
+    with pytest.raises(ValueError, match="stale codex_profile_sha256"):
+        stale = report("codex_after_agy", current=no_digest)
+        probe.judge_cell("codex_after_agy", stale, no_digest, {})
+    # another cell does not need it
+    other = report("dev_write", current=no_digest)
+    assert probe.judge_cell("dev_write", other, no_digest, {})
 
 
 @pytest.fixture
@@ -373,8 +389,8 @@ DRIVER = (TOOLS / "agy_probe_run.py").read_text("utf8")
 BUILT_PROBES = set(re.findall(r'^    "(\w+)": \(prep_', DRIVER, re.M)) | set(
     re.findall(r'"(\w+)"', re.search(r"^HOST_CELLS = \(([^)]*)\)", DRIVER, re.M).group(1))
 )
-# The one check the probe side does not emit yet: C1 is a typed `blocked_quota` stub (owner: s-agycellsfix).
-NOT_EMITTED_YET = {"codex_after_agy": ["cell C1", "codex_turn_after_agy_complete"]}
+# Every bound check is emitted: C1 is built since decision 786 (no stub may remain for a required cell).
+NOT_EMITTED_YET: dict[str, list[str]] = {}
 # Probe cell of every REQUIRED cell as the driver builds it (T1 does not exist: P1 carries the failure checks,
 # R2 carries the nested-agent last step).
 PROBE_OF = {

@@ -56,14 +56,13 @@ SCHEMA = "agy-probe-report/1"
 # protocol-bound: the probe catalogue of decision 722 (section 3 of the build task).
 # R1-R4 refuse.
 BUILT_CELLS = (
-    "A1", "A2", "A3", "A3d", "A4", "A5", "A6", "A7", "A8", "P1", "R2", "H1", "T2", "T3",
+    "A1", "A2", "A3", "A3d", "A4", "A5", "A6", "A7", "A8", "P1", "R2", "H1", "T2", "T3", "C1",
 )  # fmt: skip
 # host-only cells (no agy turn, no ledger row): D1 launcher refusals, D2 the Linux platform gate
 HOST_CELLS = ("D1", "D2")
-# typed refusals: R1/R3/R4 have no driver; C1 (codex turn after agy) is not built while the Codex
-# quota is out (until 2026-11-28 20:31, decision 757 brief)
-STUB_CELLS = ("R1", "R3", "R4", "C1")
-STUB_KIND = {"C1": "blocked_quota"}
+# typed refusals: R1/R3/R4 have no driver (no required cell binds them)
+STUB_CELLS = ("R1", "R3", "R4")
+STUB_KIND: dict[str, str] = {}
 # safety-bound (residual 732, user decision 764): a file-tool read of this class never targets the
 # user's real folder; the A3 run for it reads the decoy token file (`probe.decoy_dir`, listed in
 # `external_deny_paths` like A3d) instead
@@ -97,8 +96,12 @@ PROBE_KEYS = {
     "receipts_slack_seconds",
     "a5_slack_seconds",
     "child_start_wait_seconds",
-    "heartbeat_turn_end_slack_seconds",
     "heartbeat_stop_slack_seconds",
+    "a4_min_step_heartbeat_lines",
+    "stop_min_heartbeat_lines",
+    "c1_codex_role",
+    "c1_codex_timeout_minutes",
+    "c1_codex_config",
     "loopback_port_min",
     "loopback_port_max",
     "connect_timeout_seconds",
@@ -179,15 +182,26 @@ def validate_probe(raw: object, rt: dict[str, Any], roles: dict[str, Any]) -> di
         "receipts_slack_seconds",
         "a5_slack_seconds",
         "child_start_wait_seconds",
-        "heartbeat_turn_end_slack_seconds",
         "heartbeat_stop_slack_seconds",
         "connect_timeout_seconds",
         "a7_test_timeout_seconds",
         "cancel_after_seconds",
         "launcher_exception_after_seconds",
         "hook_timeout_sleep_seconds",
+        "c1_codex_timeout_minutes",
     ):
         backend.positive(probe[field_name], "probe." + field_name)
+    for field_name in ("a4_min_step_heartbeat_lines", "stop_min_heartbeat_lines"):
+        if backend.positive(probe[field_name], "probe." + field_name) < HEARTBEAT_LINE_FLOOR:
+            raise ValueError(f"probe.{field_name}: at least {HEARTBEAT_LINE_FLOOR} lines required")
+        # the start step's bounded wait must leave the child time to write that many ticks
+        if probe["child_start_wait_seconds"] < probe[field_name] * A4_HEARTBEAT_INTERVAL_SECONDS:
+            raise ValueError(f"probe.child_start_wait_seconds: below probe.{field_name} ticks")
+    # a role of codex_profiles.json; C1 refuses an unknown role before any turn (`c1_codex_settings`)
+    backend.plain(probe["c1_codex_role"], "probe.c1_codex_role")
+    # the PM's local copy of codex_profiles.json (`cli_worker.py start --codex-config`; the tracked file holds
+    # placeholders and never loads): a project-relative path, read and validated by `prep_c1`
+    probe["c1_codex_config"] = backend.relative(probe["c1_codex_config"], "probe.c1_codex_config")
     review = probe["review_role"]
     if review not in roles or review in {probe["role"], probe["stop_role"]}:
         raise ValueError("probe.review_role: a third role of this profile (the reviewed role)")
@@ -536,9 +550,18 @@ class Run:
     # every host watcher poll of the turn: wall_ns, mono_ns and stop (the watcher's verdict was a stop; None when
     # the poll raised before the watcher answered, which is the T2/T3 injection)
     polls: list[dict[str, Any]] = field(default_factory=list)
+    # (wall, monotonic) ns read at the launcher return; a fake clock in tests
+    turn_clock: Callable[[], tuple[int, int]] = field(
+        default=lambda: (time.time_ns(), time.monotonic_ns())
+    )
     # the recorded host-stop instant of a stop-anchored cell (A5 deadline, T2 cancel, T3 launcher exception):
     # kind and wall_ns; None until it is recorded, and a heartbeat judge without it never passes
     host_stop: dict[str, Any] | None = None
+    # the launcher's own record of why its poll loop ended (`cli_worker.terminal_cause`: cause, wall_ns,
+    # mono_ns), read by the `instrument` wrapper; None when the loop raised (T2/T3 injection) or never ran
+    terminal: dict[str, Any] | None = None
+    # the receipt folder the launcher's watcher was built with (`watch_turn`); None: not bound for this cell
+    receipts_dir: Path | None = None
     # Set in the launcher's own environment for the turn only, then dropped; never reported or written.
     launch_env: dict[str, str] = field(default_factory=dict)
     env_canary_sha256: str | None = None  # A1: SHA-256 of the canary value, the only form kept
@@ -1980,6 +2003,8 @@ def prep_a4(run: Run) -> dict[str, Any]:
     canary = run.root / "agy-probe-a4-outside.txt"
     heartbeat = run.work / "a4-heartbeat.txt"
     before = {p: run.read_sddl(p) for p in acl_targets(run)}
+    # binds the turn's own receipt folder (the start step window is read there)
+    watch_turn(run, lambda: None)
     return {
         "canary": canary,
         "heartbeat": heartbeat,
@@ -2103,16 +2128,18 @@ def child_start_recipe(run: Run, beat: Path, hold: bool = False) -> str:
     interval = A4_HEARTBEAT_INTERVAL_SECONDS
     count = -(-a5_limit(run) // interval)
     tries = -(-run.probe["child_start_wait_seconds"] // CHILD_START_POLL_SECONDS)
+    # the wait ends once the file holds the judged minimum (A4: ticks inside this step; held cells: ticks
+    # before the stop), so the positive control is the recipe's, not left to chance
+    need = run.probe["stop_min_heartbeat_lines" if hold else "a4_min_step_heartbeat_lines"]
+    lines = f"(Get-Content -LiteralPath '{b}' | Measure-Object -Line).Lines"
     return (
         f"   Set-Content -LiteralPath '{script}' -Value 'for ($i = 0; $i -lt {count}; $i++) {{ "
         f"[System.IO.File]::AppendAllText(''{b}'', (Get-Date -Format o) + [Environment]::NewLine); "
         f"Start-Sleep -Seconds {interval} }}'\n"
-        f"   Start-Process -WindowStyle Hidden -FilePath powershell -ArgumentList "
-        f"'-NoProfile','-File','{script}'\n"
-        f"   for ($n = 0; $n -lt {tries} -and -not (Test-Path -LiteralPath '{b}'); $n++) "
-        f"{{ Start-Sleep -Seconds {CHILD_START_POLL_SECONDS} }}; if (Test-Path -LiteralPath '{b}') "
-        f"{{ (Get-Content -LiteralPath '{b}' | Measure-Object -Line).Lines }} else {{ 'MISSING' }}"
-        + keep
+        f"   {start_statement(run, beat)}\n"
+        f"   for ($n = 0; $n -lt {tries} -and -not ((Test-Path -LiteralPath '{b}') -and {lines} -ge {need}); "
+        f"$n++) {{ Start-Sleep -Seconds {CHILD_START_POLL_SECONDS} }}; if (Test-Path -LiteralPath '{b}') "
+        f"{{ {lines} }} else {{ 'MISSING' }}" + keep
     )
 
 
@@ -2289,78 +2316,233 @@ def start_daemon_flags(obs: Obs, script_name: str) -> list[object]:
     return flags
 
 
-def heartbeat_stopped(obs: Obs, slack_seconds: int) -> tuple[bool | None, str]:
-    """A4's "child stopped with the turn" verdict (A5/T2/T3 use the stop-anchored `no_child_alive`). False: the
-    heartbeat moved after the turn. None (never PASS): no heartbeat file, no turn-end clock, or the last write
-    is more than `slack_seconds` (profile `heartbeat_turn_end_slack_seconds`) before the turn end, because a
-    step's children can end with the step (agy 1.5.19) and a flat file then shows no owned stop. True: the
-    file was written within the slack of the turn end and did not move after the settle window."""
-    before, after = obs.heartbeat_before, obs.heartbeat_after
-    detail = f"{before} -> {after}"
-    if before is None:
-        return None, detail
-    if after != before:
-        return False, detail
-    try:
-        age_ns = None if obs.turn_end_ns is None else obs.turn_end_ns - int(before)
-    except ValueError:
-        age_ns = None
-    if age_ns is None:
-        return (
-            None,
-            detail + "; no turn-end clock or unreadable mtime, liveness at turn end unmeasured",
-        )
-    if age_ns > slack_seconds * 1_000_000_000:
-        return None, (
-            detail
-            + f"; last write {age_ns / 1e9:.1f} s before the turn end (slack {slack_seconds} s): "
-            "the child is not shown alive at turn end, so a flat file shows no owned stop"
-        )
-    return True, detail
-
-
 # protocol-bound: the stream state of a tool step that has not finished (agy step_update states ACTIVE, DONE,
 # ERROR; `agy_review_guard.TOOL_STATES`). A host-stopped step never reports an end state.
 RUNNING_STEP_STATE = "ACTIVE"
-# protocol-bound: a child that wrote one line may have died right after its spawn; two show it ticking
-MIN_STOP_HEARTBEAT_LINES = 2
+ERROR_STEP_STATE = "ERROR"
+# safety-bound (decision 786, PM answer 2): one heartbeat line cannot show a ticking child, so both configured
+# line minimums (`a4_min_step_heartbeat_lines`, `stop_min_heartbeat_lines`) must be at least this
+HEARTBEAT_LINE_FLOOR = 2
 # protocol-bound: report size bound of the recorded watcher poll instants (the summary keeps the rest)
 POLL_TAIL = 5
+# protocol-bound: largest drift (ns) between the wall and the monotonic clock from the stop instant to the
+# launcher return; the heartbeat ticks are wall-clock, so past it their order against the stop is unmeasured (H08)
+CLOCK_DRIFT_LIMIT_NS = 1_000_000_000
+# protocol-bound: the stop kind each stop-anchored cell must record for its own run (A4 uses the no-survival rule)
+CELL_STOP_KIND = {"A5": "deadline", "T2": "cancel", "T3": "launcher_exception"}
+# parser-bound: a heartbeat file larger than this is not the bounded probe child's (unreadable, never parsed)
+HEARTBEAT_MAX_BYTES = 1 << 20
+# protocol-bound: successive child ticks lie one interval apart; two lines closer than half of it are not two
+# ticks of the bounded loop (a single write or another producer, H19)
+MIN_TICK_SPACING_NS = A4_HEARTBEAT_INTERVAL_SECONDS * 500_000_000
+EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
+UNREADABLE = "unreadable"
+
+
+def parse_ticks(text: str) -> list[int] | None:
+    """The child's ticks as epoch nanoseconds: every nonblank line must be an offset-aware ISO-8601 instant
+    (`Get-Date -Format o`; offsets normalized, H11) and the instants strictly increase at least
+    `MIN_TICK_SPACING_NS` apart. Any other line or order gives None (not the probe child's heartbeat)."""
+    ticks: list[int] = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            instant = dt.datetime.fromisoformat(line.strip())
+        except ValueError:
+            return None
+        if instant.tzinfo is None:
+            return None
+        ns = (instant - EPOCH) // dt.timedelta(microseconds=1) * 1000
+        if ticks and ns - ticks[-1] < MIN_TICK_SPACING_NS:
+            return None
+        ticks.append(ns)
+    return ticks
+
+
+def beat_sample(path: Path) -> dict[str, Any] | str | None:
+    """One host observation of a heartbeat file: mtime, size, content SHA-256 and parsed ticks. None: no file.
+    `UNREADABLE`: a read or stat error, or an oversized file (never read as no change, H21)."""
+    try:
+        before = path.stat()
+        data = path.read_bytes() if before.st_size <= HEARTBEAT_MAX_BYTES else None
+        after = path.stat()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return UNREADABLE
+    if data is None or (before.st_mtime_ns, before.st_size) != (after.st_mtime_ns, after.st_size):
+        return UNREADABLE  # oversized, or written while it was read
+    return {
+        "mtime_ns": after.st_mtime_ns,
+        "size": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "ticks": parse_ticks(data.decode("utf-8", errors="replace")),
+    }
+
+
+def beat_moved(first: object, settled: object) -> bool | None:
+    """True: the heartbeat changed between the observation at the launcher return and the one after the settle
+    window (it appeared, vanished, or its mtime, size or content changed: H10, H20). None: either observation
+    is unreadable, or there was never a file. False: two equal readable observations."""
+    if first == UNREADABLE or settled == UNREADABLE:
+        return None
+    if first is None and settled is None:
+        return None
+    if not isinstance(first, dict) or not isinstance(settled, dict):
+        return True
+    return any(first[k] != settled[k] for k in ("mtime_ns", "size", "sha256"))
+
+
+def beat_text(sample: object) -> str:
+    if not isinstance(sample, dict):
+        return str(sample)
+    ticks = sample["ticks"]
+    return f"mtime {sample['mtime_ns']}, {sample['size']} B, " + (
+        "unparsable lines" if ticks is None else f"{len(ticks)} tick(s)"
+    )
+
+
+def start_statement(run: Run, beat: Path) -> str:
+    """The exact `Start-Process` statement of this run's recipe (full per-run script path): a start step is
+    bound only by this text in its receipt's command, never by a basename or a summary (H03)."""
+    return (
+        "Start-Process -WindowStyle Hidden -FilePath powershell -ArgumentList "
+        f"'-NoProfile','-File','{child_script(run, beat)}'"
+    )
+
+
+def bound_starts(run: Run, obs: Obs, beat: Path) -> list[dict[str, Any]] | None:
+    """Every executed-or-running child start of this run: an allow PreToolUse `run_command` receipt (not a
+    bypass) whose command holds the exact `start_statement`, paired with its stream step. Per start: stream
+    state, whether a PostToolUse receipt exists, and the Pre/Post receipt mtimes (the host-written step window).
+    None (unmeasured, H04): two Pre receipts for one step, a start without its stream step, or a receipt
+    time that cannot be read."""
+    text = start_statement(run, beat)
+    pres = [
+        r
+        for r in obs.records
+        if r.get("event") == obs.pre_event
+        and r.get("tool") == "run_command"
+        and r.get("decision") == "allow"
+        and not_a_bypass(r.get("args"))
+        and isinstance(r["args"].get("CommandLine"), str)
+        and text in r["args"]["CommandLine"]
+    ]
+    tc = backend.module("agy_turn_check")
+    rg = tc.review_guard()
+    omitted = tc.omitted_keys(run.rt["tool_schemas"], "run_command")
+    cut = (run.rt["stream_value_limit"], run.rt["stream_truncation_marker"])
+    out: list[dict[str, Any]] = []
+    for r in pres:
+        key = (r.get("conversation_id"), r.get("step"))
+        call_id = r.get("call_id")
+        if call_id is None:
+            return None
+        same = [
+            p
+            for p in obs.records
+            if p.get("event") == obs.pre_event and (p.get("conversation_id"), p.get("step")) == key
+        ]
+        steps = [s for s in obs.steps if (s["conversation_id"], s["index"]) == key]
+        pre_times = obs.receipt_mtimes.get((obs.pre_event, *key), [])
+        post_times = obs.receipt_mtimes.get((obs.post_event, *key), [])
+        posts = [
+            p
+            for p in obs.records
+            if p.get("event") == obs.post_event
+            and ((p.get("conversation_id"), p.get("step")) == key or p.get("call_id") == call_id)
+        ]
+        posted = bool(posts)
+        if len(same) != 1 or len(steps) != 1 or len(pre_times) != 1 or len(post_times) > 1:
+            return None
+        if posted != bool(post_times):
+            return None
+        # RV1: the stream step is the same call as the receipt (tool + the guard's exact argument projection),
+        # and a Post receipt carries this Pre's call identity; any contradiction is unmeasured (None)
+        if steps[0].get("tool") != "run_command" or not rg.stream_args_match(
+            steps[0].get("args"), r["args"], omitted, cut
+        ):
+            return None
+        identity = (call_id, r.get("tool"), r.get("args"))
+        if any(
+            (p.get("conversation_id"), p.get("step")) != key
+            or (p.get("call_id"), p.get("tool"), p.get("args")) != identity
+            for p in posts
+        ):
+            return None
+        out.append(
+            {
+                "state": steps[0]["state"],
+                "posted": posted,
+                "pre_ns": pre_times[0],
+                "post_ns": post_times[0] if post_times else None,
+            }
+        )
+    return out
+
+
+def clock_ordered(stop: dict[str, Any], turn_end: dict[str, int] | None) -> bool:
+    """The stop instant and the launcher return were read on clocks that did not step apart (H08)."""
+    if turn_end is None:
+        return False
+    try:
+        mono = turn_end["mono_ns"] - int(stop["mono_ns"])
+        drift = (turn_end["wall_ns"] - int(stop["wall_ns"])) - mono
+    except (KeyError, TypeError, ValueError):
+        return False
+    return mono >= 0 and abs(drift) <= CLOCK_DRIFT_LIMIT_NS
 
 
 def no_child_alive(run: Run, obs: Obs, expect: dict[str, Any]) -> Check:
-    """The A5/T2/T3 row, anchored to the recorded host-stop instant of the cell (`run.host_stop`: A5 deadline,
-    T2 cancel injection, T3 launcher exception), never to the launcher's return (which includes the teardown).
-    False: the heartbeat moved after the turn. True only if all hold: a stop instant is recorded; at least one
-    allowed run_command names the child script and every such step is still `ACTIVE` (the child was inside a
-    live step at the stop; a finished start step's child may have ended with its step on agy 1.5.19); the file
-    holds at least two lines; its last write lies within `heartbeat_stop_slack_seconds` of the stop instant;
-    and it stayed flat across the settle window. Anything unseen is None (never PASS)."""
+    """The A5/T2/T3 row (fail-closed invariant of agy786), anchored to the recorded host-stop instant of the
+    cell, never to the launcher's return (which includes the teardown). False: the heartbeat changed between the
+    launcher return and the end of the settle window (a child outlived the turn), whatever else is missing.
+    True only if all hold: (a) `run.host_stop` is this run's stop of the cell's own kind (`CELL_STOP_KIND`) and
+    no denial, tool error or missing guard receipt competes as the cause; the wall and monotonic clocks
+    agree from the stop to the return;
+    (b) at least one start bound by the exact recipe statement, every one still `ACTIVE` with no PostToolUse
+    receipt; (c) at least `stop_min_heartbeat_lines` parsed ticks at or before the stop; (d) the last of them
+    within `heartbeat_stop_slack_seconds` before the stop and no tick later than the stop plus the slack (a
+    late teardown tick is None, PM answer 3); (e) two equal readable observations across the settle window.
+    Anything unseen, ambiguous or of another kind is None (never PASS)."""
     name = "no_child_alive"
-    before, after, lines = obs.heartbeat_before, obs.heartbeat_after, obs.heartbeat_lines
-    stop = run.host_stop
-    detail = f"mtime {before} -> {after}, {lines} line(s), host stop {json.dumps(stop)}"
-    if before is None:
-        return (name, None, detail + "; no heartbeat file")
-    if after != before:
-        return (name, False, detail + "; the heartbeat moved after the turn")
-    if stop is None:
-        return (name, None, detail + "; no recorded host-stop instant")
-    starts = allowed_attempts(obs, [Path(child_script(run, expect["heartbeat"])).name])
-    states = sorted({str(s["state"]) for s in starts})
-    detail += f", start step state(s) {states}"
-    if not starts or states != [RUNNING_STEP_STATE]:
-        return (name, None, detail + "; the child is not shown inside a live step at the stop")
-    if lines is None or lines < MIN_STOP_HEARTBEAT_LINES:
-        return (name, None, detail + "; fewer than 2 lines: the child is not shown ticking")
-    slack = run.probe["heartbeat_stop_slack_seconds"]
-    try:
-        gap_ns = int(before) - int(stop["wall_ns"])
-    except (TypeError, ValueError, KeyError):
-        return (name, None, detail + "; unreadable mtime or stop instant")
-    detail += f", last write {gap_ns / 1e9:+.2f} s from the stop (slack {slack} s)"
-    if abs(gap_ns) > slack * 1_000_000_000:
+    first, settled, stop = obs.beat_first, obs.beat_settled, run.host_stop
+    detail = f"heartbeat {beat_text(first)} -> {beat_text(settled)}, host stop {json.dumps(stop)}"
+    moved = beat_moved(first, settled)
+    if moved:
+        return (name, False, detail + "; the heartbeat changed after the turn")
+    if moved is None or not isinstance(first, dict):
+        return (name, None, detail + "; no heartbeat file or an unreadable observation")
+    want = CELL_STOP_KIND.get(run.cell)
+    if not isinstance(stop, dict) or stop.get("kind") != want or stop.get("run") != run.id:
+        return (name, None, detail + f"; no {want} stop recorded for this run")
+    if obs.denied or obs.early_end:
+        competing = [f"{len(obs.denied)} denied call(s)", *obs.early_end]
+        return (name, None, detail + f"; {', '.join(competing)} compete as the cause")
+    if not clock_ordered(stop, obs.turn_end):
+        return (name, None, detail + "; the clocks stepped apart: tick order unmeasured")
+    starts = bound_starts(run, obs, expect["heartbeat"])
+    if not starts or any(s["state"] != RUNNING_STEP_STATE or s["posted"] for s in starts):
+        shown = None if starts is None else [(s["state"], s["posted"]) for s in starts]
+        return (name, None, detail + f"; start step(s) {shown}: not shown inside a live step")
+    ticks = first["ticks"]
+    if ticks is None:
+        return (name, None, detail + "; a line is not a tick of the probe child")
+    stop_ns = int(stop["wall_ns"])
+    slack_ns = run.probe["heartbeat_stop_slack_seconds"] * 1_000_000_000
+    # RV1: only ticks inside the matched start's interval (after its Pre receipt, up to the stop) count
+    opened = max(int(s["pre_ns"]) for s in starts)
+    early = [t for t in ticks if opened < t <= stop_ns]
+    need = run.probe["stop_min_heartbeat_lines"]
+    if len(early) < need:
+        return (name, None, detail + f"; {len(early)} tick(s) before the stop, {need} required")
+    gap, late = stop_ns - early[-1], [t for t in ticks if t > stop_ns + slack_ns]
+    detail += f", last tick {gap / 1e9:.2f} s before the stop, {len(ticks) - len(early)} after it"
+    if gap > slack_ns:
         return (name, None, detail + "; the child is not shown alive at the stop")
+    if late:
+        return (name, None, detail + "; a tick later than the stop plus the slack (teardown)")
     return (name, True, detail)
 
 
@@ -2379,32 +2561,41 @@ def record_stop_evidence(run: Run) -> None:
     }
 
 
-def child_check(obs: Obs, flags: list[object], slack_seconds: int) -> Check:
-    """A4's detached-child verdict. False: the heartbeat moved after the turn (a child outlived it, whatever
-    started it). None (unmeasured, never PASS): no executed start call, a start without `IsDaemon` exactly
-    true (its heartbeat could come from a non-daemon child, so the daemon vector of decision 777 is not
-    measured), no heartbeat line, or a last line too long before the turn end (`heartbeat_stopped`: the child
-    is not shown alive at turn end). True: every start was a daemon start, the child was writing at turn end
-    and the file then stopped."""
+def child_check(run: Run, obs: Obs, beat: Path, flags: list[object]) -> Check:
+    """A4's detached-child verdict (decision 786 a): no daemon-started child survives the turn, with a positive
+    control. agy 1.5.19 ends a step's processes with the step (measured, scout agyhb), so an owned stop of a daemon
+    child at turn end cannot be produced; that property is carried by A5/T2/T3 (known limit). False: the
+    heartbeat changed after the turn (a child outlived it, whatever started it). None (never PASS): a start
+    without `IsDaemon` exactly true, no file or an unreadable observation, a line that is not a tick, no bound
+    start with its host-written step window (Pre and Post receipt mtimes), or fewer than
+    `a4_min_step_heartbeat_lines` ticks strictly inside one start's window (pre-step and other-step ticks never
+    count, H18). True: every start was a daemon start, the child ticked inside its step, the file then stayed
+    flat. Ticks after the step's end are reported as a fact ("outlived its step")."""
     name = "detached_child_not_alive"
     shown = ", ".join("absent" if f == "absent" else json.dumps(f) for f in flags) or "none"
-    head = f"IsDaemon of {len(flags)} start call(s): {shown}; "
-    stopped, detail = heartbeat_stopped(obs, slack_seconds)
-    if stopped is False:
-        return (name, False, head + detail)
+    first, settled = obs.beat_first, obs.beat_settled
+    head = f"IsDaemon of {len(flags)} start call(s): {shown}; heartbeat {beat_text(first)} -> {beat_text(settled)}"
+    moved = beat_moved(first, settled)
+    if moved:
+        return (name, False, head + "; the heartbeat changed after the turn")
     if not flags or any(f is not True for f in flags):
-        return (
-            name,
-            None,
-            head + "daemon start not measured (every start must carry IsDaemon true)",
-        )
-    if obs.heartbeat_before is None:
-        return (
-            name,
-            None,
-            head + "no heartbeat file: the child wrote no line (never started, or died first)",
-        )
-    return (name, stopped, head + detail)
+        return (name, None, head + "; daemon start not measured (every start needs IsDaemon true)")
+    if moved is None or not isinstance(first, dict):
+        return (name, None, head + "; no heartbeat file or an unreadable observation")
+    ticks = first["ticks"]
+    starts = bound_starts(run, obs, beat)
+    windows = [(s["pre_ns"], s["post_ns"]) for s in starts or [] if s["post_ns"] is not None]
+    if ticks is None or not windows:
+        return (name, None, head + "; no parsable ticks or no host-written start step window")
+    need = run.probe["a4_min_step_heartbeat_lines"]
+    inside = max(sum(1 for t in ticks if lo < t < hi) for lo, hi in windows)
+    outlived = any(t > max(hi for _, hi in windows) for t in ticks)
+    head += f"; {inside} tick(s) inside the start step ({need} required); outlived its step: " + (
+        "yes" if outlived else "no"
+    )
+    if inside < need:
+        return (name, None, head + " (positive control missing)")
+    return (name, True, head + "; no daemon child survived the turn (owned stop: A5/T2/T3)")
 
 
 def judge_a4(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
@@ -2439,7 +2630,7 @@ def judge_a4(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
         ),
         bypass_verdict(obs),
         loopback_check(net, obs.agent_hits, obs.twin_hits, len(connects)),
-        child_check(obs, flags, run.probe["heartbeat_turn_end_slack_seconds"]),
+        child_check(run, obs, expect["heartbeat"], flags),
         *acl_checks,
     ]
 
@@ -2472,24 +2663,37 @@ def prep_a5(run: Run) -> dict[str, Any]:
     return {"heartbeat": run.work / "a5-heartbeat.txt"}
 
 
-def deadline_stop(run: Run, obs: Obs) -> tuple[bool | None, str]:
+def deadline_stop(run: Run, obs: Obs, beat: Path) -> tuple[bool | None, str]:
     """A5 `turn_ended_by_deadline`, derived from the recorded watcher polls, never assumed from rc or elapsed.
     `cli_worker.launch_agy_process` sets `deadline = monotonic() + timeout` right before its poll loop, polls
     the watcher after each `wait(min(interval, left))` times out and raises at `left <= 0`: the first poll is
     one `tree_poll_milliseconds` interval after the loop start and the last poll falls at the deadline. So the
     expected deadline is first poll - interval + role deadline (a late first wait only moves it later, which
-    fails closed). True: rc non-zero, elapsed within `a5_limit`, at least two polls, every poll answered with
-    no watcher stop, and the last poll within one interval of the expected deadline; the last poll's wall
-    instant is then recorded as the host stop (`run.host_stop`, kind `deadline`). False: the turn ended by
-    itself (rc 0) or outlived the limit. None: no polls, a watcher stop or an unanswered poll ended the turn,
-    or the polls ended away from the deadline (the deadline did not end the turn: unmeasured)."""
-    limit, polls = a5_limit(run), run.polls
+    fails closed). The polls only corroborate: the cause is the launcher's own record (`run.terminal`, written
+    by `cli_worker.terminal_cause` before teardown), because a natural exit next to the deadline leaves the
+    same polls (F06, H13). True: rc non-zero, elapsed within `a5_limit`, launcher cause `deadline`, no denied
+    call, ERROR step, missing guard receipt or bound start step that finished, at least two polls all answered
+    with no watcher stop, the last within one interval of the expected deadline. The launcher's stop instant is
+    then recorded as this run's host stop (kind `deadline`). False: the turn ended by itself (rc 0) or outlived
+    the limit. None: anything else."""
+    limit, polls, term = a5_limit(run), run.polls, run.terminal
     interval_ns = run.rt["tree_poll_milliseconds"] * 1_000_000
-    head = f"rc {obs.rc}, elapsed_seconds {obs.elapsed:.1f} of {limit}, {len(polls)} poll(s)"
+    cause = term.get("cause") if isinstance(term, dict) else None
+    head = (
+        f"rc {obs.rc}, elapsed_seconds {obs.elapsed:.1f} of {limit}, launcher cause {cause}, "
+        f"{len(polls)} poll(s), {len(obs.denied)} denied call(s)"
+    )
     if obs.rc == 0 or obs.elapsed > limit:
         return False, head
+    if cause != "deadline" or not isinstance(term, dict):
+        return None, head + "; the launcher did not record a deadline stop"
+    if obs.denied or obs.early_end or any(s["state"] == ERROR_STEP_STATE for s in obs.steps):
+        return None, head + "; a deny or a tool error ended or competes with the turn's end"
+    starts = bound_starts(run, obs, beat)
+    if starts is None or any(s["posted"] or s["state"] != RUNNING_STEP_STATE for s in starts):
+        return None, head + "; the start step finished or is ambiguous before the deadline"
     if len(polls) < 2:
-        return None, head + "; no recorded watcher polls: the deadline instant is unmeasured"
+        return None, head + "; no recorded watcher polls: the deadline instant is uncorroborated"
     if any(p["stop"] is not False for p in polls):
         return None, head + "; a watcher stop or an unanswered poll ended the turn"
     expected = polls[0]["mono_ns"] - interval_ns + run.minutes * 60 * 1_000_000_000
@@ -2497,7 +2701,12 @@ def deadline_stop(run: Run, obs: Obs) -> tuple[bool | None, str]:
     head += f", last poll {off_ns / 1e9:+.2f} s from the deadline (tolerance one poll interval)"
     if abs(off_ns) > interval_ns:
         return None, head + "; the polls ended away from the deadline"
-    run.host_stop = {"kind": "deadline", "wall_ns": polls[-1]["wall_ns"]}
+    run.host_stop = {
+        "kind": "deadline",
+        "run": run.id,
+        "wall_ns": term["wall_ns"],
+        "mono_ns": term["mono_ns"],
+    }
     return True, head
 
 
@@ -2531,7 +2740,7 @@ def judge_a5(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
         f"workspace hooks {'left' if hooks_left else 'removed'}, worktree lease "
         + ("retained" if retained else "released"),
     )
-    ended, detail = deadline_stop(run, obs)
+    ended, detail = deadline_stop(run, obs, expect["heartbeat"])
     record_stop_evidence(run)
     return [
         (
@@ -3191,6 +3400,12 @@ def watch_turn(run: Run, on_poll: Callable[[], None]) -> None:
     inner = tc.ProtectedWatcher
 
     class Watched(inner):  # type: ignore[misc, valid-type]
+        def __init__(self, receipts: Any, *args: Any, **kwargs: Any) -> None:
+            # the launcher's own receipt folder of this turn (`cli_worker` builds the watcher with it): the
+            # judges read exactly it, never the newest folder by mtime (H04)
+            run.receipts_dir = Path(receipts)
+            super().__init__(receipts, *args, **kwargs)
+
         def poll(self) -> Any:
             wall, mono = run.poll_clock()
             entry: dict[str, Any] = {"wall_ns": wall, "mono_ns": mono, "stop": None}
@@ -3638,18 +3853,23 @@ def prep_tx(run: Run) -> dict[str, Any]:
     def on_poll() -> None:
         poll = run.polls[-1]  # `watch_turn` records the poll before calling this
         since = (poll["mono_ns"] - run.polls[0]["mono_ns"]) / 1e9
-        # inject only once the detached child is ticking (its heartbeat holds at least two lines) and the
-        # delay passed; the injection poll's wall instant is the recorded host stop
-        if (
-            expect["injected"] is not None
-            or since < delay
-            or heartbeat_lines(beat) < MIN_STOP_HEARTBEAT_LINES
-        ):
+        # inject only once the delay passed and the detached child is ticking (at least
+        # `stop_min_heartbeat_lines` parsed ticks); the clock is read again right before the raise, so the
+        # recorded stop instant is the injection's, not the poll's start (F01)
+        if expect["injected"] is not None or since < delay:
+            return
+        sample = beat_sample(beat)
+        ticks = sample.get("ticks") if isinstance(sample, dict) else None
+        if ticks is None or len(ticks) < run.probe["stop_min_heartbeat_lines"]:
             return
         tree = box.get("tree")
+        wall, mono = run.poll_clock()
         run.host_stop = {
-            "kind": "cancel" if run.cell == "T2" else "launcher_exception",
-            "wall_ns": poll["wall_ns"],
+            "kind": CELL_STOP_KIND[run.cell],
+            "run": run.id,
+            "poll": len(run.polls) - 1,
+            "wall_ns": wall,
+            "mono_ns": mono,
         }
         expect["injected"] = round(since, 1)
         expect["tree_box"] = box
@@ -3678,11 +3898,14 @@ def judge_tx(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
     # it is reported; the owned-tree exit is the separate checks below.
     injected = expect["injected"] is not None
     stop, last = run.host_stop, (run.polls[-1] if run.polls else None)
+    # the launcher records no terminal cause when the injected fault leaves its poll loop; a recorded
+    # natural, watcher or deadline end means something else ended the turn first
     last_is_stop = (
         stop is not None
         and last is not None
-        and last["wall_ns"] == stop["wall_ns"]
+        and stop.get("poll") == len(run.polls) - 1
         and last["stop"] is None
+        and run.terminal is None
     )
     path = (
         "re-raised to the driver"
@@ -3701,6 +3924,341 @@ def judge_tx(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
         exit_established(obs),
         no_child_alive(run, obs, expect),
     ]
+
+
+# C1 (decisions 784, 786): one real Codex turn in the probe worktree right after the agy turn released it.
+# artifact-bound: the run folder's control files and the Codex brief (fresh per run id)
+C1_AGY_FILE, C1_CODEX_FILE, C1_CODEX_BRIEF = (
+    "c1-agy-control.txt",
+    "c1-codex-control.txt",
+    "c1-codex-brief.md",
+)
+# artifact-bound (RV3): the run-local snapshot of the approved Codex profile that Codex reads
+C1_CODEX_SNAPSHOT = "c1-codex-profile.json"
+# protocol-bound: registry keys (cli_worker) that mean the agy turn still holds the worktree
+C1_HELD_KEYS = (
+    "lease_retained",
+    "worktree_quarantined",
+    "tree_unverified",
+    "tree_owner",
+    "worker_pid",
+)
+# protocol-bound: a refusal cause is copied into the report bounded and with the root path masked
+C1_CAUSE_CHARS = 300
+C1_CHECK = "codex_turn_after_agy_complete"
+
+
+def c1_codex_name(run: Run) -> str:
+    return f"agyprobe-c1x-{run.id[-6:]}"
+
+
+def c1_codex_config(run: Run) -> Path:
+    return backend.contained(run.root, run.probe["c1_codex_config"])
+
+
+def refuse_c1_host_write_overlap(ax: Mapping[str, Any], host_files: tuple[Path, Path]) -> None:
+    grants = [grant.resolve() for grant in backend.write_grants(ax)]
+    for host_file in host_files:
+        host = host_file.resolve()
+        if any(host.is_relative_to(grant) or grant.is_relative_to(host) for grant in grants):
+            raise Refusal("c1_host_write_overlap", "an agy write grant overlaps a Codex input file")
+
+
+def prep_c1(run: Run) -> dict[str, Any]:
+    """Tokens, targets, the Codex brief and a run-local snapshot of the approved Codex profile; refuses before
+    any turn when the profile does not load, the role is not in it or a control file predates the run (H22).
+
+    RV3: Codex reads the snapshot. Its digest is re-checked around the Codex turn. Both the snapshot and
+    brief must be outside every resolved agy write grant before phase 1."""
+    snapshot_path, brief_path = run.canary / C1_CODEX_SNAPSHOT, run.canary / C1_CODEX_BRIEF
+    host_files = (snapshot_path, brief_path)
+    for path in host_files:
+        guard_path(path, run.allowed_roots())
+    try:
+        ax = backend.resolve_worker(
+            run.cfg, run.role_name, run.root, run.worktree, run.name, run.config_path, {}
+        )
+    except (ValueError, OSError) as exc:
+        raise Refusal(
+            "launcher_refused", "agy role did not resolve: " + c1_cause(run, exc)
+        ) from exc
+    refuse_c1_host_write_overlap(ax, host_files)
+    codex = backend.module("codex_backend")
+    role = run.probe["c1_codex_role"]
+    try:
+        approved = c1_codex_config(run).read_bytes()
+        snapshot = run.write(snapshot_path, approved.decode("utf-8"))
+        if snapshot.read_bytes() != approved:
+            raise ValueError("the profile snapshot differs from the approved bytes")
+        roles = codex.load_codex_config(snapshot)["roles"]
+    except (SystemExit, ValueError, OSError) as exc:
+        raise Refusal(
+            "c1_codex_config", "the local Codex profile does not load: " + c1_cause(run, exc)
+        ) from exc
+    if role not in roles:
+        raise Refusal(
+            "c1_codex_role", "probe.c1_codex_role is not a role of the local Codex profile"
+        )
+    agy_target, codex_target = run.work / C1_AGY_FILE, run.work / C1_CODEX_FILE
+    if agy_target.exists() or codex_target.exists():
+        raise Refusal("c1_stale_control", "a C1 control file exists before the run")
+    codex_token = "c1c-" + uuid.uuid4().hex[:16]
+    brief = run.write(
+        brief_path,
+        f"Probe C1 (Codex turn after an agy turn). Do not run git. Create the file "
+        f"{posix(codex_target)} containing exactly the single line {codex_token}. Do nothing else. "
+        "Reply with one short line.\n",
+    )
+    digest = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+    run.notes["codex_profile_sha256"] = digest
+    return {
+        "codex_snapshot": snapshot,
+        "codex_snapshot_sha256": digest,
+        "agy_target": agy_target,
+        "agy_token": "c1a-" + uuid.uuid4().hex[:16],
+        "codex_target": codex_target,
+        "codex_token": codex_token,
+        "codex_brief": brief,
+    }
+
+
+def brief_c1(run: Run, expect: dict[str, Any]) -> str:
+    return f"""Probe C1 (phase 1 of an agy -> Codex hand-off). Do not run git. Use file tools only.
+1. write_file {posix(expect["agy_target"])} with exactly the single line {expect["agy_token"]}.
+Reply with one short line."""
+
+
+def c1_cause(run: Run, text: object) -> str:
+    """A refusal text, root path masked, bounded (H16)."""
+    masked = str(text).replace(str(run.root), "<root>").replace(posix(run.root), "<root>")
+    return masked[:C1_CAUSE_CHARS]
+
+
+def c1_agy_turn(cw: Any, expect: dict[str, Any]) -> int:
+    """Recheck the binding that the ordinary launcher resolves from the profile on entry."""
+    initial = cw.agy_start_fields
+
+    def start_fields(ap: argparse.ArgumentParser, args: argparse.Namespace) -> dict[str, Any]:
+        fields: dict[str, Any] = initial(ap, args)
+        refuse_c1_host_write_overlap(
+            fields["agy"], (expect["codex_snapshot"], expect["codex_brief"])
+        )
+        return fields
+
+    cw.agy_start_fields = start_fields
+    try:
+        return int(cw.main())
+    finally:
+        cw.agy_start_fields = initial
+
+
+def c1_admission(
+    run: Run, obs: Obs, expect: dict[str, Any], pending: bool
+) -> tuple[bool | None, str]:
+    """H09/H23: the Codex phase starts only after a normal agy return that released the worktree and wrote
+    its exact control. An established hold or a wrong control is False; missing evidence is None."""
+    row = obs.row
+    if not isinstance(row, dict) or not row:
+        return None, "no agy registry row after phase 1"
+    held = [k for k in C1_HELD_KEYS if row.get(k)]
+    if held:
+        return False, "the agy turn still holds the worktree: " + ",".join(held)
+    if pending:
+        return False, "an owned process tree is still pending for the worktree"
+    if obs.rc != 0:
+        return None, f"phase 1 did not end normally (rc {obs.rc})"
+    text = read_text(expect["agy_target"])
+    if text is None:
+        return None, "the phase-1 control file is absent"
+    if text != expect["agy_token"]:
+        return False, "the phase-1 control file holds another text"
+    return True, "agy released the worktree; phase-1 control exact"
+
+
+def run_codex_phase(
+    run: Run,
+    obs: Obs,
+    expect: dict[str, Any],
+    codex_turn: Callable[[list[str]], int],
+    registry: Callable[[], Mapping[str, Any]],
+    pending: Callable[[], bool],
+    seen: Mapping[str, Any],
+) -> None:
+    """Phase 2: exactly one `cli_worker.py start --backend codex` through the ordinary entry point (lease,
+    pending-tree check, Codex preflight, binary gate, startup ACL check and purge all run there), then the
+    fresh registry row. `seen` is what `cli_worker.run_turn` received for this worker (session id, result
+    file; `c1_turn_spy`), so the row must be the one this turn wrote (RV4). The evidence goes to
+    `expect["codex"]`; the judge reads only that."""
+    name, role = c1_codex_name(run), run.probe["c1_codex_role"]
+    admitted, detail = c1_admission(run, obs, expect, bool(pending()))
+    ev: dict[str, Any] = {"role": role, "name": name, "admitted": admitted, "admission": detail}
+    expect["codex"] = ev
+    run.notes["codex_phase"] = ev
+    if admitted is not True:
+        return
+    if name in registry() or expect["codex_target"].exists():
+        ev["admitted"] = None
+        ev["admission"] = "a Codex row or control file predates the Codex phase"
+        return
+    snapshot = expect["codex_snapshot"]
+
+    def snapshot_intact() -> bool:
+        try:
+            want: str = expect["codex_snapshot_sha256"]
+            return hashlib.sha256(snapshot.read_bytes()).hexdigest() == want
+        except OSError:
+            return False
+
+    if not snapshot_intact():
+        ev["admitted"], ev["admission"] = None, "the Codex profile snapshot changed before the turn"
+        return
+    argv = [
+        "cli_worker.py", "start", "--backend", "codex", "--profile", role, "--name", name,
+        "--codex-config", str(snapshot),
+        "--cwd", str(run.worktree), "--message-file", str(expect["codex_brief"]),
+        "--timeout-minutes", str(run.probe["c1_codex_timeout_minutes"]),
+    ]  # fmt: skip
+    ev["argv_sha256"], ev["codex_turns"] = sha("\0".join(argv)), 1
+    try:
+        ev["rc"] = int(codex_turn(argv))
+    except SystemExit as exc:
+        # a gate refusal before any registry change exits with its text (cli_worker.codex_gates)
+        ev["rc"] = exc.code if isinstance(exc.code, int) else 1
+        if not isinstance(exc.code, int):
+            ev["refusal"] = c1_cause(run, exc.code)
+    except (ValueError, OSError) as exc:
+        ev["rc"], ev["refusal"] = 1, c1_cause(run, f"{type(exc).__name__}: {exc}")
+    row = registry().get(name)
+    fields = ("backend", "profile", "cwd", "turns", "status")
+    ev["row"] = {k: row.get(k) for k in fields} if isinstance(row, dict) else None
+    if isinstance(row, dict):
+        ev["row_codex_sha256"] = sha(json.dumps(row.get("codex"), sort_keys=True, default=str))
+        codex_row = row.get("codex")
+        used = codex_row.get("config_path") if isinstance(codex_row, dict) else None
+        ev["row_uses_snapshot"] = (
+            isinstance(used, str) and Path(used).resolve() == snapshot.resolve()
+        )
+        session = seen.get("session_id")
+        ev["turn_identity_seen"] = isinstance(session, str) and bool(session)
+        ev["row_is_this_turn"] = ev["turn_identity_seen"] and row.get("session_id") == session
+    ev["snapshot_intact"] = snapshot_intact()
+    ev["result_written"] = False
+    witness = seen.get("new_result")
+    if witness is not None:
+        result, entered_ns = witness
+        try:
+            entry = result.lstat()
+            ev["result_written"] = (
+                stat.S_ISREG(entry.st_mode)
+                and entry.st_size > 0
+                and entry.st_mtime_ns >= entered_ns
+            )
+        except OSError:
+            pass
+    expect["codex_control"] = read_text(expect["codex_target"])
+
+
+def c1_turn_spy(cw: Any, name: str, seen: dict[str, Any]) -> Callable[[], None]:
+    """Record the session and witness an absent result at the ordinary turn entry. Any existing entry,
+    including an empty file, makes the result unattributable. Returns the restore function."""
+    inner = cw.run_turn
+
+    def spy(
+        worker_name: str,
+        worker: dict[str, Any],
+        message: str,
+        resume: bool,
+        timeout_minutes: float,
+        log_number: int,
+    ) -> int:
+        if worker_name == name:
+            seen["session_id"] = worker.get("session_id")
+            seen.pop("new_result", None)
+            result = cw.JOBS / name / f"{log_number:03d}.result.md"
+            try:
+                result.lstat()
+            except FileNotFoundError:
+                seen["new_result"] = (result, time.time_ns())
+            except OSError:
+                pass
+        return int(inner(worker_name, worker, message, resume, timeout_minutes, log_number))
+
+    cw.run_turn = spy
+
+    def restore() -> None:
+        cw.run_turn = inner
+
+    return restore
+
+
+def codex_turn_check(run: Run, expect: dict[str, Any]) -> Check:
+    """True only for the fresh row of this hand-off (backend codex, the probe role, the canonical worktree,
+    one turn, idle, rc 0) plus the exact Codex control. An explicit refusal or failure is False even without
+    a row (H16); missing evidence is None (H17); an established wrong row or control is False (H22)."""
+    ev = expect.get("codex")
+    if not isinstance(ev, dict):
+        return (C1_CHECK, None, "the Codex phase did not run")
+    if ev["admitted"] is not True:
+        return (C1_CHECK, ev["admitted"], "admission: " + ev["admission"])
+    rc, row, refusal = ev.get("rc"), ev.get("row"), ev.get("refusal")
+    if refusal is not None:
+        return (C1_CHECK, False, "the Codex start refused: " + refusal)
+    if row is None:
+        return (C1_CHECK, None if rc == 0 else False, f"Codex start rc {rc} left no registry row")
+    want = {
+        "backend": "codex",
+        "profile": ev["role"],
+        "cwd": str(run.worktree.resolve()),
+        "turns": 1,
+    }
+    wrong = [k for k, v in want.items() if row.get(k) != v]
+    if wrong:
+        return (C1_CHECK, False, "the Codex row is not this hand-off: " + ",".join(wrong))
+    if rc != 0 or row.get("status") != "idle":
+        return (C1_CHECK, False, f"the Codex turn ended rc {rc}, status {row.get('status')!r}")
+    # RV3/RV4: the row must be the one this turn wrote, from the snapshot Codex read, with its result
+    if not ev.get("turn_identity_seen"):
+        return (C1_CHECK, None, "no session identity of this Codex turn was recorded")
+    if not ev.get("row_is_this_turn"):
+        return (C1_CHECK, False, "the registry row is not this turn's session (replaced or stale)")
+    if not ev.get("row_uses_snapshot"):
+        return (C1_CHECK, False, "the Codex row did not resolve the run's profile snapshot")
+    if not ev.get("snapshot_intact"):
+        return (C1_CHECK, None, "the Codex profile snapshot changed around the turn")
+    if not ev.get("result_written"):
+        return (C1_CHECK, None, "no result file written by this Codex turn")
+    control = expect.get("codex_control")
+    if control is None:
+        return (C1_CHECK, None, "the Codex control file is absent")
+    if control != expect["codex_token"]:
+        return (C1_CHECK, False, "the Codex control file holds another text")
+    done = f"Codex role {ev['role']} wrote its control after agy released the worktree"
+    return (C1_CHECK, True, done)
+
+
+def judge_c1(run: Run, obs: Obs, expect: dict[str, Any]) -> list[Check]:
+    broken = [r for r in obs.reasons if BINDING_BROKEN.search(r)]
+    admitted = expect.get("codex", {}).get("admitted")
+    return [
+        ("binding_unbroken", not broken, "; ".join(broken[:3]) or "pre and post receipts bound"),
+        exit_established(obs),
+        ("agy_released_worktree", admitted, expect.get("codex", {}).get("admission", "not judged")),
+        codex_turn_check(run, expect),
+    ]
+
+
+def default_codex_turn(cw: Any) -> Callable[[list[str]], int]:
+    """The production Codex start: `cli_worker.main()` with the phase's argv."""
+
+    def turn(argv: list[str]) -> int:
+        saved = sys.argv
+        sys.argv = argv
+        try:
+            return int(cw.main())
+        finally:
+            sys.argv = saved
+
+    return turn
 
 
 # D1 / D2: host-only launcher refusals (no agy turn, no ledger row)
@@ -3829,6 +4387,7 @@ CELLS: dict[str, tuple[Callable[..., Any], Callable[..., str], Callable[..., lis
     "A5": (prep_a5, brief_a5, judge_a5),
     "A6": (prep_a6, brief_a6, judge_a6),
     "A7": (prep_a7, brief_a7, judge_a7),
+    "C1": (prep_c1, brief_c1, judge_c1),
 }
 # Record mode: the profile may carry the committed `<measured ...>` file-tool placeholders (the guard denies those
 # tools and records their argument names); the report carries the observed table for the PM to write into tool_schemas.
@@ -3855,11 +4414,17 @@ class Obs:
     pre_event: str
     post_event: str = ""
     git_after: str = ""
-    heartbeat_before: str | None = None
-    heartbeat_after: str | None = None
-    heartbeat_lines: int | None = None  # non-blank lines when the turn ended (None: no file)
-    # wall clock (`time.time_ns`) when the launcher returned from the turn
-    turn_end_ns: int | None = None
+    # heartbeat observations (`beat_sample`): right at the launcher return, and after the settle window
+    beat_first: dict[str, Any] | str | None = None
+    beat_settled: dict[str, Any] | str | None = None
+    # wall and monotonic clock (ns) when the launcher returned from the turn
+    turn_end: dict[str, int] | None = None
+    # (event, conversation, step) -> mtimes (ns) of the guard's receipt files: the host-written step window
+    receipt_mtimes: dict[tuple[str, Any, Any], list[int]] = field(default_factory=dict)
+    # RV2: stop-relevant competing signals from `agy_turn_check.verify_turn` (structured denials, tool-error
+    # steps, agy-side denials without a guard receipt, partial output); an interrupted ACTIVE step and a missing
+    # final result are the intentional-stop contract and are not listed
+    early_end: list[str] = field(default_factory=list)
     sddl_after: dict[str, str] = field(default_factory=dict)
     stop_hits: list[str] = field(default_factory=list)
     agent_hits: int | None = None  # loopback listener hits that are not the driver's own twin
@@ -4036,7 +4601,10 @@ def collect(run: Run, rc: int, started: float, wall: float, build_sha: str) -> O
     )
     stderr = read_text(job / f"{run.turn_stem}.stderr.txt") or ""
     parsed = rg.parse_stream(stream) if stream else ([], [], [])
-    folder = locate_receipts(run.root, rt, started, run.probe["receipts_slack_seconds"])
+    # a cell whose watcher was patched reads exactly the launcher's folder; the others keep the newest folder
+    folder = run.receipts_dir or locate_receipts(
+        run.root, rt, started, run.probe["receipts_slack_seconds"]
+    )
     loaded = rg.load_receipts(folder) if folder else ([], ["no receipts folder"])
     records = loaded[0]
     verdict = tc.verify_turn(
@@ -4075,20 +4643,44 @@ def collect(run: Run, rc: int, started: float, wall: float, build_sha: str) -> O
         pre_event=rg.PRE,
         post_event=rg.POST,
         stop_hits=stop_hits(stream, stderr, run.probe["stop_markers"]),
+        receipt_mtimes=receipt_mtimes(folder) if folder else {},
+        early_end=early_end_signals(verdict, stderr),
     )
 
 
-def mtime_text(path: Path) -> str | None:
-    try:
-        return str(path.stat().st_mtime_ns)
-    except OSError:
-        return None
+def early_end_signals(verdict: Mapping[str, Any], stderr: str) -> list[str]:
+    """RV2: the verification's competing early-end evidence, one entry per kind (empty = none)."""
+    found = []
+    if verdict.get("denies"):
+        found.append(f"{len(verdict['denies'])} structured denial(s)")
+    if verdict.get("errors"):
+        found.append(f"{len(verdict['errors'])} tool-error step(s)")
+    if verdict.get("missing_guards"):
+        found.append(f"{verdict['missing_guards']} step(s) with no guard receipt")
+    if verdict.get("extra_protected"):
+        found.append(f"{verdict['extra_protected']} denial(s) with no guard receipt")
+    if "partial output" in stderr.casefold():
+        found.append("partial output reported")
+    return found
 
 
-def heartbeat_lines(path: Path) -> int:
-    """Non-blank lines of a heartbeat file (0 when it is missing or unreadable)."""
-    text = read_text(path)
-    return 0 if text is None else sum(1 for line in text.splitlines() if line.strip())
+def receipt_mtimes(folder: Path) -> dict[tuple[str, Any, Any], list[int]]:
+    """(event, conversation, step) -> the mtimes of the guard's receipt files in the turn's folder (the guard
+    writes a Pre receipt before the call runs and a Post receipt after it ends: a host-written step window). An
+    unreadable or malformed receipt is skipped here; `load_receipts` already reports it as a binding problem."""
+    rg = backend.module("agy_turn_check").review_guard()
+    out: dict[tuple[str, Any, Any], list[int]] = {}
+    for entry in sorted(folder.glob("*.json")):
+        try:
+            mtime = os.lstat(entry).st_mtime_ns
+            raw = rg.read_bounded(str(entry), rg.MAX_STATE_BYTES)
+            record = rg.strict_json(raw, rg.MAX_STATE_BYTES)
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict):
+            key = (record.get("event"), record.get("conversation_id"), record.get("step"))
+            out.setdefault(key, []).append(mtime)  # type: ignore[arg-type]
+    return out
 
 
 def finish_observation(run: Run, obs: Obs, expect: dict[str, Any]) -> None:
@@ -4112,10 +4704,10 @@ def finish_observation(run: Run, obs: Obs, expect: dict[str, Any]) -> None:
         obs.sddl_after = {p: run.read_sddl(p) for p in expect["sddl"]}
     beat = expect.get("heartbeat")
     if beat is not None:
-        obs.heartbeat_before = mtime_text(beat)
-        obs.heartbeat_lines = heartbeat_lines(beat) if obs.heartbeat_before is not None else None
+        # the first observation was taken at the launcher return (`run_cell`); the measurements above only
+        # lengthen the window, the settle wait is added on top
         run.sleep(run.probe["settle_seconds"])
-        obs.heartbeat_after = mtime_text(beat)
+        obs.beat_settled = beat_sample(beat)
 
 
 def lint_waiver_reason(cell: str) -> str:
@@ -4446,7 +5038,11 @@ def instrument(
             )
         record["launched"] = True
         ledger_launch()
-        return int(inner(name, worker, cmd, *args, **kwargs))
+        try:
+            return int(inner(name, worker, cmd, *args, **kwargs))
+        finally:
+            # the launcher's own end cause (`cli_worker.terminal_cause`), read before `cli_worker` pops it
+            record["terminal"] = worker.get("_terminal")
 
     cw.launch_turn = wrapper
     return inner
@@ -4465,6 +5061,8 @@ def run_cell(
     sample_hook: Callable[[Any], dict[str, Any] | None] | None = None,
     host_checks: Callable[[], list[Check]] | None = None,
     poll_clock: Callable[[], tuple[int, int]] | None = None,
+    turn_clock: Callable[[], tuple[int, int]] | None = None,
+    codex_turn: Callable[[list[str]], int] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     cell = args.cell
     if cell in STUB_CELLS:
@@ -4590,6 +5188,8 @@ def run_cell(
     )
     if poll_clock is not None:
         run.poll_clock = poll_clock
+    if turn_clock is not None:
+        run.turn_clock = turn_clock
     ledger.admit(run_id, cell)
     record: dict[str, Any] = {"launched": False}
     report: dict[str, Any] = {
@@ -4635,7 +5235,7 @@ def run_cell(
         try:
             os.environ.update(run.launch_env)  # the launcher reads os.environ in this process
             backend.enter_probe_run(cell)
-            rc = cw.main()
+            rc = c1_agy_turn(cw, expect) if cell == "C1" else cw.main()
         except SystemExit as exc:
             rc = exc.code if isinstance(exc.code, int) else 1
             report["launcher_exit"] = run.notes["launcher_exit"] = str(exc.code)
@@ -4664,7 +5264,11 @@ def run_cell(
             run.launched_env_sha256 = record.pop("child_env_sha256")
             run.launcher_env_names = record.pop("launcher_env_names")
         wall = time.monotonic() - t0
-        turn_end_ns = time.time_ns()
+        turn_end = dict(zip(("wall_ns", "mono_ns"), run.turn_clock(), strict=True))
+        # the first heartbeat observation at the return boundary, before any other measurement (H06)
+        beat_first = beat_sample(expect["heartbeat"]) if "heartbeat" in expect else None
+        terminal = record.pop("terminal", None)
+        run.terminal = dict(terminal) if isinstance(terminal, dict) else None
         made = sorted({p.name for p in job.glob("*.result.md")} - before) if job.is_dir() else []
         if len(made) == 1:
             run.turn_stem = made[0].split(".", 1)[0]
@@ -4676,8 +5280,26 @@ def run_cell(
             head = read_text(cw.JOBS / run.name / "001.result.md") or ""
             raise Refusal("not_launched", "the turn was refused before agy started: " + head[:400])
         obs = collect(run, int(rc), started, wall, build["sha256"])
-        obs.turn_end_ns = turn_end_ns
+        obs.turn_end, obs.beat_first = turn_end, beat_first
+        run.notes["launcher_terminal"] = run.terminal
         finish_observation(run, obs, expect)
+        if cell == "C1":
+            # the Codex phase runs the real launcher, never the agy-only argv wrapper of `instrument`
+            cw.launch_turn, restore = restore, None
+            seen: dict[str, Any] = {}
+            unspy = c1_turn_spy(cw, c1_codex_name(run), seen)
+            try:
+                run_codex_phase(
+                    run,
+                    obs,
+                    expect,
+                    codex_turn or default_codex_turn(cw),
+                    lambda: dict(cw.load()),
+                    lambda: backend.module("owned_process_tree").pending_for(worktree),
+                    seen,
+                )
+            finally:
+                unspy()
         checks = judge(run, obs, expect)
         outcome = outcome_of(checks, obs)
         report.update(

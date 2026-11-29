@@ -318,10 +318,33 @@ def validate_hooks(value: object) -> dict[str, Any]:
     return hooks
 
 
+# protocol-bound (decision 786, review RV6): tool arguments agy adds on its own whose value a profile may admit
+# only under `bounded_int` with a profile bound (never `positive_int` or another unbounded type)
+BOUNDED_ARGUMENTS: dict[str, frozenset[str]] = {
+    "run_command": frozenset({"NotificationTimeoutSeconds"}),
+}
+
+
+def tool_bounds(schema: dict[str, Any]) -> dict[str, int]:
+    """The inclusive upper bound of every `bounded_int` argument (decision 786: agy 1.5.19 adds
+    `NotificationTimeoutSeconds` to long commands). A profile value: `bounds` must name exactly the
+    `bounded_int` keys, each with a positive integer (never a bool); a `bounded_int` key without a bound, an
+    orphan bound, an empty, null or non-object `bounds` is refused."""
+    bounded = {k for k, kind in schema["types"].items() if kind == "bounded_int"}
+    if "bounds" not in schema:
+        if bounded:
+            raise ValueError("bounded_int arguments need a bound in the tool schema's bounds")
+        return {}
+    raw = schema["bounds"]
+    if not isinstance(raw, dict) or not raw or set(raw) != bounded:
+        raise ValueError("tool schema bounds must name exactly its bounded_int arguments")
+    return {k: positive(v, f"tool schema bound {k}") for k, v in raw.items()}
+
+
 def valid_kind(kind: object) -> bool:
     """A value rule: a scalar kind, or a nonempty list of exact allowed text values (an enum)."""
     if isinstance(kind, str):
-        return kind in {"text", "positive_int", "bool", "path"}
+        return kind in {"text", "positive_int", "bounded_int", "bool", "path"}
     return (
         isinstance(kind, list)
         and bool(kind)
@@ -537,9 +560,11 @@ def validate_runtime(value: object) -> dict[str, Any]:
     for name, raw in schemas.items():
         if name in FILE_TOOLS and raw == RECORD_ONLY:
             continue  # a probe record run only (`record_schemas`); `resolve_worker` refuses it for any other turn
+        keys = {"path_key", "command_key", "required", "optional", "types", "stream_omitted_keys"}
+        # `bounds` is optional by key presence only; an explicit null or any other shape is refused below
         schema = shape(
             raw,
-            {"path_key", "command_key", "required", "optional", "types", "stream_omitted_keys"},
+            keys | ({"bounds"} if isinstance(raw, dict) and "bounds" in raw else set()),
             "tool schema",
         )
         required = strings(schema["required"], "required arguments")
@@ -557,6 +582,16 @@ def validate_runtime(value: object) -> dict[str, Any]:
             raise ValueError("closed argument types must cover required/optional fields exactly")
         if any(not valid_kind(kind) for kind in schema["types"].values()):
             raise ValueError("unrecognized argument type")
+        tool_bounds(schema)
+        # RV6: a named bounded argument keeps its bounded type whenever a profile admits it
+        types = schema["types"]
+        drift = [
+            k
+            for k in BOUNDED_ARGUMENTS.get(name, ())
+            if types.get(k, "bounded_int") != "bounded_int"
+        ]
+        if drift:
+            raise ValueError(f"{name}: {', '.join(drift)} must be typed bounded_int with a bound")
         selected = "command_key" if name == "run_command" else "path_key"
         unused = "path_key" if name == "run_command" else "command_key"
         # The command line is free text; a file path must carry the path rule so the hook resolves it.
@@ -874,6 +909,14 @@ def resolve_worker(
     return ax
 
 
+def write_grants(ax: Mapping[str, Any]) -> list[Path]:
+    """Sandbox write grants of a resolved, validated worker binding."""
+    grants = [Path(ax["scratch"]), *map(Path, ax["shared"]), *map(Path, ax["reports"])]
+    if ax["settings"]["access"] == "write":
+        grants.append(Path(ax["cwd"]))
+    return grants
+
+
 def validate_binding(value: object) -> dict[str, Any]:
     ax = shape(
         value,
@@ -936,9 +979,7 @@ def validate_binding(value: object) -> dict[str, Any]:
         contained(root, rt["hooks"]["guard_config"]),
         contained(root, rt["acl"]["lease_dir"]),
     ]
-    grants = [scratch, *map(Path, ax["shared"]), *map(Path, ax["reports"])] + (
-        [cwd] if settings["access"] == "write" else []
-    )
+    grants = write_grants(ax)
     for grant in grants:
         module("worktree_acl").no_links(grant)
         if any(

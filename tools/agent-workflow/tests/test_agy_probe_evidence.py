@@ -40,6 +40,10 @@ class World:
         self.committed.parent.mkdir(parents=True, exist_ok=True)
         self.committed.write_bytes((TOOLS / "agy_profiles.json").read_bytes())
         self.cfg = agy.load_config(w.config, root=w.root)
+        # The assembler recomputes C1's digest from the configured profile's exact bytes.
+        codex = self.root / self.cfg["runtime"]["probe"]["c1_codex_config"]
+        codex.parent.mkdir(parents=True, exist_ok=True)
+        codex.write_bytes(b'{"labelled": "Codex profile input"}\r\n')
         self.bound = probe.expected_bindings(agy, self.cfg, w.config, w.root)
         self.reports: dict[str, dict] = {}
         for binding in probe.BINDINGS.values():
