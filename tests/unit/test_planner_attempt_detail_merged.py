@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from image_correction.merged_vlm_repair import REPAIR_LOOSENED_VERDICT, REPAIR_RAISED_EDIT_FLAG
+from image_correction.merged_vlm_repair import REPAIR_LOOSENED_VERDICT
 from image_correction.requirement_ledger import (
     PlannerAttemptOutcome,
     require_attempt_evidence,
@@ -24,7 +24,7 @@ from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.planner_payload import require_authored
 from tests.unit.merged_vlm_escalation_doubles import RouteCall, RouteDouble, oracle_reply
 from tests.unit.test_merged_vlm_escalation_service import GOLD, execute, outage, run
-from tests.unit.test_merged_vlm_repair_edit_flag import CONFLICT, NO_ENTITY, item, reply
+from tests.unit.test_merged_vlm_repair_edit_flag import SCOPE_CHANGED, hat_scope, item, reply
 
 pytestmark = pytest.mark.usefixtures("no_network")
 
@@ -49,16 +49,16 @@ def with_verdicts(verdicts: dict[str, str], *items: dict[str, Any]) -> Callable[
 def test_the_edit_flag_refusal_seam_keeps_the_refused_repairs_detail() -> None:
     route = RouteDouble(
         steps=(
-            reply(item("no hat", "negative", flag=False, depends_on=NO_ENTITY), *CONFLICT),
-            reply(item("no hat", "negative", flag=True, depends_on=NO_ENTITY)),
+            reply(*hat_scope(flag=False), schema_invalid=True),
+            reply(*hat_scope(flag=True)),
         )
     )
     outcome = run(execute(outage(), route, "no hat"))
-    assert outcome.failure == REPAIR_RAISED_EDIT_FLAG
+    assert outcome.failure == SCOPE_CHANGED
     refused = outcome.attempts[-1]
     assert refused.outcome is PlannerAttemptOutcome.DOMAIN_FAILURE
-    assert refused.detail is not None and refused.detail.item_count == 1
-    assert refused.detail.items[0].requested_edit is True
+    assert refused.detail is not None and refused.detail.item_count == 2
+    assert refused.detail.items[1].requested_edit is True
     for attempt in outcome.attempts:
         require_attempt_evidence(attempt)
 

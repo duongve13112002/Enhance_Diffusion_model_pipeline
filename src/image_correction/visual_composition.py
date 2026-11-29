@@ -49,6 +49,7 @@ from image_correction.qwen_client import (
     managed_qwen_client_pool_from_settings,
     qwen_client_from_settings,
 )
+from image_correction.requirement_ledger import negative_requirement_label
 from image_correction.requirement_reconciliation import plan_inapplicable_requirement_ids
 from image_correction.technical_verifier import (
     TechnicalOutcome,
@@ -839,7 +840,8 @@ def build_visual_verification_request(
             "visual_requirement_kind_mismatch",
             "Visual requirement kinds differ from the reviewed plan.",
         )
-    plan_texts = {item.id: item.text for item in reviewed_plan.plan.requirements}
+    plan_by_id = {item.id: item for item in reviewed_plan.plan.requirements}
+    plan_texts = {identifier: item.text for identifier, item in plan_by_id.items()}
     in_request = {item.requirement_id for item in request.requirements}
     withheld = tuple(withheld_requirement_ids)
     if (
@@ -872,7 +874,16 @@ def build_visual_verification_request(
             VerificationRequirementInput(
                 requirement_id=requirement_id,
                 kind=kinds[requirement_id],
-                text=text,
+                text=(
+                    negative_requirement_label(
+                        text,
+                        plan_by_id[requirement_id].negative_target,
+                        plan_by_id[requirement_id].depends_on,
+                        plan_texts,
+                    )
+                    if plan_by_id[requirement_id].negative_target is not None
+                    else text
+                ),
                 mandatory=mandatory,
                 applicable=requirement_id not in context.inapplicable_requirement_ids,
                 **_count_fields(bindings, plan_texts, requirement_id, text),

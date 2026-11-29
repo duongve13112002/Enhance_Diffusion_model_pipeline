@@ -6,6 +6,24 @@ Status: user decision 148 settled the product questions below (English first, hu
 
 ## Question and purpose
 
+Decision 789 adds typed negative scope to the planner and both repair paths.
+Only a bound entity exclusion can fold affirmative carriers. A negated
+predicate retains its required subjects, and ambiguous or historical untyped
+model scope requires review. The fold and lineage checks are exercised by the
+CPU catalogue and the graph property in `test_typed_negative_scope.py`.
+H5 remains an accepted semantic limit. A planner can type a predicate as a
+valid entity exclusion. The laptop round can adjudicate those declarations
+against `entity_negative_target_count`. The mistype rate is unmeasured.
+
+Fix round 1 recovers a bound negative declaration from a schema-invalid first
+reply. An unbound scope skips repair and requires review. Decision 795 permits
+one repair to supply an omitted target on a bound declaration. Use the original
+indices in `negative_target_from_repair` to measure supplied types per repair in
+the laptop round. The rate is unmeasured. Generic writing exclusions use VLM judgement. The
+OCR path requires one quoted display string and checks only its contents.
+
+See the [planner contract](../../contracts/REQUIREMENT_PLANNER.md).
+
 How can correction stop an addition that conflicts with an unrelated negative/identity description, and stop deriving additions from a self-consistent but wrong visual count? This design covers placement admission, reviewed execution and final count acceptance. It does not claim general semantic understanding.
 
 Recommendation: application-owned, bounded semantic certification with three outcomes: certified unrelated, possible/conflicting, unresolved. Unknown meaning never becomes permission. Initially route additions involving uncertified negatives or outside identity statements to non-executable review. A curated table adds vetoes; absence from it cannot establish safety. Every placement addition is count-derived, including the implicit total of one: require human SOURCE-instance/count confirmation for all of them before execution, and confirm the displayed final count separately before count-truth acceptance. The PM-recommended v1 producer is a named human reviewer carrying per-clause and per-instance attestations in a versioned exact F4 decision; these remain data and only the registry mints authority. Autonomous placement additions therefore stop for review in v1, even with `approved_scope` and even for a single-clause prompt. SAM is advisory; a distinct second-VLM study is deferred pending separate authorization. No accuracy, review rate or latency is measured here.

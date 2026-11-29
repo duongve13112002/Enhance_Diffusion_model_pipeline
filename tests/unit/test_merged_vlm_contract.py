@@ -118,7 +118,7 @@ def test_request_render_with_plan_adds_segments_and_the_planner_rules() -> None:
     )
     assert "coverage_complete" in rendered.system_text
     assert payload["original_prompt"] == EDIT_PROMPT
-    assert payload["output_schema_revision"].endswith("requirement-planner-wire-v13")
+    assert payload["output_schema_revision"].endswith("requirement-planner-wire-v14")
     assert payload["output_schema"] == rendered.response_schema
 
 
@@ -277,8 +277,11 @@ def test_wire_level_refusals() -> None:
     req = request(plan_required=False)
     good = json.dumps(reply_for(req))
     duplicate = good.replace(
-        '"contract_version": "merged-vlm-v4"',
-        '"contract_version": "merged-vlm-v4", "contract_version": "merged-vlm-v4"',
+        f'"contract_version": "{MERGED_VLM_CONTRACT_VERSION}"',
+        (
+            f'"contract_version": "{MERGED_VLM_CONTRACT_VERSION}", '
+            f'"contract_version": "{MERGED_VLM_CONTRACT_VERSION}"'
+        ),
     )
     cases = {
         "duplicate key": (duplicate, "not_json"),
@@ -417,6 +420,7 @@ def test_plan_goes_through_the_planner_payload_model() -> None:
                 "excerpt": "không đội khăn đóng",
                 "kind": "negative",
                 "depends_on": [0],
+                "negative_target": "predicate",
             },
         ],
         "non_visual": [{"segment": 0, "excerpt": "Cho"}],
@@ -424,7 +428,7 @@ def test_plan_goes_through_the_planner_payload_model() -> None:
     payload = json.loads(json.dumps(base))
     payload["plan"] = good
     plan = validate_merged_payload(payload, req, reply_sha256="0" * 64).plan
-    assert plan is not None and plan.contract_version == "3" and len(plan.requirements) == 2
+    assert plan is not None and plan.contract_version == "4" and len(plan.requirements) == 2
 
 
 def test_outage_raises_before_any_reply_exists() -> None:
@@ -880,7 +884,7 @@ def test_the_payload_validator_refuses_a_non_mapping_with_a_closed_code() -> Non
 def test_the_merged_planner_rules_do_not_contradict_the_merged_contract() -> None:
     req = request(plan_required=True)
     system = render_merged_request(req).system_text
-    assert "contract_version 3" not in system and "OUTPUT_SCHEMA" not in system
+    assert "contract_version 4" not in system and "OUTPUT_SCHEMA" not in system
     assert contract._MERGED_PLAN_REPLY_SENTENCE in system
     # The planner prompt itself keeps both sentences: the fix is scoped to the merged render.
     planner = render_requirement_planner_prompt_for_envelopes(
@@ -894,7 +898,7 @@ def test_the_merged_planner_rules_do_not_contradict_the_merged_contract() -> Non
     assert contract._PLANNER_REPLY_SENTENCE in planner.system_text
     # A change of the shared planner text is noticed, never silently skipped.
     with pytest.raises(RuntimeError, match="planner system text changed"):
-        contract._merged_planner_rules(planner.system_text.replace("contract_version 3", "x"))
+        contract._merged_planner_rules(planner.system_text.replace("contract_version 4", "x"))
 
 
 @pytest.mark.parametrize("language_fields", [False, True])

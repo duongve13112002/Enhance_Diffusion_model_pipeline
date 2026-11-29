@@ -64,7 +64,12 @@ from image_correction.generation_planning import is_trusted_generation_ledger
 from image_correction.image_generation import MAX_CANDIDATES_PER_JOB
 from image_correction.language_fields import ledger_count_readings
 from image_correction.qwen_client import InlineImageAttachment
-from image_correction.requirement_ledger import PlannerEscalationFailureCode, RequirementLedger
+from image_correction.requirement_ledger import (
+    ExtractionMethod,
+    PlannerEscalationFailureCode,
+    RequirementLedger,
+    negative_requirement_label,
+)
 from image_correction.result_gate import FinalResultStatus
 from image_correction.verification_contracts import (
     NewIssueSeverity,
@@ -784,7 +789,17 @@ def _ledger_rows(ledger: RequirementLedger) -> tuple[tuple[str, RequirementKind,
     texts = {item.id: item.text for item in ledger.requirements}
     carriers = ledger.negative_carrier_ids()
     return tuple(
-        (item.id, item.kind, _requirement_label(item.text, item.depends_on, texts))
+        (
+            item.id,
+            item.kind,
+            negative_requirement_label(item.text, item.negative_target, item.depends_on, texts)
+            if item.kind is RequirementKind.NEGATIVE
+            and (
+                item.negative_target is not None
+                or item.source.extraction_method is not ExtractionMethod.STRUCTURED
+            )
+            else _requirement_label(item.text, item.depends_on, texts),
+        )
         for item in ledger.requirements
         if item.id not in carriers
     )

@@ -111,7 +111,7 @@ def model_negative_scope(
         return None
     if ledger.language_fields is None:
         return None if require_complete else frozenset()
-    negative: set[str] = set()
+    negative = set(ledger.negative_carrier_ids())
     raw = original.raw_content
     for requirement in ledger.requirements:
         source = requirement.source
@@ -155,7 +155,7 @@ def requirement_polarity_scope(
 
     if ledger.original_prompt_sha256 != original.sha256 or ledger.language_fields is None:
         return None
-    negative: set[str] = set()
+    negative = set(ledger.negative_carrier_ids())
     unproven: set[str] = set()
     raw = original.raw_content
     for requirement in ledger.requirements:

@@ -59,6 +59,7 @@ from image_correction.requirement_ledger import (
     escalation_failure_code_matches_outcome,
 )
 from image_correction.requirement_planner import (
+    REPAIR_CHANGED_NEGATIVE_SCOPE_CODE,
     REPAIR_DROPPED_REQUIREMENT_CODE,
     PlannerProviderKind,
     PlannerServiceDecision,
@@ -104,7 +105,7 @@ def payload_with(*items: tuple[str, str], coverage_complete: bool) -> str:
 
     return json.dumps(
         {
-            "contract_version": "3",
+            "contract_version": "4",
             "coverage_complete": coverage_complete,
             "stage": "requirement_planning",
             "requirements": [
@@ -113,10 +114,21 @@ def payload_with(*items: tuple[str, str], coverage_complete: bool) -> str:
                     "kind": kind,
                     "excerpt": excerpt,
                     "atomic": True,
-                    **({"depends_on": []} if kind not in {"entity", "global"} else {}),
+                    **(
+                        {"negative_target": len(items), "depends_on": [len(items)]}
+                        if kind == "negative"
+                        else {"negative_target": "none", "depends_on": []}
+                        if kind not in {"entity", "global"}
+                        else {}
+                    ),
                 }
                 for kind, excerpt in items
-            ],
+            ]
+            + (
+                [{"segment": 0, "kind": "entity", "excerpt": "hat", "atomic": True}]
+                if any(kind == "negative" for kind, _ in items)
+                else []
+            ),
             "non_visual": [{"segment": 0, "excerpt": "A"}, {"segment": 0, "excerpt": "with"}],
         }
     )
@@ -147,7 +159,10 @@ def reservations(store: ClaudeCallLedger) -> list[tuple[str, str]]:
 
 
 async def plan(controller: ClaudeEscalationController, local: list[Any] | None = None):
-    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"] if local is None else local)
+    untrusted = dropped_negation_payload()
+    qwen = ScriptedProvider(
+        PlannerProviderKind.LOCAL, [untrusted, untrusted] if local is None else local
+    )
     return await planner_service(controller, qwen).plan(plain()), qwen
 
 
@@ -159,7 +174,7 @@ async def test_untrusted_claude_reply_gets_one_strict_repair_with_a_distinct_cal
     tmp_path: Path,
 ) -> None:
     controller, store, factory = repair_controller(
-        tmp_path, message(dropped_negation_payload()), message(valid_payload())
+        tmp_path, message(MISSING_COUNT), message(valid_payload())
     )
     result, _ = await plan(controller)
     assert result.decision is PlannerServiceDecision.COMPLETE and result.fallback_used
@@ -221,17 +236,16 @@ async def test_repair_that_retypes_the_negative_is_never_trusted(tmp_path: Path)
     result, _ = await plan(controller)
     assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
     assert not is_trusted_generation_ledger(result.ledger)
-    assert REPAIR_DROPPED_REQUIREMENT_CODE in {item.code for item in result.ledger.diagnostics}
+    assert REPAIR_CHANGED_NEGATIVE_SCOPE_CODE in {item.code for item in result.ledger.diagnostics}
     record = planner_evidence(result.ledger)["attribution"]
-    assert record["untrusted_reason"] == REPAIR_DROPPED_REQUIREMENT_CODE
+    assert record["untrusted_reason"] == REPAIR_CHANGED_NEGATIVE_SCOPE_CODE
     assert record["untrusted_cause"] == "model"
 
 
 @pytest.mark.asyncio
 async def test_repair_that_retypes_the_count_is_never_trusted(tmp_path: Path) -> None:
-    controller, _, _ = repair_controller(
-        tmp_path, message(dropped_negation_payload()), message(RETYPED_COUNT)
-    )
+    untrusted = payload_with(FOX, RED_FOX, TWO_TAILS, NO_HAT, coverage_complete=False)
+    controller, _, _ = repair_controller(tmp_path, message(untrusted), message(RETYPED_COUNT))
     result, _ = await plan(controller)
     assert not is_trusted_generation_ledger(result.ledger)
     assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
@@ -269,7 +283,7 @@ async def test_repair_counts_toward_the_job_cap(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_no_cloud_permission_suppresses_the_whole_sequence(tmp_path: Path) -> None:
     controller, store, factory = repair_controller(tmp_path, message(valid_payload()))
-    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["{", "{"])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [dropped_negation_payload()] * 2)
     result = await planner_service(controller, qwen).plan(plain(allow_cloud=False))
     assert not is_trusted_generation_ledger(result.ledger)
     assert factory.calls == [] and reservations(store) == []
@@ -368,9 +382,7 @@ async def test_day_budget_exhausted_by_other_jobs_fails_closed(tmp_path: Path) -
 
 @pytest.mark.asyncio
 async def test_four_attempt_sequence_is_evidenced_in_order(tmp_path: Path) -> None:
-    controller, _, _ = repair_controller(
-        tmp_path, message(dropped_negation_payload()), message(valid_payload())
-    )
+    controller, _, _ = repair_controller(tmp_path, message(MISSING_COUNT), message(valid_payload()))
     result, _ = await plan(controller)
     record = planner_evidence(result.ledger)
     assert [item["attempt"] for item in record["attempts"]] == [

@@ -36,6 +36,13 @@ Fields: `id`, `kind`, `text`, `source`, `depends_on`, `status`, `evidence`, `obs
 
 `system_default` is valid only if the application supplied an approved default. `approved_standard` requires approved metadata and confirmed applicability. Illustrations cannot create binding standards. Mandatory flags are assigned by the application, not downgraded by the VLM.
 
+The application projects typed negative scope from its ledger into audit and
+verification requirements. Predicate participants remain required. Only a bound
+excluded entity with explicit edit intent can authorize removing or replacing
+that entity, subject to the ordinary grants. Exact text exclusions use the
+separate text carrier and its removal checks. Untyped model evidence requires
+review. See the [planner contract](REQUIREMENT_PLANNER.md).
+
 ## Entity
 
 Fields: `id`, `description`, `visibility`, `box_xyxy_norm`.

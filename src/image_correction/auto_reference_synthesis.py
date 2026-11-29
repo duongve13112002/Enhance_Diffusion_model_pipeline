@@ -111,7 +111,7 @@ from image_correction.qwen_client import (
 )
 from image_correction.reader_judges import ReaderIdentity
 from image_correction.reference_prompt_compiler import _subject_noun, reference_subject
-from image_correction.requirement_ledger import RequirementLedger
+from image_correction.requirement_ledger import CarrierRow, RequirementLedger
 from image_correction.requirement_reconciliation import (
     pending_ids_from_rows,
     replaced_entity_ids,
@@ -674,10 +674,16 @@ def _preserve_list(payload: Mapping[str, Any]) -> list[str]:
     replaced = replaced_entity_ids(
         (
             (
-                item["id"],
-                RequirementKind(item["kind"]),
+                CarrierRow(
+                    item["id"],
+                    RequirementKind(item["kind"]),
+                    item["source"].get("start"),
+                    item["source"].get("end"),
+                    tuple(item["depends_on"]),
+                    item.get("requested_edit", False),
+                    item.get("negative_target"),
+                ),
                 statuses[item["id"]],
-                tuple(item["depends_on"]),
             )
             for item in rows
         ),

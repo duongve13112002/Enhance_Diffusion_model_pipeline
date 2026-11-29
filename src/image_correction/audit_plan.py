@@ -17,6 +17,7 @@ from pydantic import (
     PlainSerializer,
     StrictBool,
     StrictFloat,
+    StrictInt,
     ValidationError,
     ValidationInfo,
     field_validator,
@@ -236,6 +237,16 @@ class RequirementSource(AuditModel):
     kind: SourceKind
     ref: RegistryId
     span: LongText
+    start: StrictInt | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    end: StrictInt | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def require_paired_offsets(self) -> Self:
+        if (self.start is None) != (self.end is None) or (
+            self.start is not None and self.end is not None and self.end <= self.start
+        ):
+            raise ValueError("requirement source offsets must identify a nonempty span")
+        return self
 
     @field_validator("span")
     @classmethod
@@ -252,6 +263,8 @@ class Requirement(AuditModel):
     text: LongText
     source: RequirementSource
     depends_on: Annotated[tuple[RegistryId, ...], Field(max_length=MAX_PLAN_ITEMS)]
+    negative_target: RegistryId | None = Field(default=None, exclude_if=lambda value: value is None)
+    requested_edit: StrictBool = Field(default=False, exclude_if=lambda value: not value)
     status: RequirementStatus
     evidence: BoundedText
     observation_type: ObservationType
@@ -270,6 +283,20 @@ class Requirement(AuditModel):
 
     @model_validator(mode="after")
     def validate_observation_status(self) -> Self:
+        if self.negative_target is not None and (
+            self.kind is not RequirementKind.NEGATIVE
+            or self.negative_target == "none"
+            or (
+                self.negative_target == "predicate" and (not self.depends_on or self.requested_edit)
+            )
+            or (
+                self.negative_target not in ("predicate", "text")
+                and self.negative_target not in self.depends_on
+            )
+        ):
+            raise ValueError("audit negative_target is incompatible with its requirement")
+        if self.requested_edit and self.negative_target is None:
+            raise ValueError("audit removal requires a typed negative target")
         if (self.status is RequirementStatus.NOT_APPLICABLE) != (
             self.observation_type is ObservationType.NOT_APPLICABLE
         ):
@@ -680,9 +707,20 @@ class _PlanData(AuditModel):
             unknown = set(requirement.depends_on) - requirement_by_id.keys()
             if unknown:
                 raise ValueError("requirement dependencies must reference supplied requirement IDs")
+            if requirement.negative_target is not None and any(
+                requirement_by_id[identifier].kind is not RequirementKind.ENTITY
+                for identifier in requirement.depends_on
+            ):
+                raise ValueError("audit negative participants must be entities")
             trusted_source = context.source_text(requirement.source)
             if requirement.source.span not in trusted_source:
                 raise ValueError("requirement source span must occur exactly in its trusted source")
+            if (
+                requirement.source.start is not None
+                and trusted_source[requirement.source.start : requirement.source.end]
+                != requirement.source.span
+            ):
+                raise ValueError("requirement offsets must bind the exact trusted source span")
         _require_acyclic(
             {item.id: item.depends_on for item in self.requirements},
             "requirement dependency graph",

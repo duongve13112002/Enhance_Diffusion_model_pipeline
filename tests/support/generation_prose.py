@@ -14,6 +14,7 @@ from image_correction.requirement_ledger import (
     planner_segments,
 )
 from tests.support.generation_polarity import carry, with_fields
+from tests.support.planner_payload import current_planner_reply
 
 Item = tuple[str, str, Sequence[int] | None]
 
@@ -25,6 +26,7 @@ def prose_ledger(
     prompt_id: str = "original-prompt",
     negation_quotes: dict[int, str] | None = None,
     negative_items: dict[int, str] | None = None,
+    negative_targets: dict[int, int] | None = None,
 ) -> tuple[PromptEnvelope, RequirementLedger]:
     """Labelled planner double: an explicit v3 payload bound by the real ledger code.
 
@@ -48,13 +50,16 @@ def prose_ledger(
             entry["depends_on"] = list(depends_on)
         if negative_items is not None and index in negative_items:
             entry.update(polarity="negative", negation_quote=negative_items[index])
+        if negative_targets is not None and index in negative_targets:
+            entry["negative_target"] = negative_targets[index]
         requirements.append(entry)
+    body = {
+        "contract_version": "3",
+        "coverage_complete": True,
+        "requirements": with_fields(requirements, negation_quotes=negation_quotes),
+    }
     payload = RequirementPlannerPayload.model_validate(
-        {
-            "contract_version": "3",
-            "coverage_complete": True,
-            "requirements": with_fields(requirements, negation_quotes=negation_quotes),
-        }
+        current_planner_reply(body) if negative_targets is not None else body
     )
     ledger = ledger_from_planner_payload(
         edit_instruction=False,

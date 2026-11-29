@@ -33,7 +33,7 @@ def _schema(indices: list[int] | None = None, texts: list[str] | None = None) ->
 def test_schema_admits_only_listed_segments_kinds_and_required_fields() -> None:
     schema = _schema()
     independent, item = schema["properties"]["requirements"]["items"]["anyOf"]
-    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v13"
+    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v14"
     assert schema["required"] == [
         "contract_version",
         "stage",
@@ -55,7 +55,15 @@ def test_schema_admits_only_listed_segments_kinds_and_required_fields() -> None:
         "event",
         "negative",
     ]
-    assert item["required"] == ["segment", "excerpt", "kind", "change_kind", "atomic", "depends_on"]
+    assert item["required"] == [
+        "segment",
+        "excerpt",
+        "kind",
+        "change_kind",
+        "atomic",
+        "depends_on",
+        "negative_target",
+    ]
     assert independent["required"] == ["segment", "excerpt", "kind", "change_kind", "atomic"]
     # wire-v7: the optional requested_edit boolean is on the dependent branch only, not required.
     assert list(item["properties"]) == [
@@ -67,6 +75,7 @@ def test_schema_admits_only_listed_segments_kinds_and_required_fields() -> None:
         "requested_edit",
         "depends_on",
         "covered_by",
+        "negative_target",
     ]
     assert list(independent["properties"]) == [
         "segment",
@@ -105,7 +114,7 @@ def test_schema_admits_only_listed_segments_kinds_and_required_fields() -> None:
         "maximum": 511,
     }
     assert item["properties"]["depends_on"]["maxItems"] == 512
-    assert schema["properties"]["contract_version"]["const"] == "3"
+    assert schema["properties"]["contract_version"]["const"] == "4"
 
 
 def test_schema_sha_binds_revision_and_changes_with_request_segments() -> None:
@@ -178,12 +187,18 @@ def test_legacy_reply_remains_accepted_by_the_local_model() -> None:
 
 def test_new_grammar_shaped_reply_has_versioned_explicit_binding() -> None:
     reply = {
-        "contract_version": "3",
+        "contract_version": "4",
         "stage": "requirement_planning",
         "non_visual": [],
         "requirements": [
             {"segment": 0, "excerpt": "car", "kind": "entity"},
-            {"segment": 0, "excerpt": "red", "kind": "attribute", "depends_on": [0]},
+            {
+                "segment": 0,
+                "excerpt": "red",
+                "kind": "attribute",
+                "depends_on": [0],
+                "negative_target": "none",
+            },
         ],
     }
     parsed = RequirementPlannerPayload.model_validate(reply)

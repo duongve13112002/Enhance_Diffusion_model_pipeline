@@ -1,10 +1,8 @@
 """F-REMOVAL QA round 1, F1/F2: a Claude strict repair of a merged reply cannot raise the edit flag.
 
-The Claude route is the labelled ``RouteDouble``; nothing here is live evidence. Invariant under
-test: a repaired plan may keep an edit flag (``requested_edit``) the first reply set, on the same
-span or one inside it, and may never turn one on, including after an unreadable first reply. The
-check is the one shared hold (``repair_raises_edit_flag``) the planner service also uses, on both
-Claude triggers that can repair: ``per_request`` and the ``primary_vlm_route`` arm.
+The Claude route is the labelled ``RouteDouble``. A repair must keep the exact typed negative
+scope, including the edit flag and its span. An unreadable first reply skips repair. Both rules
+apply to ``per_request`` and the ``primary_vlm_route`` arm.
 """
 
 from __future__ import annotations
@@ -15,9 +13,12 @@ from typing import Any
 
 import pytest
 
-from image_correction.merged_vlm_repair import REPAIR_RAISED_EDIT_FLAG
 from image_correction.merged_vlm_service import MergedStepOutcome
-from image_correction.requirement_ledger import PlannerAttemptKind, PlannerAttemptOutcome
+from image_correction.requirement_ledger import (
+    NEGATIVE_REPAIR_SKIPPED,
+    PlannerAttemptKind,
+    PlannerAttemptOutcome,
+)
 from tests.support.network_guard import no_network  # noqa: F401
 from tests.support.planner_payload import require_authored
 from tests.unit.merged_vlm_escalation_doubles import RouteCall, RouteDouble, oracle_reply
@@ -29,8 +30,7 @@ pytestmark = pytest.mark.usefixtures("no_network")
 
 Runner = Callable[[RouteDouble, str], Awaitable[MergedStepOutcome]]
 REMOVE = "object_remove"
-# The prompts here are bare phrases ("no hat"): they name no entity item, so a negative states
-# an explicit empty entity list rather than a participant the model never read.
+SCOPE_CHANGED = "repair_changed_negative_scope"
 NO_ENTITY: tuple[int, ...] = ()
 
 
@@ -62,7 +62,9 @@ def item(excerpt: str, kind: str, *, flag: bool | None = None, **extra: Any) -> 
     return body
 
 
-def reply(*items: dict[str, Any], authored: bool = True) -> Callable[[RouteCall], str]:
+def reply(
+    *items: dict[str, Any], authored: bool = True, schema_invalid: bool = False
+) -> Callable[[RouteCall], str]:
     """A scripted merged reply; ``authored=False`` skips the quote check for a refusal test.
 
     A test that sends a quote the prompt does not place once (translated, repeated) passes
@@ -76,7 +78,7 @@ def reply(*items: dict[str, Any], authored: bool = True) -> Callable[[RouteCall]
         for entry in items if authored else ():
             require_authored(text, {"segment": 0, **entry})
         body["plan"] = {
-            "coverage_complete": True,
+            "coverage_complete": "yes" if schema_invalid else True,
             "requirements": [{"segment": segment, **entry} for entry in items],
             "non_visual": [],
         }
@@ -85,12 +87,17 @@ def reply(*items: dict[str, Any], authored: bool = True) -> Callable[[RouteCall]
     return step
 
 
-# Two items on one span with different change kinds block (binding_duplicate_conflict),
-# so a first reply that holds them is readable but its plan is untrusted and gets a repair.
 CONFLICT = (
     item("hat", "entity", change_kind="attribute"),
     item("hat", "entity", change_kind="text"),
 )
+
+
+def hat_scope(excerpt: str = "no hat", *, flag: bool | None = None) -> tuple[dict[str, Any], ...]:
+    return (
+        item("hat", "entity"),
+        item(excerpt, "negative", flag=flag, depends_on=(0,), negative_target=0),
+    )
 
 
 def negatives(outcome: MergedStepOutcome) -> list[tuple[str, bool]]:
@@ -106,16 +113,16 @@ def test_f1_a_repair_cannot_turn_the_flag_on(runner: Runner) -> None:
     # The first reply called "no hat" plain absence and its plan was refused; the repair flags it.
     route = route_for(
         runner,
-        reply(item("no hat", "negative", flag=False, depends_on=NO_ENTITY), *CONFLICT),
-        reply(item("no hat", "negative", flag=True, depends_on=NO_ENTITY)),
+        reply(*hat_scope(flag=False), schema_invalid=True),
+        reply(*hat_scope(flag=True)),
     )
 
     outcome = run(runner(route, "no hat"))
 
-    assert outcome.failure == REPAIR_RAISED_EDIT_FLAG and not outcome.ledger_trusted
+    assert outcome.failure == SCOPE_CHANGED and not outcome.ledger_trusted
     assert outcome.reply is None and outcome.call.route is None and len(route.calls) == 2
     label = outcome.call.escalation
-    assert label is not None and label.repaired and label.claude_failure == REPAIR_RAISED_EDIT_FLAG
+    assert label is not None and label.repaired and label.claude_failure == SCOPE_CHANGED
     assert (outcome.attempts[-1].attempt, outcome.attempts[-1].outcome) == (
         PlannerAttemptKind.REPAIR,
         PlannerAttemptOutcome.DOMAIN_FAILURE,
@@ -125,30 +132,30 @@ def test_f1_a_repair_cannot_turn_the_flag_on(runner: Runner) -> None:
 
 @RUNNERS
 @pytest.mark.parametrize(
-    "first",
-    ["not json at all", reply(item("no hat", "negative", depends_on=NO_ENTITY), *CONFLICT)],
-    ids=["junk", "plain"],
+    ("first", "failure", "calls"),
+    [
+        ("not json at all", NEGATIVE_REPAIR_SKIPPED, 1),
+        (reply(item("hat", "entity"), schema_invalid=True), SCOPE_CHANGED, 2),
+    ],
+    ids=["junk", "no_negative"],
 )
-def test_f1_a_repair_after_an_unreadable_or_planless_first_reply_cannot_flag(
-    runner: Runner, first: Any
+def test_f1_a_first_reply_without_a_negative_cannot_authorize_a_flag(
+    runner: Runner, first: Any, failure: str, calls: int
 ) -> None:
-    # An unreadable first reply binds no span; one with no flag leaves none to keep.
-    route = route_for(
-        runner, first, reply(item("no hat", "negative", flag=True, depends_on=NO_ENTITY))
-    )
+    route = route_for(runner, first, reply(*hat_scope(flag=True)))
 
     outcome = run(runner(route, "no hat"))
 
-    assert outcome.failure == REPAIR_RAISED_EDIT_FLAG and outcome.reply is None
-    assert len(route.calls) == 2
+    assert outcome.failure == failure and outcome.reply is None
+    assert len(route.calls) == calls
 
 
 @RUNNERS
 def test_a_repair_that_keeps_the_flag_is_accepted(runner: Runner) -> None:
     route = route_for(
         runner,
-        reply(item("no hat", "negative", flag=True, depends_on=NO_ENTITY), *CONFLICT),
-        reply(item("no hat", "negative", flag=True, depends_on=NO_ENTITY)),
+        reply(*hat_scope(flag=True), schema_invalid=True),
+        reply(*hat_scope(flag=True)),
     )
 
     outcome = run(runner(route, "no hat"))
@@ -161,8 +168,8 @@ def test_a_repair_that_keeps_the_flag_is_accepted(runner: Runner) -> None:
 def test_a_repair_that_leaves_the_negative_plain_is_accepted(runner: Runner) -> None:
     route = route_for(
         runner,
-        reply(item("no hat", "negative", flag=False, depends_on=NO_ENTITY), *CONFLICT),
-        reply(item("no hat", "negative", depends_on=NO_ENTITY)),
+        reply(*hat_scope(flag=False), schema_invalid=True),
+        reply(*hat_scope()),
     )
 
     outcome = run(runner(route, "no hat"))
@@ -173,40 +180,29 @@ def test_a_repair_that_leaves_the_negative_plain_is_accepted(runner: Runner) -> 
 
 @RUNNERS
 def test_f2_a_repair_cannot_flag_a_span_broader_than_the_first_replys(runner: Runner) -> None:
-    # The first reply flagged "remove the hat"; the repair keeps it and also flags the wider
-    # "remove the hat now", which overlaps but is not inside the first span.
-    first = reply(item("remove the hat", "negative", flag=True, depends_on=NO_ENTITY), *CONFLICT)
-    wider = reply(
-        item("remove the hat", "negative", flag=True, depends_on=NO_ENTITY),
-        item("remove the hat now", "negative", flag=True, depends_on=NO_ENTITY),
-    )
+    first = reply(*hat_scope("remove the hat", flag=True), schema_invalid=True)
+    wider = reply(*hat_scope("remove the hat now", flag=True))
 
     outcome = run(runner(route_for(runner, first, wider), "remove the hat now"))
 
-    assert outcome.failure == REPAIR_RAISED_EDIT_FLAG and outcome.reply is None
+    assert outcome.failure == SCOPE_CHANGED and outcome.reply is None
 
 
 @RUNNERS
-def test_f2_a_repair_may_flag_a_span_inside_the_first_replys(runner: Runner) -> None:
-    first = reply(
-        item("remove the hat now", "negative", flag=True, depends_on=NO_ENTITY), *CONFLICT
-    )
-    narrower = reply(
-        item("remove the hat", "negative", flag=True, depends_on=NO_ENTITY),
-        item("now", "global"),
-    )
+def test_f2_a_repair_cannot_narrow_a_declared_typed_exclusion(runner: Runner) -> None:
+    first = reply(*hat_scope("remove the hat now", flag=True), schema_invalid=True)
+    narrower = reply(*hat_scope("remove the hat", flag=True), item("now", "global"))
 
     outcome = run(runner(route_for(runner, first, narrower), "remove the hat now"))
 
-    assert outcome.failure is None and outcome.ledger_trusted
-    assert negatives(outcome) == [("remove the hat", True)]
+    assert outcome.failure == SCOPE_CHANGED and outcome.reply is None
 
 
 @RUNNERS
 def test_a_flag_in_a_first_reply_is_not_held_against_it(runner: Runner) -> None:
     # No repair is involved: a first reply is judged by the binding alone (flag kept as sent).
     route = RouteDouble(
-        default=reply(item("no hat", "negative", flag=True, depends_on=NO_ENTITY)),
+        default=reply(*hat_scope(flag=True)),
         primary=runner is arm,
     )
 

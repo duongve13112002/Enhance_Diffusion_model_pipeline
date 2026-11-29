@@ -37,6 +37,7 @@ from image_correction.gemini_models import (
 )
 from image_correction.planner_wire_schema import project_planner_requirement_item_schema
 from image_correction.requirement_ledger import (
+    PLANNER_PAYLOAD_CONTRACT_VERSION,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
     RequirementPlannerPayload,
@@ -367,8 +368,11 @@ def _provider_response_json_schema() -> dict[str, Any]:
     """Project the local contract into the documented JSON Schema subset."""
 
     schema = RequirementPlannerPayload.model_json_schema()
-    # New calls advertise only v3; local validation still accepts historical v2.
-    schema["properties"]["contract_version"] = {"type": "string", "const": "3"}
+    # Replays can read historical payloads. Active schemas use the current contract.
+    schema["properties"]["contract_version"] = {
+        "type": "string",
+        "const": PLANNER_PAYLOAD_CONTRACT_VERSION,
+    }
     schema["required"] = [
         "contract_version",
         "stage",

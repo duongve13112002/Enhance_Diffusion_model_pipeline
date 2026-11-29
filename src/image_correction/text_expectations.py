@@ -36,6 +36,7 @@ from image_correction.text_carriers import (
     CarrierPiece,
     carrier_role,
     join_carriers,
+    negative_display_span,
 )
 from image_correction.text_check import (
     TEXT_INVALID_EXPECTED,
@@ -143,6 +144,7 @@ def _planner_items(ledger: RequirementLedger, prompt: str, problems: set[str]) -
             kind=requirement.kind,
             change_kind=requirement.change_kind,
             requested_edit=requirement.requested_edit,
+            negative_target=requirement.negative_target,
         )
         if role == "not_text":
             continue
@@ -159,6 +161,12 @@ def _planner_items(ledger: RequirementLedger, prompt: str, problems: set[str]) -
             problems.add(TEXT_CARRIER_SPAN_INVALID)
             continue
         segment = requirement.source.locator.rpartition("[")[0]
+        if requirement.negative_target == "text":
+            display = negative_display_span(prompt, start, end)
+            if display is None:
+                problems.add(TEXT_CARRIER_SPAN_INVALID)
+                continue
+            start, end = display
         pieces.append(CarrierPiece(segment, start, end, role, requirement.id))
     items: list[_Item] = []
     for joined in join_carriers(prompt, pieces):

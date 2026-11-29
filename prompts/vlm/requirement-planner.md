@@ -1,12 +1,19 @@
-# REQUIREMENT_LEDGER_V28
+# REQUIREMENT_LEDGER_V30
 
 The runtime source is `_PLANNER_SYSTEM_TEXT` in
-`src/image_correction/requirement_planner.py`, projected with wire v13 in every
+`src/image_correction/requirement_planner.py`, projected with wire v14 in every
 language-field mode. The model declares `coverage_complete` and each item's
 `atomic` boolean from meaning. Missing/false declarations produce review, with no
 width or character-count substitute. Dependent items explicitly list participant
 entity indexes in `depends_on` or `[]`; containment never supplies a participant.
-Binding rules the validator enforces, each stated in the runtime text (V28; the
+Every dependent item declares `negative_target`. An excluded entity uses its own
+item index, an excluded predicate uses `"predicate"` and binds visible participants,
+and one excluded verbatim quoted display string uses `"text"`. Generic writing,
+letters, captions, logos and watermarks without a concrete string use entity scope.
+Other dependent items use
+`"none"`. Each forbidden entity gets its own negative row. Keep context outside
+the indexed exclusion's span and keep the scope identical during repair.
+Binding rules the validator enforces, each stated in the runtime text (V30; the
 application names the broken one by item position in a repair): `depends_on`
 lists distinct entity positions of the reply, never the item's own, never one outside
 the reply, no cycle; entity and global items omit `depends_on` and `covered_by`.

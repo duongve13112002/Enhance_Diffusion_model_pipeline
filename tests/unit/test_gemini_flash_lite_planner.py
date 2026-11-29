@@ -381,7 +381,7 @@ async def test_gemini_modes_keep_local_wire_prompt_and_separate_provider_project
 
     user_payload = json.loads(prompt.user_text)
     assert user_payload["output_schema"] == prompt.response_schema
-    assert user_payload["output_schema"]["properties"]["contract_version"]["const"] == "3"
+    assert user_payload["output_schema"]["properties"]["contract_version"]["const"] == "4"
     config = models.calls[0]["config"]
     if mode == "provider_json_schema":
         assert config.response_json_schema == _provider_response_json_schema()
@@ -648,7 +648,7 @@ async def test_real_sdk_sends_audited_json_schema_before_transport(
             }
         return
     schema = body["generationConfig"]["responseJsonSchema"]
-    assert schema["properties"]["contract_version"]["enum"] == ["3"]
+    assert schema["properties"]["contract_version"]["enum"] == ["4"]
     assert schema["properties"]["stage"]["enum"] == ["requirement_planning"]
     assert schema["additionalProperties"] is False
     branches = schema["$defs"]["PlannerRequirementItem"]["anyOf"]
@@ -672,6 +672,7 @@ async def test_real_sdk_sends_audited_json_schema_before_transport(
         "change_kind",
         "atomic",
         "depends_on",
+        "negative_target",
     }
     assert branches[0]["properties"]["kind"]["enum"] == ["entity", "global"]
     assert "depends_on" not in branches[0]["properties"]
@@ -766,9 +767,11 @@ def test_provider_projection_keeps_strict_objects_and_required_identity() -> Non
     assert projected["additionalProperties"] is False
     branches = projected["$defs"]["PlannerRequirementItem"]["anyOf"]
     assert all(branch["additionalProperties"] is False for branch in branches)
-    assert projected["properties"]["contract_version"]["enum"] == ["3"]
+    assert projected["properties"]["contract_version"]["enum"] == ["4"]
     assert "depends_on" not in branches[0]["properties"]
     assert "depends_on" in branches[1]["properties"]
+    assert "negative_target" not in branches[0]["properties"]
+    assert "negative_target" in branches[1]["required"]
     assert projected["properties"]["stage"]["enum"] == ["requirement_planning"]
     assert "default" not in json.dumps(projected)
     assert "pattern" not in json.dumps(projected)
@@ -1164,7 +1167,7 @@ async def test_prompt_only_response_keeps_strict_planner_review_gate(
 ) -> None:
     from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
 
-    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["not-json", "not-json"])
+    qwen = ScriptedProvider(PlannerProviderKind.LOCAL, [valid_payload(bad_source=True)] * 2)
     raw, factory, _ = provider(
         FakeModels(response(bad_content)),
         settings=make_gemini_planner_settings(

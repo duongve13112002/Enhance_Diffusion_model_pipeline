@@ -221,6 +221,7 @@ from image_correction.generation_resume import (
     decode_document,
     decode_request,
     encode_document,
+    historical_ledger_sha256,
     parse_plan,
     parse_progress,
     parse_prompt,
@@ -334,7 +335,9 @@ _MINIMAL_RECORD_ITEMS: Final = 32
 PERSIST_FAILED: Final = "persist_failed"
 # Protocol-bound: the schema of the stored verdict record a restored wait re-hashes, and the
 # name of its failed-candidate item.
-VERDICT_RECORD_SCHEMA: Final = "generation_verdict_record_v1"
+# V2 records attest the typed ledger applicability rules. V1 cannot prove that
+# every required participant was judged, even when the stored hashes agree.
+VERDICT_RECORD_SCHEMA: Final = "generation_verdict_record_v2"
 _ITEM_CANDIDATE: Final = "candidate_bytes"
 # Protocol-bound: bound of the cap reasons a resumed job restores (the store caps a record).
 _MAX_STORED_CAPS: Final = 128
@@ -3212,8 +3215,8 @@ class GenerationPipelineService:
                 if await self._db(self._store.artifacts, job.job_id, kind):
                     raise ResumeRefusedError(RETRIEVAL_PARTIAL)
             return _ResumePoint("planning")
-        plan = await self._restore_plan(job, run)
-        bundle, images = await self._restore_bundle(job, plan)
+        plan, stored_ledger_digest = await self._restore_plan(job, run)
+        bundle, images = await self._restore_bundle(job, plan, stored_ledger_digest)
         caps = _stored_caps(record.get("caps_progress"))
         if state is GenerationJobState.ENHANCING:
             return _ResumePoint(
@@ -3237,7 +3240,7 @@ class GenerationPipelineService:
             cloud=limits.cloud,
         )
 
-    async def _restore_plan(self, job: GenerationJob, run: _Run) -> PlanOutcome:
+    async def _restore_plan(self, job: GenerationJob, run: _Run) -> tuple[PlanOutcome, str]:
         document = await self._stored_document(
             job, "plan", schema=PLAN_SCHEMA, reason=PLAN_UNAVAILABLE
         )
@@ -3250,8 +3253,13 @@ class GenerationPipelineService:
             raise ResumeRefusedError(PLAN_UNAVAILABLE) from None
         record = run.record
         planner = record.get("planner")
+        ledger_digest = (
+            historical_ledger_sha256(ledger_json)
+            if ledger.has_untyped_model_negative
+            else ledger.sha256
+        )
         if (
-            ledger.sha256 != record.get("ledger_sha256")
+            ledger_digest != record.get("ledger_sha256")
             or ledger.original_prompt_sha256 != record.get("original_prompt_sha256")
             or not isinstance(planner, Mapping)
             or planner.get("provider_id") != provider
@@ -3260,12 +3268,18 @@ class GenerationPipelineService:
         ):
             raise ResumeRefusedError(PLAN_UNAVAILABLE)
         # The keyword set only feeds retrieval, which is never re-run from here on.
-        return PlanOutcome(
-            ledger=ledger, keyword_set=None, planner_provider_id=provider, planner_model_id=model
+        return (
+            PlanOutcome(
+                ledger=ledger,
+                keyword_set=None,
+                planner_provider_id=provider,
+                planner_model_id=model,
+            ),
+            ledger_digest,
         )
 
     async def _restore_bundle(
-        self, job: GenerationJob, plan: PlanOutcome
+        self, job: GenerationJob, plan: PlanOutcome, stored_ledger_digest: str
     ) -> tuple[GenerationReferenceBundle | None, Mapping[str, bytes]]:
         retrieval = job.record.get("retrieval")
         if not isinstance(retrieval, Mapping):
@@ -3283,7 +3297,7 @@ class GenerationPipelineService:
         if bundle.original_prompt_sha256 != plan.ledger.original_prompt_sha256 or (
             # Only caller-enhanced keywords bind the combined digest of both ledgers.
             bundle.enhanced_keywords_source != "caller_enhanced"
-            and bundle.ledger_sha256 != plan.ledger.sha256
+            and bundle.ledger_sha256 != stored_ledger_digest
         ):
             raise ResumeRefusedError(RETRIEVAL_UNAVAILABLE)
         record = bundle.reference_verification

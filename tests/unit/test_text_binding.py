@@ -10,7 +10,7 @@ Fail-closed invariants under test (pre-mortem ``.tmp/agy-work/pm-e2d/REVIEW.md``
   (9, 10, 12). Unresolved text is also counted; an NFD prompt with an NFC excerpt binds the
   same span (1, decision 631);
 * a text that occurs twice in its segment is not guessed: it is ``binding_ambiguous`` (8);
-* a plain negative never carries a text tag (15);
+* an untyped legacy negative without edit intent drops its text tag (15);
 * a repair may keep, but never add, move or drop, a text carrier of a readable first reply (23-25);
   a first reply without readable declarations gives no baseline (26).
 
@@ -46,15 +46,21 @@ from image_correction.requirement_ledger import (
     text_carrier_spans,
 )
 from image_correction.requirement_planner import REPAIR_CHANGED_TEXT_CODE
-from tests.support.planner_payload import require_stated_edges, uncovered_segments
+from tests.support.planner_payload import (
+    current_planner_reply,
+    require_stated_edges,
+    uncovered_segments,
+)
 from tests.unit.test_merged_vlm_repair_edit_flag import (
     CONFLICT,
     RUNNERS,
     Runner,
     item,
-    reply,
     route_for,
     run,
+)
+from tests.unit.test_merged_vlm_repair_edit_flag import (
+    reply as merged_reply,
 )
 from tests.unit.test_planner_binding_invariants import PROVIDERS
 from tests.unit.test_planner_contract_v3 import env, invocation, planner_service
@@ -84,7 +90,7 @@ NO_ENTITY: tuple[int, ...] = ()
 
 
 def body(items: list[Item], *, segment: int = 0, prompt: str | None = None) -> dict[str, Any]:
-    """A v3 reply as a model authors it, including its mistakes.
+    """A current reply, or a v3 replay when the fixture declares an untyped negative.
 
     These tests exercise how the ledger treats a quote that does not bind (translated, invented,
     repeated), so the quotes are NOT checked here: the test asserts the bound or unbound outcome.
@@ -106,7 +112,9 @@ def body(items: list[Item], *, segment: int = 0, prompt: str | None = None) -> d
     if prompt is not None and not uncovered_segments(prompt, requirements):
         result["coverage_complete"] = True
     result["requirements"] = requirements
-    return result
+    if any(row["kind"] == "negative" and "negative_target" not in row for row in requirements):
+        return result
+    return current_planner_reply(result)
 
 
 def payload(
@@ -305,13 +313,20 @@ def test_a_text_occurring_once_binds_with_its_polarity() -> None:
     value = ledger(
         prompt,
         [
-            entry("OPEN", "negative", TEXT, requested_edit=True, depends_on=NO_ENTITY),
+            entry(
+                "OPEN",
+                "negative",
+                TEXT,
+                negative_target="text",
+                requested_edit=True,
+                depends_on=NO_ENTITY,
+            ),
             entry("CLOSED", "identity", TEXT, depends_on=NO_ENTITY),
         ],
     )
     assert trusted(value) and value.unbound_text_items == 0
     by_text = {found.text: found for found in value.requirements}
-    assert by_text["OPEN"].kind is RequirementKind.NEGATIVE and by_text["OPEN"].requested_edit
+    assert by_text['"OPEN"'].kind is RequirementKind.NEGATIVE and by_text['"OPEN"'].requested_edit
     assert (
         by_text["CLOSED"].kind is RequirementKind.IDENTITY and not by_text["CLOSED"].requested_edit
     )
@@ -447,16 +462,15 @@ def test_pre_mortem_25_a_repair_cannot_drop_a_carrier(provider: str) -> None:
         }
 
 
-def test_pre_mortem_26_a_repair_after_an_unreadable_first_reply_has_no_baseline() -> None:
-    """Recorded residual (shared with R-259): nothing to hold the repair to, so it stands alone."""
+def test_pre_mortem_26_an_unreadable_first_reply_skips_repair() -> None:
 
     scripted = PROVIDERS["claude"](
         ["not json at all", json.dumps(reply_json([*HEAD, OPEN_NOW, DOOR]))]
     )
     work = invocation(raw=SIGN, allow_cloud=True).model_copy(update={"enhanced_prompt": None})
     result = asyncio.run(planner_service(scripted, repair=1).plan(work))
-    assert trusted(result.ledger)
-    assert any(found.text == "OPEN NOW" for found in result.ledger.requirements)
+    assert not trusted(result.ledger)
+    assert "planner_repair_skipped_undeclared_negative" in diagnostic_codes(result)
 
 
 def test_the_new_repair_code_is_attributed_to_the_model() -> None:
@@ -467,6 +481,10 @@ def test_the_new_repair_code_is_attributed_to_the_model() -> None:
 # --- the same hold on the merged-VLM strict repair (both Claude arms) ---------------------------
 
 MERGED_PROMPT = "hat OPEN"
+
+
+def reply(*items: dict[str, Any]) -> Any:
+    return merged_reply(*current_planner_reply({"requirements": items})["requirements"])
 
 
 def text_item(excerpt: str) -> dict[str, Any]:
@@ -506,7 +524,8 @@ def test_a_merged_repair_cannot_add_move_or_drop_a_carrier(
 
 
 @RUNNERS
-def test_a_merged_repair_after_an_unreadable_first_reply_stands_alone(runner: Runner) -> None:
+def test_an_unreadable_first_merged_reply_skips_repair(runner: Runner) -> None:
     route = route_for(runner, "not json at all", reply(text_item("OPEN"), item("hat", "entity")))
     outcome = run(runner(route, MERGED_PROMPT))
-    assert outcome.failure is None and outcome.ledger_trusted
+    assert outcome.failure == "planner_repair_skipped_undeclared_negative"
+    assert len(route.calls) == 1 and not outcome.ledger_trusted

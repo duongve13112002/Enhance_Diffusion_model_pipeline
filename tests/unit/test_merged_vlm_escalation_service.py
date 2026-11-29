@@ -411,23 +411,20 @@ def test_a_reply_too_large_to_replay_is_never_repaired() -> None:
     assert label is not None and not label.repaired and label.claude_calls == 1
 
 
-def test_an_unreadable_first_reply_is_repaired_and_the_repair_stands_on_its_own_checks() -> None:
-    # Nothing was parsed from the first reply, so there is no verdict to hold the repair to; the
-    # repaired reply passes the same parse and plan binding as any other.
+def test_an_unreadable_first_plan_skips_the_charged_repair() -> None:
     route = RouteDouble(steps=("not json at all", answering(GOLD)))
 
     outcome = run(execute(outage(), route))
 
-    assert outcome.failure is None and outcome.call.route == "claude"
+    assert outcome.failure == "planner_repair_skipped_undeclared_negative"
     label = outcome.call.escalation
-    assert label is not None and (label.claude_calls, label.repaired) == (2, True)
-    assert label.repair_baseline == "none"  # recorded: nothing parsed, so nothing to be held to
-    assert json.loads(route.calls[1].user_text)["issues"] == ["not_json"]
+    assert label is not None and (label.claude_calls, label.repaired) == (1, False)
+    assert len(route.calls) == 1 and label.repair_baseline is None
 
 
 def test_the_label_names_what_a_repair_was_held_to() -> None:
     held = RouteDouble(steps=(answering(GOLD, bad_plan=True), answering(GOLD)))
-    unheld = RouteDouble(steps=("not json at all", answering(GOLD)))
+    unheld = RouteDouble(steps=(_with_surplus_field, answering(GOLD)))
     single = RouteDouble(default=answering(GOLD, bad_plan=True), repair_attempts=0)
 
     labels = [run(execute(outage(), route)).call.escalation for route in (held, unheld, single)]
@@ -455,11 +452,8 @@ def _with_surplus_field(call: Any) -> str:
     ],
     ids=["good", "bad_plan", "keeps_every_concept", "new_prompt", "surplus_field", "unreadable"],
 )
-def test_a_repair_of_an_unreadable_reply_is_judged_exactly_like_a_first_reply(later: Any) -> None:
-    # Sonnet F4 / Gemini F3: with no baseline the repaired reply stands on the same parse, plan
-    # binding and survival checks as a first reply (never fewer): the same text gives the same
-    # outcome whether it arrives first or as the repair of an unreadable reply.
-    repaired = run(execute(outage(), RouteDouble(steps=("not json at all", later))))
+def test_a_repair_with_readable_empty_scope_passes_the_ordinary_checks(later: Any) -> None:
+    repaired = run(execute(outage(), RouteDouble(steps=(_with_surplus_field, later))))
     first = run(execute(outage(), RouteDouble(steps=(later,), repair_attempts=0)))
 
     def seen(outcome: MergedStepOutcome) -> tuple[Any, ...]:

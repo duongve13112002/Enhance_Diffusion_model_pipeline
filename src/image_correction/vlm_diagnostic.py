@@ -92,6 +92,7 @@ from image_correction.requirement_ledger import (
     RequirementPlannerPayload,
     build_structured_requirement_ledger,
     ledger_from_planner_payload,
+    negative_requirement_label,
     resolve_planner_payload,
 )
 from image_correction.requirement_planner import (
@@ -1675,10 +1676,17 @@ def verification_requirements(ledger: RequirementLedger) -> tuple[tuple[str, str
     """Return ``(requirement_id, text)`` pairs, phrasing negatives as the audit does."""
 
     carriers = ledger.negative_carrier_ids()
+    texts = {item.id: item.text for item in ledger.requirements}
     return tuple(
         (
             item.id,
-            f"must NOT appear: {item.text}" if item.kind is RequirementKind.NEGATIVE else item.text,
+            negative_requirement_label(item.text, item.negative_target, item.depends_on, texts)
+            if item.negative_target is not None
+            else (
+                f"must NOT appear: {item.text}"
+                if item.kind is RequirementKind.NEGATIVE
+                else item.text
+            ),
         )
         for item in ledger.requirements
         if item.id not in carriers

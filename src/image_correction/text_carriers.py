@@ -58,7 +58,11 @@ class JoinedCarrier:
 
 
 def carrier_role(
-    *, kind: RequirementKind, change_kind: ChangeKind | None, requested_edit: bool
+    *,
+    kind: RequirementKind,
+    change_kind: ChangeKind | None,
+    requested_edit: bool,
+    negative_target: str | None = None,
 ) -> CarrierRole:
     """``present`` (identity), ``absent`` (flagged negative), ``invalid`` or ``not_text``.
 
@@ -67,6 +71,8 @@ def carrier_role(
     OCR reader, or silently lose the user's text, so the caller refuses the job's text result.
     """
 
+    if kind is RequirementKind.NEGATIVE and negative_target == "text":
+        return "absent"
     if change_kind is not ChangeKind.TEXT:
         return "not_text"
     if kind is RequirementKind.IDENTITY and not requested_edit:
@@ -150,6 +156,21 @@ def quoted_spans(raw: str) -> tuple[tuple[int, int], ...]:
                 continue
         index += 1
     return tuple(spans)
+
+
+def negative_display_span(raw: str, start: int, end: int) -> tuple[int, int] | None:
+    """Return the one complete quoted string a negative binds, excluding delimiters."""
+    overlaps = [
+        (left, right) for left, right in quoted_spans(raw) if left - 1 < end and start < right + 1
+    ]
+    if len(overlaps) != 1:
+        return None
+    left, right = overlaps[0]
+    if not raw[left:right].strip():
+        return None
+    if (start, end) == (left, right) or (start < left and right < end):
+        return left, right
+    return None
 
 
 def _gap_joins(

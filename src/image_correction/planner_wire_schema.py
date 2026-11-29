@@ -26,6 +26,7 @@ from image_correction.requirement_ledger import (
     PLANNER_PAYLOAD_CONTRACT_VERSION,
     CountBasisName,
     CountUnitName,
+    NegativeTargetTag,
     PolarityName,
     RelationTypeName,
 )
@@ -35,7 +36,7 @@ from image_correction.requirement_ledger import (
 # the dependent branch, which is the only one that admits a negative item (a reply that omits it
 # means false), and (R-260) the optional root ``clarification`` object (absent = the prompt is
 # clear).
-PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v13"
+PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v14"
 # Historical language-field revisions: v8 added optional flat scalars
 # (LMF-1 run 1: the hosted provider accepted it, but its structured-output projection drops
 # ``minLength``/``minimum``, so a model could fill an optional quote with ``""`` or the image index
@@ -70,7 +71,7 @@ def planner_wire_schema_revision(
 ) -> str:
     """The wire revision a request with (or without) the language fields is projected under."""
 
-    return PLANNER_WIRE_SCHEMA_REVISION_V13
+    return PLANNER_WIRE_SCHEMA_REVISION
 
 
 def _canonical_bytes(value: object) -> bytes:
@@ -148,8 +149,8 @@ def project_planner_requirement_item_schema(
     """Project the existing binding-kind invariant into disjoint grammar branches.
 
     ``language_fields`` adds the wire-v10 properties and makes ``polarity`` required (and, on the
-    dependent branch, ``requested_edit``); ``False`` is the v7 item exactly (the default is the
-    protocol-compatible "no fields" value, every production caller passes the profile mode). Each
+    dependent branch, ``requested_edit``). Both modes require typed negative scope on dependent
+    items. Each
     branch holds 9 optional properties (20 with the two root ones); the provider refuses a schema
     with more than 24 optional parameters counted once per branch (part 5c) and a compiled grammar
     that is too large (part 5d), which is why the item is not split further. ``count_noun`` adds
@@ -199,7 +200,13 @@ def project_planner_requirement_item_schema(
                 "maxItems": MAX_LEDGER_REQUIREMENTS,
                 "items": {"type": "integer", "minimum": 0, "maximum": MAX_LEDGER_REQUIREMENTS - 1},
             }
-            required.append("depends_on")
+            properties["negative_target"] = {
+                "anyOf": [
+                    {"type": "integer", "minimum": 0, "maximum": MAX_LEDGER_REQUIREMENTS - 1},
+                    {"type": "string", "enum": list(get_args(NegativeTargetTag))},
+                ]
+            }
+            required.extend(("depends_on", "negative_target"))
             if language_fields:
                 required.append("requested_edit")
         if language_fields:
@@ -233,7 +240,7 @@ def project_requirement_planner_wire_schema(
 ) -> dict[str, Any]:
     """Return the reply schema that admits only the given untyped segment indices.
 
-    Every projection uses wire-v13 model coverage and atomicity declarations. The configured
+    Every projection uses wire-v14 model coverage, atomicity and typed negation. The configured
     language-field mode controls its additional semantic fields.
     """
 

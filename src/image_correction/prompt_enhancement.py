@@ -83,6 +83,7 @@ from .requirement_ledger import (
     LOCAL_PLANNER_PROVIDER_ID,
     CoverageVerdict,
     ExtractionMethod,
+    LedgerRequirement,
     LedgerStatus,
     PlannerAttemptEvidence,
     PlannerAttemptKind,
@@ -400,7 +401,7 @@ def _values(
 
 def _bindings(
     ledger: RequirementLedger,
-) -> Counter[tuple[str, str, str | None, tuple[tuple[str, str], ...]]]:
+) -> Counter[tuple[str, str, str | None, tuple[tuple[str, str], ...], tuple[str, str] | None]]:
     by_id = {item.id: item for item in ledger.requirements}
     return Counter(
         (
@@ -413,9 +414,20 @@ def _bindings(
                     for target in item.depends_on
                 )
             ),
+            _negative_binding(item.negative_target, by_id),
         )
         for item in ledger.requirements
     )
+
+
+def _negative_binding(
+    target: str | None, by_id: Mapping[str, LedgerRequirement]
+) -> tuple[str, str] | None:
+    if target is None:
+        return None
+    if target in ("predicate", "text"):
+        return target, ""
+    return "entity", _value(by_id[target].text)
 
 
 def ledger_additive_mismatch(
@@ -489,10 +501,12 @@ def _addition_scope_refusal(
     kinds = {item.kind for item in original.requirements}
     original_by_id = {item.id: item for item in original.requirements}
     negated_entities = {
-        (original_by_id[target].kind.value, _value(original_by_id[target].text))
+        (
+            original_by_id[item.negative_target].kind.value,
+            _value(original_by_id[item.negative_target].text),
+        )
         for item in original.requirements
-        if item.kind == RequirementKind.NEGATIVE
-        for target in item.depends_on
+        if item.negative_target is not None and item.negative_target not in ("predicate", "text")
     }
     candidate_by_id = {item.id: item for item in candidate.requirements}
     for item in candidate.requirements:

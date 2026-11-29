@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 
+from image_correction import generation_pipeline
 from image_correction.generation_jobs import (
     GenerationJob,
     GenerationJobConflictError,
@@ -476,6 +477,31 @@ async def test_a_waiting_job_is_never_claimed_for_a_resume(tmp_path: Path) -> No
     assert recovered == () and second.names() == [] and second.resumed == []
     assert job_of(crashed).state is State.AWAITING_SELECTION
     await service.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_c23_a_restored_wait_requires_typed_applicability_verdicts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool
+) -> None:
+    with monkeypatch.context() as original_writer:
+        if legacy:
+            original_writer.setattr(
+                generation_pipeline, "VERDICT_RECORD_SCHEMA", "generation_verdict_record_v1"
+            )
+        crashed = await waiting_under_resume(tmp_path)
+
+    async def never(_seconds: float) -> None:
+        await asyncio.Event().wait()
+
+    service, second, recovered = await restart(crashed, tmp_path, clock=lambda: NOW, sleep=never)
+    try:
+        assert recovered == () and second.names() == []
+        final = await service.select(ACTOR, crashed.job_id, 0)
+        assert final.state is (State.NEEDS_REVIEW if legacy else State.COMPLETED)
+        assert final.record["result"]["passed"] is not legacy
+    finally:
+        await service.aclose()
 
 
 # decision 246 (d): the resume budget

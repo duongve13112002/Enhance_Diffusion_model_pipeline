@@ -79,16 +79,27 @@ def reply(**overrides: Any) -> str:
             "excerpt": "no hat",
             "polarity": "negative",
             "negation_quote": "no",
+            "negative_target": 4,
+        },
+        {
+            "segment": 0,
+            "kind": "entity",
+            "excerpt": "hat",
+            "polarity": "negative",
+            "negation_quote": "hat",
         },
     ]
     for index, item in enumerate(items):
         item["atomic"] = True
-        if item["kind"] != "entity":
+        if item["kind"] == "negative":
+            item["depends_on"] = [4]
+        elif item["kind"] != "entity":
             item["depends_on"] = [0] if index == 1 else []
+            item["negative_target"] = "none"
     items[3].update(overrides)
     return json.dumps(
         {
-            "contract_version": "3",
+            "contract_version": "4",
             "coverage_complete": True,
             "stage": "requirement_planning",
             "requirements": items,
