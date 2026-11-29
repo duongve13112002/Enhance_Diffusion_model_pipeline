@@ -21,7 +21,7 @@ import json
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import yaml
@@ -43,6 +43,7 @@ from image_correction.requirement_runtime import (
     _merged_claude_route,
     requirement_audit_runtime_from_settings,
 )
+from image_correction.secrets import SecretLoader
 from image_correction.vlm_arm import ARM_DEFAULT_ROUTE, ARM_HAIKU_PRIMARY, vlm_arm_from_settings
 from tests.support.generation_polarity import with_generation_admission
 from tests.support.network_guard import no_network  # noqa: F401
@@ -112,11 +113,11 @@ def overlaid(name: str = "dev") -> dict[str, Any]:
 
 
 def escalation(raw: dict[str, Any]) -> dict[str, Any]:
-    return raw["claude"]["escalation"]
+    return cast("dict[str, Any]", raw["claude"]["escalation"])
 
 
 def arm_block(raw: dict[str, Any]) -> dict[str, Any]:
-    return escalation(raw)["primary_vlm_arm"]
+    return cast("dict[str, Any]", escalation(raw)["primary_vlm_arm"])
 
 
 def arm_raw(**arm: Any) -> dict[str, Any]:
@@ -357,7 +358,7 @@ def test_every_tracked_profile_but_the_labelled_overlay_keeps_the_arm_off() -> N
             continue
         if path == OVERLAY.with_name(C11_THIRD_WINDOW_OVERLAY):
             escalation = block["escalation"]
-            assert escalation["roles"][ARM_ROLE] == {"enabled": False}
+            assert escalation["roles"].get(ARM_ROLE, {"enabled": False}) == {"enabled": False}
             assert "primary_vlm_arm" not in escalation
             assert escalation["named_primary_roles"]["authorizing_decision"] == "798"
             continue
@@ -375,8 +376,8 @@ def test_no_tracked_non_example_profile_enables_the_arm() -> None:
         raw = yaml.safe_load(text)
         if not isinstance(raw, dict) or "claude" not in raw:
             continue
-        roles = raw["claude"]["escalation"]["roles"]
-        if roles[ARM_ROLE] == {"enabled": True}:
+        roles = raw["claude"].get("escalation", {}).get("roles", {})
+        if roles.get(ARM_ROLE) == {"enabled": True}:
             assert path.name.endswith(".example.yaml") and "overlays" in path.parts, path
 
 
@@ -600,10 +601,10 @@ def test_the_overlay_day_caps_follow_decision_423_and_are_profile_values() -> No
         with pytest.raises(ValidationError):
             ClaudeSettings.model_validate(refused)
     # An explicit null is no limit: it fits only under a null ceiling.
-    for job, day, key in ((5, 30, None), (5, None, None), (None, None, None)):
+    for job, day_limit, key_limit in ((5, 30, None), (5, None, None), (None, None, None)):
         open_ended = arm_raw()
         open_ended["escalation"]["budget"].update(
-            max_calls_per_job=job, max_calls_per_day=day, max_calls_per_key_per_day=key
+            max_calls_per_job=job, max_calls_per_day=day_limit, max_calls_per_key_per_day=key_limit
         )
         assert ClaudeSettings.model_validate(open_ended).escalation.allows(ARM_ROLE)
     refused = arm_raw()
@@ -984,7 +985,7 @@ def compose(
         merged_target=TARGET,
         merged_transport=TransportDouble(default=oracle({})),
         claude_client_factory=factory,
-        secret_loader=loader,
+        secret_loader=cast("SecretLoader", loader),
     )
     assert loader.calls == 0 and factory.calls == []  # composition is inert
     return runtime

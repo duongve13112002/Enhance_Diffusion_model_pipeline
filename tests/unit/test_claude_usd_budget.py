@@ -34,6 +34,7 @@ from image_correction.claude_call_ledger import (
     ClaudeCallLedger,
     ClaudeUsdBudgetExhaustedError,
 )
+from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_settings import ClaudeEscalationBudget, ClaudeSettings
 from image_correction.claude_usd_budget import (
     USD_REFUSALS,
@@ -785,7 +786,11 @@ def test_usd_status_reads_the_ledger_without_writing(tmp_path: Path, fixed_zone:
     before = store.escalation_counts()
     result = store.usd_status(budget)
     assert store.escalation_counts() == before
-    assert (result.month_spend, result.remaining, result.allowance) == (1, 30, Fraction(31 - 0, 31))
+    assert (result.month_spend, result.remaining, result.allowance) == (
+        Fraction(1),
+        Fraction(30),
+        Fraction(31 - 0, 31),
+    )
     assert result.today_spend == 1
 
 
@@ -871,10 +876,11 @@ def test_a_client_for_a_model_without_a_price_row_cannot_be_built(tmp_path: Path
     usd = configured.escalation.budget.usd.model_copy(update={"prices_usd_per_mtok": {}})
     budget = configured.escalation.budget.model_copy(update={"usd": usd})
     escalation = configured.escalation.model_copy(update={"budget": budget})
+    unpriced = configured.model_copy(update={"escalation": escalation})
     with pytest.raises(ValidationError, match="no USD price row"):
-        controller_for(
-            tmp_path, message(), configured=configured.model_copy(update={"escalation": escalation})
-        )
+        ClaudeSettings.model_validate(unpriced.model_dump())
+    with pytest.raises(ClaudeSetupError, match=r"^Claude stage settings failed validation$"):
+        controller_for(tmp_path, message(), configured=unpriced)
 
 
 @pytest.mark.asyncio
@@ -942,13 +948,16 @@ async def test_the_e2e_snapshot_reports_month_to_date_allowance_and_remaining(
 
 
 @pytest.mark.asyncio
-async def test_the_e2e_snapshot_degrades_when_the_read_out_fails(tmp_path: Path) -> None:
-    class Broken(drv.ClaudeLedgerCounter):
-        def usd(self) -> Any:
-            raise RuntimeError("secret-looking detail must not be copied")
+async def test_the_e2e_snapshot_degrades_when_the_read_out_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unreadable_usd() -> None:
+        raise RuntimeError("secret-looking detail must not be copied")
 
     store = ledger_at(tmp_path, Clock(at(1, 9)))
-    snapshot = await drv._claude_snapshot(Broken(store, budget_for()))
+    counter = drv.ClaudeLedgerCounter(store, budget_for())
+    monkeypatch.setattr(counter, "usd", unreadable_usd)
+    snapshot = await drv._claude_snapshot(counter)
     assert snapshot["usd"] == {"status": "unreadable", "error_type": "RuntimeError"}
 
 
