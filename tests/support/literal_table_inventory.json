@@ -93,7 +93,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Ids of the committed prompt-enhancer prompt files per target model family; the prompt files are digest-pinned artifacts.",
-      "source_sha256": "bf203e912e0a028ff352271592cae1debd1582e1f0133b698a6ec192e8992142"
+      "source_sha256": "b15252b70559aaf2824090dfe951cdd0cb69479f0f21926bffafee9cd3c71e4e"
     },
     {
       "key": "image_correction/vlm_provider_ids.py::<module>::name-table::qwen,qwen-requirement-planner,claude-api",
@@ -589,7 +589,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Annotation of _CallState.route (local, claude, gemini, or None until a reply is accepted): the stored route label of the merged call; it records the route used and does not pick it.",
-      "source_sha256": "7b768d22ba446ff1cca360845be22b2a9d0756df3aef967326b9238603a5ebf7"
+      "source_sha256": "a1d29232728fd0a626b8bd7e15f1ac33c34c5ccef4e6fdbfab44e4188d698fcb"
     },
     {
       "key": "image_correction/merged_vlm_service.py::_cloud_route::name-set::claude,gemini",
@@ -597,7 +597,7 @@
       "action": "keep",
       "owner": "",
       "reason": "Return type of _cloud_route, which turns a planner provider descriptor into the stored route label (claude or gemini) and refuses any other kind; the descriptor comes from the profile.",
-      "source_sha256": "7b768d22ba446ff1cca360845be22b2a9d0756df3aef967326b9238603a5ebf7"
+      "source_sha256": "a1d29232728fd0a626b8bd7e15f1ac33c34c5ccef4e6fdbfab44e4188d698fcb"
     },
     {
       "key": "image_correction/openai_images_editor.py::<module>::name-set::flux2-klein-4b,flux2-klein-9b,qwen-image-2.1,sdxl-inpaint-0.1",

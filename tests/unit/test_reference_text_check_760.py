@@ -25,10 +25,12 @@ from image_correction.vlm_prompts import VlmPromptRenderer
 from tests.config_factories import text_verification_payload
 from tests.unit.test_generation_enhancement import (
     CLEAN,
+    COLLAR_BINDINGS,
     IDS,
     ROOT,
     GenHarness,
     attachment,
+    collar_script,
     dev_payload,
     enabled_payload,
     generation_settings,
@@ -93,8 +95,6 @@ async def test_switch_on_refuses_a_rewrite_that_copies_reference_text() -> None:
 
 @pytest.mark.asyncio
 async def test_switch_on_accepts_a_rewrite_that_copies_nothing() -> None:
-    from tests.unit.test_generation_enhancement import COLLAR_BINDINGS, collar_script
-
     reader = OcrDouble("surya", WATERMARK)
     run = harness(collar_script(bindings=COLLAR_BINDINGS), reader)
     result = await run.run(CLEAN, references=(attachment(1),))

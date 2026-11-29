@@ -18,6 +18,7 @@ from image_correction.config import RuntimeSettings, load_runtime_settings
 from image_correction.contracts import PLANNER_ATTEMPT_PROTOCOL_LIMIT
 from image_correction.requirement_ledger import MAX_PLANNER_ATTEMPTS
 from tests.support.tracked_configs import tracked_configs
+from tests.support.tracked_profiles import C11_SECOND_WINDOW_OVERLAY
 
 ROOT = Path(__file__).resolve().parents[2]
 TOKEN_LIMIT = 8_192
@@ -60,7 +61,11 @@ def test_every_committed_profile_declares_8192_output_limits() -> None:
             checked += 1
         enhancement = (raw.get("vlm") or {}).get("enhancement")
         if isinstance(enhancement, dict) and "max_output_tokens" in enhancement:
-            assert enhancement["max_output_tokens"] == TOKEN_LIMIT, name
+            if name == f"configs/overlays/{C11_SECOND_WINDOW_OVERLAY}":
+                assert enhancement["max_output_tokens"] == 1024, name
+                assert enhancement["same_intent"]["max_output_tokens"] == 1024, name
+            else:
+                assert enhancement["max_output_tokens"] == TOKEN_LIMIT, name
             checked += 1
         claude = raw.get("claude")
         if isinstance(claude, dict) and "max_output_tokens" in claude:

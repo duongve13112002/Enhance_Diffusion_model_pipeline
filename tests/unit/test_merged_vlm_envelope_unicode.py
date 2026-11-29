@@ -71,7 +71,7 @@ CAT = RetrievedConcept("cat_c", "Cat", "A domestic cat.")
 def _reply(*, reason: str = "the user asked for it", prompt: str = "a red cat") -> str:
     return json.dumps(
         {
-            "contract_version": "merged-vlm-v4",
+            "contract_version": "merged-vlm-v5",
             "concepts": [{"concept_id": "cat_c", "reason": reason, "verdict": "wanted"}],
             "prompt": prompt,
             "image_references": [],

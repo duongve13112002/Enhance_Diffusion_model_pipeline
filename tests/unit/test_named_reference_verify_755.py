@@ -19,7 +19,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from image_correction.claude_call_ledger import ClaudeNamedSamAdmission
+from image_correction.claude_call_ledger import ClaudeLedgerError, ClaudeNamedSamAdmission
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_client import (
     ClaudeEscalationTicket,
@@ -36,7 +36,7 @@ from image_correction.claude_settings import (
 from image_correction.config import RuntimeSettings
 from image_correction.vast_flow_profile import merge_overlay
 from tests.unit.test_claude_primary_rewrite_755 import FakeController, FakeManifest, image
-from tests.unit.test_named_primary_window_755 import REWRITE, VERIFY, r6e_raw
+from tests.unit.test_named_primary_window_755 import REWRITE, VERIFY, open_r6e, r6e_raw
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSITION = (
@@ -77,6 +77,9 @@ def test_r6e_composition_loads_with_the_755_values():
     settings = load(r6e_document())
     claude = settings.claude
     assert claude is not None and settings.generation_pipeline is not None
+    assert settings.generation_pipeline.enabled is True
+    base_output_size = _yaml(COMPOSITION[0])["generation_pipeline"]["output_size"]
+    assert settings.generation_pipeline.output_size.model_dump() == base_output_size
     limits = claude.ledger.named_escalation_role_limits
     assert limits is not None and limits.role_ceilings_partition is True
     assert claude.ledger.reader_window == "c11-haiku-laptop-2"
@@ -345,9 +348,6 @@ def test_new_overlay_pins_the_measured_predecessor():
 
 def test_named_role_remaining_reads_only_named_admission_roles(tmp_path):
     # Mutant m6: a non-named role (merged_vlm, ceiling 0 here) is refused, never read as room.
-    from image_correction.claude_call_ledger import ClaudeLedgerError
-    from tests.unit.test_named_primary_window_755 import open_r6e
-
     _, ledger = open_r6e(tmp_path)
     assert ledger.named_role_remaining(VERIFY) == 40
     assert ledger.named_role_remaining(REWRITE) == 40

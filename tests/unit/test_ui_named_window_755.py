@@ -21,6 +21,7 @@ from image_correction.claude_call_ledger import (
     ClaudeLedgerError,
     close_claude_window,
 )
+from image_correction.claude_escalation import ClaudePrimaryRewriteClient
 from image_correction.prompt_enhancement import PromptEnhancer
 from image_correction.test_ui.paid_surfaces import (
     PaidSurfaceUnreadableError,
@@ -170,10 +171,26 @@ def test_the_named_grant_alone_is_a_paid_surface() -> None:
     assert "claude" not in runtime_paid_providers(none, cloud_requested=False)
 
 
-def test_ui_mid_run_budget_exhausted_ends_on_the_plain_prompt() -> None:
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (ClaudeBudgetExhaustedError(), "claude_rewrite_check_capacity_short"),
+        (ClaudeLedgerError(), "claude_ledger_refused"),
+    ],
+)
+def test_ui_mid_run_budget_exhausted_ends_on_the_plain_prompt(
+    error: ClaudeLedgerError, reason: str
+) -> None:
     # Scenario 31: the rewrite role runs out mid-run (40 < calls_per_run 60): the job keeps the
     # plain prompt with a closed reason; nothing local or text-only runs in its place.
-    enhancer = FakeEnhancer(ClaudeBudgetExhaustedError())
+    attempts: list[ClaudePrimaryRewriteClient] = []
+
+    class RecordingEnhancer(FakeEnhancer):
+        async def _calls(self, client: Any, **kwargs: Any) -> tuple[str | None, str]:
+            attempts.append(client)
+            return await super()._calls(client, **kwargs)
+
+    enhancer = RecordingEnhancer(error)
     lineage: dict[str, Any] = {"original_prompt_sha256": ORIGINAL_SHA}
     outcome = asyncio.run(
         PromptEnhancer._claude_primary_attempt(
@@ -183,6 +200,7 @@ def test_ui_mid_run_budget_exhausted_ends_on_the_plain_prompt() -> None:
             "job-1",
         )
     )
-    assert outcome == (None, "claude_ledger_refused")
+    assert outcome == (None, reason)
     assert lineage["enhancer_provider_id"] == "claude"
-    assert enhancer.kwargs["structured_only"] is True  # the one Claude call, no local fallback
+    assert len(attempts) == 1 and isinstance(attempts[0], ClaudePrimaryRewriteClient)
+    assert "structured_only" not in enhancer.kwargs  # the named Claude route checks same intent

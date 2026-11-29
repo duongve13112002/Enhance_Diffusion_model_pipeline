@@ -224,9 +224,9 @@ def test_the_prompt_text_asks_for_a_question_only_when_truly_unclear() -> None:
     prompt = (Path(__file__).resolve().parents[2] / "prompts/vlm/requirement-planner.md").read_text(
         encoding="utf-8"
     )
-    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V28"
-    assert prompt.startswith("# REQUIREMENT_LEDGER_V28")
-    assert "clarification" in prompt and "wire v13" in prompt
+    assert PLANNER_PROMPT_REVISION == "REQUIREMENT_LEDGER_V30"
+    assert prompt.startswith("# REQUIREMENT_LEDGER_V30")
+    assert "clarification" in prompt and "wire v14" in prompt
 
 
 def seeded(project_tmp: Path, job_id: str = "clar-job"):  # type: ignore[no-untyped-def]

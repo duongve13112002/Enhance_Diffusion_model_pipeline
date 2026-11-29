@@ -17,6 +17,7 @@ from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.config import RuntimeSettings
 from image_correction.generation_concept_selection import ConceptSelectionStage
 from tests.support.tracked_configs import tracked_configs
+from tests.support.tracked_profiles import C11_SECOND_WINDOW_OVERLAY
 from tests.unit.claude_fixtures import ROOT
 from tests.unit.test_route_a_config import stack
 
@@ -62,7 +63,7 @@ def test_the_day_caps_are_40_in_the_measurement_stacks_and_30_in_run_439() -> No
 
 
 def test_only_the_measurement_overlay_raises_the_day_caps_above_the_run_cap() -> None:
-    raised = set()
+    raised = {}
     for path in tracked_configs(ROOT, "*.example.yaml", subdir="configs/overlays", recursive=False):
         budget = (
             (yaml.safe_load(path.read_text("utf-8")) or {})
@@ -70,11 +71,15 @@ def test_only_the_measurement_overlay_raises_the_day_caps_above_the_run_cap() ->
             .get("escalation", {})
             .get("budget", {})
         )
+        caps = (budget.get("max_calls_per_day", 0), budget.get("max_calls_per_key_per_day", 0))
         if any(
             budget.get(key, 0) > 30 for key in ("max_calls_per_day", "max_calls_per_key_per_day")
         ):
-            raised.add(path.name.removesuffix(".example.yaml"))
-    assert raised == {"route-a-measurement"}
+            raised[path.name] = caps
+    assert raised == {
+        "route-a-measurement.example.yaml": (40, 40),
+        C11_SECOND_WINDOW_OVERLAY: (160, 160),
+    }
     text = (ROOT / "configs/overlays/route-a-measurement.example.yaml").read_text("utf-8")
     assert "decision 453" in text.lower()
 

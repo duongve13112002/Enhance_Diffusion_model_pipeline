@@ -2,6 +2,24 @@
   "schema": "bound-scope-review-v1",
   "rows": [
     {
+      "key": "src-lt::image_correction/requirement_ledger.py::<module>::NegativeTarget::lt=MAX_LEDGER_REQUIREMENTS",
+      "class": "protocol-bound",
+      "reason": "An entity target indexes the bounded planner reply requirements list; an index at the list limit cannot address an item.",
+      "call_sha256": "a8191c7c467ee258b357b04e44e6b2491462a713dee1d5e5d1b4e2a94cecc361"
+    },
+    {
+      "key": "src-lt::image_correction/requirement_ledger.py::PlannerAttemptDetail::negative_target_from_repair::lt=MAX_LEDGER_REQUIREMENTS",
+      "class": "protocol-bound",
+      "reason": "Repair evidence records positions in the bounded first reply; each recorded position must be representable as a requirement index.",
+      "call_sha256": "a8191c7c467ee258b357b04e44e6b2491462a713dee1d5e5d1b4e2a94cecc361"
+    },
+    {
+      "key": "scripts-cap::tools/agent-workflow/tests/test_agy_config.py::test_role_wait_bounds_and_deadline_order_property::-::maximum=st.integers(1, 700000)",
+      "class": "test-only",
+      "reason": "The Hypothesis generator supplies synthetic role wait ceilings to exercise the configurable range and deadline ordering.",
+      "call_sha256": "7ab96e1cf6cd9507e75802d0ce28d4eb18445eded4a3a98e3bfc550b098d51d0"
+    },
+    {
       "key": "scripts-cap::tests/unit/test_t93_required_inputs.py::test_concept_read_stops_at_the_explicit_byte_budget::-::max_bytes=budget",
       "class": "test-only",
       "reason": "The test supplies zero and five bytes for the synthetic infor fixture to verify invalid and over-limit refusals before its parser is called.",

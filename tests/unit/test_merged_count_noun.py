@@ -29,7 +29,7 @@ from image_correction.merged_vlm_contract import (
     template_identity,
     validate_merged_payload,
 )
-from image_correction.planner_wire_schema import PLANNER_WIRE_SCHEMA_REVISION_V13
+from image_correction.planner_wire_schema import PLANNER_WIRE_SCHEMA_REVISION
 from image_correction.prompt_segments import nfc_occurrences
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
@@ -94,7 +94,7 @@ def reply_payload(prompt: str, number: str, noun: str | None, tag: str = "und") 
     if noun is not None:
         item["count_noun_quote"] = noun
     return {
-        "contract_version": "merged-vlm-v4",
+        "contract_version": "merged-vlm-v5",
         "plan": {
             "coverage_complete": True,
             "requirements": [item],
@@ -130,11 +130,10 @@ def minted_noun(prompt: str, payload: dict[str, Any]) -> tuple[str, ...]:
 
 
 def test_the_intent_contract_has_distinct_required_and_base_templates() -> None:
-    # Decision-638 re-pin: ae6a52c2 (decision 628) moved v09/v10 to v11/v12; both retire.
-    assert MERGED_VLM_TEMPLATE_ID_V2 == "merged_vlm_v12"
-    assert MERGED_VLM_TEMPLATE_ID == "merged_vlm_v11"
-    assert template_identity("merged_vlm_v12") == (
-        "merged_vlm_v12",
+    assert MERGED_VLM_TEMPLATE_ID_V2 == "merged_vlm_v16"
+    assert MERGED_VLM_TEMPLATE_ID == "merged_vlm_v15"
+    assert template_identity("merged_vlm_v16") == (
+        "merged_vlm_v16",
         MERGED_VLM_TEMPLATE_SHA256_V2,
     )
     assert merged_template_sha256(False) != MERGED_VLM_TEMPLATE_SHA256_V2
@@ -147,24 +146,28 @@ def test_the_intent_contract_has_distinct_required_and_base_templates() -> None:
         "merged_vlm_v08",
         "merged_vlm_v09",
         "merged_vlm_v10",
+        "merged_vlm_v11",
+        "merged_vlm_v12",
+        "merged_vlm_v13",
+        "merged_vlm_v14",
     ):
         with pytest.raises(ValueError, match="unknown"):
             template_identity(retired)
 
 
 @pytest.mark.parametrize(("lang", "prompt", "number", "noun"), ROWS, ids=IDS)
-def test_the_merged_wire_is_v13_and_asks_for_the_noun(
+def test_the_merged_wire_is_v14_and_asks_for_the_noun(
     lang: str, prompt: str, number: str, noun: str
 ) -> None:
     rendered = render_merged_request(request(prompt))
     payload = json.loads(rendered.user_text)
-    assert payload["output_schema_revision"] == f"merged-vlm-v4+{PLANNER_WIRE_SCHEMA_REVISION_V13}"
+    assert payload["output_schema_revision"] == "merged-vlm-v5+requirement-planner-wire-v14"
     branches = payload["output_schema"]["properties"]["plan"]["properties"]["requirements"][
         "items"
     ]["anyOf"]
     assert branches and all("count_noun_quote" in branch["properties"] for branch in branches)
     assert "count_noun_quote" in rendered.system_text
-    assert PLANNER_WIRE_SCHEMA_REVISION_V13 in rendered.system_text
+    assert PLANNER_WIRE_SCHEMA_REVISION in rendered.system_text
     assert rendered.prompt_revision == MERGED_VLM_TEMPLATE_ID_V2
 
 
@@ -176,7 +179,7 @@ def test_mode_off_keeps_the_noun_off_the_merged_wire(
     assert "count_noun_quote" not in rendered.user_text
     assert "count_noun_quote" not in rendered.system_text
     assert rendered.prompt_revision == MERGED_VLM_TEMPLATE_ID
-    assert PLANNER_WIRE_SCHEMA_REVISION_V13 in rendered.user_text
+    assert PLANNER_WIRE_SCHEMA_REVISION in rendered.user_text
 
 
 @pytest.mark.parametrize(("lang", "prompt", "number", "noun"), ROWS, ids=IDS)

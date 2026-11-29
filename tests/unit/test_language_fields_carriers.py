@@ -99,8 +99,8 @@ def test_the_merged_bound_is_the_profile_value_not_a_constant() -> None:
     assert record is not None and record.max_quote_characters == 2
     wide = run_merged(merged_plan(), bound=64).ledger.language_fields
     assert wide is not None and record != wide
-    # The count quote "two" is 3 characters, so it does not fit a bound of 2: item 2 is refused.
-    assert [item.item for item in record.items if item.status == "refused"] == [2]
+    # The count quote "two" and the typed exclusion carrier's "hat" each have 3 characters.
+    assert [item.item for item in record.items if item.status == "refused"] == [2, 4]
     assert not [item for item in wide.items if item.status == "refused"]
 
 
@@ -187,23 +187,25 @@ def test_the_candidate_bound_is_the_profile_value() -> None:
     assert narrow.language_fields != wide.language_fields
 
 
-def test_a_candidate_under_off_keeps_the_v7_protocol_and_refuses_a_field() -> None:
+def _without_language_fields(content: str) -> str:
+    body = json.loads(content)
+    wire_keys = {"segment", "kind", "excerpt", "atomic", "depends_on", "negative_target"}
+    body["requirements"] = [
+        {key: value for key, value in item.items() if key in wire_keys}
+        for item in body["requirements"]
+    ]
+    return json.dumps(body)
+
+
+def test_a_candidate_under_off_keeps_the_v14_protocol_and_refuses_a_field() -> None:
     ledger, reason = candidate(reply(), None)
     assert ledger is None and reason == "candidate_verification_invalid_json"
-    plain = json.loads(reply())
-    for item in plain["requirements"]:
-        for key in [k for k in item if k not in {"segment", "kind", "excerpt"}]:
-            del item[key]
-    ledger, reason = candidate(json.dumps(plain), None)
+    ledger, reason = candidate(_without_language_fields(reply()), None)
     assert reason == "" and ledger is not None and ledger.language_fields is None
 
 
 def test_a_candidate_reply_without_fields_under_required_keeps_absent_items() -> None:
-    plain = json.loads(reply())
-    for item in plain["requirements"]:
-        for key in [k for k in item if k not in {"segment", "kind", "excerpt"}]:
-            del item[key]
-    ledger, reason = candidate(json.dumps(plain), 64)
+    ledger, reason = candidate(_without_language_fields(reply()), 64)
     assert reason == "" and ledger is not None and ledger.language_fields is not None
     assert {item.status for item in ledger.language_fields.items} == {"absent"}
 

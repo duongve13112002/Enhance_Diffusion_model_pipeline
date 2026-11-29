@@ -1,6 +1,12 @@
 {
  "description": "Application and operator-script AST tables, including single characters, small collections, nested scopes and inline maketrans. Every row is classified; no linguistic residual is admitted.",
  "tables": [
+  {"file": "src/image_correction/prompt_enhancement.py", "name": "SameIntentOutput.model_config", "class": "protocol-bound", "entries": 1, "reason": "Decision 787 strict same-intent reply schema option keys."},
+  {"file": "src/image_correction/requirement_ledger.py", "name": "NegativeTargetTag", "class": "protocol-bound", "entries": 3, "reason": "Decision 789 closed set of planner wire target tags."},
+  {"file": "src/image_correction/requirement_ledger.py", "name": "NEGATIVE_TARGET_ERRORS", "class": "protocol-bound", "entries": 1, "reason": "Decision 789 closed planner error codes and diagnostic labels."},
+  {"file": "src/image_correction/requirement_ledger.py", "name": "NegativeScopeBaseline.state", "class": "protocol-bound", "entries": 1, "reason": "Closed first-reply repair scope state and its record default."},
+  {"file": "src/image_correction/requirement_ledger.py", "name": "ABSENT_NEGATIVE_SCOPE", "class": "protocol-bound", "entries": 1, "reason": "Repair evidence classification for an absent first-reply declaration."},
+  {"file": "src/image_correction/requirement_ledger.py", "name": "UNSAFE_NEGATIVE_SCOPE", "class": "protocol-bound", "entries": 1, "reason": "Repair evidence classification for an unsafe first reply."},
   {
    "file": "scripts/generate_knowledge_unicode_tables.py",
    "name": "NEUTRAL_SCRIPTS",
@@ -5157,7 +5163,7 @@
    "file": "src/image_correction/requirement_planner.py",
    "name": "PLANNER_ILLUSTRATIONS",
    "class": "protocol-bound",
-   "entries": 28,
+   "entries": 30,
    "reason": "Export list or display label; no user-language matching."
   },
   {

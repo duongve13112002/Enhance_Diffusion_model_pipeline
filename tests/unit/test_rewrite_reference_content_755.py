@@ -42,6 +42,7 @@ from tests.unit.test_prompt_enhancement_modes import (
     rewrite,
     trusted_ledger,
 )
+from tests.unit.test_text_check import ocr_line, ocr_response
 
 # Scenario 17: text a kept reference shows (a stock-photo watermark), copied into the rewrite.
 WATERMARK = "ACME STOCK PHOTO"
@@ -80,8 +81,6 @@ class OcrReaderDouble:
     reader_id = "surya"
 
     def read(self, image_bytes: bytes) -> Any:
-        from tests.unit.test_text_check import ocr_line, ocr_response
-
         return ocr_response(self.reader_id, lines=(ocr_line(WATERMARK),))
 
 

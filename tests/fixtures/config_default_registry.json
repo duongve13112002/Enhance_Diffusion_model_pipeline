@@ -79,6 +79,12 @@
   },
   "rows": [
     {
+      "key": "field-default::image_correction/requirement_ledger.py::NegativeScopeBaseline::state",
+      "class": "protocol-bound",
+      "reason": "record-state",
+      "default": "'recoverable'"
+    },
+    {
       "key": "field-default::image_correction/config.py::GeminiPlannerFallbackSettings::enabled",
       "class": "safety-bound",
       "reason": "fail-closed-deny",
