@@ -31,11 +31,9 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from count_qualification_doubles import bound_block
 from hypothesis import given
 from hypothesis import strategies as st
 from PIL import Image
-from test_r3_e2e_generation_driver import FakeClock, FakeCounter, _completed_service, drv
 
 from image_correction.config import ConfigurationError, RuntimeSettings, load_runtime_settings
 from image_correction.correction_jobs import CorrectionJobState
@@ -53,6 +51,8 @@ from image_correction.edit_e2e_service import (
 from image_correction.method_comparison import SPEC_SCHEMA, build_report, method_labels
 from image_correction.paths import ProjectPaths
 from tests.support.field_readings import observe_count, relative_attested
+from tests.unit.count_qualification_doubles import bound_block
+from tests.unit.test_r3_e2e_generation_driver import FakeClock, FakeCounter, _completed_service, drv
 
 _REPOSITORY = Path(__file__).resolve().parents[2]
 _EDIT_PLAN_EXAMPLE = _REPOSITORY / "configs" / "evaluation" / "r3-e2e-edit-plan.example.json"
@@ -170,7 +170,7 @@ class MethodEditService:
         case_id = submission.upstream_metadata["case_id"]
         if case_id in self.refuse:
             raise self.refuse[case_id]
-        job_id = f"job-{submission.request_id}"
+        job_id = submission.request_id
         self._case[job_id] = case_id
         self._polls[job_id] = 0
         return self._job(job_id)
@@ -443,7 +443,7 @@ def test_read_plan_refuses_an_unusable_source(
 
 
 def _profile_labels(**count: Any) -> dict[str, str]:
-    from count_qualification_doubles import with_block
+    from tests.unit.count_qualification_doubles import with_block
 
     return method_labels(with_block(load_runtime_settings(_PROFILE, _REPOSITORY).settings, **count))
 
@@ -603,7 +603,7 @@ def test_a_case_the_service_cannot_settle_aborts_the_run(tmp_path: Path, where: 
         assert rows["edit-a"]["idempotency_key"] == "run-1-edit-a"
     else:
         assert rows["edit-a"]["reason_code"] == "edit_job_unreadable"
-        assert rows["edit-a"]["job_id"] == "job-run-1-edit-a"
+        assert rows["edit-a"]["job_id"] == "run-1-edit-a"
     # A job of the case may still hold the GPU: no further case starts.
     assert rows["edit-b"]["status"] == "skipped_after_abort"
     assert (code, summary["abort_code"]) == (1, "service_error")
@@ -679,7 +679,7 @@ def test_an_edit_job_past_its_deadline_is_cancelled_once(tmp_path: Path, settles
     service.cancel_settles = settles
     code, summary = _run(tmp_path, _edit_plan(), service)
     rows = _rows(summary)
-    assert service.cancels == ["job-run-1-edit-a"]
+    assert service.cancels == ["run-1-edit-a"]
     if settles:
         assert rows["edit-a"]["status"] == "deadline_cancelled_job"
         assert rows["edit-b"]["status"] == "completed_unverified"

@@ -16,12 +16,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from count_qualification_doubles import bound_block, with_block
 from hypothesis import given
 from hypothesis import strategies as st
 
 from image_correction.config import RuntimeSettings, load_runtime_settings
 from image_correction.correction_jobs import CorrectionJobState
+from image_correction.e2e_job_evidence import DEADLINE_STATUSES, EVIDENCE_INCOMPLETE
 from image_correction.generation_jobs import TERMINAL_STATES
 from image_correction.method_comparison import (
     E2E_EDIT_PLAN_SCHEMA,
@@ -48,6 +48,8 @@ from image_correction.method_comparison import (
 )
 from image_correction.paths import ProjectPaths
 from scripts.r3_e2e import method_comparison_report as cli
+from scripts.r3_e2e import run_generation_e2e as driver
+from tests.unit.count_qualification_doubles import bound_block, with_block
 
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "scripts" / "r3_e2e" / "run_generation_e2e.py"
@@ -56,7 +58,7 @@ RUNTIME_B = "b" * 64
 PLAN_SHA = "c" * 64
 H200 = ["NVIDIA H200, 143771 MiB, 570.86"]
 OUTPUT_ROOT = "runs/e2e"
-CASES = [
+CASES: list[dict[str, Any]] = [
     {
         "case_id": f"case-{index}",
         "prompt": f"labelled fixture prompt {index}",
@@ -271,27 +273,27 @@ def _driver_strings() -> set[str]:
 
 
 def test_the_status_allowlist_is_exactly_the_driver_vocabulary() -> None:
-    deadline = {
-        f"{how}_{kind}"
-        for how in ("deadline_cancelled", "deadline_not_terminal")
-        for kind in ("job", "run")
-    }
     strings = _driver_strings()
     skips = {value for value in strings if value.startswith("skipped_")}
-    refusals = {"evidence_incomplete", "service_error", "submit_refused"}
-    assert refusals <= strings and {"deadline_cancelled", "deadline_not_terminal"} <= strings
+    terminal_only = {"service_error", "submit_refused"}
+    assert terminal_only <= strings
     # An edit case ends on a correction terminal state or a review pause (``EditJob.terminal``).
     edit_settled = {
         state.value for state in CorrectionJobState if state.is_terminal or state.is_review_pause
     }
     expected = (
-        {state.value for state in TERMINAL_STATES} | edit_settled | deadline | skips | refusals
+        {state.value for state in TERMINAL_STATES}
+        | edit_settled
+        | set(DEADLINE_STATUSES)
+        | skips
+        | terminal_only
+        | {EVIDENCE_INCOMPLETE}
     )
     assert set(STATUS_CLASSES) == expected
     assert {
         STATUS_CLASSES[state.value] for state in CorrectionJobState if state.is_review_pause
     } == {"unverified"}
-    assert {E2E_PLAN_SCHEMA, E2E_EDIT_PLAN_SCHEMA} <= strings
+    assert (driver.PLAN_SCHEMA, driver.EDIT_PLAN_SCHEMA) == (E2E_PLAN_SCHEMA, E2E_EDIT_PLAN_SCHEMA)
     # Only the pipeline's own pass state is a pass.
     assert [key for key, value in STATUS_CLASSES.items() if value == "passed"] == ["completed"]
 

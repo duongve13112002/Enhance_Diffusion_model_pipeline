@@ -47,6 +47,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import sys
@@ -104,6 +105,15 @@ from image_correction.config import (
     load_runtime_settings,
     references_without_store_reader,
 )
+from image_correction.e2e_job_evidence import (
+    KIND_EDIT,
+    KIND_GENERATION,
+    KIND_UNKNOWN,
+    PLAN_FILE,
+    EvidenceError,
+    kind_markers,
+    plan_kind,
+)
 from image_correction.gemini_vlm_manifest import load_gemini_job_manifest
 from image_correction.gemini_vlm_settings import GeminiVlmError
 from image_correction.generation_acceptance import candidate_request_id
@@ -144,6 +154,7 @@ if TYPE_CHECKING or __package__:
         REASON_NO_CONCEPT,
         zero_reference_reason,
     )
+    from .resolution_check import ResolutionRefusal, regular_object
     from .tool_config import StrictModel, ToolError, project_path, read_bounded, strict_json
 else:
     from list_zero_reference_jobs import (
@@ -151,6 +162,7 @@ else:
         REASON_NO_CONCEPT,
         zero_reference_reason,
     )
+    from resolution_check import ResolutionRefusal, regular_object
     from tool_config import StrictModel, ToolError, project_path, read_bounded, strict_json
 
 # Protocol-bound: the check names and the verdict labels printed in the JSON verdict.
@@ -204,9 +216,6 @@ NOT_RETRIEVED_STATUSES: Final = NOT_RUN_STATUSES | {"skipped"}
 RETRIEVAL_AUTO: Final = "auto"
 # Protocol-bound: the job kinds and their positive markers (`run_generation_e2e.py:920` writes
 # `deliverable_kind`; the correction job table writes `candidate_review_mode`).
-KIND_GENERATION: Final = "generation"
-KIND_EDIT: Final = "edit"
-KIND_UNKNOWN: Final = "unknown"
 # Protocol-bound: the verifier block T3 writes into the job record (PM contract, fix round 1;
 # the path is configured, the keys are fixed) and its two routes.
 VERIFIER_KEYS: Final = (
@@ -2036,25 +2045,7 @@ def check_route_a(
 
 def detect_kind(job: Mapping[str, Any], terminal: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     """The job kind from positive markers only; both or neither kind is `unknown`."""
-
-    record = job.get("record")
-    generation = [
-        name for name in ("retrieval", "prompt") if isinstance(record, Mapping) and name in record
-    ]
-    edit: list[str] = []
-    if "candidate_review_mode" in job:
-        edit.append("candidate_review_mode")
-    deliverable = terminal.get("deliverable_kind")
-    if deliverable == KIND_GENERATION:
-        generation.append("terminal.deliverable_kind")
-    elif deliverable == KIND_EDIT:
-        edit.append("terminal.deliverable_kind")
-    evidence = {"generation_markers": generation, "edit_markers": edit}
-    if generation and not edit:
-        return KIND_GENERATION, evidence
-    if edit and not generation:
-        return KIND_EDIT, evidence
-    return KIND_UNKNOWN, evidence
+    return kind_markers(job, terminal)
 
 
 def evaluate(
@@ -2076,6 +2067,20 @@ def evaluate(
         finding = Finding("record", failure.code, failure.detail)
         return _verdict(job_dir, KIND_UNKNOWN, {}, [finding])
     resolved_kind, evidence = detect_kind(job, terminal)
+    plan = job_dir.parent / PLAN_FILE
+    if os.path.lexists(plan):
+        try:
+            expected_kind = plan_kind(
+                regular_object(plan, config.max_record_bytes, "job_plan_unreadable")
+            )
+        except (EvidenceError, ResolutionRefusal) as error:
+            detail = {"file": PLAN_FILE, "error": str(error)}
+            # A bad plan fails the verdict, while the individual checks retain their diagnostics.
+            findings.append(Finding("record", "job_plan_unreadable", detail))
+        else:
+            evidence["plan_kind"] = expected_kind
+            if expected_kind != resolved_kind:
+                resolved_kind = KIND_UNKNOWN
     if resolved_kind == KIND_UNKNOWN or kind not in ("auto", resolved_kind):
         findings.append(Finding("record", "job_kind_unknown", {**evidence, "requested_kind": kind}))
         resolved_kind = KIND_UNKNOWN

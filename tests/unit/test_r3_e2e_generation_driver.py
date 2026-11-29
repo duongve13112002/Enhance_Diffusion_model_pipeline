@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import importlib.util
 import json
 import subprocess
@@ -604,6 +605,10 @@ def test_happy_path_writes_the_evidence_folder(tmp_path: Path) -> None:
     assert terminal["pipeline_passed"] is True
     assert terminal["caps"] == ["no_quality_claim"]
     assert terminal["deliverable_file"] == "deliverable.png"
+    assert (
+        terminal["deliverable_sha256"]
+        == hashlib.sha256((case_dir / "deliverable.png").read_bytes()).hexdigest()
+    )
     timing = _read(case_dir / "timing.json")
     assert timing["vlm_load_seconds"] == 12.5
     assert timing["gpu_lease_wait_seconds"] == 0.5

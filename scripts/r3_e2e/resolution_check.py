@@ -63,6 +63,21 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from pydantic import Field, StrictFloat, StrictInt, StrictStr, field_validator, model_validator
 
+from image_correction.e2e_job_evidence import (
+    HASH as HASH,
+)
+from image_correction.e2e_job_evidence import (
+    JOB_FILE,
+    KIND_EDIT,
+    MIGRATION_FILE,
+    PLAN_FILE,
+    TERMINAL_FILE,
+    EvidenceError,
+    PlannedCase,
+    bind_receipt,
+    planned_case,
+)
+
 if TYPE_CHECKING or __package__:
     from .list_zero_reference_jobs import (
         CAUSE_NONE_SENT,
@@ -118,10 +133,9 @@ FILE_NAME: Final = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?$")
 DEVICE_NAMES: Final = frozenset(
     {"con", "prn", "aux", "nul", *(f"{kind}{n}" for kind in ("com", "lpt") for n in range(10))}
 )
-HASH: Final = re.compile(r"^[0-9a-f]{64}$")
 COMMIT: Final = re.compile(r"^[0-9a-f]{40}$")
 # Protocol-bound: names of the run's own files a resolution file must not shadow.
-RESERVED_FILE_NAMES: Final = frozenset({"job.json", "terminal.json", "plan.json"})
+RESERVED_FILE_NAMES: Final = frozenset({JOB_FILE, TERMINAL_FILE, PLAN_FILE, MIGRATION_FILE})
 DELIVERABLE_PREFIX: Final = "deliverable."
 # Safety-bound: characters that make a configured fix path a pathspec, a stream or a Windows alias.
 FORBIDDEN_PATH_CHARS: Final = frozenset(':*?[]\\"<>|')
@@ -614,13 +628,18 @@ class JobBytes:
     row: Mapping[str, Any]
 
 
-def _regular_bytes(path: Path, limit: int, code: str) -> bytes:
+def require_regular_file(path: Path, code: str) -> None:
     try:
         if is_link(path) or not stat.S_ISREG(path.lstat().st_mode):
             raise ResolutionRefusal(code, file=path.name, error="not_a_regular_file")
+    except OSError as error:
+        raise ResolutionRefusal(code, file=path.name, error=type(error).__name__) from error
+
+
+def _regular_bytes(path: Path, limit: int, code: str) -> bytes:
+    require_regular_file(path, code)
+    try:
         return read_bounded(path, limit)
-    except ResolutionRefusal:
-        raise
     except (OSError, ToolError) as error:
         raise ResolutionRefusal(code, file=path.name, error=type(error).__name__) from error
 
@@ -635,25 +654,77 @@ def _object(data: bytes, name: str, code: str) -> dict[str, Any]:
     return document
 
 
-def read_job(job_dir: Path, limit: int, *, job_file: str, terminal_file: str) -> JobBytes:
+@dataclass(frozen=True, slots=True)
+class BoundReceipt:
+    job: Mapping[str, Any]
+    terminal: Mapping[str, Any]
+    job_sha256: str
+    terminal_sha256: str
+    job_id: str
+    planned: PlannedCase
+
+
+def regular_object(path: Path, limit: int, code: str) -> dict[str, Any]:
+    return _object(_regular_bytes(path, limit, code), path.name, code)
+
+
+def read_bound_receipt(
+    job_dir: Path,
+    limit: int,
+    *,
+    job_file: str = JOB_FILE,
+    terminal_file: str = TERMINAL_FILE,
+    project_root: Path | None = None,
+) -> BoundReceipt:
     job_bytes = _regular_bytes(job_dir / job_file, limit, CODE_JOB)
     terminal_bytes = _regular_bytes(job_dir / terminal_file, limit, CODE_JOB)
     job = _object(job_bytes, job_file, CODE_JOB)
     terminal = _object(terminal_bytes, terminal_file, CODE_JOB)
-    record = job.get("record")
-    job_id = job.get("job_id")
-    prompt = record.get("original_prompt_sha256") if isinstance(record, Mapping) else None
-    if not isinstance(job_id, str) or not job_id or not isinstance(prompt, str):
-        raise ResolutionRefusal(CODE_JOB, error="record_or_job_id_missing")
-    if terminal.get("job_id") != job_id:
-        raise ResolutionRefusal(CODE_MISMATCH, fields=["terminal.job_id"])
-    retrieval = record.get("retrieval") if isinstance(record, Mapping) else None
+    try:
+        plan = regular_object(job_dir.parent / PLAN_FILE, limit, CODE_JOB)
+        planned = planned_case(plan, job_dir.name, project_root=project_root)
+        job_id = bind_receipt(job_dir, job, terminal, planned)
+    except EvidenceError as error:
+        if error.field is not None:
+            raise ResolutionRefusal(CODE_MISMATCH, fields=[error.field]) from error
+        raise ResolutionRefusal(CODE_JOB, file=error.file, error=str(error)) from error
+    return BoundReceipt(
+        job,
+        terminal,
+        hashlib.sha256(job_bytes).hexdigest(),
+        hashlib.sha256(terminal_bytes).hexdigest(),
+        job_id,
+        planned,
+    )
+
+
+def read_job(
+    job_dir: Path,
+    limit: int,
+    *,
+    job_file: str,
+    terminal_file: str,
+    project_root: Path | None = None,
+    receipt: BoundReceipt | None = None,
+) -> JobBytes:
+    if receipt is None:
+        receipt = read_bound_receipt(
+            job_dir,
+            limit,
+            job_file=job_file,
+            terminal_file=terminal_file,
+            project_root=project_root,
+        )
+    if receipt.planned.kind == KIND_EDIT:
+        raise ResolutionRefusal(CODE_INELIGIBLE, kind=KIND_EDIT)
+    job = receipt.job
+    retrieval = job["record"].get("retrieval")
     return JobBytes(
-        job_sha256=hashlib.sha256(job_bytes).hexdigest(),
-        terminal_sha256=hashlib.sha256(terminal_bytes).hexdigest(),
-        job_id=job_id,
+        job_sha256=receipt.job_sha256,
+        terminal_sha256=receipt.terminal_sha256,
+        job_id=receipt.job_id,
         case_id=job_dir.name,
-        prompt_sha256=prompt,
+        prompt_sha256=receipt.planned.prompt_sha256,
         failure=retrieval.get("failure") if isinstance(retrieval, Mapping) else None,
         created_at=job.get("created_at"),
         terminal_at=job.get("terminal_at"),
