@@ -72,6 +72,23 @@ class ClaudeRequirementPlannerProvider:
         deadline: float | None = None,
         work_deadline: float | None = None,
     ) -> PlannerProviderCompletion:
+        from image_correction.claude_runtime import NamedEditStageClient
+        from image_correction.named_edit_verification import current_edit_source
+
+        if isinstance(self._client, NamedEditStageClient):
+            source = current_edit_source()
+            if (
+                source is None
+                or invocation.escalation_job_id != source.owner
+                or invocation.original_prompt.sha256 != source.job.prompt_sha256
+                or invocation.source_image is None
+                or invocation.source_image.sha256 != source.job.source_sha256
+                or invocation.enhanced_prompt is not None
+                or not invocation.edit_instruction
+            ):
+                raise PlannerProviderError(
+                    PlannerAttemptOutcome.PROVIDER_FAILURE, request_sent=False
+                )
         switch = self._client.settings.roles.planner_primary
         permitted = (
             {PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR}

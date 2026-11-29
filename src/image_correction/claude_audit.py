@@ -15,9 +15,14 @@ from typing import Literal
 
 from image_correction.audit_provider_clients import ClaudeAuditClient, claude_audit_client_context
 from image_correction.claude_call_ledger import ClaudeCallLedger
-from image_correction.claude_client import ClaudeClientFactory, official_claude_client
-from image_correction.claude_runtime import claude_stage_client_from_settings
+from image_correction.claude_client import (
+    ClaudeClientFactory,
+    ClaudeStageClient,
+    official_claude_client,
+)
+from image_correction.claude_runtime import NamedEditStageClient, claude_stage_client_from_settings
 from image_correction.config import ResolvedRuntimeSettings
+from image_correction.named_edit_manifest import ReaderSurface
 from image_correction.route_a_reply_capture import capturing_client_factory
 from image_correction.secrets import SecretLoader
 
@@ -25,10 +30,11 @@ from image_correction.secrets import SecretLoader
 def claude_audit_context_factory(
     resolved: ResolvedRuntimeSettings,
     *,
-    ledger: ClaudeCallLedger,
+    ledger: ClaudeCallLedger | None,
     client_factory: ClaudeClientFactory | None = None,
     secret_loader: SecretLoader | None = None,
     role: Literal["audit", "reader"] = "audit",
+    named_reader: ReaderSurface | None = None,
 ) -> Callable[[], AbstractContextManager[ClaudeAuditClient]]:
     """A factory of one fresh client per audit (or per reader call), on a Claude stage client.
 
@@ -41,14 +47,22 @@ def claude_audit_context_factory(
     claude = resolved.settings.claude
     if claude is None or not claude.enabled or not claude.roles.allows(role):
         raise ValueError(f"the profile does not enable the Claude {role} role")
-    stage_client = claude_stage_client_from_settings(
-        resolved,
-        ledger=ledger,
-        client_factory=capturing_client_factory(
-            client_factory or official_claude_client, claude.model_id
-        ),
-        secret_loader=secret_loader,
-    )
+    factory = capturing_client_factory(client_factory or official_claude_client, claude.model_id)
+    stage_client: ClaudeStageClient
+    if named_reader is not None:
+        if role != "reader" or ledger is not None:
+            raise ValueError("named edit reader has ambiguous booking")
+        stage_client = NamedEditStageClient(
+            resolved,
+            phase="reader",
+            reader=named_reader,
+            client_factory=factory,
+            secret_loader=secret_loader,
+        )
+    else:
+        stage_client = claude_stage_client_from_settings(
+            resolved, ledger=ledger, client_factory=factory, secret_loader=secret_loader
+        )
     paths = resolved.project_paths
     return lambda: claude_audit_client_context(paths, stage_client, role)
 

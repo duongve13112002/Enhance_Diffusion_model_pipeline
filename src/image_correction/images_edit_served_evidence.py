@@ -582,6 +582,11 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "route_a_reply_capture.py",
     "vlm_providers.py",
     "window_refusal.py",
+    "codex_edit_verification.py",
+    "edit_source_approval.py",
+    "named_edit_manifest.py",
+    "named_edit_verification.py",
+    "provider_windows.py",
 )
 # The capacity-one driver of decision 56 binds its own file and the shared runner's
 # (whose import closure already names qwen21_capacity_one.py).

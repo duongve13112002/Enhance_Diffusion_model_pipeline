@@ -235,7 +235,8 @@ def escalation_controller_from_settings(
     settings = resolved.settings
     claude = settings.claude
     if (
-        claude is None
+        getattr(settings, "named_edit_verification", None) is not None
+        or claude is None
         or not claude.enabled
         or settings.policy.allow_cloud is not True
         or not claude.escalation.allows(role)

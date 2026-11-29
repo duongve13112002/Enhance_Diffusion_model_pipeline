@@ -40,6 +40,13 @@ from image_correction.editor_contracts import (
 from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
 from image_correction.image_transfer import IMAGE_TRANSFER_CODES, ImageTransferLog
 from image_correction.language_fields import CountReading
+from image_correction.named_edit_manifest import sha256
+from image_correction.named_edit_verification import (
+    EditCandidateBinding,
+    bind_edit_candidate,
+    current_edit_source,
+    named_edit_visual_slot,
+)
 from image_correction.qwen_client import (
     InlineImageAttachment,
     ManagedQwenClientPool,
@@ -465,6 +472,7 @@ class PipelineVisualVerifier:
         count_source_references: Mapping[str, int] | None = None,
         not_applicable_kinds: frozenset[str] = frozenset(),
         count_readings: Mapping[str, CountReading] | None = None,
+        named_edit_runtime: ResolvedRuntimeSettings | None = None,
     ) -> None:
         # T-LANG-MODEL-FIRST G2: the ledger's checked counts; None keeps the word grammar.
         self._count_readings = count_readings
@@ -501,6 +509,7 @@ class PipelineVisualVerifier:
         self._allow_cloud = allow_cloud is True
         self._escalation = escalation
         self._escalation_job_id = escalation_job_id
+        self._named_edit_runtime = named_edit_runtime
 
     @property
     def evidence_store(self) -> VisualEvidenceStore:
@@ -578,10 +587,37 @@ class PipelineVisualVerifier:
                 for name in VisualVerificationRequest.model_fields
             }
             verification_request = VisualVerificationRequest(**(fields | updates))
+        binding = None
+        if self._named_edit_runtime is not None:
+            source = current_edit_source()
+            if (
+                source is None
+                or source.job.arm != "flux"
+                or pending_requirement_ids
+                or source.job.source_sha256 != sha256(verification_request.source.data)
+                or source.job.prompt_sha256 != sha256(verification_request.original_prompt.encode())
+            ):
+                raise VisualVerificationUnverifiedError("named_edit_candidate_refused")
+            binding = EditCandidateBinding(
+                source,
+                verification_request.candidate.descriptor.sha256,
+                self._context.plan_sha256,
+                named_edit_visual_slot(verification_suffix),
+            )
+            if not verification_suffix:
+                from image_correction.codex_edit_verification import freeze_flux_plan
+
+                freeze_flux_plan(
+                    self._named_edit_runtime,
+                    source,
+                    verification_request,
+                    plan_sha256=self._context.plan_sha256,
+                )
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            return asyncio.run(self._verify(verification_request, deadline_monotonic))
+            with bind_edit_candidate(binding):
+                return asyncio.run(self._verify(verification_request, deadline_monotonic))
         raise VisualCompositionError(
             "visual_sync_event_loop_active",
             "Synchronous visual verification must run in the pipeline worker thread.",
@@ -642,6 +678,10 @@ class PipelineVisualVerifier:
             try:
                 return await self._verifier.verify_live(request, **deadline)
             except VisualVerifierError as refused:
+                if self._named_edit_runtime is not None:
+                    raise VisualVerificationUnverifiedError(
+                        refused.reason or refused.code
+                    ) from None
                 # A window that did not admit the call leaves the result unverified; the codes
                 # are the closed ones only a window-bound transport raises (decisions 526, 527),
                 # for whichever provider owns the window.
@@ -1082,6 +1122,7 @@ def visual_pipeline_verifier_from_settings(
     escalation_job_id: str | None = None,
     count_source_references: Mapping[str, int] | None = None,
     count_readings: Mapping[str, CountReading] | None = None,
+    named_edit_route_id: str | None = None,
 ) -> PipelineVisualVerifier:
     """Compose the one verifier named by ``verification.provider_id``.
 
@@ -1094,11 +1135,34 @@ def visual_pipeline_verifier_from_settings(
     """
 
     provider_id = resolved.settings.verification.provider_id
+    named_edit = resolved.settings.named_edit_verification
     if provider_id in (PROVIDER_CLAUDE, PROVIDER_GEMINI):
         if allow_cloud is not True:
             raise ValueError("Request policy forbids cloud verification")
         cloud_transport: VisualProviderTransport
-        if provider_id == PROVIDER_GEMINI:
+        if named_edit is not None:
+            from image_correction.claude_runtime import NamedEditStageClient
+            from image_correction.claude_visual_transport import ClaudeVisualVerifierTransport
+
+            source = current_edit_source()
+            if (
+                provider_id != PROVIDER_CLAUDE
+                or source is None
+                or source.job.arm != "flux"
+                or source.owner != escalation_job_id
+                or source.job.source_sha256 != context.source_sha256
+                or source.job.prompt_sha256 != context.original_prompt_sha256
+                or named_edit_route_id != named_edit.editor_route
+            ):
+                raise ValueError("named edit verification requires its owned candidate route")
+            cloud_settings = visual_verifier_settings_from_runtime(resolved.settings)
+            cloud_transport = ClaudeVisualVerifierTransport(
+                NamedEditStageClient(resolved, phase="verification"),
+                evidence_store,
+                allow_cloud=True,
+                reserve_before_credentials=True,
+            )
+        elif provider_id == PROVIDER_GEMINI:
             # Decision 526: inside the ``gemini_vlm`` window only, booked as ``edit_verifier``.
             from image_correction.gemini_visual_transport import edit_gemini_transport
 
@@ -1156,7 +1220,10 @@ def visual_pipeline_verifier_from_settings(
             count_source_references=count_source_references,
             count_readings=count_readings,
             not_applicable_kinds=_not_applicable_kinds(resolved),
+            named_edit_runtime=resolved if named_edit is not None else None,
         )
+    if named_edit is not None:
+        raise ValueError("named edit verification requires the configured Claude verifier")
     if provider_id != PROVIDER_LOCAL:
         raise ValueError("verification provider is not allowlisted")
     verifier, transport = qwen_visual_verifier_from_settings(

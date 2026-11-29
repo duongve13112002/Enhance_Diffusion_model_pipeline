@@ -3,17 +3,27 @@
 from __future__ import annotations
 
 import importlib.metadata
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Mapping
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any
 
 from image_correction.claude_call_ledger import ClaudeCallLedger
 from image_correction.claude_capabilities import ClaudeSetupError
-from image_correction.claude_client import ClaudeClientFactory, ClaudeStageClient
+from image_correction.claude_client import (
+    ClaudeClientFactory,
+    ClaudeEscalationTicket,
+    ClaudeStageClient,
+    ClaudeStageCompletion,
+    ClaudeStageRequest,
+)
 from image_correction.claude_settings import CLAUDE_RUNTIME_REVISION, CLAUDE_SDK_VERSION
 from image_correction.planner_failure_capture import planner_failure_capture_from_settings
 from image_correction.secrets import SecretLoader
 
 if TYPE_CHECKING:
     from image_correction.config import ResolvedRuntimeSettings
+    from image_correction.named_edit_manifest import ReaderSurface
+    from image_correction.named_edit_verification import Phase
 
 
 def verified_claude_runtime_revision() -> str:
@@ -35,6 +45,20 @@ def claude_stage_client_from_settings(
     secret_loader: SecretLoader | None = None,
     ledger: ClaudeCallLedger | None = None,
 ) -> ClaudeStageClient:
+    if getattr(resolved.settings, "named_edit_verification", None) is not None:
+        raise ClaudeSetupError("named_edit_requires_guarded_client")
+    return _stage_client(
+        resolved, client_factory=client_factory, secret_loader=secret_loader, ledger=ledger
+    )
+
+
+def _stage_client(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    client_factory: ClaudeClientFactory | None,
+    secret_loader: SecretLoader | None,
+    ledger: ClaudeCallLedger | None,
+) -> ClaudeStageClient:
     settings = resolved.settings.claude
     if settings is None or not settings.enabled or not resolved.settings.policy.allow_cloud:
         raise ValueError("Claude provider is not enabled by the runtime profile")
@@ -51,3 +75,81 @@ def claude_stage_client_from_settings(
             resolved.settings.capture_neighbours(),
         ),
     )
+
+
+class NamedEditStageClient(ClaudeStageClient):
+    """Inert stage adapter. The actual ledger and client are per admitted dispatch."""
+
+    def __init__(
+        self,
+        resolved: ResolvedRuntimeSettings,
+        *,
+        phase: Phase,
+        reader: ReaderSurface | None = None,
+        client_factory: ClaudeClientFactory | None = None,
+        secret_loader: SecretLoader | None = None,
+    ) -> None:
+        claude = resolved.settings.claude
+        if claude is None or resolved.settings.named_edit_verification is None:
+            raise ClaudeSetupError("named_edit_profile_refused")
+        self.settings = claude
+        self._resolved = resolved
+        self._phase = phase
+        self._reader = reader
+        self._factory = client_factory
+        self._loader = secret_loader
+        self.receipt: Mapping[str, object] | None = None
+
+    async def complete[T](
+        self,
+        request: ClaudeStageRequest,
+        validator: Callable[[Mapping[str, Any]], T],
+        *,
+        deadline: float | None = None,
+        escalation: ClaudeEscalationTicket | None = None,
+        reserve_before_credentials: bool = False,
+        named_edit_binding: Mapping[str, object] | None = None,
+    ) -> ClaudeStageCompletion[T]:
+        from image_correction.named_edit_verification import admit_edit_call
+        from image_correction.resources import run_non_abandonable_thread
+
+        if escalation is not None or deadline is None or named_edit_binding is not None:
+            raise ClaudeSetupError("named_edit_call_refused")
+        call_id, source, candidate = admit_edit_call(
+            self._resolved, request, phase=self._phase, deadline=deadline, reader=self._reader
+        )
+        binding: dict[str, object] = {
+            "slot_id": call_id,
+            "window": source.window,
+            "manifest_sha256": source.manifest_sha256,
+            "arm": source.job.arm,
+            "case_id": source.job.case_id,
+            "original_prompt_sha256": source.job.prompt_sha256,
+            "source_sha256": source.job.source_sha256,
+            "approval_sha256": source.job.approval_sha256,
+        }
+        if candidate is not None:
+            binding.update(
+                candidate_sha256=candidate.candidate_sha256,
+                plan_sha256=candidate.plan_sha256,
+                round_index=candidate.round_index,
+                intake_sha256=candidate.intake_sha256,
+                receipt_sha256=candidate.receipt_sha256,
+            )
+        client = await run_non_abandonable_thread(
+            lambda: _stage_client(
+                self._resolved,
+                client_factory=self._factory,
+                secret_loader=self._loader,
+                ledger=None,
+            )
+        )
+        completion = await client.complete(
+            replace(request, call_id=call_id),
+            validator,
+            deadline=deadline,
+            reserve_before_credentials=True,
+            named_edit_binding=binding,
+        )
+        self.receipt = completion.receipt
+        return completion

@@ -610,6 +610,64 @@ def _normalise_image(
     return block, manifest
 
 
+def _exact_edit_image(
+    image: ClaudeImage,
+    model: ClaudeModelCapabilities,
+    transfer: ImageTransferSettings,
+    image_count: int,
+) -> tuple[dict[str, object], dict[str, object]]:
+    """Validate the registered attachment without deriving or fitting another image."""
+    from image_correction.image_headers import require_single_frame_image
+
+    data = image.data
+    edge = max(image.width, image.height)
+    if (
+        edge > min(model.max_image_edge, transfer.max_edge_px)
+        or (image_count > model.many_images_threshold and edge > model.many_images_max_edge)
+        or len(data) > transfer.max_transfer_bytes
+        or 4 * ((len(data) + 2) // 3) > model.max_base64_image_bytes
+    ):
+        raise ClaudeSetupError("named edit attachment exceeds its transfer bounds")
+    try:
+        require_single_frame_image(data)
+        with Image.open(io.BytesIO(data)) as opened:
+            if (
+                opened.format != _MEDIA_FORMATS[image.media_type]
+                or opened.size != (image.width, image.height)
+                or opened.getexif().get(274, 1) != 1
+            ):
+                raise ValueError("named edit image metadata mismatch")
+            opened.load()
+    except (OSError, ValueError, Image.DecompressionBombError):
+        raise ClaudeSetupError("named edit attachment is not a canonical image") from None
+    manifest: dict[str, object] = {
+        "label": image.label,
+        "image_id": image.image_id,
+        "original_sha256": image.sha256,
+        "transfer_sha256": image.sha256,
+        "original_width": image.width,
+        "original_height": image.height,
+        "width": image.width,
+        "height": image.height,
+        "original_media_type": image.media_type,
+        "transfer_media_type": image.media_type,
+        "original_bytes": len(data),
+        "bytes": len(data),
+        "transfer_scaled": False,
+        "tone_transform": "none",
+        "normalization_revision": "named-edit-exact-v1",
+    }
+    block: dict[str, object] = {
+        "type": "image",
+        "source": {
+            "type": "base64",
+            "media_type": image.media_type,
+            "data": base64.b64encode(data).decode("ascii"),
+        },
+    }
+    return block, manifest
+
+
 class ClaudeStageClient:
     """Role-gated transport; all local checks precede durable reservation."""
 
@@ -669,7 +727,7 @@ class ClaudeStageClient:
         return self.usd_call(capabilities.max_input_tokens - self.settings.max_output_tokens)
 
     def prepare(
-        self, request: ClaudeStageRequest, *, escalation: bool = False
+        self, request: ClaudeStageRequest, *, escalation: bool = False, exact_images: bool = False
     ) -> tuple[dict[str, Any], dict[str, object]]:
         refuse_sdk_environment()
         model = load_capabilities(self._paths, self.settings)
@@ -699,16 +757,27 @@ class ClaudeStageClient:
             raise ClaudeSetupError("Claude prompt exceeds the configured byte budget")
         projected = project_claude_response_schema(request.schema)
         spatial = request.role in {"audit", "verification", "verification_primary", "count"}
-        fitted = [
-            _normalise_image(
-                image,
-                model,
-                self.settings.image_transfer,
-                len(request.images),
-                spatial_evidence=spatial,
-            )
-            for image in request.images
-        ]
+        if exact_images:
+            fitted = [
+                _exact_edit_image(image, model, self.settings.image_transfer, len(request.images))
+                for image in request.images
+            ]
+            if (
+                sum(len(image.data) for image in request.images)
+                > self.settings.max_total_image_bytes
+            ):
+                raise ClaudeSetupError("named edit attachments exceed the transfer byte budget")
+        else:
+            fitted = [
+                _normalise_image(
+                    image,
+                    model,
+                    self.settings.image_transfer,
+                    len(request.images),
+                    spatial_evidence=spatial,
+                )
+                for image in request.images
+            ]
 
         def refit(index: int, share: int) -> tuple[dict[str, object], dict[str, object]]:
             try:
@@ -723,15 +792,16 @@ class ClaudeStageClient:
                 raise ImageTransferError("share unfittable", code=error.code) from None
 
         # The total bound is on the transfer bytes: a set over it is scaled down, image by image.
-        try:
-            fitted = fit_total(
-                fitted,
-                size_of=lambda item: cast(int, item[1]["bytes"]),
-                refit=refit,
-                budget=self.settings.max_total_image_bytes,
-            )
-        except ImageTransferError as error:
-            raise ClaudeImageTransferError(f"Claude {error}", code=error.code) from None
+        if not exact_images:
+            try:
+                fitted = fit_total(
+                    fitted,
+                    size_of=lambda item: cast(int, item[1]["bytes"]),
+                    refit=refit,
+                    budget=self.settings.max_total_image_bytes,
+                )
+            except ImageTransferError as error:
+                raise ClaudeImageTransferError(f"Claude {error}", code=error.code) from None
         blocks: list[dict[str, object]] = []
         manifests: list[dict[str, object]] = []
         for image, (block, manifest) in zip(request.images, fitted, strict=True):
@@ -845,6 +915,7 @@ class ClaudeStageClient:
         deadline: float | None = None,
         escalation: ClaudeEscalationTicket | None = None,
         reserve_before_credentials: bool = False,
+        named_edit_binding: Mapping[str, object] | None = None,
     ) -> ClaudeStageCompletion[T]:
         """One bounded call; ``escalation`` selects the decision-236 budget and counting.
 
@@ -857,10 +928,19 @@ class ClaudeStageClient:
             raise ClaudeSetupError("Claude escalation ticket is invalid")
         if reserve_before_credentials and (
             escalation is not None
-            or request.role != "verification"
+            or (
+                request.role != "verification"
+                and (named_edit_binding is None or request.role not in {"planner", "reader"})
+            )
             or self.settings.ledger.reader_window is None
         ):
             raise ClaudeSetupError("early admission requires named evaluation verification")
+        if named_edit_binding is not None and not (
+            reserve_before_credentials
+            and named_edit_binding.get("slot_id") == request.call_id
+            and named_edit_binding.get("window") == self.settings.ledger.reader_window
+        ):
+            raise ClaudeSetupError("named edit reservation binding differs from its request")
         # CR6: the count role only under its primary-route label, that label only for it.
         if escalation is not None and not escalation_label_admitted(
             request.role, escalation.trigger
@@ -898,7 +978,11 @@ class ClaudeStageClient:
             if grant is None or escalation.named_sam.manifest_sha256 != grant.job_manifest_sha256:
                 raise ClaudeSetupError("named SAM concept requires the profile's manifest grant")
         kwargs, receipt = await run_non_abandonable_thread(
-            lambda: self.prepare(request, escalation=escalation is not None)
+            lambda: (
+                self.prepare(request, escalation=escalation is not None, exact_images=True)
+                if named_edit_binding is not None
+                else self.prepare(request, escalation=escalation is not None)
+            )
         )
         if escalation is not None:
             receipt["escalation_trigger"] = escalation.trigger
@@ -911,8 +995,7 @@ class ClaudeStageClient:
         )
         if remaining <= 0:
             raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=False)
-        # Named generation verifies durable admission first. The other roles retain their
-        # existing credential-before-reservation ordering.
+        # Named evaluation routes prove durable admission before loading the credential.
         client, credential = (
             (None, "") if reserve_before_credentials else await self._open_client(kwargs, remaining)
         )
@@ -920,6 +1003,9 @@ class ClaudeStageClient:
         state: ClaudeCallState = "cancelled"
         thinking: _ThinkingSummary | None = None
         request_sha256 = hashlib.sha256(_canonical(kwargs)).hexdigest()
+        if named_edit_binding is not None:
+            receipt["named_edit"] = dict(named_edit_binding)
+            receipt["request_sha256"] = request_sha256
         # Every call, whatever its purpose, is priced at its worst case before any network I/O.
         usd_call = self.usd_call(cast(int, receipt["input_tokens_upper_bound"]))
         reserve_task = asyncio.create_task(
@@ -1015,6 +1101,8 @@ class ClaudeStageClient:
             receipt["response_identity_verified"] = (
                 getattr(message, "model", None) == self.settings.model_id
             )
+            if named_edit_binding is not None and not receipt["response_identity_verified"]:
+                raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE)
             content = _response_text(message, self.settings)
             if credential in content:
                 raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE)

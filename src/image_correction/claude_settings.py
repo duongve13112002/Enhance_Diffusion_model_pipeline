@@ -21,6 +21,7 @@ from pydantic import (
     StrictFloat,
     StrictInt,
     StrictStr,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -37,6 +38,9 @@ from image_correction.job_manifest import reject_constant, reject_duplicate_keys
 from image_correction.json_depth import MAX_STORED_JSON_DEPTH, loads_bounded
 from image_correction.sqlite_driver import SqlitePolicy
 from image_correction.vlm_provider_ids import PRIMARY_VLM_ROUTE_TRIGGER, PROVIDER_CLAUDE
+
+# Safety-bound: only named-edit profile validation can retain another arm's budget ceilings.
+CLAUDE_NAMED_EDIT_PROFILE_CONTEXT: Final = object()
 
 # Artifact-bound SDK identity verified before every dispatch.
 CLAUDE_SDK_VERSION = "1.12.1"
@@ -1438,7 +1442,7 @@ class ClaudeSettings(ClaudeConfigModel):
         return value.rstrip("/")
 
     @model_validator(mode="after")
-    def coherent_profile(self) -> Self:
+    def coherent_profile(self, info: ValidationInfo) -> Self:
         _under(self.capability_snapshot_path, "configs")
         _under(self.evidence_directory, "runs")
         if (self.prompt_cache == "system") != (self.prompt_cache_ttl is not None):
@@ -1560,10 +1564,14 @@ class ClaudeSettings(ClaudeConfigModel):
                 "claude.ledger.named_escalation_role_limits"
             )
         if named_limits is not None:
-            # Decision 755: a named primary ceiling is non-zero exactly when its role is granted.
+            # The named edit arm carries the generation ceilings in its shared ledger identity.
+            # Its separate profile guard refuses any local grant for those roles.
             for role in CLAUDE_NAMED_PRIMARY_ROLES:
                 granted = named_primary is not None and named_primary.grants(role)
-                if granted != (named_limits.ceiling(role) != 0):
+                has_ceiling = named_limits.ceiling(role) != 0
+                if granted != has_ceiling and (
+                    granted or info.context is not CLAUDE_NAMED_EDIT_PROFILE_CONTEXT
+                ):
                     raise ValueError(
                         f"claude.ledger.named_escalation_role_limits.{role} is non-zero exactly "
                         "when claude.escalation.named_primary_roles grants it"

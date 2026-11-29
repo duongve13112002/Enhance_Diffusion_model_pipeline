@@ -2223,6 +2223,16 @@
     "reason": "Reader reply or stored receipt: configured max_envelope_bytes before parsing, stored JSON depth, duplicate/non-finite refusal and complete binding/coverage validation; no truncation."
   },
   {
+    "file": "named_edit_manifest.py",
+    "function": "edit_document",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(data.decode('utf-8'), max_depth=MAX_STORED_JSON_DEPTH, object_pairs_hook=_unique, parse_constant=_reject_constant)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Named edit registration, intake, plan and receipt share a byte-bounded UTF-8 parser with closed depth, duplicate keys and nonfinite constants."
+  },
+  {
     "file": "ocr_client.py",
     "function": "_read_error_code",
     "parser": "loads_bounded",

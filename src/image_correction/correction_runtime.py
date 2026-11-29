@@ -12,7 +12,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from image_correction.auto_reference_artifacts import store_replies
 from image_correction.automatic_placement import (
@@ -80,6 +80,11 @@ from image_correction.json_depth import (
     require_json_depth,
     validate_json_bounded,
 )
+from image_correction.named_edit_verification import (
+    EditSourceBinding,
+    admit_edit_source,
+    bind_edit_source,
+)
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_pipeline import (
     BoundReferenceContext,
@@ -112,6 +117,9 @@ from image_correction.user_supplied_references import (
     read_user_references,
 )
 from image_correction.wait_limits import bounded_offset
+
+if TYPE_CHECKING:
+    from image_correction.config import ResolvedRuntimeSettings
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -307,6 +315,7 @@ class DurableCorrectionRuntime:
         terminal_observer: Callable[[DurableCorrectionJob], object] | None = None,
         automatic_placement_replanner: Callable[[DurableCorrectionJob], object] | None = None,
         transfer_reader_policy: StoreReaderPolicy | None = None,
+        named_edit_runtime: ResolvedRuntimeSettings | None = None,
     ) -> None:
         if not isinstance(store, CorrectionJobStore):
             raise TypeError("correction runtime store is invalid")
@@ -321,6 +330,7 @@ class DurableCorrectionRuntime:
         self._candidates = candidates
         self._settings = settings
         self._transfer_reader_policy = transfer_reader_policy
+        self._named_edit_runtime = named_edit_runtime
         # R-259: the audit invocations the production builders create carry this ceiling.
         self.change_kind_ceiling: tuple[ChangeKindGrant, ...] = settings.change_kind_ceiling
         self._placement_publisher = placement_publisher
@@ -497,6 +507,57 @@ class DurableCorrectionRuntime:
             user_references=user_references,
         )
 
+    def _named_edit_source(
+        self, request: CorrectionRequest | CorrectionRequestV06, source: bytes
+    ) -> EditSourceBinding | None:
+        resolved = self._named_edit_runtime
+        if resolved is None:
+            return None
+        from image_correction.claude_capabilities import ClaudeSetupError
+
+        block = resolved.settings.named_edit_verification
+        if (
+            block is None
+            or request.edit_job != "edit-v1"
+            or request.enhanced_prompt is not None
+            or request.provider_profile_id != block.editor_route
+        ):
+            raise CorrectionRuntimeError("named_edit_request_refused")
+        try:
+            return admit_edit_source(
+                resolved,
+                arm="flux",
+                owner=request.request_id,
+                allow_cloud=request.policy.allow_cloud,
+                source=source,
+                original_prompt=request.original_prompt,
+            )
+        except ClaudeSetupError:
+            raise CorrectionRuntimeError("named_edit_request_refused") from None
+
+    def _named_edit_for_job(self, job_id: str) -> EditSourceBinding | None:
+        stored = self._named_edit_profile_pin(job_id)
+        if self._named_edit_runtime is None and stored is None:
+            return None
+        if self._named_edit_runtime is None or stored != self._settings.config_sha256.encode(
+            "ascii"
+        ):
+            raise CorrectionRuntimeError("named_edit_runtime_binding_refused")
+        assets = self.load_request_assets(
+            job_id, cloud_editor=False, evaluated_at=datetime.now(UTC)
+        )
+        return self._named_edit_source(assets.request, assets.source_bytes)
+
+    def _named_edit_profile_pin(self, job_id: str) -> bytes | None:
+        records = [
+            record
+            for record in self._store.artifacts_for_job(job_id)
+            if record.kind is CorrectionArtifactKind.NAMED_EDIT_ADMISSION
+        ]
+        if len(records) > 1:
+            raise CorrectionRuntimeError("named_edit_runtime_binding_refused")
+        return None if not records else self._store.read_artifact(records[0].artifact_id)
+
     def submit(
         self,
         request: CorrectionRequest | CorrectionRequestV06,
@@ -525,6 +586,7 @@ class DurableCorrectionRuntime:
             raise CorrectionRuntimeError("placement children require the reviewed fork path")
         if type(source_bytes) is not bytes or not source_bytes:
             raise ValueError("correction source image must be immutable non-empty bytes")
+        named_edit = self._named_edit_source(request, source_bytes)
         mode_source = (
             "request"
             if "preservation_mode" in request.policy.model_fields_set
@@ -603,6 +665,17 @@ class DurableCorrectionRuntime:
             preservation_mode_source=mode_source,
             candidate_review_mode=self._candidates.review_mode.value,
         )
+        if named_edit is not None:
+            profile_pin = self._settings.config_sha256.encode("ascii")
+            if created:
+                self._store.add_artifact(
+                    job.job_id,
+                    CorrectionArtifactKind.NAMED_EDIT_ADMISSION,
+                    "text/plain",
+                    profile_pin,
+                )
+            elif self._named_edit_profile_pin(job.job_id) != profile_pin:
+                raise CorrectionRuntimeError("named_edit_runtime_binding_refused")
         self._store.add_artifact(
             job.job_id,
             CorrectionArtifactKind.REQUEST,
@@ -1168,7 +1241,9 @@ class DurableCorrectionRuntime:
                 self._planning_owners[job_id] = planning_task
                 self._planning_tasks[job_id] = planning_task
                 try:
-                    return await self._run_planning(submission, invocation, planning_task)
+                    binding = await run_non_abandonable_thread(self._named_edit_for_job, job_id)
+                    with bind_edit_source(binding):
+                        return await self._run_planning(submission, invocation, planning_task)
                 finally:
                     self._release_planning_cancellation(job_id, planning_task)
                     if self._planning_owners.get(job_id) is planning_task:
@@ -1668,7 +1743,8 @@ class DurableCorrectionRuntime:
                 reason_code=AUTOMATIC_AUTHORIZER_UNAVAILABLE,
             )
         if replanning:
-            refused = self._replan_placement(job)
+            with bind_edit_source(self._named_edit_for_job(job_id)):
+                refused = self._replan_placement(job)
             if refused is not None:
                 return refused
             replanned = self._store.get_job(job_id)
@@ -1678,7 +1754,8 @@ class DurableCorrectionRuntime:
                 return self._settle_stopped_mint(replanned, replanning=True)
             job = replanned
         try:
-            scope = self._automatic_authorizer(job)
+            with bind_edit_source(self._named_edit_for_job(job_id)):
+                scope = self._automatic_authorizer(job)
         except AutomaticRefusal as refusal:
             return self._settle_mint_exit(
                 job_id,
@@ -1883,7 +1960,9 @@ class DurableCorrectionRuntime:
     ) -> DurableCorrectionJob:
         self._require_open()
         try:
-            return await self._candidates.run_until_pause(job_id, expected_etag=expected_etag)
+            binding = await run_non_abandonable_thread(self._named_edit_for_job, job_id)
+            with bind_edit_source(binding):
+                return await self._candidates.run_until_pause(job_id, expected_etag=expected_etag)
         except asyncio.CancelledError:
             current = self._store.get_job(job_id)
             if current is not None and not current.state.is_terminal:

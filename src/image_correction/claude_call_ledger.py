@@ -16,7 +16,7 @@ import math
 import os
 import re
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import tzinfo
@@ -89,6 +89,8 @@ _EVALUATION_STATES = frozenset({*_SPEND_STATES, "api_error", "cancelled"})
 _ESCALATION_STATES = frozenset({*_EVALUATION_STATES, "no_response"})
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}\Z")
+# Protocol-bound domain of stable named edit evaluation reservations.
+NAMED_EDIT_CALL_PREFIX = "claude-named-edit:"
 # Safety bound on the replacement ids one interrupted attempt can accumulate across resumes.
 _MAX_RESUME_REPLACEMENTS = 16
 # Weighted call counts (decision 321(2)): a row weighs the attempts it was admitted for, a
@@ -1393,6 +1395,8 @@ class ClaudeCallLedger:
             "prompt_sha256",
             "snapshot_sha256",
             "escalation_trigger",
+            "named_edit",
+            "request_sha256",
         }
         record = receipt or {}
         if (
@@ -1400,6 +1404,11 @@ class ClaudeCallLedger:
             or record.get("escalation_trigger", CLAUDE_ESCALATION_TRIGGERS[0])
             not in CLAUDE_ESCALATION_TRIGGERS
         ):
+            raise ClaudeLedgerError()
+        named = reservation.call_id.startswith(NAMED_EDIT_CALL_PREFIX)
+        if named != ("named_edit" in record) or named != ("request_sha256" in record):
+            raise ClaudeLedgerError()
+        if named and not self._valid_named_edit_receipt(reservation, record):
             raise ClaudeLedgerError()
         raw = json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False)
         now = self._now()
@@ -1451,6 +1460,48 @@ class ClaudeCallLedger:
                 "WHERE call_id=?",
                 (state, raw, now if escalation else None, reservation.call_id),
             )
+
+    def _valid_named_edit_receipt(
+        self, reservation: ClaudeReservation, record: Mapping[str, object]
+    ) -> bool:
+        binding = record["named_edit"]
+        if not isinstance(binding, dict):
+            return False
+        digests = {"manifest_sha256", "original_prompt_sha256", "source_sha256", "approval_sha256"}
+        keys = digests | {"slot_id", "window", "arm", "case_id"}
+        arm = binding.get("arm")
+        if reservation.role == "verification":
+            digests |= {"candidate_sha256", "plan_sha256"}
+            keys |= {
+                "candidate_sha256",
+                "plan_sha256",
+                "round_index",
+                "intake_sha256",
+                "receipt_sha256",
+            }
+            if type(binding.get("round_index")) is not int or binding["round_index"] < 0:
+                return False
+            if arm == "codex":
+                digests |= {"intake_sha256", "receipt_sha256"}
+            elif (
+                binding.get("intake_sha256") is not None
+                or binding.get("receipt_sha256") is not None
+            ):
+                return False
+        elif reservation.role not in {"planner", "reader"} or arm != "flux":
+            return False
+        return (
+            set(binding) == keys
+            and arm in {"flux", "codex"}
+            and isinstance(binding.get("case_id"), str)
+            and _IDENTIFIER.fullmatch(binding["case_id"]) is not None
+            and binding["window"] == self._settings.reader_window
+            and binding["slot_id"] == reservation.call_id
+            and record["request_sha256"] == reservation.request_sha256
+            and all(
+                isinstance(binding[key], str) and _DIGEST.fullmatch(binding[key]) for key in digests
+            )
+        )
 
     def counts(self) -> dict[str, int]:
         """Evaluation-budget counts (decision 189); escalation rows are excluded."""
@@ -2321,7 +2372,11 @@ def _raise_in_transaction(
 
 def store_transfer_window_check(resolved: ResolvedRuntimeSettings) -> Callable[[], None] | None:
     claude = getattr(resolved.settings, "claude", None)
-    if claude is None or claude.ledger.reader_window is None:
+    if (
+        claude is None
+        or claude.ledger.reader_window is None
+        or getattr(resolved.settings, "named_edit_verification", None) is not None
+    ):
         return None
     return partial(
         require_store_transfer_window,
@@ -2356,6 +2411,27 @@ def read_ledger_state_counts(
             "SELECT role, state, COUNT(*) FROM claude_call_reservations GROUP BY role, state"
         ).fetchall()
     return {(str(role), str(state)): int(total) for role, state, total in rows}
+
+
+def read_named_edit_counts(path: Path, settings: ClaudeLedgerSettings) -> dict[str, int]:
+    """Weighted attempt states for registered edit slots, through a read-only connection."""
+    if not path.exists():
+        return {}
+    driver = SqliteDriver(settings.sqlite_policy())
+    with closing(
+        driver.connect(
+            f"{path.as_uri()}?mode=ro",
+            uri=True,
+            timeout=bounded_wait(milliseconds_to_seconds(settings.busy_timeout_ms)),
+        )
+    ) as connection:
+        rows = connection.execute(
+            "SELECT r.role, r.state, SUM(s.attempts) "
+            + _WEIGHTED_JOIN
+            + "WHERE r.purpose='evaluation' AND r.call_id LIKE ? GROUP BY r.role, r.state",
+            (f"{NAMED_EDIT_CALL_PREFIX}%",),
+        ).fetchall()
+    return {f"{role}_{state}": int(total) for role, state, total in rows}
 
 
 def read_ledger_call_ids(path: Path, settings: ClaudeLedgerSettings) -> frozenset[str]:

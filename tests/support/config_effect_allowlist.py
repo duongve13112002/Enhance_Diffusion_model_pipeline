@@ -203,6 +203,10 @@ _RECORD = (
     "settings keys"
 )
 SKIPPED_ROOTS: tuple[tuple[str, str], ...] = (
+    ("codex_edit_verification.CodexEditReceipt", "Codex renderer evidence, bound by intake."),
+    ("codex_edit_verification.CodexIntakeIndex", "PM-pinned Codex evidence index."),
+    ("codex_edit_verification.FrozenEditPlan", "FLUX semantic evidence for the paired judge."),
+    ("named_edit_manifest.NamedEditManifest", "Pinned job and slot registration evidence."),
     (
         "merged_vlm_contract.IntentReading",
         "model reply evidence, not deployment configuration; required complete typed identity "
@@ -453,23 +457,11 @@ REVIEWED_UNREACHABLE: tuple[tuple[str, str], ...] = (
     ),
     ("edit_e2e_service", "R3 end-to-end driver service, imported only by scripts/r3_e2e"),
     (
-        "provider_windows",
-        "provider-neutral edit-cloud permission gate (decisions 526-528), read-only view of the "
-        "profile's call windows, imported only by scripts/r3_e2e (run_generation_e2e); no served "
-        "path",
-    ),
-    (
         "ocr_worker_core",
         "frame loop of the OCR reader child process; the worker scripts load it by path inside "
         "the reader venv (no package import), so no served module imports it",
     ),
     ("gpu_preflight", _PREFLIGHT),
-    (
-        "edit_source_approval",
-        "user approval of the edit-flow source images (decision 485), imported only by "
-        "scripts/r3_e2e (bind_edit_sources, write_source_approval, run_generation_e2e); no "
-        "served path",
-    ),
     (
         "entailment_check",
         "R3-CONCEPT-RETRIEVAL entailment abstention (d) helpers and floor-fit settings, imported "
@@ -823,10 +815,7 @@ CONSUMER_MAPPINGS: tuple[ConsumerRow, ...] = (
             "ClaudeStageClient before any reservation and by the audit and reader context "
             "factories; the audit and the reader roles have no other runtime read"
         ),
-        (
-            "claude_settings.ClaudeRoleSettings.audit",
-            "claude_settings.ClaudeRoleSettings.reader",
-        ),
+        ("claude_settings.ClaudeRoleSettings.reader",),
     ),
     *_mapping(
         "claude_call_ledger.py",
@@ -1868,10 +1857,7 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "consumed-by-tool:scripts/wp9_gemini_diagnostic.py",
         _TOOL_ONLY,
         "",
-        (
-            "config.RuntimeSettings.vlm_diagnostic",
-            "config.VlmDiagnosticSettings.evidence_directory",
-        ),
+        ("config.VlmDiagnosticSettings.evidence_directory",),
     ),
     *_exempt(
         "consumed-by-tool:scripts/wp9_gemini_diagnostic.py",
@@ -2014,7 +2000,6 @@ EXEMPTIONS: tuple[Exemption, ...] = (
         "",
         (
             "config.VlmDiagnosticSettings.api_key_file",
-            "config.VlmDiagnosticSettings.enabled",
             "config.VlmDiagnosticSettings.max_attempts_per_call",
             "config.VlmDiagnosticSettings.max_output_tokens",
             "config.VlmDiagnosticSettings.max_paid_calls",

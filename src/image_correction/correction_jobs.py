@@ -219,6 +219,7 @@ class CorrectionArtifactKind(StrEnum):
     """Immutable artifact roles retained by a correction job."""
 
     REQUEST = "request"
+    NAMED_EDIT_ADMISSION = "named_edit_admission"
     SOURCE_IMAGE = "source_image"
     REFERENCE_BUNDLE = "reference_bundle"
     PLANNING_EVIDENCE = "planning_evidence"
