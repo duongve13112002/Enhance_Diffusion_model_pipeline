@@ -139,7 +139,6 @@ async def test_a_refused_or_rate_limited_gemini_never_moves_the_job_to_the_local
 async def test_the_local_member_behind_gemini_honours_its_attempts() -> None:
     for local_attempts, expected in ((1, 1), (2, 2)):
         gemini = ScriptedProvider(GEMINI, ["not json"])
-        # Planner v4 retries only a readable refused reply; unreadable text skips the retry.
         local = ScriptedProvider(QWEN, [readable_refusal(), readable_refusal()])
         result = await service(gemini, local, local_attempts=local_attempts).plan(
             invocation(allow_cloud=True)

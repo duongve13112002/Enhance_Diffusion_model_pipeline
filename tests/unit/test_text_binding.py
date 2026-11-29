@@ -39,6 +39,7 @@ from image_correction.requirement_ledger import (
     CoverageVerdict,
     ExtractionMethod,
     LedgerStatus,
+    PlannerAttemptKind,
     RequirementLedger,
     RequirementPlannerPayload,
     ledger_from_planner_payload,
@@ -462,15 +463,16 @@ def test_pre_mortem_25_a_repair_cannot_drop_a_carrier(provider: str) -> None:
         }
 
 
-def test_pre_mortem_26_an_unreadable_first_reply_skips_repair() -> None:
+def test_pre_mortem_26_an_unreadable_first_reply_can_recover_typed_text() -> None:
 
     scripted = PROVIDERS["claude"](
         ["not json at all", json.dumps(reply_json([*HEAD, OPEN_NOW, DOOR]))]
     )
     work = invocation(raw=SIGN, allow_cloud=True).model_copy(update={"enhanced_prompt": None})
     result = asyncio.run(planner_service(scripted, repair=1).plan(work))
-    assert not trusted(result.ledger)
-    assert "planner_repair_skipped_undeclared_negative" in diagnostic_codes(result)
+    assert trusted(result.ledger)
+    assert scripted.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
+    assert result.ledger.planner_attempts[-1].negative_repair_baseline == "absent"
 
 
 def test_the_new_repair_code_is_attributed_to_the_model() -> None:
@@ -524,8 +526,8 @@ def test_a_merged_repair_cannot_add_move_or_drop_a_carrier(
 
 
 @RUNNERS
-def test_an_unreadable_first_merged_reply_skips_repair(runner: Runner) -> None:
+def test_an_unreadable_first_merged_reply_can_recover_typed_text(runner: Runner) -> None:
     route = route_for(runner, "not json at all", reply(text_item("OPEN"), item("hat", "entity")))
     outcome = run(runner(route, MERGED_PROMPT))
-    assert outcome.failure == "planner_repair_skipped_undeclared_negative"
-    assert len(route.calls) == 1 and not outcome.ledger_trusted
+    assert outcome.failure is None and outcome.ledger_trusted and len(route.calls) == 2
+    assert outcome.attempts[-1].negative_repair_baseline == "absent"

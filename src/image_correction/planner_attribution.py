@@ -179,6 +179,8 @@ LEDGER_CAUSE_TABLE: Final[Mapping[str, LedgerCause]] = {
     "planner_binding_inference_conflict": _MODEL,
     "planner_binding_fan_out": _MODEL,
     "planner_binding_entity_in_identity": _MODEL,
+    "planner_binding_negative_scope": _MODEL,
+    "planner_binding_negative_target_span": _MODEL,
     "planner_repair_dropped_requirement": _MODEL,
     "planner_repair_changed_negative_scope": _MODEL,
     "planner_repair_skipped_undeclared_negative": _MODEL,

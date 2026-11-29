@@ -928,7 +928,11 @@ def test_rep_unparsable_reply_has_nothing_to_repair(tmp_path: Path) -> None:
 
 def test_rep_domain_failure_is_repaired_once(tmp_path: Path) -> None:
     # The first reply already declares the negative the repair keeps (v4 preserves its scope).
-    unbound: list[Item] = [("unicorn", "entity", None), ("no water inside", "negative", [0])]
+    unbound: list[Item] = [
+        VASE_ITEMS[0],
+        ("unicorn", "entity", None),
+        VASE_ITEMS[-1],
+    ]
     result, fake, _ = run_claude(
         tmp_path, [reply(VASE, unbound), reply(VASE, VASE_ITEMS)], repair=1
     )

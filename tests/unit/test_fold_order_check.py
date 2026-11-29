@@ -1328,6 +1328,17 @@ def test_typed_negative_order_requires_exact_negative_carrier(carrier: str) -> N
     assert not ledger.folded_fragments
 
 
+def test_typed_negative_order_reviews_an_unflagged_negative_carrier() -> None:
+    rows = removal_rows()
+    rows[1].pop("requested_edit")
+
+    ledger = scope_ledger("Remove hat.", rows)
+
+    assert ledger.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+    assert "planner_binding_negative_scope" in {item.code for item in ledger.diagnostics}
+    assert not ledger.folded_fragments
+
+
 def test_typed_negative_order_is_never_discharged_in_generation() -> None:
     text = "Remove hat."
     rows = removal_rows()

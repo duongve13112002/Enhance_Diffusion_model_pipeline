@@ -66,7 +66,7 @@ from tests.unit.test_text_binding import NO_ENTITY, entry, ledger, reply_json, s
 # empty entity list (no participant) instead of a default the builder would invent.
 NO_EDGE: dict[str, Any] = {"depends_on": []}
 TEXT = {"change_kind": "text", **NO_EDGE}
-ABSENT = {"change_kind": "text", "requested_edit": True, **NO_EDGE}
+ABSENT = {"change_kind": "text", "requested_edit": True, "negative_target": "text", **NO_EDGE}
 # "OPEN" stands at two quoted places: no exact-case or quote rule can choose one.
 TWICE = 'The left sign says "OPEN" and the right sign says "OPEN".'
 # The longer text contains the shorter one: the shorter one's single place is the second quote.
@@ -76,7 +76,7 @@ SRC = Path(__file__).resolve().parents[2] / "src" / "image_correction"
 
 
 def reply(*items: tuple[str, str] | tuple[str, str, dict[str, Any]]) -> Any:
-    """A v3 reply for segment 0 as a model authors it: every item atomic, edges stated.
+    """A v4 reply for segment 0 as a model authors it: every item atomic, edges stated.
 
     The quotes are NOT checked: several tests here send a quote the prompt does not place once
     and assert the refusal. ``coverage_complete`` is the model's claim, true.
@@ -361,7 +361,9 @@ MERGED_TWICE = "hat OPEN and OPEN"
 
 @RUNNERS
 def test_merged_route_ambiguous_text_reaches_the_attempts_with_detail(runner: Runner) -> None:
-    text = merged_item("OPEN", "identity", change_kind="text", depends_on=NO_ENTITY)
+    text = merged_item(
+        "OPEN", "identity", change_kind="text", depends_on=NO_ENTITY, negative_target="none"
+    )
     # The quote is repeated on purpose: the reply is not authored-checked, the ledger refuses it.
     route = route_for(runner, merged_reply(text, merged_item("hat", "entity"), authored=False))
     outcome = run(runner(route, MERGED_TWICE))
@@ -378,7 +380,9 @@ def test_merged_route_ambiguous_text_reaches_the_attempts_with_detail(runner: Ru
 def test_merged_route_repair_that_changes_a_text_still_records_every_attempt(
     runner: Runner,
 ) -> None:
-    carrier = merged_item("OPEN", "identity", change_kind="text", depends_on=NO_ENTITY)
+    carrier = merged_item(
+        "OPEN", "identity", change_kind="text", depends_on=NO_ENTITY, negative_target="none"
+    )
     conflict = (
         merged_item("hat", "entity", change_kind="attribute"),
         merged_item("hat", "entity", change_kind="text"),

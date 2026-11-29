@@ -24,12 +24,16 @@ from image_correction.requirement_ledger import (
     RequirementLedger,
     planner_segments,
 )
-from image_correction.requirement_reconciliation import reconcile_audit_plan
+from image_correction.requirement_reconciliation import (
+    NEGATIVE_CARRIER_EVIDENCE,
+    reconcile_audit_plan,
+)
 from image_correction.vlm_prompts import RenderedVlmPrompt
+from tests.support.planner_payload import current_planner_reply
 from tests.unit.merged_vlm_service_doubles import DESCRIPTOR, TextCall, natural
 
-# One requirement of a scripted reply: (excerpt, kind) or (excerpt, kind, depends_on indexes).
-Item = tuple[str, str] | tuple[str, str, tuple[int, ...]]
+# A fourth field declares the exact excluded entity in an indexed negative.
+Item = tuple[str, str] | tuple[str, str, tuple[int, ...]] | tuple[str, str, tuple[int, ...], int]
 
 
 def segment_of(text: str, excerpt: str) -> int:
@@ -61,19 +65,24 @@ def planner_reply(
             "excerpt": item[0],
             "atomic": True,
         }
-        if len(item) == 3:
-            entry["depends_on"] = list(item[2])  # type: ignore[misc]
+        if len(item) >= 3:
+            entry["depends_on"] = list(item[2])
         elif item[1] not in {"entity", "global"}:
             entry["depends_on"] = []
+        if len(item) == 4:
+            entry["negative_target"] = item[3]
         entries.append(entry)
     return json.dumps(
-        {
-            "contract_version": "3",
-            "coverage_complete": True,
-            "stage": "requirement_planning",
-            "requirements": entries,
-            "non_visual": [{"segment": locate(hidden), "excerpt": hidden} for hidden in non_visual],
-        },
+        current_planner_reply(
+            {
+                "coverage_complete": True,
+                "stage": "requirement_planning",
+                "requirements": entries,
+                "non_visual": [
+                    {"segment": locate(hidden), "excerpt": hidden} for hidden in non_visual
+                ],
+            }
+        ),
         ensure_ascii=False,
     )
 
@@ -184,6 +193,7 @@ class MultiAuditor:
         assert ledger is not None
         self.bound_ledgers.append(ledger)
         editing = self.mode == "edit"
+        carriers = ledger.negative_carrier_ids(include_edit_targets=not editing)
         observed = [
             {
                 "id": item.id,
@@ -193,13 +203,32 @@ class MultiAuditor:
                     "kind": "user_prompt",
                     "ref": "original_prompt",
                     "span": item.source.excerpt,
+                    "start": item.source.start,
+                    "end": item.source.end,
                 },
                 "depends_on": list(item.depends_on),
-                "status": "violated" if editing and index == 0 else "satisfied",
-                "evidence": "The audited item is visible.",
+                **(
+                    {"negative_target": item.negative_target, "requested_edit": item.requested_edit}
+                    if item.negative_target is not None
+                    else {}
+                ),
+                "status": (
+                    "not_applicable"
+                    if item.id in carriers
+                    else "violated"
+                    if editing and index == 0
+                    else "satisfied"
+                ),
+                "evidence": (
+                    NEGATIVE_CARRIER_EVIDENCE
+                    if item.id in carriers
+                    else "The auditor double accounted for this requirement."
+                ),
                 # A satisfied negative is, by the plan contract, something not observed.
                 "observation_type": (
-                    "not_observed"
+                    "not_applicable"
+                    if item.id in carriers
+                    else "not_observed"
                     if item.kind.value == "negative" and not (editing and index == 0)
                     else "visible"
                 ),

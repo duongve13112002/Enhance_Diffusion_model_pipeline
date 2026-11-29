@@ -1383,6 +1383,14 @@ def test_active_haiku_stack_differs_from_historical_replay_only_by_attesters(
 
 def restore_pre_672_values(payload: dict[str, Any], name: str) -> dict[str, Any]:
     """Project a fresh dump onto the candidate-check values used by the saved digests."""
+    # Decision 787 added this disabled leaf to these historical stacks.
+    enhancement = payload["vlm"]["enhancement"]
+    assert enhancement.pop("same_intent") == {
+        "enabled": False,
+        "max_calls_per_job": 1,
+        "timeout_seconds": 30.0,
+        "max_output_tokens": 256,
+    }
     previous_cap = {"412": 3, "429": 3, "439": 4, "439-attest": 4}.get(name)
     return restore_pre_672_candidate_check(
         restore_pre_755(restore_pre_760(payload)), previous_claude_cap=previous_cap

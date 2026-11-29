@@ -412,15 +412,16 @@ def test_a_reply_too_large_to_replay_is_never_repaired() -> None:
     assert label is not None and not label.repaired and label.claude_calls == 1
 
 
-def test_an_unreadable_first_plan_skips_the_charged_repair() -> None:
+def test_an_unreadable_first_plan_can_receive_the_bounded_repair() -> None:
     route = RouteDouble(steps=("not json at all", answering(GOLD)))
 
     outcome = run(execute(outage(), route))
 
-    assert outcome.failure == "planner_repair_skipped_undeclared_negative"
+    assert outcome.failure is None and outcome.ledger_trusted
     label = outcome.call.escalation
-    assert label is not None and (label.claude_calls, label.repaired) == (1, False)
-    assert len(route.calls) == 1 and label.repair_baseline is None
+    assert label is not None and (label.claude_calls, label.repaired) == (2, True)
+    assert len(route.calls) == 2 and label.repair_baseline == "none"
+    assert outcome.attempts[-1].negative_repair_baseline == "absent"
 
 
 def test_the_label_names_what_a_repair_was_held_to() -> None:

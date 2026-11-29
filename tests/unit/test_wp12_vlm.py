@@ -1296,7 +1296,10 @@ def test_gateway_example_caps_admit_the_real_client_worst_case(project_root: Pat
     assert service.max_images_per_request >= dev["verification"]["max_images"]
     requirements = [
         SimpleNamespace(
-            id=f"req-{index}", kind=RequirementKind.NEGATIVE, text="\U0001f600" * MAX_LEDGER_TEXT
+            id=f"req-{index}",
+            kind=RequirementKind.NEGATIVE,
+            text="\U0001f600" * MAX_LEDGER_TEXT,
+            negative_target=None,
         )
         for index in range(MAX_LEDGER_REQUIREMENTS)
     ]

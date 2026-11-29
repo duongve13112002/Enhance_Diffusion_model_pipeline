@@ -549,6 +549,9 @@ class PlannerAttemptEvidence(LedgerModel):
     repair_skip_reason: Literal["planner_repair_skipped_undeclared_negative"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    negative_repair_baseline: Literal["absent", "recoverable"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # Decision 551: what the opt-in saved-reply write of a schema-failing attempt did. Omitted
     # while absent (switch off), so stored attempts keep their bytes.
     schema_failure_capture: PlannerCaptureLabel | None = Field(
@@ -568,6 +571,11 @@ class PlannerAttemptEvidence(LedgerModel):
 
     @model_validator(mode="after")
     def validate_detail_evidence(self) -> Self:
+        if (
+            self.negative_repair_baseline is not None
+            and self.attempt is not PlannerAttemptKind.REPAIR
+        ):
+            raise ValueError("a negative repair baseline belongs to a repair attempt")
         if self.repair_skip_reason is not None and self.attempt is PlannerAttemptKind.REPAIR:
             raise ValueError("a skipped repair belongs to the preceding attempt")
         if self.provider_failure_detail is not None and self.outcome in _PARSED_OUTCOMES:
@@ -2015,6 +2023,15 @@ UntypedNegativeScope = tuple[int, int, tuple[str, ...], bool, ChangeKind | None]
 class NegativeScopeBaseline:
     declared: frozenset[NegativeScopeBinding]
     missing: tuple[tuple[int, UntypedNegativeScope], ...] = ()
+    state: Literal["absent", "recoverable", "unsafe"] = "recoverable"
+
+    @property
+    def repair_evidence(self) -> Literal["absent", "recoverable"] | None:
+        return None if self.state == "unsafe" else self.state
+
+
+ABSENT_NEGATIVE_SCOPE = NegativeScopeBaseline(frozenset(), state="absent")
+UNSAFE_NEGATIVE_SCOPE = NegativeScopeBaseline(frozenset(), state="unsafe")
 
 
 def negative_scope_baseline(
@@ -2149,19 +2166,24 @@ def repair_supplied_negative_targets(
     requirements: Iterable[LedgerRequirement],
 ) -> dict[str, tuple[int, ...]] | None:
     """Map newly typed ledger rows to their first-reply indices, or refuse changed lineage."""
-    if baseline is None:
+    if baseline is None or baseline.state == "unsafe":
         return None
-    declared = set(baseline.declared)
-    missing: dict[UntypedNegativeScope, list[int]] = {}
-    for index, scope in baseline.missing:
-        missing.setdefault(scope, []).append(index)
-    supplied: dict[str, tuple[int, ...]] = {}
     negatives = (
         item
         for item in requirements
         if item.kind is RequirementKind.NEGATIVE
         and item.source.extraction_method is not ExtractionMethod.STRUCTURED
     )
+    if baseline.state == "absent":
+        # A fresh typed exclusion still needs a valid target and cannot acquire edit authority.
+        if any(item.negative_target is None or item.requested_edit for item in negatives):
+            return None
+        return {}
+    declared = set(baseline.declared)
+    missing: dict[UntypedNegativeScope, list[int]] = {}
+    for index, scope in baseline.missing:
+        missing.setdefault(scope, []).append(index)
+    supplied: dict[str, tuple[int, ...]] = {}
     for item in negatives:
         target = item.negative_target
         if target is None:

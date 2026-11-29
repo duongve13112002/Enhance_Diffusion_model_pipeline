@@ -64,9 +64,11 @@ from image_correction.qwen_client import (
     parse_single_json_object,
 )
 from image_correction.requirement_ledger import (
+    ABSENT_NEGATIVE_SCOPE,
     LEDGER_CONTRACT_VERSION,
     NEGATIVE_REPAIR_SKIPPED,
     PLANNER_PAYLOAD_CONTRACT_VERSION,
+    UNSAFE_NEGATIVE_SCOPE,
     BoundRequirement,
     CoverageVerdict,
     ExtractionMethod,
@@ -1333,9 +1335,10 @@ class RequirementPlannerService:
             negative_scopes = _reply_negative_scopes(
                 invocation.original_prompt, previous_content, self._max_response_bytes
             )
-            if negative_scopes is None:
+            if negative_scopes.state == "unsafe":
                 record_negative_repair_skip(attempts)
                 raise _NegativeRepairSkippedError(fallback_used=provider is not self._primary)
+        repair_baseline = None if negative_scopes is None else negative_scopes.repair_evidence
         # Every evidence record of an escalated attempt carries its trigger label.
         if asyncio.get_running_loop().time() >= work_deadline:
             outcome = PlannerAttemptOutcome.DEADLINE_EXCEEDED
@@ -1400,6 +1403,7 @@ class RequirementPlannerService:
                 escalation_failure_code=error.escalation_failure_code,
                 no_detail_reason=unparsed_domain_reason(error.outcome),
                 provider_failure_detail=error.provider_detail,
+                negative_repair_baseline=repair_baseline,
                 **schema_evidence_fields(error.schema_classification, error.schema_capture),
             )
             _record_attempt(attempts, evidence)
@@ -1435,6 +1439,7 @@ class RequirementPlannerService:
                         else None
                     ),
                     escalation_trigger=escalation_trigger,
+                    negative_repair_baseline=repair_baseline,
                     no_detail_reason=(
                         "identity_mismatch"
                         if outcome is PlannerAttemptOutcome.DOMAIN_FAILURE
@@ -1520,6 +1525,7 @@ class RequirementPlannerService:
                     schema_error_locations=locations,
                     schema_error_codes=codes,
                     schema_failure_capture=saved,
+                    negative_repair_baseline=repair_baseline,
                     escalation_trigger=escalation_trigger,
                 ),
             )
@@ -1558,6 +1564,7 @@ class RequirementPlannerService:
             outcome=outcome,
             response_sha256=completion.sha256,
             escalation_trigger=escalation_trigger,
+            negative_repair_baseline=repair_baseline,
             **analysis.evidence_fields(),
         )
         if order_run is not None and order_run.evidence is not None:
@@ -1939,19 +1946,37 @@ def _reply_flagged_negatives(
 
 
 def _reply_negative_scopes(
-    original: PromptEnvelope, content: str | None, max_response_bytes: int
-) -> NegativeScopeBaseline | None:
+    original: PromptEnvelope,
+    content: str | None,
+    max_response_bytes: int,
+    *,
+    merged: bool = False,
+    decoded_plan: RequirementPlannerPayload | None = None,
+) -> NegativeScopeBaseline:
+    """Distinguish absent declarations from a scope that cannot safely be recovered."""
+    if decoded_plan is not None:
+        return negative_scope_baseline(original, decoded_plan) or UNSAFE_NEGATIVE_SCOPE
     if content is None:
-        return None
+        return ABSENT_NEGATIVE_SCOPE
     try:
         raw = parse_single_json_object(content, max_response_bytes)
-    except (JsonStructureError, QwenClientError):
-        return None
+    except JsonStructureError as error:
+        # Preserve refusals from the depth, encoding and duplicate-key guards.
+        if error.__cause__ is None or isinstance(error.__cause__, json.JSONDecodeError):
+            return ABSENT_NEGATIVE_SCOPE
+        return UNSAFE_NEGATIVE_SCOPE
+    except QwenClientError:
+        return UNSAFE_NEGATIVE_SCOPE
+    plan = raw.get("plan") if merged else raw
+    if not isinstance(plan, dict) or not isinstance(plan.get("requirements"), list):
+        return ABSENT_NEGATIVE_SCOPE
+    if merged:
+        return raw_negative_scope_baseline(original, plan) or UNSAFE_NEGATIVE_SCOPE
     try:
-        payload = RequirementPlannerPayload.model_validate(raw)
+        payload = RequirementPlannerPayload.model_validate(plan)
     except ValidationError:
-        return raw_negative_scope_baseline(original, raw)
-    return negative_scope_baseline(original, payload)
+        return raw_negative_scope_baseline(original, plan) or UNSAFE_NEGATIVE_SCOPE
+    return negative_scope_baseline(original, payload) or UNSAFE_NEGATIVE_SCOPE
 
 
 def _reply_flagged_events(

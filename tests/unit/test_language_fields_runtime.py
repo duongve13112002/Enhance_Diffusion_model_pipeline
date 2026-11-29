@@ -154,7 +154,8 @@ def test_the_profile_bound_decides_a_quote_and_the_record_names_it() -> None:
     narrow, _ = plan(reply(), bound=2)
     assert narrow.language_fields is not None and narrow.language_fields.max_quote_characters == 2
     refused = [item for item in narrow.language_fields.items if item.status == "refused"]
-    assert [item.item for item in refused] == [2] and refused[0].reasons
+    assert [item.item for item in refused] == [2, 4]
+    assert all(item.reasons for item in refused)
     assert [item.shape for item in narrow.language_fields.shapes] == ["refused"]
 
 

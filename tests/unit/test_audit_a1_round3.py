@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import hashlib
 import inspect
 import io
@@ -136,66 +135,23 @@ def test_measurement_members_are_retired_without_replacement_defaults():
     assert not RETIRED.intersection(field.name for field in fields(LedgerExtractionLimits))
 
 
-def bind_projection_double(monkeypatch, mode):
-    """Use frozen primary schema/text, not a simulated language reader."""
-    entry = PROJECTION["modes"][mode]
-    enabled = mode == "required"
-    values = PROJECTION["planner_values"]
-    for name, value in values.items():
-        monkeypatch.setattr(merged, name, value, raising=False)
-    monkeypatch.setattr(
-        merged, "_render_illustrations", lambda: PROJECTION["illustrations"], raising=False
-    )
-    monkeypatch.setattr(
-        merged, "planner_wire_schema_revision", lambda *args, **kwargs: PROJECTION["wire_revision"]
-    )
-    monkeypatch.setattr(
-        merged,
-        "project_requirement_planner_wire_schema",
-        lambda *args, **kwargs: copy.deepcopy(entry["schema"]),
-    )
-    from image_correction.prompt_segments import segment_prompt
-
-    monkeypatch.setattr(
-        merged,
-        "untyped_planner_segments",
-        lambda original, **kwargs: tuple(
-            replace(item, declared_kind=None) for item in segment_prompt(original)
-        ),
-    )
-    calls = []
-
-    def render(original, enhanced, **kwargs):
-        calls.append((original, enhanced, kwargs))
-        system = values["_PLANNER_SYSTEM_TEXT"].format(illustrations=PROJECTION["illustrations"])
-        if enabled:
-            system += (
-                values["_PLANNER_FIELDS_TEXT"]
-                + values["_PLANNER_COUNT_NOUN_TEXT"]
-                + values["_PLANNER_RELATION_TEXT"]
-            )
-        return SimpleNamespace(
-            system_text=system, user_text=json.dumps({"enhanced_prompt_context": None})
-        )
-
-    monkeypatch.setattr(merged, "render_requirement_planner_prompt_for_envelopes", render)
-    return calls
-
-
 @pytest.mark.parametrize("mode", ["off", "required"])
 def test_merged_projection_carries_full_source_and_model_declarations(monkeypatch, mode):
-    calls = bind_projection_double(monkeypatch, mode)
+    calls = []
+    project = merged.render_requirement_planner_prompt_for_envelopes
+
+    def record_projection(original, enhanced, **kwargs):
+        calls.append((original, kwargs))
+        return project(original, enhanced, **kwargs)
+
+    monkeypatch.setattr(
+        merged, "render_requirement_planner_prompt_for_envelopes", record_projection
+    )
     original = build_prompt_envelope(
         prompt_id="relay-original",
         role=PromptRole.ORIGINAL,
         raw_content=' {"entity": "B52"} ',
         declared_format=PromptFormat.JSON,
-    )
-    # Frozen-baseline API adapter only; never a runtime/model fallback.
-    legacy = (
-        {"max_atomic_excerpt_units": 16}
-        if "max_atomic_excerpt_units" in inspect.signature(merged.build_merged_request).parameters
-        else {}
     )
     request = merged.build_merged_request(
         original,
@@ -206,7 +162,6 @@ def test_merged_projection_carries_full_source_and_model_declarations(monkeypatc
         plan_required=True,
         limits=merged.MergedVlmLimits(4, 200, 200),
         language_fields=mode == "required",
-        **legacy,
     )
     rendered = merged.render_merged_request(request)
     payload = json.loads(rendered.user_text)
@@ -215,27 +170,28 @@ def test_merged_projection_carries_full_source_and_model_declarations(monkeypatc
     assert payload["original_prompt_format"] == "json"
     assert "entity" not in payload["segments"][0]["text"]
     assert len(calls) == 1 and calls[0][0] is original
-    assert not RETIRED.intersection(calls[0][2])
-    assert payload["output_schema_revision"] == "merged-vlm-v4+requirement-planner-wire-v13"
+    assert not RETIRED.intersection(calls[0][1])
+    assert payload["output_schema_revision"] == "merged-vlm-v5+requirement-planner-wire-v14"
     plan = rendered.response_schema["properties"]["plan"]
     assert "coverage_complete" in plan["required"]
-    assert '"atomic"' in json.dumps(plan) and '"covered_by"' in json.dumps(plan)
+    plan_wire = json.dumps(plan)
+    assert all(f'"{name}"' in plan_wire for name in ("atomic", "covered_by", "negative_target"))
     frozen = PROJECTION["modes"][mode]
     language_fields = mode == "required"
-    current_id = merged.merged_template_id(language_fields)
+    values = PROJECTION["planner_values"]
     shared = (
-        merged._SYSTEM_WITH_PLAN,
-        merged._SYSTEM_WITHOUT_PLAN,
-        merged.MERGED_PLANNER_WIRE_REVISION,
-        merged._PLANNER_SYSTEM_TEXT,
-        merged._render_illustrations(),
+        merged._SYSTEM_WITH_PLAN.replace("'merged-vlm-v5'", "'merged-vlm-v4'"),
+        merged._SYSTEM_WITHOUT_PLAN.replace("'merged-vlm-v5'", "'merged-vlm-v4'"),
+        PROJECTION["wire_revision"],
+        values["_PLANNER_SYSTEM_TEXT"],
+        PROJECTION["illustrations"],
     )
     adapter = (merged._PLANNER_SCHEMA_TOKEN, merged._MERGED_PLAN_SCHEMA_PATH)
     tail = (
         (
-            merged._PLANNER_FIELDS_TEXT,
-            merged._PLANNER_COUNT_NOUN_TEXT,
-            merged._PLANNER_RELATION_TEXT,
+            values["_PLANNER_FIELDS_TEXT"],
+            values["_PLANNER_COUNT_NOUN_TEXT"],
+            values["_PLANNER_RELATION_TEXT"],
         )
         if language_fields
         else ()
@@ -249,9 +205,7 @@ def test_merged_projection_carries_full_source_and_model_declarations(monkeypatc
     historical_digest = frozen["merged_template_sha256"]
     assert digest(historical_id, *shared, *tail) == historical_digest
     assert digest(historical_id, *shared, *adapter, *tail) != historical_digest
-    assert digest(current_id, *shared, *tail) != historical_digest
-
-    expected_id, expected_digest = {
+    adapted_id, adapted_digest = {
         "off": (
             "merged_vlm_v11",
             "1787fdf4677c558509871d07c45240eda371f595ca9e7c440dbabbd259b65909",
@@ -261,9 +215,21 @@ def test_merged_projection_carries_full_source_and_model_declarations(monkeypatc
             "f0b072046948e21ecef87119681a4cf9e29beef8df5c14a3dcd98a0a5baacb96",
         ),
     }[mode]
-    assert current_id == expected_id
-    assert digest(current_id, *shared, *adapter, *tail) == expected_digest
-    assert merged._template_fingerprint(current_id, language_fields) == expected_digest
+    assert digest(adapted_id, *shared, *tail) != historical_digest
+    assert digest(adapted_id, *shared, *adapter, *tail) == adapted_digest
+
+    expected_id, expected_digest = {
+        "off": (
+            "merged_vlm_v15",
+            "19b33578a23681dba966656e816ea9fc5e79592afa570330b2312ba3f1cf2f14",
+        ),
+        "required": (
+            "merged_vlm_v16",
+            "8cf80edf84515825aa02dae5b656031be70a7661dfa21df775a6831ae6aff09c",
+        ),
+    }[mode]
+    assert merged.merged_template_id(language_fields) == expected_id
+    assert merged.merged_template_sha256(language_fields) == expected_digest
 
 
 def test_missing_model_coverage_is_refused_before_binding():

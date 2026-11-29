@@ -45,7 +45,7 @@ from image_correction.count_removal import (
 from image_correction.language_fields import CountReading, evaluate_fields
 from image_correction.observation_audit import EditProposal, assemble_audit_plan
 from image_correction.planner_wire_schema import (
-    PLANNER_WIRE_SCHEMA_REVISION_V13,
+    PLANNER_WIRE_SCHEMA_REVISION,
     planner_wire_schema_revision,
     project_requirement_planner_wire_schema,
 )
@@ -259,12 +259,13 @@ def test_the_carrier_binds_the_noun_quote_and_an_older_digest_keeps_its_bytes() 
         check_carrier((quoted,), ("ru",), readings_digest((plain,), ("ru",)))
 
 
-def test_all_current_planner_modes_use_v13_v27_with_count_noun_evidence() -> None:
+def test_all_current_planner_modes_use_v14_v30_with_count_noun_evidence() -> None:
     for language_fields in (False, True):
         for count_noun in (False, True):
             assert (
                 planner_wire_schema_revision(language_fields, count_noun=count_noun)
-                == PLANNER_WIRE_SCHEMA_REVISION_V13
+                == PLANNER_WIRE_SCHEMA_REVISION
+                == "requirement-planner-wire-v14"
             )
             assert (
                 planner_prompt_revision(language_fields, count_noun=count_noun)

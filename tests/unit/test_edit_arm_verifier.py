@@ -583,15 +583,16 @@ BASE_LEDGER_STACK: Final = {
     # of a profile without a raise equals the old formula (``claude_settings._WINDOW_HASH_EXCLUDED``
     # is the old exclusion set plus ``role_ceiling_raise``). Row preservation: the table-row
     # tests below and ``test_claude_window_ceiling_raise.py``.
+    # Decisions 755/760 add named-window reads. Decision 787 adds a read-only capacity preview.
     "src/image_correction/claude_call_ledger.py": (
-        "8c797d6d77f60eea2c8c93bba3ff0d82a8861d00f50ad71c3a8513913a7cc9a0"
+        "f4338fa7dc3d3ea3418d7710b547f664cc0b8ca7f9e2c8fdd6c4a14f5c493086"
     ),
     "src/image_correction/arm_window_store.py": (
         "c6057a03efe06733131ab9dc22e5ce56276aea8223845b3740c84181c682de65"
     ),
-    # Decision 664 adds the named SAM schema, manifest binding, loader and required imports.
+    # Decisions 755/760 extend the manifest for the new named rewrite routes.
     "src/image_correction/claude_arm_manifest.py": (
-        "07c4243e65f48c3fec0c814c8808cf8488c044193ed4d1a6fd41441399dea699"
+        "8235a778f029bf13bb785463f56786b6798a644c191cd7c693bd4a844e6c05cc"
     ),
     # T-VLM-GAPS-1A fix round 1 (decision 457, review A-F5): CALL_LIMIT_KEYS gained the two
     # ``gemini_max_calls_per_job`` / ``judge_max_calls_per_job`` entries (the only difference);

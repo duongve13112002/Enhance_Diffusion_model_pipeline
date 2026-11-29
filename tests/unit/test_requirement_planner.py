@@ -306,7 +306,7 @@ async def test_successful_qwen_plan_writes_no_diagnostic_artifact(project_tmp: P
 @pytest.mark.parametrize(
     "damage", ["root", "unrelated_item", "undeclared", "unbound", "unreadable"]
 )
-async def test_negative_repair_only_spends_when_the_first_scope_binds(damage: str) -> None:
+async def test_negative_repair_spends_when_scope_is_absent_or_recoverable(damage: str) -> None:
     good = valid_payload()
     broken = json.loads(good)
     if damage == "root":
@@ -325,9 +325,12 @@ async def test_negative_repair_only_spends_when_the_first_scope_binds(damage: st
         include_source_image=False, qwen=qwen, primary_repair_attempts=0, max_attempts=4
     )
     result = await service.plan(invocation())
-    if damage in {"root", "unrelated_item", "undeclared"}:
+    if damage != "unbound":
         assert len(qwen.calls) == 2
         assert result.decision is PlannerServiceDecision.COMPLETE
+        assert result.ledger.planner_attempts[-1].negative_repair_baseline == (
+            "absent" if damage == "unreadable" else "recoverable"
+        )
     else:
         assert len(qwen.calls) == 1
         assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
@@ -339,7 +342,7 @@ async def test_negative_repair_only_spends_when_the_first_scope_binds(damage: st
 
 
 @pytest.mark.asyncio
-async def test_unreadable_first_reply_skips_qwen_repair() -> None:
+async def test_unreadable_first_reply_allows_one_qwen_repair() -> None:
     qwen = ScriptedProvider(PlannerProviderKind.LOCAL, ["not-json", valid_payload()])
     service = make_requirement_planner_service(
         include_source_image=False,
@@ -350,14 +353,13 @@ async def test_unreadable_first_reply_skips_qwen_repair() -> None:
 
     result = await service.plan(invocation())
 
-    assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
-    assert "planner_repair_skipped_undeclared_negative" in {
-        item.code for item in result.ledger.diagnostics
-    }
-    assert qwen.calls == [PlannerAttemptKind.NORMAL]
+    assert result.decision is PlannerServiceDecision.COMPLETE
+    assert qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
     assert [item.outcome for item in result.ledger.planner_attempts] == [
         PlannerAttemptOutcome.SCHEMA_FAILURE,
+        PlannerAttemptOutcome.SUCCEEDED,
     ]
+    assert result.ledger.planner_attempts[-1].negative_repair_baseline == "absent"
 
 
 @pytest.mark.asyncio
@@ -377,9 +379,10 @@ async def test_qwen_schema_classifier_keeps_public_evidence_redacted_and_writes_
     result = await service.plan(invocation("capture-qwen"))
 
     assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
-    assert qwen.calls == [PlannerAttemptKind.NORMAL]
+    assert qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
     assert tuple(project_tmp.iterdir()) == before
     assert [item.schema_error_category for item in result.ledger.planner_attempts] == [
+        "json_structure",
         "json_structure",
     ]
     assert all(not item.schema_error_codes for item in result.ledger.planner_attempts)
@@ -408,12 +411,17 @@ async def test_classifier_only_parallel_unreadable_replies_write_no_artifact(
     )
 
     assert tuple(project_tmp.iterdir()) == before
-    assert fallback.calls == []
+    assert qwen.calls.count(PlannerAttemptKind.NORMAL) == 2
+    assert qwen.calls.count(PlannerAttemptKind.REPAIR) == 2
+    assert fallback.calls == [PlannerAttemptKind.FALLBACK] * 2
     assert all(result.decision is PlannerServiceDecision.NEEDS_REVIEW for result in results)
     for result in results:
-        assert [item.schema_error_category for item in result.ledger.planner_attempts] == [
-            "json_structure",
-        ]
+        first, repair, gemini = result.ledger.planner_attempts
+        assert first.schema_error_category == repair.schema_error_category == "json_structure"
+        assert repair.negative_repair_baseline == "absent"
+        assert gemini.attempt is PlannerAttemptKind.FALLBACK
+        assert gemini.outcome is PlannerAttemptOutcome.SCHEMA_FAILURE
+        assert gemini.schema_error_category is None
         assert all(not item.schema_error_codes for item in result.ledger.planner_attempts)
 
 

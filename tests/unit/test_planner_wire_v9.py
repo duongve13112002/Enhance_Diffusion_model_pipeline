@@ -941,8 +941,7 @@ async def test_other_response_failures_are_not_repaired() -> None:
 
 @pytest.mark.asyncio
 async def test_a_readable_but_invalid_first_reply_keeps_its_repair_prompt_unchanged() -> None:
-    # Planner v4 repairs only a readable first reply (an unreadable one skips the repair), so the
-    # first reply is parseable JSON that breaks one field rule (the required flag is missing).
+    # This first reply breaks one field rule: the required coverage flag is missing.
     unflagged = json.loads(valid_payload())
     del unflagged["coverage_complete"]
     provider = RecordingProvider([json.dumps(unflagged), valid_payload()])
