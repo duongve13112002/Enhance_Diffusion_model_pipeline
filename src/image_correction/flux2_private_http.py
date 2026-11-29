@@ -480,6 +480,7 @@ IMPLEMENTATION_FILES = (
     "gemini_reference_smoke.py",
     "gemini_smoke.py",
     "generation_registry.py",
+    "generation_verifier_route.py",
     "global_structure_metrics.py",
     "knowledge_api.py",
     "knowledge_auto_bundles.py",

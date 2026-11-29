@@ -10886,6 +10886,11 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
     # T-E2f (decisions 315, 347, 352, 514): the optional model-memory pass, required in every
     # profile (committed `mode: off`); an absent block is refused, never read as off.
     model_memory_pass: GenerationModelMemoryPassSettings
+    # Decision 788: an explicit generation-only verifier in a named Claude evaluation window.
+    # Omission never enables this paid route or alters the existing verifier selection.
+    named_claude_verification: VerificationSettings | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -10898,6 +10903,7 @@ class GenerationPipelineSettings(GeneratorRegistrySettings):
             "request_images",
             "place_identity",
             "variant_selection",
+            "named_claude_verification",
         }
         if set(cls.model_fields) - set(value) - optional:
             raise ValueError("generation pipeline must declare every section explicitly")
@@ -12583,7 +12589,7 @@ class RuntimeSettings(FrozenConfigModel):
         claude_role = claude is not None and claude.roles.verification.enabled
         self._validate_attesting_providers(selection)
         if selection.provider_id == PROVIDER_LOCAL:
-            if claude_role:
+            if claude_role and self.named_generation_verification is None:
                 raise ValueError(
                     "verification.provider_id local refuses claude.roles.verification.enabled; "
                     "select claude to switch the verifier"
@@ -12663,6 +12669,15 @@ class RuntimeSettings(FrozenConfigModel):
                 "verification.timeout_seconds cannot be below claude.request_timeout_seconds"
             )
         return self
+
+    @property
+    def named_generation_verification(self) -> VerificationSettings | None:
+        pipeline = self.generation_pipeline
+        return None if pipeline is None else pipeline.named_claude_verification
+
+    @property
+    def generation_verification(self) -> VerificationSettings:
+        return self.named_generation_verification or self.verification
 
     @model_validator(mode="after")
     def validate_managed_generation_binding(self) -> RuntimeSettings:
@@ -14223,11 +14238,16 @@ class RuntimeSettings(FrozenConfigModel):
         """
 
         pipeline = self.generation_pipeline
+        if self.named_generation_verification is not None:
+            self._validate_named_generation_verification()
         if pipeline is None or not pipeline.enabled:
             return
         if self.requirement_planner is None:
             raise ValueError("an enabled generation_pipeline requires the requirement_planner")
-        if self.verification.provider_id == PROVIDER_CLAUDE:
+        if (
+            self.named_generation_verification is None
+            and self.verification.provider_id == PROVIDER_CLAUDE
+        ):
             self._validate_generation_claude_verifier()
         if self.service_profile not in (None, "correction"):
             raise ValueError("generation_pipeline can only be hosted by the correction service")
@@ -14237,6 +14257,30 @@ class RuntimeSettings(FrozenConfigModel):
             and self.verification.protocol != "observation_first_v1"
         ):
             raise ValueError(GENERATION_VERIFICATION_ESCALATION_PROTOCOL)
+
+    def _validate_named_generation_verification(self) -> None:
+        from .generation_verifier_route import named_verifier_refusal
+
+        refusal = named_verifier_refusal(self, allow_cloud=True, registered=True, bound=True)
+        if refusal is not None:
+            raise ValueError(f"{GENERATION_CLAUDE_VERIFIER_CODE}: {refusal}")
+        pipeline = self.generation_pipeline
+        claude = self.claude
+        assert pipeline is not None and claude is not None
+        candidates = pipeline.n.default
+        reseed = pipeline.count_reseed
+        if reseed is not None and reseed.enabled:
+            candidates = min(
+                candidates + reseed.max_rounds * reseed.candidates_per_round,
+                MAX_CANDIDATES_PER_JOB,
+            )
+        if not admits(
+            candidates * claude.attempts_per_call, claude.ledger.role_limits.verification
+        ):
+            raise ValueError(
+                f"{GENERATION_CLAUDE_VERIFIER_CODE}: verification ceiling cannot hold "
+                "one default generation job and its configured reseeds"
+            )
 
     def _validate_generation_enhancement(self) -> None:
         pipeline = self.generation_pipeline

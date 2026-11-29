@@ -67,6 +67,7 @@ from image_correction.call_limits import record_limit
 from image_correction.claude_arm_manifest import load_arm_job_manifest
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_settings import ArmLimits
+from image_correction.claude_visual_transport import claude_evaluation_verification_id
 from image_correction.concept_pool_contracts import CONCEPT_POOL_CONTRACT_VERSION
 from image_correction.concept_selection_prompts import PARSER_VERSION, RELATIONS
 from image_correction.concept_selection_schema import (
@@ -105,6 +106,7 @@ from image_correction.config import (
 )
 from image_correction.gemini_vlm_manifest import load_gemini_job_manifest
 from image_correction.gemini_vlm_settings import GeminiVlmError
+from image_correction.generation_acceptance import candidate_request_id
 from image_correction.generation_output_size import (
     output_size_problem,
     output_size_profile_problem,
@@ -210,7 +212,8 @@ VERIFIER_KEYS: Final = (
 )
 ROUTE_LOCAL: Final = "local"
 ROUTE_PRIMARY_CLOUD: Final = "primary_cloud"
-VERIFIER_ROUTES: Final = (ROUTE_LOCAL, ROUTE_PRIMARY_CLOUD)
+ROUTE_NAMED_CLAUDE: Final = "named_claude"
+VERIFIER_ROUTES: Final = (ROUTE_LOCAL, ROUTE_PRIMARY_CLOUD, ROUTE_NAMED_CLAUDE)
 # Protocol-bound: the arm job manifest names a job by `(mode, original prompt digest)`
 # (`claude_arm_manifest.ARM_JOB_MODES`); a generation job is registered as `generate`. Edit jobs
 # are not run under the 439 window, so no edit mode is mapped (fail closed unless the preflight
@@ -426,6 +429,7 @@ class ProfileView:
     # `requirement_planner.language_fields.model_text_reader.mode` (`None`: no planner block).
     # Only `judge` yields a store reader policy; any other value drops every store reference.
     transfer_reader_mode: str | None = None
+    named_verifier_window: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1350,9 +1354,9 @@ def check_prompt(
 def _checked_block(block: object, where: str) -> Mapping[str, Any]:
     """The T3 verifier block with every key typed and the keys consistent with each other.
 
-    The seven keys are the contract (`VerifierJobRecord.as_record`); the cloud route adds
-    `ledger_calls` (and `refusal` for a refused job). A local block names no window: both
-    `arm_id` and `window_decision` are null there and non-empty strings on the cloud route."""
+    The seven common keys come from `VerifierJobRecord.as_record`. A primary arm adds
+    `ledger_calls` and names its arm and decision. Named evaluation adds its reader window
+    and candidate call IDs. Any refused job may record its refusal code."""
 
     if not isinstance(block, Mapping) or not set(VERIFIER_KEYS) <= set(block):
         raise _CheckError("field_invalid", field=where, required=list(VERIFIER_KEYS))
@@ -1370,13 +1374,30 @@ def _checked_block(block: object, where: str) -> Mapping[str, Any]:
             "field_inconsistent", field=f"{where}.calls_ok", calls_ok=ok, dispatched=dispatched
         )
     # The cloud route is the Claude verifier and only that one (`CLAUDE_VERIFIER`).
-    if (route == ROUTE_PRIMARY_CLOUD) != (stored_provider_id(provider) == CLAUDE_VERIFIER):
+    if (route != ROUTE_LOCAL) != (stored_provider_id(provider) == CLAUDE_VERIFIER):
         raise _CheckError(
             "field_inconsistent", field=f"{where}.route", route=route, provider=provider
         )
-    if route == ROUTE_LOCAL:
+    if route != ROUTE_NAMED_CLAUDE and ("reader_window" in block or "evaluation_call_ids" in block):
+        raise _CheckError("field_inconsistent", field=f"{where}.reader_window")
+    if route in (ROUTE_LOCAL, ROUTE_NAMED_CLAUDE):
         if (block["arm_id"], block["window_decision"]) != (None, None):
             raise _CheckError("field_inconsistent", field=f"{where}.arm_id", route=route)
+        if route == ROUTE_NAMED_CLAUDE:
+            if not _need_type(block, str, "reader_window") or "ledger_calls" in block:
+                raise _CheckError("field_invalid", field=f"{where}.reader_window")
+            ids = _need_type(block, list, "evaluation_call_ids")
+            if (
+                any(
+                    not isinstance(item, str)
+                    or not item.startswith("claude-verify:")
+                    or not _is_hash(item.removeprefix("claude-verify:"))
+                    for item in ids
+                )
+                or len(set(ids)) != len(ids)
+                or not ok <= len(ids) <= dispatched
+            ):
+                raise _CheckError("field_invalid", field=f"{where}.evaluation_call_ids")
         return block
     for name in ("arm_id", "window_decision"):
         if not _need_type(block, str, name):
@@ -1496,6 +1517,34 @@ def check_verifier(
         raise _CheckError("verifier_route_mismatch", **detail)
     if produced == 0:
         raise _CheckError("no_candidates", **detail)
+    if profile.named_verifier_window is not None or (
+        block is not None and block["route"] == ROUTE_NAMED_CLAUDE
+    ):
+        if (
+            block is None
+            or block["route"] != ROUTE_NAMED_CLAUDE
+            or block["reader_window"] != profile.named_verifier_window
+        ):
+            raise _CheckError("window_mismatch", **detail)
+        if block.get("refusal") is not None:
+            raise _CheckError("verifier_refused", refusal=block["refusal"], **detail)
+        if block["calls_dispatched"] < produced or block["calls_ok"] < 1:
+            raise _CheckError("verifier_not_called", reason="named_calls_missing", **detail)
+        job_id = _need_type(job, str, "job_id")
+        candidates = _need_type(record, list, "generation", "candidates")
+        expected = {
+            claude_evaluation_verification_id(candidate_request_id(job_id, index))
+            for candidate in candidates
+            if (index := _need_type(candidate, int, "index")) >= 0
+        }
+        if len(expected) != produced or set(block["evaluation_call_ids"]) != expected:
+            raise _CheckError("verifier_calls_unattributed", **detail)
+        return detail | {
+            "route": ROUTE_NAMED_CLAUDE,
+            "reader_window": block["reader_window"],
+            "calls_dispatched": block["calls_dispatched"],
+            "calls_ok": block["calls_ok"],
+        }
     if block is not None:
         detail |= {
             "route": block["route"],
@@ -2188,7 +2237,8 @@ def load_profile(root: Path, profile: str) -> tuple[ProfileView, Any]:
         # Decision 653: a profile that cannot keep an approved reference is refused up front, on
         # the edit and the generation path alike, before any job record is read.
         raise ToolError(REFERENCES_TRANSFER_READER_OFF)
-    verification = resolved.settings.verification
+    verification = resolved.settings.generation_verification
+    claude = resolved.settings.claude
     digest = hashlib.sha256(read_bounded(path, PROFILE_READ_LIMIT)).hexdigest()
     view = ProfileView(
         digest,
@@ -2209,6 +2259,9 @@ def load_profile(root: Path, profile: str) -> tuple[ProfileView, Any]:
         None
         if resolved.settings.requirement_planner is None
         else resolved.settings.requirement_planner.language_fields.model_text_reader.mode,
+        None
+        if resolved.settings.named_generation_verification is None or claude is None
+        else claude.ledger.reader_window,
     )
     return view, resolved
 

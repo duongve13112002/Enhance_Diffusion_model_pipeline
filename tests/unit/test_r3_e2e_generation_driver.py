@@ -1096,6 +1096,7 @@ def _wire(
     service: Any,
     pipeline: Any = "enabled",
     claude: Any = None,
+    generation_verification: Any = None,
 ) -> _Runtime:
     if pipeline == "enabled":
         pipeline = SimpleNamespace(
@@ -1104,13 +1105,15 @@ def _wire(
             # The VLM arm table reads the route-A selection (A3); none is configured here.
             retrieval=SimpleNamespace(concept_selection=None),
         )
+    edit_verification = SimpleNamespace(provider_id="local_vlm", model_id=None)
     resolved = SimpleNamespace(
         project_paths=ProjectPaths(tmp_path),
         settings=SimpleNamespace(
             generation_pipeline=pipeline,
             claude=claude,
             # The fields the run's VLM arm label reads (decision 412); no arm is configured.
-            verification=SimpleNamespace(provider_id="local_vlm", model_id=None),
+            verification=edit_verification,
+            generation_verification=generation_verification or edit_verification,
             count_verification=None,
             merged_vlm=None,
             vlm_diagnostic=None,
@@ -1165,7 +1168,8 @@ def test_run_live_starts_runs_and_closes_everything(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     service = _completed_service("prompt a", "prompt b")
-    runtime = _wire(monkeypatch, tmp_path, service=service)
+    generation = SimpleNamespace(provider_id="claude", model_id="claude-test")
+    runtime = _wire(monkeypatch, tmp_path, service=service, generation_verification=generation)
     # `run_plan` binds `sleep=asyncio.sleep` at definition time, so patch its own default.
     monkeypatch.setattr(
         drv.run_plan,
@@ -1183,6 +1187,9 @@ def test_run_live_starts_runs_and_closes_everything(
     assert environment["config"] == "configs/profile.yaml"
     assert environment["gpu"] is None
     assert environment["image_correction_origin"].endswith("image_correction/__init__.py")
+    run_arm = _read(tmp_path / "runs/e2e-test/live-1/vlm-arm.json")
+    verification = {"role": "verification", "provider": "claude", "model": "claude-test"}
+    assert verification in run_arm["roles"]
     # Decision 305: the methods are read from this run's own resolved settings.
     resolved = drv.load_runtime_settings(Path("configs/profile.yaml"), tmp_path)
     assert environment["methods"] == dict(METHODS_DOUBLE, read=str(id(resolved.settings)))

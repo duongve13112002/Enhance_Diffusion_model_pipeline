@@ -242,6 +242,10 @@ from image_correction.generation_retrieval import (
     original_prompt_envelope,
 )
 from image_correction.generation_untrusted_keywords import LEDGER_MODE, UntrustedRetrievalPlan
+from image_correction.generation_verifier_route import (
+    REFUSAL_NAMED_BUDGET,
+    VERIFIER_ROUTE_NAMED_CLAUDE,
+)
 from image_correction.image_generation import (
     MAX_CANDIDATES_PER_JOB,
     GenerationError,
@@ -488,6 +492,16 @@ class _UnverifiedError(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+def _require_verification_window(record: Mapping[str, Any]) -> None:
+    block = record.get("verifier")
+    if (
+        isinstance(block, Mapping)
+        and block.get("route") == VERIFIER_ROUTE_NAMED_CLAUDE
+        and block.get("refusal") == REFUSAL_NAMED_BUDGET
+    ):
+        raise _UnverifiedError(REFUSAL_NAMED_BUDGET)
 
 
 # --- request ----------------------------------------------------------------------------
@@ -3892,6 +3906,7 @@ class GenerationPipelineService:
             raise _UnverifiedError(CAP_VERIFICATION_TIMEOUT) from None
         finally:
             self._record_verifier(run)
+        _require_verification_window(run.record)
         if result.job_id != run.job_id:
             raise StageFailureError("verdict_binding_mismatch")
         reseed = settings.count_reseed
@@ -3910,6 +3925,7 @@ class GenerationPipelineService:
             finally:
                 # Reseed rounds verify again, so their calls join the job's record.
                 self._record_verifier(run)
+            _require_verification_window(run.record)
         ranking = [verdict_summary(item, rank) for rank, item in enumerate(result.ranked, 1)]
         run.record["ranking"] = ranking
         if result.ranked:
@@ -4430,6 +4446,8 @@ class GenerationPipelineService:
                 raise
             if second.job_id != run.job_id:
                 raise StageFailureError("verdict_binding_mismatch")
+            self._record_verifier(run)
+            _require_verification_window(run.record)
             result = rank_candidates(
                 (*result.ranked, *second.ranked), identity_metric=result.identity_metric
             )

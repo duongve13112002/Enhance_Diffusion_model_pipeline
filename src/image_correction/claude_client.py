@@ -817,6 +817,26 @@ class ClaudeStageClient:
         receipt["input_tokens_upper_bound"] = text_upper + image_upper
         return kwargs, receipt
 
+    async def _open_client(
+        self, kwargs: dict[str, Any], timeout: float
+    ) -> tuple[ClaudeAsyncClient, str]:
+        loaded = await run_non_abandonable_thread(
+            self._secret_loader.load,
+            self.settings.api_key_file.replace("\\", "/").removeprefix("./"),
+        )
+        refuse_sdk_environment()
+        if loaded.value in _canonical(kwargs).decode("utf-8"):
+            raise ClaudeSetupError("Claude request contains credential material")
+        created = self._client_factory(
+            api_key=loaded.value,
+            base_url=self.settings.base_url or CLAUDE_API_ORIGIN,
+            timeout=timeout,
+            max_retries=self.settings.sdk_max_retries,
+            max_response_bytes=self.settings.max_response_bytes,
+        )
+        client = await created if inspect.isawaitable(created) else created
+        return client, loaded.value
+
     async def complete[T](
         self,
         request: ClaudeStageRequest,
@@ -824,6 +844,7 @@ class ClaudeStageClient:
         *,
         deadline: float | None = None,
         escalation: ClaudeEscalationTicket | None = None,
+        reserve_before_credentials: bool = False,
     ) -> ClaudeStageCompletion[T]:
         """One bounded call; ``escalation`` selects the decision-236 budget and counting.
 
@@ -834,6 +855,12 @@ class ClaudeStageClient:
 
         if escalation is not None and not isinstance(escalation, ClaudeEscalationTicket):
             raise ClaudeSetupError("Claude escalation ticket is invalid")
+        if reserve_before_credentials and (
+            escalation is not None
+            or request.role != "verification"
+            or self.settings.ledger.reader_window is None
+        ):
+            raise ClaudeSetupError("early admission requires named evaluation verification")
         # CR6: the count role only under its primary-route label, that label only for it.
         if escalation is not None and not escalation_label_admitted(
             request.role, escalation.trigger
@@ -884,22 +911,11 @@ class ClaudeStageClient:
         )
         if remaining <= 0:
             raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=False)
-        # Load directly into SDK memory; no reservation on missing credentials.
-        loaded = await run_non_abandonable_thread(
-            self._secret_loader.load,
-            self.settings.api_key_file.replace("\\", "/").removeprefix("./"),
+        # Named generation verifies durable admission first. The other roles retain their
+        # existing credential-before-reservation ordering.
+        client, credential = (
+            (None, "") if reserve_before_credentials else await self._open_client(kwargs, remaining)
         )
-        refuse_sdk_environment()
-        if loaded.value in _canonical(kwargs).decode("utf-8"):
-            raise ClaudeSetupError("Claude request contains credential material")
-        created = self._client_factory(
-            api_key=loaded.value,
-            base_url=self.settings.base_url or CLAUDE_API_ORIGIN,
-            timeout=remaining,
-            max_retries=self.settings.sdk_max_retries,
-            max_response_bytes=self.settings.max_response_bytes,
-        )
-        client = await created if inspect.isawaitable(created) else created
         reservation: ClaudeReservation | None = None
         state: ClaudeCallState = "cancelled"
         thinking: _ThinkingSummary | None = None
@@ -931,6 +947,14 @@ class ClaudeStageClient:
         )
         try:
             reservation = await wait_non_abandonable_task(reserve_task)
+            if client is None:
+                if deadline is not None:
+                    remaining = min(remaining, deadline - asyncio.get_running_loop().time())
+                    if remaining <= 0:
+                        raise PlannerProviderError(
+                            PlannerAttemptOutcome.DEADLINE_EXCEEDED, request_sent=False
+                        )
+                client, credential = await self._open_client(kwargs, remaining)
             state = "ambiguous"
             await self._ledger.adispatch(reservation)
             remaining = (
@@ -987,12 +1011,12 @@ class ClaudeStageClient:
                     PlannerAttemptOutcome.PROVIDER_FAILURE, provider_detail=detail
                 ) from None
             state = "succeeded"  # Every returned HTTP 200 counts before parsing/validation.
-            receipt.update(_safe_receipt(message, loaded.value))
+            receipt.update(_safe_receipt(message, credential))
             receipt["response_identity_verified"] = (
                 getattr(message, "model", None) == self.settings.model_id
             )
             content = _response_text(message, self.settings)
-            if loaded.value in content:
+            if credential in content:
                 raise PlannerProviderError(PlannerAttemptOutcome.RESPONSE_FAILURE)
             digest = hashlib.sha256(content.encode()).hexdigest()
             receipt["response_sha256"] = digest
@@ -1004,13 +1028,13 @@ class ClaudeStageClient:
                 == "summarized"
             ):
                 thinking = _thinking_summary(
-                    message, loaded.value, self.settings.thinking_evidence.max_bytes_per_call
+                    message, credential, self.settings.thinking_evidence.max_bytes_per_call
                 )
             try:
                 payload = parse_single_json_object(content, self.settings.max_response_bytes)
                 if not isinstance(payload, dict):
                     raise ValueError("Claude reply must be an object")
-                if loaded.value in _canonical(payload).decode("utf-8"):
+                if credential in _canonical(payload).decode("utf-8"):
                     raise ValueError("Claude response contains credential material")
                 value = validator(payload)
             except ValidationError as invalid:
@@ -1108,10 +1132,13 @@ class ClaudeStageClient:
                             thinking,
                         )
                 finally:
-                    try:
-                        await client.close()
-                    except Exception:
-                        raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
+                    if client is not None:
+                        try:
+                            await client.close()
+                        except Exception:
+                            raise PlannerProviderError(
+                                PlannerAttemptOutcome.PROVIDER_FAILURE
+                            ) from None
 
             await wait_non_abandonable_task(asyncio.create_task(cleanup()))
 

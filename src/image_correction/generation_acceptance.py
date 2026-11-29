@@ -34,7 +34,7 @@ import hashlib
 import math
 import re
 import time
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from enum import IntEnum
@@ -1860,6 +1860,7 @@ async def accept_generation_candidates(
     deadline_monotonic: float | None = None,
     escalation: GenerationEscalation | None = None,
     count_gate: GenerationCountGate | None = None,
+    verification_requests: Mapping[str, GenerationVerificationRequest] | None = None,
 ) -> GenerationAcceptanceResult:
     """Verify, judge identity, measure and rank every candidate of one job.
 
@@ -1894,7 +1895,9 @@ async def accept_generation_candidates(
     verdicts: list[CandidateVerdict] = []
     for candidate in items:
         local = _LocalResult(candidate)
-        if trusted:
+        if trusted and verification_requests is not None:
+            local.request = verification_requests.get(candidate_request_id(job_id, candidate.index))
+        elif trusted:
             local.request = build_generation_verification_request(
                 job_id=job_id,
                 candidate=candidate,

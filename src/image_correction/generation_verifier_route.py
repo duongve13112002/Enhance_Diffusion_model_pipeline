@@ -16,13 +16,13 @@ run's arm file.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
-from image_correction.claude_arm_manifest import ArmJobManifest
+from image_correction.claude_arm_manifest import ArmJobManifest, load_named_primary_manifest
 from image_correction.claude_capabilities import ClaudeSetupError
 from image_correction.claude_settings import (
     CLAUDE_PRIMARY_VERIFY_ROLE,
@@ -32,8 +32,11 @@ from image_correction.claude_settings import (
 from image_correction.claude_visual_transport import (
     ClaudeVisualEscalationBinding,
     ClaudeVisualVerifierTransport,
+    claude_evaluation_verification_id,
 )
 from image_correction.image_transfer import ImageTransferLog
+from image_correction.requirement_ledger import PlannerEscalationFailureCode
+from image_correction.requirement_planner import PlannerProviderError
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.verifier_attestation import VERIFIER_NOT_LISTED_REASON, verifier_may_attest
 from image_correction.visual_verifier import (
@@ -42,21 +45,30 @@ from image_correction.visual_verifier import (
     VisualVerifier,
     VisualVerifierError,
     VisualVerifierSettings,
+    generation_prompt_sha256,
 )
 
 if TYPE_CHECKING:
     from image_correction.claude_call_ledger import ClaudeCallLedger
     from image_correction.claude_escalation import ClaudeEscalationController
-    from image_correction.config import ResolvedRuntimeSettings
+    from image_correction.config import ResolvedRuntimeSettings, RuntimeSettings
 
 # Protocol-bound record vocabulary (``job.json`` ``record["verifier"]``).
 VERIFIER_ROUTE_LOCAL: Final = "local"
 VERIFIER_ROUTE_PRIMARY_CLOUD: Final = "primary_cloud"
+VERIFIER_ROUTE_NAMED_CLAUDE: Final = "named_claude"
+CLAUDE_GENERATION_ROUTES: Final = frozenset(
+    {VERIFIER_ROUTE_PRIMARY_CLOUD, VERIFIER_ROUTE_NAMED_CLAUDE}
+)
 # The manifest job mode of a generation job (the merged step's ``MergedMode`` value).
 ARM_GENERATION_MODE: Final = "generate"
 # Closed refusal codes of a job the arm will not verify (never a verdict, never a fallback).
 REFUSAL_CLOUD_NOT_ALLOWED: Final = "claude_cloud_not_allowed"
 REFUSAL_JOB_NOT_REGISTERED: Final = "arm_job_not_registered"
+REFUSAL_NAMED_JOB_NOT_REGISTERED: Final = "named_verifier_job_not_registered"
+REFUSAL_NAMED_VERIFIER_PROFILE: Final = "named_verifier_profile_invalid"
+REFUSAL_VERIFIER_BINDING: Final = "verification_binding_mismatch"
+REFUSAL_NAMED_BUDGET: Final = "budget_exhausted"
 # Decision 537: the profile does not list the verifier's provider (the closed reason of the edit
 # path, so a job record and a verdict name it the same way on both).
 REFUSAL_VERIFIER_NOT_LISTED: Final = VERIFIER_NOT_LISTED_REASON
@@ -101,6 +113,7 @@ class VerifierJobRecord:
     # route's entries come from the Claude receipt ``images`` manifest.
     transfers: ImageTransferLog | None = field(default=None, repr=False, compare=False)
     request_ids: list[str] = field(default_factory=list, repr=False, compare=False)
+    reader_window: str | None = None
 
     def image_transfers(self) -> list[dict[str, Any]]:
         if self.transfers is None:
@@ -131,6 +144,11 @@ class VerifierJobRecord:
         }
         if self.route == VERIFIER_ROUTE_PRIMARY_CLOUD:
             record["ledger_calls"] = self.ledger_calls
+        if self.route == VERIFIER_ROUTE_NAMED_CLAUDE:
+            record["reader_window"] = self.reader_window
+            record["evaluation_call_ids"] = [
+                claude_evaluation_verification_id(request_id) for request_id in self.request_ids
+            ]
         if self.refusal is not None:
             record["refusal"] = self.refusal
         if self.failures:
@@ -179,6 +197,212 @@ class RefusedGenerationVerifier:
         self, request: GenerationVerificationRequest, *, deadline_monotonic: float | None = None
     ) -> GenerationVerificationReport:
         raise VisualVerifierError(self._code, self._message)
+
+
+def named_verifier_refusal(
+    settings: RuntimeSettings, *, allow_cloud: object, registered: object, bound: object
+) -> str | None:
+    """Decision 788 allowlist. No ledger, credential or image is accessed here.
+
+    The manifest supplies registration and the generation driver supplies candidate binding.
+    Durable identity, open status and spend remain atomic checks on the evaluation reservation.
+    """
+    pipeline = settings.generation_pipeline
+    claude = settings.claude
+    if pipeline is None or not pipeline.enabled or claude is None:
+        return REFUSAL_NAMED_VERIFIER_PROFILE
+    route = pipeline.named_claude_verification
+    if route is None:
+        return REFUSAL_NAMED_VERIFIER_PROFILE
+    ledger = claude.ledger
+    named = ledger.named_escalation_role_limits
+    ceiling = ledger.role_limits.verification
+    if not (
+        route.provider_id == CLAUDE_PROVIDER_ID
+        and route.model_id == claude.model_id
+        and route.protocol == "observation_first_v1"
+        and route.timeout_seconds >= claude.request_timeout_seconds
+        and claude.enabled is True
+        and claude.roles.verification.enabled is True
+        and bool(ledger.reader_window)
+        and type(ceiling) is int
+        and ceiling > 0
+        and type(ledger.max_successful_calls) is int
+        and ledger.max_successful_calls >= ceiling
+        and named is not None
+        and named.role_ceilings_partition is True
+        and claude.escalation.named_primary_roles is not None
+        and not claude.escalation.primary_vlm_arm.declared
+        and not claude.escalation.allows("merged_vlm_primary")
+        and not claude.escalation.allows("verification")
+        and settings.count_verification is not None
+        and settings.count_verification.enforcement.generation == "qualified_route"
+    ):
+        return REFUSAL_NAMED_VERIFIER_PROFILE
+    if settings.policy.allow_cloud is not True or allow_cloud is not True:
+        return REFUSAL_CLOUD_NOT_ALLOWED
+    if CLAUDE_PROVIDER_ID not in route.attesting_providers:
+        return REFUSAL_VERIFIER_NOT_LISTED
+    if registered is not True:
+        return REFUSAL_NAMED_JOB_NOT_REGISTERED
+    return None if bound is True else REFUSAL_VERIFIER_BINDING
+
+
+class NamedClaudeGenerationVerifierSource:
+    """One evaluation transport per admitted job, sharing the runtime's already bound ledger."""
+
+    def __init__(
+        self, resolved: ResolvedRuntimeSettings, *, ledger: ClaudeCallLedger | None
+    ) -> None:
+        settings = resolved.settings
+        if (
+            named_verifier_refusal(settings, allow_cloud=True, registered=True, bound=True)
+            is not None
+            or ledger is None
+        ):
+            raise ClaudeSetupError("named Claude generation verifier configuration is invalid")
+        assert settings.claude is not None
+        self._manifest = load_named_primary_manifest(resolved.project_paths, settings.claude)
+        self._resolved = resolved
+        self._ledger = ledger
+
+    def new_record(self) -> VerifierJobRecord:
+        settings = self._resolved.settings
+        assert settings.claude is not None
+        selection = settings.generation_verification
+        return VerifierJobRecord(
+            selection.provider_id,
+            selection.model_id,
+            VERIFIER_ROUTE_NAMED_CLAUDE,
+            transfers=ImageTransferLog(),
+            reader_window=settings.claude.ledger.reader_window,
+        )
+
+    @asynccontextmanager
+    async def session(
+        self,
+        *,
+        job_id: str,
+        allow_cloud: bool,
+        original_prompt_sha256: str,
+        record: VerifierJobRecord,
+        expected_requests: Mapping[str, GenerationVerificationRequest] | None = None,
+    ) -> AsyncIterator[GenerationVerifier]:
+        settings = self._resolved.settings
+        registered = self._manifest.admits(
+            mode=ARM_GENERATION_MODE, original_sha256=original_prompt_sha256
+        )
+        selection = settings.generation_verification
+        claude = settings.claude
+        bound = (
+            bool(expected_requests)
+            and claude is not None
+            and record.reader_window == claude.ledger.reader_window
+            and record.route == VERIFIER_ROUTE_NAMED_CLAUDE
+            and record.arm_id is None
+            and record.window_decision is None
+            and (record.provider_id, record.model_id) == (selection.provider_id, selection.model_id)
+        )
+        refusal = named_verifier_refusal(
+            settings, allow_cloud=allow_cloud, registered=registered, bound=bound
+        )
+        if refusal is not None:
+            record.refusal = refusal
+            yield RefusedGenerationVerifier(refusal, "Named Claude verification was refused.")
+            return
+
+        assert expected_requests is not None
+        verifier = _BoundNamedVerifier(
+            self._resolved, self._ledger, record, expected_requests, job_id, original_prompt_sha256
+        )
+        try:
+            yield _CountingVerifier(verifier, record)
+        finally:
+            verifier.close()
+
+
+class _BoundNamedVerifier:
+    def __init__(
+        self,
+        resolved: ResolvedRuntimeSettings,
+        ledger: ClaudeCallLedger,
+        record: VerifierJobRecord,
+        expected_requests: Mapping[str, GenerationVerificationRequest],
+        job_id: str,
+        original_prompt_sha256: str,
+    ) -> None:
+        self._resolved = resolved
+        self._ledger = ledger
+        self._record = record
+        self._expected = expected_requests
+        self._job_id = job_id
+        self._original_prompt_sha256 = original_prompt_sha256
+        self._transport: ClaudeVisualVerifierTransport | None = None
+        self._verifier: VisualVerifier | None = None
+
+    async def verify_generation_live(
+        self,
+        request: GenerationVerificationRequest,
+        *,
+        deadline_monotonic: float | None = None,
+    ) -> GenerationVerificationReport:
+        from image_correction.claude_runtime import claude_stage_client_from_settings
+        from image_correction.visual_composition import visual_verifier_settings_from_runtime
+
+        bound = (
+            request == self._expected.get(request.request_id)
+            and request.request_id.startswith(f"{self._job_id}-c")
+            and generation_prompt_sha256(request.original_prompt) == self._original_prompt_sha256
+        )
+        settings = self._resolved.settings
+        if self._record.refusal == REFUSAL_NAMED_BUDGET:
+            raise VisualVerifierError(REFUSAL_NAMED_BUDGET, "Named Claude window is exhausted.")
+        refusal = named_verifier_refusal(
+            settings, allow_cloud=request.allow_cloud, registered=True, bound=bound
+        )
+        if refusal is not None:
+            raise VisualVerifierError(refusal, "Named Claude verification was refused.")
+        if self._verifier is None:
+            try:
+                client = claude_stage_client_from_settings(self._resolved, ledger=self._ledger)
+                selected = settings.generation_verification
+                if client.settings.model_id != selected.model_id:
+                    raise ClaudeSetupError("named Claude verifier model differs from its client")
+                verifier_settings = visual_verifier_settings_from_runtime(
+                    settings, selection=selected
+                )
+            except ClaudeSetupError:
+                raise VisualVerifierError(
+                    REFUSAL_NAMED_VERIFIER_PROFILE, "Named Claude verifier setup was refused."
+                ) from None
+            self._transport = ClaudeVisualVerifierTransport(
+                client,
+                allow_cloud=True,
+                transfers=self._record.transfers,
+                reserve_before_credentials=True,
+            )
+            self._verifier = VisualVerifier(
+                self._resolved.project_paths.root, verifier_settings, self._transport
+            )
+        try:
+            return await self._verifier.verify_generation_live(
+                request, deadline_monotonic=deadline_monotonic
+            )
+        except VisualVerifierError as error:
+            cause = error.__cause__
+            if isinstance(cause, PlannerProviderError) and cause.escalation_failure_code in {
+                PlannerEscalationFailureCode.BUDGET_EXHAUSTED,
+                PlannerEscalationFailureCode.USD_BUDGET_EXHAUSTED,
+            }:
+                self._record.refusal = REFUSAL_NAMED_BUDGET
+                raise VisualVerifierError(
+                    REFUSAL_NAMED_BUDGET, "Named Claude window is exhausted."
+                ) from None
+            raise
+
+    def close(self) -> None:
+        if self._transport is not None:
+            self._transport.close()
 
 
 class GenerationVerifierSource(Protocol):

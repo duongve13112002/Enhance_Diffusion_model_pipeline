@@ -1876,7 +1876,7 @@ async def _run_http(
             environment=environment,
             plan_sha256=plan_sha256,
             # The server runs this profile (the digest was checked above), so it runs this arm.
-            vlm_arm=vlm_arm_from_settings(resolved.settings),
+            vlm_arm=vlm_arm_from_settings(resolved.settings, generation=True),
         )
     finally:
         await service.aclose()
@@ -2102,7 +2102,7 @@ async def run_live(
                 run_id=run_id,
                 environment=environment,
                 plan_sha256=plan_sha256,
-                vlm_arm=vlm_arm_from_settings(resolved.settings),
+                vlm_arm=vlm_arm_from_settings(resolved.settings, generation=True),
             )
         finally:
             await service.aclose()

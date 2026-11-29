@@ -358,6 +358,7 @@ IMPLEMENTATION_FILES = (
     "gemini_requirement_provider.py",
     "gemini_smoke.py",
     "generation_registry.py",
+    "generation_verifier_route.py",
     "global_edits.py",
     "global_structure_metrics.py",
     "gpu_lease.py",

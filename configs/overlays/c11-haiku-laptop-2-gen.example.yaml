@@ -16,6 +16,11 @@
 # Per job: 1 rewrite, 1 same-intent judgement for a changed rewrite (decision 787), and at most
 # 2 reference verification calls. Both enhancer calls draw from the 40-call rewrite partition.
 # SDK retries are 0, so billed equals counted (decision 482).
+# Decision 788: an approved successor may declare generation_pipeline.named_claude_verification
+# as a complete VerificationSettings mapping. Set its provider_id to claude and its model_id
+# to the configured Claude model. List claude in that mapping's attesting_providers. The successor
+# needs claude.roles.verification.enabled, a positive partition share, and a newly pinned
+# named-primary manifest. This historical partition grants zero evaluation verification calls.
 #
 # PM REGISTRATION PENDING: `job_manifest_sha256` below is the all-zero digest, which no manifest
 # can match, so composing the rewrite or the reference verifier fails closed until the PM writes
