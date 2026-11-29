@@ -61,7 +61,7 @@ claude:
       - prompt_enhancement_primary
       - reference_verify_primary
       job_manifest_path: configs/claude-named-primary/c11-haiku-laptop-3-jobs.json
-      job_manifest_sha256: cf1576339117b0ed721a087d4a589883561795ef578b52ae21455d3f49af124c
+      job_manifest_sha256: a12184af3f04df388bafe6bece5d34403b147465ef36ed02d5d30bce237ae253
       rewrite_max_calls_per_job: 1
       rewrite_max_output_tokens: 1024
   roles:
