@@ -225,7 +225,7 @@ def test_binding_checker_bounds_depth_and_alias_expansion(
     assert "nests deeper than 64 levels" in capsys.readouterr().out
     _write(project_tmp / "configs" / "parser.yaml", b"[" * 5000 + b"]" * 5000 + b"\n")
     assert bindings.main(["--project-root", str(project_tmp), "configs/parser.yaml"]) == 2
-    assert "nests too deeply to parse" in capsys.readouterr().out
+    assert "nests deeper than 64 levels" in capsys.readouterr().out
 
     shared = (
         "shared: &s {capability_evidence_path: ./runs/r/ok.json, "
@@ -423,3 +423,15 @@ def test_composition_checker_reports_every_failure_and_refuses_another_source(
         composition.require_checkout_source(project_tmp)
     assert composition.main(["--project-root", str(project_tmp), "configs/dev.yaml"]) == 2
     assert capsys.readouterr().out.startswith("ERROR image_correction is imported from")
+
+
+def test_binding_checker_refuses_a_duplicate_that_hides_a_binding(
+    bindings: ModuleType, project_tmp: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    profile = "configs/duplicate.yaml"
+    _write(
+        project_tmp / profile,
+        b"service:\n  capability_evidence_path: ./runs/missing.json\nservice: {}\n",
+    )
+    assert bindings.main(["--project-root", str(project_tmp), profile]) == 2
+    assert capsys.readouterr().out.startswith("ERROR")

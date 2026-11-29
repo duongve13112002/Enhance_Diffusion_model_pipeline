@@ -210,7 +210,6 @@ def test_the_concept_route_source_json_carries_a_written_none_as_json_null(
 # schema). A new reader must either use ``load_profile_yaml`` or be named here with its reason.
 NON_PROFILE_SAFE_LOADS: dict[str, str] = {
     "scripts/negation_vlm_spike.py": "spike profile with its own schema; no call-limit key",
-    "scripts/verify_evidence_bindings.py": "reads a profile only to check its bindings; no re-dump",
     "scripts/retrieval_eval/acceptance.py": "retrieval acceptance profile; no call-limit key",
     "scripts/r3_e2e/preflight_check.py": "preflight tool config with its own schema",
     "scripts/r3_e2e/tool_config.py": "verdict-gate tool config; own schema, repeated keys refused",
@@ -245,6 +244,8 @@ def test_no_profile_reader_uses_a_plain_safe_load() -> None:
 @pytest.mark.parametrize(
     "name",
     [
+        "scripts/close_claude_window.py",
+        "scripts/verify_evidence_bindings.py",
         "scripts/wp9_gemini_diagnostic.py",
         "scripts/wp10_vlm_live_requalification.py",
         "scripts/wp13_qwen_live.py",

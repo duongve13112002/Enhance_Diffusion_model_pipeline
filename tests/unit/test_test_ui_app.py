@@ -40,6 +40,7 @@ from image_correction.test_ui.runs import (
     StageOutcome,
 )
 from image_correction.test_ui.settings import ProfileSettings, UiSettings
+from tests.unit.test_generation_http_client import adapter, real_app
 
 ROOT = Path(__file__).resolve().parents[2]
 TOKEN = "test-csrf-token"
@@ -1068,7 +1069,6 @@ async def test_selected_plan_details_travel_from_the_service_through_the_driver_
     from scripts.r3_e2e import test_ui_serve as serve
     from tests.unit.generation_acceptance_doubles import PROMPT_TAGS, tags_ledger
     from tests.unit.generation_pipeline_doubles import make_service
-    from tests.unit.test_generation_http_client import adapter, real_app
 
     class AsgiGeneration(FakeBackend):
         """Real generation routes, client, driver and UI with labelled scripted model stages."""

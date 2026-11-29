@@ -3,7 +3,7 @@
 Walks each YAML profile for keys ending in ``_evidence_path`` and their sibling
 ``_evidence_sha256`` and prints one line per pair: ``OK``, ``MISMATCH``, ``MISSING``,
 ``UNBOUND``, ``OUTSIDE`` or ``PLACEHOLDER``. It exits 1 when any pair other than a
-placeholder fails and 2 when a profile cannot be read, is larger than
+placeholder fails and 2 when a profile cannot be read as strict UTF-8 YAML, is larger than
 ``MAX_PROFILE_BYTES`` (checked from the file size before reading), or is cyclic,
 too deep or too large to walk. It reads only the profile and the bound evidence
 files under ``runs/``; it loads no model and makes no network call.
@@ -155,6 +155,8 @@ def check_binding(root: Path, binding: EvidenceBinding) -> str:
 def load_profile(root: Path, profile: str | Path) -> Any:
     """Parse one profile under ``configs/``; its size is refused before any byte is read."""
 
+    from image_correction.config import MAX_CONFIG_DEPTH, load_profile_yaml
+
     path = _inside(root, profile, "configs")
     if path is None or not path.is_file():
         raise BindingCheckError(f"profile must be a file under configs: {profile}")
@@ -167,8 +169,17 @@ def load_profile(root: Path, profile: str | Path) -> Any:
     if len(data) > MAX_PROFILE_BYTES:
         raise BindingCheckError(oversize)
     try:
-        return yaml.safe_load(data.decode("utf-8"))
+        return load_profile_yaml(data.decode("utf-8"))
     except (UnicodeDecodeError, yaml.YAMLError) as error:
+        if isinstance(error, yaml.constructor.ConstructorError):
+            if error.problem == "recursive configuration alias":
+                raise BindingCheckError(
+                    f"profile contains a cyclic YAML alias: {profile}"
+                ) from error
+            if error.problem == "configuration depth exceeded":
+                raise BindingCheckError(
+                    f"profile nests deeper than {MAX_CONFIG_DEPTH} levels: {profile}"
+                ) from error
         raise BindingCheckError(f"profile is not valid UTF-8 YAML: {profile}") from error
     except RecursionError as error:
         raise BindingCheckError(f"profile nests too deeply to parse: {profile}") from error
