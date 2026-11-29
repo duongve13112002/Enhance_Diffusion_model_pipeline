@@ -66,12 +66,11 @@ if TYPE_CHECKING:
 # Protocol-bound wire version of request and reply.
 # T-LANG-MODEL-FIRST batch 6: v2 adds the required ``image_references`` reply field (one wire in
 # every ``language_fields`` mode).
-MERGED_VLM_CONTRACT_VERSION: Final = "merged-vlm-v4"
+MERGED_VLM_CONTRACT_VERSION: Final = "merged-vlm-v5"
 # Artifact-bound: the template id and its digest are recorded in evidence.
-MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v11"
-# Both modes project V27 / wire-v13 model coverage, atomicity and explicit carrier edges.
-MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v12"
-MERGED_PLANNER_WIRE_REVISION: Final = "requirement-planner-wire-v13"
+MERGED_VLM_TEMPLATE_ID: Final = "merged_vlm_v15"
+MERGED_VLM_TEMPLATE_ID_V2: Final = "merged_vlm_v16"
+MERGED_PLANNER_WIRE_REVISION: Final = "requirement-planner-wire-v14"
 
 
 def merged_template_id(language_fields: bool) -> str:
@@ -121,7 +120,7 @@ _PLAN_WIRE_ONLY_KEYS = ("contract_version", "stage")
 # The shared planner text speaks to a standalone planner reply; the merged reply nests the plan
 # and has no contract_version of its own, so these two sentences are replaced for this render
 # only (the planner prompt itself is not changed).
-_PLANNER_VERSION_SENTENCE: Final = "Use contract_version 3. "
+_PLANNER_VERSION_SENTENCE: Final = "Use contract_version 4. "
 _PLANNER_REPLY_SENTENCE: Final = "Return exactly one JSON object matching OUTPUT_SCHEMA."
 # Protocol-bound names in the shipped planner instructions, never user prompt text.
 _PLANNER_SCHEMA_TOKEN: Final = "OUTPUT_SCHEMA"
@@ -195,7 +194,8 @@ _INTENT_DUTY = (
 _SYSTEM_WITH_PLAN: Final = (
     _COMMON_HEAD
     + "Do five jobs and answer in this order, as the fields plan, concepts, prompt and "
-    "image_references and intent of one JSON object with contract_version 'merged-vlm-v4'. "
+    "image_references and intent of one JSON object with "
+    f"contract_version '{MERGED_VLM_CONTRACT_VERSION}'. "
     "(1) plan: "
     "follow the planner rules "
     "below; they describe the plan object only, which has no contract_version or stage field "
@@ -213,7 +213,8 @@ _SYSTEM_WITHOUT_PLAN: Final = (
     _COMMON_HEAD
     + "The application already knows the requirements of the prompt, so no plan is requested. "
     "Do four jobs and answer in this order, as the fields concepts, prompt and "
-    "image_references and intent of one JSON object with contract_version 'merged-vlm-v4'. "
+    "image_references and intent of one JSON object with "
+    f"contract_version '{MERGED_VLM_CONTRACT_VERSION}'. "
     "(1) concepts: "
     + _CONCEPT_DUTY
     + "(2) prompt: "
@@ -623,7 +624,7 @@ def _concepts_schema(request: MergedRequest) -> dict[str, Any]:
 
 
 def _plan_schema(request: MergedRequest) -> dict[str, Any]:
-    """The complete planner wire-v13 schema without its standalone envelope fields."""
+    """The current planner schema without its standalone envelope fields."""
 
     revision = planner_wire_schema_revision(
         request.language_fields,
@@ -631,7 +632,7 @@ def _plan_schema(request: MergedRequest) -> dict[str, Any]:
         relation=request.language_fields,
     )
     if revision != MERGED_PLANNER_WIRE_REVISION:
-        raise RuntimeError("merged intent requires the planner wire-v13 contract")
+        raise RuntimeError("merged intent requires the planner wire-v14 contract")
 
     wire = project_requirement_planner_wire_schema(
         [item.index for item in request.plan_segments],

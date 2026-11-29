@@ -65,6 +65,21 @@ class _Missing:
 
 MISSING: Final = _Missing()
 
+
+def current_planner_reply(body: Mapping[str, Any]) -> dict[str, Any]:
+    """Project a live provider double to v4. Negative fixtures declare their scope explicitly."""
+    return {
+        **body,
+        "contract_version": "4",
+        "requirements": [
+            {"negative_target": "none", **row}
+            if row["kind"] in _DEPENDENT_KINDS and row["kind"] != RequirementKind.NEGATIVE
+            else dict(row)
+            for row in body["requirements"]
+        ],
+    }
+
+
 Prompt = str | PromptEnvelope
 
 
@@ -219,6 +234,8 @@ def model_payload(
     body["requirements"] = rows
     if nonvisual:
         body["non_visual"] = nonvisual
+    if any("negative_target" in row for row in rows):
+        body = current_planner_reply(body)
     RequirementPlannerPayload.model_validate(body)
     return body
 

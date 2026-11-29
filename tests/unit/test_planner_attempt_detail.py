@@ -185,6 +185,7 @@ def test_the_item_model_has_no_text_field() -> None:
         "change_kind",
         "requested_edit",
         "depends_on",
+        "negative_target",
         "covered_by",
         "duplicate_of",
     }
@@ -421,11 +422,12 @@ def test_an_overrun_through_the_service_keeps_the_ledger_untrusted(
     monkeypatch.setattr(ledger_module, "DETAIL_MAX_ISSUES", 1)
     over = json.dumps(
         {
-            "contract_version": "2",
+            "contract_version": "4",
+            "coverage_complete": True,
             "stage": "requirement_planning",
             "requirements": [
-                {"segment": 0, "kind": "entity", "excerpt": "blue collar"},
-                {"segment": 0, "kind": "entity", "excerpt": "green hat"},
+                {"segment": 0, "kind": "entity", "excerpt": "blue collar", "atomic": True},
+                {"segment": 0, "kind": "entity", "excerpt": "green hat", "atomic": True},
             ],
         }
     )
@@ -601,7 +603,10 @@ def test_a_domain_failure_after_parsing_still_records_its_detail(
         if a.outcome is PlannerAttemptOutcome.DOMAIN_FAILURE
     ]
     assert parsed and all(a.detail is not None for a in parsed)
-    assert planner_evidence(result.ledger)["attempts"][0]["detail"]["item_count"] == 4
+    sent = json.loads(valid_payload())
+    assert planner_evidence(result.ledger)["attempts"][0]["detail"]["item_count"] == len(
+        sent["requirements"]
+    )
 
 
 def test_an_identity_mismatch_is_a_domain_failure_with_a_closed_reason(

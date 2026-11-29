@@ -1654,6 +1654,16 @@
   },
   {
     "file": "generation_resume.py",
+    "function": "historical_ledger_sha256",
+    "parser": "loads_bounded",
+    "ordinal": 1,
+    "call": "loads_bounded(ledger_json, max_depth=MAX_STORED_JSON_DEPTH)",
+    "bounded": true,
+    "class": "BOUNDED",
+    "reason": "Canonical hash of a historical ledger after the bounded plan and ledger have been validated. The original digest remains an integrity check while untyped model negatives require review."
+  },
+  {
+    "file": "generation_resume.py",
     "function": "decode_document",
     "parser": "loads_bounded",
     "ordinal": 1,

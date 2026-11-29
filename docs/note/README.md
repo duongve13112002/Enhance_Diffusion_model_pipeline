@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [N056 typed negative scope](N056-semantic-negation-and-count-truth.md#question-and-purpose) covers decisions 789 and 795, repair evidence, quoted OCR exclusions and historical verdict rules. Use its counters to adjudicate model mistypes and quantify types supplied by repair. CPU catalogue, repair and property coverage only.
+
 - [Predecessor window closure](R3-haiku-primary-arm.md#closing-the-predecessor-window-decision-755-c1) documents the decision-755 dry run with a rendered profile. Path admission and refusal are covered by synthetic CPU tests.
 - [Image-aware primary rewrite](R3-haiku-primary-arm.md#image-aware-primary-rewrite-decision-755-c3) documents the named Claude call and setup refusal. Composition and booking are covered by synthetic CPU tests.
 

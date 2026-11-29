@@ -1,6 +1,6 @@
-# Requirement planner payload v3, wire v13 (R-261)
+# Requirement planner payload v4, wire v14 (R-261, R-267)
 
-Current requests use `requirement-planner-wire-v13` and `REQUIREMENT_LEDGER_V28` in
+Current requests use `requirement-planner-wire-v14` and `REQUIREMENT_LEDGER_V30` in
 both language-field modes. The configured model reads the prompt; application code
 does not infer meaning from words, numerals, scripts, quote length or containment.
 
@@ -28,6 +28,38 @@ validated. Text containment, overlap and identity spelling do not add or remove
 participants. Current replies never infer omitted dependencies.
 The order checker receives the complete source and all declared entity candidates;
 its legacy `segment` context field does not impose a participant proximity limit.
+
+Dependent items must supply `negative_target`. Use a strict zero-based entity
+index for an excluded object, `"predicate"` for an excluded state, action,
+attribute or relation, `"text"` for one excluded verbatim quoted display string, and
+`"none"` on non-negative dependent items. Independent items omit the field.
+An indexed target must be a bound atomic ENTITY in `depends_on`, contained in
+the negative span. Other participants are required visible context and must
+lie outside that span. Predicate exclusions require affirmative participants.
+Distinct indexed exclusions can share a source span and retain distinct IDs.
+A negative about generic writing, letters, captions, logos or watermarks without
+a concrete display string uses an entity target. The VLM judges that entity's
+absence. For `"text"`, an exact clause around one quoted string can supply the
+excerpt. OCR checks only the quoted string.
+
+Only a uniquely owned, contained indexed target seeds a fold. Contained rows
+whose dependencies are exclusively folded can follow it. Orphan entities,
+multiple contained entities, duplicate target owners and targets still needed by
+affirmative obligations require review. Both repair paths preserve scope recovered
+from the first reply, even if another field failed validation. An unreadable or
+unbound negative baseline skips the repair call and requires review. Decision 795
+allows one repair to supply an omitted target on an otherwise bound negative.
+The repaired plan must pass the typed checks and preserve the first reply's
+declared targets, source spans, participants and edit authority. The redacted
+repair detail records the original zero-based indices as
+`negative_target_from_repair`.
+Historical model negatives without typed scope seed no fold and require review.
+Resuming an old plan checks its stored ledger digest before downgrading its
+coverage. Pending v1 generation verdict records go to review on restore because
+their `ledger_requirements_sha256` predates typed applicability. Completed
+records remain historical evidence. A typed declaration
+can still be semantically mistaken. `entity_negative_target_count` supplies the
+denominator for external adjudication of that error.
 
 A flagged command event supplies `covered_by`: reply-local indexes of retained
 visual requirements that the model declares to carry its intent. They must be
@@ -183,7 +215,7 @@ Cause: demo 2 edit8 (`edit-vn-02`, "Thay bát mì trên bàn bằng một bát p
 
 ## Text carriers (T-E2d, R-262, decisions 514, 515, 524; V18)
 
-- **Who carries a text.** The planner tags an item `change_kind: "text"`: an `identity` item is a text the image must show (`present`); a `negative` item with `requested_edit: true` is a text the order takes away or swaps (`absent`). Any other kind with the tag is `invalid` (the text plan refuses it as `text_carrier_kind_invalid`); a plain negative never carries the tag. One text per item; the excerpt is a verbatim span of the prompt.
+- **Who carries a text.** An `identity` tagged `change_kind: "text"` carries a string the image must show. A `negative` with `negative_target: "text"` supplies the tag on the wire and carries a quoted string the image must omit. The ledger retains the change tag only when the negative has `requested_edit: true`. Other kinds carrying the tag are refused as `text_carrier_kind_invalid`.
 - **Binding.** A carrier must bind to exactly one place. An excerpt that occurs more than once is placed in this order: the occurrences inside another uniquely placed carrier of the same reply belong to that carrier; then the one occurrence spelled exactly as the excerpt; then the one inside a quoted span. A doubt after that is never guessed. A **present** text still ambiguous is skipped: only that text is `unverified` (`unbound_text_items` on the ledger, plan problem `text_planner_unbound`), no requirement is bound for it, the other requirements keep their trust and its words keep coverage credit (`resolve_planner_credit`, `assess_coverage(credited=)`). An **absent** text still ambiguous is the blocking `binding_ambiguous` plus `text_unbound`: the whole ledger is untrusted and no edit is authorised. A text that does not bind at all (not found, wrong segment, conflicting duplicate) is counted the same way, for every kind but a plain negative.
 - **Issue code `text_unbound`.** One value of the closed issue-code set (`PlannerIssueCode`, shared with the attempt detail), non-blocking, naming the reply item (`item`) and the segment; the issue text is never stored. The detail of a skipped item is unlocated: `excerpt_length` and `excerpt_sha256` only, no span, no text; a bound item keeps its final span (also after the carrier relocation above). Stored attempts written before the code existed load unchanged (the set only grew); no schema or contract version moves.
 - **Repair.** A repair may keep the carriers of a readable first reply but never add, move or drop one: `planner_repair_changed_text` (planner service, every provider) / `repair_changed_text` (merged route), ledger `needs_review`. Every first-reply text item that never reaches `bound` (unlocated, still ambiguous, unbound dependency or command carrier, conflicting duplicate) is an immutable typed obligation across the whole repair lineage (P-F1): a later reply that leaves it out still reads `unverified` (`carry_unbound_text`; `text_planner_unbound` on a visually complete ledger, `needs_review` where coverage is refused). An item that bound and only lacked `depends_on` or `covered_by` is no obligation, so a repair that adds that metadata reads trusted. A corrected spelling (`OPN` to `OPEN`) stays unverified (decision 670). A first reply that is valid JSON but fails the strict decoders still counts its explicitly tagged text items (`unreadable_text_baseline`, counting only; the decoders and their refusals are unchanged). Invalid JSON or a reply with no readable declaration gives no baseline (recorded residual shared with R-259; a diagnostic would make every such repair untrusted).

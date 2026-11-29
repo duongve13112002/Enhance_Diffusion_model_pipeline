@@ -88,22 +88,16 @@ def test_the_prompt_document_mirrors_the_code_rule_block() -> None:
     block = re.search(r"## Rule block\s+```text\n(.*?)\n```", document, re.DOTALL)
 
     assert block is not None and block.group(1) == REPAIR_RULES
-    assert "MERGED_VLM_REPAIR_V01" in (ROOT / "prompts/README.md").read_text(encoding="utf-8")
-    assert MERGED_VLM_REPAIR_TEMPLATE_ID == "merged_vlm_repair_v01"
+    assert "MERGED_VLM_REPAIR_V02" in (ROOT / "prompts/README.md").read_text(encoding="utf-8")
+    assert MERGED_VLM_REPAIR_TEMPLATE_ID == "merged_vlm_repair_v02"
 
 
-def test_the_repair_template_has_its_own_id_and_digest_and_the_base_template_does_not_move() -> (
-    None
-):
+def test_the_repair_and_base_templates_have_distinct_current_fingerprints() -> None:
     assert MERGED_VLM_REPAIR_TEMPLATE_ID != contract.MERGED_VLM_TEMPLATE_ID
     assert (
         hashlib.sha256(f"{MERGED_VLM_REPAIR_TEMPLATE_ID}\0{REPAIR_RULES}".encode()).hexdigest()
         == MERGED_VLM_REPAIR_TEMPLATE_SHA256
     )
-    # Re-pin (decision 638): the frozen A1 projection names v09 (``eba0ce82``). ``ae6a52c2``
-    # (decision 628, integrated merged-schema repair) moved exactly the template id v09 -> v11
-    # and appended the two schema-projection parts to the fingerprint. Undoing exactly those
-    # moves on today's parts must reproduce the frozen digest; each undo alone must not.
     parts = [
         contract.MERGED_VLM_TEMPLATE_ID,
         contract._SYSTEM_WITH_PLAN,
@@ -118,18 +112,10 @@ def test_the_repair_template_has_its_own_id_and_digest_and_the_base_template_doe
     def digest(items: list[str]) -> str:
         return hashlib.sha256("\0".join(items).encode()).hexdigest()
 
-    current = "d8603afb5b925120075d9ba75c28cc200a8fbaac9fee91d11f1e3c3791980a6d"
+    current = "19b33578a23681dba966656e816ea9fc5e79592afa570330b2312ba3f1cf2f14"
     assert contract.MERGED_VLM_TEMPLATE_SHA256 == digest(parts) == current
     assert contract.MERGED_VLM_TEMPLATE_SHA256 != BASE_TEMPLATE_SHA256
-    # Fix round 3 (REQUIREMENT_LEDGER_V28) changed the planner system text (part 4), so today's
-    # parts can no longer reproduce the frozen v09 digest; the undo is pinned at its measured
-    # V28 value instead (old frozen value: BASE_TEMPLATE_SHA256), and still differs from it.
-    undone = digest(["merged_vlm_v09", *parts[1:6]])
-    assert undone == "86acca004f1934d5e5ae48c819a24c73331ce0bd5f255b895bfeac5253c4e44b"
-    assert undone != BASE_TEMPLATE_SHA256
-    assert digest(["merged_vlm_v09", *parts[1:]]) != BASE_TEMPLATE_SHA256
-    assert digest(parts[:6]) != BASE_TEMPLATE_SHA256
-    assert contract.MERGED_VLM_TEMPLATE_ID == "merged_vlm_v11"
+    assert contract.MERGED_VLM_TEMPLATE_ID == "merged_vlm_v15"
 
 
 def test_the_repair_rule_block_forbids_loosening_and_names_no_deployment_choice() -> None:

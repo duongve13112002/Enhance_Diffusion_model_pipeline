@@ -53,9 +53,14 @@ def _extract(
     *,
     negation_quotes: dict[int, str] | None = None,
     negative_items: dict[int, str] | None = None,
+    negative_targets: dict[int, int] | None = None,
 ) -> Extracted:
     original, ledger = _prose(
-        text, items, negation_quotes=negation_quotes, negative_items=negative_items
+        text,
+        items,
+        negation_quotes=negation_quotes,
+        negative_items=negative_items,
+        negative_targets=negative_targets,
     )
     extraction = extract_generation_keywords(
         ledger,
@@ -99,6 +104,7 @@ def test_a_bystander_beside_a_bound_negative_is_requested() -> None:
         [("entity", "A dog", []), ("negative", "No hat", [2]), ("entity", "hat", [])],
         negation_quotes={1: "No hat"},
         negative_items={2: "hat"},
+        negative_targets={1: 2},
     )
     assert _requested(extraction, by_id) == ["A dog"]
     assert _excluded(extraction, by_id) == [("hat", "negated")]
@@ -116,6 +122,7 @@ def test_an_entity_beside_a_bound_negative_in_the_same_clause_is_requested() -> 
         ],
         negation_quotes={1: "without a clasp"},
         negative_items={2: "a clasp"},
+        negative_targets={1: 2},
     )
     assert _requested(extraction, by_id) == ["Drop earrings"]
     assert ("a clasp", "negated") in _excluded(extraction, by_id)
@@ -125,13 +132,14 @@ def test_a_typed_negative_wins_over_an_entity_on_the_same_words() -> None:
     # The planner typed the same words both ways: the NEGATIVE wins and nothing is requested.
     original, ledger, extraction, by_id = _extract(
         "Drop the earrings.",
-        [("negative", "Drop", [1]), ("entity", "Drop the earrings", [])],
+        [("negative", "Drop the earrings", [1]), ("entity", "the earrings", [])],
         negation_quotes={0: "Drop"},
-        negative_items={1: "Drop the earrings"},
+        negative_items={1: "the earrings"},
+        negative_targets={0: 1},
     )
     assert _requested(extraction, by_id) == []
     scope = generation_negative_scope(ledger, original=original, planner_settings=PLANNER)
-    assert {by_id[item] for item in scope} == {"Drop", "Drop the earrings"}
+    assert {by_id[item] for item in scope} == {"the earrings", "Drop the earrings"}
 
 
 def test_a_negative_short_of_its_segment_end_denies_only_the_item_it_covers() -> None:
@@ -145,6 +153,7 @@ def test_a_negative_short_of_its_segment_end_denies_only_the_item_it_covers() ->
         ],
         negation_quotes={1: "no hat"},
         negative_items={2: "hat"},
+        negative_targets={1: 2},
     )
     # Per planner item (G5e): the removal covers "no hat" only. The dog and the scarf it does not
     # cover stay requested, and the second reader is the one that can still deny "or scarf" (the

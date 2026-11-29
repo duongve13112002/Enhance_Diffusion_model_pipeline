@@ -646,7 +646,13 @@ def test_a_negative_or_unsatisfied_dependent_refuses_synthesis() -> None:
         original,
         [
             {"segment": 0, "kind": "entity", "excerpt": "Hat"},
-            {"segment": 0, "kind": "negative", "excerpt": "no feathers", "depends_on": [0]},
+            {
+                "segment": 0,
+                "kind": "negative",
+                "excerpt": "no feathers",
+                "depends_on": [0],
+                "negative_target": "predicate",
+            },
             {"segment": 1, "kind": "entity", "excerpt": "cat"},
             {"segment": 1, "kind": "attribute", "excerpt": "Red", "depends_on": [2]},
         ],
@@ -929,7 +935,13 @@ def _hat_dog() -> tuple[PromptEnvelope, RequirementLedger]:
         original,
         [
             {"segment": 0, "kind": "entity", "excerpt": "Hat"},
-            {"segment": 1, "kind": "negative", "excerpt": "No dog", "depends_on": [2]},
+            {
+                "segment": 1,
+                "kind": "negative",
+                "excerpt": "No dog",
+                "depends_on": [2],
+                "negative_target": 2,
+            },
             {"segment": 1, "kind": "entity", "excerpt": "dog"},
         ],
     )

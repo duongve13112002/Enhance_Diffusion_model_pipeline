@@ -60,6 +60,7 @@ from image_correction.reviewed_ledger import (
     require_qwen_failure_proof,
     require_reviewed_negative_operations,
 )
+from tests.support.planner_payload import current_planner_reply
 from tests.support.reviewed_fork_profile import affirmative_items, required_language_fields
 from tests.unit.test_correction_gate import ScriptedAuditor
 from tests.unit.test_correction_runtime import gate_invocation
@@ -189,6 +190,15 @@ def _proposal(
             else item
             for item in requirements
         ]
+    payload = {
+        "contract_version": "3",
+        "coverage_complete": coverage_complete,
+        "requirements": requirements,
+    }
+    if isinstance(requirements, (list, tuple)) and any(
+        isinstance(item, dict) and "negative_target" in item for item in requirements
+    ):
+        payload = current_planner_reply(payload)
     return ReviewedLedgerProposal.model_validate(
         {
             "schema_version": "reviewed-ledger-proposal-v1",
@@ -196,11 +206,7 @@ def _proposal(
             "original_prompt_sha256": original.sha256,
             "enhanced_prompt_id": None if enhanced is None else enhanced.prompt_id,
             "enhanced_prompt_sha256": None if enhanced is None else enhanced.sha256,
-            "payload": {
-                "contract_version": "3",
-                "coverage_complete": coverage_complete,
-                "requirements": requirements,
-            },
+            "payload": payload,
             **extras,
         }
     )
@@ -512,16 +518,24 @@ def test_negation_requires_negative_kind_and_entity_anchor() -> None:
     # polarity field plus the second reader decide authority (pinned in the attempt tests).
     attributed = _build(original, [{"segment": 0, "kind": "attribute", "excerpt": "not blue"}])
     assert [item.kind.value for item in attributed.requirements] == ["attribute"]
-    negative = _build(original, [{"segment": 0, "kind": "negative", "excerpt": "not blue"}])
-    assert negative.requirements[0].depends_on == ()
+    with pytest.raises(ReviewedLedgerError, match="ledger_coverage_not_trusted"):
+        _build(original, [{"segment": 0, "kind": "negative", "excerpt": "not blue"}])
     ledger = _build(
-        original,
+        _envelope("no cup"),
         [
-            {"segment": 0, "kind": "negative", "excerpt": "not blue", "depends_on": [1]},
-            {"segment": 0, "kind": "entity", "excerpt": "blue"},
+            {
+                "segment": 0,
+                "kind": "negative",
+                "excerpt": "no cup",
+                "depends_on": [1],
+                "negative_target": 1,
+            },
+            {"segment": 0, "kind": "entity", "excerpt": "cup"},
         ],
     )
-    assert ledger.requirements[0].depends_on or ledger.requirements[1].depends_on
+    assert ledger.negative_carrier_ids() == {
+        item.id for item in ledger.requirements if item.text == "cup"
+    }
 
 
 @pytest.mark.parametrize(
@@ -777,9 +791,9 @@ async def test_repeated_invalid_proposals_leave_no_files(
 async def test_negative_dependency_never_overrides_model_affirmative_anchor(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    h, _ = await _parent(project_tmp, project_root, monkeypatch, text="blue")
+    h, _ = await _parent(project_tmp, project_root, monkeypatch, text="cup")
     try:
-        original = _envelope("not blue")
+        original = _envelope("cup not blue")
         # Each model item keeps its own declared polarity despite a dependency edge.
         fields_settings = settings_with(**SIMULATION_FIELDS).model_copy(update={})
         ledger = _build(
@@ -791,10 +805,11 @@ async def test_negative_dependency_never_overrides_model_affirmative_anchor(
                         "kind": "negative",
                         "excerpt": "not blue",
                         "depends_on": [1],
+                        "negative_target": "predicate",
                         "polarity": "negative",
                         "negation_quote": "not blue",
                     },
-                    {"segment": 0, "kind": "entity", "excerpt": "blue"},
+                    {"segment": 0, "kind": "entity", "excerpt": "cup"},
                 ]
             ),
             settings=fields_settings,

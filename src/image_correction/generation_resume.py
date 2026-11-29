@@ -12,6 +12,7 @@ repair, no default and no partial reading.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -95,6 +96,16 @@ def encode_document(document: Mapping[str, Any]) -> bytes:
     return json.dumps(
         document, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
     ).encode("utf-8")
+
+
+def historical_ledger_sha256(ledger_json: str) -> str:
+    """Bind the original stored ledger bytes before applying current review rules."""
+    value = loads_bounded(ledger_json, max_depth=MAX_STORED_JSON_DEPTH)
+    if not isinstance(value, dict):
+        raise ValueError("stored ledger must be an object")
+    return hashlib.sha256(
+        encode_document({name: item for name, item in value.items() if name != "planner_attempts"})
+    ).hexdigest()
 
 
 def decode_document(raw: bytes, *, schema: str, job_id: str, reason: str) -> dict[str, Any]:

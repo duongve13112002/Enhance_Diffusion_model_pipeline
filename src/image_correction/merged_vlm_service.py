@@ -56,6 +56,7 @@ from image_correction.merged_vlm_contract import (
 from image_correction.merged_vlm_references import ConceptBinding, MergedCallResult
 from image_correction.merged_vlm_repair import (
     UNREPAIRABLE_CODES,
+    merged_negative_scope_baseline,
     render_merged_repair,
     repair_flag_refusal,
     repair_text_baseline,
@@ -73,8 +74,10 @@ from image_correction.qwen_requirement_provider import (
 )
 from image_correction.qwen_service import QwenServiceError
 from image_correction.requirement_ledger import (
+    NEGATIVE_REPAIR_SKIPPED,
     ExtractionMethod,
     LedgerStatus,
+    NegativeScopeBaseline,
     PlannerAttemptEvidence,
     PlannerAttemptKind,
     PlannerAttemptOutcome,
@@ -87,9 +90,12 @@ from image_correction.requirement_ledger import (
     build_structured_requirement_ledger,
     carry_unbound_text,
     planner_order_candidates,
+    record_negative_repair_skip,
+    repair_supplied_negative_targets,
     require_attempt_evidence,
     text_baseline,
     unparsed_domain_reason,
+    with_repaired_negative_targets,
 )
 from image_correction.requirement_planner import (
     ESCALATION_TRIGGER_OUTCOMES,
@@ -1341,6 +1347,7 @@ class MergedVlmService:
         previous: tuple[str, MergedReply | None] | None = None
         for repair in (False, True):
             first_content = None
+            negative_scopes = None
             if repair:
                 # Decision 296b: one strict repair of a readable but refused reply, only for the
                 # per-request trigger and only when the profile allows it.
@@ -1352,6 +1359,17 @@ class MergedVlmService:
                 ):
                     return
                 first_content, first = previous
+                if plan_required:
+                    negative_scopes = merged_negative_scope_baseline(
+                        step.original,
+                        first,
+                        first_content,
+                        max_response_bytes=self._planning.max_response_bytes,
+                    )
+                    if negative_scopes is None:
+                        record_negative_repair_skip(state.attempts)
+                        state.claude_failure = state.failure = NEGATIVE_REPAIR_SKIPPED
+                        return
                 try:
                     repair_request = render_merged_repair(
                         rendered,
@@ -1472,6 +1490,7 @@ class MergedVlmService:
                 hold=repair,
                 first=first,
                 first_content=first_content,
+                negative_scopes=negative_scopes,
             )
             if code is None:
                 state.model = completion.model_id
@@ -1529,6 +1548,7 @@ class MergedVlmService:
         hold: bool = False,
         first: MergedReply | None = None,
         first_content: str | None = None,
+        negative_scopes: NegativeScopeBaseline | None = None,
     ) -> str | None:
         """Parse one reply and, if a plan was asked for, bind it through the planner authority.
 
@@ -1633,6 +1653,12 @@ class MergedVlmService:
                 order_check=order_run,
                 escalation_trigger=trigger,
             )
+            supplied = (
+                repair_supplied_negative_targets(negative_scopes, binding.ledger.requirements)
+                if hold and binding.ledger is not None
+                else None
+            )
+            evidence = with_repaired_negative_targets(binding.attempt, supplied)
             if hold and binding.ledger is not None and binding.ledger.unbound_text_items:
                 current_text = text_baseline(step.original, reply.plan)
                 state.repair_text = (
@@ -1642,29 +1668,35 @@ class MergedVlmService:
                 )
             if hold and binding.trusted and binding.ledger is not None:
                 # F-REMOVAL: a repair may keep an edit flag of the first reply, never raise one;
-                # T-E2d: nor may it add, move or drop a text the first reply named.
+                # Scope and text must stay bound to the exact declarations in the first reply.
                 refusal = repair_flag_refusal(
                     step.original,
                     first,
                     binding.ledger,
+                    negative_scopes=negative_scopes,
                 ) or repair_text_refusal(
                     step.original,
                     state.repair_text,
                     binding.ledger,
+                    supplied_negative_ids=() if supplied is None else supplied,
                 )
                 if refusal is not None:
                     # The binding already holds the refused repair's detail.
                     _record_attempt(
                         state.attempts,
-                        binding.attempt.model_copy(
+                        evidence.model_copy(
                             update={"outcome": PlannerAttemptOutcome.DOMAIN_FAILURE}
                         ),
                     )
                     return refusal
-            _record_attempt(state.attempts, binding.attempt)
+            _record_attempt(state.attempts, evidence)
             if not binding.trusted or binding.ledger is None:
                 return PLAN_UNTRUSTED
             state.ledger = carry_unbound_text(binding.ledger, state.repair_text)
+            if evidence is not binding.attempt:
+                state.ledger = state.ledger.model_copy(
+                    update={"planner_attempts": tuple(state.attempts)}
+                )
             if planning.language_fields_max_quote_characters is not None:
                 # The merged plan is a ``required`` reply: it carries the same record the
                 # planner's own ledger does, from the reply that was accepted.

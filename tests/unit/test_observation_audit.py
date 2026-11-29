@@ -56,6 +56,7 @@ from image_correction.requirement_reconciliation import (
 from image_correction.vlm_prompts import VlmPromptRenderer
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 from tests.integration.test_qwen_audit_service import request_and_source, response
+from tests.support.model_ledger_fixtures import declare_standalone_exclusions
 from tests.support.planner_payload import model_item, model_ledger
 
 PROMPT = "a red fox, no hat, twilight"
@@ -104,7 +105,8 @@ def ledger(raw: str = PROMPT, *, coverage_complete: bool = True) -> RequirementL
         attempts=(),
     )
     assert [item.text for item in result.requirements] == ["a red fox", "fox", "no hat", "twilight"]
-    return result
+    # The common audit rig exercises an application-authored standalone exclusion.
+    return declare_standalone_exclusions(result)
 
 
 def policy(**changes: Any) -> CorrectionPolicy:

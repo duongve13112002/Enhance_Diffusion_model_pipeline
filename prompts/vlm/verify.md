@@ -2,6 +2,10 @@
 
 Use the base prompt plus the following supplement. Verify against the frozen requirements and original source, not the editor's claim of success.
 
+The application includes the excluded entity, predicate or exact display string
+in the frozen negative requirement and distinguishes required visible context.
+Judge the independent participants as visible requirements in their own right.
+
 ## System supplement
 
 ```text

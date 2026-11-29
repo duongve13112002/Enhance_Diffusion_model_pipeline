@@ -28,6 +28,7 @@ from image_correction.requirement_planner import (
     render_requirement_planner_prompt,
 )
 from tests.config_factories import make_requirement_planner_service
+from tests.support.planner_payload import current_planner_reply
 from tests.unit.test_planner_contract_v3 import (
     CAT_CHAIR,
     ROOT,
@@ -44,6 +45,7 @@ from tests.unit.test_planner_contract_v3 import (
 )
 from tests.unit.test_requirement_planner import ScriptedProvider, valid_payload
 from tests.unit.test_requirement_planner import invocation as plain_invocation
+from tests.unit.test_typed_negative_scope import bind
 
 GREEN_BOWL = "A red cup beside a green bowl."
 GREEN_BOWL_ITEMS: list[Item] = [
@@ -68,7 +70,7 @@ def test_every_prompt_illustration_is_a_trusted_ledger(index: int) -> None:
         for excerpt, kind, depends in _items
     ]
     assert blocking(sentence, items) == []
-    assert is_trusted(build(sentence, items))
+    assert is_trusted(bind(sentence, RequirementPlannerPayload.model_validate(typed_wire(items))))
 
 
 def test_prompt_illustrations_state_their_own_indexes() -> None:
@@ -125,11 +127,23 @@ def qwen_provider(replies: list[str]) -> Any:
 
 
 PROVIDERS = {"claude": claude_provider, "qwen": qwen_provider}
-VASE_FAN = VASE_ITEMS
+VASE_FAN = [*VASE_ITEMS[:-1], ("water", "entity", None), ("no water inside", "negative", [0, 10])]
+
+
+def typed_wire(items: list[Item]) -> dict[str, Any]:
+    """In these fixtures the explicit excluded item is listed last among participants."""
+    body = current_planner_reply(wire(items))
+    for row in body["requirements"]:
+        if row["kind"] == "negative":
+            row["negative_target"] = row["depends_on"][-1]
+    return body
 
 
 def dropped_code(result: Any) -> bool:
-    return "planner_repair_dropped_requirement" in {d.code for d in result.ledger.diagnostics}
+    return bool(
+        {"planner_repair_dropped_requirement", "planner_repair_changed_negative_scope"}
+        & {d.code for d in result.ledger.diagnostics}
+    )
 
 
 def flag_negative(body: dict[str, Any], *, on: bool) -> dict[str, Any]:
@@ -143,7 +157,9 @@ def flag_negative(body: dict[str, Any], *, on: bool) -> dict[str, Any]:
     return body
 
 
-def plan_with_raw_repair(first: str, second: dict[str, Any], provider: str) -> Any:
+def plan_with_raw_repair(
+    first: str, second: dict[str, Any], provider: str, *, repair_expected: bool = True
+) -> Any:
     try:
         first_body = json.loads(first)
     except ValueError:
@@ -156,13 +172,16 @@ def plan_with_raw_repair(first: str, second: dict[str, Any], provider: str) -> A
     work = invocation(raw=VASE, allow_cloud=True).model_copy(update={"enhanced_prompt": None})
     repair = 1 if provider == "claude" else 0
     result = asyncio.run(planner_service(scripted, repair=repair).plan(work))
-    assert scripted.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
+    expected = [PlannerAttemptKind.NORMAL]
+    if repair_expected:
+        expected.append(PlannerAttemptKind.REPAIR)
+    assert scripted.calls == expected
     return result
 
 
 def flagged_pair(*, first_on: bool, second_on: bool) -> tuple[str, dict[str, Any]]:
-    first = flag_negative(wire(VASE_FAN), on=first_on)
-    second = flag_negative(wire(VASE_ITEMS), on=second_on)
+    first = flag_negative(typed_wire(VASE_FAN), on=first_on)
+    second = flag_negative(typed_wire(VASE_FAN), on=second_on)
     return json.dumps(first), second
 
 
@@ -179,8 +198,13 @@ def test_a_repair_cannot_turn_the_requested_edit_flag_on(provider: str) -> None:
 @pytest.mark.parametrize("provider", sorted(PROVIDERS))
 def test_a_repair_cannot_turn_the_flag_on_after_an_unreadable_first_reply(provider: str) -> None:
     # The first reply binds nothing, so no flag can be kept: the cost is a review, never a grant.
-    result = plan_with_raw_repair("{not json", flag_negative(wire(VASE_ITEMS), on=True), provider)
-    assert not _trusted(result.ledger) and dropped_code(result)
+    result = plan_with_raw_repair(
+        "{not json", flag_negative(typed_wire(VASE_FAN), on=True), provider, repair_expected=False
+    )
+    assert not _trusted(result.ledger)
+    assert result.ledger.planner_attempts[-1].repair_skip_reason == (
+        "planner_repair_skipped_undeclared_negative"
+    )
 
 
 @pytest.mark.parametrize("provider", sorted(PROVIDERS))
@@ -222,17 +246,14 @@ def flag_last(body: dict[str, Any], count: int) -> dict[str, Any]:
 def test_a_repair_cannot_flag_a_span_broader_than_the_first_replys(provider: str) -> None:
     # QA F2: the first reply flagged "no water"; the repair keeps it and also flags the wider
     # "no water inside", which overlaps the flagged span but is not inside it.
-    first_items = [*VASE_FAN[:-1], ("no water", "negative", [0])]
-    first = json.dumps(flag_last(wire(first_items), 1))
-    both = [*VASE_ITEMS, ("no water", "negative", [0])]
-    wider = flag_last(wire(both), 2)
+    first_items = [*VASE_FAN[:-1], ("no water", "negative", [0, 10])]
+    first = json.dumps(flag_last(typed_wire(first_items), 1))
+    both = [*VASE_FAN, ("no water", "negative", [0, 10])]
+    wider = flag_last(typed_wire(both), 2)
     result = plan_with_raw_repair(first, wider, provider)
-    assert not _trusted(result.ledger) and dropped_code(result)
-    # Control: the same repair without the wider flag is not held (the merged-VLM suite covers
-    # a repair that flags a span inside the first reply's).
-    kept = flag_last(wire([*VASE_ITEMS, ("no water", "negative", [0])]), 2)
-    kept["requirements"][-2].pop("requested_edit")
-    kept["requirements"][-2].pop("change_kind")
+    assert not _trusted(result.ledger)
+    assert "planner_binding_negative_scope" in {d.code for d in result.ledger.diagnostics}
+    kept = flag_last(typed_wire(first_items), 1)
     assert _trusted(plan_with_raw_repair(first, kept, provider).ledger)
 
 
@@ -299,7 +320,7 @@ def test_model_declared_dependencies_are_not_inferred_from_prose(
     items: list[Item] = [*CUP_ENTITIES, ("red cup", kind, sorted(targets))]
     assert blocking(CUPS, items) == []
     ledger = build(CUPS, items)
-    assert is_trusted(ledger)
+    assert is_trusted(ledger) is (kind != "negative")
     subject = next(
         item for item in ledger.requirements if item.kind.value == kind and item.text == "red cup"
     )
@@ -357,7 +378,9 @@ def test_missing_or_false_atomicity_is_review_without_width_measurements() -> No
 @pytest.mark.parametrize("mutate", ["drop", "drop_entity", "retype", "respan", "retag", "keep"])
 def test_repair_preserves_exact_model_obligations(provider: str, mutate: str) -> None:
     text = "red cup and plate"
-    first = wire([("cup", "entity", None), ("plate", "entity", None), ("red", "attribute", [0])])
+    first = typed_wire(
+        [("cup", "entity", None), ("plate", "entity", None), ("red", "attribute", [0])]
+    )
     first["coverage_complete"] = False
     first["requirements"][2]["change_kind"] = "attribute"
     second = json.loads(json.dumps(first))

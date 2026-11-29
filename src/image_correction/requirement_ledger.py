@@ -7,7 +7,7 @@ import json
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Annotated, Any, Final, Literal, NamedTuple, Self
@@ -18,6 +18,7 @@ from pydantic import (
     Field,
     StrictBool,
     StrictInt,
+    ValidationError,
     field_validator,
     model_validator,
 )
@@ -39,6 +40,7 @@ from image_correction.text_carriers import (
     Polarity,
     carrier_role,
     join_carriers,
+    negative_display_span,
 )
 from image_correction.vlm_provider_ids import (
     PROVIDER_CLAUDE,
@@ -57,6 +59,7 @@ LOCAL_PLANNER_PROVIDER_ID = PROVIDER_LOCAL
 # Fixed schema-failure labels. The wire-v1 labels remain valid so that durable
 # evidence recorded before planner wire v2 can still be revalidated.
 PlannerSchemaCode = Literal[
+    "negative_target_binding",
     "item_non_object",
     "field_missing",
     "field_invalid",
@@ -200,6 +203,11 @@ class PlannerEscalationFailureCode(StrEnum):
     OUTPUT_TRUNCATED = "output_truncated"
 
 
+# Protocol-bound dependent-item vocabulary. An integer is a reply-local entity position.
+NegativeTargetTag = Literal["none", "predicate", "text"]
+NegativeTarget = Annotated[StrictInt, Field(ge=0, lt=MAX_LEDGER_REQUIREMENTS)] | NegativeTargetTag
+
+
 PlannerIssueCode = Literal[
     "segment_invalid",
     "excerpt_not_found",
@@ -209,6 +217,8 @@ PlannerIssueCode = Literal[
     "binding_unbound",
     "binding_ambiguous",
     "binding_duplicate_conflict",
+    "binding_negative_target_span",
+    "binding_negative_scope",
     "binding_inference_conflict",
     "binding_fan_out",
     "binding_entity_in_identity",
@@ -225,6 +235,8 @@ BLOCKING_PLANNER_ISSUES: frozenset[str] = frozenset(
         "binding_unbound",
         "binding_ambiguous",
         "binding_duplicate_conflict",
+        "binding_negative_target_span",
+        "binding_negative_scope",
         "binding_inference_conflict",
         "binding_fan_out",
         "binding_entity_in_identity",
@@ -250,6 +262,7 @@ _PARSED_OUTCOMES: Final = frozenset(
     }
 )
 NoDetailReason = Literal["no_plan_requested", "identity_mismatch", "provider_reported"]
+NEGATIVE_REPAIR_SKIPPED: Final = "planner_repair_skipped_undeclared_negative"
 # Protocol-bound grammar of ``provider_failure_detail``: a class name, then an optional HTTP status.
 PROVIDER_FAILURE_DETAIL_PATTERN: Final = r"^[A-Za-z][A-Za-z0-9]{0,47}(:[1-5][0-9]{2})?$"
 
@@ -276,6 +289,9 @@ class PlannerDetailItem(LedgerModel):
     )
     change_kind: ChangeKind | None = Field(default=None, exclude_if=lambda value: value is None)
     requested_edit: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+    negative_target: NegativeTarget | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     depends_on: tuple[StrictInt, ...] | None = Field(
         default=None, max_length=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: value is None
     )
@@ -388,12 +404,23 @@ class PlannerAttemptDetail(LedgerModel):
     issue_count: StrictInt = Field(ge=0)
     blocking_issue_count: StrictInt = Field(ge=0)
     uncovered_count: StrictInt = Field(ge=0)
+    # Denominator for externally adjudicated predicate-to-entity mistypes on the laptop round.
+    entity_negative_target_count: StrictInt | None = Field(
+        default=None, ge=0, exclude_if=lambda value: value is None
+    )
+    # Decision 795. These are indices in the first reply, before any repair reordering.
+    negative_target_from_repair: tuple[
+        Annotated[StrictInt, Field(ge=0, lt=MAX_LEDGER_REQUIREMENTS)], ...
+    ] = Field(default=(), max_length=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: not value)
     truncation: PlannerDetailTruncation | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 
     @model_validator(mode="after")
     def validate_detail(self) -> Self:
+        supplied = self.negative_target_from_repair
+        if supplied != tuple(sorted(set(supplied))):
+            raise ValueError("supplied negative targets must be in first-reply index order")
         cut = self.truncation or PlannerDetailTruncation.model_construct(
             omitted_items=0, omitted_issues=0, omitted_uncovered=0
         )
@@ -404,6 +431,12 @@ class PlannerAttemptDetail(LedgerModel):
         ):
             raise ValueError("detail counts disagree with its lists")
         recorded_blocking = sum(item.blocking for item in self.issues)
+        if self.entity_negative_target_count is not None and not (
+            sum(isinstance(item.negative_target, int) for item in self.items)
+            <= self.entity_negative_target_count
+            <= sum(isinstance(item.negative_target, int) for item in self.items) + cut.omitted_items
+        ):
+            raise ValueError("detail entity negative target count disagrees with its items")
         if self.truncation is None:
             if recorded_blocking != self.blocking_issue_count:
                 raise ValueError("detail blocking count disagrees with its issues")
@@ -513,6 +546,9 @@ class PlannerAttemptEvidence(LedgerModel):
     no_detail_reason: NoDetailReason | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    repair_skip_reason: Literal["planner_repair_skipped_undeclared_negative"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     # Decision 551: what the opt-in saved-reply write of a schema-failing attempt did. Omitted
     # while absent (switch off), so stored attempts keep their bytes.
     schema_failure_capture: PlannerCaptureLabel | None = Field(
@@ -532,9 +568,16 @@ class PlannerAttemptEvidence(LedgerModel):
 
     @model_validator(mode="after")
     def validate_detail_evidence(self) -> Self:
+        if self.repair_skip_reason is not None and self.attempt is PlannerAttemptKind.REPAIR:
+            raise ValueError("a skipped repair belongs to the preceding attempt")
         if self.provider_failure_detail is not None and self.outcome in _PARSED_OUTCOMES:
             raise ValueError("a provider failure detail needs a failed attempt")
         if self.detail is not None:
+            if (
+                self.detail.negative_target_from_repair
+                and self.attempt is not PlannerAttemptKind.REPAIR
+            ):
+                raise ValueError("supplied negative targets need a repair attempt")
             if self.outcome not in _PARSED_OUTCOMES or self.no_detail_reason is not None:
                 raise ValueError("planner detail needs a parsed outcome and no absence reason")
             truncated = self.detail.truncation is not None
@@ -700,6 +743,8 @@ class LedgerRequirement(LedgerModel):
     # erase, replace), not a description of what must be absent. Default false and omitted from
     # dumps while false, so every stored ledger digest keeps its bytes.
     requested_edit: StrictBool = Field(default=False, exclude_if=lambda value: not value)
+    # A tag ("predicate"/"text") or the durable ID of the excluded entity.
+    negative_target: RegistryId | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def negative_requirement_kind_follows_the_flag(self) -> Self:
@@ -710,6 +755,22 @@ class LedgerRequirement(LedgerModel):
             raise ValueError("an unflagged negative requirement authorises no change kind")
         if self.requested_edit and self.change_kind not in ALLOWED_NEGATIVE_CHANGE_KINDS:
             raise ValueError("a flagged negative requirement needs a removal-type change kind")
+        if self.negative_target is not None and (
+            not negative
+            or self.negative_target == "none"
+            or (
+                self.negative_target == "predicate" and (not self.depends_on or self.requested_edit)
+            )
+            or (
+                self.negative_target not in ("predicate", "text")
+                and self.negative_target not in self.depends_on
+            )
+            or (
+                self.requested_edit
+                and (self.negative_target == "text") != (self.change_kind is ChangeKind.TEXT)
+            )
+        ):
+            raise ValueError("requirement negative_target is incompatible with its binding")
         return self
 
     @field_validator("text")
@@ -986,6 +1047,7 @@ class CarrierRow(NamedTuple):
     end: int | None
     depends_on: tuple[str, ...]
     requested_edit: bool
+    negative_target: str | None = None
 
 
 def _inside(row: CarrierRow, negative: CarrierRow) -> bool:
@@ -1004,54 +1066,98 @@ def _inside(row: CarrierRow, negative: CarrierRow) -> bool:
 def negative_carrier_rows(
     rows: Iterable[CarrierRow], *, include_edit_targets: bool
 ) -> frozenset[str]:
-    """IDs of rows that only describe what a typed negative forbids (structure only).
+    """Only an exclusive, contained entity exclusion can fold its dependent rows."""
+    folded, _ = negative_scope_fold(rows, include_edit_targets=include_edit_targets)
+    return folded
 
-    Fail-closed allowlist. A row folds into a negative ``N`` only when its span lies wholly
-    inside ``N``'s span and either it is one of ``N``'s typed dependencies (the negated
-    target) or it depends on a row already folded into ``N`` (an attribute, count, relation
-    or event about that target). Any other row keeps its positive obligation even when its
-    text lies inside the negative span ("a red boat on the sea, no people"). The negated
-    target must be clear: a negative whose contained dependencies name more than one entity
-    (a subject and its object, or two objects) folds nothing, and a flagged edit negative must
-    single out exactly one entity (decision 562's rule). A folded row that any unfolded
-    positive row depends on is ambiguous: it is unfolded again and the rule is recomputed,
-    so nothing a positive row needs is dropped.
-    Negative rows never fold. The result does not depend on row order.
+
+def negative_scope_fold(
+    rows: Iterable[CarrierRow], *, include_edit_targets: bool
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Return folded rows and ambiguous negative IDs.
+
+    Each seed is one contained entity with one owner. Growth stays within that
+    owner's span and requires all dependencies to be owned there. Context and
+    predicate participants, and the dependencies of any retained positive, stay
+    mandatory. A seed that would consume a required entity invalidates its scope.
     """
-
     items = tuple(rows)
     by_id = {row.id: row for row in items}
-    negatives = [
-        row
-        for row in items
-        if row.kind is RequirementKind.NEGATIVE
-        and (include_edit_targets or not row.requested_edit)
-        and row.start is not None
-        and row.end is not None
-    ]
-    blocked: set[str] = set()
+    entities = tuple(row for row in items if row.kind is RequirementKind.ENTITY)
+    negatives = tuple(row for row in items if row.kind is RequirementKind.NEGATIVE)
+    owners: dict[str, list[CarrierRow]] = {}
+    by_span: dict[tuple[int | None, int | None], set[str]] = {}
+    blocked = {
+        dependency
+        for negative in negatives
+        for dependency in negative.depends_on
+        if dependency != negative.negative_target
+    }
+    for negative in negatives:
+        target_id = negative.negative_target
+        if target_id is not None and target_id not in ("predicate", "text"):
+            owners.setdefault(target_id, []).append(negative)
+            by_span.setdefault((negative.start, negative.end), set()).add(target_id)
+    seeds = {}
+    conflicts: set[str] = set()
+    for negative in negatives:
+        if negative.negative_target in ("predicate", "text"):
+            contained = {entity.id for entity in entities if _inside(entity, negative)}
+            if not contained <= set(negative.depends_on) or (
+                negative.negative_target == "text" and contained
+            ):
+                conflicts.add(negative.id)
+    for target_id, declarations in owners.items():
+        target = by_id.get(target_id)
+        for negative in declarations:
+            contained = {entity.id for entity in entities if _inside(entity, negative)}
+            siblings = by_span[(negative.start, negative.end)]
+            if (
+                target is None
+                or target.kind is not RequirementKind.ENTITY
+                or target_id not in negative.depends_on
+                or contained.intersection(negative.depends_on) != {target_id}
+                or not contained <= siblings
+                or any(
+                    row.negative_target in ("predicate", "text")
+                    and (row.start, row.end) == (negative.start, negative.end)
+                    for row in negatives
+                )
+                or len(declarations) != 1
+                or target_id in blocked
+                or any(
+                    row.kind is RequirementKind.COUNT
+                    and (row.start, row.end) == (negative.start, negative.end)
+                    for row in items
+                )
+            ):
+                conflicts.add(negative.id)
+            elif include_edit_targets or not negative.requested_edit:
+                seeds[negative.id] = target_id
+    # Do not admit a partial fold for a shared clause whose sibling scope is unresolved.
+    conflicting_spans = {(by_id[item].start, by_id[item].end) for item in conflicts}
+    for negative in negatives:
+        if (negative.start, negative.end) in conflicting_spans:
+            conflicts.add(negative.id)
+            seeds.pop(negative.id, None)
     while True:
         folded: set[str] = set()
         for negative in negatives:
-            owned = {
-                dependency
-                for dependency in negative.depends_on
-                if dependency not in blocked
-                and (target := by_id.get(dependency)) is not None
-                and _inside(target, negative)
-            }
-            entities = sum(by_id[target].kind is RequirementKind.ENTITY for target in owned)
-            if entities > 1 or (negative.requested_edit and entities != 1):
+            seed = seeds.get(negative.id)
+            if seed is None or seed in blocked:
                 continue
-            grew = bool(owned)
+            owned = {seed}
+            grew = True
             while grew:
                 grew = False
                 for row in items:
                     if (
                         row.id not in owned
                         and row.id not in blocked
+                        and row.kind is not RequirementKind.ENTITY
                         and _inside(row, negative)
-                        and not owned.isdisjoint(row.depends_on)
+                        and row.depends_on
+                        and owned.issuperset(row.depends_on)
                     ):
                         owned.add(row.id)
                         grew = True
@@ -1064,15 +1170,24 @@ def negative_carrier_rows(
             if dependency in folded
         }
         if not ambiguous:
-            return frozenset(folded)
+            return frozenset(folded), frozenset(conflicts)
         blocked |= ambiguous
+        invalid = {
+            (negative.start, negative.end)
+            for negative in negatives
+            if seeds.get(negative.id) in ambiguous
+        }
+        for negative in negatives:
+            if (negative.start, negative.end) in invalid:
+                conflicts.add(negative.id)
+                seeds.pop(negative.id, None)
 
 
 class RequirementLedger(LedgerModel):
     """Canonical mandatory obligations whose IDs are application-owned and stable."""
 
     contract_version: Literal["3"]
-    planner_payload_version: Literal["3"] | None = Field(
+    planner_payload_version: Literal["3", "4"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     # Recomputed replay marker makes a missing/downgraded lineage fail downstream,
@@ -1139,18 +1254,7 @@ class RequirementLedger(LedgerModel):
         """
 
         return negative_carrier_rows(
-            (
-                CarrierRow(
-                    item.id,
-                    item.kind,
-                    item.source.start,
-                    item.source.end,
-                    item.depends_on,
-                    item.requested_edit,
-                )
-                for item in self.requirements
-            ),
-            include_edit_targets=include_edit_targets,
+            map(ledger_carrier_row, self.requirements), include_edit_targets=include_edit_targets
         )
 
     @model_validator(mode="before")
@@ -1258,10 +1362,19 @@ class RequirementLedger(LedgerModel):
         _require_acyclic(graph)
         by_id = {item.id: item for item in self.requirements}
         for item in self.requirements:
+            if item.negative_target is not None and (
+                self.planner_payload_version != "4"
+                or item.source.start is None
+                or item.source.end is None
+                or any(
+                    by_id[target].kind is not RequirementKind.ENTITY for target in item.depends_on
+                )
+            ):
+                raise ValueError("typed negative scope requires exact v4 entity bindings")
             if item.binding_evidence is None:
                 continue
-            if self.planner_payload_version != "3":
-                raise ValueError("explicit binding evidence requires planner payload v3")
+            if self.planner_payload_version not in ("3", "4"):
+                raise ValueError("explicit binding evidence requires planner bindings")
             if item.kind not in _DEPENDENT_KINDS:
                 raise ValueError("explicit binding evidence requires a dependent kind")
             targets = [by_id[target] for target in item.depends_on]
@@ -1275,6 +1388,23 @@ class RequirementLedger(LedgerModel):
                 )
             ):
                 raise ValueError("explicit binding evidence requires exact source offsets")
+        _, negative_conflicts = negative_scope_fold(
+            map(ledger_carrier_row, self.requirements), include_edit_targets=True
+        )
+        if (
+            negative_conflicts
+            or self.has_untyped_model_negative
+            or any(
+                item.negative_target == "text"
+                and (
+                    item.text != item.source.excerpt
+                    or negative_display_span(item.source.excerpt, 0, len(item.source.excerpt))
+                    is None
+                )
+                for item in self.requirements
+            )
+        ):
+            object.__setattr__(self, "coverage_verdict", CoverageVerdict.NEEDS_REVIEW)
         if self.status is LedgerStatus.COMPLETE:
             if not self.requirements:
                 raise ValueError("a complete ledger requires at least one requirement")
@@ -1306,6 +1436,15 @@ class RequirementLedger(LedgerModel):
         return self
 
     @property
+    def has_untyped_model_negative(self) -> bool:
+        return any(
+            item.kind is RequirementKind.NEGATIVE
+            and item.source.extraction_method is not ExtractionMethod.STRUCTURED
+            and item.negative_target is None
+            for item in self.requirements
+        )
+
+    @property
     def sha256(self) -> str:
         """Return a deterministic digest used to bind later observations."""
 
@@ -1320,7 +1459,41 @@ class RequirementLedger(LedgerModel):
         return hashlib.sha256(encoded).hexdigest()
 
 
-PLANNER_PAYLOAD_CONTRACT_VERSION: Literal["3"] = "3"
+def ledger_carrier_row(item: LedgerRequirement) -> CarrierRow:
+    return CarrierRow(
+        item.id,
+        item.kind,
+        item.source.start,
+        item.source.end,
+        item.depends_on,
+        item.requested_edit,
+        item.negative_target,
+    )
+
+
+def negative_requirement_label(
+    text: str, target: str | None, participants: Iterable[str], texts: Mapping[str, str]
+) -> str:
+    """Name the bound absence and the separately required context in verifier data."""
+    context = ", ".join(
+        f"{identifier} ({texts[identifier]})" for identifier in participants if identifier != target
+    )
+    if target == "predicate":
+        return f"{text} [Forbidden predicate. Required visible participants: {context}]"
+    if target == "text":
+        span = negative_display_span(text, 0, len(text))
+        if span is None:
+            return f"{text} [Negative display string unbound]"
+        scope = f"Forbidden display string: {text[span[0] : span[1]]}"
+    elif target is not None:
+        scope = f"Excluded entity: {target} ({texts[target]})"
+    else:
+        return f"{text} [Negative scope untyped]"
+    suffix = f". Required visible context: {context}" if context else ""
+    return f"{text} [{scope}{suffix}]"
+
+
+PLANNER_PAYLOAD_CONTRACT_VERSION: Literal["4"] = "4"
 
 # Protocol-bound closed vocabularies of the wire-v8 language fields (T-LANG-MODEL-FIRST). They are
 # the enums the grammar offers the model; the profile chooses whether the fields are asked for
@@ -1360,6 +1533,9 @@ class PlannerRequirementItem(LedgerModel):
     # Missing means unverified; [] explicitly declares no entity participant.
     depends_on: tuple[StrictInt, ...] | None = Field(
         default=None, max_length=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: value is None
+    )
+    negative_target: NegativeTarget | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
     # V13: only a flagged command event may name retained obligations covering its intent.
     covered_by: tuple[StrictInt, ...] | None = Field(
@@ -1430,13 +1606,13 @@ class RequirementPlannerPayload(LedgerModel):
     """Strict planner reply shared by local and external planner providers.
 
     The application owns offsets and durable IDs. V3 carries explicit bindings and
-    semantic declarations. V2 remains decodable as historical, unverified evidence.
+    semantic declarations. V4 disambiguates negative scope. V2 and V3 remain readable.
     """
 
     coverage_complete: StrictBool | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
-    contract_version: Literal["2", "3"] = "2"
+    contract_version: Literal["2", "3", "4"] = "2"
     stage: Literal["requirement_planning"] = "requirement_planning"
     requirements: Annotated[
         tuple[PlannerRequirementItem, ...], Field(max_length=MAX_LEDGER_REQUIREMENTS)
@@ -1476,7 +1652,9 @@ class RequirementPlannerPayload(LedgerModel):
             for item in self.requirements
         ):
             raise PydanticCustomError("planner_binding_version", "bindings require payload v3")
-        failures = planner_binding_failures(self.requirements)
+        failures = planner_binding_failures(
+            self.requirements, typed_negatives=self.contract_version == "4"
+        )
         if failures:
             # The first failure in rule order is the one error (and fixed code) of the refusal.
             error_type, message = planner_binding_error(failures[0][0])
@@ -1506,6 +1684,18 @@ def planner_binding_error(code: str) -> tuple[str, str]:
     return code, _BINDING_MESSAGES[code]
 
 
+NEGATIVE_TARGET_ERRORS: Final = {
+    "planner_negative_target_missing": "dependent item requires negative_target",
+    "planner_negative_target_kind": "negative_target is incompatible with item kind",
+    "planner_negative_target_self": "negative_target cannot point to its own item",
+    "planner_negative_target_range": "negative_target is outside the requirements list",
+    "planner_negative_target_dependency": "negative_target must be listed in depends_on",
+    "planner_negative_target_entity": "negative_target must name an atomic entity",
+    "planner_negative_target_participants": "predicate requires affirmative entity participants",
+    "planner_negative_target_edit": "negative_target and the edit flag or change kind disagree",
+}
+
+
 _BINDING_MESSAGES: Final = {
     "planner_binding_duplicate": "duplicate binding index",
     "planner_binding_self": "self binding is forbidden",
@@ -1513,11 +1703,14 @@ _BINDING_MESSAGES: Final = {
     "planner_binding_cycle": "binding cycle is forbidden",
     "planner_binding_kind": "dependent kind cannot bind entities",
     "planner_binding_target_kind": "binding target must be an entity",
+    **NEGATIVE_TARGET_ERRORS,
 }
 
 
 def planner_binding_failures(
     requirements: Sequence[PlannerRequirementItem],
+    *,
+    typed_negatives: bool = False,
 ) -> tuple[tuple[str, int | None, int | None], ...]:
     """Every binding rule the reply breaks, as ``(code, item position, target position)``.
 
@@ -1580,7 +1773,63 @@ def planner_binding_failures(
                 and requirements[target_index].requested_edit
             ):
                 found.append(("planner_coverage_target_kind", index, target_index))
+    for index, item in enumerate(requirements):
+        error = _negative_target_error(requirements, index, item, typed_negatives=typed_negatives)
+        if error is not None:
+            scope_target = item.negative_target
+            found.append((error, index, scope_target if isinstance(scope_target, int) else None))
     return tuple(found)
+
+
+def _negative_target_error(
+    requirements: Sequence[PlannerRequirementItem],
+    index: int,
+    item: PlannerRequirementItem,
+    *,
+    typed_negatives: bool,
+) -> str | None:
+    target = item.negative_target
+    if target is None:
+        if "negative_target" in item.model_fields_set or (
+            typed_negatives and item.kind in _DEPENDENT_KINDS
+        ):
+            return "planner_negative_target_missing"
+        return None
+    if not typed_negatives or item.kind not in _DEPENDENT_KINDS:
+        return "planner_negative_target_kind"
+    if item.kind is not RequirementKind.NEGATIVE:
+        return None if target == "none" else "planner_negative_target_kind"
+    if target == "none":
+        return "planner_negative_target_kind"
+    if target == "predicate":
+        if item.requested_edit or item.change_kind is ChangeKind.TEXT:
+            return "planner_negative_target_edit"
+        if not item.depends_on or any(
+            not 0 <= position < len(requirements)
+            or requirements[position].atomic is not True
+            or requirements[position].polarity not in (None, "affirmative")
+            for position in item.depends_on
+        ):
+            return "planner_negative_target_participants"
+        return None
+    if target == "text":
+        return None if item.change_kind is ChangeKind.TEXT else "planner_negative_target_edit"
+    if target == index:
+        return "planner_negative_target_self"
+    if target >= len(requirements):
+        return "planner_negative_target_range"
+    if (
+        requirements[target].kind is not RequirementKind.ENTITY
+        or requirements[target].atomic is not True
+    ):
+        return "planner_negative_target_entity"
+    if target not in (item.depends_on or ()):
+        return "planner_negative_target_dependency"
+    if item.change_kind is ChangeKind.TEXT or (
+        item.requested_edit and item.change_kind not in ALLOWED_NEGATIVE_CHANGE_KINDS
+    ):
+        return "planner_negative_target_edit"
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1615,7 +1864,33 @@ class BoundRequirement:
     requested_edit: bool = False
     edit_command: bool = False
     atomic: bool = False
-    explicit_carriers: tuple[tuple[int, int, RequirementKind], ...] | None = None
+    explicit_carriers: tuple[RequirementKey, ...] | None = None
+    negative_target: tuple[int, int, RequirementKind] | Literal["predicate", "text"] | None = None
+
+
+RequirementKey = tuple[int, int, RequirementKind] | tuple[int, int, RequirementKind, str]
+
+
+def _negative_key(
+    target: tuple[int, int, RequirementKind] | Literal["predicate", "text"] | None,
+) -> str | None:
+    return f"entity:{target[0]}:{target[1]}" if isinstance(target, tuple) else target
+
+
+def _bound_key(item: BoundRequirement) -> RequirementKey:
+    base = (item.start, item.end, item.kind)
+    scope = _negative_key(item.negative_target)
+    return base if scope is None else (*base, scope)
+
+
+def _bound_requirement_id(original: PromptEnvelope, item: BoundRequirement) -> str:
+    return _requirement_id(
+        original.sha256,
+        f"{item.segment.locator}[{item.start}:{item.end}]",
+        item.kind,
+        original.raw_content[item.start : item.end],
+        negative_key=_negative_key(item.negative_target),
+    )
 
 
 def planner_segments(original: PromptEnvelope) -> tuple[PromptSegment, ...]:
@@ -1732,6 +2007,198 @@ def resolve_planner_credit(
     return bound, issues, credited
 
 
+NegativeScopeBinding = tuple[str, str, tuple[str, ...], bool, ChangeKind | None]
+UntypedNegativeScope = tuple[int, int, tuple[str, ...], bool, ChangeKind | None]
+
+
+@dataclass(frozen=True, slots=True)
+class NegativeScopeBaseline:
+    declared: frozenset[NegativeScopeBinding]
+    missing: tuple[tuple[int, UntypedNegativeScope], ...] = ()
+
+
+def negative_scope_baseline(
+    original: PromptEnvelope,
+    payload: RequirementPlannerPayload | None,
+    *,
+    reply_indices: tuple[int, ...] | None = None,
+) -> NegativeScopeBaseline | None:
+    """Bind every first-reply negative by offsets and durable participant identities."""
+    if payload is None:
+        return None
+    negative_indices = {
+        index
+        for index, item in enumerate(payload.requirements)
+        if item.kind is RequirementKind.NEGATIVE
+    }
+    missing_indices = {
+        index for index in negative_indices if payload.requirements[index].negative_target is None
+    }
+    if any(
+        "negative_target" in payload.requirements[index].model_fields_set
+        for index in missing_indices
+    ):
+        return None
+    protected = negative_indices | {
+        participant
+        for index in negative_indices
+        for participant in payload.requirements[index].depends_on or ()
+    }
+    bound, issues, _, trace = _resolve_planner_reply(original, payload)
+    if any(issue.blocking and issue.item in protected for issue in issues):
+        return None
+    ids = {_bound_key(item): _bound_requirement_id(original, item) for item in bound}
+    declared: set[NegativeScopeBinding] = set()
+    untyped: dict[tuple[int, int], UntypedNegativeScope] = {}
+    for item in bound:
+        if item.kind is not RequirementKind.NEGATIVE:
+            continue
+        row = _bound_carrier_row(item, ids[_bound_key(item)], ids)
+        metadata = (tuple(sorted(row.depends_on)), row.requested_edit, item.change_kind)
+        if row.negative_target is None:
+            untyped[item.start, item.end] = (item.start, item.end, *metadata)
+        else:
+            declared.add((row.id, row.negative_target, *metadata))
+    missing: list[tuple[int, UntypedNegativeScope]] = []
+    for index in sorted(missing_indices):
+        span = trace.item_spans[index]
+        scope = None if span is None else untyped.get(span)
+        raw_item = payload.requirements[index]
+        if scope is None or scope[3] != raw_item.requested_edit:
+            return None
+        start, end = scope[:2]
+        if _splits_combining_sequence(original.raw_content, start, end):
+            return None
+        if not scope[2] and (
+            (raw_item.requested_edit and raw_item.change_kind is not ChangeKind.TEXT)
+            or negative_display_span(original.raw_content, start, end) is None
+        ):
+            # A text exclusion is the only type that can bind with no participants.
+            return None
+        missing.append((index if reply_indices is None else reply_indices[index], scope))
+    return NegativeScopeBaseline(frozenset(declared), tuple(missing))
+
+
+def raw_negative_scope_baseline(
+    original: PromptEnvelope, raw: object
+) -> NegativeScopeBaseline | None:
+    """Recover negative declarations from bounded JSON rejected elsewhere in the reply."""
+    rows = raw.get("requirements") if isinstance(raw, dict) else None
+    if not isinstance(rows, list) or len(rows) > MAX_LEDGER_REQUIREMENTS:
+        return None
+    parsed: dict[int, PlannerRequirementItem] = {}
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict) or not isinstance(kind := row.get("kind"), str):
+            return None
+        if kind not in RequirementKind._value2member_map_:
+            return None
+        try:
+            parsed[index] = PlannerRequirementItem.model_validate(row)
+        except ValidationError:
+            if kind == RequirementKind.NEGATIVE:
+                return None
+    negatives = {index for index, row in parsed.items() if row.kind is RequirementKind.NEGATIVE}
+    if not negatives:
+        return NegativeScopeBaseline(frozenset())
+    positions = {index: position for position, index in enumerate(parsed)}
+    remapped = []
+    for row in parsed.values():
+        updates: dict[str, object] = {}
+        for field, indexes in (("depends_on", row.depends_on), ("covered_by", row.covered_by)):
+            if indexes is not None:
+                updates[field] = tuple(positions.get(index, -1) for index in indexes)
+        if isinstance(row.negative_target, int):
+            updates["negative_target"] = positions.get(row.negative_target, -1)
+        remapped.append(row.model_copy(update=updates))
+    protected = {positions[index] for index in negatives}
+    for position in tuple(protected):
+        protected.update(remapped[position].depends_on or ())
+    if any(
+        index in protected
+        and not (
+            code == "planner_negative_target_missing"
+            and index is not None
+            and remapped[index].kind is RequirementKind.NEGATIVE
+            and "negative_target" not in remapped[index].model_fields_set
+        )
+        for code, index, _ in planner_binding_failures(remapped, typed_negatives=True)
+    ):
+        return None
+    # This internal projection binds scope only. The entire repaired reply still
+    # goes through the strict payload model and the ordinary coverage gate.
+    payload = RequirementPlannerPayload.model_construct(
+        contract_version=PLANNER_PAYLOAD_CONTRACT_VERSION, requirements=tuple(remapped)
+    )
+    return negative_scope_baseline(original, payload, reply_indices=tuple(parsed))
+
+
+def record_negative_repair_skip(attempts: list[PlannerAttemptEvidence]) -> None:
+    """Annotate the first call without inventing an attempt or provider charge."""
+    attempts[-1] = attempts[-1].model_copy(update={"repair_skip_reason": NEGATIVE_REPAIR_SKIPPED})
+
+
+def repair_changes_negative_scope(
+    baseline: NegativeScopeBaseline | None,
+    requirements: Iterable[LedgerRequirement],
+) -> bool:
+    return repair_supplied_negative_targets(baseline, requirements) is None
+
+
+def repair_supplied_negative_targets(
+    baseline: NegativeScopeBaseline | None,
+    requirements: Iterable[LedgerRequirement],
+) -> dict[str, tuple[int, ...]] | None:
+    """Map newly typed ledger rows to their first-reply indices, or refuse changed lineage."""
+    if baseline is None:
+        return None
+    declared = set(baseline.declared)
+    missing: dict[UntypedNegativeScope, list[int]] = {}
+    for index, scope in baseline.missing:
+        missing.setdefault(scope, []).append(index)
+    supplied: dict[str, tuple[int, ...]] = {}
+    negatives = (
+        item
+        for item in requirements
+        if item.kind is RequirementKind.NEGATIVE
+        and item.source.extraction_method is not ExtractionMethod.STRUCTURED
+    )
+    for item in negatives:
+        target = item.negative_target
+        if target is None:
+            return None
+        metadata = (tuple(sorted(item.depends_on)), item.requested_edit, item.change_kind)
+        binding = (item.id, target, *metadata)
+        if binding in declared:
+            declared.remove(binding)
+            continue
+        start, end = item.source.start, item.source.end
+        if start is None or end is None:
+            return None
+        matching = [(start, end, *metadata)]
+        if target == "text" and negative_display_span(item.text, 0, len(item.text)) == (
+            1,
+            len(item.text) - 1,
+        ):
+            # The resolved quote includes delimiters that the first excerpt may have omitted.
+            matching.append((start + 1, end - 1, *metadata))
+        matched = [scope for scope in matching if scope in missing]
+        if len(matched) != 1:
+            return None
+        supplied[item.id] = tuple(missing.pop(matched[0]))
+    return None if declared or missing else supplied
+
+
+def with_repaired_negative_targets(
+    attempt: PlannerAttemptEvidence, supplied: Mapping[str, tuple[int, ...]] | None
+) -> PlannerAttemptEvidence:
+    """Record a bound type addition using the redacted repair detail."""
+    if not supplied or attempt.detail is None:
+        return attempt
+    indices = tuple(sorted(index for group in supplied.values() for index in group))
+    detail = attempt.detail.model_copy(update={"negative_target_from_repair": indices})
+    return attempt.model_copy(update={"detail": detail})
+
+
 def _resolve_planner_reply(
     original: PromptEnvelope, payload: RequirementPlannerPayload
 ) -> tuple[
@@ -1751,7 +2218,7 @@ def _resolve_planner_reply(
     by_index = {item.index: item for item in segments}
     issues: list[PlannerIssue] = []
     places: dict[int, tuple[int, int]] = {}
-    keys: dict[int, tuple[int, int, RequirementKind]] = {}
+    base_keys: dict[int, tuple[int, int, RequirementKind]] = {}
     represented: set[int] = set()
     for index, item in enumerate(payload.requirements):
         located = _locate(raw, by_index, item.segment, item.excerpt, issues, index)
@@ -1767,7 +2234,7 @@ def _resolve_planner_reply(
             )
             continue
         places[index] = (start, end)
-        keys[index] = (start, end, item.kind)
+        base_keys[index] = (start, end, item.kind)
         if item.atomic is not True:
             issues.append(
                 PlannerIssue(
@@ -1813,8 +2280,62 @@ def _resolve_planner_reply(
             issues.append(
                 PlannerIssue("segment_uncovered", segment.index, "No model coverage evidence.")
             )
-    bound: dict[tuple[int, int, RequirementKind], BoundRequirement] = {}
-    first: dict[tuple[int, int, RequirementKind], int] = {}
+    targets: dict[int, tuple[int, int, RequirementKind] | Literal["predicate", "text"]] = {}
+    keys: dict[int, RequirementKey] = dict(base_keys)
+    display_places: dict[int, tuple[int, int]] = {}
+    for index, item in enumerate(payload.requirements):
+        if item.kind is not RequirementKind.NEGATIVE or index not in base_keys:
+            continue
+        start, end = places[index]
+        target = item.negative_target
+        if isinstance(target, int):
+            entity = base_keys.get(target)
+            if (
+                entity is None
+                or not start <= entity[0] < entity[1] <= end
+                or item.count_basis is not None
+                or _splits_combining_sequence(raw, start, end)
+                or _splits_combining_sequence(raw, entity[0], entity[1])
+            ):
+                issues.append(
+                    PlannerIssue(
+                        "binding_negative_target_span",
+                        item.segment,
+                        "The entity target must bind inside its exclusion and carry no count.",
+                        index,
+                    )
+                )
+                del keys[index]
+                continue
+            targets[index] = entity
+        elif target in ("predicate", "text"):
+            display = negative_display_span(raw, start, end) if target == "text" else None
+            segment = by_index[item.segment]
+            if _splits_combining_sequence(raw, start, end) or (
+                target == "text"
+                and (display is None or not segment.start < display[0] < display[1] < segment.end)
+            ):
+                issues.append(
+                    PlannerIssue(
+                        "binding_negative_target_span",
+                        item.segment,
+                        "The typed negative requires an exact, unambiguous source span.",
+                        index,
+                    )
+                )
+                del keys[index]
+                continue
+            if display == (start, end):
+                # Keep the paired delimiters in durable source evidence for verification.
+                display_places[index] = (start - 1, end + 1)
+                base_keys[index] = (start - 1, end + 1, item.kind)
+            targets[index] = target
+        if index in targets:
+            scope = _negative_key(targets[index])
+            assert scope is not None
+            keys[index] = (*base_keys[index], scope)
+    bound: dict[RequirementKey, BoundRequirement] = {}
+    first: dict[RequirementKey, int] = {}
     duplicate: dict[int, int] = {}
     bound_items: set[int] = set()
     conflicting_items: set[int] = set()
@@ -1834,8 +2355,12 @@ def _resolve_planner_reply(
                 )
             )
             continue
-        explicit = None if dependencies is None else tuple(keys[target] for target in dependencies)
-        start, end = places[index]
+        explicit = (
+            None
+            if dependencies is None
+            else tuple(sorted({base_keys[target] for target in dependencies}))
+        )
+        start, end = display_places.get(index, places[index])
         edit_command = item.requested_edit and item.kind is RequirementKind.EVENT
         change = item.change_kind
         requested_edit = item.requested_edit and not edit_command
@@ -1858,7 +2383,8 @@ def _resolve_planner_reply(
             atomic=item.atomic is True,
             explicit_carriers=None
             if item.covered_by is None
-            else tuple(dict.fromkeys(keys[target] for target in item.covered_by)),
+            else tuple(sorted({keys[target] for target in item.covered_by})),
+            negative_target=targets.get(index),
         )
         key = keys[index]
         bound_items.add(index)
@@ -1880,13 +2406,13 @@ def _resolve_planner_reply(
     # Missing metadata can block admission while the declaration still has an exact carrier.
     # Conflicting duplicates leave both declarations unresolved, including the retained carrier.
     for index, item in enumerate(payload.requirements):
-        if (index not in bound_items or index in conflicting_items) and _declares_text(
-            item.kind, item.change_kind, item.requested_edit
+        if (index not in bound_items or index in conflicting_items) and (
+            item.negative_target == "text"
+            or _declares_text(item.kind, item.change_kind, item.requested_edit)
         ):
             issues.append(_text_unbound(item.segment, index))
-    ordered = tuple(
-        sorted(bound.values(), key=lambda item: (item.start, item.end, item.kind.value))
-    )
+    ordered = tuple(sorted(bound.values(), key=_bound_key))
+    issues.extend(_scope_issues(original, bound, first))
     trace = PlannerReplyTrace(
         item_spans=tuple(places.get(index) for index in range(len(payload.requirements))),
         duplicate_of=tuple(duplicate.get(index) for index in range(len(payload.requirements))),
@@ -1894,6 +2420,47 @@ def _resolve_planner_reply(
         uncovered=(),
     )
     return ordered, tuple(issues), (), trace
+
+
+def _splits_combining_sequence(raw: str, start: int, end: int) -> bool:
+    return any(
+        0 < offset < len(raw) and unicodedata.category(raw[offset]).startswith("M")
+        for offset in (start, end)
+    )
+
+
+def _scope_issues(
+    original: PromptEnvelope,
+    bound: Mapping[RequirementKey, BoundRequirement],
+    first: Mapping[RequirementKey, int],
+) -> tuple[PlannerIssue, ...]:
+    ids = {key: _bound_requirement_id(original, item) for key, item in bound.items()}
+    _, conflicts = negative_scope_fold(
+        (_bound_carrier_row(item, ids[key], ids) for key, item in bound.items()),
+        include_edit_targets=True,
+    )
+    return tuple(
+        PlannerIssue(
+            "binding_negative_scope", item.segment.index, "Negative scope is ambiguous.", first[key]
+        )
+        for key, item in bound.items()
+        if ids[key] in conflicts
+    )
+
+
+def _bound_carrier_row(
+    item: BoundRequirement, identifier: str, ids: Mapping[RequirementKey, str]
+) -> CarrierRow:
+    target = item.negative_target
+    return CarrierRow(
+        identifier,
+        item.kind,
+        item.start,
+        item.end,
+        tuple(ids[key] for key in item.explicit_dependencies or ()),
+        item.requested_edit,
+        ids[target] if isinstance(target, tuple) else target,
+    )
 
 
 def _locate(
@@ -1986,6 +2553,7 @@ def analyse_planner_reply(
                     else tuple(sorted(set(requirement.depends_on)))
                 ),
                 covered_by=requirement.covered_by,
+                negative_target=requirement.negative_target,
                 duplicate_of=trace.duplicate_of[index],
                 **located,
             )
@@ -2038,6 +2606,11 @@ def analyse_planner_reply(
         issue_count=len(entries),
         blocking_issue_count=sum(item.blocking for item in entries),
         uncovered_count=len(runs),
+        entity_negative_target_count=(
+            sum(isinstance(item.negative_target, int) for item in items)
+            if payload.contract_version == "4"
+            else None
+        ),
         truncation=(
             PlannerDetailTruncation(
                 omitted_items=cut.omitted_items,
@@ -2093,13 +2666,25 @@ CarrierKey = tuple[str, int, int, Polarity]
 
 def _carrier_keys(
     raw: str,
-    items: Iterable[tuple[str, int, int, RequirementKind, ChangeKind | None, bool, str | None]],
+    items: Iterable[
+        tuple[str, int, int, RequirementKind, ChangeKind | None, bool, str | None, str | None]
+    ],
 ) -> frozenset[CarrierKey]:
-    """The joined carrier spans of ``(segment, start, end, kind, change_kind, flagged, id)``."""
+    """Join the visible text spans identified by the bound rows."""
 
     pieces: list[CarrierPiece] = []
-    for segment, start, end, kind, change_kind, flagged, identity in items:
-        role = carrier_role(kind=kind, change_kind=change_kind, requested_edit=flagged)
+    for segment, start, end, kind, change_kind, flagged, identity, negative_target in items:
+        role = carrier_role(
+            kind=kind,
+            change_kind=change_kind,
+            requested_edit=flagged,
+            negative_target=negative_target,
+        )
+        if negative_target == "text":
+            display = negative_display_span(raw, start, end)
+            if display is None:
+                continue
+            start, end = display
         if role == "present" or role == "absent":
             pieces.append(CarrierPiece(segment, start, end, role, identity))
     return frozenset(
@@ -2147,6 +2732,9 @@ def unreadable_text_baseline(raw_plan: object) -> TextBaseline | None:
         (row.get("segment"), row.get("kind"), row.get("requested_edit", False), row.get("excerpt"))
         for row in requirements
         if isinstance(row, dict)
+        and not (
+            row.get("kind") == RequirementKind.NEGATIVE and row.get("negative_target") == "text"
+        )
         and _declares_text(
             row.get("kind"), row.get("change_kind"), row.get("requested_edit", False)
         )
@@ -2177,6 +2765,7 @@ def text_baseline(
                 item.change_kind,
                 item.requested_edit,
                 None,
+                "text" if item.negative_target == "text" else None,
             )
             for item in bound
             if item.provider_authored
@@ -2223,6 +2812,8 @@ def repair_changes_text(
     first: TextBaseline | None,
     original: PromptEnvelope,
     requirements: Iterable[LedgerRequirement],
+    *,
+    supplied_negative_ids: Collection[str] = (),
 ) -> bool:
     """True when a repaired ledger's text carriers differ from the first reply's.
 
@@ -2232,23 +2823,26 @@ def repair_changes_text(
 
     if first is None or first.carriers is None:
         return False
-    repaired = _carrier_keys(
-        original.raw_content,
+    rows = tuple(
         (
-            (
-                item.source.locator.rpartition("[")[0],
-                item.source.start,
-                item.source.end,
-                item.kind,
-                item.change_kind,
-                item.requested_edit,
-                item.id,
-            )
-            for item in requirements
-            if item.source.start is not None and item.source.end is not None
-        ),
+            item.source.locator.rpartition("[")[0],
+            item.source.start,
+            item.source.end,
+            item.kind,
+            item.change_kind,
+            item.requested_edit,
+            item.id,
+            item.negative_target,
+        )
+        for item in requirements
+        if item.source.start is not None and item.source.end is not None
     )
-    return repaired != first.carriers
+    repaired = _carrier_keys(original.raw_content, rows)
+    # A matched, newly typed negative may add its own text carrier. Earlier carriers still bind.
+    supplied = _carrier_keys(
+        original.raw_content, (row for row in rows if row[6] in supplied_negative_ids)
+    )
+    return repaired != first.carriers | supplied
 
 
 def flagged_negative_spans(
@@ -2365,7 +2959,7 @@ def ledger_from_planner_payload(
         raise ValueError("edit_instruction must be a boolean")
     requirements, issues, credited = resolve_planner_credit(original, payload)
     folded: tuple[FoldedFragment, ...] = ()
-    if edit_instruction:
+    if edit_instruction and not any(item.blocking for item in issues):
         requirements, credited, folded = fold_edit_fragments(
             original,
             requirements,
@@ -2397,22 +2991,26 @@ def ledger_from_planner_payload(
                 message="The planner reply did not bind every prompt segment to exact source text.",
             )
         )
+    invalid_binding = any(
+        item.code.startswith("binding_") and item.code != "binding_negative_scope"
+        for item in issues
+    )
     return _ledger(
         original,
         enhanced,
-        requirements=[]
-        if any(item.code.startswith("binding_") for item in issues)
-        else list(requirements),
+        requirements=[] if invalid_binding else list(requirements),
         diagnostics=diagnostics,
         attempts=attempts,
         provider_id=provider_id,
         extraction_method=extraction_method,
         coverage_verdict=coverage_verdict,
         model_coverage_complete=payload.coverage_complete,
-        planner_payload_version="3" if payload.contract_version == "3" else None,
+        planner_payload_version=(
+            payload.contract_version if payload.contract_version != "2" else None
+        ),
         clarification=payload.clarification,
         unbound_text_items=sum(item.code == "text_unbound" for item in issues),
-        folded_fragments=() if any(item.code.startswith("binding_") for item in issues) else folded,
+        folded_fragments=() if invalid_binding else folded,
         edit_job=edit_instruction,
     )
 
@@ -2427,7 +3025,7 @@ def _model_command_carried(
     carriers = command.explicit_carriers
     if not carriers:
         return False
-    by_key = {(item.start, item.end, item.kind): item for item in requirements}
+    by_key = {_bound_key(item): item for item in requirements}
     if any(
         key not in by_key or not by_key[key].atomic or by_key[key].edit_command for key in carriers
     ):
@@ -2436,7 +3034,7 @@ def _model_command_carried(
         verdict = order_verdicts.verdicts.get((command.start, command.end))
         if order_verdicts.response_sha256 is None or verdict is None or verdict.role != "order":
             return False
-        entities = {(start, end) for start, end, kind in carriers if kind is RequirementKind.ENTITY}
+        entities = {(key[0], key[1]) for key in carriers if key[2] is RequirementKind.ENTITY}
         if not set(verdict.taken) <= entities:
             return False
     return True
@@ -2451,7 +3049,7 @@ def fold_edit_fragments(
 ) -> tuple[tuple[BoundRequirement, ...], tuple[CreditedSpan, ...], tuple[FoldedFragment, ...]]:
     """Fold only explicit model edit-command events; never narrow negative obligations."""
 
-    declared = {(item.start, item.end, item.kind) for item in requirements}
+    declared = {_bound_key(item) for item in requirements}
     dropped = [
         item
         for item in requirements
@@ -2471,7 +3069,7 @@ def fold_edit_fragments(
     if not dropped or len(dropped) == len(requirements):
         return requirements, credited, ()
     fragments: list[FoldedFragment] = []
-    by_key = {(item.start, item.end, item.kind): item for item in requirements}
+    by_key = {_bound_key(item): item for item in requirements}
     for item in dropped:
         assert item.change_kind is not None
         fragments.append(
@@ -2482,12 +3080,7 @@ def fold_edit_fragments(
                 end=item.end,
                 change_kind=item.change_kind,
                 model_carriers=tuple(
-                    _requirement_id(
-                        original.sha256,
-                        f"{by_key[key].segment.locator}[{key[0]}:{key[1]}]",
-                        key[2],
-                        original.raw_content[key[0] : key[1]],
-                    )
+                    _bound_requirement_id(original, by_key[key])
                     for key in item.explicit_carriers or ()
                 ),
                 order_check_sha256=None
@@ -2593,7 +3186,7 @@ def _ledger(
     extraction_method: ExtractionMethod,
     coverage_verdict: CoverageVerdict,
     model_coverage_complete: bool | None = None,
-    planner_payload_version: Literal["3"] | None = None,
+    planner_payload_version: Literal["3", "4"] | None = None,
     clarification: PlannerClarification | None = None,
     unbound_text_items: int = 0,
     folded_fragments: tuple[FoldedFragment, ...] = (),
@@ -2603,15 +3196,12 @@ def _ledger(
     minted: list[tuple[BoundRequirement, str, str]] = []
     for item in requirements:
         locator = f"{item.segment.locator}[{item.start}:{item.end}]"
-        text = raw[item.start : item.end]
-        minted.append((item, locator, _requirement_id(original.sha256, locator, item.kind, text)))
+        minted.append((item, locator, _bound_requirement_id(original, item)))
     ledger_requirements: list[LedgerRequirement] = []
-    minted_ids = {(item.start, item.end, item.kind): item_id for item, _, item_id in minted}
+    minted_ids = {_bound_key(item): item_id for item, _, item_id in minted}
     for item, locator, requirement_id in minted:
         # Execute only the model's explicit entity references, never span-containment inference.
-        depends_on = tuple(
-            dict.fromkeys(minted_ids[key] for key in item.explicit_dependencies or ())
-        )
+        carrier = _bound_carrier_row(item, requirement_id, minted_ids)
         text = raw[item.start : item.end]
         ledger_requirements.append(
             LedgerRequirement(
@@ -2630,7 +3220,8 @@ def _ledger(
                     ),
                     provider_id=provider_id if item.provider_authored else None,
                 ),
-                depends_on=depends_on,
+                depends_on=carrier.depends_on,
+                negative_target=carrier.negative_target,
                 binding_evidence=item.binding_evidence,
                 change_kind=item.change_kind,
                 requested_edit=item.requested_edit,
@@ -2701,9 +3292,13 @@ def _requirement_id(
     locator: str,
     kind: RequirementKind,
     text: str,
+    *,
+    negative_key: str | None = None,
 ) -> str:
-    encoded = f"{prompt_sha256}\x00{locator}\x00{kind.value}\x00{text}".encode()
-    return f"req_{hashlib.sha256(encoded).hexdigest()[:24]}"
+    identity = f"{prompt_sha256}\x00{locator}\x00{kind.value}\x00{text}"
+    if negative_key is not None:
+        identity += f"\x00{negative_key}"
+    return f"req_{hashlib.sha256(identity.encode()).hexdigest()[:24]}"
 
 
 def _require_acyclic(graph: Mapping[str, tuple[str, ...]]) -> None:

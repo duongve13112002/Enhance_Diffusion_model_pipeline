@@ -1,9 +1,9 @@
 """Execute explicitly annotated model fixture data; never interpret natural-language prose.
 
 Each annotation's key is a RequirementKind wire value supplied by the test author.
-The fixture serves that declaration as a model reply. Unknown keys are errors, not
-synonyms, and dependent annotations declare no participant unless supplied separately.
-This is synthetic model evidence only.
+Dependent annotations declare no participant. Explicit negative tags stand for
+application-authored standalone exclusions. Natural-language planner scope has
+its own fixtures with explicit targets.
 """
 
 from collections.abc import Sequence
@@ -12,7 +12,10 @@ from typing import Any
 from image_correction.audit_plan import RequirementKind
 from image_correction.prompts import PromptEnvelope, TagToken
 from image_correction.requirement_ledger import (
+    CoverageVerdict,
     ExtractionMethod,
+    LedgerStatus,
+    RequirementLedger,
     RequirementPlannerPayload,
     ledger_from_planner_payload,
 )
@@ -60,7 +63,7 @@ def annotated_model_ledger(envelope: PromptEnvelope, enhanced: PromptEnvelope | 
                 ),
             }
         )
-    return ledger_from_planner_payload(
+    ledger = ledger_from_planner_payload(
         original=envelope,
         enhanced=enhanced,
         payload=RequirementPlannerPayload.model_validate(
@@ -76,3 +79,21 @@ def annotated_model_ledger(envelope: PromptEnvelope, enhanced: PromptEnvelope | 
         edit_instruction=False,
         order_verdicts=None,
     )
+    if ledger.has_untyped_model_negative:
+        return declare_standalone_exclusions(ledger)
+    return ledger
+
+
+def declare_standalone_exclusions(ledger: RequirementLedger) -> RequirementLedger:
+    """Use explicitly annotated exclusions as application-authored test data."""
+    stored = ledger.model_dump(mode="python")
+    for row in stored["requirements"]:
+        if row["kind"] is RequirementKind.NEGATIVE:
+            row["source"].update(extraction_method=ExtractionMethod.STRUCTURED, provider_id=None)
+    if (
+        ledger.status is LedgerStatus.COMPLETE
+        and ledger.model_coverage_complete is True
+        and ledger.has_untyped_model_negative
+    ):
+        stored["coverage_verdict"] = CoverageVerdict.TRUSTED
+    return RequirementLedger.model_validate(stored)

@@ -61,11 +61,19 @@ from image_correction.contracts import CorrectionPolicy
 from image_correction.global_edits import global_requirement_allowed, global_scope_targets
 from image_correction.immutables import deep_freeze
 from image_correction.region_replan import RegionHint
-from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
+from image_correction.requirement_ledger import (
+    CoverageVerdict,
+    LedgerRequirement,
+    LedgerStatus,
+    RequirementLedger,
+    ledger_carrier_row,
+    negative_requirement_label,
+)
 from image_correction.requirement_reconciliation import (
     NEGATIVE_CARRIER_EVIDENCE,
     NEGATIVE_EDIT_CARRIER_PREFIX,
     pending_recheck_ids,
+    predicate_only_participants,
     replaced_entity_ids,
 )
 from image_correction.vlm_prompts import ImageManifestEntry, RenderedVlmPrompt
@@ -249,8 +257,17 @@ def _answers_for(kind: RequirementKind) -> dict[str, tuple[RequirementStatus, Ob
     }
 
 
-def _requirement_label(kind: RequirementKind, text: str) -> str:
-    return f"must NOT appear: {text}" if kind is RequirementKind.NEGATIVE else text
+def _requirement_label(ledger: RequirementLedger, item: LedgerRequirement) -> str:
+    if item.kind is not RequirementKind.NEGATIVE:
+        return item.text
+    if item.negative_target is None:
+        return f"must NOT appear: {item.text}"
+    return negative_requirement_label(
+        item.text,
+        item.negative_target,
+        item.depends_on,
+        {row.id: row.text for row in ledger.requirements},
+    )
 
 
 def _require_complete(ledger: RequirementLedger) -> None:
@@ -280,7 +297,7 @@ def observation_schema(ledger: RequirementLedger) -> dict[str, Any]:
             "properties": {
                 "requirement": {
                     "type": "string",
-                    "const": _requirement_label(requirement.kind, requirement.text),
+                    "const": _requirement_label(ledger, requirement),
                 },
                 "evidence": {"type": "string", "pattern": EVIDENCE_PATTERN},
                 "answer": {"type": "string", "enum": list(_answers_for(requirement.kind))},
@@ -365,7 +382,7 @@ def edit_schema(
             "properties": {
                 "requirement": {
                     "type": "string",
-                    "const": _requirement_label(requirement.kind, requirement.text),
+                    "const": _requirement_label(ledger, requirement),
                 },
                 "instruction": {
                     "type": "string",
@@ -411,9 +428,7 @@ def _requirement_rows(ledger: RequirementLedger, indices: tuple[int, ...]) -> li
         {
             "key": _key(index),
             "kind": ledger.requirements[index].kind.value,
-            "requirement": _requirement_label(
-                ledger.requirements[index].kind, ledger.requirements[index].text
-            ),
+            "requirement": _requirement_label(ledger, ledger.requirements[index]),
         }
         for index in indices
     ]
@@ -561,7 +576,7 @@ def parse_observations(
         item = payload[_key(index)]
         if not isinstance(item, Mapping) or set(item) != {"requirement", "evidence", "answer"}:
             raise ObservationAuditError("observation item shape is invalid")
-        if item["requirement"] != _requirement_label(requirement.kind, requirement.text):
+        if item["requirement"] != _requirement_label(ledger, requirement):
             raise ObservationAuditError("observation item does not restate its requirement")
         answer = item["answer"]
         pair = _answers_for(requirement.kind).get(answer) if isinstance(answer, str) else None
@@ -605,7 +620,7 @@ def parse_edit_proposals(
             expected_keys.add("target_quote")
         if not isinstance(item, Mapping) or set(item) != expected_keys:
             raise ObservationAuditError("edit proposal shape is invalid")
-        if item["requirement"] != _requirement_label(requirement.kind, requirement.text):
+        if item["requirement"] != _requirement_label(ledger, requirement):
             raise ObservationAuditError("edit proposal does not restate its requirement")
         scope = item["scope"]
         if scope not in allowed_scopes:
@@ -688,7 +703,7 @@ def preservation_goals(
     edit_ids = {item.id for item in ledger.requirements if item.requested_edit}
     exclude_ids = exclude_ids | replaced_entity_ids(
         (
-            (item.id, item.kind, verdict.status, item.depends_on)
+            (ledger_carrier_row(item), verdict.status)
             for item, verdict in zip(ledger.requirements, verdicts, strict=True)
         ),
         edit_ids,
@@ -712,6 +727,7 @@ def _requirement_payload(
     status_override: Mapping[int, RequirementStatus] | None = None,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    typed_scope = any(item.negative_target is not None for item in ledger.requirements)
     edit_carriers = ledger.negative_carrier_ids() - ledger.negative_carrier_ids(
         include_edit_targets=False
     )
@@ -735,8 +751,23 @@ def _requirement_payload(
                     "kind": "user_prompt",
                     "ref": "original_prompt",
                     "span": requirement.source.excerpt,
+                    **(
+                        {"start": requirement.source.start, "end": requirement.source.end}
+                        if typed_scope and requirement.source.start is not None
+                        else {}
+                    ),
                 },
                 "depends_on": list(requirement.depends_on),
+                **(
+                    {"negative_target": requirement.negative_target}
+                    if requirement.negative_target is not None
+                    else {}
+                ),
+                **(
+                    {"requested_edit": True}
+                    if requirement.requested_edit and requirement.negative_target is not None
+                    else {}
+                ),
                 "status": status.value,
                 "evidence": evidence,
                 "observation_type": observation.value,
@@ -1773,6 +1804,7 @@ def _routes_to_review(
     """Whether the plan is REVIEW regardless of placement, so a call would be wasted."""
 
     carriers = ledger.negative_carrier_ids(include_edit_targets=False)
+    predicate_participants = predicate_only_participants(ledger)
     for index, verdict in enumerate(verdicts):
         if ledger.requirements[index].id in carriers:
             continue
@@ -1780,6 +1812,8 @@ def _routes_to_review(
             return True
         if verdict.status is not RequirementStatus.VIOLATED:
             continue
+        if ledger.requirements[index].id in predicate_participants:
+            return True
         proposal = proposals.get(index)
         if proposal is None or proposal.scope == "needs_human":
             return True

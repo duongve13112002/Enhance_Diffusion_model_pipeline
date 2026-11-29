@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Final
 
@@ -29,10 +30,14 @@ from image_correction.qwen_client import (
     parse_single_json_object,
 )
 from image_correction.requirement_ledger import (
+    NegativeScopeBaseline,
     RequirementLedger,
     TextBaseline,
     flagged_event_spans,
     flagged_negative_spans,
+    negative_scope_baseline,
+    raw_negative_scope_baseline,
+    repair_changes_negative_scope,
     repair_changes_text,
     repair_raises_edit_command,
     repair_raises_edit_flag,
@@ -41,7 +46,7 @@ from image_correction.requirement_ledger import (
 )
 
 # Artifact-bound: the repair template id and its digest are recorded with the repaired call.
-MERGED_VLM_REPAIR_TEMPLATE_ID: Final = "merged_vlm_repair_v01"
+MERGED_VLM_REPAIR_TEMPLATE_ID: Final = "merged_vlm_repair_v02"
 # Protocol-bound wire version of the repair payload.
 MERGED_VLM_REPAIR_CONTRACT_VERSION: Final = "merged-vlm-repair-v1"
 # Protocol-bound closed code of a repaired reply that loosened a verdict of the first reply.
@@ -68,7 +73,9 @@ REPAIR_RULES: Final = (
     "the new reply passes every check the issues name. Keep the same judgement of each "
     "concept wherever the previous reply was sound; never turn an 'excluded' or 'unclear' "
     "concept into 'wanted' because of this repair, because the application refuses such a "
-    "reply. Answer with the JSON object of the original output_schema only."
+    "reply. Keep every negative's exact clause, scope, excluded entity or required participants "
+    "and edit flag. Reply-local indexes may change only to preserve those bindings. "
+    "Answer with the JSON object of the original output_schema only."
 )
 MERGED_VLM_REPAIR_TEMPLATE_SHA256: Final = hashlib.sha256(
     f"{MERGED_VLM_REPAIR_TEMPLATE_ID}\0{REPAIR_RULES}".encode()
@@ -157,6 +164,8 @@ def repair_flag_refusal(
     original: PromptEnvelope,
     first: MergedReply | None,
     repaired: RequirementLedger,
+    *,
+    negative_scopes: NegativeScopeBaseline | None = None,
 ) -> str | None:
     """``repair_raised_edit_flag`` when the repaired plan flags a span the first reply did not.
 
@@ -165,11 +174,18 @@ def repair_flag_refusal(
     reply that did not parse, or carried no plan, flags nothing, so no flag may appear.
     """
 
-    spans = flagged_negative_spans(
-        original,
-        None if first is None else first.plan,
-    )
-    if repair_raises_edit_flag(spans, repaired.requirements):
+    first_plan = None if first is None else first.plan
+    if repair_changes_negative_scope(
+        negative_scope_baseline(original, first_plan)
+        if negative_scopes is None
+        else negative_scopes,
+        repaired.requirements,
+    ):
+        return "repair_changed_negative_scope"
+    spans = flagged_negative_spans(original, first_plan)
+    if repair_raises_edit_flag(
+        spans, (item for item in repaired.requirements if item.negative_target is None)
+    ):
         return REPAIR_RAISED_EDIT_FLAG
     events = flagged_event_spans(
         original,
@@ -178,6 +194,22 @@ def repair_flag_refusal(
     if repair_raises_edit_command(events, repaired.folded_fragments):
         return REPAIR_RAISED_EDIT_FLAG
     return None
+
+
+def merged_negative_scope_baseline(
+    original: PromptEnvelope,
+    first: MergedReply | None,
+    first_content: str,
+    *,
+    max_response_bytes: int,
+) -> NegativeScopeBaseline | None:
+    if first is not None:
+        return negative_scope_baseline(original, first.plan)
+    try:
+        raw = parse_single_json_object(first_content, max_response_bytes)
+    except (JsonStructureError, QwenClientError):
+        return None
+    return raw_negative_scope_baseline(original, raw.get("plan"))
 
 
 def repair_text_baseline(
@@ -204,10 +236,14 @@ def repair_text_refusal(
     original: PromptEnvelope,
     baseline: TextBaseline | None,
     repaired: RequirementLedger,
+    *,
+    supplied_negative_ids: Collection[str] = (),
 ) -> str | None:
     """``repair_changed_text`` when the repaired plan changes the bound carriers."""
 
-    if repair_changes_text(baseline, original, repaired.requirements):
+    if repair_changes_text(
+        baseline, original, repaired.requirements, supplied_negative_ids=supplied_negative_ids
+    ):
         return REPAIR_CHANGED_TEXT
     return None
 

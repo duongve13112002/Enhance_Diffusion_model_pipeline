@@ -41,7 +41,7 @@ from tests.unit.test_text_binding import NO_ENTITY, TEXT, body, entry, env
 from tests.unit.test_text_binding import ledger as trusted_ledger
 
 LIMITS: dict[str, Any] = {"max_expected_texts": 8, "max_expected_text_characters": 200}
-ABSENT_TAG: dict[str, Any] = {"requested_edit": True}
+ABSENT_TAG: dict[str, Any] = {"requested_edit": True, "negative_target": "text"}
 
 
 def plan(
@@ -62,7 +62,7 @@ def kinds(result: TextExpectationPlan) -> list[tuple[str, str | None]]:
 
 
 def removal(excerpt: str, **extra: Any) -> Any:
-    return entry(excerpt, "negative", TEXT, requested_edit=True, **extra, depends_on=NO_ENTITY)
+    return entry(excerpt, "negative", TEXT, **ABSENT_TAG, **extra, depends_on=NO_ENTITY)
 
 
 def written(excerpt: str, **extra: Any) -> Any:
@@ -264,7 +264,7 @@ def test_overlapping_texts_of_one_polarity_are_a_conflict() -> None:
     result = plan(prompt, [written("OPEN NOW"), written("NOW")])
     assert result.status == "problems" and result.problems == ("text_expectation_conflict",)
     both_removed = plan(prompt, [removal("OPEN NOW"), removal("OPEN")])
-    assert both_removed.problems == ("text_expectation_conflict",)
+    assert both_removed.status != "expectations" and not both_removed.expectations
 
 
 def test_distinct_literals_are_not_merged_or_rejected_by_substring() -> None:

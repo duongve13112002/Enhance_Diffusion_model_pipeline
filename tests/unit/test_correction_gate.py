@@ -62,7 +62,12 @@ from image_correction.requirement_reconciliation import reconcile_audit_plan
 from image_correction.support_assembly import SupportAssemblyRequest
 from image_correction.vlm_prompts import ImageManifestEntry, RenderedVlmPrompt
 from tests.config_factories import make_requirement_planner_service
-from tests.support.planner_payload import model_item, model_ledger, model_payload
+from tests.support.planner_payload import (
+    current_planner_reply,
+    model_item,
+    model_ledger,
+    model_payload,
+)
 
 SOURCE = b"gate-source-bytes"
 SOURCE_SHA = hashlib.sha256(SOURCE).hexdigest()
@@ -108,7 +113,7 @@ class UnusedQwenProvider:
     async def complete(self, **_kwargs: object) -> PlannerProviderCompletion:
         prompt = _tag_prompt(PROMPT)
         content = json.dumps(
-            model_payload(prompt, [model_item(prompt, "cat", "entity", depends_on=[])])
+            current_planner_reply(model_payload(prompt, [model_item(prompt, "cat", "entity")]))
         )
         return PlannerProviderCompletion(
             provider_id=self.descriptor.provider_id,

@@ -60,7 +60,11 @@ def test_r6e_hat_carrier_binds_the_negative_without_a_positive_check(garment_end
     items = []
     for index, ((start, end), kind, change) in enumerate(zip(spans, kinds, changes, strict=True)):
         args = (_VIETNAMESE, _VIETNAMESE[start:end], kind)
-        if index in dependencies:
+        if kind == "negative":
+            items.append(
+                model_item(*args, change_kind=change, depends_on=[0, 4], negative_target=4)
+            )
+        elif index in dependencies:
             items.append(model_item(*args, change_kind=change, depends_on=dependencies[index]))
         else:
             items.append(model_item(*args, change_kind=change))
@@ -82,9 +86,9 @@ def test_r6e_hat_carrier_binds_the_negative_without_a_positive_check(garment_end
     assert [row.requirement_id for row in request.requirements] == [
         item.id for item in ledger.requirements if item.id != hat.id
     ]
-    assert next(
-        row.text for row in request.requirements if row.requirement_id == negative.id
-    ).endswith("(about: Cô gái; nón lá)")
+    label = next(row.text for row in request.requirements if row.requirement_id == negative.id)
+    assert "Excluded entity:" in label and "(nón lá)" in label
+    assert "Required visible context:" in label and "(Cô gái)" in label
     verdict = judge_candidate(
         job_id=JOB_ID,
         candidate=candidate,
@@ -105,7 +109,7 @@ def _english_ledger(
     items = [
         model_item(prompt, "portrait", "entity"),
         model_item(prompt, carrier, "entity"),
-        model_item(prompt, negative, "negative", depends_on=[1]),
+        model_item(prompt, negative, "negative", depends_on=[1], negative_target=1),
     ]
     if independent:
         items.append(model_item(prompt, positive, "entity"))
@@ -180,6 +184,7 @@ def test_explicit_removal_target_is_located_on_source_and_closed_on_candidate() 
                 change_kind="object_remove",
                 requested_edit=True,
                 depends_on=[0],
+                negative_target=0,
             ),
         ],
         edit_instruction=True,
@@ -242,22 +247,25 @@ def _first_answers(schema: dict[str, Any]) -> dict[str, dict[str, str]]:
 
 
 @pytest.mark.parametrize(
-    ("prompt", "entities", "depends_on", "positive"),
+    ("prompt", "clause", "entities", "depends_on", "positive"),
     [
         (
             "a red boat on the sea, no people",
+            "no people",
             ["a red boat", "the sea", "people"],
             [2],
             {"a red boat", "the sea"},
         ),
         (
             "a man with a dog but without a hat",
+            "without a hat",
             ["a man", "a dog", "a hat"],
             [2],
             {"a man", "a dog"},
         ),
         # Target unclear (subject and object both inside): nothing folds, nothing is dropped.
         (
+            "a man with a dog but without a hat",
             "a man with a dog but without a hat",
             ["a man", "a dog", "a hat"],
             [0, 2],
@@ -267,11 +275,15 @@ def _first_answers(schema: dict[str, Any]) -> dict[str, dict[str, str]]:
     ids=["boat-sea", "man-dog", "ambiguous-target"],
 )
 def test_a_wide_negative_span_folds_only_its_typed_target(
-    prompt: str, entities: list[str], depends_on: list[int], positive: set[str]
+    prompt: str, clause: str, entities: list[str], depends_on: list[int], positive: set[str]
 ) -> None:
     items = [model_item(prompt, text, "entity") for text in entities]
-    items.append(model_item(prompt, prompt, "negative", depends_on=depends_on))
+    items.append(model_item(prompt, clause, "negative", depends_on=depends_on, negative_target=2))
     ledger = model_ledger(prompt, items)
+    if clause == prompt:
+        assert ledger.coverage_verdict.value == "needs_review"
+        assert not ledger.negative_carrier_ids()
+        return
     rows = _request(prompt, ledger)
     assert {text for kind, text in rows if kind is RequirementKind.ENTITY} == positive
     assert sum(kind is RequirementKind.NEGATIVE for kind, _ in rows) == 1
@@ -313,7 +325,13 @@ def test_rows_about_the_negated_target_fold_into_the_negative(
         return [
             model_item(prompt, text, kind)
             if deps is None
-            else model_item(prompt, text, kind, depends_on=deps)
+            else model_item(
+                prompt,
+                text,
+                kind,
+                depends_on=deps,
+                negative_target=1 if kind == "negative" else "none",
+            )
             for text, kind, deps in rows
         ]
 
@@ -375,11 +393,12 @@ def test_an_edit_removal_never_drops_the_kept_entity(
             model_item(prompt, "the dog", "entity"),
             model_item(
                 prompt,
-                prompt,
+                "Remove the hat" if removed else prompt,
                 "negative",
                 change_kind="object_remove",
                 requested_edit=True,
                 depends_on=depends_on,
+                negative_target=0,
             ),
         ],
         edit_instruction=True,
@@ -388,6 +407,9 @@ def test_an_edit_removal_never_drops_the_kept_entity(
     assert {texts[i] for i in ledger.negative_carrier_ids()} == removed
     assert not ledger.negative_carrier_ids(include_edit_targets=False)
     assert "the dog" in {text for _, text in verification_requirements(ledger)}
+    if not removed:
+        assert ledger.coverage_verdict.value == "needs_review"
+        return
     schema = observation_schema(ledger)
     reply = {}
     for key in schema["required"]:
@@ -418,7 +440,7 @@ def test_an_edit_removal_never_drops_the_kept_entity(
 def test_carrier_needs_containment_not_overlap(span: tuple[int, int], carrier: bool) -> None:
     rows = (
         CarrierRow("q0", RequirementKind.ENTITY, *span, (), False),
-        CarrierRow("q1", RequirementKind.NEGATIVE, 10, 20, ("q0",), False),
+        CarrierRow("q1", RequirementKind.NEGATIVE, 10, 20, ("q0",), False, "q0"),
     )
     expected = frozenset({"q0"}) if carrier else frozenset()
     assert negative_carrier_rows(rows, include_edit_targets=True) == expected
@@ -437,7 +459,7 @@ def test_a_folded_target_a_positive_row_needs_is_unfolded(
     rows = (
         CarrierRow("girl", RequirementKind.ENTITY, 0, 6, (), False),
         CarrierRow("hat", RequirementKind.ENTITY, 12, 15, (), False),
-        CarrierRow("no", RequirementKind.NEGATIVE, 9, negative_end, ("hat",), False),
+        CarrierRow("no", RequirementKind.NEGATIVE, 9, negative_end, ("hat",), False, "hat"),
         CarrierRow("red", RequirementKind.ATTRIBUTE, *red_span, ("hat",), False),
     )
     for include_edit_targets in (True, False):

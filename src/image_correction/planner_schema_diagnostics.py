@@ -14,6 +14,7 @@ from image_correction.qwen_client import (
     parse_single_json_object,
 )
 from image_correction.requirement_ledger import (
+    NEGATIVE_TARGET_ERRORS,
     PlannerCaptureLabel,
     PlannerNonVisualItem,
     PlannerRequirementItem,
@@ -63,6 +64,7 @@ _SAFE_FIELDS = frozenset(
         "question",
         "change_kind",
         "requested_edit",
+        "negative_target",
     }
 )
 # The names the payload models themselves declare may appear in a location (so a refused optional
@@ -100,6 +102,7 @@ _CUSTOM_CODES: dict[str, PlannerSchemaCode] = {
     "planner_excerpt_blank": "excerpt_blank",
     "planner_item_flag": "requested_edit_not_negative",
     "planner_clarification_question": "clarification_question_invalid",
+    **dict.fromkeys(NEGATIVE_TARGET_ERRORS, "negative_target_binding"),
 }
 _NON_OBJECT_CODES: dict[str, PlannerSchemaCode] = {
     "requirements": "item_non_object",
@@ -272,6 +275,7 @@ REPAIRABLE_SCHEMA_CODES: frozenset[PlannerSchemaCode] = frozenset(
         "binding_kind",
         "binding_target_kind",
         "binding_segment",
+        "negative_target_binding",
     }
 )
 # Everything else is final. A wrong shape (no item to point at), an extra key (its name is masked,
@@ -357,7 +361,10 @@ def planner_refusal_repairable(category: str | None, codes: Sequence[str]) -> bo
 
 
 def planner_binding_problems(
-    requirements: Sequence[PlannerRequirementItem], *, limit: int = MAX_REFUSAL_PROBLEMS
+    requirements: Sequence[PlannerRequirementItem],
+    *,
+    limit: int = MAX_REFUSAL_PROBLEMS,
+    typed_negatives: bool = False,
 ) -> tuple[str, ...]:
     """``requirements[2]: depends_on lists an item that is not an entity (position 5)``.
 
@@ -367,10 +374,15 @@ def planner_binding_problems(
     """
 
     problems: list[str] = []
-    for code, item, target in planner_binding_failures(requirements):
+    for code, item, target in planner_binding_failures(
+        requirements, typed_negatives=typed_negatives
+    ):
         where = "requirements" if item is None else f"requirements[{item}]"
         suffix = "" if target is None else f" (position {target})"
-        text = f"{where}: {_PROBLEM_PHRASES[code]}{suffix}"
+        if code in NEGATIVE_TARGET_ERRORS:
+            text = f"{where}.negative_target: {NEGATIVE_TARGET_ERRORS[code]}{suffix}"
+        else:
+            text = f"{where}: {_PROBLEM_PHRASES[code]}{suffix}"
         if text not in problems:
             problems.append(text)
         if len(problems) == limit:
@@ -427,12 +439,18 @@ def planner_field_problems_of_text(content: str, max_response_bytes: int) -> tup
         problems = planner_field_problems(error)
         if any(
             str(item.get("type")).startswith("planner_binding_")
+            or item.get("type") in NEGATIVE_TARGET_ERRORS
             for item in error.errors(include_url=False, include_context=False, include_input=False)
         ):
             # A binding rule only runs after every field was valid, so the items parse alone.
             items = _valid_items(parsed)
             if items is not None:
-                problems = (*problems, *planner_binding_problems(items))
+                problems = (
+                    *problems,
+                    *planner_binding_problems(
+                        items, typed_negatives=parsed.get("contract_version") == "4"
+                    ),
+                )
         return problems[:MAX_REFUSAL_PROBLEMS]
     return ()
 

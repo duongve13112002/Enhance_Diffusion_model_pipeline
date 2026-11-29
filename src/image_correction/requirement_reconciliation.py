@@ -18,7 +18,13 @@ from image_correction.audit_plan import (
     RequirementStatus,
 )
 from image_correction.contracts import RegistryId, Sha256Digest
-from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
+from image_correction.requirement_ledger import (
+    CarrierRow,
+    CoverageVerdict,
+    LedgerStatus,
+    RequirementLedger,
+    negative_carrier_rows,
+)
 
 # Application-owned evidence for an inapplicable carrier row in a frozen edit plan.
 NEGATIVE_CARRIER_EVIDENCE = "Row describes the target of a typed negative requirement."
@@ -120,53 +126,46 @@ class ObservationReconciliation(ReconciliationModel):
 
 
 def replaced_entity_ids(
-    rows: Iterable[tuple[str, RequirementKind, RequirementStatus, tuple[str, ...]]],
+    rows: Iterable[tuple[CarrierRow, RequirementStatus]],
     edit_ids: Collection[str],
     *,
     edit_job: bool,
 ) -> frozenset[str]:
-    """Entity rows that a violated, edited negative takes away (decision 562).
-
-    Only on an edit job (``edit_job``, the ledger or plan marker ``edit-v1``): a generation job
-    that happens to carry a flagged negative exempts nothing (T-FOLD-RISKS open point 1).
-
-    ``rows`` are ``(id, kind, status, depends_on)`` of a ledger or of a plan, ``edit_ids`` the
-    requirement ids an edit is bound to, so every site that derives a preserve list or the frozen
-    post-edit requirements reads one rule. A SATISFIED entity is the object the edit removes or
-    replaces only when it is a declared dependency (``depends_on``) of a VIOLATED negative that
-    an edit carries ("Đổi bát mì": the negative "bát mì" depends on the entity "bát mì"): after
-    a faithful edit it is gone by design, so it is neither a fact to preserve nor a thing that
-    must still be there. An entity of the same text that no such negative depends on stays a
-    mandatory, preserved fact ("Replace the cup with a vase. Keep the cup on the right."), and
-    a negative no edit carries exempts nothing (a generation job's ordinary negative). The
-    negative itself carries the check and stays mandatory (F1, decision 516). Only a negative
-    that depends on exactly ONE entity singles out the removed object: one that spans a host or
-    a relation partner ("the hat on the cat": hat and cat) or two removed objects cannot say
-    which entity goes away, so it exempts none (fail closed: the host stays preserved and
-    checked, a faithful removal goes to review). Structure only.
-    """
-
+    """Source entities explicitly targeted by an eligible, violated removal."""
     if not edit_job:
         return frozenset()
     items = tuple(rows)
     edits = frozenset(edit_ids)
-    entity_ids = {identifier for identifier, kind, _, _ in items if kind is RequirementKind.ENTITY}
-    taken: set[str] = set()
-    for identifier, kind, status, depends_on in items:
+    carriers = negative_carrier_rows((row for row, _ in items), include_edit_targets=True)
+    taken = {
+        row.negative_target
+        for row, status in items
         if (
-            kind is RequirementKind.NEGATIVE
+            row.kind is RequirementKind.NEGATIVE
+            and row.requested_edit
             and status is RequirementStatus.VIOLATED
-            and identifier in edits
-        ):
-            named = {dependency for dependency in depends_on if dependency in entity_ids}
-            if len(named) == 1:
-                taken |= named
+            and row.id in edits
+            and row.negative_target in carriers
+        )
+    }
     return frozenset(
-        identifier
-        for identifier, kind, status, _ in items
-        if kind is RequirementKind.ENTITY
+        row.id
+        for row, status in items
+        if row.kind is RequirementKind.ENTITY
         and status is RequirementStatus.SATISFIED
-        and identifier in taken
+        and row.id in taken
+    )
+
+
+def plan_carrier_row(item: Any) -> CarrierRow:
+    return CarrierRow(
+        item.id,
+        item.kind,
+        item.source.start,
+        item.source.end,
+        item.depends_on,
+        item.requested_edit,
+        item.negative_target,
     )
 
 
@@ -174,7 +173,7 @@ def plan_replaced_entity_ids(plan: Any) -> frozenset[str]:
     """``replaced_entity_ids`` over a plan: its edits' bound requirements are the edit ids."""
 
     return replaced_entity_ids(
-        ((item.id, item.kind, item.status, tuple(item.depends_on)) for item in plan.requirements),
+        ((plan_carrier_row(item), item.status) for item in plan.requirements),
         {identifier for edit in plan.edits for identifier in edit.requirement_ids},
         edit_job=getattr(plan, "edit_job", None) == "edit-v1",
     )
@@ -229,10 +228,14 @@ def plan_inapplicable_requirement_ids(plan: Any) -> tuple[str, ...]:
 def plan_negative_carrier_ids(plan: AuditPlan) -> frozenset[str]:
     """Carrier rows stay closed even when an automatic placer can reassess other rows."""
 
+    typed = negative_carrier_rows(
+        (plan_carrier_row(item) for item in plan.requirements),
+        include_edit_targets=plan.edit_job is not None,
+    )
     return frozenset(
         item.id
         for item in plan.requirements
-        if item.kind is not RequirementKind.NEGATIVE
+        if item.id in typed
         and (
             (
                 item.status is RequirementStatus.NOT_APPLICABLE
@@ -364,6 +367,8 @@ def reconcile_qwen_observations(
         if item.status is RequirementStatus.VIOLATED
     }
     edit_ids = set(report.edit_requirement_ids)
+    if violated & predicate_only_participants(ledger):
+        return _review(("predicate_participant_missing",), covered=expected, report=report)
     if violated:
         if report.recommendation is not Recommendation.EDIT:
             return _review(
@@ -391,6 +396,22 @@ def reconcile_qwen_observations(
     )
 
 
+def predicate_only_participants(ledger: RequirementLedger) -> frozenset[str]:
+    participants = {
+        identifier
+        for item in ledger.requirements
+        if item.negative_target == "predicate"
+        for identifier in item.depends_on
+    }
+    positive_dependencies = {
+        identifier
+        for item in ledger.requirements
+        if item.kind is not RequirementKind.NEGATIVE
+        for identifier in item.depends_on
+    }
+    return frozenset(participants - positive_dependencies)
+
+
 def reconcile_audit_plan(
     ledger: RequirementLedger,
     plan: AuditPlan,
@@ -398,7 +419,16 @@ def reconcile_audit_plan(
     """Project an AuditPlan into the restricted observation contract and reconcile it."""
 
     ledger_by_id = {item.id: item for item in ledger.requirements}
-    if not plan_negative_carrier_ids(plan) <= ledger.negative_carrier_ids():
+    declared_carriers = {
+        item.id
+        for item in plan.requirements
+        if item.evidence == NEGATIVE_CARRIER_EVIDENCE
+        or item.evidence.startswith(NEGATIVE_EDIT_CARRIER_PREFIX)
+    }
+    if (
+        declared_carriers != plan_negative_carrier_ids(plan)
+        or not declared_carriers <= ledger.negative_carrier_ids()
+    ):
         return _review(("audit_requirement_semantics_changed",))
     plan_ids = [item.id for item in plan.requirements]
     if set(plan_ids) == set(ledger_by_id):
@@ -410,6 +440,14 @@ def reconcile_audit_plan(
                 or item.source.kind.value != "user_prompt"
                 or item.source.ref != "original_prompt"
                 or item.source.span != trusted.source.excerpt
+                or item.negative_target != trusted.negative_target
+                or (
+                    trusted.negative_target is not None
+                    and item.requested_edit != trusted.requested_edit
+                )
+                or (item.source.start is not None and item.source.start != trusted.source.start)
+                or (item.source.end is not None and item.source.end != trusted.source.end)
+                or (trusted.negative_target is not None and item.depends_on != trusted.depends_on)
             ):
                 return _review(("audit_requirement_semantics_changed",))
     edit_requirement_ids = tuple(

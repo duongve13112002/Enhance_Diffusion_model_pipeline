@@ -116,6 +116,7 @@ from image_correction.support_preview import (
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 from tests.integration.test_qwen_audit_service import request_and_source
 from tests.support.generation_polarity import carry, with_fields
+from tests.support.model_ledger_fixtures import declare_standalone_exclusions
 from tests.unit import test_correction_gate as gate_tests
 from tests.unit.test_observation_audit import ScriptedTransport
 from tests.unit.test_support_assembly import (
@@ -245,7 +246,7 @@ def _ledger_of(
 
 
 def cat_ledger(*, stated: bool = False) -> RequirementLedger:
-    return make_ledger(
+    ledger = make_ledger(
         CAT_PROMPT,
         [
             ("entity", "a bench"),
@@ -256,6 +257,7 @@ def cat_ledger(*, stated: bool = False) -> RequirementLedger:
         stated=stated,
         negation_quotes={3: "no dog"},
     )
+    return declare_standalone_exclusions(ledger)
 
 
 def count_ledger(prompt: str = COUNT_PROMPT, count: str = "2 cups") -> RequirementLedger:
