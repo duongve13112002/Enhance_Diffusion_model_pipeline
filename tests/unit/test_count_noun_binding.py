@@ -55,6 +55,7 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.requirement_planner import (
     PLANNER_PROMPT_REVISION,
+    PLANNER_REQUIRED_PROMPT_REVISION,
     planner_prompt_revision,
 )
 from image_correction.sam_count_route import sam_reading
@@ -259,18 +260,16 @@ def test_the_carrier_binds_the_noun_quote_and_an_older_digest_keeps_its_bytes() 
         check_carrier((quoted,), ("ru",), readings_digest((plain,), ("ru",)))
 
 
-def test_all_current_planner_modes_use_v14_v30_with_count_noun_evidence() -> None:
+def test_all_current_planner_modes_use_v14_and_pin_the_mode_revision() -> None:
     for language_fields in (False, True):
+        revision = PLANNER_REQUIRED_PROMPT_REVISION if language_fields else PLANNER_PROMPT_REVISION
         for count_noun in (False, True):
             assert (
                 planner_wire_schema_revision(language_fields, count_noun=count_noun)
                 == PLANNER_WIRE_SCHEMA_REVISION
                 == "requirement-planner-wire-v14"
             )
-            assert (
-                planner_prompt_revision(language_fields, count_noun=count_noun)
-                == PLANNER_PROMPT_REVISION
-            )
+            assert planner_prompt_revision(language_fields, count_noun=count_noun) == revision
             schema = project_requirement_planner_wire_schema(
                 [0], "^[\\s\\S]+$", language_fields=language_fields, count_noun=count_noun
             )

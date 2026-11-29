@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import unicodedata
+from contextlib import nullcontext
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -21,6 +23,8 @@ from image_correction.generation_retrieval import (
 )
 from image_correction.generation_untrusted_keywords import JUDGE_TEMPLATE_ID
 from image_correction.language_fields import CountReading
+from image_correction.qwen_client import OwnedRawResponse, QwenClientError
+from image_correction.reader_judges import reader_judge
 from image_correction.requirement_ledger import LanguageImageRecord, RequirementLedger
 from tests.support.generation_prose import Item, prose_ledger
 from tests.unit.test_generation_polarity_admission import _judge, _runtime
@@ -104,6 +108,59 @@ def test_recorded_vn02_composed_not_plain_and_exact_entity_affirmed() -> None:
     assert [item.query for item in request.keywords] == ["phở bò", "hành lá", "thịt tái", "chanh"]
 
 
+@pytest.mark.parametrize("provider", ["claude", "gemini"])
+@pytest.mark.parametrize(
+    ("entity_rows", "replay_prompt_sha", "expected"),
+    [(True, False, "lamp"), (True, True, None), (False, False, "lamp bright")],
+)
+def test_cloud_manifest_admission_and_reply_pin_bind_different_inputs(
+    provider: str, entity_rows: bool, replay_prompt_sha: bool, expected: str | None
+) -> None:
+    prompt = "lamp bright"
+    original, ledger = prose_ledger(prompt, [("entity", "lamp", []), ("attribute", "bright", [0])])
+    calls: list[str] = []
+
+    def request_validated(**kwargs: Any) -> SimpleNamespace:
+        """Cloud client double with a manifest containing only this job's original prompt."""
+        admission_sha = kwargs["original_prompt_sha256"]
+        calls.append(admission_sha)
+        if admission_sha != original.sha256:
+            raise QwenClientError("job_not_registered", "Test manifest refused the digest")
+        payload = json.loads(kwargs["prompt"].user_text)
+        reply_pin = payload["request_sha256"]
+        assert (reply_pin != original.sha256) is entity_rows
+        assert kwargs["expected_schema"]["properties"]["request_sha256"]["enum"] == [reply_pin]
+        answer = judge_replying(
+            lambda text: "not_plain" if entity_rows and text == prompt else "affirmed",
+            mutate=lambda body: (
+                {**body, "request_sha256": original.sha256} if replay_prompt_sha else body
+            ),
+        )(user_text=kwargs["prompt"].user_text)
+        raw = OwnedRawResponse(
+            owner_run_id=kwargs["owner_run_id"],
+            stage=kwargs["call_kind"],
+            content=answer.content,
+            sha256=answer.sha256,
+            utf8_bytes=len(answer.content.encode("utf-8")),
+            response_id=None,
+            model=answer.model,
+            finish_reason="stop",
+        )
+        return SimpleNamespace(raw_responses=(raw,))
+
+    client = SimpleNamespace(request_validated=request_validated)
+    runtime = _runtime(None)
+    runtime._second_reader = reader_judge(
+        provider, lambda: nullcontext(client), profile_allow_cloud=True
+    )
+    runtime._settings.retrieval = retrieval_settings(entity_span_rows=entity_rows)
+    after, record = _judge(runtime, prompt, _set(original, ledger, entity_span_rows=entity_rows))
+    assert calls == [original.sha256]
+    assert record["judge"]["calls"] == 1
+    assert [item.query for item in after.requested] == ([expected] if expected else [])
+    assert record["judge"]["failure"] == ("judge_reply_invalid" if replay_prompt_sha else None)
+
+
 def test_recorded_vn04_keeps_accentless_names_and_no_numeral_fragment() -> None:
     original, ledger = prose_ledger(
         VN_04,
@@ -127,7 +184,7 @@ def test_recorded_vn04_keeps_accentless_names_and_no_numeral_fragment() -> None:
 @pytest.mark.parametrize(
     ("parent", "entity", "asked"),
     [
-        ("affirmed", "unknown", "lamp bright"),
+        ("affirmed", "affirmed", "lamp bright"),
         ("not_plain", "affirmed", "lamp"),
         ("negated", "affirmed", None),
         ("unknown", "affirmed", None),
@@ -148,6 +205,28 @@ def test_exact_verdict_pair_and_closed_refusals(
     assert [item.query for item in after.requested] == ([asked] if asked is not None else [])
     if asked is None:
         assert keyword_decisions(after)[0].record()["stage"] in {"judge", "entity_span"}
+
+
+@pytest.mark.parametrize(
+    ("entity_verdict", "code"),
+    [
+        ("negated", "entity_span_negated"),
+        ("unknown", "entity_span_unknown"),
+        ("not_plain", "entity_span_not_plain"),
+    ],
+)
+def test_affirmed_parent_refuses_its_unconfirmed_entity(entity_verdict: str, code: str) -> None:
+    prompt = "lamp bright"
+    original, ledger = prose_ledger(prompt, [("entity", "lamp", []), ("attribute", "bright", [0])])
+    after, _, calls = _read(
+        prompt,
+        _set(original, ledger),
+        lambda text: "affirmed" if text == prompt else entity_verdict,
+    )
+    assert len(calls) == 1
+    assert after.requested == ()
+    (decision,) = keyword_decisions(after)
+    assert decision.code == code
 
 
 @given(st.sampled_from(["éclair", "phở bò", "蓝灯", "лампа"]), st.booleans())
@@ -208,6 +287,28 @@ def test_entity_row_deduplication_keeps_the_existing_affirmed_composed_keyword(
     )
     assert [item.keyword_id for item in after.requested] == ["G2"]
     assert keyword_decisions(after)[0].code == "entity_span_duplicate"
+
+
+def test_refused_composed_keyword_does_not_reserve_a_duplicate_slot() -> None:
+    prompt = "lamp bright"
+    original, ledger = prose_ledger(prompt, [("entity", "lamp", []), ("attribute", "bright", [0])])
+    keywords = _set(original, ledger)
+    (first,) = keywords.requested
+    second = replace(first, keyword_id="G2", query="lamp tall")
+    keywords = replace(keywords, keywords=(first, second))
+
+    def give_first_entity_unknown(reply: dict[str, Any]) -> dict[str, Any]:
+        rows = reply["verdicts"]
+        assert len(rows) == 4
+        rows[0]["verdict"] = "affirmed"
+        rows[1]["verdict"] = "not_plain"
+        rows[2]["verdict"] = "unknown"
+        rows[3]["verdict"] = "affirmed"
+        return reply
+
+    after, _, _ = _read(prompt, keywords, "affirmed", mutate=give_first_entity_unknown)
+    assert [(item.keyword_id, item.query) for item in after.requested] == [("G2", "lamp")]
+    assert keyword_decisions(after)[0].code == "entity_span_unknown"
 
 
 def test_profile_override_keeps_the_exact_baseline_reader_payload() -> None:

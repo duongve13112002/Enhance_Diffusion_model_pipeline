@@ -53,6 +53,10 @@ class KeywordDecision:
     keyword_id: str | None
     code: str
 
+    def __post_init__(self) -> None:
+        if self.code not in _STAGE_BY_CODE:
+            raise ValueError("unknown keyword decision code")
+
     def record(self) -> dict[str, object]:
         return {**asdict(self), "stage": _STAGE_BY_CODE[self.code]}
 

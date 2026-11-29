@@ -100,6 +100,12 @@ JudgeVerdict = Literal["affirmed", "negated", "not_plain", "unknown"]
 UnknownPolicy = Literal["exclude", "retrieve_unverified"]
 # Protocol-bound: the reply vocabulary of the judge template.
 JUDGE_VERDICTS: Final = ("affirmed", "negated", "not_plain", "unknown")
+_ENTITY_REFUSAL_BY_VERDICT: Final[Mapping[JudgeVerdict | None, str]] = {
+    "negated": "entity_span_negated",
+    "not_plain": "entity_span_not_plain",
+    "unknown": "entity_span_unknown",
+    None: "entity_span_unknown",
+}
 # Protocol-bound status of a segment the judge called not plain: never requested, capped.
 NOT_PLAIN_STATUS: Final[KeywordStatus] = "query_unsupported"
 # Protocol-bound: the marks a roster-subject word may hold besides letters (hyphen, apostrophe,
@@ -452,7 +458,8 @@ def apply_judgement(
 ) -> GenerationKeywordSet:
     """The keyword set the retrieval request is built from (module rule 4).
 
-    ``affirmed`` keeps the segment requested; ``negated`` excludes it (no cap); ``not_plain``
+    ``affirmed`` keeps the segment requested when its entity row, if sent, is also affirmed.
+    ``negated`` excludes it (no cap); ``not_plain``
     keeps it as ``query_unsupported`` (never requested, the job is capped); ``unknown`` and a
     failed call follow ``unknown_policy``: ``exclude`` drops the segment with the reason
     ``negation_scope_unproven`` (capped), ``retrieve_unverified`` keeps it and caps the job. A
@@ -468,15 +475,25 @@ def apply_judgement(
     unproven = False
     verdicts = outcome.verdicts or {}
     entity_rows = set(outcome.entity_rows)
+    entity_refusals = {
+        keyword_id: _ENTITY_REFUSAL_BY_VERDICT.get(verdicts.get(_ENTITY_ID_PREFIX + keyword_id))
+        for keyword_id in entity_rows
+    }
+    affirmed = {
+        item.keyword_id
+        for item in keyword_set.requested
+        if verdicts.get(item.keyword_id) == "affirmed"
+        and entity_refusals.get(item.keyword_id) is None
+    }
     occupied_spans = {
         (item.source, item.source_span)
         for item in keyword_set.requested
-        if verdicts.get(item.keyword_id) == "affirmed"
+        if item.keyword_id in affirmed
     }
     occupied_texts = {
         unicodedata.normalize("NFC", item.query)
         for item in keyword_set.requested
-        if verdicts.get(item.keyword_id) == "affirmed"
+        if item.keyword_id in affirmed
     }
     denied_texts = {
         unicodedata.normalize("NFC", item.query)
@@ -498,22 +515,22 @@ def apply_judgement(
             if outcome.verdicts is None
             else outcome.verdicts.get(item.keyword_id, "unknown")
         )
-        if verdict == "affirmed":
+        entity_refusal = entity_refusals.get(item.keyword_id)
+        if item.keyword_id in affirmed:
             keywords.append(item)
+        elif verdict == "affirmed":
+            keywords.append(replace(item, status=NOT_PLAIN_STATUS, refusal_code=entity_refusal))
         elif verdict == "negated":
             excluded.append(_excluded(item, NEGATED_BY_JUDGE))
         elif verdict == "not_plain":
             entity = item.entity_span_query if item.keyword_id in entity_rows else None
-            entity_verdict = verdicts.get(_ENTITY_ID_PREFIX + item.keyword_id)
             location = (item.source, item.source_span)
             code = "judge_not_plain"
             if entity is not None:
-                if entity_verdict != "affirmed" or entity in denied_texts:
-                    code = {
-                        "not_plain": "entity_span_not_plain",
-                        "unknown": "entity_span_unknown",
-                        None: "entity_span_unknown",
-                    }.get(entity_verdict, "entity_span_negated")
+                if entity_refusal is not None:
+                    code = entity_refusal
+                elif entity in denied_texts:
+                    code = _ENTITY_REFUSAL_BY_VERDICT["negated"]
                 elif location in occupied_spans or entity in occupied_texts:
                     code = "entity_span_duplicate"
                 else:
@@ -524,7 +541,11 @@ def apply_judgement(
                     )
                     continue
             keywords.append(replace(item, status=NOT_PLAIN_STATUS, refusal_code=code))
-        elif unknown_policy == "retrieve_unverified" and item.keyword_id not in exposed:
+        elif (
+            unknown_policy == "retrieve_unverified"
+            and item.keyword_id not in exposed
+            and item.keyword_id not in entity_rows
+        ):
             unproven = True
             keywords.append(item)
         else:

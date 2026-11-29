@@ -60,6 +60,10 @@ _SHA256: Final = re.compile(r"^[0-9a-f]{64}$")
 READER_REQUEST_ALLOW_CLOUD: ContextVar[bool | None] = ContextVar(
     "reader_request_allow_cloud", default=None
 )
+# The trusted generation adapter binds the original prompt independently of its reply schema.
+_READER_ADMISSION_SHA256: ContextVar[str | None] = ContextVar(
+    "reader_admission_sha256", default=None
+)
 
 
 def configured_reader_identity(
@@ -222,8 +226,7 @@ def reader_judge(
 
 
 def _request_digest(schema: Mapping[str, Any]) -> str | None:
-    """The request digest the reply schema pins (``run_negation_judgement`` bound it to the
-    ledger's original prompt digest and allows exactly it), or ``None`` when it pins none."""
+    """Return the schema's single reply pin, if valid."""
 
     properties = schema.get("properties")
     pinned = properties.get("request_sha256") if isinstance(properties, Mapping) else None
@@ -251,9 +254,12 @@ def _cloud_negation_judge(
     ) -> NegationJudgeReply:
         if profile_allow_cloud is not True or READER_REQUEST_ALLOW_CLOUD.get() is not True:
             raise NegationJudgeError(READER_CLOUD_NOT_ALLOWED)
-        digest = _request_digest(response_schema)
-        if digest is None:
+        reply_sha256 = _request_digest(response_schema)
+        if reply_sha256 is None:
             raise NegationJudgeError(READER_REQUEST_UNBOUND)
+        # Direct readers pin their registered request in the schema. Generation with entity rows
+        # pins the cohort there and binds the original prompt SHA separately.
+        admission_sha256 = _READER_ADMISSION_SHA256.get() or reply_sha256
         prompt = RenderedVlmPrompt(
             stage=READER_CALL_KIND,
             system_text=system_text,
@@ -274,7 +280,7 @@ def _cloud_negation_judge(
                     validator=lambda payload: payload,
                     expected_schema=response_schema,
                     call_kind=READER_CALL_KIND,
-                    original_prompt_sha256=digest,
+                    original_prompt_sha256=admission_sha256,
                     allow_cloud=True,
                     timeout_seconds=timeout_seconds,
                 )
@@ -305,11 +311,9 @@ def reader_as_verifier(
 ) -> ReferenceVerifyCallable | None:
     """The reader's judge behind the ``ReferenceVerifyCallable`` shape of the generation judge.
 
-    The trusted generation judge (``judge_segments``) speaks the verifier shape and pins the
-    request digest by pattern only; a cloud reader needs the one value (the pinned job's digest,
-    which ``judge_segments`` has already checked against the prompt), so the adapter pins it in a
-    copy of the reply schema. Text only: an image is refused, never dropped. ``None`` in, ``None``
-    out (no reader configured: the judge reports it unavailable).
+    The verified original prompt SHA binds cloud admission. The reply schema keeps the caller's
+    cohort digest when present and pins the original prompt SHA for pattern-only callers.
+    Images are refused. A missing reader returns ``None``.
     """
     from image_correction.generation_reference_verification import (
         ReferenceVerifierError,
@@ -347,6 +351,7 @@ def reader_as_verifier(
                 "request_sha256": digest_property,
             },
         }
+        token = _READER_ADMISSION_SHA256.set(request_sha256)
         try:
             reply = judge(
                 system_text=system_text,
@@ -359,6 +364,8 @@ def reader_as_verifier(
             raise ReferenceVerifierError(
                 error.code, [item.sha256 for item in error.replies][-1:]
             ) from None
+        finally:
+            _READER_ADMISSION_SHA256.reset(token)
         return VerifierReply(content=reply.content, sha256=reply.sha256, model=reply.model)
 
     return verify

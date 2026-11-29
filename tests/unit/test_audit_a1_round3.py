@@ -224,8 +224,8 @@ def test_merged_projection_carries_full_source_and_model_declarations(monkeypatc
             "19b33578a23681dba966656e816ea9fc5e79592afa570330b2312ba3f1cf2f14",
         ),
         "required": (
-            "merged_vlm_v16",
-            "8cf80edf84515825aa02dae5b656031be70a7661dfa21df775a6831ae6aff09c",
+            "merged_vlm_v17",
+            "3d2e136ca4b12565e71acb30ea67fe01f27c6ff81af50e8515b5d403907ce32a",
         ),
     }[mode]
     assert merged.merged_template_id(language_fields) == expected_id

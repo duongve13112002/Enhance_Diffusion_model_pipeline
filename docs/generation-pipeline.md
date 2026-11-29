@@ -119,7 +119,9 @@ Tasks: [W1](../tasks/R3_ROUTE_A_W1_TASK.md) (knowledge route), [W2](../tasks/R3_
 
 ## Zero-reference retrieval evidence (S25, R-261, R-267)
 
-The required profile key `generation_pipeline.retrieval.entity_span_rows` enables one alternate row per eligible composed keyword in the existing trusted second-reader call. The alternate is the planner's checked ENTITY span in raw prompt coordinates. A composed `affirmed` keeps the composed query. A composed `not_plain` with an `affirmed` entity row can use the NFC entity span after polarity, overlap and deduplication checks. Setting the key to `false` preserves the legacy reader request bytes.
+The required profile key `generation_pipeline.retrieval.entity_span_rows` enables one alternate row per eligible composed keyword in the existing trusted second-reader call. The alternate is the planner's checked ENTITY span in raw prompt coordinates. A composed `affirmed` keeps the query only when its entity row, if sent, is also `affirmed`. A composed `not_plain` with an `affirmed` entity row can use the NFC entity span after polarity, overlap and deduplication checks. The cloud manifest checks the original prompt SHA, while the reply must echo the cohort digest. Setting the key to `false` preserves the legacy reader request bytes.
+
+Keywords with entity rows use the same-batch verdicts and skip mixed-span repair. No committed profile sets `mixed_span_repair_max_calls`. Judge exclusions record the keyword's actual source, including `caller_enhanced`, in both modes.
 
 `retrieval.keyword_decisions` records candidate IDs, stages and closed codes with a digest over the job, original prompt and final bundle. A wholly refused nonempty trusted cohort with no service request produces resolution version `"2"` and the blocking reason `no_requestable_keywords`. S25 rejects this reason in its allowed list. Planner failure, skipped retrieval, untrusted retrieval and an empty candidate set retain their prior paths. Retrieval failure takes precedence.
 

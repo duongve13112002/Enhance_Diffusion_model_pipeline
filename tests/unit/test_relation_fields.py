@@ -35,6 +35,7 @@ from image_correction.requirement_ledger import (
 )
 from image_correction.requirement_planner import (
     PLANNER_PROMPT_REVISION,
+    PLANNER_REQUIRED_PROMPT_REVISION,
     PlannerAttemptKind,
     planner_prompt_revision,
     render_requirement_planner_prompt_for_envelopes,
@@ -95,9 +96,9 @@ def test_the_wire_revisions_and_the_fields_on_the_dependent_branch_only() -> Non
     assert planner_wire_schema_revision(False, count_noun=True, relation=True) == (
         PLANNER_WIRE_SCHEMA_REVISION
     )
-    assert planner_prompt_revision(True, count_noun=True) == PLANNER_PROMPT_REVISION
+    assert planner_prompt_revision(True, count_noun=True) == PLANNER_REQUIRED_PROMPT_REVISION
     assert planner_prompt_revision(True, count_noun=True, relation=True) == (
-        PLANNER_PROMPT_REVISION
+        PLANNER_REQUIRED_PROMPT_REVISION
     )
 
     def branches(**options: bool) -> list[dict[str, Any]]:
@@ -152,8 +153,9 @@ def test_the_planner_and_merged_prompts_ask_for_the_fields_only_when_required() 
     # G5k: the planner payload sends ``field_path`` of a structured prompt; V26 says what it is.
     assert "field_path" in on.system_text
     assert "field_path" not in off.system_text and "field_path" not in v25.system_text
-    assert on.prompt_revision == PLANNER_PROMPT_REVISION
-    assert v25.prompt_revision == PLANNER_PROMPT_REVISION
+    assert on.prompt_revision == PLANNER_REQUIRED_PROMPT_REVISION
+    assert v25.prompt_revision == PLANNER_REQUIRED_PROMPT_REVISION
+    assert off.prompt_revision == PLANNER_PROMPT_REVISION
     assert on.sha256 != v25.sha256
 
 

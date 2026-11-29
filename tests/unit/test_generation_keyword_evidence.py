@@ -20,6 +20,7 @@ from image_correction.generation_references import build_generation_bundle, refe
 from image_correction.generation_retrieval import keyword_decisions, retrieve_generation_references
 from image_correction.generation_untrusted_keywords import JudgeOutcome, apply_judgement
 from scripts.r3_e2e import list_zero_reference_jobs as reasons
+from scripts.r3_e2e import preflight_check as preflight
 from scripts.r3_e2e import previous_job_gate as gate
 from tests.unit.test_generation_pipeline_failures import dated, finished, retrieval_setup
 from tests.unit.test_r3_previous_job_gate import gate_config
@@ -60,6 +61,29 @@ def test_refused_cohort_is_blocking_even_beside_merged_no_concept() -> None:
     assert finding is not None and finding.detail["zero_reason"] == NO_REQUESTABLE_KEYWORDS
     with pytest.raises(ValueError, match="distinct, known reason codes"):
         gate_config(zero_reference_allowed_reasons=[NO_REQUESTABLE_KEYWORDS])
+
+
+@pytest.mark.parametrize(
+    ("job_id", "expected"), [(JOB, NO_REQUESTABLE_KEYWORDS), ("different-job", "reason_unrecorded")]
+)
+def test_preflight_zero_reference_reason_uses_the_outer_job_id(job_id: str, expected: str) -> None:
+    record = _record()
+    with pytest.raises(preflight._CheckError) as caught:
+        preflight.check_references(
+            {"job_id": job_id, "record": record},
+            {"reference_trim": record["retrieval"]["reference_trim"]},
+            lambda *_: (),
+            (),
+            retrieval_mode="auto",
+            zero_reference_allowed_reasons=(reasons.REASON_NO_CONCEPT,),
+        )
+    assert caught.value.code == "references_zero"
+    assert caught.value.detail["zero_reason"] == expected
+
+
+def test_unknown_keyword_decision_code_is_refused_at_construction() -> None:
+    with pytest.raises(ValueError, match="unknown keyword decision code"):
+        KeywordDecision("original", "req-one", "G1", "unexpected_code")
 
 
 @given(st.sampled_from(["version", "extra", "missing", "count", "bool", "digest", "id", "stage"]))

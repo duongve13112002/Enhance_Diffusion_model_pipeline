@@ -679,13 +679,16 @@ _REFERENCE_CODE_ORDER: Final = (
 )
 
 
-def _concept_count_detail(record: Mapping[str, Any]) -> dict[str, Any]:
+def _concept_count_detail(record: Mapping[str, Any], *, job_id: object) -> dict[str, Any]:
     """Prove that no asset exists using the planner reply or the merged concept count."""
 
     merged = record.get("merged_vlm")
     retrieval = merged.get("retrieval") if isinstance(merged, Mapping) else None
     if not isinstance(retrieval, Mapping):
-        if "merged_vlm" not in record and zero_reference_reason(record) == REASON_NO_CONCEPT:
+        if (
+            "merged_vlm" not in record
+            and zero_reference_reason(record, job_id=job_id) == REASON_NO_CONCEPT
+        ):
             return {"note": "no concept matched; nothing dropped", "retrieval_concepts": 0}
         raise _CheckError("asset_count_unavailable", reason="no_merged_retrieval_record")
     concepts = _need_type(retrieval, int, "sent")
@@ -903,7 +906,11 @@ def check_references(
         return detail
     # No reason is looked up for a count that is not exactly 0, so an odd count can never pass.
     record = _need_type(job, dict, "record")
-    reason = zero_reference_reason(record) if type(sent) is int and sent == 0 else None
+    reason = (
+        zero_reference_reason(record, job_id=job.get("job_id"))
+        if type(sent) is int and sent == 0
+        else None
+    )
     # A skipped retrieval already failed in the core; `None` here is fail-closed all the same.
     if unsafe_transfer or reason is None or reason not in zero_reference_allowed_reasons:
         raise _CheckError(
@@ -1017,7 +1024,7 @@ def _check_references_core(
             raise _CheckError("expected_concept_unmatched", unmatched=unmatched, **detail)
         if sent:
             return detail
-        detail |= _concept_count_detail(record)
+        detail |= _concept_count_detail(record, job_id=job.get("job_id"))
         return detail
 
     sent_ids = frozenset(sent)
