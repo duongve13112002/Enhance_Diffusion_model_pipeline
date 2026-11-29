@@ -48,15 +48,16 @@ multiple contained entities, duplicate target owners and targets still needed by
 affirmative obligations require review. A discharged edit command does not count as
 still needing its covering negative's exact target. Both repair paths preserve
 scope recovered from the first reply, even if another field failed validation.
-A non-JSON reply or an object without a usable requirements list establishes no
-first-reply scope. Normal bounded repair and eligible escalation can continue, with
-all typed, text, coverage and edit-flag checks applied to the new reply. An unreadable
-or unbound negative in a declared list skips strict repair and requires review. Decision 795
-allows one repair to supply an omitted target on an otherwise bound negative.
-The repaired plan must pass the typed checks and preserve the first reply's
-declared targets, source spans, participants and edit authority. The redacted
-repair detail records the original zero-based indices as
-`negative_target_from_repair`.
+A non-JSON reply or an object without a usable requirements list has an absent
+baseline. A readable list with recoverable scope, including an empty list, has a
+recoverable baseline. With either baseline, bounded repair can restore an omitted
+negative when it binds to the prompt, passes the typed, text and coverage checks,
+and adds no edit authority. Eligible escalation follows the existing route rules.
+Parser guard refusals and invalid or unbound declared negatives are unsafe and skip
+strict repair. The repaired plan must preserve every declared target, source span,
+participant and edit flag. Decision 795 allows one repair to supply an omitted target
+on an otherwise bound negative. The redacted repair detail records its original
+zero-based index as `negative_target_from_repair`.
 Historical model negatives without typed scope seed no fold and require review.
 Resuming an old plan checks its stored ledger digest before downgrading its
 coverage. Pending v1 generation verdict records go to review on restore because
