@@ -265,8 +265,12 @@ def test_edit_details_are_written_once_beside_the_case_row(tmp_path: Path) -> No
 class _Held:
     """A details reply: ``available`` with the two texts, or the service's own "gone"."""
 
-    def __init__(self, generator: str | None, enhanced: str | None = None) -> None:
+    def __init__(
+        self, generator: str | None, enhanced: str | None = None, *, job_id: str = "job-1"
+    ) -> None:
         self.generator_prompt, self.enhanced_prompt = generator, enhanced
+        self.job_id = job_id
+        self.requirements = self.requirements_omitted = None
 
     @property
     def available(self) -> bool:
@@ -319,6 +323,12 @@ def test_a_service_without_a_details_route_leaves_the_slot_empty_without_an_erro
     asyncio.run(run())
 
 
+def _saved_job(tmp_path: Path, run_id: str, job_id: str) -> None:
+    _row(tmp_path, run_id, {"job_id": job_id})
+    path = tmp_path / "runs" / "test-ui" / "runs" / run_id / "case-1" / "job.json"
+    path.write_text(json.dumps({"job_id": job_id}), encoding="utf-8")
+
+
 def test_the_text_is_stored_beside_the_label_ids_once_and_a_failure_is_ignored(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -333,6 +343,7 @@ def test_the_text_is_stored_beside_the_label_ids_once_and_a_failure_is_ignored(
     inner = _WithDetails({"job-1": "done"}, [_Held("rewritten", "enhanced")])
     tracked = serve.TrackedGeneration(inner)
     tracked.job_ids.add("job-1")
+    _saved_job(tmp_path, "ui-run-1", "job-1")
     asyncio.run(run(tracked))  # the final ask is the only one
     assert PromptTextStore(ui_root).read("ui-run-1", "case-1") == {
         "generator_prompt": "rewritten",
@@ -345,6 +356,7 @@ def test_the_text_is_stored_beside_the_label_ids_once_and_a_failure_is_ignored(
 
     gone = serve.TrackedGeneration(_WithDetails({"job-2": "done"}, [_Held(None)]))
     gone.job_ids.add("job-2")
+    _saved_job(tmp_path, "ui-run-2", "job-2")
     asyncio.run(backend._store_prompt_text("ui-run-2", "case-1", gone))
     assert PromptTextStore(ui_root).read("ui-run-2", "case-1") is None  # nothing invented
 
@@ -352,8 +364,9 @@ def test_the_text_is_stored_beside_the_label_ids_once_and_a_failure_is_ignored(
         raise OSError("disk full")
 
     monkeypatch.setattr(PromptTextStore, "write", full_disk)
-    failing = serve.TrackedGeneration(_WithDetails({"job-3": "done"}, [_Held("x")]))
+    failing = serve.TrackedGeneration(_WithDetails({"job-3": "done"}, [_Held("x", job_id="job-3")]))
     failing.job_ids.add("job-3")
+    _saved_job(tmp_path, "ui-run-3", "job-3")
     asyncio.run(backend._store_prompt_text("ui-run-3", "case-1", failing))  # no exception
 
 
@@ -531,7 +544,23 @@ def test_a_prompt_text_that_cannot_be_stored_never_fails_the_run(
     monkeypatch.setattr(PromptTextStore, "write", refused)
     held = serve.TrackedGeneration(_WithDetails({"job-1": "done"}, [_Held("x")]))
     held.job_ids.add("job-1")
-    asyncio.run(_backend(tmp_path)._store_prompt_text("ui-run-1", "case-1", held))  # no exception
+    backend = _backend(tmp_path)
+    _saved_job(tmp_path, "ui-run-1", "job-1")
+    asyncio.run(backend._store_prompt_text("ui-run-1", "case-1", held))  # no exception
+
+
+def test_capture_and_persistence_bind_the_actual_case_job(tmp_path: Path) -> None:
+    from image_correction.test_ui.prompt_texts import PromptTextStore
+
+    backend = _backend(tmp_path)
+    _saved_job(tmp_path, "ui-run-1", "job-2")
+    inner = _WithDetails({"job-1": "done", "job-2": "done"}, [_Held("other job")])
+    tracked = serve.TrackedGeneration(inner)
+    tracked.job_ids.update({"job-1", "job-2"})
+    tracked.prompt_views["job-1"] = _Held("wrong job")
+    asyncio.run(backend._store_prompt_text("ui-run-1", "case-1", tracked))
+    assert inner.asked == [("", "job-2")]
+    assert PromptTextStore(tmp_path / "runs" / "test-ui").read("ui-run-1", "case-1") is None
 
 
 def test_serve_needs_the_live_confirmation_and_names_no_text(

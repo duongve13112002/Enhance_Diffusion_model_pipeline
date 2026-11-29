@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
-import json
 import os
 import re
 import secrets
@@ -27,7 +26,7 @@ from pathlib import Path
 from typing import Any, Final, Protocol
 
 from image_correction.image_headers import read_encoded_image_header
-from image_correction.test_ui.documents import encode_document, has_lone_surrogate
+from image_correction.test_ui.documents import encode_document, has_lone_surrogate, read_document
 from image_correction.test_ui.ids import (
     IdRefusedError,
     check_profile_id,
@@ -51,8 +50,7 @@ CASE_ID: Final = "case-1"
 _ERROR_CODE: Final = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _EXTENSIONS: Final = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}
 _IMAGE_SUFFIXES: Final = frozenset({".png", ".jpg", ".jpeg", ".webp"})
-# Safety-bound: how much of any stored JSON the page reads back, and how many runs it lists.
-_MAX_JSON_BYTES: Final = 4_194_304
+# Safety-bound: how many runs the page lists.
 _MAX_LISTED_RUNS: Final = 50
 _MAX_IMAGES_PER_RUN: Final = 64
 
@@ -179,20 +177,6 @@ def _write_atomic(path: Path, document: Mapping[str, Any]) -> None:
         raise
 
 
-def _read_json(path: Path) -> Any:
-    try:
-        with path.open("rb") as handle:
-            raw = handle.read(_MAX_JSON_BYTES + 1)
-    except OSError:
-        return None
-    if len(raw) > _MAX_JSON_BYTES:
-        return None
-    try:
-        return json.loads(raw)
-    except ValueError:
-        return None
-
-
 class RunManager:
     def __init__(
         self,
@@ -231,7 +215,7 @@ class RunManager:
             return
         for name in names:
             path = flows / name
-            document = _read_json(path) if name.endswith(".json") else None
+            document = read_document(path) if name.endswith(".json") else None
             if (
                 not isinstance(document, dict)
                 or document.get("schema") != FLOW_SCHEMA
@@ -599,7 +583,7 @@ class RunManager:
             except IdRefusedError:
                 continue
             live = self._records.get(run_id)
-            document = live.document() if live is not None else _read_json(flows / name)
+            document = live.document() if live is not None else read_document(flows / name)
             if isinstance(document, dict) and document.get("schema") == FLOW_SCHEMA:
                 rows.append(with_outcome(document))
             if len(rows) >= _MAX_LISTED_RUNS:
@@ -617,7 +601,7 @@ class RunManager:
         document = (
             live.document()
             if live is not None
-            else _read_json(self._root / "flows" / f"{checked}.json")
+            else read_document(self._root / "flows" / f"{checked}.json")
         )
         if not isinstance(document, dict) or document.get("schema") != FLOW_SCHEMA:
             raise RunRefusedError("run_unknown", 404)
@@ -641,22 +625,33 @@ class RunManager:
             case_dir = contained_child(self.runs_dir, check_run_id(stage_run_id), CASE_ID)
         except IdRefusedError:
             return {"terminal": None, "details": None, "prompt_text": None, "images": []}
-        terminal = _read_json(case_dir / "terminal.json")
+        terminal = read_document(case_dir / "terminal.json")
         terminal = terminal if isinstance(terminal, dict) else None
-        details = _read_json(case_dir / "details.json")
+        details = read_document(case_dir / "details.json")
+        prompt_text = None
         if kind == "generation":
-            # The generation service has no details route of its own; the same slots are
-            # projected from the job record the driver stored (what is absent stays null).
+            job = read_document(case_dir / "job.json")
+            job_id = job.get("job_id") if isinstance(job, dict) else None
+            if isinstance(job_id, str) and (terminal is None or terminal.get("job_id") == job_id):
+                prompt_text = PromptTextStore(self._root).read(
+                    stage_run_id, CASE_ID, expected_job_id=job_id
+                )
             details = generation_details(
-                _read_json(case_dir / "job.json"), _read_json(case_dir / "timing.json"), terminal
+                job, read_document(case_dir / "timing.json"), terminal, prompt_text
             )
         delivered = None if terminal is None else terminal.get("deliverable_file")
         images = self.images(stage_run_id)
         return {
             "terminal": terminal,
             "details": details if isinstance(details, dict) else None,
-            # Decision 567: the rewritten prompt text the UI copied while the service held it.
-            "prompt_text": PromptTextStore(self._root).read(stage_run_id, CASE_ID),
+            "prompt_text": (
+                None
+                if prompt_text is None
+                else {
+                    "generator_prompt": prompt_text["generator_prompt"],
+                    "enhanced_prompt": prompt_text["enhanced_prompt"],
+                }
+            ),
             "images": [self._image_entry(case_dir, item, delivered, passed) for item in images],
         }
 

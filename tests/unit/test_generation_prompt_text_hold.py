@@ -28,7 +28,7 @@ from image_correction.generation_pipeline import (
     PromptOutcome,
     PromptTexts,
 )
-from tests.unit.generation_acceptance_doubles import PROMPT_TAGS
+from tests.unit.generation_acceptance_doubles import PROMPT_TAGS, tags_ledger
 from tests.unit.generation_pipeline_doubles import (
     ScriptedStages,
     make_service,
@@ -45,6 +45,15 @@ from tests.unit.test_generation_correction_stage import StubCorrector
 
 ACTOR = "actor-1"
 OTHER = "actor-2"
+LEDGER = tags_ledger()[1]
+PLAN_ROWS = tuple(
+    (row.id, row.kind.value, row.text, row.id in LEDGER.negative_carrier_ids())
+    for row in LEDGER.requirements
+)
+PLAN_BYTES = sum(
+    len(identifier.encode()) + len(kind.encode()) + len(text.encode()) + 1
+    for identifier, kind, text, _ in PLAN_ROWS
+)
 
 
 class Clock:
@@ -110,9 +119,13 @@ async def test_the_text_is_kept_after_the_terminal_state(tmp_path: Path) -> None
     service, stages, _ = make_service(tmp_path)
     job = await run_one(service, stages, "a rewritten prompt", "an enhanced one", key="k1")
     assert job.state is GenerationJobState.COMPLETED
-    assert await held(service, job) == PromptTexts("a rewritten prompt", "an enhanced one")
+    assert await held(service, job) == PromptTexts(
+        "a rewritten prompt", "an enhanced one", PLAN_ROWS
+    )
     # Unchanged on a second read; a read never consumes the hold.
-    assert await held(service, job) == PromptTexts("a rewritten prompt", "an enhanced one")
+    assert await held(service, job) == PromptTexts(
+        "a rewritten prompt", "an enhanced one", PLAN_ROWS
+    )
     await service.aclose()
 
 
@@ -142,10 +155,10 @@ async def test_the_text_is_visible_while_the_job_is_live(tmp_path: Path) -> None
     await asyncio.wait_for(entered.wait(), 10)
     live, texts = await service.prompt_text_view(ACTOR, job.job_id)
     assert not live.terminal
-    assert texts == PromptTexts("live text", "live enhanced")
+    assert texts == PromptTexts("live text", "live enhanced", PLAN_ROWS)
     release.set()
     await service.wait_idle()
-    assert await held(service, job) == PromptTexts("live text", "live enhanced")
+    assert await held(service, job) == PromptTexts("live text", "live enhanced", PLAN_ROWS)
     await service.aclose()
 
 
@@ -184,7 +197,7 @@ async def test_a_foreign_actor_gets_the_not_found_of_an_unknown_job(tmp_path: Pa
         assert refusal.value.code == "generation_job_not_found" and refusal.value.status == 404
         assert "private words" not in str(refusal.value)
     # The refused caller changed nothing for the owner.
-    assert await held(service, job) == PromptTexts("private words", None)
+    assert await held(service, job) == PromptTexts("private words", None, PLAN_ROWS)
     await service.aclose()
 
 
@@ -193,8 +206,8 @@ async def test_two_actors_with_the_same_prompt_each_read_only_their_own(tmp_path
     service, stages, _ = make_service(tmp_path)
     mine = await run_one(service, stages, "mine", key="k1", actor=ACTOR)
     theirs = await run_one(service, stages, "theirs", key="k1", actor=OTHER)
-    assert await held(service, mine) == PromptTexts("mine", None)
-    assert await held(service, theirs, OTHER) == PromptTexts("theirs", None)
+    assert await held(service, mine) == PromptTexts("mine", None, PLAN_ROWS)
+    assert await held(service, theirs, OTHER) == PromptTexts("theirs", None, PLAN_ROWS)
     with pytest.raises(GenerationPipelineError):
         await service.prompt_text_view(ACTOR, theirs.job_id)
     await service.aclose()
@@ -210,8 +223,8 @@ async def test_the_oldest_text_is_dropped_first_at_the_entry_bound(tmp_path: Pat
     assert await held(service, first) is not None and await held(service, second) is not None
     third = await run_one(service, stages, "three", key="k3")
     assert await held(service, first) is None
-    assert await held(service, second) == PromptTexts("two", None)
-    assert await held(service, third) == PromptTexts("three", None)
+    assert await held(service, second) == PromptTexts("two", None, PLAN_ROWS)
+    assert await held(service, third) == PromptTexts("three", None, PLAN_ROWS)
     await service.aclose()
 
 
@@ -229,8 +242,8 @@ async def test_reading_a_text_does_not_refresh_its_age(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_the_byte_bound_drops_the_oldest_and_is_exact(tmp_path: Path) -> None:
-    # Each job holds 4 + 2 = 6 bytes; three fit exactly in 18.
-    settings = hold_settings(100, 18, 3_600.0)
+    # Each job holds six prompt bytes and one copy of the planner rows.
+    settings = hold_settings(100, 3 * (6 + PLAN_BYTES), 3_600.0)
     service, stages, _ = make_service(tmp_path, settings=settings)
     jobs = [
         await run_one(service, stages, f"aaa{index}", "bb", key=f"k{index}") for index in range(3)
@@ -247,13 +260,13 @@ async def test_the_byte_bound_drops_the_oldest_and_is_exact(tmp_path: Path) -> N
 async def test_a_text_one_byte_over_the_bound_is_not_kept_and_evicts_nothing(
     tmp_path: Path,
 ) -> None:
-    settings = hold_settings(100, 10, 3_600.0)
+    settings = hold_settings(100, 10 + PLAN_BYTES, 3_600.0)
     service, stages, _ = make_service(tmp_path, settings=settings)
     small = await run_one(service, stages, "12345", key="k1")
     exact = await run_one(service, stages, "1234567890", key="k2")
     # The exact-size text (10 bytes) evicts the older one to fit; both obey the bound.
     assert await held(service, small) is None
-    assert await held(service, exact) == PromptTexts("1234567890", None)
+    assert await held(service, exact) == PromptTexts("1234567890", None, PLAN_ROWS)
     big = await run_one(service, stages, "12345678901", key="k3")
     assert await held(service, big) is None
     assert await held(service, exact) is not None
@@ -262,12 +275,12 @@ async def test_a_text_one_byte_over_the_bound_is_not_kept_and_evicts_nothing(
 
 @pytest.mark.asyncio
 async def test_a_big_text_evicts_as_many_old_ones_as_it_needs(tmp_path: Path) -> None:
-    settings = hold_settings(100, 12, 3_600.0)
+    settings = hold_settings(100, 12 + 3 * PLAN_BYTES, 3_600.0)
     service, stages, _ = make_service(tmp_path, settings=settings)
     a = await run_one(service, stages, "1234", key="k1")
     b = await run_one(service, stages, "1234", key="k2")
     c = await run_one(service, stages, "1234", key="k3")
-    big = await run_one(service, stages, "123456789", key="k4")
+    big = await run_one(service, stages, "x" * (9 + 2 * PLAN_BYTES), key="k4")
     assert [await held(service, job) is None for job in (a, b, c)] == [True, True, True]
     assert await held(service, big) is not None
     await service.aclose()
@@ -323,7 +336,7 @@ async def test_a_zero_in_any_bound_keeps_nothing_after_the_job_ends(
         actor_id=ACTOR, idempotency_key="k1", submission=GenerationSubmission(PROMPT_TAGS, n=1)
     )
     await asyncio.wait_for(entered.wait(), 10)
-    assert await held(service, job) == PromptTexts("text", None)  # still live
+    assert await held(service, job) == PromptTexts("text", None, PLAN_ROWS)  # still live
     release.set()
     await service.wait_idle()
     assert await held(service, job) is None
@@ -353,7 +366,7 @@ async def test_a_failed_job_keeps_its_text_too(tmp_path: Path) -> None:
     stages.on_generate = boom
     job = await run_one(service, stages, "text of a failed job", key="k1")
     assert job.state is not GenerationJobState.COMPLETED and job.terminal
-    assert await held(service, job) == PromptTexts("text of a failed job", None)
+    assert await held(service, job) == PromptTexts("text of a failed job", None, PLAN_ROWS)
     await service.aclose()
 
 
@@ -445,7 +458,7 @@ async def test_aclose_leaves_no_text_on_a_run_that_returned_without_a_terminal(
     service, stages, _ = make_service(tmp_path)
     job, release = await _live_job(service, stages, "text of a resumable run")
     run = service._runs[job.job_id]
-    assert run.prompt_texts == PromptTexts("text of a resumable run", None)
+    assert run.prompt_texts == PromptTexts("text of a resumable run", None, PLAN_ROWS)
 
     async def no_terminal(*_args: Any, **_kwargs: Any) -> bool:
         return True
@@ -528,7 +541,7 @@ async def test_a_maximum_length_astral_prompt_is_held_and_bounded_by_bytes(
     settings = pipeline_settings()
     limit = settings.admission.max_prompt_characters
     text = "\U0001d4d0" * limit
-    size = 4 * limit
+    size = 4 * limit + PLAN_BYTES
     exact = hold_settings(10, size, 3_600.0)
     service, stages, _ = make_service(tmp_path, settings=exact)
     job = await run_one(service, stages, text, key="k1")

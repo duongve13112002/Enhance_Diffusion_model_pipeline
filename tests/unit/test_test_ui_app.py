@@ -378,6 +378,14 @@ async def test_the_generation_flow_runs_the_backend_and_records_no_prompt_text(
         assert [row["run_id"] for row in listing] == [run_id]
 
 
+def bind_stage_job(case: Path, job_id: str) -> None:
+    terminal_path = case / "terminal.json"
+    terminal = json.loads(terminal_path.read_bytes())
+    terminal["job_id"] = job_id
+    terminal_path.write_text(json.dumps(terminal), encoding="utf-8")
+    (case / "job.json").write_text(json.dumps({"job_id": job_id}), encoding="utf-8")
+
+
 @pytest.mark.asyncio
 async def test_a_stored_rewritten_prompt_text_shows_on_its_stage_and_nowhere_else(
     tmp_path: Path,
@@ -385,6 +393,7 @@ async def test_a_stored_rewritten_prompt_text_shows_on_its_stage_and_nowhere_els
     async with served(tmp_path) as ui:
         run_id = (await ui.start(prompt="a red cup")).json()["run_id"]
         before = (await ui.finish(run_id))["stages"][0]
+        bind_stage_job(ui.manager.runs_dir / run_id / CASE_ID, "gen-" + "a" * 24)
         assert before["prompt_text"] is None  # nothing was copied: nothing is invented
         store = PromptTextStore(ui.manager.root)
         assert store.write(
@@ -927,6 +936,7 @@ async def test_a_stored_text_with_a_lone_surrogate_is_served_not_a_500(tmp_path:
     async with served(tmp_path) as ui:
         run_id = (await ui.start()).json()["run_id"]
         await ui.finish(run_id)
+        bind_stage_job(ui.manager.runs_dir / run_id / CASE_ID, "gen-" + "a" * 24)
         text = "held \ud800 text"
         assert PromptTextStore(ui.manager.root).write(
             run_id, CASE_ID, job_id="gen-" + "a" * 24, generator_prompt=text, enhanced_prompt=None
@@ -1049,6 +1059,101 @@ async def test_a_generation_stage_shows_the_verdict_requirements_and_timings(
         assert details["references"]["sent"] == {"sent": 2}
         assert details["stage_timings"]["driver_wall_seconds"] == 9.0
         assert details["stage_timings"]["timeline"] == [{"stage": "generate", "seconds": 1.5}]
+
+
+@pytest.mark.asyncio
+async def test_selected_plan_details_travel_from_the_service_through_the_driver_to_the_ui(
+    tmp_path: Path,
+) -> None:
+    from scripts.r3_e2e import test_ui_serve as serve
+    from tests.unit.generation_acceptance_doubles import PROMPT_TAGS, tags_ledger
+    from tests.unit.generation_pipeline_doubles import make_service
+    from tests.unit.test_generation_http_client import adapter, real_app
+
+    class AsgiGeneration(FakeBackend):
+        """Real generation routes, client, driver and UI with labelled scripted model stages."""
+
+        async def generate(
+            self, profile: ProfileSettings, *, run_id: str, case_id: str, prompt: str
+        ) -> StageOutcome:
+            service, _, _ = make_service(tmp_path / "model-double")
+            client = adapter(httpx.ASGITransport(app=real_app(service)))
+            driver = serve.load_driver()
+            backend = serve.DriverBackend(
+                settings_with(), ProjectPaths(tmp_path), driver, root=ui.manager.root
+            )
+            document = serve.generation_plan_document(
+                driver, profile, case_id=case_id, prompt=prompt, output_root=backend._runs_root
+            )
+            tracked = serve.TrackedGeneration(client)
+
+            async def settle(_seconds: float) -> None:
+                await service.wait_idle()
+
+            try:
+                await client.start()
+                code, _ = await driver.run_plan(
+                    driver.parse_plan(document),
+                    paths=ProjectPaths(tmp_path),
+                    service=tracked,
+                    claude=None,
+                    run_id=run_id,
+                    environment={},
+                    plan_sha256=serve.plan_sha256(document),
+                    sleep=settle,
+                )
+                await backend._store_prompt_text(run_id, case_id, tracked)
+                return backend._outcome(run_id, case_id, code)
+            finally:
+                await client.aclose()
+                await service.aclose()
+
+        async def edit(
+            self,
+            profile: ProfileSettings,
+            *,
+            run_id: str,
+            case_id: str,
+            prompt: str,
+            source: SourceRef,
+        ) -> StageOutcome:
+            outcome = await super().edit(
+                profile, run_id=run_id, case_id=case_id, prompt=prompt, source=source
+            )
+            path = self.runs_dir / run_id / case_id / "details.json"
+            path.write_text(
+                json.dumps(
+                    {"requirements": [{"id": "edit-r1", "text": "Add cup", "status": "satisfied"}]}
+                ),
+                encoding="utf-8",
+            )
+            return outcome
+
+    async with served(tmp_path) as ui:
+        backend = AsgiGeneration(tmp_path, ui.manager.runs_dir)
+        ui.manager._backend = backend
+        response = await ui.start(flow="generate_edit", prompt=PROMPT_TAGS, edit_prompt="Add cup")
+        assert response.status_code == 202
+        generation, edit = (await ui.finish(response.json()["run_id"]))["stages"]
+        assert generation["outcome"] == edit["outcome"] == "passed"
+        assert any(image["role"] == "delivered" for image in generation["images"])
+        assert any(image["role"] == "delivered" for image in edit["images"])
+        requirements = generation["details"]["requirements"]
+        ledger = tags_ledger()[1]
+        assert [row["id"] for row in requirements["list"]] == [
+            row.id for row in ledger.requirements
+        ]
+        assert {row["text"] for row in requirements["list"] if row["folded_carrier"]} == {"spoon"}
+        assert all(
+            "verdict" not in row if row["folded_carrier"] else row["verdict"] == "met"
+            for row in requirements["list"]
+        )
+        assert requirements["verdicts"]["available"] is True
+        assert requirements["verdicts"]["new_issues"] == []
+        assert edit["details"]["requirements"][0]["id"] == "edit-r1"
+        assert edit["prompt_text"] is None
+        page = (await ui.client.get("/")).text
+        assert "not independently checked" in page and "Full planner list" in page
 
 
 @pytest.mark.asyncio

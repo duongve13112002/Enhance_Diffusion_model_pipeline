@@ -180,7 +180,7 @@ class TrackedGeneration:
             view = await details(actor_id, job_id)
         except Exception:
             return
-        if view.available:
+        if view.available and view.job_id == job_id:
             self.prompt_views[job_id] = view
 
     async def cancel(self, actor_id: str, job_id: str) -> Any:
@@ -405,17 +405,20 @@ class DriverBackend:
     async def _store_prompt_text(
         self, run_id: str, case_id: str, tracked: TrackedGeneration
     ) -> None:
-        """Copy the rewritten prompt text next to the label's ids (decision 567), once."""
+        """Copy held text for the exact job the driver saved for this case."""
 
+        from image_correction.test_ui.documents import read_document
         from image_correction.test_ui.prompt_texts import PromptTextStore
 
-        for job_id in sorted(tracked.job_ids):
-            # One last ask: the service keeps the text for a while after the job ends.
-            await tracked.capture_prompt("", job_id)
-        if not tracked.prompt_views:
+        case_dir = self._paths.root / self._runs_root / run_id / case_id
+        receipt = read_document(case_dir / "job.json")
+        job_id = receipt.get("job_id") if isinstance(receipt, dict) else None
+        if not isinstance(job_id, str) or job_id not in tracked.job_ids:
             return
-        (job_id,) = sorted(tracked.prompt_views)[:1]
-        view = tracked.prompt_views[job_id]
+        await tracked.capture_prompt("", job_id)
+        view = tracked.prompt_views.get(job_id)
+        if view is None:
+            return
         try:
             PromptTextStore(self._ui_root).write(
                 run_id,
@@ -423,6 +426,8 @@ class DriverBackend:
                 job_id=job_id,
                 generator_prompt=view.generator_prompt,
                 enhanced_prompt=view.enhanced_prompt,
+                requirements=view.requirements,
+                requirements_omitted=view.requirements_omitted,
             )
         except (OSError, ValueError):
             # A convenience copy: a full disk or an unstorable text never fails the run.

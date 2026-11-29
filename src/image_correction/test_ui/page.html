@@ -136,6 +136,35 @@ function kv(title, value) {
   p.append(document.createTextNode(value === null || value === undefined ? "not exposed by the service" : JSON.stringify(value)));
   return p;
 }
+function generationRequirements(box, requirements) {
+  if (!requirements) {
+    box.append(kv("Planner requirements", null), kv("Per-requirement verdicts", null));
+    return;
+  }
+  const {list, verdicts, planner_list_available, list_omitted} = requirements;
+  if (!planner_list_available) {
+    box.append(kv("Planner requirements", list_omitted ? "unavailable (" + list_omitted + ")" : null));
+  }
+  if (Array.isArray(list)) {
+    const rows = el("ol");
+    for (const row of list) {
+      const item = el("li", row.text === undefined ? row.id : row.text);
+      const outcome = row.folded_carrier ? "not independently checked" : row.verdict || "verdict unavailable";
+      item.append(document.createTextNode(" (" + outcome + ")"));
+      if (row.reason) item.append(document.createTextNode(" " + row.reason));
+      if (row.reason_truncated) item.append(document.createTextNode(" [reason shortened]"));
+      rows.append(item);
+    }
+    box.append(rows);
+  }
+  if (!verdicts.available) {
+    box.append(kv("Per-requirement verdicts", verdicts.omitted ? "unavailable (" + verdicts.omitted + ")" : null));
+  } else {
+    box.append(kv("Verdict candidate (raw generation)", verdicts.candidate_index));
+  }
+  box.append(kv("New issues", verdicts.new_issues));
+  if (verdicts.new_issues_omitted) box.append(kv("New issues omitted", verdicts.new_issues_omitted));
+}
 function stageBlock(run, stage) {
   const box = el("fieldset"); box.append(el("legend", stage.kind + ": " + stage.outcome + " (stage " + stage.state + ")"));
   if (stage.note) box.append(el("p", stage.note));
@@ -156,13 +185,17 @@ function stageBlock(run, stage) {
       } else box.append(el("p", "Rewritten prompt text: not available (the service no longer held it when the page asked, or it was restarted).", "note"));
     }
     if (d) {
-      box.append(kv("verdict", d.verdict), kv("requirements", d.requirements),
+      box.append(kv("verdict", d.verdict),
                  kv("preservation checks", d.preservation), kv("stage timings", d.stage_timings));
       if (d.source === "job_record") {
-        box.append(kv("requirement texts", d.requirements && d.requirements.list),
-                   kv("references", d.references), kv("status", d.status));
-      }
+        generationRequirements(box, d.requirements);
+        box.append(kv("references", d.references), kv("status", d.status));
+      } else box.append(kv("Checked requirements", d.requirements));
     } else box.append(el("p", "Details are not available for this stage.", "note"));
+    if (stage.kind === "edit") {
+      box.append(kv("Full planner list", null), kv("New issues", null),
+                 kv("Rewritten prompt", null), kv("References sent", null));
+    }
     const delivered = (stage.images || []).filter((i) => i.role === "delivered").length;
     if (!delivered) box.append(el("p", "No delivered image: this stage reports no result image. Any image below is a stored candidate, not the result.", "note"));
     (stage.images || []).forEach((image, index) => {

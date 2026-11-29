@@ -1,5 +1,7 @@
 # Research Note Index and Manager
 
+- [R3 UI plan and verdict details](R3-ui-plan-verdicts.md) records decisions 574 and 575, the batch evidence binding and the CPU/live verification scope.
+
 - [Rewrite intent and reader scope](R3-rewrite-same-intent.md) covers the decision-787 profile migration, named window spend and decision-790 fallback. Verification uses labelled CPU doubles. Live intent quality is unmeasured.
 - [N056 typed negative scope](N056-semantic-negation-and-count-truth.md#question-and-purpose) covers decisions 789 and 795, repair evidence, quoted OCR exclusions and historical verdict rules. Use its counters to adjudicate model mistypes and quantify types supplied by repair. CPU catalogue, repair and property coverage only.
 - [Predecessor window closure](R3-haiku-primary-arm.md#closing-the-predecessor-window-decision-755-c1) documents the decision-755 dry run with a rendered profile. Path admission and refusal are covered by synthetic CPU tests.

@@ -750,6 +750,8 @@ generation_pipeline:
     prompt_text_hold_entries: 32
     prompt_text_hold_bytes: 4194304
     prompt_text_hold_seconds: 3600.0
+    verdict_reason_characters: 1024
+    verdict_rows_bytes: 131072
   roster_style:
     flux2: image_n
     qwen_image: qwen_angle

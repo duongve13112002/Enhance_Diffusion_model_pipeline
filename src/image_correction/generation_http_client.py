@@ -33,8 +33,9 @@ from typing import Any, ClassVar, Final, Literal, Self, cast
 
 import httpx
 import yaml
-from pydantic import Field, StrictBool, StrictFloat, StrictInt, model_validator
+from pydantic import Field, StrictBool, StrictFloat, StrictInt, TypeAdapter, model_validator
 
+from image_correction.audit_plan import RequirementKind
 from image_correction.config import (
     MAX_CONFIG_BYTES,
     ConfigurationError,
@@ -46,6 +47,7 @@ from image_correction.config import (
     project_service_secret_loader,
     validate_knowledge_client_url,
 )
+from image_correction.contracts import RegistryId
 from image_correction.deliverable_label import (
     HEADER_REASON_CODES,
     HEADER_SHA256,
@@ -84,6 +86,7 @@ from image_correction.outbound_tls import (
 )
 from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.qwen_client import endpoint_is_loopback
+from image_correction.requirement_ledger import MAX_LEDGER_REQUIREMENTS
 from image_correction.secrets import LoadedSecret, SecretLoadError
 from image_correction.service_dispatch import AttemptOutcome
 from image_correction.wait_limits import bounded_wait
@@ -374,31 +377,103 @@ class RemotePromptView:
     state: str
     generator_prompt: str | None
     enhanced_prompt: str | None
+    requirements: tuple[RemoteRequirement, ...] | None = None
+    requirements_omitted: str | None = None
 
     @property
     def available(self) -> bool:
         return self.generator_prompt is not None
 
 
-# Protocol-bound: the schema id of the service's details document (generation_jobs_api).
-_DETAILS_SCHEMA: Final = "generation-job-details/1"
+@dataclass(frozen=True, slots=True)
+class RemoteRequirement:
+    requirement_id: str
+    kind: str
+    text: str
+    folded_carrier: bool
+
+    def document(self) -> dict[str, str | bool]:
+        return {
+            "id": self.requirement_id,
+            "kind": self.kind,
+            "text": self.text,
+            "folded_carrier": self.folded_carrier,
+        }
+
+
+# Protocol-bound: the schema id and omission code of the details document.
+DETAILS_SCHEMA: Final = "generation-job-details/2"
+DETAILS_RESPONSE_LIMIT: Final = "response_limit"
+_REQUIREMENT_KINDS: Final = frozenset(kind.value for kind in RequirementKind)
+_DETAILS_STATES: Final = frozenset(state.value for state in GenerationJobState)
+_REQUIREMENT_ID: Final = TypeAdapter(RegistryId)
+
+
+def parse_requirement_items(items: object) -> tuple[RemoteRequirement, ...]:
+    """Validate the projection shared by the details reply and the UI sidecar."""
+
+    if not isinstance(items, list) or len(items) > MAX_LEDGER_REQUIREMENTS:
+        raise ValueError("invalid requirement items")
+    parsed: list[RemoteRequirement] = []
+    seen: set[str] = set()
+    for row in items:
+        if not isinstance(row, dict) or set(row) != {"id", "kind", "text", "folded_carrier"}:
+            raise ValueError("invalid requirement row")
+        identifier = _REQUIREMENT_ID.validate_python(row["id"], strict=True)
+        kind, text, carrier = row["kind"], row["text"], row["folded_carrier"]
+        if (
+            identifier in seen
+            or not isinstance(kind, str)
+            or kind not in _REQUIREMENT_KINDS
+            or not isinstance(text, str)
+            or not text
+            or "\x00" in text
+            or type(carrier) is not bool
+        ):
+            raise ValueError("invalid requirement row")
+        seen.add(identifier)
+        parsed.append(RemoteRequirement(identifier, kind, text, carrier))
+    return tuple(parsed)
+
+
+def _parse_requirements(
+    value: object,
+) -> tuple[tuple[RemoteRequirement, ...] | None, str | None]:
+    if not isinstance(value, dict):
+        raise _malformed()
+    keys = set(value)
+    if value.get("available") is False:
+        if keys == {"available"}:
+            return None, None
+        if keys == {"available", "omitted"} and value["omitted"] == DETAILS_RESPONSE_LIMIT:
+            return None, DETAILS_RESPONSE_LIMIT
+    elif keys == {"available", "items"} and value["available"] is True:
+        try:
+            return parse_requirement_items(value["items"]), None
+        except ValueError:
+            raise _malformed() from None
+    raise _malformed()
 
 
 def parse_prompt_view(data: bytes, *, expected_job_id: str) -> RemotePromptView:
     """Parse a details reply exactly: schema, job id, state and one of the two text shapes."""
 
     document = _json_object(data)
-    if set(document) != {"schema", "job_id", "state", "rewritten_prompt"}:
+    if set(document) != {"schema", "job_id", "state", "rewritten_prompt", "requirements"}:
         raise _malformed()
     state, rewritten = document["state"], document["rewritten_prompt"]
     if (
-        document["schema"] != _DETAILS_SCHEMA
+        document["schema"] != DETAILS_SCHEMA
         or document["job_id"] != expected_job_id
         or not isinstance(state, str)
+        or state not in _DETAILS_STATES
         or not isinstance(rewritten, dict)
     ):
         raise _malformed()
-    if rewritten == {"available": False}:
+    requirements, omitted = _parse_requirements(document["requirements"])
+    if set(rewritten) == {"available"} and rewritten["available"] is False:
+        if requirements is not None or omitted is not None:
+            raise _malformed()
         return RemotePromptView(expected_job_id, state, None, None)
     if set(rewritten) != {"available", "generator_prompt", "enhanced_prompt"}:
         raise _malformed()
@@ -412,7 +487,7 @@ def parse_prompt_view(data: bytes, *, expected_job_id: str) -> RemotePromptView:
         or (enhanced is not None and "\x00" in enhanced)
     ):
         raise _malformed()
-    return RemotePromptView(expected_job_id, state, generator, enhanced)
+    return RemotePromptView(expected_job_id, state, generator, enhanced, requirements, omitted)
 
 
 def _malformed() -> GenerationPipelineError:

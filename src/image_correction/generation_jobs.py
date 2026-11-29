@@ -338,10 +338,83 @@ def _digest(value: object, label: str) -> str:
 
 
 def _record_json(record: Mapping[str, Any]) -> str:
-    text = json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    if len(text.encode()) > MAX_RECORD_BYTES:
+    def encode(value: Mapping[str, Any]) -> str:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+    if "requirement_verdicts" in record:
+        record = dict(record)
+        block = record.pop("requirement_verdicts")
+        binding = requirement_verdict_candidate(record)
+        if binding is not None and isinstance(block, Mapping):
+            bound = (
+                type(block.get("candidate_index")) is int
+                and (block["candidate_index"], block.get("candidate_sha256")) == binding
+            )
+            if bound:
+                text = encode({**record, "requirement_verdicts": block})
+                if len(text) <= MAX_RECORD_BYTES:
+                    return text
+            # Drop mismatched evidence and reserve the full store budget for the base record.
+            marker = {
+                "candidate_index": binding[0],
+                "candidate_sha256": binding[1],
+                "available": False,
+            }
+            if bound:
+                marker["omitted"] = "record_limit"
+            if len(encode(marker)) <= len(encode(block)):
+                text = encode({**record, "requirement_verdicts": marker})
+                if len(text) <= MAX_RECORD_BYTES:
+                    return text
+
+    text = encode(record)
+    if len(text) > MAX_RECORD_BYTES:
         raise GenerationJobStoreError("record_too_large")
     return text
+
+
+def requirement_verdict_candidate(record: Mapping[str, Any]) -> tuple[int, str] | None:
+    """Identify the raw selected candidate, or the top-ranked candidate before selection."""
+
+    ranking = record.get("ranking")
+    if not ranking or not isinstance(ranking, list):
+        return None
+    result, deliverable = record.get("result"), record.get("deliverable")
+    if isinstance(result, Mapping) and "selected_candidate" in result:
+        index = result["selected_candidate"]
+    elif isinstance(deliverable, Mapping):
+        index = deliverable.get("candidate_index")
+    else:
+        top = ranking[0]
+        index = top.get("candidate_index") if isinstance(top, Mapping) else None
+    if type(index) is not int or index < 0:
+        return None
+    matches = [
+        row.get("candidate_sha256")
+        for row in ranking
+        if isinstance(row, Mapping)
+        and type(row.get("candidate_index")) is int
+        and row["candidate_index"] == index
+    ]
+    if len(matches) != 1:
+        return None
+    digest = matches[0]
+    if not isinstance(digest, str) or SHA256_HEX.fullmatch(digest) is None:
+        return None
+    generation = record.get("generation")
+    if (
+        isinstance(generation, Mapping)
+        and "candidates" in generation
+        and (index, digest) not in _candidate_entries(generation)
+    ):
+        return None
+    if isinstance(deliverable, Mapping) and (
+        type(deliverable.get("candidate_index")) is not int
+        or deliverable["candidate_index"] != index
+        or deliverable.get("generation_candidate_sha256") != digest
+    ):
+        return None
+    return index, digest
 
 
 _TABLES = (

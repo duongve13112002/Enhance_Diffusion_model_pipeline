@@ -192,6 +192,7 @@ from image_correction.generation_request_images import (
     user_reference_document,
     user_reference_records,
 )
+from image_correction.generation_requirement_verdicts import requirement_verdict_record
 from image_correction.generation_resume import (
     CANDIDATE_TAMPERED,
     CANDIDATE_UNAVAILABLE,
@@ -980,14 +981,23 @@ class PromptTexts:
     # ``repr=False``: a later log of the object (or of a run holding it) can never show the text.
     generator_prompt: str = field(repr=False)
     enhanced_prompt: str | None = field(repr=False)
+    requirements: tuple[tuple[str, str, str, bool], ...] = field(default=(), repr=False)
 
     @property
     def byte_size(self) -> int:
         # ``surrogatepass``: a model reply may carry a lone surrogate, which must size (3 bytes)
         # and never raise inside the terminal write.
         enhanced = self.enhanced_prompt
-        return len(self.generator_prompt.encode("utf-8", "surrogatepass")) + (
-            0 if enhanced is None else len(enhanced.encode("utf-8", "surrogatepass"))
+        return (
+            len(self.generator_prompt.encode("utf-8", "surrogatepass"))
+            + (0 if enhanced is None else len(enhanced.encode("utf-8", "surrogatepass")))
+            + sum(
+                len(identifier.encode("utf-8", "surrogatepass"))
+                + len(kind.encode("utf-8", "surrogatepass"))
+                + len(content.encode("utf-8", "surrogatepass"))
+                + 1  # One byte for the carrier flag.
+                for identifier, kind, content, _ in self.requirements
+            )
         )
 
 
@@ -3750,8 +3760,16 @@ class GenerationPipelineService:
                 raise StageReviewError("model_text_reading_invalid")
         run.caps.update(prompt.cap_reasons)
         if edit_source is None:
-            # Decision 567: memory only. The record below keeps digests of these texts, never text.
-            run.prompt_texts = PromptTexts(prompt.generator_prompt, prompt.enhanced_prompt)
+            # Decisions 567 and 574: these prompt-derived texts stay in the memory hold.
+            carriers = plan.ledger.negative_carrier_ids()
+            run.prompt_texts = PromptTexts(
+                prompt.generator_prompt,
+                prompt.enhanced_prompt,
+                tuple(
+                    (row.id, row.kind.value, row.text, row.id in carriers)
+                    for row in plan.ledger.requirements
+                ),
+            )
         send = prompt.send_references and bool(references)
         if user_records and not send:
             # The user's references are the point of the request: never generate without them.
@@ -3894,6 +3912,8 @@ class GenerationPipelineService:
                 self._record_verifier(run)
         ranking = [verdict_summary(item, rank) for rank, item in enumerate(result.ranked, 1)]
         run.record["ranking"] = ranking
+        if result.ranked:
+            run.record["requirement_verdicts"] = self._requirement_verdicts(result.ranked[0])
         run.record["automatic_passes"] = list(result.automatic_passes)
         pending = _Pending(
             run=run,
@@ -3915,6 +3935,14 @@ class GenerationPipelineService:
             await self._conclude(pending, selection)
             return
         await self._await_selection(pending)
+
+    def _requirement_verdicts(self, verdict: CandidateVerdict) -> dict[str, Any] | None:
+        admission = self._settings.admission
+        return requirement_verdict_record(
+            verdict,
+            reason_characters=admission.verdict_reason_characters,
+            rows_bytes=admission.verdict_rows_bytes,
+        )
 
     async def _edit_source(
         self,
@@ -5278,6 +5306,7 @@ class GenerationPipelineService:
             **run.record,
             "caps": sorted(run.caps),
             "timeline": run.timeline,
+            "requirement_verdicts": self._requirement_verdicts(verdict),
             "result": {
                 "selected_candidate": verdict.candidate_index,
                 "selection_status": selection.selection_status,
@@ -5488,6 +5517,7 @@ class GenerationPipelineService:
                 {
                     # A wait's viewable candidate is not a delivery of this state.
                     "deliverable": None,
+                    "requirement_verdicts": self._requirement_verdicts(verdict),
                     # The selected candidate stays available if the stage is interrupted.
                     "result": {
                         "selected_candidate": verdict.candidate_index,
@@ -5794,6 +5824,9 @@ class GenerationPipelineService:
                     "label": delivery.label.label,
                 }
                 update["deliverable"] = delivery.document(state)
+        if "result" not in update:
+            # Preserve a correcting job's durable selection when an incident has no image.
+            update.pop("requirement_verdicts", None)
         await self._finalize(run.job_id, state, reason, update, epoch=run.resumes)
 
     async def _first_intact(self, run: _Run) -> _Stored | None:

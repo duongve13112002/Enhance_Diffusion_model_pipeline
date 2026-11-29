@@ -275,6 +275,25 @@ def test_admission_refuses_invalid_values(updates: dict[str, Any], message: str)
         admission(**updates)
 
 
+@pytest.mark.parametrize("field", ["verdict_reason_characters", "verdict_rows_bytes"])
+@pytest.mark.parametrize("value", [0, -1, True, "8", 8.5, None])
+def test_verdict_admission_caps_are_strict_and_positive(field: str, value: object) -> None:
+    assert getattr(admission(**{field: 8}), field) == 8
+    with pytest.raises(ValidationError, match=field):
+        admission(**{field: value})
+
+
+def test_verdict_byte_ceiling_matches_the_record_budget() -> None:
+    from image_correction.config import VERDICT_ROWS_BYTES_CEILING
+    from image_correction.generation_jobs import MAX_RECORD_BYTES, RECORD_BYTES_PER_CANDIDATE
+    from image_correction.image_generation import MAX_CANDIDATES_PER_JOB
+
+    ceiling = MAX_RECORD_BYTES - MAX_CANDIDATES_PER_JOB * RECORD_BYTES_PER_CANDIDATE
+    assert admission(verdict_rows_bytes=ceiling).verdict_rows_bytes == VERDICT_ROWS_BYTES_CEILING
+    with pytest.raises(ValidationError, match="job-level record budget"):
+        admission(verdict_rows_bytes=ceiling + 1)
+
+
 def test_generation_limits_above_the_former_ceilings_are_profile_values() -> None:
     big = 10**12
     assert deadlines(job_seconds=big, generation_seconds=86_401).generation_seconds == 86_401
@@ -388,6 +407,8 @@ def test_the_committed_profiles_keep_the_pipeline_off_and_declare_every_new_sett
     assert pipeline.admission.prompt_text_hold_entries == 32
     assert pipeline.admission.prompt_text_hold_bytes == 4_194_304
     assert pipeline.admission.prompt_text_hold_seconds == 3_600.0
+    assert pipeline.admission.verdict_reason_characters == 1024
+    assert pipeline.admission.verdict_rows_bytes == 131_072
 
 
 @pytest.mark.parametrize("profile", PROFILES)
@@ -404,6 +425,8 @@ def test_the_profile_text_names_each_new_setting(profile: str) -> None:
         "prompt_text_hold_entries: 32",
         "prompt_text_hold_bytes: 4194304",
         "prompt_text_hold_seconds: 3600.0",
+        "verdict_reason_characters: 1024",
+        "verdict_rows_bytes: 131072",
         "max_identity_references_per_call:",
         "max_identity_extra_calls:",
     ):

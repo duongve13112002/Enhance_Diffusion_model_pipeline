@@ -526,6 +526,7 @@ async def test_a_restored_wait_ends_at_its_original_deadline_with_the_top_ranked
     assert final.state is State.COMPLETED and final.record["pass_proof"]["restored"] is True
     assert final.record["result"]["selection_status"] == "deadline_default"
     assert final.record["result"]["selected_candidate"] == 1  # rank 1 before the restart
+    assert final.record["requirement_verdicts"] == waiting.record["requirement_verdicts"]
     await service.aclose()
 
 

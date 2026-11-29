@@ -821,6 +821,8 @@ def generation_admission_payload(**overrides: object) -> dict[str, object]:
         "prompt_text_hold_entries": 32,
         "prompt_text_hold_bytes": 4_194_304,
         "prompt_text_hold_seconds": 3600.0,
+        "verdict_reason_characters": 1024,
+        "verdict_rows_bytes": 131072,
     }
     block.update(overrides)
     return block

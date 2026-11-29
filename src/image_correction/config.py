@@ -10251,6 +10251,10 @@ class GenerationStoreSettings(SqliteSettings):
         return value
 
 
+# Protocol-bound: the job-level share of the generation record's serialized byte limit.
+VERDICT_ROWS_BYTES_CEILING: Final = 1_048_576
+
+
 class GenerationAdmissionSettings(FrozenConfigModel):
     """Concurrent admission of generation jobs and the busy-generator retry bound.
 
@@ -10288,6 +10292,16 @@ class GenerationAdmissionSettings(FrozenConfigModel):
     prompt_text_hold_entries: StrictInt = Field(ge=0)
     prompt_text_hold_bytes: StrictInt = Field(ge=0)
     prompt_text_hold_seconds: StrictFloat = Field(ge=0.0, allow_inf_nan=False)
+    verdict_reason_characters: StrictInt = Field(ge=1)
+    verdict_rows_bytes: StrictInt = Field(ge=1)
+
+    @field_validator("verdict_rows_bytes")
+    @classmethod
+    def verdict_rows_fit_the_job_record(cls, value: int) -> int:
+        # Store-integrity ceiling. The store also checks actual remaining record bytes.
+        if value > VERDICT_ROWS_BYTES_CEILING:
+            raise ValueError("verdict_rows_bytes exceeds the job-level record budget")
+        return value
 
     @model_validator(mode="before")
     @classmethod

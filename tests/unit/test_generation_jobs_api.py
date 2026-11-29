@@ -34,7 +34,7 @@ from image_correction.generation_pipeline import (
     PromptOutcome,
 )
 from tests.config_factories import make_correction_api_limits
-from tests.unit.generation_acceptance_doubles import PROMPT_TAGS
+from tests.unit.generation_acceptance_doubles import PROMPT_TAGS, tags_ledger
 from tests.unit.generation_pipeline_doubles import ScriptedStages, make_service, pipeline_settings
 from tests.unit.test_generation_pipeline_failures import first_candidate_misses, manual_settings
 
@@ -430,6 +430,12 @@ async def test_a_record_over_the_response_limit_is_omitted_not_a_permanent_500(
     assert full.status_code == 200 and "pass_proof" in full.json()["record"]
     tight = limits(max_response_bytes=len(full.content) - 1)
     async with client_for(build_app(service, tight)) as client:
+        without_rows = await client.get(f"{ROUTE_PREFIX}/{job_id}")
+    before = full.json()["record"]
+    del before["requirement_verdicts"]
+    assert without_rows.status_code == 200 and without_rows.json()["record"] == before
+    tight = limits(max_response_bytes=len(without_rows.content) - 1)
+    async with client_for(build_app(service, tight)) as client:
         degraded = await client.get(f"{ROUTE_PREFIX}/{job_id}")
     body = degraded.json()
     assert degraded.status_code == 200
@@ -596,6 +602,7 @@ async def test_details_serve_the_held_text_to_the_owner_only_and_never_in_the_jo
         response = await client.get(f"{ROUTE_PREFIX}/{job_id}/details")
         assert response.status_code == 200
         assert response.headers["cache-control"] == "no-store"
+        ledger = tags_ledger()[1]
         assert response.json() == {
             "schema": DETAILS_SCHEMA,
             "job_id": job_id,
@@ -604,6 +611,18 @@ async def test_details_serve_the_held_text_to_the_owner_only_and_never_in_the_jo
                 "available": True,
                 "generator_prompt": "ZQX rewritten é\U0001f600",
                 "enhanced_prompt": "ZQX enhanced",
+            },
+            "requirements": {
+                "available": True,
+                "items": [
+                    {
+                        "id": row.id,
+                        "kind": row.kind.value,
+                        "text": row.text,
+                        "folded_carrier": row.id in ledger.negative_carrier_ids(),
+                    }
+                    for row in ledger.requirements
+                ],
             },
         }
         # The text is on no other route of the job.
@@ -637,8 +656,24 @@ async def test_details_answer_not_available_after_a_restart_never_an_empty_text(
         response = await client.get(f"{ROUTE_PREFIX}/{job_id}/details")
         assert response.status_code == 200
         assert response.json()["rewritten_prompt"] == {"available": False}
+        assert response.json()["requirements"] == {"available": False}
         assert b"gone after restart" not in response.content
     await restarted.aclose()
+
+
+@pytest.mark.asyncio
+async def test_service_omits_only_the_plan_list_at_the_response_bound(tmp_path: Path) -> None:
+    service, stages, _ = make_service(tmp_path)
+    _scripted_text(stages, "short rewrite", None)
+    async with client_for(build_app(service)) as client:
+        job_id = (await post(client, {"prompt": PROMPT_TAGS})).json()["job_id"]
+        await service.wait_idle()
+    async with client_for(build_app(service, limits(max_response_bytes=300))) as client:
+        response = await client.get(f"{ROUTE_PREFIX}/{job_id}/details")
+        assert response.status_code == 200 and len(response.content) <= 300
+        assert response.json()["rewritten_prompt"]["generator_prompt"] == "short rewrite"
+        assert response.json()["requirements"] == {"available": False, "omitted": "response_limit"}
+    await service.aclose()
 
 
 @pytest.mark.asyncio

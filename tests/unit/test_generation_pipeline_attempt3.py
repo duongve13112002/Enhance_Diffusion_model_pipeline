@@ -133,7 +133,10 @@ async def test_the_stored_verdict_record_binds_the_job_request_planner_and_candi
     data, artifact = store.read_artifact(waiting.job_id, "verdicts", 0)
     assert job.record["verdict_record_sha256"] == artifact.sha256
     document = json.loads(data)
-    assert document["schema"] == "generation_verdict_record_v1"
+    assert document["schema"] == "generation_verdict_record_v2"
+    assert "requirement_verdicts" in job.record
+    assert "requirement_verdicts" not in document
+    assert all("requirement_verdicts" not in item for item in document["verdicts"])
     assert document["job_id"] == job.job_id and document["request_sha256"] == job.request_sha256
     assert document["config_sha256"] == CONFIG
     assert document["planner"] == job.record["planner"] and document["planner"]["provider_id"]
