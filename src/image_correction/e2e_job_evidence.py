@@ -33,8 +33,17 @@ INTENT_MET: Final = "intent_met"
 HASH: Final = re.compile(r"^[0-9a-f]{64}$")
 CASE_ID: Final = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 RUN_ID: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+# Driver terminal status vocabulary, independent of the job state.
+EVIDENCE_INCOMPLETE: Final = "evidence_incomplete"
 DEADLINE_CANCELLED: Final = "deadline_cancelled"
-DEADLINE_KINDS: Final = ("job_deadline", "run_deadline")
+DEADLINE_NOT_TERMINAL: Final = "deadline_not_terminal"
+JOB_DEADLINE_SCOPE: Final = "job"
+RUN_DEADLINE_SCOPE: Final = "run"
+DEADLINE_STATUSES: Final = tuple(
+    f"{outcome}_{scope}"
+    for outcome in (DEADLINE_CANCELLED, DEADLINE_NOT_TERMINAL)
+    for scope in (JOB_DEADLINE_SCOPE, RUN_DEADLINE_SCOPE)
+)
 
 
 class EvidenceError(ValueError):
@@ -229,12 +238,12 @@ def bind_receipt(
     if kind != planned.kind:
         raise EvidenceError(JOB_FILE, "job_kind_mismatch", field="kind")
     state = job.get("state")
+    # After a cancellation timeout, the driver's final read may observe a settled state.
     if (
         not isinstance(state, str)
         or not _settled(kind, state)
         or terminal.get("state") != state
-        or terminal.get("status")
-        not in (state, *(f"{DEADLINE_CANCELLED}_{suffix}" for suffix in DEADLINE_KINDS))
+        or terminal.get("status") not in (state, EVIDENCE_INCOMPLETE, *DEADLINE_STATUSES)
     ):
         raise EvidenceError(TERMINAL_FILE, "terminal_status_unsettled")
     if kind == KIND_GENERATION:

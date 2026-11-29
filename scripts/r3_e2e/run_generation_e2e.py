@@ -74,6 +74,16 @@ from image_correction.e2e_job_evidence import (
     CASE_ID as _CASE_ID,
 )
 from image_correction.e2e_job_evidence import (
+    DEADLINE_CANCELLED,
+    DEADLINE_NOT_TERMINAL,
+    EVIDENCE_INCOMPLETE,
+    JOB_DEADLINE_SCOPE,
+    RUN_DEADLINE_SCOPE,
+    edit_record,
+    edit_request_id,
+    prompt_sha256,
+)
+from image_correction.e2e_job_evidence import (
     EDIT_CASE_KEYS as _EDIT_CASE_KEYS,
 )
 from image_correction.e2e_job_evidence import (
@@ -87,11 +97,6 @@ from image_correction.e2e_job_evidence import (
 )
 from image_correction.e2e_job_evidence import (
     RUN_ID as _RUN_ID,
-)
-from image_correction.e2e_job_evidence import (
-    edit_record,
-    edit_request_id,
-    prompt_sha256,
 )
 from image_correction.edit_e2e_service import (
     EditJob,
@@ -816,7 +821,7 @@ async def _await_job[J: _JobLike](
         await asyncio.wait_for(asyncio.shield(cancel_task), plan.cancel_grace_seconds)
     except TimeoutError:
         cancel_task.add_done_callback(_consume_outcome)
-        return await service.get(ACTOR_ID, job.job_id), "deadline_not_terminal"
+        return await service.get(ACTOR_ID, job.job_id), DEADLINE_NOT_TERMINAL
     except GenerationPipelineError as error:
         if error.code != "job_already_terminal":
             raise
@@ -829,7 +834,7 @@ async def _await_job[J: _JobLike](
         sleep=sleep,
     )
     settled = await service.get(ACTOR_ID, job.job_id)
-    return settled, ("deadline_cancelled" if settled.terminal else "deadline_not_terminal")
+    return settled, (DEADLINE_CANCELLED if settled.terminal else DEADLINE_NOT_TERMINAL)
 
 
 # --- the run ---------------------------------------------------------------------------
@@ -1157,10 +1162,10 @@ async def _run_case(
         or (job.record.get("deliverable") is not None and files.get("deliverable_file") is None)
     ):
         # A result whose bytes could not be bound to the record's digests is never a pass.
-        status = "evidence_incomplete"
+        status = EVIDENCE_INCOMPLETE
     if trim_problem is not None:
         # A trim record that is missing or does not match its own digest is no evidence.
-        status = "evidence_incomplete"
+        status = EVIDENCE_INCOMPLETE
     row = {
         "case_id": case.case_id,
         "status": status,
@@ -1208,7 +1213,7 @@ async def _run_case(
         },
     )
     if totals.abort_code is None:
-        if how == "deadline_not_terminal":
+        if how == DEADLINE_NOT_TERMINAL:
             # The job still runs, so a heavy slot may be held: do not start another model.
             totals.abort_code = "job_not_terminal_after_cancel"
         elif totals.gemini_successes > plan.gemini_success_budget:
@@ -1371,7 +1376,7 @@ async def _run_edit_case(
     if status == "completed" and (not outputs.passed or files["deliverable_file"] is None):
         # ``completed`` is a pass only with the stored automatic disposition and its delivered
         # image written here; a completion without them is never counted as a pass.
-        status = "evidence_incomplete"
+        status = EVIDENCE_INCOMPLETE
     row = {
         "case_id": case.case_id,
         "status": status,
@@ -1411,7 +1416,7 @@ async def _run_edit_case(
             "claude": claude_job,
         },
     )
-    if totals.abort_code is None and how == "deadline_not_terminal":
+    if totals.abort_code is None and how == DEADLINE_NOT_TERMINAL:
         totals.abort_code = "job_not_terminal_after_cancel"
     return row
 
@@ -1568,7 +1573,9 @@ async def _run_cases(
         remaining_run = plan.run_deadline_seconds - (clock() - run_started)
         ran_any = True
         limit_seconds = min(plan.job_deadline_seconds, remaining_run)
-        deadline_kind = "job" if remaining_run >= plan.job_deadline_seconds else "run"
+        deadline_kind = (
+            JOB_DEADLINE_SCOPE if remaining_run >= plan.job_deadline_seconds else RUN_DEADLINE_SCOPE
+        )
         if isinstance(case, EditCaseSpec):
             if not isinstance(service, EditServiceLike) or plan.edit is None:
                 raise E2EError("plan_service_mismatch")

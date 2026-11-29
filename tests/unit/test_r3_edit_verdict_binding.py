@@ -482,6 +482,80 @@ def test_imageless_intent_met_refused_in_writer_and_reader(tmp_path: Path) -> No
     assert refusal is not None and refusal.code == gate.CODE_INVALID
 
 
+@pytest.mark.parametrize("early", [True, False], ids=["generation", "edit"])
+def test_settled_incomplete_evidence_can_receive_an_unverifiable_verdict(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], early: bool
+) -> None:
+    job = fixture(tmp_path, early=early, image=False)
+    modify(job / "job.json", lambda d: d.update(state="completed"))
+    modify(
+        job / "terminal.json", lambda d: d.update(state="completed", status="evidence_incomplete")
+    )
+
+    failures = scan(tmp_path, references=False)["failures"]
+    assert [f["code"] for f in failures] == [gate.CODE_MISSING], failures
+    assert cli(tmp_path, job, "intent_met") == 2
+    assert "intent_met_requires_deliverable" in capsys.readouterr().out
+    assert cli(tmp_path, job, "unverifiable") == 0
+    assert scan(tmp_path, references=False)["verdict"] == "PASS"
+    modify(job / "pm-verdict.json", lambda d: d.update(verdict="intent_met"))
+    refusal = gate.check_verdict(job, gate_config())
+    assert refusal is not None and refusal.code == gate.CODE_INVALID
+
+
+@pytest.mark.parametrize(
+    ("early", "state"),
+    [(True, "generating"), (False, "candidate_running")],
+    ids=["generation", "edit"],
+)
+def test_matching_nonterminal_state_and_status_cannot_bind(
+    tmp_path: Path, early: bool, state: str
+) -> None:
+    job = fixture(tmp_path, early=early)
+    modify(job / "job.json", lambda d: d.update(state=state))
+    modify(job / "terminal.json", lambda d: d.update(state=state, status=state))
+    with pytest.raises(gate.RefusalError) as failure:
+        gate.job_facts(job, gate_config())
+    assert failure.value.detail["error"] == "terminal_status_unsettled"
+
+
+@pytest.mark.parametrize("early", [True, False], ids=["generation", "edit"])
+@pytest.mark.parametrize(
+    ("status", "binds"),
+    [
+        ("deadline_cancelled_job", True),
+        ("deadline_cancelled_run", True),
+        ("deadline_not_terminal_job", True),
+        ("deadline_not_terminal_run", True),
+        ("deadline_cancelled_job_deadline", False),
+        ("deadline_cancelled_run_deadline", False),
+        ("submit_refused", False),
+        ("service_error", False),
+        ("skipped_after_abort", False),
+        ("skipped_gemini_budget", False),
+        ("skipped_run_deadline", False),
+    ],
+)
+def test_settled_receipt_status_is_limited_to_writer_outcomes(
+    tmp_path: Path, early: bool, status: str, binds: bool
+) -> None:
+    job = fixture(tmp_path, early=early)
+    modify(job / "terminal.json", lambda d: d.update(status=status))
+    refusal = gate.check_verdict(job, gate_config())
+    assert refusal is not None
+    assert refusal.code == (gate.CODE_MISSING if binds else gate.CODE_RECORD), refusal.detail
+    if not binds:
+        assert refusal.detail["error"] == "terminal_status_unsettled"
+
+
+def test_zero_list_refusal_names_the_nested_job_and_binding_error(tmp_path: Path) -> None:
+    fixture(tmp_path, legacy=True)
+    with pytest.raises(
+        ToolError, match=r"old-run/edit-a.*resolution_job_unreadable.*record_or_job_id_missing"
+    ):
+        zero.summarize(tmp_path / OUT)
+
+
 def test_surrogate_refused_before_submit_and_at_read(tmp_path: Path) -> None:
     service = EditReceiptDouble(False, False)
     summary = run_edit(tmp_path / "writer", service, "bad\ud800")

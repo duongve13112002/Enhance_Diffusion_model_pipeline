@@ -415,17 +415,19 @@ def summarize(run_dir: Path, *, project_root: Path | None = None) -> dict[str, A
 
     jobs = []
     for path in job_files(run_dir):
+        relative = path.relative_to(run_dir).as_posix()
         if os.path.lexists(path.parent.parent / PLAN_FILE):
             try:
                 receipt = read_bound_receipt(
                     path.parent, MAX_RECORD_BYTES, project_root=project_root
                 )
             except ResolutionRefusal as error:
-                raise ToolError(error.code) from error
+                detail = json.dumps(error.detail, sort_keys=True)
+                raise ToolError(f"{relative!r}: {error.code} {detail}") from error
             if receipt.planned.kind == KIND_EDIT:
                 continue
             if receipt.job.get("created_at") is None:
-                raise ToolError("job_created_at_missing")
+                raise ToolError(f"{relative!r}: job_created_at_missing")
             jobs.append(
                 {
                     **row_of(receipt.job, path, run_dir),
@@ -437,9 +439,9 @@ def summarize(run_dir: Path, *, project_root: Path | None = None) -> dict[str, A
             # S08 authority or treating an edit without a plan as a generation attempt.
             document = strict_json(read_bounded(path, MAX_RECORD_BYTES))
             if not isinstance(document, Mapping):
-                raise ToolError("job_record_not_an_object")
+                raise ToolError(f"{relative!r}: job_record_not_an_object")
             if kind_markers(document, {})[0] == KIND_EDIT or document.get("created_at") is None:
-                raise ToolError("job_plan_or_created_at_missing")
+                raise ToolError(f"{relative!r}: job_plan_or_created_at_missing")
             jobs.append(row_of(document, path, run_dir))
     latest: dict[str, dict[str, Any]] = {}
     for job in jobs:
