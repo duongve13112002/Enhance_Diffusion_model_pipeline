@@ -13236,6 +13236,30 @@ class RuntimeSettings(FrozenConfigModel):
         rewrites = selection.enhancement.mode == "vlm" or (
             pipeline is not None and pipeline.enhancement.mode in {"vlm", "caller_or_vlm"}
         )
+        check = selection.enhancement.same_intent
+        if check.enabled:
+            if not rewrites:
+                raise ValueError("vlm.enhancement.same_intent needs an enabled rewrite mode")
+            if not verifier_may_attest(provider, self.verification.attesting_providers):
+                raise ValueError(
+                    "vlm.enhancement.same_intent provider must be in "
+                    "verification.attesting_providers"
+                )
+            if (
+                pipeline is not None
+                and pipeline.enhancement.mode in {"vlm", "caller_or_vlm"}
+                and self.merged_vlm is not None
+                and self.merged_vlm.mode == "on"
+            ):
+                raise ValueError("vlm.enhancement.same_intent needs the direct enhancer route")
+            if self.claude is not None and self.claude.escalation.allows("prompt_enhancement"):
+                raise ValueError(
+                    "vlm.enhancement.same_intent requires one configured enhancer, without "
+                    "prompt_enhancement escalation or Claude ledger recheck"
+                )
+        needed = ENHANCER_REWRITE_CALLS + (
+            check.max_calls_per_job if check.enabled else ENHANCER_LEDGER_CALLS
+        )
         if (
             provider != PROVIDER_CLAUDE
             and rewrites
@@ -13270,7 +13294,7 @@ class RuntimeSettings(FrozenConfigModel):
                     GEMINI_ENHANCEMENT_STAGE,
                     subject="a gemini prompt enhancement with reference images",
                     images=enhancement.max_reference_images,
-                    job_cap=ENHANCER_REWRITE_CALLS + ENHANCER_LEDGER_CALLS,
+                    job_cap=needed,
                 )
             if enhancement.claude_ledger_recheck:
                 raise ValueError(
@@ -13291,8 +13315,13 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "vlm.enhancement.rewrite_max_output_tokens exceeds gemini_vlm.max_output_tokens"
             )
-        # Protocol-bound: one rewrite call and one candidate-ledger call (contracts).
-        needed = ENHANCER_REWRITE_CALLS + ENHANCER_LEDGER_CALLS
+        if check.enabled:
+            if check.max_output_tokens > block.max_output_tokens:
+                raise ValueError("same-intent output cap exceeds gemini_vlm.max_output_tokens")
+            if not fits_within(needed, block.max_calls_per_day):
+                raise ValueError(
+                    "gemini_vlm day capacity cannot hold the same-intent rewrite check"
+                )
         if (
             not fits_within(needed, block.stage_limits[GEMINI_ENHANCEMENT_STAGE])
             or not fits_within(needed, block.max_calls_per_job)
@@ -13300,7 +13329,7 @@ class RuntimeSettings(FrozenConfigModel):
         ):
             raise ValueError(
                 "gemini_vlm limits cannot hold one prompt enhancement "
-                f"({needed} calls: one rewrite and one ledger extraction)"
+                f"({needed} calls including the configured check)"
             )
         return self
 
@@ -13344,6 +13373,42 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "a claude primary rewrite is refused beside "
                 "generation_pipeline.enhancement.claude_ledger_recheck"
+            )
+        assert self.vlm is not None and grant.rewrite_max_calls_per_job is not None
+        check = self.vlm.enhancement.same_intent
+        if not check.enabled:
+            raise ValueError("a claude primary rewrite requires vlm.enhancement.same_intent")
+        if check.max_output_tokens > claude.max_output_tokens:
+            raise ValueError("same-intent output cap exceeds claude.max_output_tokens")
+        rewrite_calls = (
+            grant.rewrite_max_calls_per_job + check.max_calls_per_job
+        ) * claude.attempts_per_call
+        reference = pipeline.retrieval.reference_verification
+        followups = (
+            reference.max_calls_per_job
+            if reference.mode == "on" and reference.provider_id == PROVIDER_CLAUDE
+            else 0
+        )
+        if followups is None:
+            raise ValueError("named Claude reference verification requires a finite job cap")
+        total = rewrite_calls + followups
+        limits = claude.ledger.named_escalation_role_limits
+        budget = claude.escalation.budget
+        if (
+            limits is None
+            or not fits_within(rewrite_calls, limits.ceiling(CLAUDE_PRIMARY_REWRITE_ROLE))
+            or not all(
+                fits_within(total, cap)
+                for cap in (
+                    claude.ledger.max_successful_calls,
+                    budget.max_calls_per_job,
+                    budget.max_calls_per_day,
+                    budget.max_calls_per_key_per_day,
+                )
+            )
+        ):
+            raise ValueError(
+                "claude named window capacity cannot hold rewrite and same-intent check"
             )
 
     @model_validator(mode="after")
@@ -14905,8 +14970,7 @@ class RuntimeSettings(FrozenConfigModel):
             and vision.startup_timeout_seconds is not None
         ):
             startup = vision.startup_timeout_seconds
-        calls = settings.calls_per_request + settings.verification_calls_per_request
-        required = startup + calls * settings.call_timeout_seconds + margin
+        required = startup + settings.call_window_seconds + margin
         if settings.timeout_seconds < required:
             raise ValueError(
                 "vlm.enhancement.timeout_seconds must cover the managed startup timeout, "
@@ -15562,6 +15626,9 @@ def correction_store_identity_payload(settings: CorrectionSettings) -> dict[str,
 def runtime_settings_identity_payload(settings: RuntimeSettings) -> dict[str, Any]:
     """Runtime evidence projection, distinct from reconstructable profile data."""
     payload = settings.model_dump(mode="json")
+    if settings.vlm is not None and not settings.vlm.enhancement.same_intent.enabled:
+        # A disabled comparison keeps the pre-787 identity of an existing profile.
+        payload["vlm"]["enhancement"].pop("same_intent")
     count = settings.count_verification
     if (
         count is not None

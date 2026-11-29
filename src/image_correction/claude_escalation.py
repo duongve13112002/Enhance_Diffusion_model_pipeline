@@ -52,6 +52,7 @@ from image_correction.claude_settings import (
 if TYPE_CHECKING:
     from image_correction.config import ResolvedRuntimeSettings
     from image_correction.secrets import SecretLoader
+    from image_correction.vlm_selection import SameIntentSettings
 
 T = TypeVar("T")
 _LOG = logging.getLogger(__name__)
@@ -357,11 +358,8 @@ def claude_reference_images(images: Sequence[Any]) -> tuple[ClaudeImage, ...]:
 class ClaudePrimaryRewriteClient:
     """Decision 755: the image-aware primary Claude rewrite in a named window.
 
-    One call per job of the ``prompt_enhancement_primary`` role under the named primary label,
-    bound to a job of the grant's manifest. No trigger, no repair, no local fallback and no
-    recheck: the enhancer's own checks run on the reply, and any failure is the plain prompt
-    (decision 186). It serves only the rewrite stage; the candidate ledger of this route is the
-    structured one (no second call), so a ledger stage request is refused before anything is sent.
+    The image-aware rewrite and its optional text-only verdict share the named primary role,
+    the manifest admission and the ledger. The enhancer handles fallback to the plain prompt.
     """
 
     def __init__(
@@ -374,6 +372,8 @@ class ClaudePrimaryRewriteClient:
         allow_cloud: bool,
         rewrite_stage: str,
         deadline: float | None = None,
+        same_intent_stage: str | None = None,
+        same_intent: SameIntentSettings | None = None,
     ) -> None:
         from image_correction.claude_call_ledger import claude_window_budget_hash
 
@@ -392,9 +392,13 @@ class ClaudePrimaryRewriteClient:
         self._original_sha256 = original_prompt_sha256
         self._allow_cloud = allow_cloud
         self._rewrite_stage = rewrite_stage
+        self._same_intent = same_intent if same_intent is not None and same_intent.enabled else None
+        self._same_intent_stage = same_intent_stage if self._same_intent is not None else None
         self._deadline = deadline
         attempts = controller.client.settings.attempts_per_call
-        self._role_cap = grant.rewrite_max_calls_per_job * attempts
+        check_calls = self._same_intent.max_calls_per_job if self._same_intent is not None else 0
+        self._role_cap = (grant.rewrite_max_calls_per_job + check_calls) * attempts
+        self._projected_calls = (1 + check_calls) * attempts
         self._max_output_tokens = grant.rewrite_max_output_tokens
         self._admission = ClaudeNamedSamAdmission(
             job_id,
@@ -432,10 +436,19 @@ class ClaudePrimaryRewriteClient:
         stage: str,
         response_schema: Mapping[str, Any],
         timeout_seconds: float | None = None,
+        max_output_tokens: int | None = None,
     ) -> EscalatedRawResponse:
         from image_correction.claude_client import transfer_entries
+        from image_correction.resources import run_non_abandonable_thread
 
-        if stage != self._rewrite_stage:
+        rewrite = stage == self._rewrite_stage
+        check = self._same_intent
+        if not rewrite and (
+            check is None
+            or stage != self._same_intent_stage
+            or images
+            or max_output_tokens != check.max_output_tokens
+        ):
             raise ClaudeSetupError("the named primary rewrite serves only the rewrite stage")
         refusal = self.admission_refusal()
         if refusal is not None:
@@ -444,6 +457,15 @@ class ClaudePrimaryRewriteClient:
             # Decision 755 (scenario 11): named, before any call id or row; never truncated and
             # never a text-only retry (``claude.max_images`` is ge 1, so Claude always sends some).
             raise ClaudeSetupError("images_over_provider_cap")
+        if rewrite and check is not None:
+            await run_non_abandonable_thread(
+                self._controller.ledger.require_named_rewrite_capacity,
+                self._controller.client.settings.escalation.budget,
+                self._job_id,
+                self._controller.client.max_priced_call(),
+                self._projected_calls,
+                self._role_cap,
+            )
         parts = claude_reference_images(images)
         # The call id binds the texts and the image bytes, so a resumed call with other bytes
         # never reuses another call's reservation.
@@ -466,7 +488,7 @@ class ClaudePrimaryRewriteClient:
             user_text=user_text,
             schema=response_schema,
             images=parts,
-            max_output_tokens=self._max_output_tokens,
+            max_output_tokens=self._max_output_tokens if rewrite else max_output_tokens,
         )
         deadline = self._deadline
         if timeout_seconds is not None:
@@ -482,6 +504,6 @@ class ClaudePrimaryRewriteClient:
             named_sam=self._admission,
         )
         manifests = completed.receipt.get("images")
-        if isinstance(manifests, list):
+        if rewrite and isinstance(manifests, list):
             self.image_transfers = tuple(transfer_entries(manifests))
         return EscalatedRawResponse(completed.content, completed.sha256, self._controller.model_id)

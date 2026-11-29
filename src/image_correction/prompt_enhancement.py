@@ -59,12 +59,14 @@ from .image_references import (
     EnhancerImageReference,
     image_references_problem,
 )
+from .job_manifest import reject_duplicate_keys
 from .language_fields import attach_language_record, refuse_ignored_fields
 from .merged_reference_leak import carries_image_text
 from .model_text_contract import ModelTextField, ReadingReceipt, verify_receipt
 from .model_text_reader import (
     ModelTextReader,
     ModelTextReadingError,
+    bound_model_text_candidate,
     current_model_text_session,
     read_model_text_async,
 )
@@ -92,7 +94,7 @@ from .requirement_ledger import (
     ledger_from_planner_payload,
 )
 from .vlm_prompts import PromptTemplateProvenance, VlmPromptRenderer
-from .vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI
+from .vlm_provider_ids import PROVIDER_CLAUDE, PROVIDER_GEMINI, may_attest
 from .vlm_selection import PromptEnhancementSettings, identity_digest
 
 if TYPE_CHECKING:
@@ -127,6 +129,7 @@ _BOUND_ADDITIONS: Final = frozenset(
 
 # Protocol-bound request-stage labels recorded by the VLM evidence sink.
 REWRITE_STAGE = "prompt_enhancement"
+SAME_INTENT_STAGE = "prompt_enhancement_same_intent"
 LEDGER_STAGE = "prompt_enhancement_ledger"
 # Decision 547: the Claude recheck of an untrusted candidate ledger has its own stage name, so
 # its call id and prompt revision never equal those of a Claude rewrite's ledger call.
@@ -199,7 +202,13 @@ ENHANCER_SHUTDOWN_TIMEOUT: Final = "enhancer_shutdown_timeout"
 # work deadline, a startup or GPU-lease deadline, or a call bound). The pipeline caps a job
 # whose enhancement overran; it never reports it as a plain completion.
 ENHANCEMENT_OVERRUN_REASONS: Final = frozenset(
-    {"timeout", "refused_deadline_exceeded", ENHANCER_STARTUP_TIMEOUT, ENHANCER_SHUTDOWN_TIMEOUT}
+    {
+        "timeout",
+        "same_intent_timeout",
+        "refused_deadline_exceeded",
+        ENHANCER_STARTUP_TIMEOUT,
+        ENHANCER_SHUTDOWN_TIMEOUT,
+    }
 )
 # Fail-closed cap rule (decisions 130, 375, E3): an enhancement that ends without an enhanced
 # prompt falls back to the plain prompt, and the job is capped ``enhancement_unavailable`` (an
@@ -250,6 +259,30 @@ class EnhancementOutput(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     prompt: StrictStr
     image_references: tuple[EnhancerImageReference, ...]
+
+
+class SameIntentOutput(BaseModel):
+    """Only a bound, explicit same verdict can promote a changed rewrite."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    request_sha256: StrictStr
+    verdict: Literal["same", "different", "uncertain"]
+
+    @classmethod
+    def read(cls, content: str) -> SameIntentOutput:
+        return cls.model_validate(
+            loads_bounded(
+                content,
+                max_depth=MAX_STORED_JSON_DEPTH,
+                object_pairs_hook=reject_duplicate_keys,
+            )
+        )
+
+
+def _same_intent_request(original: str, candidate: str, template_sha256: str) -> dict[str, str]:
+    pair = {"original_prompt": original, "rewritten_prompt": candidate}
+    return pair | {"request_sha256": identity_digest(pair | {"template_sha256": template_sha256})}
 
 
 class GeneratorPromptBudget(Protocol):
@@ -704,6 +737,7 @@ def candidate_ledger_from_reply(
 _ATTEMPT_KEYS: Final = (
     "calls",
     "verification_calls",
+    "same_intent",
     "candidate_prompt_sha256",
     "candidate_ledger_sha256",
     "verification_prompt",
@@ -792,6 +826,7 @@ class GeminiEnhancementClient:
         original_prompt_sha256: str,
         role_cap: int | None,
         deadline: float | None = None,
+        check_calls: int = ENHANCER_LEDGER_CALLS,
     ) -> None:
         self._route = route
         self._job_id = job_id
@@ -800,6 +835,7 @@ class GeminiEnhancementClient:
         # None is unlimited, the window ledger still caps every call).
         self._role_cap = role_cap
         self._deadline = deadline
+        self._check_calls = check_calls
         # The ledger call id of every call that reached the provider reservation step; the
         # lineage stores only their SHA-256 digests.
         self.call_ids: list[str] = []
@@ -873,7 +909,7 @@ class GeminiEnhancementClient:
             # Decision 755 (C7, rules 672/673): the rewrite spends only when it and its ledger
             # check fit together, the rewrite priced with the images it really sends.
             shortfall = await provider.rewrite_with_checks_refusal(
-                self._job_id, request, ENHANCER_LEDGER_CALLS, check_bytes
+                self._job_id, request, self._check_calls, check_bytes
             )
             if shortfall is not None:
                 raise GeminiEnhancementRefusedError(f"rewrite_check_capacity_short:{shortfall}")
@@ -974,10 +1010,17 @@ class PromptEnhancer:
         model_text_reader: ModelTextReader | None = None,
         claude_primary: ClaudePrimaryRewriteRoute | None = None,
         reference_text_reader: ReferenceImageTextReader | None = None,
+        attesting_providers: tuple[str, ...] = (),
     ) -> None:
         self.settings = PromptEnhancementSettings.model_validate(settings.model_dump())
         on_gemini = self.settings.provider_id == PROVIDER_GEMINI
         on_claude = self.settings.provider_id == PROVIDER_CLAUDE
+        if (
+            self.settings.same_intent.enabled
+            and escalation is not None
+            and escalation.allows("prompt_enhancement")
+        ):
+            raise ValueError("same-intent verification requires one configured enhancer")
         if (claude_primary is not None and not on_claude) or (
             on_claude
             and (client_context is not None or gemini is not None or escalation is not None)
@@ -998,6 +1041,7 @@ class PromptEnhancer:
         self._claude_primary = claude_primary
         self._model_text_reader = model_text_reader
         self._reference_text_reader = reference_text_reader
+        self._attesting_providers = attesting_providers
         # Decision 236: admitted only when the controller's role switch is on.
         self._escalation = (
             escalation
@@ -1020,6 +1064,9 @@ class PromptEnhancer:
         system_text, provenance = renderer.prompt_enhancer_system()
         self._system_text = system_text
         self._system_prompt = _provenance_record(provenance)
+        self._same_intent_prompt = (
+            renderer.rewrite_same_intent_system() if self.settings.same_intent.enabled else None
+        )
         # One approved template per generator family, resolved once from configuration.
         self._family_prompts: dict[str, tuple[str, dict[str, str]]] = {}
         if self._generation is not None:
@@ -1188,6 +1235,7 @@ class PromptEnhancer:
                 ),
                 model_text_reader=model_text_reader,
                 reference_text_reader=reference_text_reader,
+                attesting_providers=resolved.settings.verification.attesting_providers,
             )
         if enhancement.provider_id == PROVIDER_CLAUDE:
             # Decision 755: the named-window Claude rewrite; no local lease is composed.
@@ -1226,6 +1274,7 @@ class PromptEnhancer:
                 generation=generation,
                 model_text_reader=model_text_reader,
                 reference_text_reader=reference_text_reader,
+                attesting_providers=resolved.settings.verification.attesting_providers,
                 claude_primary=ClaudePrimaryRewriteRoute(
                     controller, manifest, resolved.settings.policy.allow_cloud is True
                 ),
@@ -1275,6 +1324,7 @@ class PromptEnhancer:
             escalation=escalation_controller_from_settings(resolved, "prompt_enhancement"),
             model_text_reader=model_text_reader,
             reference_text_reader=reference_text_reader,
+            attesting_providers=resolved.settings.verification.attesting_providers,
         )
         instance._managed_clients = clients
         return instance
@@ -1292,6 +1342,7 @@ class PromptEnhancer:
         request_sha256: str,
         allow_cloud: bool,
         merged_writer: ReaderIdentity | None,
+        original: str | None = None,
     ) -> bool:
         """Recompute a stored enhancement receipt using current configured policy; no calls."""
         from .model_text_reader import MODEL_TEXT_TEMPLATE_SHA256
@@ -1317,6 +1368,16 @@ class PromptEnhancer:
                     allowed.add((PROVIDER_CLAUDE, self._claude_primary.controller.model_id))
                 if (writer.provider_id, writer.model_id) not in allowed:
                     return False
+                if self._same_intent_prompt is not None and (
+                    original is None
+                    or (
+                        original != candidate
+                        and not self._verify_same_intent(
+                            original, candidate, writer.model_id, lineage
+                        )
+                    )
+                ):
+                    return False
             else:
                 return False
             if tuple(lineage["model_text_roster"]) != roster:
@@ -1335,6 +1396,33 @@ class PromptEnhancer:
             )
         except (KeyError, TypeError, ValueError):
             return False
+
+    def _verify_same_intent(
+        self, original: str, candidate: str, model_id: str, lineage: Mapping[str, Any]
+    ) -> bool:
+        assert self._same_intent_prompt is not None
+        _, provenance = self._same_intent_prompt
+        record = lineage.get("same_intent")
+        provider_id = self.settings.provider_id
+        if (
+            not may_attest(provider_id, self._attesting_providers)
+            or not isinstance(record, Mapping)
+            or record.get("provider_id") != provider_id
+            or record.get("model_id") != model_id
+            or record.get("verdict") != "same"
+            or lineage.get("verification_prompt") != _provenance_record(provenance)
+        ):
+            return False
+        binding = _same_intent_request(original, candidate, provenance.sha256)["request_sha256"]
+        content = record.get("response_json")
+        if (
+            record.get("request_sha256") != binding
+            or not isinstance(content, str)
+            or hashlib.sha256(content.encode("utf-8")).hexdigest() != record.get("response_sha256")
+        ):
+            return False
+        reply = SameIntentOutput.read(content)
+        return reply.request_sha256 == binding and reply.verdict == "same"
 
     async def enhance(
         self,
@@ -1748,6 +1836,9 @@ class PromptEnhancer:
         finally:
             STARTUP_TIMING.reset(token)
             SHARED_STARTUP_BUDGET.reset(shared_token)
+            reader_failure = timing.get("candidate_reader_failure")
+            if reader_failure is not None:
+                outcome = (None, reader_failure)
             record = {
                 "reason": outcome[1],
                 "timer_fired": timer,
@@ -1824,11 +1915,10 @@ class PromptEnhancer:
     ) -> tuple[str | None, str]:
         """Decision 755: one image-aware Claude rewrite; every failure is a closed reason.
 
-        The candidate ledger is the structured one (no second call), so the job spends at most
-        the grant's per-job rewrite cap. A cut reply is ``rewrite_output_truncated``.
+        The same-intent verdict uses the same named role and job admission as the rewrite.
         """
 
-        from .claude_call_ledger import ClaudeLedgerError
+        from .claude_call_ledger import ClaudeBudgetExhaustedError, ClaudeLedgerError
         from .claude_capabilities import ClaudeSetupError
         from .claude_escalation import ClaudePrimaryRewriteClient
         from .requirement_ledger import PlannerEscalationFailureCode
@@ -1849,6 +1939,8 @@ class PromptEnhancer:
                 allow_cloud=route.allow_cloud,
                 rewrite_stage=REWRITE_STAGE,
                 deadline=work_deadline,
+                same_intent_stage=SAME_INTENT_STAGE,
+                same_intent=self.settings.same_intent,
             )
         except ClaudeSetupError:
             return None, "claude_setup_refused"
@@ -1860,7 +1952,7 @@ class PromptEnhancer:
                 async with asyncio.timeout_at(work_deadline):
                     return await self._calls(
                         client,
-                        **(call_kwargs | {"structured_only": True}),
+                        **call_kwargs,
                         work_deadline=work_deadline,
                         lineage=lineage,
                     )
@@ -1879,6 +1971,8 @@ class PromptEnhancer:
             return None, f"claude_{(code or error.outcome).value}"
         except ClaudeSetupError:
             return None, "claude_setup_refused"
+        except ClaudeBudgetExhaustedError:
+            return None, "claude_rewrite_check_capacity_short"
         except ClaudeLedgerError:
             return None, "claude_ledger_refused"
         except ValidationError:
@@ -1910,6 +2004,11 @@ class PromptEnhancer:
             original_prompt_sha256=lineage["original_prompt_sha256"],
             role_cap=self.settings.gemini_max_calls_per_job,
             deadline=work_deadline,
+            check_calls=(
+                self.settings.same_intent.max_calls_per_job
+                if self.settings.same_intent.enabled
+                else ENHANCER_LEDGER_CALLS
+            ),
         )
         try:
             try:
@@ -2118,22 +2217,26 @@ class PromptEnhancer:
             if self._model_text_reader is None or model_writer is None:
                 return None, "model_text_reader_unavailable"
             try:
-                receipt = await read_model_text_async(
-                    self._model_text_reader,
-                    (
-                        ModelTextField(
-                            "enhancer.candidate",
-                            candidate,
-                            model_writer,
-                            tuple(item.index for item in image_references),
+                with bound_model_text_candidate() as attempt:
+                    receipt = await read_model_text_async(
+                        self._model_text_reader,
+                        (
+                            ModelTextField(
+                                "enhancer.candidate",
+                                candidate,
+                                model_writer,
+                                tuple(item.index for item in image_references),
+                            ),
                         ),
-                    ),
-                    reference_roster,
-                )
-                current_model_text_session().require_active()
+                        reference_roster,
+                    )
+                    attempt.require_active()
             except ModelTextReadingError as error:
                 if error.detail is not None:
                     lineage["reason_detail"] = error.detail
+                if timing is not None:
+                    # Lease teardown can report its own error after the read has failed.
+                    timing["candidate_reader_failure"] = error.code
                 return None, error.code
             if receipt.fields[0].presence != "absent":
                 return None, "candidate_contains_image_index"
@@ -2158,6 +2261,19 @@ class PromptEnhancer:
             )
             if text_refusal is not None:
                 return None, text_refusal
+        if lineage["origin"] == "vlm" and (
+            self.settings.same_intent.enabled or self._claude_primary is not None
+        ):
+            reason = await self._check_same_intent(
+                client, original, candidate, request_id, work_deadline, lineage
+            )
+            if reason is not None:
+                return None, reason
+            self._record_composition(
+                lineage, compose, candidate, budget, generator_identity, generator_limit
+            )
+            lineage["verified"] = True
+            return candidate, "same_intent_verified"
         extracted, reason = await self._candidate_ledger(
             client,
             candidate=candidate,
@@ -2185,6 +2301,69 @@ class PromptEnhancer:
             # Decision 547: the caller may ask Claude for this ledger once the lease is released.
             recheck["candidate"] = candidate
         return verdict
+
+    async def _check_same_intent(
+        self,
+        client: Any,
+        original: str,
+        candidate: str,
+        request_id: str,
+        work_deadline: float,
+        lineage: dict[str, Any],
+    ) -> str | None:
+        config = self.settings.same_intent
+        provider_id = self.settings.provider_id
+        if self._same_intent_prompt is None:
+            return "same_intent_unavailable"
+        if not may_attest(provider_id, self._attesting_providers):
+            return "same_intent_provider_unlisted"
+        if lineage["verification_calls"] >= config.max_calls_per_job:
+            return "same_intent_budget_exhausted"
+        system_text, provenance = self._same_intent_prompt
+        request = _same_intent_request(original, candidate, provenance.sha256)
+        binding = request["request_sha256"]
+        timeout = min(config.timeout_seconds, work_deadline - asyncio.get_running_loop().time())
+        if timeout <= 0:
+            return "same_intent_timeout"
+        lineage["verification_calls"] += 1
+        lineage["verification_call_budget"] = config.max_calls_per_job
+        lineage["verification_prompt"] = _provenance_record(provenance)
+        try:
+            async with asyncio.timeout(timeout):
+                raw = await client.request_inline_completion(
+                    system_text=system_text,
+                    user_text=json.dumps(request, ensure_ascii=False),
+                    images=(),
+                    owner_run_id=request_id,
+                    stage=SAME_INTENT_STAGE,
+                    response_schema=SameIntentOutput.model_json_schema(),
+                    timeout_seconds=timeout,
+                    max_output_tokens=config.max_output_tokens,
+                )
+        except TimeoutError:
+            return "same_intent_timeout"
+        if getattr(raw, "model_identity", None) != lineage.get("enhancer_model_id"):
+            return "same_intent_identity_unverified"
+        response_sha256 = hashlib.sha256(raw.content.encode("utf-8")).hexdigest()
+        if response_sha256 != raw.sha256:
+            return "same_intent_binding_mismatch"
+        try:
+            verdict = SameIntentOutput.read(raw.content)
+        except ValueError:
+            return "same_intent_reply_invalid"
+        if verdict.request_sha256 != binding:
+            return "same_intent_binding_mismatch"
+        lineage["same_intent"] = {
+            "provider_id": provider_id,
+            "model_id": raw.model_identity,
+            "request_sha256": binding,
+            "response_sha256": response_sha256,
+            "response_json": raw.content,
+            "verdict": verdict.verdict,
+        }
+        if verdict.verdict != "same":
+            return f"same_intent_{verdict.verdict}"
+        return None
 
     async def _reference_text_refusal(
         self,

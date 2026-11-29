@@ -51,6 +51,12 @@ def _settings(**overrides: Any) -> PromptEnhancementSettings:
         "verify_caller_supplied": False,
         "provider_id": "local",
         "gemini_max_calls_per_job": None,
+        "same_intent": {
+            "enabled": False,
+            "max_calls_per_job": 1,
+            "timeout_seconds": 30.0,
+            "max_output_tokens": 256,
+        },
         "calls_per_request": 1,
         "verification_calls_per_request": 1,
         "call_timeout_seconds": 30.0,

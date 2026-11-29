@@ -13,8 +13,9 @@
 # The predecessor `c11-haiku-laptop` spent 15 calls (planner 6, reader 9, measured read-only); it
 # must carry a `closed` record (scripts/close_claude_window.py, a PM step) before this window opens,
 # and 15 + 285 <= combined_ceiling 300. Day and key-day caps 160 (user, decision 755).
-# Per job: rewrite 1 call, reference verification at most 2 (first call + one refill). SDK retries
-# 0, so billed equals counted (decision 482).
+# Per job: 1 rewrite, 1 same-intent judgement for a changed rewrite (decision 787), and at most
+# 2 reference verification calls. Both enhancer calls draw from the 40-call rewrite partition.
+# SDK retries are 0, so billed equals counted (decision 482).
 #
 # PM REGISTRATION PENDING: `job_manifest_sha256` below is the all-zero digest, which no manifest
 # can match, so composing the rewrite or the reference verifier fails closed until the PM writes
@@ -31,6 +32,11 @@ vlm:
   enhancement:
     provider_id: claude
     max_output_tokens: 1024
+    same_intent:
+      enabled: true
+      max_calls_per_job: 1
+      timeout_seconds: 30.0
+      max_output_tokens: 1024
     # The Claude route's rewrite bound is named_primary_roles.rewrite_max_output_tokens below.
     rewrite_max_output_tokens: null
 # A named reader window needs a Claude store transfer reader (config.py); the values are the r6d

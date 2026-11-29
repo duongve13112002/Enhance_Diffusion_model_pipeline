@@ -39,7 +39,7 @@ from image_correction.prompt_enhancement import (
 )
 from image_correction.requirement_ledger import PlannerAttemptOutcome, PlannerEscalationFailureCode
 from image_correction.requirement_planner import PlannerProviderError
-from image_correction.vlm_selection import PromptEnhancementSettings
+from image_correction.vlm_selection import PromptEnhancementSettings, SameIntentSettings
 from tests.unit.test_named_primary_window_755 import REWRITE, VERIFY, r6e_raw
 
 ORIGINAL_SHA = hashlib.sha256(b"a red kite over a rice field").hexdigest()
@@ -281,7 +281,12 @@ class FakeEnhancer:
         self._claude_primary = ClaudePrimaryRewriteRoute(
             controller, FakeManifest(grant.job_manifest_sha256), True
         )
-        self.settings = SimpleNamespace(timeout_seconds=5.0)
+        self.settings = SimpleNamespace(
+            timeout_seconds=5.0,
+            same_intent=SameIntentSettings(
+                enabled=True, max_calls_per_job=1, timeout_seconds=2.0, max_output_tokens=128
+            ),
+        )
         self._error = error
         self.kwargs: dict[str, Any] = {}
 
@@ -289,7 +294,7 @@ class FakeEnhancer:
         self.kwargs = kwargs
         if self._error is not None:
             raise self._error
-        return "rewritten", "ledger_additive_verified"
+        return "rewritten", "same_intent_verified"
 
     @staticmethod
     def _failure_reason(error: Exception) -> str:
@@ -322,11 +327,11 @@ def test_rewrite_length_cut_is_a_closed_code_and_plain_prompt():
     assert lineage["enhancer_provider_id"] == "claude"
 
 
-def test_primary_attempt_uses_the_structured_ledger_only():
+def test_primary_attempt_leaves_candidate_proof_to_the_enhancer():
     enhancer = FakeEnhancer(None)
     (prompt, reason), lineage = attempt(enhancer)
-    assert (prompt, reason) == ("rewritten", "ledger_additive_verified")
-    assert enhancer.kwargs["structured_only"] is True
+    assert (prompt, reason) == ("rewritten", "same_intent_verified")
+    assert "structured_only" not in enhancer.kwargs
     assert lineage["reference_image_transfers"] == []
 
 

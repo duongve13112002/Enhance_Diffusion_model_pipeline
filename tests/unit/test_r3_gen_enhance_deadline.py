@@ -1094,6 +1094,7 @@ def call_deadline(harness: GenHarness) -> None:
 
 OVERRUN_EXPECTED = {
     "timeout",
+    "same_intent_timeout",
     "refused_deadline_exceeded",
     ENHANCER_STARTUP_TIMEOUT,
     ENHANCER_SHUTDOWN_TIMEOUT,

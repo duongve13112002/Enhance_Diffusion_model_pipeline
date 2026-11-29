@@ -1,5 +1,6 @@
 """Decision 755 generation rewrite through production composition and a synthetic ledger."""
 
+import json
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, cast
@@ -17,12 +18,23 @@ from image_correction.claude_escalation import ClaudeEscalationController
 from image_correction.config import ResolvedRuntimeSettings
 from image_correction.model_text_reader import ModelTextReader
 from image_correction.paths import ProjectPaths
-from image_correction.prompt_enhancement import EnhancementResult, PromptEnhancer
+from image_correction.prompt_enhancement import (
+    SAME_INTENT_STAGE,
+    EnhancementResult,
+    PromptEnhancer,
+)
 from image_correction.qwen_client import InlineImageAttachment
 from tests.support.model_text import clear_reader, reading_job
 from tests.unit.claude_fixtures import FakeClient, client, image, message, unrestricted_usd
 from tests.unit.test_claude_primary_rewrite_755 import FakeManifest
-from tests.unit.test_named_primary_window_755 import NEW, REWRITE, closed_old_window, rows
+from tests.unit.test_named_primary_window_755 import (
+    NEW,
+    REWRITE,
+    book,
+    closed_old_window,
+    rows,
+    settle,
+)
 from tests.unit.test_named_reference_verify_755 import ROOT, load, r6e_document
 from tests.unit.test_prompt_enhancement_modes import (
     GeneratorTokenizerDouble,
@@ -31,6 +43,27 @@ from tests.unit.test_prompt_enhancement_modes import (
 )
 
 ORIGINAL = "a red kite over a rice field"
+CANDIDATE = "Above the rice field, a red kite flies."
+
+
+class RewriteAndVerdictDouble(FakeClient):
+    def __init__(self, verdict: str) -> None:
+        super().__init__()
+        self.verdict = verdict
+
+    async def create(self, **kwargs: Any) -> Any:
+        text = kwargs["messages"][0]["content"][-1]["text"]
+        if text == ORIGINAL:
+            content = rewrite(ORIGINAL if self.verdict == "unchanged" else CANDIDATE)
+        else:
+            request = json.loads(text)
+            assert request["original_prompt"] == ORIGINAL
+            assert request["rewritten_prompt"] == CANDIDATE
+            content = json.dumps(
+                {"request_sha256": request["request_sha256"], "verdict": self.verdict}
+            )
+        self.reply = message(content, model=kwargs["model"])
+        return await super().create(**kwargs)
 
 
 class RecordingController(ClaudeEscalationController):
@@ -107,13 +140,14 @@ async def enhance(
     )
 
 
+@pytest.mark.parametrize("verdict", ["unchanged", "same", "different"])
 async def test_from_resolved_claude_rewrites_and_books_named_role(
-    resolved: ResolvedRuntimeSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    resolved: ResolvedRuntimeSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verdict: str
 ) -> None:
     settings = resolved.settings.claude
     assert settings is not None and settings.escalation.named_primary_roles is not None
     manifest = FakeManifest(settings.escalation.named_primary_roles.job_manifest_sha256)
-    fake = FakeClient(message(rewrite(ORIGINAL), model=settings.model_id))
+    fake = RewriteAndVerdictDouble(verdict)
     transport, ledger, _ = client(tmp_path, configured=settings, fake=fake)
     controller = RecordingController(transport, ledger)
 
@@ -131,22 +165,66 @@ async def test_from_resolved_claude_rewrites_and_books_named_role(
 
     with reading_job(ORIGINAL, allow_cloud=True):
         result = await enhance(enhancer)
-    assert result.lineage["reason"] == "preservation_proven"
-    assert result.enhanced_prompt == ORIGINAL
+    reasons = {
+        "unchanged": "preservation_proven",
+        "same": "same_intent_verified",
+        "different": "same_intent_different",
+    }
+    assert result.lineage["reason"] == reasons[verdict]
+    prompts = {"unchanged": ORIGINAL, "same": CANDIDATE, "different": None}
+    assert result.enhanced_prompt == prompts[verdict]
     assert result.lineage["enhancer_provider_id"] == "claude"
-    assert result.lineage["verification_calls"] == 0
-    (request,) = controller.requests
+    checked = verdict != "unchanged"
+    assert result.lineage["verification_calls"] == int(checked)
+    request = controller.requests[0]
     assert request.role == REWRITE
     (attachment,) = request.images
     assert (attachment.label, attachment.data) == ("REFERENCE:1", image().data)
-    assert len(fake.calls) == 1
-    assert rows(tmp_path) == [(REWRITE, "succeeded")]
+    if checked:
+        check = controller.requests[1]
+        assert resolved.settings.vlm is not None
+        assert check.role == REWRITE and check.prompt_revision == SAME_INTENT_STAGE
+        assert not check.images
+        assert (
+            check.max_output_tokens
+            == resolved.settings.vlm.enhancement.same_intent.max_output_tokens
+        )
+    count = 1 + int(checked)
+    assert len(fake.calls) == count
+    assert rows(tmp_path) == [(REWRITE, "succeeded")] * count
 
     # A merged candidate requesting a VLM check needs its own session.
     merged = await enhance(enhancer, merged_candidate=ORIGINAL)
     assert merged.enhanced_prompt is None
     assert merged.lineage["reason"] == "enhancer_instance_unavailable"
-    assert controller.requests == [request]
+    assert len(controller.requests) == count
+
+
+async def test_named_rewrite_refuses_to_spend_last_role_slot_without_verdict_room(
+    resolved: ResolvedRuntimeSettings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = resolved.settings.claude
+    assert settings is not None and settings.escalation.named_primary_roles is not None
+    manifest = FakeManifest(settings.escalation.named_primary_roles.job_manifest_sha256)
+    fake = RewriteAndVerdictDouble("same")
+    transport, ledger, _ = client(tmp_path, configured=settings, fake=fake)
+    controller = RecordingController(transport, ledger)
+    ceiling = settings.ledger.named_escalation_role_limits
+    assert ceiling is not None and ceiling.prompt_enhancement_primary is not None
+    for index in range(ceiling.prompt_enhancement_primary - 1):
+        slot = book(settings, ledger, f"spent-{index}", REWRITE, job=f"job-{index}")
+        settle(ledger, slot, REWRITE)
+    previous = rows(tmp_path)
+    monkeypatch.setattr(
+        claude_escalation, "escalation_controller_from_settings", lambda *_: controller
+    )
+    monkeypatch.setattr(claude_arm_manifest, "load_named_primary_manifest", lambda *_: manifest)
+    with reading_job(ORIGINAL, allow_cloud=True):
+        result = await enhance(compose(resolved))
+    assert result.enhanced_prompt is None
+    assert result.lineage["reason"] == "claude_rewrite_check_capacity_short"
+    assert controller.requests == fake.calls == []
+    assert rows(tmp_path) == previous
 
 
 async def test_from_resolved_reports_unavailable_claude_route(
